@@ -19,9 +19,9 @@
 //!   an answer as the last line does. A layout that returns `Err`, or panics and is caught by the
 //!   pipeline, leaves what `begin` wrote: the box clips to the size it keeps, because the failed
 //!   pass may already have moved children and no earlier answer is true of them. A box that keeps
-//!   more records of the pass (`RenderWrap`: what it shows, the room for its indicator, its
-//!   split) clears them beside `begin` and runs any code it does not own before the first
-//!   record of the pass is written, so a panic there leaves every record as `begin` left it.
+//!   more records of the pass clears beside `begin` the ones paint, hit testing and the semantics
+//!   visit read, and states in its own documentation what a failure leaves in the others
+//!   (`RenderWrap` shows nothing, and its documentation says what its split and its room keep).
 //! - **No answer from a stand-in.** A descendant whose layout failed hands the box a stand-in
 //!   size, a size this pass did not compute: zero in the pass where its layout fails, its last
 //!   committed size in a later pass that skips it as poisoned. A pass that the walk reports as

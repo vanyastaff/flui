@@ -302,8 +302,10 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   and has no wake.
 - **The loop, and the rule that ends it.** The indicator's label depends on the hidden count,
   and the count depends on the indicator's size. `RenderWrap` holds a reserve and the key it
-  was taken under: the constraints, the direction, the spacing, `max_runs` and the main-axis sizes of the
-  children before the indicator, in order. The indicator's own size is not in the key. While
+  was taken under: the constraints, the direction, the spacing, `max_runs`, the number of
+  children and the main-axis sizes of the children the runs read, in order, up to the first one
+  past the runs kept. The indicator's own size is not in the key, and a layout whose runs leave
+  nothing out keeps no reserve. While
   the key is unchanged the reserve is the wider of the indicator now and the stored reserve,
   so a relabel can only widen it; when the key changes the reserve starts again from the
   indicator's size. A wider reserve hides the same number of children or more, so under one
@@ -315,9 +317,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   the price of a little room, as the toolbar's is, which holds back "the wider of the button
   now and the button of the last collapsed layout".
   An indicator replaced rather than relabelled breaks the premise that its size follows the
-  count, so the widget tells the wrap the count it built the indicator with and the reserve
-  keeps the indicator's size for each count: another size for a count measured before starts
-  the reserve again.
+  count, so the widget tells the wrap the count it built the indicator with, and the wrap keeps
+  the indicator's size last measured for each count and holds the widest of the indicator now
+  and the other counts' sizes: a replaced indicator gives up the old one's room as each count
+  is measured again. An indicator that resizes at one count (an animated label) moves only that
+  count's size, and the size a count held when the split moved past it keeps the split there,
+  so the split settles once the indicator does.
 - **Documents.** The module documentation of `toolbar_items.rs` ("That is what a `RenderWrap`,
   an offstage child or a layout delegate cannot do") and the mapping decision "A toolbar row
   hides…" in `crates/flui-objects/ARCHITECTURE.md` ("An offstage child, a `RenderWrap` or a

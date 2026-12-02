@@ -57,16 +57,21 @@ nothing left over it is hidden and takes no part in the runs, and the main-axis
 intrinsic sizes leave it out.
 
 The room held for the indicator is a reserve kept with its key: the
-constraints, the direction, the spacing, `max_runs` and the main-axis sizes of
-the children before the indicator. The indicator's own size is not in the key.
-Under one key the reserve is the wider of the indicator now and the reserve
-kept, so an indicator labelled with the hidden count settles: the count only
-grows, and at most to the number of children. A change of the key starts the
-reserve again from the indicator's size. The widget tells the wrap the hidden
+constraints, the direction, the spacing, `max_runs`, the number of children and
+the main-axis sizes of the children the runs read, up to the first one past the
+runs kept. The indicator's own size is not in the key, and a layout whose runs
+leave nothing out keeps no reserve. Under one key the reserve is the wider of
+the indicator now and the reserve kept. The widget tells the wrap the hidden
 count it built the indicator with (`set_indicator_count`, which lays the wrap
-out again when the count changes), and the reserve keeps the indicator's size
-for each count: an indicator that measures another size for a count it measured
-before was replaced, not relabelled, and starts the reserve again.
+out again when the count changes), and the wrap keeps instead the indicator's
+size last measured for each count and holds the widest of the indicator now and
+the other counts' sizes, so a replaced indicator gives up the old one's room as
+each count is measured again. Either way an indicator whose size depends only on
+its count settles: the hidden count only grows, and at most to the number of
+children. An indicator that resizes at one count (an animated label) moves only
+that count's size, and the size a count held when the split moved past it keeps
+the split there, so the split settles once the indicator does. A change of the
+key starts the reserve again from the indicator's size.
 
 What a layout shows is cleared when it starts and written once the walk accepts
 its size, so a layout that fails or whose size is refused shows nothing. The
@@ -77,13 +82,15 @@ indicator, which the layout lays out right after that child; the hidden
 children after it come last, and the stand-in report is read after each
 child, so one of them that stays poisoned holds nothing back. A child the runs
 read that stays poisoned keeps the split and the reserve of the last measured
-layout while what the wrap shows follows each layout, until the child recovers
-and the wrap lays out again. The split is written first and runs its wake when
-either count changed, with no borrow of the split held, before the wrap writes
-anything else, so a wake that panics fails the layout with the wrap showing
-nothing; a change written while no wake is installed, or whose wake panicked,
-is delivered by the next measured layout, which a wrap poisoned by the panic
-gets once it or a node below it is marked. `Wrap::overflow_indicator` makes the widget stateful: its state installs
+layout and leaves the wrap clipping, while what the wrap shows follows each
+layout, until the child recovers and the wrap lays out again. The split is
+written first and runs its wake when either count changed, with no borrow of
+the split held, before the wrap writes what it shows, the overflow answer and
+the reserve, so a wake that panics fails the layout with the wrap showing
+nothing and clipping, the split holding the new counts and the reserve of the
+last measured layout; a change written while no wake is installed, or whose
+wake panicked, is delivered by the next measured layout, which a wrap poisoned
+by the panic gets once it or a node below it is marked. `Wrap::overflow_indicator` makes the widget stateful: its state installs
 the wake in `create_state`, the wake schedules a post-frame callback that
 rebuilds the wrap, and the rebuild labels the indicator with the new count, one
 frame after the layout, and builds the hidden children under `ExcludeFocus` and
@@ -480,9 +487,11 @@ return (no child, a hidden index, an empty wrap) therefore answers like the last
 line. A layout that returns `Err`, or panics and is caught by the pipeline,
 leaves what `begin` wrote: the box clips to the size it keeps, because the
 failed pass already moved children. A box that keeps more records of the pass
-(`RenderWrap`: what it shows, the room for its indicator, its split) clears
-them beside `begin` and runs the code it does not own, the split's wake, before
-it writes the first of them, so a panic there leaves each as `begin` left it.
+clears beside `begin` the ones paint, hit testing and the semantics visit read,
+and its own decision says what a failure leaves in the others: a `RenderWrap`
+shows nothing, and
+[A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
+says what its split and its room keep.
 `paint` pushes the clip, and
 `describe_approximate_paint_clip` returns the same rectangle, so the semantics
 walk and the input-region walk cut a child where paint does, as they do under a
@@ -506,7 +515,9 @@ does not wait on and reads the report right after it, so a hidden child that
 stays poisoned does not keep the shown one clipped. A positioned displayed
 child waits on the non-positioned children that size the stack, so a stand-in
 among them counts for it. A wrap that stops refuses only a stand-in among the
-children its runs read, laid out first, as the wrap's own decision below says. A descendant that recovers below a relayout boundary does not lay the box out
+children its runs read, laid out first, as
+[A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
+says. A descendant that recovers below a relayout boundary does not lay the box out
 again, so the clip can outlast the failure
 ([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
 A size the walk refuses once `perform_layout` returns fails the pass as well, and

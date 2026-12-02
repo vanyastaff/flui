@@ -153,8 +153,9 @@ impl<C> Wrap<C> {
     /// The count is the one the last layout found, so the indicator is built
     /// again in the frame after a layout that changed it, and a layout that
     /// changes neither the shown nor the hidden count builds nothing. While a
-    /// relabelled indicator grows, the wrap keeps the room it held for the
-    /// widest one, so the count settles. Before the first layout `build` is
+    /// relabelled indicator grows, the wrap keeps room for the widest of the
+    /// sizes it last measured for each count, so the count settles, for an
+    /// indicator that animates its size too. Before the first layout `build` is
     /// called with zero.
     #[must_use]
     pub fn overflow_indicator<V: IntoView>(

@@ -708,7 +708,8 @@ pub(super) fn harness_wrap_places_its_indicator_at_the_end_of_the_last_run() {
 
 /// With nothing left over the indicator is hidden and takes no part in the runs: six chips
 /// fill two runs exactly though the indicator would not fit after them, a wrap without a
-/// maximum never shows it, and a wrap whose only child is the indicator shows nothing.
+/// maximum never shows it, and a wrap whose only child is the indicator shows nothing. The
+/// wrap holds no room for it.
 pub(super) fn harness_wrap_hides_its_indicator_when_everything_fits() {
     let indicator = Size::new(20.0, 20.0);
     for (count, maximum, case) in [
@@ -726,7 +727,7 @@ pub(super) fn harness_wrap_hides_its_indicator_when_everything_fits() {
             Facts {
                 shown: count as u64,
                 indicator_shown: Some(false),
-                reserve: maximum.map(|_| 20.0),
+                reserve: None,
             },
             "{case}"
         );
@@ -859,7 +860,8 @@ pub(super) fn harness_wrap_reports_the_number_of_hidden_children() {
 /// The room held for the indicator only widens while its key holds, so an indicator relabelled
 /// with the hidden count settles though its width alternates with the count's parity: without
 /// the room kept, the split would swing between 3 and 6 hidden for ever. The wrap keeps the
-/// room for the widest label and places the narrower one in it.
+/// room for the widest label and places the narrower one in it. An indicator told its count that
+/// resizes at one count settles too.
 pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
     /// The width of a label for `hidden` children: wide for an odd count.
     fn label_width(hidden: usize) -> f64 {
@@ -898,6 +900,76 @@ pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
     assert_eq!(run.offset(run.id(INDICATOR)), Offset::new(60.0, 0.0));
     assert_eq!(run.box_geometry(run.id(INDICATOR)).width, 10.0);
     assert_predicts(&mut run, "settled");
+
+    // An indicator told its count that resizes at one count, as an animated label does: two
+    // pixels a frame toward 38 wide for five hidden and 26 for six, the count told after each
+    // frame whose split changed, as the widget's rebuild tells it. Seven chips fit beside 30 and
+    // six beside more. The width five held when the split moved past it keeps the split at six
+    // while the label shrinks back below 30.
+    let split = WrapSplit::new();
+    let chips = Chips::new(&[Size::new(10.0, 20.0); 12], Some(Size::new(26.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(
+            RenderWrap::new()
+                .with_max_runs(max_runs(1))
+                .with_indicator_count(5)
+                .with_split(split.clone()),
+        ),
+    );
+    let target = |hidden: usize| if hidden == 5 { 38.0 } else { 26.0 };
+    let mut width = 26.0_f64;
+    let mut counts = vec![split.hidden().expect("a measured layout")];
+    for _ in 0..24 {
+        let hidden = split.hidden().expect("a measured layout");
+        let id = run.id("wrap");
+        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
+            wrap.set_indicator_count(hidden)
+        });
+        width += (target(hidden) - width).clamp(-2.0, 2.0);
+        chips.resize_indicator(&mut run, Size::new(width, 20.0));
+        run.pump();
+        let now = split.hidden().expect("a measured layout");
+        if counts.last() != Some(&now) {
+            counts.push(now);
+        }
+    }
+    assert_eq!(counts, [5, 6], "the split moves once and settles");
+    assert_eq!(width, 26.0, "premise: the label settled");
+    assert_eq!(
+        facts(&run),
+        Facts {
+            shown: 6,
+            indicator_shown: Some(true),
+            reserve: Some(32.0)
+        },
+        "an animated label"
+    );
+
+    // Built with zero, the count before the first layout, the indicator keeps no width for it, and
+    // the room it held stays until a count keeps one: relabelled for the five it hides and
+    // narrower, it still leaves room for seven chips, not eight.
+    let split = WrapSplit::new();
+    let chips = Chips::new(&[Size::new(10.0, 20.0); 12], Some(Size::new(30.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(
+            RenderWrap::new()
+                .with_max_runs(max_runs(1))
+                .with_indicator_count(0)
+                .with_split(split.clone()),
+        ),
+    );
+    assert_eq!(split.hidden(), Some(5), "premise: seven chips beside 30");
+    let id = run.id("wrap");
+    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(5));
+    chips.resize_indicator(&mut run, Size::new(20.0, 20.0));
+    run.pump();
+    assert_eq!(
+        (split.hidden(), facts(&run).reserve),
+        (Some(5), Some(30.0)),
+        "the first count after zero"
+    );
 }
 
 /// A hidden child keeps the offset it had and stays mounted, and is neither painted, hit nor
@@ -1070,11 +1142,11 @@ pub(super) fn harness_wrap_keeps_its_reserve_when_the_indicator_shrinks() {
     assert_predicts(&mut run, "one run");
 }
 
-/// The room kept is dropped when a part of its key changes: a child before the indicator
-/// changes its main-axis size (a hidden one too), or the constraints, the spacing, the
-/// direction or the maximum change. The room starts again from the indicator's width. A
-/// change of a child's cross-axis size keeps it. An indicator told the count it was built with
-/// drops it when it measures another width for that count.
+/// The room kept is dropped when a part of its key changes: a child the runs read changes its
+/// main-axis size (the hidden one past the runs too, though not one after it), or the
+/// constraints, the spacing, the direction or the maximum change. The room starts again from
+/// the indicator's width. A change of a child's cross-axis size keeps it. An indicator told the
+/// count it was built with holds the widest width it last measured for each count.
 pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     /// A wrap whose room of 50 is kept for an indicator of 10.
     fn kept(wrap: RenderWrap) -> (Chips, FrameRun) {
@@ -1116,14 +1188,16 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     );
     assert_predicts(&mut run, "a shown child changes width");
 
-    let (chips, mut run) = kept(RenderWrap::new());
-    chips.resize(&mut run, 7, Size::new(20.0, 20.0));
-    run.pump();
-    assert_eq!(
-        facts(&run).reserve,
-        Some(10.0),
-        "a hidden child changes width"
-    );
+    // The seventh chip is the first the runs leave out, which they read; the eighth they do not.
+    for (case, index, room) in [
+        ("the hidden child the runs read changes width", 6, 10.0),
+        ("a hidden child after it changes width", 7, 50.0),
+    ] {
+        let (chips, mut run) = kept(RenderWrap::new());
+        chips.resize(&mut run, index, Size::new(20.0, 20.0));
+        run.pump();
+        assert_eq!(facts(&run).reserve, Some(room), "{case}");
+    }
 
     let (chips, mut run) = kept(RenderWrap::new());
     chips.resize(&mut run, 0, Size::new(30.0, 25.0));
@@ -1157,13 +1231,20 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
             },
             10.0,
         ),
-        ("the direction", vertical, 20.0),
+        (
+            "the direction, in a box short enough to leave chips out",
+            |run| {
+                vertical(run);
+                limit_to(run, BoxConstraints::new(0.0, 100.0, 0.0, 60.0));
+            },
+            20.0,
+        ),
         (
             "the maximum",
             |run| {
                 let id = run.id("wrap");
                 update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
-                    wrap.set_max_runs(max_runs(3))
+                    wrap.set_max_runs(max_runs(1))
                 });
             },
             10.0,
@@ -1212,7 +1293,7 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
 
     // An indicator told the count it was built with: one relabelled with a new count keeps the
     // room, and one measured at another width for the count it was measured with before, as a
-    // replaced indicator is, starts the room again from its own width.
+    // replaced indicator is, gives up the width that count held.
     for (case, count, room) in [("a new count", 5, 50.0), ("the same count", 4, 10.0)] {
         let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
         let mut run = mount(
@@ -1234,8 +1315,11 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
         assert_predicts(&mut run, case);
     }
 
-    // The width measured for each count is kept, not only the last: relabelled to 5 at the same
-    // width, then built for 4 again at another width, the indicator starts the room again.
+    // The width last measured for each count is kept, not only the last count's, and the room is
+    // the widest of them: relabelled to 5 at the same width and built for 4 again at another
+    // width, the indicator keeps the room 5 held until 5 measures the new width too. Zero, the
+    // count an indicator is built with before the first layout, and a count above the number of
+    // children keep no width.
     let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
     let mut run = mount(
         up_to(100.0),
@@ -1253,15 +1337,34 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
     run.pump();
     assert_eq!(
         facts(&run).reserve,
-        Some(10.0),
-        "a count measured before the last"
+        Some(50.0),
+        "the width a count measured before the last"
     );
+    edit_wrap(&mut run, |wrap| wrap.set_indicator_count(5));
+    assert_eq!(
+        facts(&run).reserve,
+        Some(10.0),
+        "every count measured again"
+    );
+    for (case, count) in [("zero", 0), ("a count above the children", 9)] {
+        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| {
+            wrap.set_indicator_count(count)
+        });
+        chips.resize_indicator(&mut run, Size::new(60.0, 20.0));
+        run.pump();
+        assert_eq!(facts(&run).reserve, Some(60.0), "{case}: premise");
+        update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(4));
+        chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
+        run.pump();
+        assert_eq!(facts(&run).reserve, Some(10.0), "{case} keeps no width");
+    }
 }
 
 /// A layout in which a child the runs read reads a stand-in for its size keeps the last measured
 /// split and room and runs no wake, though it writes what it shows; the measured layout after it
 /// writes again, and wakes only for a change. A stand-in among the hidden children the runs do
-/// not read holds nothing back.
+/// not read holds nothing back, whatever the spacing, and so does an indicator hidden because
+/// everything fits.
 pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     let split = WrapSplit::new();
     let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
@@ -1389,6 +1492,91 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
             "{case}: the overflow answer is written with the split"
         );
     }
+
+    // A room of 50 kept for an indicator now 10 wide leaves one chip of ten beside it. The runs
+    // read the chips up to the fourth and the indicator, so a stand-in for the sixth, hidden,
+    // changes neither the room nor the split, in the failing pass or the poisoned one.
+    let split = WrapSplit::new();
+    let chips = Chips::uniform(10, Some(Size::new(50.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(
+            RenderWrap::new()
+                .with_max_runs(max_runs(1))
+                .with_split(split.clone()),
+        ),
+    );
+    chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
+    run.pump();
+    let kept = (Some(1), Some(9), Some(50.0));
+    assert_eq!(
+        (split.shown(), split.hidden(), facts(&run).reserve),
+        kept,
+        "premise: the room is kept"
+    );
+    chips.armed[5].set(Some(Failure::Panics));
+    let leaf = run.id(LEAVES[5]);
+    run.owner_mut().mark_needs_layout(leaf);
+    run.pump();
+    assert!(run.owner().is_layout_poisoned(leaf), "premise: poisoned");
+    for case in ["the failing pass", "the poisoned pass"] {
+        assert_eq!(
+            (split.shown(), split.hidden(), facts(&run).reserve),
+            kept,
+            "a hidden chip's stand-in, {case}"
+        );
+        relayout(&mut run);
+    }
+
+    // When everything fits the runs read no indicator and the layout keeps no room, so an
+    // indicator that reads a stand-in writes none and holds back no answer.
+    let chips = Chips::uniform(3, Some(Size::new(50.0, 20.0)));
+    let mut run = mount(
+        up_to(100.0),
+        chips.tree(RenderWrap::new().with_max_runs(max_runs(1))),
+    );
+    let fits = Facts {
+        shown: 3,
+        indicator_shown: Some(false),
+        reserve: None,
+    };
+    assert_eq!(facts(&run), fits, "everything fits");
+    chips.indicator_armed.set(Some(Failure::Panics));
+    let leaf = run.id(INDICATOR_LEAF);
+    run.owner_mut().mark_needs_layout(leaf);
+    run.pump();
+    assert!(run.owner().is_layout_poisoned(leaf), "premise: poisoned");
+    assert_eq!(facts(&run), fits, "a hidden indicator's stand-in");
+    assert!(!clips(&run), "a hidden indicator's stand-in");
+
+    // A negative spacing overlaps chips of 40 by 10: under 128 the run holds three and breaks
+    // before the fourth, which fits beside an indicator 5 wide. The fifth chip is hidden and
+    // laid out after the indicator; the split reads none of the chips past the fourth, so its
+    // stand-in of zero does not pull it into the run.
+    let split = WrapSplit::new();
+    let chips = Chips::new(&[Size::new(40.0, 20.0); 6], Some(Size::new(5.0, 20.0)));
+    let mut run = mount(
+        up_to(128.0),
+        chips.tree(
+            RenderWrap::new()
+                .with_spacing(-10.0)
+                .with_max_runs(max_runs(1))
+                .with_split(split.clone()),
+        ),
+    );
+    let shown = ["c0", "c1", "c2", "c3", INDICATOR];
+    assert_shows(&run, &chips, &shown, "a negative spacing: premise");
+    chips.armed[4].set(Some(Failure::Panics));
+    let leaf = run.id(LEAVES[4]);
+    run.owner_mut().mark_needs_layout(leaf);
+    run.pump();
+    assert!(run.owner().is_layout_poisoned(leaf), "premise: poisoned");
+    assert_eq!(
+        (split.shown(), split.hidden()),
+        (Some(4), Some(2)),
+        "a negative spacing"
+    );
+    assert_shows(&run, &chips, &shown, "a negative spacing");
 }
 
 /// A layout that fails, by an error, by a size the walk refuses or by a wake that panics, shows
@@ -1477,7 +1665,8 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
     // A wake that panics fails its layout before the layout writes what it shows, the overflow
     // answer or the room: the wrap shows nothing and clips, the split holds the counts the wake
     // was handed, and the change stays owed to the next measured layout, which the wrap, poisoned
-    // by the panic, gets once it is marked.
+    // by the panic, gets once it is marked. The room of 50 is kept for an indicator now 10 wide,
+    // so a room the failed layout wrote would be 10.
     let split = WrapSplit::new();
     let chips = Chips::uniform(8, Some(Size::new(50.0, 20.0)));
     let mut run = mount(
@@ -1488,6 +1677,9 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
                 .with_split(split.clone()),
         ),
     );
+    chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
+    run.pump();
+    assert_eq!(facts(&run).reserve, Some(50.0), "premise: the room is kept");
     let armed = Rc::new(Cell::new(true));
     let wakes = Rc::new(Cell::new(0_u32));
     split.set_wake(Some(Rc::new({
@@ -1502,10 +1694,10 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
         }
     })));
     let id = run.id("wrap");
-    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_max_runs(max_runs(3)));
+    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_max_runs(max_runs(1)));
     let _contained = run.try_pump();
     assert!(!armed.get(), "premise: the wake ran");
-    assert_eq!((split.shown(), split.hidden()), (Some(8), Some(0)));
+    assert_eq!((split.shown(), split.hidden()), (Some(3), Some(5)));
     assert_eq!(
         facts(&run),
         Facts {
@@ -1525,5 +1717,11 @@ pub(super) fn harness_wrap_shows_nothing_after_a_layout_that_fails() {
 
     relayout(&mut run);
     assert_eq!(wakes.get(), 1, "the owed change is delivered");
-    assert_shows(&run, &chips, &LABELS[..8], "after the panicking wake");
+    assert_eq!(facts(&run).reserve, Some(10.0), "the room is written");
+    assert_shows(
+        &run,
+        &chips,
+        &["c0", "c1", "c2", INDICATOR],
+        "after the panicking wake",
+    );
 }

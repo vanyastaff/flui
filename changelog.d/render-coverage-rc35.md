@@ -9,10 +9,12 @@
   ends it; with nothing left over it is hidden. The count reaches the indicator in the frame
   after the layout that changed it, and a layout that changes neither the shown nor the hidden
   count rebuilds nothing. The room held for a relabelled indicator only widens while the
-  constraints, the direction, the spacing, `max_runs` and the sizes of the children before it
-  stay the same, so a label whose width follows the count settles; an indicator that measures
-  another size for the count it was built with, as a replaced one does, starts the room again
-  from its own size. A wrap with an indicator keeps its hidden children out of focus and stops
+  constraints, the direction, the spacing, `max_runs`, the number of children and the sizes of
+  the children the runs read stay the same, so a label whose width follows the count settles;
+  told the count it built the indicator with, the wrap holds the widest of the indicator now
+  and the sizes last measured for the other counts, so a replaced indicator gives up the old
+  one's room as each count is measured again, and one that resizes at one count settles. A
+  wrap with an indicator keeps its hidden children out of focus and stops
   their tickers; one without stays stateless and does not.
 
 ### Changed

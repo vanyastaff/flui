@@ -244,6 +244,48 @@ fn a_wrap_whose_indicator_is_replaced_holds_the_room_of_the_new_one() {
     t.finish();
 }
 
+/// A wrap whose children change in number starts its room again: ten chips
+/// 30 wide hide nine beside the room of a label 50 wide for seven hidden,
+/// and with the last chip removed that room is dropped, so three chips fit
+/// beside the label 10 wide.
+#[test]
+fn a_wrap_whose_children_change_in_number_starts_its_room_again() {
+    fn label(hidden: usize) -> f64 {
+        if hidden == 7 { 50.0 } else { 10.0 }
+    }
+    let built = Built::default();
+    let mut t = Tester::mount(wrap(
+        chips(SizedBox::new(30.0, 20.0).boxed(), 10, 30.0),
+        1,
+        WINDOW.width,
+        label,
+        &built,
+    ));
+    t.pump();
+    t.pump();
+    assert_eq!(
+        *built.borrow(),
+        [0, 7, 9],
+        "premise: one chip beside the room of the wide label"
+    );
+    t.replace_root(wrap(
+        chips(SizedBox::new(30.0, 20.0).boxed(), 9, 30.0),
+        1,
+        WINDOW.width,
+        label,
+        &built,
+    ));
+    t.pump();
+    t.pump();
+    assert_eq!(
+        built.borrow().last(),
+        Some(&6),
+        "three chips beside the narrow label: {:?}",
+        built.borrow()
+    );
+    t.finish();
+}
+
 /// A wrap rebuilt by its parent with the same children and the same count
 /// lays nothing out: the count the indicator was built with asks for a
 /// layout only when it changes.
