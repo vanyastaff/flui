@@ -4,11 +4,11 @@
 //! The rows run on the scenario `Tester` (`show`, `seq`) except the ones whose read or verb it
 //! lacks, which keep the widget harness (`LaidOut`, `mounted`; the `Harness` entry of
 //! `docs/gaps.md` lists the reads):
-//! - a wheel notch or a trackpad phase, which `Gesture` has no verb for:
-//!   `steps_carry_the_focal_point_and_the_device_pixel_ratio`,
-//!   `channel_latch_ends_exactly_when_binding_mints_a_new_sequence`,
-//!   `an_idle_wheel_sequence_ends_at_its_latch_deadline`, `momentum_never_offers_post_fling` and
-//!   `new_wheel_or_assistive_scroll_preempts_handed_off_fling` (which also sends a node an action);
+//! - a trackpad phase, which `Tester::perform` refuses as `NotSupported`:
+//!   `an_idle_wheel_sequence_ends_at_its_latch_deadline` (its phased pans) and
+//!   `momentum_never_offers_post_fling`;
+//! - a wheel notch together with a node's action by name:
+//!   `new_wheel_or_assistive_scroll_preempts_handed_off_fling`;
 //! - the focus manager's answer to a key a participant sends from inside a step:
 //!   `a_participant_cannot_dispatch_input_into_its_own_chain` and its assistive twin,
 //!   `shared_connection_hears_a_sequence_once`, `dragging_a_scrollable_gives_it_the_scroll_keys`
@@ -32,7 +32,7 @@ use std::time::Duration;
 
 use flui_animation::Vsync;
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Axis, Offset, Point, Size, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Offset, Point, Size, Vec2};
 use flui_interaction::gesture::{
     GestureProfiles, GestureSettings, GestureSettingsSource, GestureValues, RemainderHandoff,
 };
@@ -42,8 +42,8 @@ use flui_testing::fixture::Constrain;
 use flui_testing::replay::{
     MouseScript, PenScript, PointerScript, ScriptStep, TouchScript, TrackpadScript,
 };
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
@@ -393,7 +393,9 @@ pub(crate) mod seq {
 
     use flui_foundation::geometry::Offset;
     use flui_protocol::geometry::LogicalPoint;
-    use flui_protocol::input::{ActionSequence, PointerDevice};
+    use flui_protocol::input::{
+        ActionSequence, InputSource, PointerDevice, ScrollUnit, WheelAction,
+    };
     use flui_testing::scenario::Tester;
     use flui_testing::scenario::gesture::{Gesture, Pointer};
 
@@ -476,6 +478,34 @@ pub(crate) mod seq {
         }
         t.pump_for(hold);
         contact.release(t);
+    }
+
+    /// Wheel notches with the pointer at `at`: each of `lines` lines (positive scrolls down),
+    /// followed by a pause of the given length.
+    pub(crate) fn notches(at: Offset<f64>, notches: &[(f64, Duration)]) -> ActionSequence {
+        let mut actions = Vec::new();
+        for &(lines, pause) in notches {
+            actions.push(WheelAction::Scroll {
+                at: point(at),
+                delta_x: 0.0,
+                delta_y: lines,
+                unit: ScrollUnit::Line,
+            });
+            if !pause.is_zero() {
+                actions.push(WheelAction::Pause {
+                    duration_ms: u64::try_from(pause.as_millis()).expect("a short pause"),
+                });
+            }
+        }
+        ActionSequence::new(vec![InputSource::Wheel {
+            id: "wheel".into(),
+            actions,
+        }])
+    }
+
+    /// One wheel notch of `lines` lines with the pointer at `at`.
+    pub(crate) fn notch(at: Offset<f64>, lines: f64) -> ActionSequence {
+        notches(at, &[(lines, Duration::ZERO)])
     }
 
     /// A press that lifts where it went down.
@@ -596,15 +626,17 @@ pub(crate) fn remainder_preset(handoff: RemainderHandoff) -> GestureProfiles {
 /// the release's point and ratio, a wheel's point at the pointer, and a
 /// programmatic step points at the middle of its leaf.
 pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(probe.connection(), list(&controller)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    laid.set_scale_factor(
-        flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = Tester::mount_in(
+        framed(
+            300.0,
+            300.0,
+            NestedScroll::new(probe.connection(), list(&controller)),
+        ),
+        TestWindow::new(
+            WindowSpec::new(300, 300)
+                .scale(DevicePixelRatio::try_new(2.0).expect("a ratio in range")),
+        ),
     );
     probe.take();
     let by_cause = |cause: ScrollCause| {
@@ -615,8 +647,12 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
             .collect::<Vec<_>>()
     };
 
-    laid.replay(&fling(Device::Touch, at(150.0, 250.0), at(150.0, 160.0)));
-    settle(&mut laid);
+    t.perform(&seq::fling(
+        Device::Touch,
+        at(150.0, 250.0),
+        at(150.0, 160.0),
+    ));
+    t.settle();
     let contact = by_cause(ScrollCause::UserInput);
     assert!(!contact.is_empty(), "the drag offered steps");
     for step in &contact {
@@ -649,16 +685,10 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     assert_eq!(released.device_pixel_ratio, 2.0);
 
     controller.jump_to(0.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     probe.take();
-    laid.replay(
-        &MouseScript::new("notch")
-            .move_to(at(120.0, 80.0))
-            .wheel(1.0)
-            .build()
-            .expect("a hovering mouse"),
-    );
-    settle(&mut laid);
+    t.perform(&seq::notch(at(120.0, 80.0), 1.0));
+    t.settle();
     let wheel = by_cause(ScrollCause::UserInput);
     assert!(!wheel.is_empty(), "the notch offered steps");
     assert!(
@@ -670,7 +700,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
 
     probe.take();
     controller.jump_to(300.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     let jump = by_cause(ScrollCause::Programmatic);
     assert_eq!(jump.len(), 1, "the jump is one step");
     assert_eq!(
@@ -679,6 +709,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         "a step without a position points at the middle of the leaf"
     );
     assert_eq!(jump[0].device_pixel_ratio, 2.0);
+    t.finish();
 }
 
 /// Each participant is offered a step in its own plane (ADR-0209 §1): above
@@ -1049,32 +1080,25 @@ pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
 /// it, and each contact is its own (ADR-0209 §5).
 pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
     let idle = GestureSettings::default().contactless_latch_idle();
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = show(
+        300.0,
+        300.0,
         NestedScroll::new(probe.connection(), list(&controller)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    let wheel = MouseScript::new("wheel burst")
-        .move_to(at(150.0, 150.0))
-        .wheel(1.0)
-        .wait(Duration::from_millis(100))
-        .wheel(1.0)
-        .wait(idle.saturating_sub(Duration::from_millis(1)))
-        .wheel(1.0)
-        // Frames that let the third notch's eased motion come to rest.
-        .wait(Duration::from_millis(100))
-        .frame()
-        .wait(Duration::from_millis(100))
-        .frame()
-        .wait(idle.saturating_sub(Duration::from_millis(200)))
-        .wheel(1.0)
-        .build()
-        .expect("a hovering mouse");
-    let notches = Cell::new(0);
-    laid.replay_with(&wheel, |_, _| notches.set(notches.get() + 1));
-    settle(&mut laid);
+    );
+    let ms = Duration::from_millis;
+    // Three notches within the idle time (notches land on frames, so two frames of margin), then
+    // a fourth one idle time after the third, once its latch has lapsed.
+    t.perform(&seq::notches(
+        at(150.0, 150.0),
+        &[
+            (1.0, ms(100)),
+            (1.0, idle.saturating_sub(ms(32))),
+            (1.0, idle),
+            (1.0, Duration::ZERO),
+        ],
+    ));
+    t.settle();
     let started = probe.started();
     assert_eq!(
         started.len(),
@@ -1093,15 +1117,20 @@ pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
         Seen::Ended(started[0], ScrollEndReason::Released),
         "the first sequence ends exactly where the binding began the next"
     );
-    probe.take();
 
+    t.finish();
+
+    // A tester of its own for each device: a window's pointer keeps the kind of its first use.
     for device in DEVICES {
-        controller.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        probe.take();
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(probe.connection(), list(&controller)),
+        );
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.settle();
         let started = probe.started();
         assert_eq!(started.len(), 2, "{device:?}: each contact is a sequence");
         assert_ne!(started[0], started[1]);
@@ -1113,6 +1142,7 @@ pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
             ],
             "{device:?}: each ends once, released"
         );
+        t.finish();
     }
 }
 
@@ -2126,12 +2156,14 @@ pub(crate) fn participant_result_is_clamped() {
     }
 }
 
-/// A step that is not finite never enters the chain: a jump to NaN moves
-/// nothing and reaches no participant, even one that opts into programmatic
-/// steps and answers with what fits, and the next jump goes through. Finite
-/// values make one too: a jump across extents near `f64::MAX` overflows the
-/// distance; no participant is offered it, and the jump still lands.
-pub(crate) fn a_step_that_is_not_finite_is_dropped_at_the_channel() {
+/// A step that is not finite reaches no participant and moves no position:
+/// a jump to NaN moves nothing, even with a participant that opts into
+/// programmatic steps and answers with what fits, and the next jump goes
+/// through. Finite values make one too: a jump across extents near
+/// `f64::MAX` overflows the distance, no participant is offered it, and the
+/// jump still lands. The row does not say which guard refuses the step: the
+/// controller, the owner and the chain each hold one.
+pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
     let (controller, probe) = (ScrollController::new(), Probe::new());
     let mut t = show(
         300.0,
