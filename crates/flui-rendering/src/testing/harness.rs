@@ -686,25 +686,6 @@ impl FrameRun {
     pub fn snapshot_of(&self, node: RenderId) -> String {
         super::snapshot::snapshot_subtree(self.layer_tree.as_ref(), node)
     }
-
-    /// Returns every [`DrawCommandSummary`] reachable from the most recent
-    /// frame's layer tree in pre-order, or an empty `Vec` when nothing was
-    /// painted.
-    ///
-    /// [`DrawCommandSummary`]: super::snapshot::DrawCommandSummary
-    #[must_use]
-    pub fn display_commands(&self) -> Vec<super::snapshot::DrawCommandSummary> {
-        super::snapshot::commands_of(self.layer_tree.as_ref())
-    }
-
-    /// Panics unless at least one painted command satisfies `pred`.
-    ///
-    /// The panic message includes the full snapshot so it is immediately clear
-    /// what was actually painted. The assertion never passes silently when
-    /// `pred` never matches.
-    pub fn assert_paints_any(&self, pred: impl Fn(&super::snapshot::DrawCommandSummary) -> bool) {
-        super::snapshot::assert_any(self.layer_tree.as_ref(), pred);
-    }
 }
 
 impl Probe for FrameRun {
@@ -886,23 +867,6 @@ impl PaintRun {
     #[must_use]
     pub fn snapshot_of(&self, node: RenderId) -> String {
         super::snapshot::snapshot_subtree(self.layer_tree.as_ref(), node)
-    }
-
-    /// Returns every [`DrawCommandSummary`] reachable from the painted layer
-    /// tree in pre-order, or an empty `Vec` when nothing was painted.
-    ///
-    /// [`DrawCommandSummary`]: super::snapshot::DrawCommandSummary
-    #[must_use]
-    pub fn display_commands(&self) -> Vec<super::snapshot::DrawCommandSummary> {
-        super::snapshot::commands_of(self.layer_tree.as_ref())
-    }
-
-    /// Panics unless at least one painted command satisfies `pred`.
-    ///
-    /// The panic message includes the full snapshot so the failure is
-    /// self-describing.
-    pub fn assert_paints_any(&self, pred: impl Fn(&super::snapshot::DrawCommandSummary) -> bool) {
-        super::snapshot::assert_any(self.layer_tree.as_ref(), pred);
     }
 }
 

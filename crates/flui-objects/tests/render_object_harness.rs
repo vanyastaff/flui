@@ -2533,7 +2533,7 @@ fn harness_icon_pending_layout_withdraws_old_glyph_geometry() {
         )
     });
     run.pump();
-    assert!(!run.draw_list().texts().is_empty());
+    assert_eq!(run.draw_list().texts().len(), 1, "the glyph is painted");
 }
 
 fn harness_editable_lays_out_and_paints_collapsed_caret() {

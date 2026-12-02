@@ -103,9 +103,7 @@ pub use queries::BoxQueryRun;
 pub use report::FrameReport;
 pub use scene::{SceneHost, compose_root};
 pub use snapshot::{
-    DrawCommandSummary, DrawKind, assert_any, collect_commands, commands_of,
     serialize_layer_subtree, serialize_layer_tree, snapshot_subtree, snapshot_tree,
-    summarize_command,
 };
 pub use tree::{
     RenderLabelRegistry, TreeNode, box_node, box_node_boxed, sliver_node, sliver_node_boxed,
