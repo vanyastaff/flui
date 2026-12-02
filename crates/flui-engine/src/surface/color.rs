@@ -1204,7 +1204,7 @@ mod tests {
                 &Paint::fill(*color),
             );
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("paint swatches");
