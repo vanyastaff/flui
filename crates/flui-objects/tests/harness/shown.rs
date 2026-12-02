@@ -1118,6 +1118,9 @@ impl SliverGridDelegate for NoColumns {
 /// showed and the failed one laid out again. Only the grid's own layout can
 /// panic through its public API, by a delegate with no column; a child whose
 /// layout panics is contained by the walk, which hands the sliver a stand-in.
+/// A later pass that skips the poisoned grid serves the viewport the grid's
+/// last committed geometry: the sliver after it keeps its place, and the band
+/// the grid keeps shows nothing until the grid lays out again.
 pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
     for sliver in LAZY_SLIVERS {
         let name = sliver.name;
@@ -1126,14 +1129,23 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
             failure: Rc::clone(&armed),
         })
         .label("failing");
+        let after = sliver_node(RenderSliverToBoxAdapter::new()).child(
+            box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+                300.0, 50.0,
+            ))))
+            .label("after"),
+        );
         let mut run = mount(
             Host::Alone,
             in_viewport(
                 RenderViewport::new(AxisDirection::TopToBottom),
-                [with_items(
-                    (sliver.sliver)(sliver.count.max(2)),
-                    vec![seen_child("target", leaf_of(ITEM)), failing],
-                )],
+                [
+                    with_items(
+                        (sliver.sliver)(sliver.count.max(2)),
+                        vec![seen_child("target", leaf_of(ITEM)), failing],
+                    ),
+                    after,
+                ],
             ),
         );
         let id = run.id("sliver");
@@ -1201,6 +1213,8 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
                 paints_target(&run),
                 "{name}: precondition: the good layout paints target"
             );
+            let after = run.id("after");
+            let after_at = rect_in_root(&run, "after");
             run.update::<RenderSliverGrid>(id, |grid| {
                 let _impact = grid.set_grid_delegate(Rc::new(NoColumns));
             });
@@ -1216,6 +1230,23 @@ pub(super) fn harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails() {
                 published(&run),
                 Vec::new(),
                 "{name}: the frame that contains the panic publishes nothing"
+            );
+
+            // The sliver after the grid asks the viewport for a later pass, which marks
+            // neither the grid nor a child of it: the walk skips the poisoned grid and
+            // serves its last committed geometry, so the grid keeps a blank band.
+            run.owner_mut().mark_needs_layout(after);
+            run.pump();
+            assert_eq!(
+                rect_in_root(&run, "after"),
+                after_at,
+                "{name}: a later pass places the sliver after the poisoned grid where the good \
+                 layout put it"
+            );
+            shows_nothing(&run, "in a later pass that skips the poisoned grid");
+            assert!(
+                !paints_target(&run),
+                "{name}: the poisoned grid draws no child in a later pass"
             );
 
             run.update::<RenderSliverGrid>(id, |grid| {
@@ -1387,8 +1418,9 @@ impl SliverGridDelegate for OverlappingTiles {
 /// Where two parts overlap, the one painted later takes the hit: the parts
 /// are hit in reverse paint order. A lazy sliver paints in slot order, and the
 /// element tree attaches children in any order, so the tiles are attached in
-/// both orders of their logical indices; a fixed-extent list, whose items do
-/// not overlap, is attached out of order to show its paint order alone.
+/// both orders of their logical indices; a list and a fixed-extent list,
+/// whose items do not overlap, are attached out of order to show their paint
+/// order alone.
 pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
     const RED: &str = "#FF0000FF";
     const BLUE: &str = "#0000FFFF";
@@ -1445,38 +1477,48 @@ pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
         assert_ne!(below, above);
     }
 
-    // The fixed-extent list positions its children in the order of their
-    // logical indices; it paints them in slot order too.
-    let list = [1_usize, 0].into_iter().fold(
-        sliver_node(RenderSliverFixedExtentList::new(50.0, 2)).label("sliver"),
-        |list, index| {
-            let leaf = if index == 0 {
-                RenderColoredBox::red(300.0, 50.0)
-            } else {
-                RenderColoredBox::blue(300.0, 50.0)
-            };
-            list.child(item_at(index, box_node(leaf)))
-        },
-    );
-    let run = mount(
-        Host::Alone,
-        in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [list]),
-    );
-    let painted: Vec<&str> = run
-        .display_commands()
-        .iter()
-        .filter_map(|command| {
-            [(RED, "item0"), (BLUE, "item1")]
-                .into_iter()
-                .find(|(color, _)| command.line.contains(color))
-                .map(|(_, item)| item)
-        })
-        .collect();
-    assert_eq!(
-        painted,
-        vec!["item1", "item0"],
-        "a fixed-extent list attached out of order paints in slot order"
-    );
+    // The lists position their children in the order of their logical
+    // indices; they paint them in slot order too. The list shows the children
+    // its band walk placed, in the order the walk placed them, and sorts
+    // nothing; the fixed-extent list sorts its parts by slot.
+    let lists: [(&str, TreeNode); 2] = [
+        ("a list", sliver_node(RenderSliverList::new(2, 50.0))),
+        (
+            "a fixed-extent list",
+            sliver_node(RenderSliverFixedExtentList::new(50.0, 2)),
+        ),
+    ];
+    for (name, list) in lists {
+        let list = [1_usize, 0]
+            .into_iter()
+            .fold(list.label("sliver"), |list, index| {
+                let leaf = if index == 0 {
+                    RenderColoredBox::red(300.0, 50.0)
+                } else {
+                    RenderColoredBox::blue(300.0, 50.0)
+                };
+                list.child(item_at(index, box_node(leaf)))
+            });
+        let run = mount(
+            Host::Alone,
+            in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [list]),
+        );
+        let painted: Vec<&str> = run
+            .display_commands()
+            .iter()
+            .filter_map(|command| {
+                [(RED, "item0"), (BLUE, "item1")]
+                    .into_iter()
+                    .find(|(color, _)| command.line.contains(color))
+                    .map(|(_, item)| item)
+            })
+            .collect();
+        assert_eq!(
+            painted,
+            vec!["item1", "item0"],
+            "{name} attached out of order paints in slot order"
+        );
+    }
 }
 
 /// The keeper of a [`LazySliver`].
@@ -1569,6 +1611,79 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         run.sliver_geometry(id),
         unpinned.sliver_geometry(unpinned.id("sliver")),
         "{name}: a pinned row adds nothing to the geometry"
+    );
+}
+
+/// An announced child is not hit where it lies under the point. A list's
+/// pinned row 0 that grows once the band has left it is laid out at its own
+/// place, across the whole window; the rows the band shows take a hit only on
+/// a small leaf at their top left, so at the point only the record keeps the
+/// pinned row from the hit. Only the list sizes a child by the child's own
+/// extent, so only its pinned child can grow over the window.
+pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
+    const SCROLLED: f64 = 1000.0;
+    const COUNT: usize = 40;
+    let row = |height: f64| {
+        box_node(RenderConstrainedBox::new(BoxConstraints::tight(Size::new(
+            300.0, height,
+        ))))
+    };
+    let mut list = RenderSliverList::new(COUNT, 50.0);
+    let _impact = list.set_pinned_indices(&BTreeSet::from([0]));
+    let list = (0..COUNT).fold(sliver_node(list).label("sliver"), |list, index| {
+        let child = if index == 0 {
+            row(50.0)
+                .label("item0")
+                .child(box_node(RenderColoredBox::blue(300.0, 50.0)))
+        } else {
+            let leaf = box_node(RenderColoredBox::red(10.0, 10.0));
+            let leaf = if index == 20 {
+                leaf.label("leaf20")
+            } else {
+                leaf
+            };
+            row(50.0).child(box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf))
+        };
+        list.child(item_at(index, child))
+    });
+    let mut run = RenderTester::mount(viewport_with_scroll(0.0, list))
+        .with_size(Size::new(300.0, 100.0))
+        .run_frame();
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let _impact = viewport.set_offset(ScrollPosition::fixed(SCROLLED));
+    });
+    run.pump();
+    let item0 = run.id("item0");
+    run.update::<RenderConstrainedBox>(item0, |row| {
+        let _impact =
+            row.set_additional_constraints(BoxConstraints::tight(Size::new(300.0, 2000.0)));
+    });
+    run.pump();
+
+    let id = run.id("sliver");
+    let point = Point::new(150.0, 50.0);
+    assert!(
+        rect_in_root(&run, "item0").contains(point),
+        "precondition: the pinned row lies under {point:?}"
+    );
+    assert!(
+        (SLIVER_LIST.publishes)(run.owner(), id, 0),
+        "precondition: the pinned row is announced"
+    );
+    assert!(
+        hits(&run, "leaf20", Point::new(5.0, 5.0)),
+        "precondition: the hit reaches the rows the band shows"
+    );
+    assert!(
+        !run.display_commands()
+            .iter()
+            .any(|command| command.line.contains("#0000FFFF")),
+        "the pinned row is not painted"
+    );
+    assert!(
+        !hits(&run, "item0", point),
+        "the pinned row is not hit under {point:?}"
     );
 }
 

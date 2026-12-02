@@ -16226,6 +16226,10 @@ fn family_shown() {
                 shown::harness_overlapping_parts_are_hit_in_reverse_paint_order,
             ),
             (
+                "a_pinned_child_under_the_point_is_not_hit",
+                shown::harness_a_pinned_child_under_the_point_is_not_hit,
+            ),
+            (
                 "sliver_list_publishes_its_pinned_child_without_painting_it",
                 shown::harness_sliver_list_publishes_its_pinned_child_without_painting_it,
             ),

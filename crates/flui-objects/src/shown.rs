@@ -6,7 +6,7 @@
 //! one of them lies outside it (`RenderStack`, `RenderIndexedStack`, `RenderWrap`,
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
 //! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
-//! children it lays out, each under a clip of its own (`RenderSliverList`,
+//! children it lays out, whole or each under a clip of its own (`RenderSliverList`,
 //! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`).
 //!
 //! # The overflow clip
@@ -70,9 +70,14 @@
 //!   pipeline, leaves the record empty as `begin` left it: no child is hit or published until a
 //!   layout succeeds. The failed pass may already have laid children out and moved them, so no
 //!   earlier answer is true of them. An error ends the frame, and the picture stays the last one
-//!   painted, since paint skips a node that still needs layout. A panic poisons the sliver: the
-//!   walk hands its parent a zero stand-in geometry, clears its need for layout and paints it,
-//!   and the empty record draws nothing, which is what a zero extent shows. A pass whose
+//!   painted, since paint skips a node that still needs layout. A panic poisons the sliver, and
+//!   the record stays empty until the sliver or a descendant is marked as needing layout: in
+//!   the pass that panics the walk hands its parent a zero stand-in geometry, clears the
+//!   sliver's need for layout and paints it, and a later pass that skips the sliver as poisoned
+//!   serves its parent the last geometry it committed. The sliver then paints a blank band of
+//!   that extent, in which no child is hit or published, and the slivers after it keep their
+//!   places. The record does not keep the last good pass for that band, since the failed pass
+//!   may have moved the children it laid out. A pass whose
 //!   geometry the walk refuses once `perform_layout` returns commits nothing either. A pass in
 //!   which a child's layout failed and was handed a stand-in returns `Ok` and is committed,
 //!   though paint skips it: the context answers only `descendant_layout_degraded`, which a pass
@@ -298,10 +303,11 @@ impl Part {
 }
 
 /// The parts and announced slots of one pass, in as little room as the common case needs. A
-/// lazy sliver's render object is one heap block, which every frame that mounts one asks for,
-/// so the record stays as small as what it replaced (`SliverParts` asserts it): the first part,
-/// when it draws its slots whole and they fit in `u32`, lives inline, and only a pass with
-/// another part or an announced slot spills into a block the record keeps from then on.
+/// lazy sliver's render object is one heap block, which every frame that mounts one asks for
+/// and the application start's heap baseline counts to the byte (`SliverParts` holds the size):
+/// the first part, when it draws its slots whole and they fit in `u32`, lives inline, and only
+/// a pass with another part or an announced slot spills into a block the record keeps from then
+/// on.
 #[derive(Debug, Clone, Default)]
 struct Parts {
     /// The first part, drawn whole; empty when the first part is clipped or there is none.
@@ -443,8 +449,9 @@ pub(crate) struct SliverParts {
     frame: Option<SliverFrame>,
 }
 
-// The record takes the place of a count and a `Vec` of pinned slots in each lazy sliver, and
-// the application start's heap baseline counts the sliver's block to the byte.
+// A lazy sliver's render object is one heap block, and `perf/baseline/app_start.toml` counts
+// the blocks of the slivers an application starts with to the byte: 32 bytes is the record's
+// size that baseline was taken at, so a larger record raises it.
 const _: () = assert!(std::mem::size_of::<SliverParts>() <= 32);
 
 impl SliverParts {
