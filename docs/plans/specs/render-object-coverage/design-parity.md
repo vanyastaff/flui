@@ -202,45 +202,47 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 ## W4. Sliver clips
 
-- **Shape.** `RenderSliverClip<S: ClipGeometry>` *(proposed, `sliver/sliver_clip.rs`)*, reusing
-  the sealed `ClipGeometry` of `proxy/clip.rs`, with aliases `RenderSliverClipRect =
-  RenderSliverClip<Rect<f64>>` and `RenderSliverClipRRect = RenderSliverClip<RRect>`, the shape
-  parameters `RenderClipRect` and `RenderClipRRect` use. `Arity = Single`, `ParentData =
-  SliverPhysicalParentData`. `ClipOverlapBehavior { None, FollowEdge, PreserveShape }`
-  *(proposed, `#[non_exhaustive]`)* beside it; the default is `FollowEdge`, as in Flutter. The
-  generic root joins the three the export guard already excludes.
+- **Shape.** `RenderSliverClip<S: SliverClipGeometry>` (`sliver/sliver_clip.rs`), with aliases
+  `RenderSliverClipRect = RenderSliverClip<Rect>` and `RenderSliverClipRRect =
+  RenderSliverClip<RRect>`, the shape parameters `RenderClipRect` and `RenderClipRRect` use.
+  `SliverClipGeometry` is a sealed trait of its own over `ClipGeometry` of `proxy/clip.rs`: a
+  sliver clip needs the shape built over a rectangle from its corners, its bounds, a copy moved
+  to new bounds and the extent that may slide under an overlap, which the box clips' trait does
+  not have. `Arity = Single`, `ParentData = SliverPhysicalParentData`. `ClipOverlapBehavior {
+  None, FollowEdge, PreserveShape }` (`#[non_exhaustive]`) beside it; the default is
+  `FollowEdge`, as in Flutter. The generic root joins the three the export guard already
+  excludes.
 - **Layout.** Pass-through (W3), then the clip is committed as the object's shown answer: the
-  shape built for `MaxPaintRect`, with its leading edge moved to the overlap origin when the
-  behaviour is not `None`. Flutter's `getClipOriginForOverlap(inside_extent)`, transcribed:
-  with `flexible = max(0, inside_extent - max_scroll_obstruction_extent)`, the origin is
-  `flexible - scroll_offset` clamped to `-min(flexible, scroll_offset) ..= max(0, overlap)`.
+  shape built over `MaxPaintRect`, with its leading edge moved to the overlap origin when the
+  behaviour is not `None`. With `flexible = max(0, inside_extent - max_scroll_obstruction_extent)`,
+  the origin is `flexible - scroll_offset` clamped to `-flexible ..= max(0, overlap)`; Flutter's
+  `getClipOriginForOverlap` writes the lower bound `-min(flexible, scroll_offset)`, which gives
+  the same origin, since where the two differ the unclamped value is above both. The moved edge
+  stops at the opposite edge, so a shape left with nothing is empty, not inverted.
   `inside_extent` is the clip's main-axis extent for `FollowEdge` and, for `PreserveShape` on a
-  rounded clip, the extent of its middle rectangle (the part between the corners), which is
-  what makes the corners slide instead of being sheared. The moved shape keeps its radii under
-  both. For a rectangle the two behave alike. The behaviour tests of R3 are the contract, not
-  this formula.
-- **Paint.** `ctx.with_clip_rect` or `with_clip_rrect` around `paint_child`, from the committed
-  shape; nothing when the child is invisible or the clip is empty.
+  rounded clip, the extent between its corners at the radii as drawn (`RRect::normalized`),
+  which is what makes the corners slide instead of being sheared. A negative radius is a square
+  corner. The moved shape keeps its radii under both. For a rectangle the two behave alike. A
+  shape that is not finite is kept as no shape: nothing is shown while the behaviour clips, and
+  the child is shown whole at `Clip::None`. The behaviour tests of R3 are the contract.
+- **Paint.** `ctx.with_clip` around `paint_child`, from the committed shape at the object's clip
+  behaviour; nothing when the clip is empty, and the child unclipped at `Clip::None`.
 - **Hit test.** A point outside the committed shape is rejected before the child is asked (the
-  rounded shape's containment, not its bounding rectangle).
+  rounded shape's containment, not its bounding rectangle), inclusive on every edge until
+  ADR-0098 §3 is built.
 - **Semantics, regions.** `describe_approximate_paint_clip` returns the committed shape's
-  bounding rectangle, and the seam's rule for an authored clip follows
+  bounding rectangle, none at `Clip::None`, and the seam's rule for an authored clip follows
   ([design.md](design.md), "Which clip hook").
-- **Seams between neighbours.** R3's readback row draws two clipped slivers of one colour at
-  fractional scroll offsets and samples the boundary row. The object does not snap: ADR-0098
-  §6 puts snapping in `flui-engine`, in raster-target coordinates, on edges and only under a
-  translation and a positive axis-aligned scale, and a render object knows none of that. A
-  seam the row shows is a defect of the engine's clip snapping (two clips that share a
-  logical edge must snap it to the same device row); it is fixed there, as a defect fix the
-  freeze admits, or listed in `docs/gaps.md` with the failing row.
+- **Seams between neighbours.** R3's readback rows draw two clipped slivers of one colour and
+  sample the boundary row, at a whole-pixel scroll offset, which CI runs, and at a fractional
+  one. The object does not snap: ADR-0098 §6 puts snapping in `flui-engine`, in raster-target
+  coordinates, on edges and only under a translation and a positive axis-aligned scale, and a
+  render object knows none of that. The fractional row shows a seam on lavapipe, for the boxes
+  at `Clip::None` as for the clips, and is listed in `docs/gaps.md` with the failing row.
 - **Widgets.** `SliverClipRect::new(sliver)` and `SliverClipRRect::new(border_radius, sliver)`
   with `.clip_behavior(..)` and `.overlap_behavior(..)`
   (`crates/flui-widgets/src/scroll/`). Flutter's custom `clipper` is not offered for slivers in
   this spec: `RenderClip<S>` has one for boxes, and no report asks for the sliver form.
-- **Shape versus rectangle.** `ClipGeometry::default_for_size` builds a shape at the origin; the
-  sliver clip builds it for the clip's size and applies it under the clip's origin. If that
-  needs a method on `ClipGeometry`, the trait is in `flui-objects` and sealed, so the method is
-  added there.
 - **Alternative: two hand-written objects,** as Flutter has. They differ only in the shape;
   `RenderClip<S>` already made that a parameter. Rejected.
 - **Alternative: a boolean `clip_overlap`,** the form of Flutter's first proposal (PR #179003).
