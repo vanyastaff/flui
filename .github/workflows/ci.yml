@@ -499,6 +499,7 @@ jobs:
               esac
             done <<< "$files"
           fi
+          lane=full # WIP: perf-gates for the spinner baselines, reverted before merge
           echo "lane=$lane" >> "$GITHUB_OUTPUT"
           echo "event=$EVENT lane=$lane"
 
