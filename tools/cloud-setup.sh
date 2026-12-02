@@ -4,8 +4,8 @@
 # or a new machine. A tool already installed at its version is skipped, so a second run takes a
 # second and changes nothing.
 #
-# Versions CI pins are read from the workflow that pins them; cargo-heli and cargo-gamma, which no
-# CI job runs, are pinned here. Cloud sessions reach crates.io and the Go module proxy but not
+# Versions CI pins are read from the workflow that pins them; cargo-gamma, which no
+# CI job runs, is pinned here. Cloud sessions reach crates.io and the Go module proxy but not
 # GitHub release downloads, so every tool is built from source: the first run takes several
 # minutes, and the cloud environment caches the container once the session-start hook ends.
 #
@@ -25,7 +25,6 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 
 # Not in any workflow.
-CARGO_HELI_VERSION=0.0.7
 CARGO_GAMMA_VERSION=0.8.0
 
 # The version a workflow pins for `<crate>@<version>` in an install-action `tool:` list.
@@ -96,7 +95,6 @@ if ! command -v jq >/dev/null; then
   fi
 fi
 
-cargo_tool cargo-heli "$CARGO_HELI_VERSION"            # every cargo build (AGENTS.md, Commands)
 cargo_tool cargo-gamma "$CARGO_GAMMA_VERSION"          # tools/preflight.sh's mutants
 cargo_tool cargo-nextest "$(pinned_tool cargo-nextest)"
 cargo_tool typos-cli "$(pinned_tool typos-cli)"        # the checks job

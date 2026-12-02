@@ -16,6 +16,3 @@ tools/cloud-setup.sh >&2
 if [ -n "${CLAUDE_ENV_FILE:-}" ] && command -v go >/dev/null; then
   echo "export PATH=\"$(go env GOPATH)/bin:\$PATH\"" >> "$CLAUDE_ENV_FILE"
 fi
-
-# heli's daemon schedules every cargo the session runs (AGENTS.md, Commands).
-cargo heli ensure >&2
