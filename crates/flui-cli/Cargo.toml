@@ -74,7 +74,7 @@ object = { version = "0.41", default-features = false, features = ["read", "std"
 
 # Source watcher for the dev loop (debounced in `watch.rs`, which drops the
 # open and close events a build reading the sources raises).
-notify = "8.2"
+notify = "9.0"
 
 # Async runtime — `run` blocks on the async Android build/push pipeline via
 # a multi-thread `Runtime`; `signal` hosts the Ctrl-C listener of the dev loop;
