@@ -166,7 +166,7 @@ impl PageController {
             scroll,
             initial_page,
             viewport_fraction,
-            attached_pages: Rc::default(),
+            attached_pages: Rc::<AttachedPageCount>::default(),
         }
     }
 
@@ -379,11 +379,12 @@ pub enum PageIntent {
 
 impl Intent for PageIntent {}
 
-/// Answers [`PageIntent`] for everything inside a [`PageView`] of `pages`
-/// pages.
+/// Answers [`PageIntent`] for everything inside a [`PageView`], among the
+/// pages its `pages` cell counts.
 struct PageAction {
     controller: PageController,
-    pages: usize,
+    /// The pager's own page count, which `build` writes.
+    pages: Rc<Cell<usize>>,
     /// Under reduced motion a turn lands at once.
     reduced_motion: bool,
     /// Notified when a turn becomes possible or stops being, which the
@@ -391,26 +392,20 @@ struct PageAction {
     turns_change: ChangeNotifier,
 }
 
-/// Whether `pixels` lies at the maximum extent of a range that scrolls, or
-/// past it, within the rest slop. A range no longer than the rest slop counts
-/// as one that does not scroll, so its first page stays the current one.
+/// The fractional page at `metrics` among `page_count` pages, each
+/// `viewport_fraction` of the viewport: [`ScrollMetrics::page`], and at least
+/// the last page at the end of the range ([`ScrollMetrics::at_the_end`]).
 ///
 /// Unpadded pages narrower than the viewport end their scroll range before
 /// the last page's offset (Flutter #115755). Every page whose offset lies
-/// there shares that one offset with the last page, and is the last page: a
-/// jump to it clamps to the extent, where the current page is the last.
-fn at_the_end(metrics: &ScrollMetrics, pixels: f64) -> bool {
-    metrics.max_scroll_extent - metrics.min_scroll_extent > metrics.rest_slop()
-        && pixels >= metrics.max_scroll_extent - metrics.rest_slop()
-}
-
-/// The fractional page at `metrics` among `page_count` pages, each
-/// `viewport_fraction` of the viewport: [`ScrollMetrics::page`], and at least
-/// the last page [`at_the_end`] of the range.
+/// at that end, or within half a logical pixel of it, shares the end with
+/// the last page: a jump to it rests there, where the current page is the
+/// last. A range no longer than half a logical pixel has no end, so its
+/// first page stays the current one.
 fn current_page(metrics: &ScrollMetrics, viewport_fraction: f64, page_count: Option<usize>) -> f64 {
     let page = metrics.page(viewport_fraction);
     match page_count.and_then(|count| count.checked_sub(1)) {
-        Some(last) if at_the_end(metrics, metrics.pixels) => page.max(last as f64),
+        Some(last) if metrics.at_the_end(metrics.pixels) => page.max(last as f64),
         _ => page,
     }
 }
@@ -418,7 +413,8 @@ fn current_page(metrics: &ScrollMetrics, viewport_fraction: f64, page_count: Opt
 /// The page `intent` turns to from the one `controller` shows among `pages`,
 /// if there is one.
 ///
-/// A turn back from the end of the range skips the pages [`at_the_end`] of it,
+/// A turn back from the end of the range skips the pages at that end
+/// ([`ScrollMetrics::at_the_end`]),
 /// which share the end's offset with the last page: turning to one would not
 /// move the pager.
 fn turn_target(controller: &PageController, pages: usize, intent: PageIntent) -> Option<usize> {
@@ -434,7 +430,7 @@ fn turn_target(controller: &PageController, pages: usize, intent: PageIntent) ->
             let metrics = ScrollMetrics::from(&controller.position());
             let fraction = controller.viewport_fraction();
             while target > 0
-                && at_the_end(&metrics, metrics.pixels_from_page(fraction, target as f64))
+                && metrics.at_the_end(metrics.pixels_from_page(fraction, target as f64))
             {
                 target -= 1;
             }
@@ -454,7 +450,7 @@ fn possible_turns(controller: &PageController, pages: usize) -> (bool, bool) {
 impl PageAction {
     /// The page `intent` turns to from the one showing, if there is one.
     fn target(&self, intent: PageIntent) -> Option<usize> {
-        turn_target(&self.controller, self.pages, intent)
+        turn_target(&self.controller, self.pages.get(), intent)
     }
 }
 
@@ -629,11 +625,14 @@ impl PageView {
     /// Without the padding the first page rests at the leading edge and the
     /// scroll range ends where the last page meets the trailing edge, which
     /// for pages narrower than the viewport is short of the last page's own
-    /// offset; [`PageController::page`] reports the last page there, and a
-    /// turn or a jump past that extent stops at it. At a viewport fraction of
-    /// 0.5 or below, the pages before the last whose offset lies at or past
-    /// that extent share it with the last page: they show, but never become
-    /// the current page, and a turn back from the end skips them.
+    /// offset; [`PageController::page`] reports the last page there, a
+    /// release at rest there stays, and a turn or a jump past that extent
+    /// stops at it. The pages before the last whose offset lies past that
+    /// extent, at it or within half a logical pixel of it share the end with
+    /// the last page: the pager never rests on one of them, and a turn back
+    /// from the end skips them. That takes a viewport fraction of 0.5 or
+    /// below, or one just above 0.5 where twice the fraction less one, times
+    /// the viewport, is within half a logical pixel.
     #[must_use]
     pub fn pad_ends(mut self, pad_ends: bool) -> Self {
         self.pad_ends = pad_ends;
@@ -847,13 +846,13 @@ impl PageViewState {
             // before dividing, so `round()` never yields a negative value —
             // the `.max(0.0)` here is belt-and-suspenders against a
             // negative-zero rounding artifact, not a real overflow guard.
-            let current_page = current_page(&metrics, viewport_fraction, Some(pages))
+            let page = current_page(&metrics, viewport_fraction, Some(pages))
                 .round()
                 .max(0.0) as i64;
-            if current_page != last_reported.get() {
-                last_reported.set(current_page);
+            if page != last_reported.get() {
+                last_reported.set(page);
                 if has_callback.get() {
-                    pending.borrow_mut().push_back(current_page as usize);
+                    pending.borrow_mut().push_back(page as usize);
                 }
                 // The page label assistive technology reads follows the page.
                 rebuild.schedule(RebuildReason::StateChange);
@@ -964,7 +963,7 @@ impl ViewState<PageView> for PageViewState {
         Actions::new(view.alternatives.clone().child(scrollable))
             .action(PageAction {
                 controller,
-                pages: page_count,
+                pages: Rc::clone(&self.page_count),
                 turns_change: self.turns_change.clone(),
                 reduced_motion: MediaQuery::motion_of(ctx)
                     == Some(flui_animation::MotionPolicy::Reduce),

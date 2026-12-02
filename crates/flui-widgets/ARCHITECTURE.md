@@ -2346,12 +2346,17 @@ is made), and a page shorter than a logical pixel names no page, so a release re
 is. Pages narrower than the viewport are centred at both ends by a `SliverFractionalPadding` of
 half what a page leaves (`pad_ends`, on by default), computed in layout, so a resize rebuilds
 nothing. With `pad_ends(false)` the range ends before the last page's offset (Flutter #115755),
-and at its end the current page is the last. At a fraction of 0.5 or below the pages before the
-last whose offset lies at that end share it with the last page: they show but never become the
-current page, and a turn back from the end skips them. A range no longer than the rest slop does
-not scroll. The page count is the pager's own, written by `build` and read by its listener and
-its page action; it is lent to the controller, for `PageController::page`, only while the pager is
-attached (`PageCountAttachment`), so no count outlives the pager that wrote it. The policy `Arc`
+and at its end (`ScrollMetrics::at_the_end`, within half a logical pixel on every display, so
+the controller, which reads a position with no pixel ratio, and the snap agree) the current page
+is the last and a `PageSnap` release at rest stays, for pages narrower than the viewport. The
+pages before the last whose offset lies past that end, at it or within half a logical pixel of
+it share it with the last page: the pager never rests on one, and a turn back from the end skips
+them. That takes a fraction of 0.5 or below, or one just above where
+`(2 * fraction - 1) * viewport` is within half a logical pixel. A range no longer than half a
+logical pixel has no end, and its first page stays current. The page count is the
+pager's own cell, written by `build` and read by its listener and its page action; it is lent to
+the controller, for `PageController::page`, only while the pager is attached
+(`PageCountAttachment`), so no count outlives the pager that wrote it. The policy `Arc`
 lives in `PageViewState` for the
 life of the controller. The scroll view's label is `WidgetsLocalizations::page_label` ("Page N of M" in `DefaultWidgetsLocalizations`); the
 page listener rebuilds the page view on every page change to keep it current.

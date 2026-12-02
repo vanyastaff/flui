@@ -247,16 +247,21 @@ impl LayoutBuilderRegistry {
 }
 
 impl BuildOwner {
+    /// The rebuilt scopes among `entries` whose registration still names the
+    /// same element and cell, so committing the cell records what that
+    /// element's build read.
     fn unchanged_layout_builder_registrations(
         &self,
-        scheduled: &FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)>, // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
+        entries: &FxHashMap<ElementId, (RenderId, Rc<dyn BuildDuringLayoutCell>)>, // the registry services heterogeneous build-during-layout nodes (the `owner::layout_builder` module docs list them) and needs only needs_build/has_published/commit; a generic would monomorphise the registry per payload type, so one map could not hold them all
+        rebuilt: &SlotSet<ElementId>,
     ) -> SlotSet<ElementId> {
         self.layout_builder_registry.with_entries(|registry| {
             let mut unchanged = SlotSet::new();
-            for (element, (render_id, cell)) in scheduled {
-                if registry
-                    .get(render_id)
-                    .is_some_and(|entry| entry.element == *element && Rc::ptr_eq(&entry.cell, cell))
+            for (element, (render_id, cell)) in entries {
+                if rebuilt.contains(*element)
+                    && registry.get(render_id).is_some_and(|entry| {
+                        entry.element == *element && Rc::ptr_eq(&entry.cell, cell)
+                    })
                 {
                     unchanged.insert(*element);
                 }
@@ -265,8 +270,10 @@ impl BuildOwner {
         })
     }
 
-    /// Rebuild every registered layout builder whose constraints changed, then
-    /// mark its render node for re-layout.
+    /// Rebuild every registered layout builder whose constraints changed, and
+    /// every one the widget asked to rebuild, then commit what each built from
+    /// and mark the render node of each whose constraints changed for
+    /// re-layout.
     ///
     /// Returns `true` iff at least one builder rebuilt — i.e. iff another
     /// `run_layout` pass is required before the frame may paint. Returning
@@ -473,16 +480,23 @@ impl BuildOwner {
             }
         }
 
-        let unchanged_registrations = self.unchanged_layout_builder_registrations(&scheduled);
+        // Every scope that rebuilt read its cell's published constraints,
+        // whether its cell asked for the build or the widget did (a deferred
+        // dirty scope), so each commits here: this is the one place a cell
+        // learns what its element last built from. Only a cell that asked for
+        // the build has a node to lay out again for it.
+        let unchanged_registrations =
+            self.unchanged_layout_builder_registrations(&live_entries, &rebuilt_scopes);
         pipeline.with_mut(|pipeline_owner| {
-            for (element, (render_id, cell)) in &scheduled {
-                if rebuilt_scopes.contains(*element)
-                    && unchanged_registrations.contains(*element)
+            for (element, (render_id, cell)) in &live_entries {
+                if unchanged_registrations.contains(*element)
                     && tree.contains(*element)
                     && pipeline_owner.render_tree().get(*render_id).is_some()
                 {
                     cell.commit();
-                    pipeline_owner.mark_needs_layout(*render_id);
+                    if scheduled.contains_key(element) {
+                        pipeline_owner.mark_needs_layout(*render_id);
+                    }
                 }
             }
         });

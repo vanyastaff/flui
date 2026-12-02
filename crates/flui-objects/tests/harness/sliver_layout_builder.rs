@@ -256,6 +256,29 @@ pub(super) fn harness_sliver_fractional_padding_pads_by_the_viewport_fraction() 
         "an unbounded viewport pads nothing"
     );
 
+    // A fraction whose inset is finite but whose two insets together are
+    // not pads nothing, rather than publishing an infinite extent.
+    let overflowing = RenderTester::mount(viewport_at(
+        AxisDirection::TopToBottom,
+        ScrollPosition::fixed(0.0),
+        sliver_node(
+            RenderSliverFractionalPadding::try_new(1e306)
+                .expect("a finite nonnegative fraction is valid"),
+        )
+        .label("padding")
+        .child(adapted_box(AxisDirection::TopToBottom, CONTENT)),
+    ))
+    .with_size(viewport_size(AxisDirection::TopToBottom, MAIN, CROSS))
+    .run_layout();
+    assert!((MAIN * 1e306).is_finite(), "premise: one inset is finite");
+    assert_eq!(
+        overflowing
+            .sliver_geometry(overflowing.id("padding"))
+            .scroll_extent,
+        CONTENT,
+        "two insets that overflow pad nothing"
+    );
+
     for refused in [-0.1, f64::NAN, f64::INFINITY] {
         assert!(
             RenderSliverFractionalPadding::try_new(refused).is_err(),

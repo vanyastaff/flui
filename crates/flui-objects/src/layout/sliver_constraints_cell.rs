@@ -127,9 +127,10 @@ impl SliverConstraintsCell {
     }
 
     /// Sets what the builder is built from, for a widget rebuilt with the
-    /// other constructor. The element rebuilds with the new builder in that
-    /// same build, so this schedules nothing; the next
-    /// [`publish`](Self::publish) compares by `input`.
+    /// other constructor. The element's rebuild with the new builder runs in
+    /// `service_layout_builders`, after this frame's layout has published, so
+    /// this schedules nothing; the next [`publish`](Self::publish) compares by
+    /// `input`.
     pub fn set_input(&self, input: SliverBuildInput) {
         let mut state = self.state.get();
         state.input = input;
