@@ -308,9 +308,11 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`src/scenario/capture.rs`), and the diagnosis names it or says why it wrote none
   (`StepCapture`); the connection writes it through its one hook,
   `Connection::write_frame_capture`, which a connection with no frame in process answers
-  `NoFrame`. Writing a capture runs no code of the application's
+  `NoFrame`; a parted recomputation writes the two captures it took
   (`two_tests_and_two_testers_write_apart`, `every_raising_verb_leaves_a_capture`,
-  `a_run_with_no_place_writes_nothing`). The
+  `a_run_with_no_place_writes_nothing`). Writing a capture runs no owner turn and no code of the
+  application's, and runs contained after the failure is built, so a write that panics is the
+  outcome `StepCapture::Panicked` (`a_failure_writes_the_frame_as_it_stands`). The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
 - **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`

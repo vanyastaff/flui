@@ -91,29 +91,29 @@ impl SingleChildLayoutDelegate for Shift {
 
 /// What a row of the planted-change table changes of [`panel`].
 #[derive(Clone, Copy, Default, PartialEq)]
-struct Planted {
+pub(crate) struct Planted {
     /// A view that only builds its child stands around the text.
-    wrapped: bool,
+    pub(crate) wrapped: bool,
     /// The text sits in a `Center` in place of a `Padding`.
-    centered: bool,
+    pub(crate) centered: bool,
     /// The padding around the text.
-    padding: f64,
+    pub(crate) padding: f64,
     /// The colour of the box in the repaint boundary.
-    tint: u8,
+    pub(crate) tint: u8,
     /// The text is bold.
-    bold: bool,
+    pub(crate) bold: bool,
     /// The text casts a shadow.
-    shadowed: bool,
+    pub(crate) shadowed: bool,
     /// How far a layout delegate shifts a box that paints into the window's own boundary.
-    nudge: f64,
+    pub(crate) nudge: f64,
     /// How far the layout delegate shifts the repaint boundary.
-    shift: f64,
+    pub(crate) shift: f64,
     /// The shade the painter stamps.
-    shade: u8,
+    pub(crate) shade: u8,
     /// How much more of a row the first of two expanded boxes takes than the second.
-    share: i32,
+    pub(crate) share: i32,
     /// The label the stamped image is announced by.
-    label: &'static str,
+    pub(crate) label: &'static str,
 }
 
 /// Builds its child and nothing else.
@@ -260,11 +260,11 @@ fn a_window_without_semantics_holds_no_semantics_record() {
 
 /// Shows [`panel`] as a signal the test holds says to.
 #[derive(Clone, StatefulView)]
-struct Live {
-    planted: SharedSignal<Planted>,
+pub(crate) struct Live {
+    pub(crate) planted: SharedSignal<Planted>,
 }
 
-struct LiveState {
+pub(crate) struct LiveState {
     planted: SharedSignal<Planted>,
 }
 

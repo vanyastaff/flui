@@ -36,8 +36,9 @@ where
     /// frame computed whole after it, whether the comparison held or parted.
     ///
     /// A recomputation that parts writes both captures it compared (ADR-0406 §2): the settled
-    /// frame's as the step's, the recomputed one's beside it at `<step>.recomputed/`. Both
-    /// headers name the recomputation's step, though each is taken after a settle of its own.
+    /// frame's as the step's, named in the diagnosis, the recomputed one's beside it at
+    /// `<step>.recomputed/`, named in [`TestError::Stale`]. Both headers name the
+    /// recomputation's step, though each is taken after a settle of its own.
     #[track_caller]
     pub fn recompute(&mut self) -> Recomputation {
         match self.recompute_step(Location::caller()) {
@@ -51,8 +52,11 @@ where
                 // The settled capture is the step's; the recomputed one is beside it.
                 let written = self.write_taken(step, "", &settled);
                 let beside = self.write_taken(step, ".recomputed", &recomputed);
-                if let StepCapture::Refused { .. } = beside {
-                    tracing::warn!(step, capture = %beside, "the recomputed capture");
+                if let TestError::Stale {
+                    recomputed_capture, ..
+                } = &mut error
+                {
+                    *recomputed_capture = Some(beside);
                 }
                 error.diagnosis_mut().capture = Some(written);
                 error.raise()
@@ -117,6 +121,7 @@ where
             return Err(Refused::Parted {
                 error: TestError::Stale {
                     divergences: Box::new(parted),
+                    recomputed_capture: None,
                     diagnosis: Box::new(self.diagnosis(&step, Vec::new(), Vec::new())),
                 },
                 settled: Box::new(settled),
@@ -129,7 +134,8 @@ where
         })
     }
 
-    /// Write `capture`, taken earlier in `step`, to the step's directory, `suffix` appended.
+    /// Write `capture`, taken earlier in `step`, to the step's directory, `suffix` appended,
+    /// contained as the step's own capture is.
     fn write_taken(&self, step: u64, suffix: &str, capture: &FrameCapture) -> StepCapture {
         let path = match self.capture_directory(step, suffix) {
             Ok(path) => path,
@@ -137,13 +143,13 @@ where
         };
         #[cfg(not(target_arch = "wasm32"))]
         {
-            match capture.write(&path) {
+            crate::scenario::capture::contained(path, |path| match capture.write(&path) {
                 Ok(()) => StepCapture::Written { path },
                 Err(error) => StepCapture::Refused {
                     path,
                     reason: error.to_string(),
                 },
-            }
+            })
         }
         #[cfg(target_arch = "wasm32")]
         {

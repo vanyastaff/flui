@@ -224,7 +224,8 @@ impl<C: Target> Tester<C> {
 
     /// Raise `error` at the caller, the capture of its step's frame written first and named in
     /// its diagnosis (ADR-0406 §2): the panicking form of every verb ends here, so the thread is
-    /// not unwinding while the frame is read.
+    /// not unwinding while the frame is read. The write runs contained, so the failure raised is
+    /// `error` whatever the write does.
     #[track_caller]
     pub(crate) fn raise(&mut self, mut error: TestError) -> ! {
         let step = error.diagnosis().step;
@@ -242,8 +243,9 @@ impl<C: Target> Tester<C> {
     }
 
     /// Write the capture of the window's frame as the capture of `step`, through the
-    /// connection's hook. Writing it runs no code of the application's, so a raise that writes
-    /// first commits the same failure as one that does not.
+    /// connection's hook. Writing it runs no owner turn and no code of the application's, and a
+    /// panic in it is the outcome [`StepCapture::Panicked`], so a raise that writes first
+    /// commits the same failure as one that does not.
     pub(crate) fn write_capture(&mut self, step: u64) -> StepCapture {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -822,8 +824,8 @@ impl<C: Connection> Tester<C> {
         let _running = self.report.guard(step.verb, step.caller);
         let result = body(&mut Checks { tester: self });
         if self.report.has_soft() {
-            // The frame at the end of the body, which the soft failures were read in, written
-            // while the report still holds them.
+            // The frame at the end of the body (ADR-0406 §2), later than a soft failure the body
+            // acted after, written while the report still holds them.
             let capture = self.write_capture(step.number);
             let soft = self.report.take_soft();
             let message = format!(
@@ -1320,7 +1322,7 @@ mod tests {
 
     use super::super::find;
     use super::super::headless::Headless;
-    use super::super::testing::{FramelessConnection, RecordingConnection};
+    use super::super::testing::{FramelessConnection, PanickingCapture, RecordingConnection};
     use super::super::window::TestWindow;
     use super::{CaptureSite, StepCapture, TestError, Tester};
 
@@ -1383,5 +1385,42 @@ mod tests {
             "nothing was written"
         );
         t.finish();
+    }
+
+    /// A capture whose write panics is the outcome `Panicked`, named in the diagnosis, and the
+    /// step raises its own failure: the write runs contained after the failure is built.
+    ///
+    /// Fails if the write's panic replaces the verb's, or if the diagnosis calls the capture
+    /// written.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_write_that_panics_leaves_the_failure_raised() {
+        use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
+
+        let root = tempfile::tempdir().expect("a scratch directory");
+        let mut first = FirstPanic::new();
+        let returned = first.contain(|| {
+            let connection = Headless::mount(Text::new("Hello"), &TestWindow::default());
+            let window = connection.window_id();
+            let mut t = Tester::over(PanickingCapture::new(connection), window);
+            t.capture = CaptureSite::under(root.path());
+            t.tap(&find::text("Absent"));
+        });
+        assert!(returned.is_none(), "the tap raised");
+        let payload = first.into_payload().expect("a raise is a panic");
+        let message = payload_text(payload.as_ref())
+            .expect("a raise panics with its message")
+            .to_owned();
+        discard_payload(payload);
+        assert!(message.contains("nothing matches"), "{message}");
+        let line = message
+            .lines()
+            .find_map(|line| line.strip_prefix("The frame's capture: "))
+            .unwrap_or_else(|| panic!("no capture line in {message:?}"));
+        assert!(
+            line.starts_with("not written to ")
+                && line.ends_with(": the write panicked: the capture hook failed"),
+            "{line}"
+        );
     }
 }

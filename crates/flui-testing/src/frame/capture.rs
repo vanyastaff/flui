@@ -210,8 +210,9 @@ impl<S> Headless<S> {
             return capture;
         };
         let window = host.window().state();
-        // Lending the frame asked for every frame owed, so this gathers the list and asks
-        // nothing more of the application.
+        // `unsettled` asks each window for the frame its presentation owes, as the next turn
+        // would: the headless window records the request that turn makes, asking again with
+        // nothing changed asks nothing, and no code of the application's runs.
         capture.header = CaptureHeader {
             size: window.content_size.get(),
             scale: window.metrics.map(WindowMetrics::scale),

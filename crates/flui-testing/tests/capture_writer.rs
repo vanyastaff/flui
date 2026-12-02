@@ -3,9 +3,10 @@
 //! the diagnosis, or says why it wrote none.
 //!
 //! The root is the variable `FLUI_TEST_CAPTURE`, which a test cannot set for itself while other
-//! tests run beside it. So each test that raises runs twice: in the suite, where the variable is
-//! not set and the diagnosis says so, and as the child of a test below that runs this binary
-//! again with the variable set, filtered to that one test, and reads what it wrote.
+//! tests run beside it. So each test that raises runs twice: in the suite, where the diagnosis
+//! says what the environment the suite runs in gives (no root, or a root the run names), and as
+//! the child of a test below that runs this binary again with the variable set and `CHILD`
+//! marking it, filtered to that one test, and reads what it wrote.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -17,9 +18,11 @@ use flui_protocol::client::{Connection as _, EndChecks};
 use flui_protocol::input::{ActionSequence, Direction};
 use flui_testing::frame::{FrameCapture, Seam};
 use flui_testing::scenario::gesture::{Gesture, Keys};
-use flui_testing::scenario::{TestWindow, Tester, find, matcher::exists};
+use flui_testing::scenario::{TestError, TestWindow, Tester, find, matcher::exists};
+use flui_testing::widgets::SharedSignal;
 use flui_widgets::{Center, Column, Text};
 
+use crate::frame_capture::{Live, Planted as Panel};
 use crate::recompute::{Planted, another_label};
 
 /// The package and the name of this test binary, without the hash cargo appends.
@@ -32,11 +35,28 @@ const OFF: &str = "none: set FLUI_TEST_CAPTURE to a directory to write one";
 /// The capture line of a diagnosis whose connection reads no frame.
 const NO_FRAME: &str = "none: the connection reads no frame in process";
 
-/// The root a parent test set for this run, if any: an empty variable names none.
+/// The capture line of a run with no test name to write under.
+const NO_TEST: &str =
+    "none: the test runs on a thread the test harness did not name, so it has no directory";
+
+/// The capture line of a run with no package to write under.
+const NO_PACKAGE: &str =
+    "none: CARGO_PKG_NAME names no package to write under; run the test through cargo";
+
+/// The variable [`run_child`] sets, so a child tells itself from a suite that runs with a root
+/// of its own.
+const CHILD: &str = "FLUI_CAPTURE_WRITER_CHILD";
+
+/// The root this run writes under, if any: an empty variable names none.
 fn root() -> Option<PathBuf> {
     std::env::var_os("FLUI_TEST_CAPTURE")
         .filter(|root| !root.is_empty())
         .map(PathBuf::from)
+}
+
+/// Whether this run is a child [`run_child`] started.
+fn child() -> bool {
+    std::env::var_os(CHILD).is_some()
 }
 
 /// The message `step` raised with: the step runs contained, the payload read and discarded.
@@ -126,8 +146,9 @@ fn assert_written(message: &str, test: &str, tester: u32) {
     );
 }
 
-/// Run this binary's test `test` alone, in `directory`, with `root` as the captures' root.
-fn run_child(test: &str, root: &Path, directory: &Path, package: bool) {
+/// Run this binary's test `test` alone, in `directory`, with `root` as the captures' root and
+/// `package` as the package's name, or none.
+fn run_child(test: &str, root: &Path, directory: &Path, package: Option<&str>) {
     let mut child = Command::new(std::env::current_exe().expect("the test binary has a path"));
     child
         .args([
@@ -136,12 +157,12 @@ fn run_child(test: &str, root: &Path, directory: &Path, package: bool) {
             "--test-threads=1",
         ])
         .current_dir(directory)
-        .env("FLUI_TEST_CAPTURE", root);
-    if package {
-        child.env("CARGO_PKG_NAME", PACKAGE);
-    } else {
-        child.env_remove("CARGO_PKG_NAME");
-    }
+        .env("FLUI_TEST_CAPTURE", root)
+        .env(CHILD, "1");
+    match package {
+        Some(package) => child.env("CARGO_PKG_NAME", package),
+        None => child.env_remove("CARGO_PKG_NAME"),
+    };
     let output = child.output().expect("the test binary runs");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
@@ -154,7 +175,7 @@ fn run_child(test: &str, root: &Path, directory: &Path, package: bool) {
 /// [`run_child`] with the package set, in a scratch directory.
 fn run_with_root(test: &str, root: &Path) {
     let directory = tempfile::tempdir().expect("a scratch directory");
-    run_child(test, root, directory.path(), true);
+    run_child(test, root, directory.path(), Some(PACKAGE));
 }
 
 /// A verb, a call of its panicking form that raises, on a tester [`hello`] or [`ended`] made,
@@ -264,6 +285,33 @@ fn every_raising_verb_leaves_a_capture() {
             },
             ended: true,
         },
+        Raising {
+            verb: "find_all",
+            raise: |t| drop(t.find_all(&find::text("Hello").all())),
+            ended: true,
+        },
+        Raising {
+            verb: "snapshot",
+            raise: |t| drop(t.snapshot()),
+            ended: true,
+        },
+        Raising {
+            verb: "wait_settled",
+            raise: |t| {
+                let _settled = t.wait_settled();
+            },
+            ended: true,
+        },
+        Raising {
+            verb: "settle",
+            raise: |t| drop(t.settle()),
+            ended: true,
+        },
+        Raising {
+            verb: "recompute",
+            raise: |t| drop(t.recompute()),
+            ended: true,
+        },
     ];
     let mut tester = 0;
     for Raising {
@@ -298,26 +346,43 @@ fn two_testers_of_a_test_write_apart() {
     }
 }
 
+/// The line of `message` that says what became of a parted recomputation's second capture.
+fn recomputed_line(message: &str) -> &str {
+    message
+        .lines()
+        .find_map(|line| line.strip_prefix("The recomputed frame's capture: "))
+        .unwrap_or_else(|| panic!("no recomputed capture line in {message:?}"))
+}
+
 /// A recomputation that parts writes both captures it compared: the settled frame's as its
 /// step's, the recomputed one's beside it, each with the label it announced and each header
-/// naming the recomputation's step.
+/// naming the recomputation's step. A second tester whose `.recomputed` directory is taken by
+/// a file writes the settled capture and names the refusal of the other.
 ///
-/// Fails if only one capture is written, if the two are the same frame's, or if a header names
-/// a step its directory does not.
+/// Fails if only one capture is written, if the two are the same frame's, if a header names a
+/// step its directory does not, or if a refused second capture is reported nowhere.
 #[test]
 fn a_parted_recomputation_writes_both_captures() {
-    let Planted { view, turn } = another_label();
-    let message = raised(|| {
-        let mut t = Tester::mount(Column::new((view, Text::new("Hello"))));
-        drop(t.settle());
-        turn();
-        drop(t.recompute());
-    });
+    let test = "a_parted_recomputation_writes_both_captures";
+    let part = |taken: Option<&dyn Fn()>| {
+        let Planted { view, turn } = another_label();
+        raised(|| {
+            let mut t = Tester::mount(Column::new((view, Text::new("Hello"))));
+            drop(t.settle());
+            turn();
+            if let Some(take) = taken {
+                take();
+            }
+            drop(t.recompute());
+        })
+    };
+    let message = part(None);
     let Some(root) = root() else {
         assert_eq!(capture_line(&message), OFF);
+        assert_eq!(recomputed_line(&message), OFF);
         return;
     };
-    let tester = test_directory(&root, "a_parted_recomputation_writes_both_captures").join("1");
+    let tester = test_directory(&root, test).join("1");
     let steps = entries(&tester);
     let [settled, recomputed] = steps.as_slice() else {
         panic!("the recomputation wrote {steps:?}, two captures expected");
@@ -340,24 +405,123 @@ fn a_parted_recomputation_writes_both_captures() {
     };
     assert!(announced(&settled_capture).contains("first"));
     assert!(announced(&recomputed_capture).contains("second"));
+    assert_eq!(
+        recomputed_line(&message),
+        format!("written to {}", tester.join(recomputed).display())
+    );
+
+    let second = test_directory(&root, test).join("2");
+    let taken = second.join(recomputed);
+    let take = || {
+        fs::create_dir_all(&second).expect("the second tester's directory");
+        fs::write(&taken, "not a directory").expect("a file where the second capture goes");
+    };
+    let message = part(Some(&take));
+    assert_eq!(
+        capture_line(&message),
+        format!("written to {}", second.join(settled).display())
+    );
+    let line = recomputed_line(&message);
+    assert!(
+        line.starts_with(&format!("not written to {}: ", taken.display())),
+        "{line}"
+    );
 }
 
-/// A tester on a thread the test harness did not name has no directory, and says so.
+/// A tester on a thread the test harness did not name for a test has no directory, and says
+/// so: an unnamed thread, one named `main` as the process's main thread is, and one whose name
+/// is no plain component of a path.
 ///
-/// Fails if it writes under a name it made up, or under the test that spawned the thread.
+/// Fails if it writes under a name it made up, under the test that spawned the thread, or under
+/// a directory a thread's name climbs to.
 #[test]
-fn a_tester_on_an_unnamed_thread_writes_nothing() {
-    let message = std::thread::spawn(|| raised(|| hello().tap(&find::text("Absent"))))
-        .join()
-        .expect("the thread returns the message");
-    let expected = match root() {
-        Some(_) => {
-            "none: the test runs on a thread the test harness did not name, so it has no \
-             directory"
+fn a_tester_off_a_test_thread_writes_nothing() {
+    for name in [None, Some("main"), Some(".."), Some("a/b")] {
+        let mut thread = std::thread::Builder::new();
+        if let Some(name) = name {
+            thread = thread.name(name.to_owned());
         }
-        None => OFF,
+        let message = thread
+            .spawn(|| raised(|| hello().tap(&find::text("Absent"))))
+            .expect("the thread starts")
+            .join()
+            .expect("the thread returns the message");
+        let expected = if root().is_some() { NO_TEST } else { OFF };
+        assert_eq!(capture_line(&message), expected, "{name:?}");
+    }
+}
+
+/// A failure's capture reads the frame as it stands: a `checks` whose body writes a signal after
+/// its soft failure writes the frame the signal has not reached, and its header says the window
+/// still owes a frame.
+///
+/// Fails if writing the capture pumps, which would build and present the frame the signal owes
+/// and call the window settled.
+#[test]
+fn a_failure_writes_the_frame_as_it_stands() {
+    let test = "a_failure_writes_the_frame_as_it_stands";
+    let path = root().map(|root| test_directory(&root, test).join("1").join("2"));
+    let planted = SharedSignal::new(Panel::default());
+    let message = raised(|| {
+        let mut t = Tester::mount_in(
+            Live {
+                planted: planted.clone(),
+            },
+            TestWindow::default(),
+        );
+        t.pump();
+        t.checks(|checks| {
+            checks.expect(&find::text("Absent"), exists());
+            planted.set(Panel {
+                padding: 6.0,
+                ..Panel::default()
+            });
+        });
+    });
+    let Some(path) = path else {
+        assert_eq!(capture_line(&message), OFF);
+        return;
     };
-    assert_eq!(capture_line(&message), expected);
+    assert_eq!(
+        capture_line(&message),
+        format!("written to {}", path.display())
+    );
+    let capture = FrameCapture::try_read(&path).expect("the capture reads back");
+    assert_eq!(capture.taken_on().step, 2, "the header names the checks");
+    assert!(
+        !capture.taken_on().settled,
+        "the written signal still owes the window a frame"
+    );
+}
+
+/// A `try_` form's error writes no capture, since the test may expect it: neither a missing
+/// target's nor a parted recomputation's, and the error's diagnosis names none.
+///
+/// Fails if a `try_` error leaves a directory under the root or a capture in its diagnosis.
+#[test]
+fn a_try_form_writes_no_capture() {
+    let mut t = hello();
+    let missing = t
+        .try_tap(&find::text("Absent"))
+        .expect_err("nothing matches the text");
+    assert_eq!(missing.diagnosis().capture, None);
+    let Planted { view, turn } = another_label();
+    let mut t = Tester::mount(Column::new((view, Text::new("Hello"))));
+    drop(t.settle());
+    turn();
+    let parted = t.try_recompute().expect_err("the recomputation parts");
+    let TestError::Stale {
+        recomputed_capture, ..
+    } = &parted
+    else {
+        panic!("a stale result is refused as stale: {parted}");
+    };
+    assert_eq!(*recomputed_capture, None);
+    assert_eq!(parted.diagnosis().capture, None);
+    if let Some(root) = root() {
+        let test = test_directory(&root, "a_try_form_writes_no_capture");
+        assert!(!test.exists(), "{} was written", test.display());
+    }
 }
 
 /// A step directory the writer cannot use is named with the refusal, and the next tester still
@@ -448,43 +612,45 @@ fn only_the_step_that_raises_writes() {
     }
 }
 
-/// A root the run cannot write under is named with the refusal: here the root is a file, so
-/// the first tester cannot remove an earlier run's captures under it. Run in the suite, it
-/// raises with the variable unset.
+/// When the first tester cannot empty the test's directory, every tester of the test is refused
+/// with that reason, so none writes beside an earlier run: the child runs under a root that is
+/// a file, which no directory can be emptied under. In the suite, both testers write as the
+/// environment gives.
 ///
-/// Fails if a refused capture is reported written.
+/// Fails if a refused capture is reported written, or if a later tester of the test writes.
 #[test]
-fn a_root_that_is_a_file_is_refused() {
-    let message = raised(|| hello().tap(&find::text("Absent")));
-    let Some(root) = root() else {
-        assert_eq!(capture_line(&message), OFF);
-        return;
-    };
-    let test = test_directory(&root, "a_root_that_is_a_file_is_refused");
-    let line = capture_line(&message);
-    assert!(
-        line.starts_with(&format!(
-            "not written to {}: an earlier run's captures could not be removed",
-            test.display()
-        )),
-        "{line}"
-    );
+fn a_refused_emptying_refuses_every_tester_of_the_test() {
+    let test = "a_refused_emptying_refuses_every_tester_of_the_test";
+    for tester in 1..=2 {
+        let message = raised(|| hello().tap(&find::text("Absent")));
+        let Some(root) = root().filter(|_| child()) else {
+            assert_written(&message, test, tester);
+            continue;
+        };
+        let line = capture_line(&message);
+        assert!(
+            line.starts_with(&format!(
+                "not written to {}: an earlier run's captures could not be removed",
+                test_directory(&root, test).display()
+            )),
+            "tester {tester}: {line}"
+        );
+    }
 }
 
-/// A run with no package name, outside cargo, has no directory, and says so.
+/// A run with no package name, outside cargo, or one that is no plain component of a path, has
+/// no directory, and says so: the child runs with none or with `..`. In the suite, it writes as
+/// the environment gives.
 ///
-/// Fails if it writes under a package it made up.
+/// Fails if it writes under a package it made up, or above the root.
 #[test]
 fn a_run_with_no_package_writes_nothing() {
     let message = raised(|| hello().tap(&find::text("Absent")));
-    let expected = match (root(), std::env::var_os("CARGO_PKG_NAME")) {
-        (Some(_), None) => {
-            "none: CARGO_PKG_NAME names no package to write under; run the test through cargo"
-        }
-        (Some(_), Some(_)) => panic!("the parent runs this test with no package"),
-        (None, _) => OFF,
-    };
-    assert_eq!(capture_line(&message), expected);
+    if child() {
+        assert_eq!(capture_line(&message), NO_PACKAGE);
+    } else {
+        assert_written(&message, "a_run_with_no_package_writes_nothing", 1);
+    }
 }
 
 /// Run with a root, the tests write under their own names, each of their testers under its
@@ -503,7 +669,9 @@ fn two_tests_and_two_testers_write_apart() {
         "every_raising_verb_leaves_a_capture",
         "two_testers_of_a_test_write_apart",
         "a_parted_recomputation_writes_both_captures",
-        "a_tester_on_an_unnamed_thread_writes_nothing",
+        "a_tester_off_a_test_thread_writes_nothing",
+        "a_failure_writes_the_frame_as_it_stands",
+        "a_try_form_writes_no_capture",
         "a_step_directory_the_writer_cannot_use_is_refused",
         "only_the_step_that_raises_writes",
     ] {
@@ -514,13 +682,14 @@ fn two_tests_and_two_testers_write_apart() {
     assert_eq!(
         entries(&root.path().join(PACKAGE).join(BINARY)),
         [
+            "capture_writer.a_failure_writes_the_frame_as_it_stands",
             "capture_writer.a_parted_recomputation_writes_both_captures",
             "capture_writer.a_step_directory_the_writer_cannot_use_is_refused",
             "capture_writer.every_raising_verb_leaves_a_capture",
             "capture_writer.only_the_step_that_raises_writes",
             "capture_writer.two_testers_of_a_test_write_apart",
         ],
-        "the unnamed thread wrote nothing"
+        "the threads off a test thread and the `try_` forms wrote nothing"
     );
     assert_eq!(
         entries(&test_directory(
@@ -532,9 +701,9 @@ fn two_tests_and_two_testers_write_apart() {
     );
 }
 
-/// A root that is a file, an empty root and a run with no package each write nothing, and the
-/// child that runs under each says why: an empty variable is no root, so nothing lands in the
-/// directory the run is in.
+/// A root that is a file, an empty root, a run with no package and one whose package is `..`
+/// each write nothing, and the child that runs under each says why: an empty variable is no
+/// root, so nothing lands in the directory the run is in.
 ///
 /// Fails if a capture is written where the run has no place for it.
 #[test]
@@ -542,24 +711,32 @@ fn a_run_with_no_place_writes_nothing() {
     let scratch = tempfile::tempdir().expect("a scratch directory");
     let file = scratch.path().join("root");
     fs::write(&file, "not a directory").expect("a file for a root");
-    run_with_root("a_root_that_is_a_file_is_refused", &file);
+    run_with_root("a_refused_emptying_refuses_every_tester_of_the_test", &file);
     let empty = tempfile::tempdir().expect("a scratch directory");
     run_child(
         "two_testers_of_a_test_write_apart",
         Path::new(""),
         empty.path(),
-        true,
+        Some(PACKAGE),
     );
     assert!(
         entries(empty.path()).is_empty(),
         "an empty root writes nothing where the run is"
     );
-    let root = tempfile::tempdir().expect("a scratch directory");
-    run_child(
-        "a_run_with_no_package_writes_nothing",
-        root.path(),
-        scratch.path(),
-        false,
-    );
-    assert!(entries(root.path()).is_empty(), "no package, no directory");
+    let nested = tempfile::tempdir().expect("a scratch directory");
+    let root = nested.path().join("root");
+    fs::create_dir(&root).expect("a root under the scratch directory");
+    for package in [None, Some("..")] {
+        run_child(
+            "a_run_with_no_package_writes_nothing",
+            &root,
+            scratch.path(),
+            package,
+        );
+        assert!(
+            entries(&root).is_empty(),
+            "{package:?}: no package, no directory"
+        );
+    }
+    assert_eq!(entries(nested.path()), ["root"], "nothing above the root");
 }

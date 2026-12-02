@@ -32,7 +32,7 @@
 //! t.expect(&find::text("Hello"), exists());
 //! ```
 
-mod capture;
+pub(crate) mod capture;
 mod clock;
 mod error;
 pub mod find;

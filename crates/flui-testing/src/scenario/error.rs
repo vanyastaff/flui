@@ -123,6 +123,11 @@ pub enum TestError {
         /// The seams the two captures part at, each with its first line that differs: `ours` is
         /// the settled frame's, `theirs` the recomputed one's.
         divergences: Box<crate::seam::Divergences>,
+        /// What became of the recomputed frame's capture, written beside the step's at
+        /// `<step>.recomputed/` (ADR-0406 §2): `None` from
+        /// [`Tester::try_recompute`](super::Tester::try_recompute), which writes none. The
+        /// settled frame's is the diagnosis's.
+        recomputed_capture: Option<StepCapture>,
         /// The step.
         diagnosis: Box<Diagnosis>,
     },
@@ -260,10 +265,17 @@ impl TestError {
                     "the agent did not answer that it released its input"
                 }
             ),
-            Self::Stale { divergences, .. } => {
+            Self::Stale {
+                divergences,
+                recomputed_capture,
+                ..
+            } => {
                 f.write_str("the frame computed whole parts from the settled frame")?;
                 for parted in &divergences.blamed {
                     write!(f, "\n{parted}")?;
+                }
+                if let Some(capture) = recomputed_capture {
+                    write!(f, "\nThe recomputed frame's capture: {capture}")?;
                 }
                 Ok(())
             }

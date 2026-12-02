@@ -5,15 +5,18 @@
 //!   (`CARGO_PKG_NAME`), so two packages' test binaries of one name write apart;
 //! - `<binary>` is the running test binary's name without the hash cargo appends;
 //! - `<test>` is the running test's name, the name of the thread the test harness runs it on,
-//!   with `::` replaced by `.`;
+//!   with `::` replaced by `.`; the process's main thread, which a doctest or a
+//!   `harness = false` target runs on, names no test;
 //! - `<tester>` counts the testers the test mounted, from 1, and the first of them empties
 //!   `<root>/<package>/<binary>/<test>/` when it is mounted, so that directory holds one run of
-//!   the test;
+//!   the test; when it cannot, every tester of the test is refused with its reason;
 //! - `<step>` is the step of the tester's journal.
 //!
 //! Each of the names is taken only when it is one plain component of a path, so the directory a
 //! first tester empties is always under the root. The panicking form of a verb writes its step's
-//! capture before it raises; a `try_` form's error writes none, since the test may expect it.
+//! capture before it raises, contained, so a write that panics is an outcome and the verb's
+//! failure is still the one raised; a `try_` form's error writes none, since the test may expect
+//! it.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -44,6 +47,14 @@ pub enum StepCapture {
         /// What the directory or the file system refused.
         reason: String,
     },
+    /// Writing the capture to `path` panicked: the panic was contained, and the step raises
+    /// its own failure.
+    Panicked {
+        /// The step's directory.
+        path: PathBuf,
+        /// The panic's message, or that it had none.
+        reason: String,
+    },
 }
 
 /// Which name of a capture's path the run does not have.
@@ -55,8 +66,8 @@ pub enum MissingName {
     Package,
     /// The running executable has no name that reads as text.
     Binary,
-    /// The tester runs on a thread the test harness did not name for a test, or whose name is
-    /// no plain path component.
+    /// The tester runs on a thread the test harness did not name for a test (the process's
+    /// main thread among them), or whose name is no plain path component.
     Test,
 }
 
@@ -80,12 +91,19 @@ impl fmt::Display for StepCapture {
             Self::Refused { path, reason } => {
                 write!(f, "not written to {}: {reason}", path.display())
             }
+            Self::Panicked { path, reason } => {
+                write!(
+                    f,
+                    "not written to {}: the write panicked: {reason}",
+                    path.display()
+                )
+            }
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use self::files::CaptureSite;
+pub(crate) use self::files::{CaptureSite, contained};
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) use self::wasm::CaptureSite;
@@ -113,11 +131,13 @@ mod wasm {
 
 #[cfg(not(target_arch = "wasm32"))]
 mod files {
+    use std::cell::RefCell;
     use std::io;
     use std::num::NonZeroU32;
     use std::path::{Component, Path, PathBuf};
 
     use flui_foundation::IdMint;
+    use flui_foundation::panic::{FirstPanic, discard_payload, payload_text};
     use flui_protocol::client::FrameCaptureWrite;
 
     use super::{MissingName, StepCapture};
@@ -130,6 +150,9 @@ mod files {
         /// The numbers of the testers this thread mounts, from 1. The harness runs each test on
         /// a thread of its own, so a test's first tester is 1.
         static TESTERS: IdMint<NonZeroU32> = const { IdMint::new() };
+        /// The test's directory as its first tester left it: emptied, or why it could not be,
+        /// which every later tester of the test is refused with.
+        static TEST: RefCell<Option<Result<PathBuf, StepCapture>>> = const { RefCell::new(None) };
     }
 
     /// A tester's place for captures, fixed when it is mounted.
@@ -173,7 +196,7 @@ mod files {
                 Ok(path) => path,
                 Err(refusal) => return refusal,
             };
-            match connection.write_capture(step, &path) {
+            contained(path, |path| match connection.write_capture(step, &path) {
                 FrameCaptureWrite::Written => StepCapture::Written { path },
                 FrameCaptureWrite::NoFrame => StepCapture::NoFrame,
                 FrameCaptureWrite::Refused(reason) => StepCapture::Refused { path, reason },
@@ -181,8 +204,31 @@ mod files {
                     path,
                     reason: format!("the connection answered {other:?}"),
                 },
-            }
+            })
         }
+    }
+
+    /// Run `write` of the capture at `path` contained: a panic in it (the connection's hook, a
+    /// node's description, the file system's error text) is the outcome
+    /// [`StepCapture::Panicked`], its payload discarded, so the step that writes still raises
+    /// its own failure.
+    pub(crate) fn contained(
+        path: PathBuf,
+        write: impl FnOnce(PathBuf) -> StepCapture,
+    ) -> StepCapture {
+        let mut first = FirstPanic::new();
+        let at = path.clone();
+        if let Some(outcome) = first.contain(move || write(path)) {
+            return outcome;
+        }
+        let payload = first
+            .into_payload()
+            .expect("BUG: a contained run that returned nothing panicked");
+        let reason = payload_text(payload.as_ref())
+            .unwrap_or("a payload with no text")
+            .to_owned();
+        discard_payload(payload);
+        StepCapture::Panicked { path: at, reason }
     }
 
     /// The directory under `root` of a tester the running test mounts now, counted in its test;
@@ -198,16 +244,26 @@ mod files {
             .with(IdMint::next)
             .expect("BUG: a test mounts fewer than u32::MAX testers");
         let test = root.join(package).join(binary).join(test);
-        if tester.get() == 1
-            && let Err(error) = std::fs::remove_dir_all(&test)
-            && error.kind() != io::ErrorKind::NotFound
-        {
-            return Err(StepCapture::Refused {
+        let emptied = TEST.with_borrow_mut(|emptied| {
+            if tester.get() == 1 {
+                *emptied = Some(empty(test));
+            }
+            emptied
+                .clone()
+                .expect("BUG: a test's first tester empties its directory before any other mounts")
+        })?;
+        Ok(emptied.join(tester.to_string()))
+    }
+
+    /// Empty `test`, the directory of the running test, of what an earlier run left.
+    fn empty(test: PathBuf) -> Result<PathBuf, StepCapture> {
+        match std::fs::remove_dir_all(&test) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(StepCapture::Refused {
                 reason: format!("an earlier run's captures could not be removed: {error}"),
                 path: test,
-            });
+            }),
+            _ => Ok(test),
         }
-        Ok(test.join(tester.to_string()))
     }
 
     /// Whether `name` is one plain component of a path: not empty, `.`, `..`, a root or a
@@ -219,17 +275,25 @@ mod files {
     /// The running test's name, `::` replaced by `.`: the name the harness gave the thread it
     /// runs the test on, when that is one plain component of a path.
     fn test_name() -> Option<String> {
-        std::thread::current()
-            .name()
-            .map(|name| name.replace("::", "."))
-            .filter(|name| is_component(name))
+        test_of(std::thread::current().name()?)
+    }
+
+    /// The test a thread named `thread` runs: none on the process's main thread, which the
+    /// harness names no test, or when the name is no plain component of a path.
+    fn test_of(thread: &str) -> Option<String> {
+        Some(thread.replace("::", ".")).filter(|name| name != "main" && is_component(name))
     }
 
     /// The running binary's name without the `-<hash>` cargo appends to a test binary.
     fn binary_name() -> Option<String> {
         let executable = std::env::current_exe().ok()?;
-        let stem = executable.file_stem()?.to_str()?;
-        Some(without_hash(stem).to_owned())
+        binary_of(executable.file_stem()?.to_str()?).map(str::to_owned)
+    }
+
+    /// The binary whose executable's stem is `stem`: the stem without cargo's hash, when that
+    /// is one plain component of a path.
+    fn binary_of(stem: &str) -> Option<&str> {
+        Some(without_hash(stem)).filter(|binary| is_component(binary))
     }
 
     /// `stem` without a trailing `-` and 16 hexadecimal digits.
@@ -246,24 +310,48 @@ mod files {
 
     #[cfg(test)]
     mod tests {
-        use super::{is_component, without_hash};
+        use super::{binary_of, is_component, test_of};
 
-        /// A test binary's name loses cargo's hash and keeps every other `-`.
+        /// A test binary's name loses cargo's hash and keeps every other `-`, and a stem that
+        /// leaves no plain name names no binary.
         ///
         /// Fails if two crates' binaries of one name keep their hashes, which differ between
-        /// builds, or if a name with a `-` of its own is cut.
+        /// builds, if a name with a `-` of its own is cut, or if a stem that is only a hash,
+        /// `.` or `..` is taken for a directory.
         #[test]
         fn a_binary_name_loses_the_hash_cargo_appends() {
             for (stem, name) in [
-                ("flui_testing_it-77975667f3753123", "flui_testing_it"),
-                ("flui_testing_it", "flui_testing_it"),
-                ("render-objects-77975667f3753123", "render-objects"),
-                ("render-objects", "render-objects"),
-                ("a-77975667f375312", "a-77975667f375312"),
-                ("a-zzzzzzzzzzzzzzzz", "a-zzzzzzzzzzzzzzzz"),
-                ("a-77975667f375312z", "a-77975667f375312z"),
+                ("flui_testing_it-77975667f3753123", Some("flui_testing_it")),
+                ("flui_testing_it", Some("flui_testing_it")),
+                ("render-objects-77975667f3753123", Some("render-objects")),
+                ("render-objects", Some("render-objects")),
+                ("a-77975667f375312", Some("a-77975667f375312")),
+                ("a-zzzzzzzzzzzzzzzz", Some("a-zzzzzzzzzzzzzzzz")),
+                ("a-77975667f375312z", Some("a-77975667f375312z")),
+                ("-77975667f3753123", None),
+                ("..-77975667f3753123", None),
+                ("..", None),
             ] {
-                assert_eq!(without_hash(stem), name, "{stem}");
+                assert_eq!(binary_of(stem), name, "{stem}");
+            }
+        }
+
+        /// The harness names the thread of a test after the test; the main thread and a name
+        /// that is no plain component name no test.
+        ///
+        /// Fails if a doctest's `main` thread or a name that climbs out of the root is taken
+        /// for a test, or if a test's path loses its `::` replacement.
+        #[test]
+        fn only_a_test_thread_names_a_test() {
+            for (thread, test) in [
+                ("capture_writer::a_test", Some("capture_writer.a_test")),
+                ("a_test", Some("a_test")),
+                ("main", None),
+                ("..", None),
+                ("a/b", None),
+                ("", None),
+            ] {
+                assert_eq!(test_of(thread).as_deref(), test, "{thread:?}");
             }
         }
 
