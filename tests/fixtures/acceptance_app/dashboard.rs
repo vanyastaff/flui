@@ -231,7 +231,7 @@ enum Section {
 }
 
 const FIRST_NAMES: [&str; 16] = [
-    "Ada", "Bruno", "Chloe", "Dmitri", "Elena", "Farid", "Grace", "Hiro", "Ines", "Jonas", "Keiko",
+    "Ada", "Bruno", "Chloe", "Dmitri", "Elena", "Farid", "Grace", "Hiro", "Isla", "Jonas", "Keiko",
     "Liam", "Maya", "Nadia", "Omar", "Priya",
 ];
 const LAST_NAMES: [&str; 16] = [
