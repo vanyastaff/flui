@@ -1,0 +1,88 @@
+//! The paragraphs of a mounted window as a selection reads them: the plain text each shows,
+//! the bytes it paints highlighted, the colour of that highlight and where it sits, copied
+//! out of `RenderParagraph` by one [`Frame::read_all`](flui_testing::frame::Frame::read_all).
+
+use std::ops::Range;
+
+use flui_foundation::geometry::Rect;
+use flui_objects::RenderParagraph;
+use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::scenario::Tester;
+
+/// One `RenderParagraph` of the window, as it was laid out and painted last.
+#[derive(Clone, Debug)]
+pub struct Shown {
+    /// The plain text the paragraph shows.
+    pub text: String,
+    /// The bytes of [`text`](Self::text) that paint highlighted.
+    pub selection: Option<Range<usize>>,
+    /// The colour of that highlight.
+    pub selection_color: Color,
+    /// The paragraph's box in the window.
+    pub rect: Rect<f64>,
+}
+
+impl Shown {
+    /// The window point `fraction` of the way across the paragraph, at its vertical middle.
+    pub fn at(&self, fraction: f64) -> LogicalPoint {
+        LogicalPoint::new(
+            self.rect.left() + self.rect.width() * fraction,
+            self.rect.top() + self.rect.height() / 2.0,
+        )
+    }
+
+    /// The window point `width` along the paragraph's left edge, at its vertical middle.
+    pub fn along(&self, width: f64) -> LogicalPoint {
+        LogicalPoint::new(
+            self.rect.left() + width,
+            self.rect.top() + self.rect.height() / 2.0,
+        )
+    }
+}
+
+/// Every paragraph of the window, in tree order.
+pub fn paragraphs(t: &mut Tester) -> Vec<Shown> {
+    t.frame()
+        .read_all::<RenderParagraph, _>(|paragraph: &RenderParagraph| {
+            (
+                paragraph
+                    .painter()
+                    .text()
+                    .map(flui_painting::typography::InlineSpan::to_plain_text)
+                    .unwrap_or_default(),
+                paragraph.selection(),
+                paragraph.selection_color(),
+            )
+        })
+        .into_iter()
+        .map(|(geometry, (text, selection, selection_color))| Shown {
+            text,
+            selection,
+            selection_color,
+            rect: geometry
+                .rect()
+                .expect("a paragraph of the frame is laid out and placed"),
+        })
+        .collect::<Vec<Shown>>()
+}
+
+/// The paragraph whose text contains `words`.
+///
+/// # Panics
+///
+/// When no paragraph, or more than one, shows `words`.
+pub fn paragraph_with(t: &mut Tester, words: &str) -> Shown {
+    let all = paragraphs(t);
+    let mut shown = all
+        .iter()
+        .filter(|paragraph| paragraph.text.contains(words));
+    let found = shown
+        .next()
+        .unwrap_or_else(|| panic!("no paragraph shows {words:?}: {all:?}"));
+    assert!(
+        shown.next().is_none(),
+        "more than one paragraph shows {words:?}: {all:?}"
+    );
+    found.clone()
+}

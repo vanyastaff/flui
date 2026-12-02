@@ -1,17 +1,17 @@
 //! `SelectionController`: reads and moves a `SelectionArea`'s selection from
 //! outside, refuses ends the area does not present, and reports every change
-//! with what made it.
+//! with what made it. The tests run on the scenario tester.
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::geometry::Offset;
-use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifiers, NamedKey};
-use flui_interaction::testing::input::KeyEventBuilder;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerButton;
 use flui_semantics::{DocumentPosition, DocumentSelection, SemanticsAnchor};
-use flui_testing::replay::MouseScript;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::prelude::{BuildContext, IntoView, StatelessView};
 use flui_widgets::{
@@ -19,7 +19,7 @@ use flui_widgets::{
     SizedBox, Text, WidgetsApp,
 };
 
-use crate::common::{LaidOut, lay_out, painted_selection, tight};
+use crate::common::paragraphs::paragraph_with;
 
 const FIRST: &str = "Hello world";
 const SECOND: &str = "Grüße";
@@ -27,8 +27,13 @@ const SECOND: &str = "Grüße";
 /// What `on_selection_changed` heard, in order.
 type Heard = Rc<RefCell<Vec<(Option<String>, SelectionChangeCause)>>>;
 
+/// A 400 by 300 window.
+fn window() -> TestWindow {
+    TestWindow::new(WindowSpec::new(400, 300))
+}
+
 struct Scene {
-    laid: LaidOut,
+    t: Tester,
     heard: Heard,
     controller: SelectionController,
     /// How often the controller's listenable notified.
@@ -52,10 +57,8 @@ impl Scene {
             .listenable()
             .listen(Rc::new(move || counter.set(counter.get() + 1)));
         let app = Self::app(two_texts(), &heard, &controller);
-        let mut laid = lay_out(app, tight(400.0, 300.0));
-        laid.pump();
         Self {
-            laid,
+            t: Tester::mount_in(app, window()),
             heard,
             controller,
             notified,
@@ -83,7 +86,7 @@ impl Scene {
     /// The same area over `content` instead, its state kept.
     fn replace(&mut self, content: BoxedView) {
         let app = Self::app(content, &self.heard, &self.controller);
-        self.laid.pump_widget(app);
+        self.t.replace_root(app);
         self.settle();
     }
 
@@ -93,62 +96,40 @@ impl Scene {
     }
 
     /// The bytes of the paragraph showing `words` that paint highlighted.
-    fn painted(&self, words: &str) -> Option<std::ops::Range<usize>> {
-        painted_selection(&self.laid, self.paragraph(words))
-    }
-
-    fn paragraph(&self, words: &str) -> flui_foundation::RenderId {
-        self.laid
-            .find_all_by_render_type("RenderParagraph")
-            .into_iter()
-            .find(|&paragraph| {
-                self.laid
-                    .render_node(paragraph)
-                    .get::<&str>("text")
-                    .is_ok_and(|text| text.contains(words))
-            })
-            .expect("a paragraph shows the words")
+    fn painted(&mut self, words: &str) -> Option<std::ops::Range<usize>> {
+        paragraph_with(&mut self.t, words).selection
     }
 
     /// A point `fraction` of the way across the paragraph showing `words`.
-    fn at(&self, words: &str, fraction: f64) -> Offset<f64> {
-        let paragraph = self.paragraph(words);
-        let size = self.laid.size(paragraph);
-        self.laid.absolute_offset(paragraph) + Offset::new(size.width * fraction, size.height / 2.0)
+    fn at(&mut self, words: &str, fraction: f64) -> LogicalPoint {
+        paragraph_with(&mut self.t, words).at(fraction)
     }
 
-    fn drag(&mut self, from: Offset<f64>, to: Offset<f64>) {
-        let script = MouseScript::new("drag")
-            .press(from)
-            .wait(Duration::from_millis(16))
-            .move_to(from + (to - from) * 0.5)
-            .wait(Duration::from_millis(16))
-            .move_to(to)
-            .release()
-            .build()
-            .expect("the drag releases");
-        self.laid.replay(&script);
+    fn drag(&mut self, from: LogicalPoint, to: LogicalPoint) {
+        let middle = LogicalPoint::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+        self.t.perform(
+            &Gesture::new()
+                .pointer(
+                    Pointer::mouse(from)
+                        .press(PointerButton::Primary)
+                        .move_to(middle, Duration::from_millis(16))
+                        .move_to(to, Duration::from_millis(16))
+                        .release(PointerButton::Primary),
+                )
+                .build(),
+        );
         self.settle();
     }
 
-    fn key(&mut self, key: Key, code: Code, modifiers: Modifiers) -> bool {
-        let event: KeyEvent = KeyEventBuilder::new(code)
-            .key(key)
-            .state(KeyState::Down(KeyPress::First))
-            .modifiers(modifiers)
-            .build();
-        let handled = self
-            .laid
-            .focus_manager()
-            .dispatch_key_event(&event)
-            .is_handled();
+    /// Press the chord to the window's focused element.
+    fn key(&mut self, chord: &str) {
+        self.t.press_keys(&[chord]);
         self.settle();
-        handled
     }
 
     fn settle(&mut self) {
         for _ in 0..4 {
-            self.laid.pump_for(Duration::from_millis(16));
+            self.t.pump_for(Duration::from_millis(16));
         }
     }
 }
@@ -231,6 +212,7 @@ pub(crate) fn a_controller_selects_reads_and_clears() {
         Some((None, SelectionChangeCause::Programmatic))
     );
     assert_eq!(scene.notified.get(), 3);
+    scene.t.finish();
 }
 
 /// A controller's selection does not take the focus, so the keys do not
@@ -243,13 +225,14 @@ pub(crate) fn a_controller_selection_leaves_the_focus_where_it_is() {
         .select(span(&first, 0, 5))
         .expect("a range");
     scene.settle();
-    let extended = scene.key(
-        Key::Named(NamedKey::ArrowRight),
-        Code::ArrowRight,
-        Modifiers::SHIFT,
+    scene.key("Shift+ArrowRight");
+    assert_eq!(
+        scene.painted(FIRST),
+        Some(0..5),
+        "the unfocused area does not take Shift+Right"
     );
-    assert!(!extended, "the unfocused area does not take Shift+Right");
-    assert_eq!(scene.painted(FIRST), Some(0..5));
+    assert_eq!(scene.heard.borrow().len(), 1, "and hears no other change");
+    scene.t.finish();
 }
 
 /// Ends the area does not present are refused, and so are bytes past a
@@ -304,30 +287,28 @@ pub(crate) fn a_controller_refuses_ends_the_area_does_not_present() {
         .select(span(&texts[1], 0, 4))
         .expect("a boundary after the two-byte character");
     scene
-        .laid
-        .pump_widget(WidgetsApp::new(SizedBox::new(10.0, 10.0)));
+        .t
+        .replace_root(WidgetsApp::new(SizedBox::new(10.0, 10.0)));
     scene.settle();
     assert_eq!(scene.controller.selection(), None, "the area left");
     assert_eq!(
         scene.controller.select(span(&texts[1], 0, 1)),
         Err(SelectError::NotAttached)
     );
+    scene.t.finish();
 }
 
 /// The listener hears what made each change: a mouse drag, a key, a text
 /// that left while holding an end, and a controller.
 pub(crate) fn the_listener_hears_what_changed_the_selection() {
     let mut scene = Scene::new();
-    scene.drag(scene.at(FIRST, 0.0), scene.at(SECOND, 1.0));
+    let (from, to) = (scene.at(FIRST, 0.0), scene.at(SECOND, 1.0));
+    scene.drag(from, to);
     assert_eq!(
         scene.last().map(|(_, cause)| cause),
         Some(SelectionChangeCause::User(SelectionInput::Pointer))
     );
-    scene.key(
-        Key::Named(NamedKey::ArrowLeft),
-        Code::ArrowLeft,
-        Modifiers::SHIFT,
-    );
+    scene.key("Shift+ArrowLeft");
     assert_eq!(
         scene.last().map(|(_, cause)| cause),
         Some(SelectionChangeCause::User(SelectionInput::Keyboard))
@@ -348,6 +329,7 @@ pub(crate) fn the_listener_hears_what_changed_the_selection() {
         scene.heard.borrow().len(),
         "one notification per change"
     );
+    scene.t.finish();
 }
 
 /// A listener that panics on a controller's change still lets the
@@ -362,8 +344,7 @@ pub(crate) fn a_panicking_listener_still_lets_the_controller_notify() {
     let area = SelectionArea::new(two_texts())
         .controller(controller.clone())
         .on_selection_changed(|_ctx, _change| -> () { panic!("the listener fails") });
-    let mut laid = lay_out(WidgetsApp::new(area), tight(400.0, 300.0));
-    laid.pump();
+    let t = Tester::mount_in(WidgetsApp::new(area), window());
     let first = controller.texts()[0].clone();
     let failed = catch_unwind(AssertUnwindSafe(|| controller.select(span(&first, 0, 5))));
     assert!(failed.is_err(), "the listener's panic reaches the caller");
@@ -373,6 +354,7 @@ pub(crate) fn a_panicking_listener_still_lets_the_controller_notify() {
         Some(span(&first, 0, 5)),
         "it is committed"
     );
+    t.finish();
 }
 
 /// Calls `select_all` on its controller from `build`, keeping the answer.
@@ -414,4 +396,5 @@ pub(crate) fn a_controller_refuses_a_change_during_a_build() {
     assert_eq!(scene.controller.selection(), None);
     assert_eq!(*scene.heard.borrow(), Vec::new());
     assert_eq!(scene.notified.get(), 0);
+    scene.t.finish();
 }
