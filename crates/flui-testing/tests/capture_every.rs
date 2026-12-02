@@ -27,9 +27,16 @@ use flui_widgets::{
 /// The name of this test binary, without the hash cargo appends.
 const BINARY: &str = "flui_testing_it";
 
-/// The root this run writes under, when it is a test's child run.
+/// The variable [`run_child`] sets, so a child tells itself from a suite that runs with a root
+/// of its own.
+const CHILD: &str = "FLUI_CAPTURE_EVERY_CHILD";
+
+/// The root this run writes under, when it is a test's child run: a suite run with
+/// `FLUI_TEST_CAPTURE` set of its own is still the parent.
 fn root() -> Option<PathBuf> {
-    std::env::var_os("FLUI_TEST_CAPTURE").map(PathBuf::from)
+    std::env::var_os(CHILD)
+        .and(std::env::var_os("FLUI_TEST_CAPTURE"))
+        .map(PathBuf::from)
 }
 
 /// The directory `test`, a test of this file, writes its captures to under `root`.
@@ -66,6 +73,7 @@ fn run_child(test: &str, root: &Path, every: bool) -> String {
             "--nocapture",
         ])
         .env("FLUI_TEST_CAPTURE", root)
+        .env(CHILD, "1")
         .env_remove("FLUI_TEST_CAPTURE_EVERY");
     if every {
         child.env("FLUI_TEST_CAPTURE_EVERY", "1");
