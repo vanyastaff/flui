@@ -617,6 +617,54 @@ impl Drop for LayoutFrame<'_, '_> {
     }
 }
 
+/// The distance from the top of box `id` to its first baseline of `baseline` kind, from the
+/// layout committed in the tree.
+///
+/// A forwarding box has no baseline of its own and cannot reach its child from
+/// `actual_baseline_raw` (that query takes no context), so it flags the forward and the walk
+/// continues to its only child, adding that child's committed vertical offset. A valid chain
+/// cannot visit more nodes than the lease holds, which bounds a malformed cycle without
+/// truncating a deep valid tree. A node entered up the stack (a cyclic edge back to a frame of the
+/// walk) ends the chain with no baseline.
+pub(super) fn distance_to_actual_baseline(
+    lease: &TreeLease<'_>,
+    id: RenderId,
+    baseline: crate::traits::TextBaseline,
+) -> crate::error::RenderResult<Option<f64>> {
+    let mut node_id = id;
+    let mut offset_y = 0.0;
+    for hop in 0..lease.capacity() {
+        let Ok(entered) = lease.enter(node_id) else {
+            return Ok(None);
+        };
+        let node = entered.node();
+        let Some(entry) = node.as_box() else {
+            return Ok(None);
+        };
+        if hop != 0 {
+            offset_y += node.offset().dy;
+        }
+        if entry.render_object().forwards_baseline_to_only_child() {
+            // Walk on; a proxy with no child has no baseline.
+            let Some(&grandchild) = node.children().first() else {
+                return Ok(None);
+            };
+            node_id = grandchild;
+            continue;
+        }
+        return entry
+            .render_object()
+            .actual_baseline_raw(baseline)
+            .map(|baseline| {
+                baseline.and_then(|value| {
+                    let shifted = value + offset_y;
+                    shifted.is_finite().then_some(shifted)
+                })
+            });
+    }
+    Ok(None)
+}
+
 // ============================================================================
 // QueryWalk — the dry intrinsic/layout/baseline query walks' view of the tree
 // ============================================================================
@@ -1049,44 +1097,8 @@ fn layout_subtree_borrowed_impl(
             };
         let cb_ref: LayoutChildCallback<'_> = &cb_owned;
 
-        // A forwarding box has no baseline of its own and cannot reach its child from
-        // `actual_baseline_raw` (that query takes no context), so it flags the forward and the
-        // walk continues here. A valid chain cannot visit more nodes than the lease holds, which
-        // bounds a malformed cycle without truncating a deep valid tree. A node entered up the
-        // stack (a cyclic edge back to this frame or an ancestor) ends the chain with no baseline.
         let baseline_cb_owned = move |child_id: RenderId, baseline: crate::traits::TextBaseline| {
-            let mut node_id = child_id;
-            let mut offset_y = 0.0;
-            for hop in 0..arena.lease.capacity() {
-                let Ok(entered) = arena.lease.enter(node_id) else {
-                    return Ok(None);
-                };
-                let node = entered.node();
-                let Some(entry) = node.as_box() else {
-                    return Ok(None);
-                };
-                if hop != 0 {
-                    offset_y += node.offset().dy;
-                }
-                if entry.render_object().forwards_baseline_to_only_child() {
-                    // Walk on; a proxy with no child has no baseline.
-                    let Some(&grandchild) = node.children().first() else {
-                        return Ok(None);
-                    };
-                    node_id = grandchild;
-                    continue;
-                }
-                return entry
-                    .render_object()
-                    .actual_baseline_raw(baseline)
-                    .map(|baseline| {
-                        baseline.and_then(|value| {
-                            let shifted = value + offset_y;
-                            shifted.is_finite().then_some(shifted)
-                        })
-                    });
-            }
-            Ok(None)
+            distance_to_actual_baseline(&arena.lease, child_id, baseline)
         };
         let baseline_cb_ref: ActualBaselineChildCallback<'_> = &baseline_cb_owned;
 

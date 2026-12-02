@@ -186,7 +186,7 @@ While the app runs and stdin is a terminal:
 | `h` | Show the key legend |
 | `q` or Ctrl-C | Stop the app and exit |
 
-Hot reload works in three modes, chosen by the project (and by
+Hot reload works in two modes, chosen by the project (and by
 `FLUI_RUN_IMAGES=0`, which runs the process restart in place of images):
 
 - **Process restart**: `src/` and `Cargo.toml` are watched; on change, and on
@@ -215,18 +215,8 @@ Hot reload works in three modes, chosen by the project (and by
   that fails to build, or on Windows holds more than 55,000 exports, runs the
   process restart instead until the dependencies change, since no edit of the
   application fixes it.
-- **Worker host** (a project the former `flui create --hot-reload` wrote, with a
-  `[hot_reload]` section in `flui.toml`; this mode is being removed): the host keeps
-  running and only the worker `cdylib` is rebuilt, so widget state survives a
-  reload. A change to the shared types crate, or to the worker's shape (a
-  field, a signature), replaces the host once the build succeeds; the host runs
-  from a staged copy of its executable, started as a process restart's app is
-  (the library path `cargo run` sets, not its other variables or runner), so a
-  build error leaves it running, on `R` too. The run waits up to 10 s for the
-  host's agent to report what it did with the build; a worker it did not load in that
-  time, or failed to, restarts the host, and the run says why.
 
-A debug process restart, and a worker project's hot reload, show each rebuild
+A debug process restart, and an image session, show each rebuild
 over the app's windows, as Vite's and Next.js's dev servers do over a page
 (Flutter's tool writes it to the console only): a chip while the build runs, and
 while the last build failed a panel of its errors with their `file:line:column`, until the next build. Nothing of it
@@ -510,16 +500,6 @@ id = "com.example.my_app"
 
 [build]
 target_platforms = ["macos", "ios", "web"]
-
-# A project of the former `flui create --hot-reload`: makes `flui run` use the worker host.
-[hot_reload]
-host_package = "my_app-host"
-worker_package = "my_app-logic"
-worker_lib = "my_app_logic"
-logic_watch = "logic/src"
-types_watch = "types/src"
-# The host feature `flui run` builds with, default features off.
-reload_feature = "reload"
 
 # Optional: the lowest release the app runs on, above FLUI's floor.
 [platforms.ios]
