@@ -244,7 +244,12 @@ without it.
   one before it.
 
 A tester's end writes nothing: ADR-0400 §7's checks and their order are as they were. With the
-variable unset no file is written. `flui test` sets it, and `flui test --capture` sets both.
+variable unset no file is written. `flui test` sets it, unless the caller did, to
+`<target>/flui-captures/<revision>`: the commit's abbreviated hash, with `-dirty` when tracked
+files differ from it, and `worktree` outside a git work tree, so the runs of two commits are two
+roots and a second run of one commit replaces the first test by test. `flui test --capture
+<filter>` sets both and refuses to run without a filter: a capture of a tree of 5 000 render
+objects was measured at 65–80 ms, so every step of a whole suite is not captured by default.
 
 Counterpart: `showAppDumpInErrors` (`flutter_test/lib/src/binding.dart:1681`), which adds
 `debugDumpApp` to a failure's text. FLUI writes every seam, to files, because the cause is rarely

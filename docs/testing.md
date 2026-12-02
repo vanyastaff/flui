@@ -1363,6 +1363,64 @@ which is why the capture primitive's home is the subscriber's crate:
 `flui_log::testing` builds a capture subscriber, so it lives in the crate
 whose composition decision a subscriber is, not at the DAG's bottom.
 
+## Finding the layer of a failure
+
+A test fails at one layer and the defect may sit in another. ADR-0406 gives each case its
+instrument, and the order below reads them from the cheapest run to the dearest.
+
+**A scenario that fails headless.** `flui test` names a capture root for the commit it runs:
+`<target>/flui-captures/<revision>`, where the revision is the commit's abbreviated hash, with
+`-dirty` when tracked files differ from it, or `worktree` outside a git work tree. A root the caller
+set in `FLUI_TEST_CAPTURE` is kept. A step that raises writes the capture of its frame under the
+root, and its diagnosis names the directory (`StepCapture`).
+
+1. Where the test calls `Tester::recompute`, a retained result that a reassemble computes
+   differently fails there, named by its seam and node (`TestError::Stale`), with both captures
+   written. No second run is needed.
+2. Otherwise run the test again on a commit where it passes, with every step captured, and compare
+   the two roots:
+
+   ```sh
+   flui test --capture my_failing_test      # on the passing commit
+   flui test my_failing_test                # on the failing commit
+   diff -r target/flui-captures/<passing> target/flui-captures/<failing>
+   ```
+
+   `--capture` needs a filter: a capture of a tree of 5 000 render objects takes 65–80 ms, so a
+   whole suite is not captured step by step. The first seam that differs while every seam it
+   reads is equal is the layer (`FrameCapture::divergence` reads the same rule from two
+   directories through `FrameCapture::try_read`).
+3. A value that was never right has no passing commit. Its capture is read against the test's
+   expectation, from `Build` down.
+
+**A frame whose scene is right and whose pixels are not.** The engine computes a frame in two
+steps around the Command IR, and keeps recordings and an image between frames (ADR-0406 §5):
+
+| What is seen | Where the defect is |
+|--------------|---------------------|
+| `recompute` parts at `Pixels` alone | what the engine kept: a recording replayed after its content changed, or damage that left a changed pixel |
+| Two captures: `Scene` equal, `Raster` different | the recording: a layer's or a command's dispatch, batching, the lowering of a clip or an effect |
+| Two captures: `Raster` equal, `Pixels` different, and `recompute` holds in both | the replay or a shader; across two adapters, the adapter. The main lane runs the readbacks on GL as well as Vulkan |
+| A scenario's raster counts moved and its other counts did not | the engine's work for a frame |
+
+The `Raster` and `Pixels` seams wait for the renderer under test
+([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+
+**A failure on a device that the headless host does not show.** The device's input recording
+(ADR-0215) is replayed on the headless host, and the device's outline is the one its agent answers
+once the window has settled after the recording's last row:
+
+| The replay | Where the defect is |
+|------------|---------------------|
+| is refused (`RecordingError::NonReplayable`: the recording redacted the text it would type) | not found yet: record the session again with `Privacy::KeepText` |
+| fails the same way | above the host, and the steps above name it; or in the rows, where the native recording of the same session shows a row its platform events do not warrant: the backend's translation |
+| passes, and the device's outline differs from the replay's | host state the recording's header does not restore |
+| passes, and the outline is the replay's | below the scene on that device: its surface, its adapter or the engine's backend there |
+
+A translation defect is pinned in `flui-native` as a native recording golden or a row of
+`run_backend_conformance`. Any other defect is pinned by a test of the crate that owns the fixed
+line, with no layer above it mounted, from the records of the seams that layer reads (ADR-0406 §6).
+
 ## Agent workflow
 
 `tests/agent_workflow.rs` (a module of the facade's `facade_it` binary) is the acceptance test for the agent workflow: evidence that an agent
