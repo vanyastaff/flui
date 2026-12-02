@@ -99,7 +99,7 @@ pub(super) const PAGE: Page = Page {
                         }
                         if in_front {
                             paint = paint.foreground_painter(Diagonals {
-                                color: Color::rgb(60, 64, 72),
+                                color: swatch::LINE,
                             });
                         }
                         stage::left(paint.child(child()))

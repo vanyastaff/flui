@@ -8,8 +8,6 @@ mod clip_rect;
 mod clip_rrect;
 mod clip_rsuperellipse;
 
-pub(in crate::pages::widgets) use clip_path::triangle;
-
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
     title: "Clip",

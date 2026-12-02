@@ -1,4 +1,3 @@
-use super::clip_rrect::RADII;
 use crate::page::{Page, Story};
 use crate::pages::stage;
 
@@ -38,9 +37,9 @@ pub(super) const PAGE: Page = Page {
             build: || stage::window(ClipRSuperellipse::new().child(stage::spilling())),
         },
         Story {
-            name: "Each way to give the corners of the superellipse",
+            name: "Every constructor of the radii of the superellipse",
             build: || {
-                stage::cases(176.0, &RADII, |radii| {
+                stage::cases(176.0, &stage::RADII, |radii| {
                     stage::window(
                         ClipRSuperellipse::new()
                             .border_radius(radii())

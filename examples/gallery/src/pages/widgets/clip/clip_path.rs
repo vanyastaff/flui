@@ -8,16 +8,6 @@ use crate::pages::stage;
 
 shows!(ClipPath);
 
-/// A triangle with its base on the bottom edge of a box of `size` and its apex at the middle
-/// of the top edge.
-pub(in crate::pages::widgets) fn triangle(size: Size) -> Path {
-    Path::polygon(&[
-        Point::new(size.width / 2.0, 0.0),
-        Point::new(size.width, size.height),
-        Point::new(0.0, size.height),
-    ])
-}
-
 /// A box of `size` with a curve cut into each corner, a quarter of its height deep.
 fn ticket(size: Size) -> Path {
     let notch = size.height / 4.0;
@@ -71,9 +61,10 @@ impl ViewState<KeptClip> for Kept {
         let count = rebuilds.get(ctx);
         Column::new((
             FilledButton::new(Text::new(format!("Rebuilt {count} times")))
-                .on_pressed(move |ctx| rebuilds.set(ctx, count + 1)),
+                .on_pressed(move |ctx| rebuilds.update(ctx, |count| *count += 1)),
             stage::window(
-                ClipPath::with_source(self.source.clone(), triangle).child(stage::spilling()),
+                ClipPath::with_source(self.source.clone(), stage::triangle)
+                    .child(stage::spilling()),
             ),
         ))
         .main_axis_size(MainAxisSize::Min)
@@ -90,7 +81,7 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "A child 144 by 96 in a box 96 by 64, clipped to a triangle of the box",
-            build: || stage::window(ClipPath::new(triangle).child(stage::spilling())),
+            build: || stage::window(ClipPath::new(stage::triangle).child(stage::spilling())),
         },
         Story {
             name: "A path of lines and curves: the box with its corners cut in",
@@ -101,7 +92,7 @@ pub(super) const PAGE: Page = Page {
             build: || {
                 stage::cases(176.0, &stage::CLIPS, |clip| {
                     stage::window(
-                        ClipPath::new(triangle)
+                        ClipPath::new(stage::triangle)
                             .clip_behavior(clip)
                             .child(stage::spilling()),
                     )

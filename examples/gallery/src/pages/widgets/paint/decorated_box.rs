@@ -16,7 +16,7 @@ type Decoration = fn() -> BoxDecoration;
 
 /// A line of the border color, `width` wide.
 fn line(width: f64) -> BorderSide {
-    BorderSide::new(Color::rgb(60, 64, 72), width, BorderStyle::Solid)
+    BorderSide::new(swatch::LINE, width, BorderStyle::Solid)
 }
 
 /// The two colors a gradient runs between.
@@ -33,7 +33,8 @@ fn decorated(decoration: BoxDecoration) -> BoxedView {
         .boxed()
 }
 
-/// Each part of a decoration by itself.
+/// Each part of a decoration by itself, but its gradient, which has a story of its own, and its
+/// image, which the image pages show.
 const PARTS: [(&str, Decoration); 6] = [
     ("with_color(..)", || {
         BoxDecoration::with_color(swatch::SUBJECT)
@@ -89,7 +90,7 @@ pub(super) const PAGE: Page = Page {
     shows: SHOWS,
     stories: &[
         Story {
-            name: "Each part of a decoration on a box 96 by 64",
+            name: "The fill, border, corners, shadow and shape of a decoration on a box 96 by 64",
             build: || stage::cases(200.0, &PARTS, |decoration| decorated(decoration())),
         },
         Story {

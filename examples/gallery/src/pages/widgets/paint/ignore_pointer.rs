@@ -28,7 +28,7 @@ impl ViewState<Counted> for Presses {
         stage::left(
             IgnorePointer::new().ignoring(view.ignoring).child(
                 FilledButton::new(Text::new(format!("Pressed {count} times")))
-                    .on_pressed(move |ctx| presses.set(ctx, count + 1)),
+                    .on_pressed(move |ctx| presses.update(ctx, |count| *count += 1)),
             ),
         )
     }

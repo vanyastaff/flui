@@ -43,7 +43,7 @@ fn grid() -> TableBorder {
 }
 
 fn line(width: f64) -> BorderSide {
-    BorderSide::new(Color::rgb(60, 64, 72), width, BorderStyle::Solid)
+    BorderSide::new(swatch::LINE, width, BorderStyle::Solid)
 }
 
 /// A row 48 tall whose second cell holds `second`.

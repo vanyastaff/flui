@@ -1,3 +1,4 @@
+use flui::geometry::Point;
 use flui::painting::paint::{BlendMode, ColorAdjustment, ColorMatrix, ImageFilter};
 use flui::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
 use flui::prelude::*;
@@ -32,7 +33,7 @@ fn stripes() -> BoxedView {
 /// what it lies on and 8 from the top.
 fn pane(left: f64, width: f64, filter: BackdropFilter) -> Padding {
     let outline = BoxDecoration::new().set_border(Some(Border::all(BorderSide::new(
-        Color::rgb(60, 64, 72),
+        swatch::LINE,
         1.0,
         BorderStyle::Solid,
     ))));
@@ -45,8 +46,8 @@ fn over_stripes(filter: BackdropFilter) -> BoxedView {
     stage::left(Stack::new((stripes(), pane(48.0, 96.0, filter))))
 }
 
-/// A filter of each kind.
-const FILTERS: [(&str, Filter); 7] = [
+/// A filter of each kind, one color adjustment standing for the nine.
+const FILTERS: [(&str, Filter); 8] = [
     ("ImageFilter::blur(4.0)", || ImageFilter::blur(4.0)),
     ("ImageFilter::blur_directional(8.0, 0.0)", || {
         ImageFilter::blur_directional(8.0, 0.0)
@@ -58,6 +59,10 @@ const FILTERS: [(&str, Filter); 7] = [
     }),
     ("ImageFilter::color_adjust(Invert(1.0))", || {
         ImageFilter::color_adjust(ColorAdjustment::Invert(1.0))
+    }),
+    ("ImageFilter::try_magnify(center, 2.0)", || {
+        ImageFilter::try_magnify(Point::new(48.0, 24.0), 2.0)
+            .expect("BUG: a finite focal point and a scale of 2 make a magnifier")
     }),
     ("ImageFilter::Compose([blur, grayscale])", || {
         ImageFilter::Compose(vec![
@@ -107,7 +112,7 @@ pub(super) const PAGE: Page = Page {
     shows: SHOWS,
     stories: &[
         Story {
-            name: "A filter of each kind over the middle of six stripes",
+            name: "A filter of each kind over the middle of six stripes, the pane 96 by 48",
             build: || {
                 stage::cases(264.0, &FILTERS, |filter| {
                     over_stripes(BackdropFilter::new(filter()))
