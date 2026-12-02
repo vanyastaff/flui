@@ -48,11 +48,12 @@
 //! files from a local build does not need more, and the CLI's dependency
 //! graph stays where it is.
 
+use parking_lot::{Condvar, Mutex};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -192,20 +193,14 @@ impl Drop for DevServer {
 
 impl Shared {
     fn bump(&self) {
-        let _guard = self
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.lock.lock();
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.changed.notify_all();
     }
 
     /// Wait until the generation differs from `since` or `LONG_POLL` passes.
     fn wait_past(&self, since: Option<u64>) -> u64 {
-        let mut guard = self
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = self.lock.lock();
         let deadline = std::time::Instant::now() + LONG_POLL;
         loop {
             let now = self.generation.load(Ordering::SeqCst);
@@ -216,11 +211,7 @@ impl Shared {
             if remaining.is_zero() {
                 return now;
             }
-            let (next, _) = self
-                .changed
-                .wait_timeout(guard, remaining)
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard = next;
+            let _timed_out = self.changed.wait_for(&mut guard, remaining);
         }
     }
 }

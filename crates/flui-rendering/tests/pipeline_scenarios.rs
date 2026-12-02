@@ -153,8 +153,9 @@ fn replace_during_a_wake_in_flight(
     event: &str,
     install: fn(&mut flui_rendering::pipeline::PipelineOwner, &str, Box<dyn Fn() + Send + Sync>),
 ) -> ! {
+    use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
+    use std::sync::{Arc, mpsc};
     use std::thread::{self, ThreadId};
     use std::time::Duration;
 
@@ -162,7 +163,7 @@ fn replace_during_a_wake_in_flight(
     struct DestroyedOn(Arc<Mutex<Option<ThreadId>>>);
     impl Drop for DestroyedOn {
         fn drop(&mut self) {
-            *self.0.lock().expect("the record is not poisoned") = Some(thread::current().id());
+            *self.0.lock() = Some(thread::current().id());
         }
     }
 
@@ -187,10 +188,7 @@ fn replace_during_a_wake_in_flight(
             entered_tx
                 .send(())
                 .expect("the owner thread waits for the wake");
-            let released = release_rx
-                .lock()
-                .expect("one wake waits at a time")
-                .recv_timeout(Duration::from_secs(3));
+            let released = release_rx.lock().recv_timeout(Duration::from_secs(3));
             if released.is_err() {
                 wake_stalled.store(true, Ordering::SeqCst);
             }
@@ -217,7 +215,7 @@ fn replace_during_a_wake_in_flight(
     );
     if event == "visual" {
         assert_eq!(
-            *destroyed_on.lock().expect("the record is not poisoned"),
+            *destroyed_on.lock(),
             Some(worker_id),
             "the wake in flight destroys the capture it took"
         );

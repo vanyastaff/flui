@@ -70,8 +70,7 @@ every platform, where `<key>` is the name under which the built package depends 
 build selects, counting the dev-dependencies an example links; an `optional` dependency gets
 `<key>?/release-max-level-info`, which turns the
 feature on only where the dependency already is. `flui run --profile release` is `--release`,
-read once for every target (`Profile::of_run`), and a worker project's run without hot reload
-builds its host in the run's mode. One function decides the features of a build mode,
+read once for every target (`Profile::of_run`). One function decides the features of a build mode,
 `FrameworkDependency::mode_features` in `flui-cli`: every platform's builder takes them through
 `BuilderContext::mode_args`, and the desktop run through the build it names to each of its cargo
 commands. They are left out of a debug build, of any other `--profile` (`profiling` keeps its
@@ -139,7 +138,7 @@ one capped at `off` holds no call site to say it with.
 - `flui-log`'s `a_filter_is_beyond_the_ceiling_by_its_most_verbose_directive` and
   `a_filter_above_the_ceiling_admits_its_report` hold the level a filter selects above a ceiling
   and the filter the report passes.
-- `counter_release_bytes`, `counter_wasm_bytes` and `hot_reload_host_release_bytes` in
+- `counter_release_bytes` and `counter_wasm_bytes` in
   `perf/size.toml`, measured with the feature, as the `size` job builds them.
 
 ## Pros and cons of the options

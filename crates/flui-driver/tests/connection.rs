@@ -2,7 +2,8 @@
 //! typed call, a wait, a performed sequence, its clock, the window the connection keeps, an answer
 //! the agent left unanswered and a host tool that hung, and the end of a test.
 
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_driver::protocol::act::{
@@ -284,7 +285,7 @@ fn scripted_windows(locate: Reply, release: Reply) -> (ScriptedAgent, Asked) {
                 .or_else(|| params.pointer("/locator/window"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
-            log.lock().expect("the log").push((name.to_owned(), window));
+            log.lock().push((name.to_owned(), window));
             match name {
                 "windows.list" => {
                     listed += 1;
@@ -313,7 +314,6 @@ fn attach(agent: &ScriptedAgent) -> Driver {
 fn asked_of(asked: &Asked, method: &str) -> Vec<String> {
     asked
         .lock()
-        .expect("the log")
         .iter()
         .filter(|(name, _)| name == method)
         .map(|(_, window)| window.clone().unwrap_or_else(|| "-".to_owned()))
@@ -734,7 +734,7 @@ fn a_call_the_agent_answers_past_the_connection_s_budget_is_unanswered() {
                 .or_else(|| params.pointer("/locator/window"))
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned);
-            log.lock().expect("the log").push((name.to_owned(), window));
+            log.lock().push((name.to_owned(), window));
             match name {
                 "windows.list" => Reply::Result(json!({ "windows": ["w1"] })),
                 "semantics.locate" => {

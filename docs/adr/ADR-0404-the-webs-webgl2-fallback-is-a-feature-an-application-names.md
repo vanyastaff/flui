@@ -67,8 +67,8 @@ browser that gives no WebGPU adapter to a build without `webgl2` is refused at s
 
 ### §2. An application names it; `flui create` writes it
 
-The facade keeps `default = []`. Every application template of `flui create` (`empty`, `basic`,
-`counter`, and the host of a `--hot-reload` project) names `webgl2` on its `flui` dependency, with
+The facade keeps `default = []`. Every application template of `flui create` (`empty`, `basic`
+and `counter`) names `webgl2` on its `flui` dependency, with
 a comment that removing it ships the web build on WebGPU only, about 2 MB smaller. The `widget`
 template is a library and names none: the application that links it chooses. An application
 whose manifest is not generated names it as it names any other feature.
@@ -106,8 +106,7 @@ whose manifest is not generated names it as it names any other feature.
   run with `--features webgl2`.
 - CI's `deps` job holds `crates_wasm32` to the facade's default wasm32 graph, which has no GL path.
 - `flui-cli`'s `generated_*_project_compiles` check that each application template names
-  `webgl2` and says what removing it does, and that the `widget` template and a `--hot-reload`
-  project's types and logic crates name none.
+  `webgl2` and says what removing it does, and that the `widget` template names none.
 - `flui-cli`'s `platform_floor` holds `docs/version-map.md` to `platform-support.toml`.
 
 ## Pros and cons of the options

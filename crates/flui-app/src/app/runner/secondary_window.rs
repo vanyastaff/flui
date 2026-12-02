@@ -1348,7 +1348,7 @@ mod tests {
                 let retained = Arc::clone(&count);
                 let address = Rc::new(Cell::new(None));
                 let installed_address = Rc::clone(&address);
-                let failures = Arc::new(std::sync::Mutex::new(Vec::new()));
+                let failures = Arc::new(parking_lot::Mutex::new(Vec::new()));
                 let reports = Arc::clone(&failures);
                 let (reply, mut request) = crate::app::WindowRequest::new();
                 assert!(
@@ -1380,7 +1380,7 @@ mod tests {
                             runtime.set_frame_failure_handler(Some(
                                 flui_runtime::frame_failure::FrameFailureHandler::new(
                                     move |report| {
-                                        reports.lock().expect("reports").push(report.address);
+                                        reports.lock().push(report.address);
                                     },
                                 ),
                             ));
@@ -1479,7 +1479,7 @@ mod tests {
                     "only a completed installation retains membership"
                 );
                 assert_eq!(
-                    *failures.lock().expect("reports"),
+                    *failures.lock(),
                     if matches!(case, InstallCase::InitializationPanic | InstallCase::ClosedDuringInitializationThenPanic) {
                         vec![address.get().expect("prepared address")]
                     } else {

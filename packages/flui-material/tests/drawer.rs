@@ -36,7 +36,7 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Column, GestureDetector, SizedBox, Text};
 use flui_testing::frame::RenderGeometry;
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::{FRAME, TestWindow, Tester, WindowSpec, find};
 
 #[derive(Clone, StatelessView)]
@@ -132,15 +132,6 @@ fn lift(t: &mut Tester) {
 /// The platform takes the held contact away.
 fn cancel(t: &mut Tester) {
     t.perform(&contact(vec![PointerAction::Cancel]));
-}
-
-/// A tap at `(x, y)`, by a contact of its own.
-fn tap_at(t: &mut Tester, x: f64, y: f64) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(LogicalPoint::new(x, y)).down().up())
-            .build(),
-    );
 }
 
 /// The left edge, in the window, of the rect painted in `color`.
@@ -321,7 +312,7 @@ pub fn incoming_end_drawer_scrim_covers_the_outgoing_start_panel() {
     let handle = slot.borrow().clone().expect("mounted drawer handle");
     open(&mut t, false);
     t.settle();
-    tap_at(&mut t, 20.0, 200.0);
+    t.perform(&tap_at(LogicalPoint::new(20.0, 200.0)));
     assert_eq!(taps.get(), 1, "the open start panel receives this point");
 
     t.tap(&find::button(FILTERS));
@@ -338,7 +329,7 @@ pub fn incoming_end_drawer_scrim_covers_the_outgoing_start_panel() {
         "the incoming end panel is not settled: {end_x}"
     );
     assert!(handle.is_end_drawer_open());
-    tap_at(&mut t, 20.0, 200.0);
+    t.perform(&tap_at(LogicalPoint::new(20.0, 200.0)));
     assert_eq!(
         taps.get(),
         1,
@@ -521,7 +512,7 @@ pub fn scrim_mounts_when_open_and_a_tap_closes_the_drawer() {
 
     // Tap the scrim, away from the panel itself (panel occupies the left
     // `width` pixels once open; tap near the right edge, clear of it).
-    tap_at(&mut t, 390.0, 400.0);
+    t.perform(&tap_at(LogicalPoint::new(390.0, 400.0)));
 
     assert!(
         !handle.is_drawer_open(),

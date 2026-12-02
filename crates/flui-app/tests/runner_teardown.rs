@@ -1301,10 +1301,10 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
 /// Red-check: release a refusal only from the guard's settlement — the
 /// platform stays held after the window closed.
 pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
-    let refused = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
     let seen = std::sync::Arc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
-        *seen.lock().expect("unpoisoned") = Some(request.address());
+        *seen.lock() = Some(request.address());
         flui_app::CloseResponse::KeepOpen
     });
     let (run, events, _shared) = guarded_run_with(
@@ -1317,10 +1317,7 @@ pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
     );
     assert_eq!(events.session_end_releases(), 0, "the handler refused");
 
-    let address = refused
-        .lock()
-        .expect("unpoisoned")
-        .expect("the handler was asked");
+    let address = refused.lock().expect("the handler was asked");
     flui_app::request_presentation_close(address).expect("the window closes");
     assert_eq!(
         events.session_end_releases(),
@@ -1356,10 +1353,10 @@ pub(crate) fn a_session_end_handler_panic_refuses() {
 /// Red-check: record the refusals only after every window was asked — the
 /// closed window's refusal is installed afterwards and the query blocks.
 pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
-    let refused = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
     let seen = std::sync::Arc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
-        let mut first = seen.lock().expect("unpoisoned");
+        let mut first = seen.lock();
         match *first {
             // The first window asked waits for its save.
             None => {
@@ -1765,7 +1762,7 @@ pub(crate) fn capture_drop_panic_keeps_the_first_failure_and_still_flushes() {
 
 /// The contained callback panics an application's frame-failure handler
 /// was told of, by their text.
-type CallbackPanics = std::sync::Arc<std::sync::Mutex<Vec<String>>>;
+type CallbackPanics = std::sync::Arc<parking_lot::Mutex<Vec<String>>>;
 
 /// An application config whose frame-failure handler records each
 /// `CallbackPanic` into `panics`.
@@ -1777,10 +1774,7 @@ fn reporting_callback_panics(panics: &CallbackPanics) -> AppConfig {
             let panics = std::sync::Arc::clone(&panics);
             flui_app::FrameFailureHandler::new(move |report| {
                 if let flui_app::FrameFailureKind::CallbackPanic { message, .. } = &report.kind {
-                    panics
-                        .lock()
-                        .expect("BUG: the frame-failure handler does not panic")
-                        .push(message.to_string());
+                    panics.lock().push(message.to_string());
                 }
             })
         }))
@@ -1831,7 +1825,7 @@ pub(crate) fn a_panicking_tap_handler_reports_once_and_the_next_tap_works() {
     run.run_owner_turn();
     assert_eq!(taps.get(), 1, "the first tap reached the handler");
     assert_eq!(
-        *panics.lock().expect("unpoisoned"),
+        *panics.lock(),
         ["the first tap's handler failed"],
         "one report, with the panic's text"
     );
@@ -1839,11 +1833,7 @@ pub(crate) fn a_panicking_tap_handler_reports_once_and_the_next_tap_works() {
     tap(&run, &window, at);
     run.run_owner_turn();
     assert_eq!(taps.get(), 2, "the next tap reached the handler");
-    assert_eq!(
-        panics.lock().expect("unpoisoned").len(),
-        1,
-        "no second report"
-    );
+    assert_eq!(panics.lock().len(), 1, "no second report");
     assert!(run.is_running(), "the application still runs");
     run.join().expect("the run returns Ok");
 }
@@ -1904,7 +1894,7 @@ pub(crate) fn a_panicking_post_frame_callback_reports_once_and_the_next_frame_bu
     let run = HeadlessRun::start(application, view);
     run.run_owner_turn();
     assert_eq!(
-        *panics.lock().expect("unpoisoned"),
+        *panics.lock(),
         ["the post-frame callback failed"],
         "one report, with the panic's text"
     );
@@ -1927,11 +1917,7 @@ pub(crate) fn a_panicking_post_frame_callback_reports_once_and_the_next_frame_bu
     flui_platform::PlatformWindow::request_redraw(&window);
     run.run_owner_turn();
     assert!(ran.get(), "the next frame ran its post-frame callback");
-    assert_eq!(
-        panics.lock().expect("unpoisoned").len(),
-        1,
-        "no second report"
-    );
+    assert_eq!(panics.lock().len(), 1, "no second report");
     run.join().expect("the run returns Ok");
 }
 
@@ -2003,10 +1989,7 @@ fn exit_code_after_a_tap_handler_panic() {
             flui_foundation::geometry::Offset::new(10.0, 10.0),
         );
     });
-    assert_eq!(
-        *panics.lock().expect("BUG: no reporter panicked"),
-        ["the tap handler failed"]
-    );
+    assert_eq!(*panics.lock(), ["the tap handler failed"]);
     assert_eq!(report.code(), 0, "the contained panic left the exit alone");
 }
 
@@ -2022,10 +2005,7 @@ fn exit_code_after_a_post_frame_panic() {
         ),
         |_, _| {},
     );
-    assert_eq!(
-        *panics.lock().expect("BUG: no reporter panicked"),
-        ["the post-frame callback failed"]
-    );
+    assert_eq!(*panics.lock(), ["the post-frame callback failed"]);
     assert_eq!(report.code(), 0, "the contained panic left the exit alone");
 }
 

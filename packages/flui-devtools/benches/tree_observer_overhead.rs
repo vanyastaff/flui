@@ -2,6 +2,10 @@
 //! tree-observation seam cost a frame with no observer installed, and what
 //! does a live one add?
 //!
+//! The question: how long a rebuild-heavy frame (a keyed rotation of 64 render children) takes
+//! with no observer, with a no-op observer and with the devtools counting inspector, to compare a
+//! change to the observation seam before and after it.
+//!
 //! Three scenarios over the same rebuild-heavy drive (keyed rotation of 64
 //! render children through the production `build_scope` path each
 //! iteration): observer absent (the `Option` null-check off path), a no-op

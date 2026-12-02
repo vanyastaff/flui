@@ -1,7 +1,8 @@
 //! A recovered lifecycle panic reaches the frame-failure handler with where in the element tree it
 //! happened.
 
-use std::sync::{Arc, Mutex, atomic::AtomicBool};
+use parking_lot::Mutex;
+use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
 use flui_foundation::{CreationSite, ManualClock, MonotonicClock, TreeContext};
@@ -95,10 +96,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
     let reported = Arc::clone(&contexts);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::RecoveredPanic { context, .. } = &report.kind {
-            reported
-                .lock()
-                .expect("recovered panic contexts")
-                .push(context.clone());
+            reported.lock().push(context.clone());
         }
     })));
 
@@ -115,7 +113,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
         &mut DiscardSink,
     );
 
-    let contexts = contexts.lock().expect("recovered panic contexts");
+    let contexts = contexts.lock();
     let [context] = contexts.as_slice() else {
         panic!("one recovered panic is reported: {contexts:?}");
     };
@@ -158,10 +156,7 @@ fn a_handler_factory_gives_each_runtime_its_own_handler() {
             FrameFailureHandler::new(move |report| {
                 if matches!(report.kind, FrameFailureKind::RecoveredPanic { .. }) {
                     seen.set(seen.get() + 1);
-                    reports
-                        .lock()
-                        .expect("handler reports")
-                        .push((handler, seen.get()));
+                    reports.lock().push((handler, seen.get()));
                 }
             })
         }
@@ -200,7 +195,7 @@ fn a_handler_factory_gives_each_runtime_its_own_handler() {
         );
     }
 
-    let mut reports = reports.lock().expect("handler reports").clone();
+    let mut reports = reports.lock().clone();
     reports.sort_unstable();
     assert_eq!(
         reports,

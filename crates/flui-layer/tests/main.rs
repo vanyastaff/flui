@@ -4,6 +4,13 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
+
+/// Counts what each test thread asks of the heap, so a contract can hold an
+/// allocation-free path (`scene_reclaim`).
+#[global_allocator]
+static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
+    flui_foundation::testing::heap::CountingAllocator;
+
 #[path = "annotations.rs"]
 mod annotations;
 #[path = "follower.rs"]

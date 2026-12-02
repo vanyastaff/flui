@@ -34,7 +34,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Center, Semantics, SizedBox, Text, WidgetState, WidgetStates, WidgetStatesController,
 };
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -46,15 +46,6 @@ fn labelled(width: f64, height: f64) -> SizedBox {
 /// A window `width` by `height`.
 fn window(width: u32, height: u32) -> TestWindow {
     TestWindow::new(WindowSpec::new(width, height))
-}
-
-/// A touch tap at `(x, y)`: the contact goes down, and lifts on the next frame.
-fn tap(t: &mut Tester, x: f64, y: f64) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(LogicalPoint::new(x, y)).down().up())
-            .build(),
-    );
 }
 
 /// One touch contact's actions, as the window's input lease keeps it across steps.
@@ -123,7 +114,7 @@ pub fn press_highlight_lasts_its_delay_under_reduced_motion() {
     );
     t.platform().set_motion(MotionOverride::Reduce);
     t.pump_for(Duration::from_millis(16));
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     assert!(states.value().contains_state(WidgetState::Pressed));
     t.pump_for(Duration::from_millis(16));
     t.pump_for(Duration::from_millis(50));
@@ -151,7 +142,7 @@ pub fn pointer_and_keyboard_activation_write_the_owning_signal() {
             .on_tap(move |ctx| signals.count.update(ctx, |count| *count += 1))
     });
     let mut t = Tester::mount_in(probe.view(), window(80, 40));
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     assert_eq!(probe.value(), Ok(1));
     let _ = node.request_focus();
     t.pump();
@@ -177,7 +168,7 @@ pub fn disabled_ink_well_does_not_fire_a_tap_callback() {
         window(60, 40),
     );
 
-    tap(&mut t, 30.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(30.0, 20.0)));
 
     assert!(
         !states.value().contains_state(WidgetState::Pressed),
@@ -797,7 +788,7 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
         |states: &WidgetStatesController| states.value().contains_state(WidgetState::Pressed);
 
     t.pump_for(Duration::from_millis(16));
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     assert!(pressed(&states), "the tap's activation holds the press");
     generation.set(1);
     t.pump_for(Duration::from_millis(40));
@@ -805,7 +796,7 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
     t.pump_for(Duration::from_millis(100));
     assert!(!pressed(&states), "the hold ends with its delay");
 
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     t.pump_for(Duration::from_millis(40));
     press(&mut t, 40.0, 20.0);
     t.pump_for(Duration::from_millis(100));
@@ -822,7 +813,7 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
         "the second tap's hold ends with its delay"
     );
 
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     first.set(false);
     t.pump_for(Duration::from_millis(40));
     assert!(
@@ -834,7 +825,7 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
     first.set(true);
     t.pump();
 
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     assert!(pressed(&states));
     enabled.set(false);
     t.pump();
@@ -851,7 +842,7 @@ pub fn the_press_hold_survives_a_rebuild_and_a_disable_ends_it() {
 
     enabled.set(true);
     t.pump();
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     enabled.set(false);
     t.pump();
     enabled.set(true);
@@ -886,10 +877,10 @@ pub fn a_rebuilt_well_calls_its_new_handler_and_releases_it_when_unmounted() {
         window(80, 40),
     );
 
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     generation.set(1);
     t.pump();
-    tap(&mut t, 40.0, 20.0);
+    t.perform(&tap_at(LogicalPoint::new(40.0, 20.0)));
     assert_eq!(
         *calls.borrow(),
         [0, 1],
@@ -1196,7 +1187,7 @@ pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
         )),
         window(200, 100),
     );
-    tap(&mut t, 150.0, 70.0);
+    t.perform(&tap_at(LogicalPoint::new(150.0, 70.0)));
     t.pump();
     assert_eq!(
         *log.borrow(),

@@ -4,6 +4,12 @@
 //! `Shortcuts` (installed by the harness's `app_root`) resolves the intent
 //! against the chain the field recorded on its node. The clipboard read back
 //! is the one the harness installs, the headless platform's type.
+//!
+//! Every test here stays on the widget harness, because the scenario tester gives no read of the
+//! platform clipboard or primary selection, no input-method host and no answer whether a key was
+//! consumed; what is missing is listed under ADR-0400 in `docs/gaps.md`. Except
+//! `the_harness_releases_the_button_it_pressed`, which tests the harness's own pointer stream and
+//! goes away with the harness.
 
 use flui_view::LifecycleContext;
 use std::rc::Rc;

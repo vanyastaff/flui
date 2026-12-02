@@ -1,12 +1,13 @@
 //! Criterion benchmarks for [`Vsync`]'s registry resolution cost.
 //!
-//! These measure a presentation clock and `tick_all` across a growing resident
-//! population, both stopped and running. Active frames include controller
-//! sampling and delivery; `animation_bench.rs` also isolates one controller.
-//! They also measure the cost of tearing a whole
-//! subtree's registrations down at once. Run with
-//! `cargo bench -p flui-animation --bench vsync_registry`; the tables in
-//! `docs/PERFORMANCE.md` are sourced from here, not estimated.
+//! The question: how long one `tick_all` frame takes as the number of resident
+//! controllers grows (100 to 10,000, stopped or running; 100 or 1,000 running
+//! beneath a chain of 1, 8 or 32 child admissions; and 1,000 with 10% running),
+//! and how long retiring 1,000 or 10,000 registrations at once takes, to
+//! compare a change to the registry before and after it. Active frames include
+//! controller sampling and delivery; `animation_bench.rs` also isolates one
+//! controller. Run with `cargo bench -p flui-animation --bench vsync_registry`;
+//! the tables in `docs/PERFORMANCE.md` are sourced from here, not estimated.
 
 // Target-level lint relaxations — crate-level allows don't reach this
 // target. `unwrap` in bench code: a panic IS the failure report

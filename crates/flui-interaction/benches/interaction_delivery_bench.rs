@@ -1,4 +1,10 @@
 //! Registered pointer, cursor and focus callback delivery on healthy owner-local paths.
+//!
+//! The question: how long it takes to deliver a pointer move to 1 or 4 registered routes, a pair of
+//! cursor changes through the mouse tracker (from a physical pointer and from an ambient refresh),
+//! and a pair of focus transitions to a listener, to compare a change to callback delivery before
+//! and after it.
+//!
 //! Reusable owners, registrations, geometry and events are created outside timing.
 //! Cursor/focus rows each time two real transitions, never same-state dedup.
 //! No subscriber is installed: diagnostic containment is priced with tracing disabled.

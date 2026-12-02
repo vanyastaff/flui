@@ -118,7 +118,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
 /// panics: the transition is already committed, so the root's first assembly
 /// is queued and announced, and the panic reaches the caller.
 pub(crate) fn a_failing_semantics_transition_keeps_it() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// Panics as it is destroyed while armed.
@@ -175,9 +175,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let mut owner =
             flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         owner.set_semantics_update_callback(Rc::new(move |update: &flui_semantics::TreeUpdate| {
-            sink.lock()
-                .expect("the list is not poisoned")
-                .push(update.nodes.len());
+            sink.lock().push(update.nodes.len());
         }));
         owner.set_root_render_object(Box::new(ActionLeaf(Arc::clone(teardown))));
         owner.set_root_constraints(Some(constraints()));
@@ -236,11 +234,7 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         let frame = scene.run_frame(&mut owner);
         frame.expect("the next frame runs");
         assert!(
-            published
-                .lock()
-                .expect("the list is not poisoned")
-                .last()
-                .is_some_and(|nodes| *nodes > 0),
+            published.lock().last().is_some_and(|nodes| *nodes > 0),
             "the next frame publishes the first semantics tree"
         );
     }
@@ -261,6 +255,123 @@ pub(crate) fn a_failing_semantics_transition_keeps_it() {
         Some("teardown failed")
     );
     assert!(!owner.semantics_enabled(), "semantics stays disabled");
+}
+
+/// A root that leaves the root slot takes the semantics nodes it built with it at the next
+/// frame, whether it is removed or replaced: neither leaves a node marked, and a tree kept past
+/// it would publish to assistive technology what the window no longer shows. The stale tree is
+/// work the next frame owes until that frame removes it.
+pub(crate) fn a_removed_root_empties_the_semantics_tree() {
+    let mut scene = SceneHost::new();
+    let mut owner =
+        flui_rendering::PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    owner.set_semantics_enabled(true);
+    let leaf = |label: &'static str| {
+        Box::new(SemanticsLeaf {
+            side: 20.0,
+            configuration: Some(labelled(label)),
+            ..Default::default()
+        })
+    };
+    let labels = |owner: &flui_rendering::PipelineOwner| -> Vec<String> {
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .iter()
+            .filter_map(|(_, node)| node.label().map(str::to_owned))
+            .collect()
+    };
+    let root = owner.set_root_render_object(leaf("first"));
+    owner.set_root_constraints(Some(constraints()));
+    scene.run_frame(&mut owner).expect("the first frame runs");
+    assert_eq!(labels(&owner), ["first"]);
+    assert!(!owner.has_stale_semantics());
+
+    owner.remove_render_object(root);
+    assert!(
+        owner.has_stale_semantics(),
+        "the removed root's nodes are owed to the next frame"
+    );
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the removal runs");
+    assert_eq!(owner.root_id(), None);
+    assert_eq!(
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len(),
+        0,
+        "no node outlives the root it described"
+    );
+
+    owner.set_root_render_object(leaf("second"));
+    scene
+        .run_frame(&mut owner)
+        .expect("the new root's frame runs");
+    assert_eq!(labels(&owner), ["second"]);
+    assert!(
+        !owner.has_stale_semantics(),
+        "the frame that removed the old tree settled what the removal owed"
+    );
+
+    owner.set_root_render_object(leaf("third"));
+    assert!(
+        owner.has_stale_semantics(),
+        "a replaced root's nodes are owed to the next frame"
+    );
+    scene
+        .run_frame(&mut owner)
+        .expect("the replacing frame runs");
+    assert_eq!(labels(&owner), ["third"]);
+    assert!(!owner.has_stale_semantics());
+
+    // A detach of the root that the same batch reattaches brings back the root that built
+    // the tree, so nothing is owed.
+    let third = owner.root_id().expect("the third root is in the slot");
+    let token = owner
+        .detach_render_subtrees(&[third])
+        .expect("the root detaches");
+    assert!(
+        owner.has_stale_semantics(),
+        "a detached root's nodes are stale"
+    );
+    owner
+        .attach_render_subtrees(token)
+        .expect("the root reattaches");
+    assert_eq!(owner.root_id(), Some(third));
+    assert!(
+        !owner.has_stale_semantics(),
+        "the reattached root still owns the tree it built"
+    );
+    owner.set_root_id(Some(third));
+    assert!(
+        !owner.has_stale_semantics(),
+        "setting the root the slot already holds owes nothing"
+    );
+
+    // Clearing the slot by id is a root that leaves it too.
+    owner.set_root_id(None);
+    assert!(owner.has_stale_semantics());
+    scene
+        .run_frame(&mut owner)
+        .expect("the frame after the slot is cleared runs");
+    assert_eq!(
+        owner
+            .semantics_owner()
+            .expect("semantics is enabled")
+            .tree()
+            .len(),
+        0
+    );
+
+    // A root that leaves before any frame assembled its nodes leaves an empty tree, which owes
+    // nothing.
+    owner.set_root_id(Some(third));
+    owner.set_root_id(None);
+    assert!(!owner.has_stale_semantics(), "an empty tree is not stale");
 }
 
 /// A fixed-size leaf that reports a configurable `SemanticsConfiguration`.

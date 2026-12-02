@@ -19,37 +19,9 @@ pub struct LocalSource {
     root: String,
 }
 
-/// A framework package a generated project names in its manifest.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameworkPackage {
-    /// The facade, `flui`, at the checkout root.
-    Facade,
-    /// The official package `flui-hot-reload`, which an application adds
-    /// itself: the facade names no reload package (ADR-0311 §6).
-    HotReload,
-}
-
-impl FrameworkPackage {
-    /// The package name, which is also its dependency key.
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Facade => "flui",
-            Self::HotReload => "flui-hot-reload",
-        }
-    }
-
-    /// Its directory in a checkout, relative to the root; `None` for the root.
-    const fn member(self) -> Option<&'static str> {
-        match self {
-            Self::Facade => None,
-            Self::HotReload => Some("packages/flui-hot-reload"),
-        }
-    }
-}
-
 impl DependencySource {
     /// Resolve and validate the selected checkout before writing any output.
-    pub fn resolve(local: Option<&Path>, hot_reload: bool) -> CliResult<Self> {
+    pub fn resolve(local: Option<&Path>) -> CliResult<Self> {
         let Some(path) = local else {
             return Ok(Self::Registry);
         };
@@ -77,20 +49,11 @@ impl DependencySource {
                 root.display()
             )));
         }
-        let mut required = vec![
+        let required = [
             ("crates/flui-app", "flui-app"),
             ("crates/flui-view", "flui-view"),
             ("crates/flui-widgets", "flui-widgets"),
         ];
-        if hot_reload {
-            let package = FrameworkPackage::HotReload;
-            required.push((
-                package
-                    .member()
-                    .expect("BUG: an official package is a workspace member"),
-                package.name(),
-            ));
-        }
         for (member, name) in required {
             let members = manifest["workspace"]
                 .get("members")
@@ -121,8 +84,8 @@ impl DependencySource {
     }
 
     /// Serialize a Cargo dependency value, preserving paths and feature names.
-    pub fn dependency(&self, package: FrameworkPackage, features: &[&str]) -> String {
-        render(FRAMEWORK_ON_CRATES_IO, self, package, features)
+    pub fn dependency(&self, features: &[&str]) -> String {
+        render(FRAMEWORK_ON_CRATES_IO, self, features)
     }
 }
 
@@ -139,12 +102,7 @@ const FRAMEWORK_ON_CRATES_IO: bool = false;
 /// `"<version>"` (or `{ version, features }`) when the framework is on
 /// crates.io, `{ git = "<repository>", tag = "v<version>" }` until then,
 /// `{ path }` for `--local`.
-fn render(
-    on_crates_io: bool,
-    source: &DependencySource,
-    package: FrameworkPackage,
-    features: &[&str],
-) -> String {
+fn render(on_crates_io: bool, source: &DependencySource, features: &[&str]) -> String {
     let version = env!("CARGO_PKG_VERSION");
     if matches!(source, DependencySource::Registry) && on_crates_io && features.is_empty() {
         return toml::Value::String(version.into()).to_string();
@@ -159,16 +117,7 @@ fn render(
             dependency.insert("tag".into(), format!("v{version}").into());
         }
         DependencySource::Local(source) => {
-            let root = Path::new(&source.root);
-            let path = package
-                .member()
-                .map_or_else(|| root.to_path_buf(), |member| root.join(member));
-            dependency.insert(
-                "path".into(),
-                path.to_str()
-                    .expect("BUG: validated UTF-8 root and crate name produce a UTF-8 path")
-                    .into(),
-            );
+            dependency.insert("path".into(), source.root.as_str().into());
         }
     }
     if !features.is_empty() {
@@ -200,4 +149,35 @@ fn require_utf8(path: &Path) -> CliResult<&str> {
     path.to_str().ok_or_else(|| {
         CliError::Missing("FLUI source path must be UTF-8 to appear in Cargo.toml; move the checkout to a UTF-8 path".into())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DependencySource, render};
+
+    #[test]
+    fn the_registry_dependency_is_the_release_tag_until_the_framework_is_published() {
+        let version = env!("CARGO_PKG_VERSION");
+        let tag = render(false, &DependencySource::Registry, &[]);
+        let tag: toml::Table = toml::from_str(&format!("flui = {tag}")).expect("valid TOML");
+        assert_eq!(
+            tag["flui"]["git"].as_str(),
+            Some(env!("CARGO_PKG_REPOSITORY"))
+        );
+        assert_eq!(
+            tag["flui"]["tag"].as_str(),
+            Some(format!("v{version}").as_str())
+        );
+
+        let published = render(true, &DependencySource::Registry, &[]);
+        assert_eq!(published, toml::Value::String(version.into()).to_string());
+        let with_features = render(true, &DependencySource::Registry, &["testing"]);
+        let with_features: toml::Table =
+            toml::from_str(&format!("flui = {with_features}")).expect("valid TOML");
+        assert_eq!(with_features["flui"]["version"].as_str(), Some(version));
+        assert_eq!(
+            with_features["flui"]["features"].as_array().map(Vec::len),
+            Some(1)
+        );
+    }
 }

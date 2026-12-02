@@ -28,9 +28,13 @@ subscriptions, use this capability.
 
 `request_update(RenderUpdateImpact)` admits every required phase together before
 invoking the visual-update callback. Pending marks coalesce by attachment and
-phase. The owner queues weak metadata once per pending attachment and replays it
-through the existing canonical dirty-mark paths at frame entry. No callback,
-animation value, or render object is stored in the pending queue.
+phase. The pipeline owner keeps one entry per render-tree slot, holding the
+attachment's node generation, epoch and pending phases, queues the node's id once
+per pending attachment, and replays the phases through the existing canonical
+dirty-mark paths at frame entry. A handle addresses its entry only while the
+entry holds its attachment, so a withdrawn or replaced attachment refuses its
+handles for good. No callback, animation value, or render object is stored in the
+pending queue.
 
 Queue and notifier borrows end before the wake callback. Missing or panicking
 wakes do not remove accepted marks. Installing a replacement wake retries pending
@@ -130,9 +134,11 @@ Their sliver counterparts exercise the contract through a viewport.
 compares completed accessible geometry with a freshly mounted final sample.
 
 The rendering `lifecycle_matrix` includes
-`local_marks_survive_a_failed_wake_and_coalesce` and
-`local_marks_wait_for_a_hook_and_end_with_the_attachment`: phases survive wake
-replacement, coalesce, and stop at removal or owner release.
+`local_marks_survive_a_failed_wake_and_coalesce`,
+`local_marks_wait_for_a_hook_and_end_with_the_attachment` and
+`a_slot_bound_again_delivers_only_its_own_marks`: phases survive wake
+replacement, coalesce, stop at removal or owner release, and stay with the
+attachment that accepted them when its slot is bound again.
 `local_drain_failure_preserves_the_phase_tail_and_next_frame` checks competing
 phase wake failures, first-failure priority, and fresh-frame progress.
 `owner_release_withdraws_peer_handles_before_user_drop` exercises saved peer

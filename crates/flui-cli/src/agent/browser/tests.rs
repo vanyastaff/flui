@@ -2,10 +2,11 @@
 //! against a real browser where one is installed (`FLUI_TEST_CHROMIUM` and `FLUI_TEST_FIREFOX`
 //! name one that is not on `PATH`).
 
+use parking_lot::{Mutex, MutexGuard};
 use std::collections::VecDeque;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use flui_protocol::endpoint::PolledStream;
@@ -228,7 +229,7 @@ struct Page {
 struct Tab(Arc<Mutex<Page>>);
 
 fn page(page: &Mutex<Page>) -> MutexGuard<'_, Page> {
-    page.lock().expect("BUG: the tab's page is not poisoned")
+    page.lock()
 }
 
 impl BrowserLink for Tab {
@@ -779,8 +780,8 @@ fn a_stopping_relay_tries_the_abandons_it_owes_once() {
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_secs(3600));
     let mut first = Client::connect(&session);
     let mut second = Client::connect(&session);
-    first.send("hello");
-    second.send("hello");
+    first.send_unless_closed("hello");
+    second.send_unless_closed("hello");
     assert_eq!(first.next(), None);
     assert_eq!(second.next(), None);
     eventually(&state, |page| tries_of(page, "1") == 1);
@@ -805,7 +806,7 @@ fn a_reload_drops_the_abandons_owed() {
     let (_project, session, relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_secs(3600));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
     eventually(&state, |page| page.abandon_tries.len() == 1);
     page(&state).events.push_back(LinkEvent::Navigated);
@@ -832,7 +833,7 @@ fn an_abandon_the_page_answers_with_an_error_is_settled() {
     let (_project, session, relay) =
         relayed_with_backoff(Box::new(Tab(Arc::clone(&state))), Duration::from_millis(10));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
     eventually(&state, |page| page.abandon_tries.len() == 1);
     std::thread::sleep(Duration::from_millis(200));
@@ -851,7 +852,7 @@ fn a_browser_gone_during_an_abandon_ends_the_relay() {
     }));
     let (_project, session, relay) = relayed(Box::new(Tab(Arc::clone(&state))));
     let mut client = Client::connect(&session);
-    client.send("hello");
+    client.send_unless_closed("hello");
     assert_eq!(client.next(), None);
     let deadline = Instant::now() + WAIT;
     while relay.is_serving() {

@@ -150,7 +150,7 @@ impl OffscreenRenderer {
         surface_view: &wgpu::TextureView,
         surface_format: wgpu::TextureFormat,
         transform: OutputTransform,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>> {
         self.domain.poll()?;
         let permit = self.domain.reserve(PreparedCost {

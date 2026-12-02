@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [paint_change_small]
-allocated_bytes = 3776
-allocations = 24
+allocated_bytes = 0
+allocations = 0
 instructions = 226529
 reallocations = 0

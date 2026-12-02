@@ -2,8 +2,9 @@
 //! that made the platform where a test stands in for `Platform::run`, and what
 //! the compositor said of a window, read apart from the window's snapshot.
 
+use parking_lot::Mutex;
 use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use flui_platform::capability::{
@@ -99,9 +100,7 @@ impl PortalParentRequest {
         let posted = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&posted);
         let poster = OwnerPoster::new(move |job| {
-            sink.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(job);
+            sink.lock().push(job);
             Ok(())
         });
         let (completion, answer) = CompletionSource::new(poster, pending.clone()).pending();
@@ -117,12 +116,7 @@ impl PortalParentRequest {
     /// it a Wayland window's export) until it is dropped. `None` before the
     /// answer, and after it was taken.
     pub fn answer(&mut self) -> Option<PortalParent> {
-        let jobs = std::mem::take(
-            &mut *self
-                .posted
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let jobs = std::mem::take(&mut *self.posted.lock());
         for job in jobs {
             job.run(&OwnerScope::new(&self.pending));
         }

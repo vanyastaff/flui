@@ -61,9 +61,6 @@ use flui_foundation::geometry::Matrix4;
 use flui_semantics::SemanticsOwner;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-#[cfg(any(test, feature = "testing"))]
-use crate::testing::parent_data::ParentDataSeed;
-
 use crate::{constraints::BoxConstraints, storage::RenderTree};
 
 use super::{
@@ -136,6 +133,9 @@ pub struct PipelineOwner {
     /// First to retire: every attachment loses admission before user-owned
     /// resources in the remaining fields run their destructors.
     local_dirty: std::rc::Rc<super::local_invalidation::LocalDirtyInbox>,
+    /// The drain buffer of `local_dirty`, kept with its capacity between
+    /// frames.
+    local_drained: Vec<super::local_invalidation::DrainedMarks>,
 
     /// The UI runtime's text context, lent to every measurement in this
     /// pipeline's layout, paint, intrinsic and dry queries (ADR-0092 §10 step 3).
@@ -202,6 +202,11 @@ pub struct PipelineOwner {
     /// cached constraints (post-layout) supersede this field; the
     /// fallback only fires on the very first layout pass.
     root_constraints: Option<BoxConstraints>,
+
+    /// Set when a root leaves the root slot (`replace_root_id`), so the next semantics pass
+    /// assembles the tree afresh and empties it: the removed subtree leaves no mark behind.
+    /// The pass clears it.
+    semantics_root_vacated: bool,
 
     /// Whether semantics are enabled.
     semantics_enabled: bool,
@@ -365,16 +370,6 @@ pub struct PipelineOwner {
     /// `dirty` by `drain_pending_dirty` at phase boundaries.
     dirty_rx: crossbeam_channel::Receiver<DirtyRequest>,
 
-    /// Harness-only parent-data presets keyed by child [`RenderId`].
-    ///
-    /// Cloned into per-walk [`ErasedChildState`](crate::protocol::ErasedChildState) /
-    /// [`ErasedSliverChildState`](crate::protocol::ErasedSliverChildState)
-    /// slots before layout so headless tests can express widget-level
-    /// configuration (stack positioning, flex factors, future animation
-    /// parent slots) without an element tree.
-    #[cfg(any(test, feature = "testing"))]
-    parent_data_seeds: FxHashMap<RenderId, ParentDataSeed>,
-
     /// One-shot semantics failure injected after paint by cross-crate frame
     /// integration tests. Absent from production builds.
     #[cfg(any(test, feature = "testing"))]
@@ -536,13 +531,13 @@ mod tests {
     /// the render object's current state through a mark-scoped pass".
     #[derive(Debug)]
     struct MutableLeaf {
-        label: std::sync::Arc<std::sync::Mutex<String>>,
+        label: std::sync::Arc<parking_lot::Mutex<String>>,
         boundary: std::sync::Arc<std::sync::atomic::AtomicBool>,
     }
 
     impl MutableLeaf {
-        fn labeled(text: &str) -> (Self, std::sync::Arc<std::sync::Mutex<String>>) {
-            let label = std::sync::Arc::new(std::sync::Mutex::new(text.to_owned()));
+        fn labeled(text: &str) -> (Self, std::sync::Arc<parking_lot::Mutex<String>>) {
+            let label = std::sync::Arc::new(parking_lot::Mutex::new(text.to_owned()));
             (
                 Self {
                     label: std::sync::Arc::clone(&label),
@@ -577,12 +572,7 @@ mod tests {
             config: &mut flui_semantics::SemanticsConfiguration,
         ) {
             config.set_semantics_boundary(self.boundary.load(std::sync::atomic::Ordering::Relaxed));
-            config.set_label(
-                self.label
-                    .lock()
-                    .expect("BUG: label mutex is uncontended in single-threaded tests")
-                    .as_str(),
-            );
+            config.set_label(self.label.lock().as_str());
         }
     }
 
@@ -657,15 +647,13 @@ mod tests {
     /// last delivered update. Before that diff, every marked-but-unchanged
     /// pass republished the entire tree.
     fn an_identical_second_semantics_pass_publishes_nothing() {
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&captured);
 
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(
             move |update: &flui_semantics::TreeUpdate| {
-                sink.lock()
-                    .expect("BUG: capture mutex is uncontended in this single-threaded test")
-                    .push(update.clone());
+                sink.lock().push(update.clone());
             },
         ));
         let root_id = owner.set_root_render_object(Box::new(SemanticBox::labeled("Submit")));
@@ -681,10 +669,7 @@ mod tests {
             .run_semantics()
             .expect("first semantics pass");
         assert_eq!(
-            captured
-                .lock()
-                .expect("BUG: capture mutex is uncontended in this single-threaded test")
-                .len(),
+            captured.lock().len(),
             1,
             "the first pass publishes the initializing full tree"
         );
@@ -701,10 +686,7 @@ mod tests {
             .expect("second semantics pass");
 
         assert_eq!(
-            captured
-                .lock()
-                .expect("BUG: capture mutex is uncontended in this single-threaded test")
-                .len(),
+            captured.lock().len(),
             1,
             "a pass that reassembles an identical tree must publish nothing"
         );
@@ -715,14 +697,12 @@ mod tests {
     /// — and republishes only the node whose payload changed. The sibling
     /// branch is neither re-visited nor republished.
     fn a_local_change_reassembles_only_the_affected_subtree() {
-        let captured = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let captured = std::sync::Arc::new(parking_lot::Mutex::new(Vec::new()));
         let sink = std::sync::Arc::clone(&captured);
         let mut owner = PipelineOwner::new(crate::pipeline::TextContextHandle::standalone());
         owner.set_semantics_update_callback(std::rc::Rc::new(
             move |update: &flui_semantics::TreeUpdate| {
-                sink.lock()
-                    .expect("BUG: capture mutex is uncontended in this single-threaded test")
-                    .push(update.clone());
+                sink.lock().push(update.clone());
             },
         ));
         let root = owner.set_root_render_object(Box::new(SemanticBox::empty()));
@@ -756,10 +736,7 @@ mod tests {
         let full_visits = super::semantics::assembly_visits();
         assert_eq!(full_visits, 12, "the initializing pass walks all 12 nodes");
 
-        *label
-            .lock()
-            .expect("BUG: label mutex is uncontended in this single-threaded test") =
-            "changed".to_owned();
+        *label.lock() = "changed".to_owned();
         owner.mark_needs_semantics(a_leaf);
 
         super::semantics::reset_assembly_visits();
@@ -778,9 +755,7 @@ mod tests {
              never the root or the 9-node B branch"
         );
 
-        let updates = captured
-            .lock()
-            .expect("BUG: capture mutex is uncontended in this single-threaded test");
+        let updates = captured.lock();
         assert_eq!(updates.len(), 2, "the change itself is delivered");
         let diff = &updates[1];
         assert_eq!(
@@ -845,10 +820,7 @@ mod tests {
             .run_semantics()
             .expect("first semantics pass");
 
-        *label
-            .lock()
-            .expect("BUG: label mutex is uncontended in this single-threaded test") =
-            "changed".to_owned();
+        *label.lock() = "changed".to_owned();
         owner.mark_needs_semantics(tile_leaf);
 
         super::semantics::reset_assembly_visits();

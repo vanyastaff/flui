@@ -8,8 +8,9 @@
 //! binding then hears each press and release while it is held; dropping it
 //! unbinds the shortcuts.
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::{any::Any, fmt, rc::Rc};
 
 use flui_platform::capability::{
@@ -423,11 +424,9 @@ impl ShortcutFeed {
         })))
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, FeedState> {
+    fn lock(&self) -> parking_lot::MutexGuard<'_, FeedState> {
         // A panic while the lock is held leaves a queue that is whole.
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.0.lock()
     }
 
     /// Send `event`; one sent after the end is dropped. An

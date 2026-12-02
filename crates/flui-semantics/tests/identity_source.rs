@@ -1,10 +1,11 @@
 //! The presentation's synthetic identity source: released slots come back
 //! under a new generation, and a published synthetic identity carries the
-//! packed key's reserved domain bit, so it never aliases a render identity.
+//! packed key's reserved domain bit, so it never aliases a render identity;
+//! a node bound to one is not its host's render boundary.
 
 use flui_foundation::RenderId;
 use flui_foundation::generation::{DOMAIN_BIT, Generation};
-use flui_semantics::{AccessibilityNodeId, SemanticsIdentitySource};
+use flui_semantics::{AccessibilityNodeId, SemanticsIdentitySource, SemanticsNode};
 
 /// The slot half of a published identity.
 fn slot(id: AccessibilityNodeId) -> u64 {
@@ -75,4 +76,26 @@ fn a_synthetic_identity_never_aliases_a_render_identity() {
         None,
         "a synthetic identity does not decode as a render identity"
     );
+}
+
+#[test]
+fn a_region_identity_replaces_the_node_s_render_source() {
+    let mut source = SemanticsIdentitySource::default();
+    let region = source.allocate(1).expect("an identity")[0];
+    let host = RenderId::new_gen(3, Generation::FIRST);
+
+    let boundary = SemanticsNode::new().with_source_render_id(host);
+    assert_eq!(boundary.source_render_id(), Some(host));
+    assert_eq!(
+        boundary.accessibility_id(),
+        Some(AccessibilityNodeId::from(host))
+    );
+
+    let authored = boundary.with_region(region, host, None);
+    assert_eq!(
+        authored.source_render_id(),
+        None,
+        "a region is not its host's boundary"
+    );
+    assert_eq!(authored.accessibility_id(), Some(region.accessibility_id()));
 }

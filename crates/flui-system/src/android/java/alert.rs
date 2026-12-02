@@ -1,7 +1,8 @@
 //! The message box: an `AlertDialog` built, shown and dismissed in jobs on
 //! Java's main thread, whose three listeners are one proxy.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use flui_platform::capability::{Activity, Completion, CompletionSource, MainThreadRefused};
 use jni::objects::{Global, JObject};
@@ -27,8 +28,8 @@ struct BoxState {
 }
 
 impl BoxOnScreen {
-    fn state(&self) -> std::sync::MutexGuard<'_, BoxState> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    fn state(&self) -> parking_lot::MutexGuard<'_, BoxState> {
+        self.0.lock()
     }
 }
 

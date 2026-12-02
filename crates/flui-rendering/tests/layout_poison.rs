@@ -17,8 +17,9 @@
 //!   value the node would produce if re-attempted right now. The retention
 //!   half is pinned near the end of this file.
 
+use parking_lot::Mutex;
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
@@ -502,10 +503,7 @@ impl RenderObject<BoxProtocol> for RetainingLeaf {
             !self.panic.load(Ordering::Relaxed),
             "RetainingLeaf: deliberate layout panic",
         );
-        let size = *self
-            .size_on_success
-            .lock()
-            .expect("size_on_success mutex must not be poisoned");
+        let size = *self.size_on_success.lock();
         Ok(ctx.constraints().constrain(size))
     }
 
@@ -602,7 +600,7 @@ pub(crate) fn a_poisoned_leaf_stands_in_with_its_last_committed_size_not_zero() 
     // parent's child-layout callback, which hands the parent `Size::ZERO`
     // and records the failure against the leaf's retry budget.
     panic.store(true, Ordering::Relaxed);
-    *size_on_success.lock().expect("size_on_success mutex") = s2;
+    *size_on_success.lock() = s2;
     run.owner_mut().mark_needs_layout(leaf);
     run.pump();
     assert_eq!(

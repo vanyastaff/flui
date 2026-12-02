@@ -301,7 +301,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target_view: &wgpu::TextureView,
         // Surface texture for advanced (dst-read) blend composite.
         // Pass `None` for view-only targets (advanced falls back to SrcOver).
@@ -850,7 +850,7 @@ impl GpuReplay {
         device: &Arc<wgpu::Device>,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> PooledTexture {
         // ── Output (1×) dimensions ─────────────────────────────────────────
         // The logical output is half the supersample size (which is always the

@@ -7,12 +7,13 @@ use flui_rendering::{
 };
 use flui_view::__runtime::{BuildOwner, ElementTree, GlobalKeyScope};
 use flui_view::{RebuildReason, RenderView, View, ViewExt};
+use parking_lot::Mutex;
 use std::{
     any::Any,
     cell::RefCell,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -25,7 +26,7 @@ struct Leaf {
 }
 impl Drop for Leaf {
     fn drop(&mut self) {
-        self.events.lock().expect("events").push(self.name);
+        self.events.lock().push(self.name);
         assert!(!self.fail, "{} owner leaf failed", self.name);
     }
 }
@@ -73,7 +74,7 @@ fn physical(kind: &str) {
         drop(owner);
     }));
     assert_eq!(
-        &*events.lock().expect("events"),
+        &*events.lock(),
         &["graph", "observer", "callback"],
         "every owner envelope is destroyed in field order"
     );
@@ -99,7 +100,7 @@ fn physical(kind: &str) {
         events: events.clone(),
     });
     drop(next);
-    assert_eq!(events.lock().expect("events").last(), Some(&"next"));
+    assert_eq!(events.lock().last(), Some(&"next"));
 }
 
 pub(crate) fn dispatch_child(kind: &str) {
@@ -310,7 +311,7 @@ impl Drop for TestKey {
             } else {
                 ("storage", self.control.fail_storage.load(Ordering::SeqCst))
             };
-            self.control.events.lock().expect("events").push(label);
+            self.control.events.lock().push(label);
             assert!(!fail, "{label} frame key retirement failed");
             return;
         }
@@ -321,7 +322,7 @@ impl Drop for TestKey {
         } else {
             ("next-key", false)
         };
-        self.control.events.lock().expect("events").push(label);
+        self.control.events.lock().push(label);
         if self.ordinal == 2 && self.control.reenter_drop.load(Ordering::SeqCst) {
             with_scope(|scope| assert_eq!(scope.claim_count(), 0));
             competitor_claim(self.id, &self.control.events);
@@ -383,7 +384,7 @@ fn release(kind: &str) {
         "healthy" | "local" | "scoped" | "reentry" | "incoming" => &["local", "scoped"],
         _ => panic!("unknown release row"),
     };
-    assert_eq!(&*events.lock().expect("events"), expected);
+    assert_eq!(&*events.lock(), expected);
     if matches!(kind, "healthy" | "reentry") {
         assert!(result.is_ok());
     } else {
@@ -442,7 +443,7 @@ fn cloning(kind: &str) {
             assert_eq!(scope.claim_count(), 0);
             let expected: &[&str] = if kind == "local" { &[] } else { &["local"] };
             assert_eq!(
-                &*events.lock().expect("events"),
+                &*events.lock(),
                 expected,
                 "a prepared key is destroyed during the clone unwind"
             );
@@ -489,7 +490,7 @@ fn rollback() {
         "local admission comparison failed"
     );
     assert_eq!(
-        *events.lock().expect("events"),
+        *events.lock(),
         ["local", "scoped"],
         "the refused prepared keys are destroyed during the unwind"
     );
@@ -661,7 +662,7 @@ fn frame(kind: &str) {
     }
     let children = tree.get(rebuild).expect("parent").child_ids().to_vec();
     assert_eq!(children.len(), 2);
-    events.lock().expect("events").clear();
+    events.lock().clear();
     for key in &keys {
         reset_frame(key);
     }
@@ -716,7 +717,7 @@ fn frame(kind: &str) {
         ],
         _ => panic!("unknown frame expectation"),
     };
-    assert_eq!(&*events.lock().expect("events"), expected);
+    assert_eq!(&*events.lock(), expected);
     assert_eq!(
         tree.get(rebuild).expect("parent").child_ids(),
         children.as_slice()

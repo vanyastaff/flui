@@ -21,7 +21,7 @@ use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
     Center, ColoredBox, GestureDetector, PageHandle, Routable, Router, Semantics, Text,
 };
-use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::matcher::{count, exists, gone, name};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
 
@@ -96,15 +96,6 @@ fn mount(app: impl View) -> Tester {
     Tester::mount_in(app, TestWindow::new(WindowSpec::new(800, 600)))
 }
 
-/// A tap at `at`, in window coordinates.
-fn tap_at(t: &mut Tester, at: LogicalPoint) {
-    t.perform(
-        &Gesture::new()
-            .pointer(Pointer::touch(at).down().up())
-            .build(),
-    );
-}
-
 /// The dialog these tests show, its title forming its own semantics node.
 fn discard_dialog(home: &PageHandle) {
     let _result = show_dialog::<(), _, _>(home, |_ctx| {
@@ -142,7 +133,7 @@ pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_
     let home = page(&slot);
 
     // Sanity: the home page is tappable before any dialog is shown.
-    tap_at(&mut t, CENTRE);
+    t.perform(&tap_at(CENTRE));
     assert_eq!(
         taps.load(Ordering::SeqCst),
         1,
@@ -168,7 +159,7 @@ pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_
     );
 
     // The dialog and its barrier absorb the same tap the home page used to receive.
-    tap_at(&mut t, CENTRE);
+    t.perform(&tap_at(CENTRE));
     t.settle();
     assert_eq!(
         taps.load(Ordering::SeqCst),
@@ -183,7 +174,7 @@ pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_
 
     // A tap well outside the dialog's centred footprint hits the barrier itself and dismisses
     // the default-dismissible dialog.
-    tap_at(&mut t, CORNER);
+    t.perform(&tap_at(CORNER));
     t.settle();
     assert!(
         home.is_current(),
@@ -192,7 +183,7 @@ pub fn dialog_covers_the_page_and_a_barrier_tap_dismisses_it_leaving_page_state_
 
     // The page beneath is tappable again, and its `State` was never
     // recreated across the whole push/dismiss round-trip.
-    tap_at(&mut t, CENTRE);
+    t.perform(&tap_at(CENTRE));
     assert_eq!(
         taps.load(Ordering::SeqCst),
         2,
@@ -236,7 +227,7 @@ pub fn a_shown_dialog_hides_the_page_beneath_from_assistive_technology() {
     t.expect(&page_body, gone());
 
     // A barrier tap away from the dialog's footprint dismisses it.
-    tap_at(&mut t, CORNER);
+    t.perform(&tap_at(CORNER));
     t.settle();
     assert!(home.is_current(), "the dialog was dismissed");
     t.expect(&page_body, exists());

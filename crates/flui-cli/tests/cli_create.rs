@@ -52,14 +52,10 @@ fn workspace_target_dir(root: &Path) -> PathBuf {
 /// The check gets its own `--target-dir`: reusing the workspace's would
 /// deadlock, since the outer `cargo test` holds that directory's build lock for
 /// the duration of the run.
-fn assert_generated_project_compiles(template: &str, hot_reload: bool) {
+fn assert_generated_project_compiles(template: &str) {
     let root = repo_root();
     let target = workspace_target_dir(&root);
-    let name = if hot_reload {
-        format!("flui-tmpl-check-{template}-hot-reload")
-    } else {
-        format!("flui-tmpl-check-{template}")
-    };
+    let name = format!("flui-tmpl-check-{template}");
     let output_dir = TempDir::new().expect("external output directory");
     let project = output_dir.path().join(&name);
 
@@ -80,11 +76,10 @@ fn assert_generated_project_compiles(template: &str, hot_reload: bool) {
         ])
         .arg("--path")
         .arg(output_dir.path())
-        .args(hot_reload.then_some("--hot-reload"))
         .assert()
         .success();
 
-    if template == "counter" && !hot_reload {
+    if template == "counter" {
         // The app and its tests live in the library; main.rs only mounts it.
         let source = std::fs::read_to_string(project.join("src/lib.rs")).expect("generated source");
         for test in GENERATED_COUNTER_TESTS {
@@ -129,28 +124,10 @@ fn assert_generated_project_compiles(template: &str, hot_reload: bool) {
                         .collect()
                 })
         };
-        let manifest_path = if hot_reload {
-            project.join(format!("{name}-host/Cargo.toml"))
-        } else {
-            project.join("Cargo.toml")
-        };
-        let text = std::fs::read_to_string(&manifest_path).expect("the application's manifest");
+        let text = std::fs::read_to_string(project.join("Cargo.toml"))
+            .expect("the application's manifest");
         let manifest: toml::Table = text.parse().expect("valid TOML");
         let features = flui_features(&manifest);
-        if hot_reload {
-            for library in ["types", "logic"] {
-                let library_manifest: toml::Table =
-                    std::fs::read_to_string(project.join(format!("{name}-{library}/Cargo.toml")))
-                        .expect("a library member's manifest")
-                        .parse()
-                        .expect("valid TOML");
-                assert_eq!(
-                    flui_features(&library_manifest),
-                    Vec::<String>::new(),
-                    "the `{library}` crate leaves the web fallback to the host"
-                );
-            }
-        }
         if template == "widget" {
             assert_eq!(
                 features,
@@ -180,7 +157,7 @@ fn assert_generated_project_compiles(template: &str, hot_reload: bool) {
     // opens into the run: the basic project declares links, its own and a
     // feature's, so the attribute's expansion of them compiles with the
     // feature off and on.
-    let declares_links = template == "basic" && !hot_reload;
+    let declares_links = template == "basic";
     if declares_links {
         let manifest = project.join("Cargo.toml");
         let mut text = std::fs::read_to_string(&manifest).expect("generated manifest");
@@ -258,10 +235,7 @@ fn assert_generated_project_compiles(template: &str, hot_reload: bool) {
             );
         }
     }
-    if hot_reload {
-        assert_reload_only_in_the_reload_build(&cargo, &project, &target, &name);
-    }
-    if template == "counter" && !hot_reload {
+    if template == "counter" {
         run_generated_counter_tests(&cargo, &project, &target);
     }
 }
@@ -280,108 +254,6 @@ const GENERATED_COUNTER_TESTS: &[&str] = &[
     "tests::each_app_owns_its_state",
     "tests::headless::counter_content_is_centred",
 ];
-
-/// A hot-reload project's host carries the reload hook only in the build
-/// `flui run` makes (`reload_feature`, default features off): its default
-/// build, which `flui build --release` and `cargo build --release` make, links
-/// the logic crate and enables no `host-hook`, so the loader and the watcher
-/// are not reached. The reload build must still compile, and must not link
-/// the logic crate the running host would be relinked over.
-fn assert_reload_only_in_the_reload_build(cargo: &str, project: &Path, target: &Path, name: &str) {
-    let host = format!("{name}-host");
-    let logic = format!("{name}-logic");
-    let config: toml::Table = std::fs::read_to_string(project.join("flui.toml"))
-        .expect("flui.toml")
-        .parse()
-        .expect("valid TOML");
-    let feature = config["hot_reload"]["reload_feature"]
-        .as_str()
-        .expect("`flui run` is told which host feature reloads");
-    let reload_build = [
-        "--no-default-features".to_owned(),
-        "--features".to_owned(),
-        format!("{host}/{feature}"),
-    ];
-    let feature_graph = |extra: &[String]| -> String {
-        let output = std::process::Command::new(cargo)
-            .args([
-                "tree",
-                "--offline",
-                "--locked",
-                "-p",
-                &host,
-                "--edges",
-                "features",
-                "--invert",
-                "flui-hot-reload",
-            ])
-            .args(["--prefix", "none"])
-            .args(extra)
-            .current_dir(project)
-            .output()
-            .expect("host feature graph");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    };
-
-    let default = feature_graph(&[]);
-    assert!(
-        !default.contains("feature \"host-hook\""),
-        "the host's default build must not turn on the reload hook:\n{default}"
-    );
-    assert!(
-        default
-            .lines()
-            .any(|line| line.starts_with(&format!("{logic} "))),
-        "the host's default build must link the logic crate:\n{default}"
-    );
-
-    let reload = feature_graph(&reload_build);
-    assert!(
-        reload.contains("feature \"host-hook\""),
-        "the reload build must turn on the reload hook:\n{reload}"
-    );
-    assert!(
-        !reload
-            .lines()
-            .any(|line| line.starts_with(&format!("{logic} "))),
-        "the reload build must not link the logic crate:\n{reload}"
-    );
-
-    let output = std::process::Command::new(cargo)
-        .args(["check", "--offline", "--locked", "-p", &host])
-        .args(&reload_build)
-        .arg("--target-dir")
-        .arg(target.join("cli-template-check"))
-        .current_dir(project)
-        .output()
-        .expect("run cargo check on the reload build");
-    assert!(
-        output.status.success(),
-        "the hot-reload host's reload build does not compile:\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-
-    // The linked build has no reload hook, so its counter must rebuild through
-    // the framework: the logic crate's own test taps it and reads the count.
-    let output = std::process::Command::new(cargo)
-        .args(["test", "--offline", "--locked", "-p", &logic, "--lib"])
-        .arg("--target-dir")
-        .arg(target.join("cli-template-check"))
-        .current_dir(project)
-        .output()
-        .expect("run the logic crate's tests");
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains("tests::a_tap_shows_the_new_count ... ok"),
-        "the linked counter must show the new count after a tap:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-}
 
 /// Run the generated counter's own test binary and require every test in it.
 ///
@@ -428,29 +300,22 @@ fn run_generated_counter_tests(cargo: &str, project: &Path, target: &Path) {
 
 #[test]
 fn generated_basic_project_compiles() {
-    assert_generated_project_compiles("basic", false);
+    assert_generated_project_compiles("basic");
 }
 
 #[test]
 fn generated_counter_project_compiles() {
-    assert_generated_project_compiles("counter", false);
+    assert_generated_project_compiles("counter");
 }
 
 #[test]
 fn generated_empty_project_compiles() {
-    assert_generated_project_compiles("empty", false);
+    assert_generated_project_compiles("empty");
 }
 
 #[test]
 fn generated_widget_project_compiles() {
-    assert_generated_project_compiles("widget", false);
-}
-
-/// The host, worker and types crates `--hot-reload` generates build against
-/// the facade and `flui-hot-reload` side by side (ADR-0311 §6).
-#[test]
-fn generated_hot_reload_project_compiles() {
-    assert_generated_project_compiles("counter", true);
+    assert_generated_project_compiles("widget");
 }
 
 /// The widget template ships a widget test (`greeting_renders_its_name`); a
@@ -536,7 +401,6 @@ fn every_project_gives_rust_analyzer_a_target_directory_of_its_own() {
         ("counter", &["--template", "counter"][..]),
         ("empty", &["--template", "empty"][..]),
         ("widgets", &["--lib"][..]),
-        ("reload", &["--hot-reload"][..]),
     ] {
         flui()
             .args(["create", name, "--org", "com.test", "--no-check"])
@@ -561,137 +425,45 @@ fn every_project_gives_rust_analyzer_a_target_directory_of_its_own() {
 }
 
 #[test]
-fn templates_depend_on_the_facade_and_hot_reload_on_its_package() {
+fn templates_depend_on_the_facade_alone() {
     let tmp = TempDir::new().expect("temp dir");
-    for (name, template, hot_reload) in [
-        ("basic", "basic", false),
-        ("counter", "counter", false),
-        ("reload", "counter", true),
-        ("flui-reload", "counter", true),
-    ] {
-        let mut command = flui();
-        command
+    for template in ["basic", "counter"] {
+        flui()
             .args([
                 "create",
-                name,
+                template,
                 "--template",
                 template,
                 "--local",
                 "--no-check",
                 "--path",
             ])
-            .arg(tmp.path());
-        if hot_reload {
-            command.arg("--hot-reload");
-        }
-        command.assert().success();
-        let members = if hot_reload {
-            vec![
-                format!("{name}-types"),
-                format!("{name}-logic"),
-                format!("{name}-host"),
-            ]
-        } else {
-            vec![String::new()]
-        };
-        for member in members {
-            let path = tmp.path().join(name).join(&member).join("Cargo.toml");
-            let manifest: toml::Table = std::fs::read_to_string(path)
-                .expect("manifest")
-                .parse()
-                .expect("TOML");
-            let dependencies = manifest["dependencies"].as_table().expect("dependencies");
-            let types_package = format!("{name}-types");
-            let host_package = format!("{name}-host");
-            let logic_package = format!("{name}-logic");
-            let mut expected = vec!["flui"];
-            if hot_reload {
-                expected.push("flui-hot-reload");
-            }
-            if hot_reload && member != types_package {
-                expected.push(&types_package);
-            }
-            if hot_reload && member == host_package {
-                expected.push("tracing");
-                expected.push(&logic_package);
-            }
-            expected.sort_unstable();
-            assert_eq!(
-                dependency_identities(dependencies),
-                expected,
-                "dependency packages for {name}/{member}"
-            );
-            let facade = &dependencies["flui"];
-            assert_eq!(
-                Path::new(facade["path"].as_str().expect("facade source")),
-                repo_root()
-            );
-            // The facade names no reload package (ADR-0311 §6): no member
-            // turns a facade feature on for it. The application, the plain
-            // project or the reload host, names the web's WebGL2 fallback
-            // alone (ADR-0404); the reload libraries name nothing.
-            let application = !hot_reload || member == host_package;
-            let features = facade
-                .get("features")
-                .map(|features| features.as_array().expect("a feature list"));
-            if application {
-                assert_eq!(
-                    features,
-                    Some(&vec![toml::Value::String("webgl2".into())]),
-                    "facade features for {name}/{member}: {facade}"
-                );
-            } else {
-                assert!(
-                    features.is_none(),
-                    "facade features for {name}/{member}: {facade}"
-                );
-            }
-            if hot_reload && member != types_package {
-                assert_eq!(
-                    dependencies[&types_package]["path"].as_str(),
-                    Some(format!("../{types_package}").as_str())
-                );
-            }
-            if hot_reload {
-                let reload = &dependencies["flui-hot-reload"];
-                assert_eq!(
-                    Path::new(reload["path"].as_str().expect("package source")),
-                    repo_root().join("packages/flui-hot-reload")
-                );
-                let features: Vec<&str> = reload["features"]
-                    .as_array()
-                    .expect("features")
-                    .iter()
-                    .map(|feature| feature.as_str().expect("feature name"))
-                    .collect();
-                // The host turns `host-hook` on only through its `reload`
-                // feature, so its default build carries no reload hook.
-                assert_eq!(
-                    features,
-                    ["app-plugin"],
-                    "flui-hot-reload features for {name}/{member}"
-                );
-            }
-            if hot_reload && member == host_package {
-                assert_eq!(
-                    dependencies[&logic_package]["optional"].as_bool(),
-                    Some(true),
-                    "the host links the logic crate only through `linked`"
-                );
-                let features = manifest["features"].as_table().expect("host features");
-                let names = |feature: &str| -> Vec<&str> {
-                    features[feature]
-                        .as_array()
-                        .expect("feature list")
-                        .iter()
-                        .map(|name| name.as_str().expect("feature name"))
-                        .collect()
-                };
-                assert_eq!(names("default"), ["linked"]);
-                assert_eq!(names("linked"), [format!("dep:{logic_package}")]);
-                assert_eq!(names("reload"), ["flui-hot-reload/host-hook"]);
-            }
-        }
+            .arg(tmp.path())
+            .assert()
+            .success();
+        let path = tmp.path().join(template).join("Cargo.toml");
+        let manifest: toml::Table = std::fs::read_to_string(path)
+            .expect("manifest")
+            .parse()
+            .expect("TOML");
+        let dependencies = manifest["dependencies"].as_table().expect("dependencies");
+        assert_eq!(
+            dependency_identities(dependencies),
+            ["flui"],
+            "dependency packages for {template}"
+        );
+        let facade = &dependencies["flui"];
+        assert_eq!(
+            Path::new(facade["path"].as_str().expect("facade source")),
+            repo_root()
+        );
+        // An application names the web's WebGL2 fallback alone (ADR-0404);
+        // the facade names no reload package (ADR-0311 §6).
+        assert_eq!(
+            facade.get("features").and_then(toml::Value::as_array),
+            Some(&vec![toml::Value::String("webgl2".into())]),
+            "facade features for {template}: {facade}"
+        );
     }
 }
 
@@ -793,11 +565,6 @@ fn created_application_builds_with_its_identifier() {
             &["--template", "basic"][..],
             Some("com.test.id_app"),
         ),
-        (
-            "id-reload",
-            &["--hot-reload"][..],
-            Some("com.test.id_reload"),
-        ),
         ("id-widget", &["--template", "widget"][..], None),
     ] {
         flui()
@@ -828,27 +595,12 @@ fn created_application_builds_with_its_identifier() {
 #[test]
 fn every_application_template_optimizes_its_dependencies_in_debug() {
     let tmp = TempDir::new().expect("temp dir");
-    for (name, template, hot_reload) in [
-        ("counter", "counter", false),
-        ("basic", "basic", false),
-        ("empty", "empty", false),
-        ("reload", "counter", true),
-    ] {
-        let mut command = flui();
-        command
-            .args([
-                "create",
-                name,
-                "--template",
-                template,
-                "--no-check",
-                "--path",
-            ])
-            .arg(tmp.path());
-        if hot_reload {
-            command.arg("--hot-reload");
-        }
-        command.assert().success();
+    for name in ["counter", "basic", "empty"] {
+        flui()
+            .args(["create", name, "--template", name, "--no-check", "--path"])
+            .arg(tmp.path())
+            .assert()
+            .success();
         let manifest: toml::Table =
             std::fs::read_to_string(tmp.path().join(name).join("Cargo.toml"))
                 .expect("root manifest")
@@ -902,4 +654,65 @@ fn every_application_template_optimizes_its_dependencies_in_debug() {
             "{name}: [profile.profiling] inherits"
         );
     }
+}
+
+/// Until the framework is on crates.io, a project created without `--local`
+/// depends on the git tag of this CLI's release, in its dependencies and in
+/// the testing features of its dev-dependencies.
+#[test]
+fn a_project_without_a_local_checkout_depends_on_the_release_tag() {
+    let tmp = TempDir::new().expect("temp dir");
+    flui()
+        .args([
+            "create",
+            "tagged",
+            "--template",
+            "widget",
+            "--no-check",
+            "--path",
+        ])
+        .arg(tmp.path())
+        .assert()
+        .success();
+    let manifest: toml::Table = std::fs::read_to_string(tmp.path().join("tagged/Cargo.toml"))
+        .expect("manifest")
+        .parse()
+        .expect("TOML");
+    let tag = format!("v{}", env!("CARGO_PKG_VERSION"));
+    for table in ["dependencies", "dev-dependencies"] {
+        let flui = &manifest[table]["flui"];
+        assert_eq!(
+            flui.get("git").and_then(toml::Value::as_str),
+            Some(env!("CARGO_PKG_REPOSITORY")),
+            "{table}: {flui}"
+        );
+        assert_eq!(
+            flui.get("tag").and_then(toml::Value::as_str),
+            Some(tag.as_str()),
+            "{table}: {flui}"
+        );
+    }
+}
+
+/// A `--local` path that is not a FLUI checkout is refused with its reason
+/// before anything is written, as an error rather than a panic.
+#[test]
+fn a_local_path_outside_a_flui_checkout_is_refused_before_anything_is_written() {
+    let tmp = TempDir::new().expect("temp dir");
+    let not_flui = tmp.path().join("elsewhere");
+    std::fs::create_dir_all(&not_flui).expect("directory");
+    std::fs::write(
+        not_flui.join("Cargo.toml"),
+        "[package]\nname = \"elsewhere\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("manifest");
+    flui()
+        .args(["create", "refused", "--no-check"])
+        .arg(format!("--local={}", not_flui.display()))
+        .arg("--path")
+        .arg(tmp.path())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("is not a FLUI workspace root"));
+    assert!(!tmp.path().join("refused").exists());
 }

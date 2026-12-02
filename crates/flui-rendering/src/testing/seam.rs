@@ -1,11 +1,13 @@
-//! The records of the seams this crate computes (ADR-0406 §1): [`configuration`], [`layout`]
-//! and [`paint`], each the text of what a pipeline holds once a frame has run.
+//! The records of the seams this crate computes (ADR-0406 §1): [`configuration`], [`layout`],
+//! [`paint`] and [`semantics`], each the text of what a pipeline holds once a frame has run.
 //!
-//! Every record follows the pipeline's snapshot ([`PipelineOwner::inspect`], the tree
-//! [`render_snapshot`](super::inspect::render_snapshot) takes), so a render object is named by
-//! the line it has in the `Configuration` and `Layout` records, counted from 1: the `Paint`
-//! record calls a boundary `boundary 4` and a paint run `chunk 7` by those lines. No record
-//! holds a `RenderId` or a dirty flag, so two mounts of one view print the same three texts.
+//! The `Configuration`, `Layout` and `Paint` records follow the pipeline's snapshot
+//! ([`PipelineOwner::inspect`], the tree [`render_snapshot`](super::inspect::render_snapshot)
+//! takes), so a render object is named by the line it has in the `Configuration` and `Layout`
+//! records, counted from 1: the `Paint` record calls a boundary `boundary 4` and a paint run
+//! `chunk 7` by those lines. The `Semantics` record walks the semantics tree the pipeline
+//! assembled, a node by its place in that walk. No record holds a `RenderId`, a `SemanticsId` or
+//! a dirty flag, so two mounts of one view print the same four texts.
 
 use std::hash::Hasher as _;
 
@@ -59,6 +61,22 @@ pub fn layout(owner: &PipelineOwner) -> String {
     let mut record = Record::new();
     record.tree(0, &tree, Kept::kind().facts(Names::Except(OWED_FACTS)));
     record.finish()
+}
+
+/// The `Semantics` record: each node of the semantics tree the pipeline assembled, from its
+/// root, a line a node, indented by its depth: its role, its names, the states it declares, the
+/// actions it offers, its rect and its transform, as `flui_semantics` describes a node. `None`
+/// when the pipeline keeps no semantics, which is not an empty tree.
+#[must_use]
+pub fn semantics(owner: &PipelineOwner) -> Option<String> {
+    let semantics = owner.semantics_owner()?;
+    let mut record = Record::new();
+    record.tree(
+        0,
+        semantics.tree(),
+        Kept::kind().fields(Names::All).facts(Names::All),
+    );
+    Some(record.finish())
 }
 
 /// The `Paint` record: the content the pipeline keeps for its frame node and for each repaint
@@ -171,8 +189,6 @@ fn write_content<'a>(
 /// meets textures in paint order and the `Configuration` record in tree order, so a texture's
 /// number can differ between the two: the command's chunk names the line of the box that
 /// painted it, and that line names the box's texture.
-///
-/// An image a paint's shader holds is not one of these: it prints by `Debug`, every byte.
 pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand<'_>) {
     let transform = command.transform;
     match command.op {

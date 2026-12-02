@@ -82,7 +82,7 @@ on every repaint-boundary layer (`crates/flui-rendering/src/pipeline/owner/paint
 across frames or compares it. The consumer is written: `DamageTracker` is crate-private in the
 engine (`crates/flui-engine/src/frame/damage.rs:22`) with `mark_dirty`, `mark_full_repaint` and
 `damage_rect` (`damage.rs:38`, `:49`, `:62`), and `damage_scissor`
-(`crates/flui-engine/benches/render_throughput.rs:282`) is the baseline a producer must beat.
+(`crates/flui-engine/benches/render_throughput.rs`) is the baseline a producer must beat.
 
 ## Decision
 

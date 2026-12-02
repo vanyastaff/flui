@@ -2288,7 +2288,7 @@ fn gesture_values_follow_the_presentation_display() {
 /// point of `display`.
 struct MovingWindow {
     display: flui_platform::DisplayId,
-    position: std::sync::Mutex<(
+    position: parking_lot::Mutex<(
         flui_foundation::geometry::Point<f64>,
         flui_platform::WindowRevision,
     )>,
@@ -2301,7 +2301,7 @@ struct SharedControl(std::sync::Arc<MovingWindow>);
 
 impl flui_platform::WindowControl for SharedControl {
     fn state(&self) -> flui_platform::WindowState {
-        let (position, revision) = *self.0.position.lock().expect("position");
+        let (position, revision) = *self.0.position.lock();
         let size = Size::new(40.0, 40.0);
         let mut state = flui_platform::WindowState::new(
             flui_platform::WindowGeometry::try_new(
@@ -2336,7 +2336,8 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
     use flui_foundation::geometry::Point;
     use flui_platform::WindowRevision;
     use flui_runtime::{HostInput, InputRecord};
-    use std::sync::{Arc, Mutex, atomic::AtomicBool};
+    use parking_lot::Mutex;
+    use std::sync::{Arc, atomic::AtomicBool};
 
     // The next input-region hand-off panics once it recorded its regions; the next state query
     // panics, failing the gesture-geometry refresh.
@@ -2467,7 +2468,7 @@ fn a_failed_move_keeps_its_regions_subscribers_and_row() {
         })
         .expect("registration");
     {
-        let mut position = control.position.lock().expect("position");
+        let mut position = control.position.lock();
         *position = (Point::new(100.0, 0.0), position.1.next().expect("revision"));
     }
     fail_next_regions();

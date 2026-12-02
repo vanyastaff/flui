@@ -336,10 +336,13 @@ own ID (`ElementId`, `RenderId`, `LayerId`), so identity follows the "Identity i
 
 The hit-test is the caller's: `actionability_point` says where the pointer lands, the agent runs
 `PipelineOwner`'s pointer hit-test there and hands the path to `actionability_wire`, so no render
-code runs under a semantics borrow. The path's render objects map to semantics nodes by identity:
-a published node's id is its render object's id, so there is no separate index to keep in step.
-The first render object of the path the filtered tree shows is the node reached; one with no node
-of its own passes the pointer up the path. The agent polls `stable` across two frames, passing the
+code runs under a semantics borrow. The node reached is found from the first render object of the
+path that shows one: a region it authored that the point reaches (a paragraph's link, on its glyph
+boxes alone when it wraps, nowhere for a run with no glyphs), else its own node, whose id is the
+render object's id, so there is no
+separate index to keep in step; a region node names the render object that authored it.
+A render object with no node of its own and no region at the point passes the pointer up the
+path. The agent polls `stable` across two frames, passing the
 earlier bounds, and repeats until the action timeout (Playwright's actionability, XCUI
 `isHittable`, Masonry's interactive check).
 

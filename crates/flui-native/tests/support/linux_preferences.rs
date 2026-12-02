@@ -170,7 +170,7 @@ pub mod linux {
         scale_read: Arc<tokio::sync::Notify>,
         /// `accent-color`'s red, green and blue; out of range is unset, and
         /// `None` is a backend without the key.
-        accent: std::sync::Mutex<Option<(f64, f64, f64)>>,
+        accent: parking_lot::Mutex<Option<(f64, f64, f64)>>,
         overlay_scrolling: AtomicBool,
     }
 
@@ -199,7 +199,7 @@ pub mod linux {
                     Ok(scale.into())
                 }
                 ("org.freedesktop.appearance", "accent-color") => {
-                    let accent = *self.accent.lock().expect("accent fixture");
+                    let accent = *self.accent.lock();
                     match accent {
                         Some(accent) => {
                             Ok(zbus::OwnedVariant::try_from(zbus::Variant::from(accent))
@@ -338,7 +338,7 @@ pub mod linux {
             high_contrast: AtomicBool::new(true),
             text_scale: std::sync::atomic::AtomicU64::new(f64::to_bits(initial_scale)),
             scale_read: Arc::clone(&scale_read),
-            accent: std::sync::Mutex::new(Some(ACCENT)),
+            accent: parking_lot::Mutex::new(Some(ACCENT)),
             overlay_scrolling: AtomicBool::new(true),
         };
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -432,7 +432,7 @@ pub mod linux {
                 }
                 Change::UnsetAccent => {
                     let unset = (-1.0_f64, -1.0_f64, -1.0_f64);
-                    *server.get().await.accent.lock().expect("accent fixture") = Some(unset);
+                    *server.get().await.accent.lock() = Some(unset);
                     (
                         "org.freedesktop.appearance",
                         "accent-color",
@@ -459,7 +459,7 @@ pub mod linux {
                         high_contrast: AtomicBool::new(true),
                         text_scale: std::sync::atomic::AtomicU64::new(f64::to_bits(1.25)),
                         scale_read: Arc::new(tokio::sync::Notify::new()),
-                        accent: std::sync::Mutex::new(None),
+                        accent: parking_lot::Mutex::new(None),
                         overlay_scrolling: AtomicBool::new(true),
                     };
                     connection

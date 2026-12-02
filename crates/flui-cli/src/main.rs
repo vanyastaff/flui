@@ -150,16 +150,6 @@ enum Commands {
         #[arg(short, long)]
         interactive: bool,
 
-        /// Generate a hot-reload project (three-crate
-        /// host / worker / types layout).
-        ///
-        /// The host binary holds the element-tree state; the reloadable worker
-        /// dylib holds only the `build()` implementations, so a code change to
-        /// the worker preserves `State` across a reload. `flui run` detects the
-        /// `[hot_reload]` section this writes and drives the worker rebuild.
-        #[arg(long)]
-        hot_reload: bool,
-
         /// Skip the `cargo check` that normally runs after scaffolding.
         ///
         /// The check only reports; it never fails the command. Skipping it
@@ -705,6 +695,11 @@ fn main() {
     // this process's stdout/stderr open behind the caller's back.
     proc::keep_own_stdio_private();
 
+    // An image build names this program cargo's rustc wrapper (ADR-0394 §1).
+    if let Some(record) = std::env::var_os(commands::run::image_compile::RECORD_VARIABLE) {
+        commands::run::image_compile::wrap(std::path::Path::new(&record));
+    }
+
     let cli = Cli::parse();
 
     let verbosity = if cli.verbose {
@@ -734,14 +729,12 @@ fn main() {
             lib,
             interactive,
             no_check,
-            hot_reload,
             dry_run,
         } => {
             let template = if lib { Template::Widget } else { template };
             let options = commands::create::CreateOptions {
                 local,
                 skip_check: no_check,
-                hot_reload,
                 dry_run,
             };
             if interactive || name.is_none() {

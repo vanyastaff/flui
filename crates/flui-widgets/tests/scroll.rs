@@ -1849,7 +1849,7 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
 }
 
 pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
-    use std::sync::Mutex;
+    use parking_lot::Mutex;
 
     let mut failures = Vec::new();
     for (family, cancelled) in [("scrollable", false), ("scrollable", true)] {
@@ -1862,7 +1862,6 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
         let watched = incoming.clone();
         let subscription = incoming.add_activity_listener(std::rc::Rc::new(move || {
             sink.lock()
-                .expect("activity observer lock")
                 .push((watched.is_scrolling(), watched.user_scroll_direction()));
         }));
         let content = |controller: &ScrollController| {
@@ -1910,7 +1909,7 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
                 "{family}: retired terminal started replacement motion or activity"
             ));
         }
-        observed.lock().expect("activity observer lock").clear();
+        observed.lock().clear();
         let fresh = new.pixels();
         laid.dispatch_pointer_down(150.0, 250.0);
         laid.dispatch_pointer_move_after(150.0, 200.0, Duration::from_millis(10));
@@ -1920,10 +1919,7 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
             "fresh contact drives replacement content"
         );
         assert!(
-            observed
-                .lock()
-                .expect("activity observer lock")
-                .contains(&(true, ScrollDirection::Reverse)),
+            observed.lock().contains(&(true, ScrollDirection::Reverse)),
             "fresh movement reaches the real activity consumer"
         );
         laid.dispatch_pointer_cancel();
@@ -2857,7 +2853,7 @@ pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() 
 /// Clamping physics that records the metrics each release hands it.
 #[derive(Debug, Default)]
 struct RecordingPhysics {
-    ratios: std::sync::Mutex<Vec<f64>>,
+    ratios: parking_lot::Mutex<Vec<f64>>,
 }
 
 impl flui_widgets::ScrollPhysics for RecordingPhysics {
@@ -2874,10 +2870,7 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
         metrics: &flui_widgets::ScrollMetrics,
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn flui_animation::Simulation>> {
-        self.ratios
-            .lock()
-            .expect("recording lock")
-            .push(metrics.device_pixel_ratio);
+        self.ratios.lock().push(metrics.device_pixel_ratio);
         ClampingScrollPhysics::new().create_ballistic_simulation(metrics, velocity_px_per_sec)
     }
 }
@@ -2910,7 +2903,7 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
     scoped.dispatch_pointer_move(150.0, 150.0);
     scoped.dispatch_pointer_up(150.0, 150.0);
     assert_eq!(
-        *recording.ratios.lock().expect("recording lock"),
+        *recording.ratios.lock(),
         [2.0],
         "the release reads the presentation's device pixel ratio"
     );

@@ -1,12 +1,13 @@
 //! The seam's owner-thread result type and poster (ADR-0152 §2, items 5 and
 //! 6): what settles when, and what ends at retirement.
 
+use parking_lot::Mutex;
 use std::{
     cell::{Cell, RefCell},
     future::Future,
     pin::pin,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::Arc,
     task::{Context, Poll, Waker},
 };
 
@@ -33,7 +34,7 @@ impl Owner {
     fn new() -> Self {
         let queue = Arc::new(Mutex::new(Some(Vec::new())));
         let sink = Arc::clone(&queue);
-        let poster = OwnerPoster::new(move |job| match sink.lock().expect("queue").as_mut() {
+        let poster = OwnerPoster::new(move |job| match sink.lock().as_mut() {
             Some(jobs) => {
                 jobs.push(job);
                 Ok(())
@@ -51,7 +52,7 @@ impl Owner {
 
     /// One owner turn: run what was posted before it began.
     fn turn(&self) {
-        let jobs = std::mem::take(self.queue.lock().expect("queue").as_mut().expect("live"));
+        let jobs = std::mem::take(self.queue.lock().as_mut().expect("live"));
         let scope = OwnerScope::new(&self.pending);
         for job in jobs {
             job.run(&scope);
@@ -61,7 +62,7 @@ impl Owner {
     /// The owner retires: queued jobs are dropped unrun, then pending
     /// completions end.
     fn retire(&self) {
-        drop(self.queue.lock().expect("queue").take());
+        drop(self.queue.lock().take());
         if let Some(payload) = self.pending.retire() {
             std::panic::resume_unwind(payload);
         }
@@ -173,13 +174,10 @@ fn retirement_ends_pending_completions_and_refuses_posts() {
     let posted_ran = Arc::new(Mutex::new(false));
     let posted = Arc::clone(&posted_ran);
     assert_eq!(
-        owner
-            .source
-            .poster()
-            .post(move || *posted.lock().expect("flag") = true),
+        owner.source.poster().post(move || *posted.lock() = true),
         Err(OwnerRetired)
     );
-    assert!(!*posted_ran.lock().expect("flag"));
+    assert!(!*posted_ran.lock());
 
     let (mut late, late_resolver) = owner.source.pending::<u32>();
     assert_eq!(late.poll(), Some(Err(Abandoned::OwnerRetired)));

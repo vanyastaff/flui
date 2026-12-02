@@ -9,12 +9,13 @@
 use flui_foundation::Variable;
 use flui_foundation::geometry::Axis;
 use flui_foundation::geometry::{Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_painting::paint::Clip;
 use flui_rendering::{
-    RenderResult, RenderUpdateImpact,
+    RenderError, RenderResult, RenderUpdateImpact,
+    constraints::BoxConstraints,
     constraints::{AxisDirection, AxisDirection::TopToBottom, GrowthDirection, SliverGeometry},
-    context::{BoxHitTestContext, BoxLayoutContext, PaintContext},
+    context::{BoxDryLayoutContext, BoxHitTestContext, BoxLayoutContext, PaintContext},
     parent_data::BoxParentData,
     pipeline::LocalRenderInvalidationHandle,
     traits::{RenderBox, SemanticsClip},
@@ -55,6 +56,9 @@ pub struct RenderViewport<O = ScrollPosition> {
 #[derive(Debug, Default)]
 struct ViewportLayout {
     child_count: usize,
+    /// The scroll offset the pass laid its children out at: the last attempt's, after the
+    /// corrections before it.
+    scroll_offset: f64,
     min_scroll_extent: f64,
     max_scroll_extent: f64,
     max_scroll_obstruction_extent: f64,
@@ -518,6 +522,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         let pixels_before_pass = self.core.offset.pixels();
         let _ = self.core.offset.apply_viewport_dimension(main_axis_extent);
         let mut layout_offset = self.core.offset.begin_layout();
+        self.core.layout.scroll_offset = layout_offset.pixels();
 
         if ctx.child_count() == 0 {
             let layout = &mut self.core.layout;
@@ -535,6 +540,7 @@ impl<O: ViewportOffset + 'static> RenderViewport<O> {
         let mut accepted = false;
         let mut degraded = false;
         for _ in 0..max_layout_cycles {
+            self.core.layout.scroll_offset = layout_offset.pixels();
             let correction = self.attempt_layout(
                 ctx,
                 main_axis_extent,
@@ -640,6 +646,11 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
     type Arity = Variable;
     type ParentData = BoxParentData;
 
+    fn inspect_layout(&self, out: &mut Fields<'_>) {
+        out.field("scroll_offset", &self.core.layout.scroll_offset)
+            .unit(Unit::LogicalPx);
+    }
+
     // The viewport subscribes to its `ViewportOffset` in `attach` and tears
     // the subscription down in `detach`; `ViewportCore::attach` says what
     // fires the mark and why it can never re-enter `perform_layout`.
@@ -661,6 +672,25 @@ impl<O: ViewportOffset + 'static> RenderBox for RenderViewport<O> {
             self.core.discard_pass();
         }
         result
+    }
+
+    /// The size the layout takes: all the constraints allow, whatever its slivers hold
+    /// (Flutter 3.50.1's `RenderViewport.computeDryLayout`, `rendering/viewport.dart:1678`).
+    /// An unbounded axis is refused as the layout refuses it, where Flutter asserts.
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> RenderResult<Size> {
+        let size = constraints.biggest();
+        if size.width.is_finite() && size.height.is_finite() {
+            Ok(size)
+        } else {
+            Err(RenderError::invalid_geometry(
+                "RenderViewport",
+                "an unbounded axis leaves a viewport no size to take",
+            ))
+        }
     }
 
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {

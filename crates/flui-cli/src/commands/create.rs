@@ -19,8 +19,6 @@ pub(crate) struct CreateOptions {
     /// never fails the command — so skipping it changes nothing about the
     /// scaffold, only how long `create` takes.
     pub(crate) skip_check: bool,
-    /// Generate the hot-reload workspace (host/worker/types).
-    pub(crate) hot_reload: bool,
     /// Build the plan and report it without writing anything: no directory,
     /// no git init, no cargo check.
     pub(crate) dry_run: bool,
@@ -54,7 +52,6 @@ pub(crate) fn execute(
     let CreateOptions {
         local,
         skip_check,
-        hot_reload,
         dry_run,
     } = options;
 
@@ -62,7 +59,7 @@ pub(crate) fn execute(
     let project_path = ProjectPath::new(&project_name, path)?;
     let project_dir = project_path.as_path();
 
-    let source = DependencySource::resolve(local.as_deref(), hot_reload)?;
+    let source = DependencySource::resolve(local.as_deref())?;
 
     let platform_names: Vec<String> = platforms
         .unwrap_or_default()
@@ -74,7 +71,6 @@ pub(crate) fn execute(
         .template(template)
         .dependency_source(source)
         .platforms(platform_names)
-        .hot_reload(hot_reload)
         .git(false)
         .cargo_check(false);
 

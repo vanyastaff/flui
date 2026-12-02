@@ -424,13 +424,13 @@ pub mod pipeline {
 
 /// Development hooks the facade does not expose.
 ///
-/// **Evolving** (ADR-0088 §4), like [`pipeline`]: the plugin ABI of `flui-hot-reload`'s dlopen
-/// path (ADR-0311 §6). The [`PluginPipeline`](hooks::PluginPipeline) a scene plugin mounts its
+/// **Evolving** (ADR-0088 §4), like [`pipeline`]: the plugin ABI of `flui-hot-reload`'s scene
+/// plugin (ADR-0311 §6). The [`PluginPipeline`](hooks::PluginPipeline) a scene plugin mounts its
 /// root on and the [`Scene`](hooks::Scene) of a retained version it hands back, the
 /// [`TextContextHandle`](hooks::TextContextHandle) it measures with, and the
 /// [`LayerTree`](hooks::LayerTree) a scene plugin builds its image from, which `Scene::new` makes
 /// a version, and the [`SceneError`](hooks::SceneError) a refused frame reports as its source.
-/// They leave with that path (ADR-0311 §7).
+/// They stay while the scene plugin does (ADR-0311 §7).
 ///
 /// Frame telemetry is not here: development tooling reads the runtime's `flui.frame`
 /// `frame_telemetry` events through `tracing`, as `flui-devtools`' capture does.

@@ -327,7 +327,7 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
 /// so the clear reaches the target with the frame it precedes, and a frame
 /// that is never submitted leaves the target as it was.
 pub(crate) fn record_background_clear(
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
     view: &wgpu::TextureView,
 ) {
     {
@@ -382,9 +382,10 @@ pub(crate) fn readback_rgba(
         mapped_at_creation: false,
     });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("FLUI Headless Capture Readback Encoder"),
-    });
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(
+        device,
+        Some("FLUI Headless Capture Readback Encoder"),
+    );
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -763,7 +764,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
     fn clear(
         &mut self,
         view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<()> {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("FLUI Retained Capture Clear"),
@@ -788,7 +789,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         _retained: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CacheReads,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<crate::frame::protocol::RasterCounters> {
         if std::mem::take(self.fail) {
             return Err(EngineError::Timeout);
@@ -814,7 +815,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>> {
         self.offscreen.encode_presentation(
             retained,
@@ -827,7 +828,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
 
     fn submit(
         &mut self,
-        encoder: wgpu::CommandEncoder,
+        encoder: crate::frame::encoder::FrameEncoder,
         permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
     ) -> EngineResult<()> {
         self.painter

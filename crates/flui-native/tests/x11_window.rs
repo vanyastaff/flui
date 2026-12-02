@@ -31,11 +31,12 @@ mod native_recording;
 
 #[cfg(target_os = "linux")]
 mod cases {
+    use parking_lot::Mutex;
     use std::cell::{Cell, RefCell};
     use std::process::{Child, Command, Stdio};
     use std::rc::Rc;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
     use flui_foundation::geometry::{Size, WindowMetrics};
@@ -377,9 +378,7 @@ mod cases {
             .stderr(Stdio::null())
             .spawn()
             .expect("openbox starts (apt-get install openbox)");
-        *WINDOW_MANAGER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(window_manager);
+        *WINDOW_MANAGER.lock() = Some(window_manager);
         // The window manager is ready once it manages a window: a probe
         // window mapped now gets the `WM_STATE` only a window manager
         // sets.
@@ -423,10 +422,7 @@ mod cases {
     /// Kill the harness's window manager, as a crash does: it says nothing on
     /// the root window as it goes, and the server destroys its windows.
     fn kill_window_manager() {
-        let window_manager = WINDOW_MANAGER
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let window_manager = WINDOW_MANAGER.lock().take();
         if let Some(mut window_manager) = window_manager {
             let _ = window_manager.kill();
             let _ = window_manager.wait();
@@ -1355,7 +1351,7 @@ mod cases {
                 const { RefCell::new(None) };
         }
         let platform = Box::new(X11Platform::try_new().expect("the X11 platform"));
-        let heard = Arc::new(std::sync::Mutex::new(None));
+        let heard = Arc::new(parking_lot::Mutex::new(None));
         let answer = Arc::clone(&heard);
         let app = with_log(move |log, owner| {
             log.answer_deadline(None);
@@ -1372,7 +1368,7 @@ mod cases {
                     .expect("the loop takes the open")
                     .wait()
                     .map_err(|error| error.to_string());
-                *answer.lock().expect("the answer") = Some(opened);
+                *answer.lock() = Some(opened);
                 std::thread::sleep(Duration::from_millis(500));
                 let _ = proxy.request_quit();
             });
@@ -1380,7 +1376,7 @@ mod cases {
         });
         platform.run(app).expect("the loop runs");
 
-        let opened = heard.lock().expect("the answer").take();
+        let opened = heard.lock().take();
         let id = opened
             .expect("the worker heard an answer")
             .expect("the window opened");

@@ -1,14 +1,18 @@
-//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout` and
-//! `Paint`, as `flui_rendering::testing::seam` prints them.
+//! The records of the seams the pipeline computes (ADR-0406 §1): `Configuration`, `Layout`,
+//! `Paint` and `Semantics`, as `flui_rendering::testing::seam` prints them.
 
+use std::num::NonZeroU32;
+use std::rc::Rc;
+
+use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 use flui_foundation::inspect::InspectId;
 use flui_foundation::testing::seam::Record;
 use flui_layer::LayerLink;
 use flui_objects::{
     RenderColoredBox, RenderConstrainedBox, RenderFlex, RenderFollowerLayer, RenderLeaderLayer,
-    RenderOpacity, RenderRepaintBoundary, RenderSizedBox, RenderSliverFixedExtentList,
-    RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
+    RenderOpacity, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderSizedBox,
+    RenderSliverFixedExtentList, RenderSliverToBoxAdapter, RenderTexture, RenderViewport,
 };
 use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRepeat, TextureId};
 use flui_painting::styling::Color;
@@ -18,6 +22,10 @@ use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
+};
+use flui_semantics::{
+    AutoComplete, Current, HasPopup, Invalid, LiveSetting, SemanticsAction, SemanticsConfiguration,
+    SemanticsRole, Toggled,
 };
 
 /// A column of a leader around a box, a follower of it, and a second pair on a link of its
@@ -147,8 +155,8 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         lines[0].starts_with("RenderViewport<")
             && lines[0].contains(">  protocol=\"Box\"  constraints_min_width=")
             && lines[0].contains("  size=")
-            && lines[0].ends_with("  offset=@0,0"),
-        "a box prints its constraints, size and offset: {}",
+            && lines[0].ends_with("  offset=@0,0  scroll_offset=0"),
+        "a box prints its constraints, size, offset and what its layout computed: {}",
         lines[0]
     );
     assert!(
@@ -177,6 +185,7 @@ fn the_layout_record_holds_what_was_laid_out_and_nothing_owed() {
         "constraints",
         "geometry",
         "offset",
+        "scroll_offset",
     ];
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
     let reported = snapshot
@@ -557,9 +566,12 @@ fn what_a_layout_computed_is_in_the_layout_record() {
     );
 }
 
-/// A box whose description of its layout panics, beside a configuration that does not.
+/// A box whose description of its layout panics with a value its layout computed, beside a
+/// configuration that does not.
 #[derive(Debug)]
-struct Unmeasurable;
+struct Unmeasurable {
+    measured: u64,
+}
 
 impl flui_foundation::inspect::Inspect for Unmeasurable {
     fn kind(&self) -> &'static str {
@@ -587,22 +599,27 @@ impl flui_rendering::traits::RenderBox for Unmeasurable {
     }
 
     fn inspect_layout(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
-        out.field("measured", &1_u64);
-        panic!("the layout cannot be described");
+        out.field("measured", &self.measured);
+        panic!("the layout of {} cannot be described", self.measured);
     }
+}
+
+/// A frame of one [`Unmeasurable`] box that measured `measured`.
+fn unmeasurable(measured: u64) -> flui_rendering::testing::FrameRun {
+    RenderTester::mount(box_node(Unmeasurable { measured }))
+        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
+        .run_frame()
 }
 
 /// A render object whose description of its layout panics loses only what it had not written:
 /// the node keeps the facts the tree wrote before it and the configuration its `inspect`
-/// writes after it, and records the panic.
+/// writes after it, and records the panic as a fact.
 ///
 /// Fails if the hook runs before the tree's own facts, or if one containment holds the tree's
 /// facts and the object's `inspect`.
 #[test]
 fn a_panic_describing_a_layout_costs_only_what_it_had_not_written() {
-    let run = RenderTester::mount(box_node(Unmeasurable))
-        .with_constraints(BoxConstraints::loose(Size::new(100.0, 100.0)))
-        .run_frame();
+    let run = unmeasurable(1);
     let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
     let node = snapshot
         .find_by_kind("Unmeasurable")
@@ -610,14 +627,338 @@ fn a_panic_describing_a_layout_costs_only_what_it_had_not_written() {
         .expect("one box");
     assert_eq!(
         node.fact_as::<&str>(flui_foundation::inspect::INSPECT_FAILED),
-        Ok("the layout cannot be described")
+        Ok("the layout of 1 cannot be described")
     );
     assert_eq!(node.fact_as::<bool>("needs_paint"), Ok(false));
     assert_eq!(node.fact_as::<u64>("measured"), Ok(1));
     assert_eq!(node.get::<f64>("width"), Ok(8.0));
+}
+
+/// A panic describing a layout is the `Layout` record's, which prints its message; the
+/// `Configuration` record names the failure alone, so two boxes of one configuration whose
+/// layouts differ and whose descriptions of them panic with that difference part at `Layout`.
+///
+/// Fails if the `Configuration` record prints the message, which would name it as the seam
+/// two such frames part at.
+#[test]
+fn a_panic_describing_a_layout_is_not_blamed_on_the_configuration() {
+    let (one, two) = (unmeasurable(1), unmeasurable(2));
     assert_eq!(
-        seam::configuration(run.owner()),
-        "Unmeasurable  inspect_failed=\"the layout cannot be described\"  width=8\n",
-        "the failure is printed, and the configuration after it"
+        seam::configuration(one.owner()),
+        "Unmeasurable  inspect_failed  width=8\n"
+    );
+    assert_eq!(
+        seam::configuration(one.owner()),
+        seam::configuration(two.owner())
+    );
+    let layout = seam::layout(one.owner());
+    assert!(
+        layout.contains("inspect_failed=\"the layout of 1 cannot be described\""),
+        "{layout}"
+    );
+    assert_ne!(layout, seam::layout(two.owner()));
+}
+
+/// What a parent-data view sets is the child's configuration: two rows that differ only in a
+/// child's flex factor part at the `Configuration` record, on that child's line, and a child
+/// whose parent data its parent created by default prints none.
+///
+/// Fails if the parent data is in no record, where the two rows read alike until `Layout`, or
+/// if a defaulted child prints the fields no view set.
+#[test]
+fn a_parent_data_view_s_setting_is_in_the_configuration_record() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let row = |flex: i32| {
+        let run = RenderTester::mount(
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(RenderSizedBox::fixed(8.0, 8.0))
+                        .with_flex_parent_data(FlexParentData::flexible(flex)),
+                )
+                .child(box_node(RenderSizedBox::fixed(8.0, 8.0))),
+        )
+        .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+        .run_frame();
+        seam::configuration(run.owner())
+    };
+    let one = row(1);
+    let lines: Vec<&str> = one.lines().collect();
+    assert_eq!(
+        lines[1..],
+        [
+            "  RenderSizedBox  width=8  height=8  parent.flex=1  parent.fit=Tight",
+            "  RenderSizedBox  width=8  height=8",
+        ],
+        "{one}"
+    );
+    assert_ne!(one, row(2));
+}
+
+/// A box whose own description panics after writing its width.
+#[derive(Debug)]
+struct Unprintable;
+
+impl flui_foundation::inspect::Inspect for Unprintable {
+    fn kind(&self) -> &'static str {
+        "Unprintable"
+    }
+
+    fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
+        out.field("width", &8.0_f64);
+        panic!("the box cannot describe itself");
+    }
+}
+
+impl flui_rendering::traits::RenderBox for Unprintable {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = flui_rendering::parent_data::BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut flui_rendering::context::BoxLayoutContext<
+            '_,
+            flui_foundation::Leaf,
+            Self::ParentData,
+        >,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(ctx.constraints().constrain(Size::new(8.0, 8.0)))
+    }
+}
+
+/// A child whose own description panics still describes what its parent-data view set: the
+/// object and its parent data are different code, so the configuration line keeps both and
+/// records the panic after them.
+///
+/// Fails if one containment holds the object's `inspect` and its parent data's, so the panic
+/// costs the `parent.` fields.
+#[test]
+fn a_panic_describing_a_child_keeps_what_its_parent_data_view_set() {
+    use flui_rendering::parent_data::FlexParentData;
+
+    let run = RenderTester::mount(
+        box_node(RenderFlex::row())
+            .child(box_node(Unprintable).with_flex_parent_data(FlexParentData::flexible(1))),
+    )
+    .with_constraints(BoxConstraints::tight(Size::new(100.0, 20.0)))
+    .run_frame();
+    let configuration = seam::configuration(run.owner());
+    assert_eq!(
+        configuration.lines().nth(1),
+        Some(
+            "  Unprintable  width=8  parent.flex=1  parent.fit=Tight  \
+             inspect_failed=\"the box cannot describe itself\""
+        ),
+        "{configuration}"
+    );
+}
+
+/// Every parent data type a view writes names what it writes `parent.<name>`, so a child's own
+/// field never shares its name, and writes nothing a view left unset: its default writes nothing
+/// at all, nor does the parent data no view writes (a list child's slot, an offset).
+///
+/// Fails if a type writes a field under another name, or writes an unset one.
+#[test]
+fn parent_data_describes_what_a_view_set_under_parent_names() {
+    use std::num::NonZeroU32;
+
+    use flui_foundation::inspect::{Fields, Inspect};
+    use flui_foundation::testing::seam::{Kept, Names};
+    use flui_rendering::parent_data::{
+        BoxParentData, FlexParentData, HorizontalInsets, MultiChildLayoutParentData, ParentData,
+        SliverCrossAxisAllocation, SliverCrossAxisParentData, SliverPhysicalParentData,
+        StackParentData, TableCellParentData, TableCellVerticalAlignment,
+    };
+
+    struct Described(Box<dyn ParentData>);
+    impl Inspect for Described {
+        fn kind(&self) -> &'static str {
+            "ParentData"
+        }
+        fn inspect(&self, out: &mut Fields<'_>) {
+            self.0.inspect(out);
+        }
+    }
+    let set: Vec<Box<dyn ParentData>> = vec![
+        Box::new(FlexParentData::flexible(2)),
+        Box::new(StackParentData::new().with_top(4.0).with_right(6.0)),
+        Box::new(
+            StackParentData::new()
+                .with_bottom(1.0)
+                .with_left(2.0)
+                .with_width(3.0)
+                .with_height(5.0),
+        ),
+        Box::new(
+            StackParentData::new().with_horizontal(HorizontalInsets::Directional {
+                start: Some(7.0),
+                end: Some(8.0),
+            }),
+        ),
+        Box::new(MultiChildLayoutParentData::zero().with_id("title".to_owned())),
+        Box::new(SliverCrossAxisParentData {
+            allocation: SliverCrossAxisAllocation::Content,
+        }),
+        Box::new(SliverCrossAxisParentData {
+            allocation: SliverCrossAxisAllocation::Flex(NonZeroU32::new(3).expect("3 is not zero")),
+        }),
+        Box::new(TableCellParentData::new(
+            0,
+            0,
+            TableCellVerticalAlignment::Middle,
+        )),
+    ];
+    let defaults: Vec<Box<dyn ParentData>> = vec![
+        Box::new(BoxParentData::default()),
+        Box::new(FlexParentData::default()),
+        Box::new(StackParentData::default()),
+        Box::new(MultiChildLayoutParentData::default()),
+        Box::new(SliverPhysicalParentData::default()),
+        Box::new(TableCellParentData::default()),
+        Box::new(SliverCrossAxisParentData::default()),
+        Box::new(SliverMultiBoxAdaptorParentData::new(3)),
+    ];
+    let described = set
+        .into_iter()
+        .chain(defaults)
+        .map(Described)
+        .collect::<Vec<_>>();
+    let mut record = Record::new();
+    for data in &described {
+        record.node(0, data, Kept::kind().fields(Names::All));
+    }
+    assert_eq!(
+        record.finish(),
+        concat!(
+            "ParentData  parent.flex=2  parent.fit=Tight\n",
+            "ParentData  parent.top=4  parent.right=6\n",
+            "ParentData  parent.bottom=1  parent.left=2  parent.width=3  parent.height=5\n",
+            "ParentData  parent.start=7  parent.end=8\n",
+            "ParentData  parent.id=\"title\"\n",
+            "ParentData  parent.allocation=Content\n",
+            "ParentData  parent.allocation=Flex  parent.flex=3\n",
+            "ParentData  parent.vertical_alignment=Middle\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+            "ParentData\n",
+        )
+    );
+}
+
+/// A semantics node's line says what its configuration tells assistive technology (its role,
+/// names, states, live region, place in a set, the actions and the custom actions it offers)
+/// and where it is, in window coordinates, and the nodes stand in their children's order under
+/// their parent; no line prints an id the semantics owner minted. A node that blocks user
+/// actions prints none, though its configuration declares one. Without semantics the pipeline
+/// holds no record.
+///
+/// Fails if a field is left out, printed under another's name or with another's value, if an
+/// action the node does not offer is printed, or if the nodes are out of order.
+#[test]
+fn the_semantics_record_says_what_a_node_announces() {
+    let mut announced = SemanticsConfiguration::new();
+    announced.set_role(SemanticsRole::Button);
+    announced.set_label("Save");
+    announced.set_value("draft");
+    announced.set_hint("stores the draft");
+    announced.set_tooltip("Save the draft");
+    announced.set_placeholder("untitled");
+    announced.set_toggled(Some(Toggled::On));
+    announced.set_selected(true);
+    announced.set_expanded(false);
+    announced.set_invalid(Invalid::Grammar);
+    announced.set_current(Current::Page);
+    announced.set_has_popup(HasPopup::Menu);
+    announced.set_auto_complete(AutoComplete::List);
+    announced.set_live_region(LiveSetting::Polite);
+    announced.set_identifier("save");
+    announced.set_role_description("save button");
+    announced.set_keyboard_shortcut("Ctrl+S");
+    announced.set_language("en");
+    announced.set_url("https://example.com/save");
+    announced.set_text_direction(TextDirection::Rtl);
+    announced.set_position_in_set(3);
+    announced.set_level(NonZeroU32::new(2).expect("2 is nonzero"));
+    announced.set_multiselectable(true);
+    announced.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    announced.add_custom_action("Archive", Rc::new(|_| {}));
+    let mut blocked = SemanticsConfiguration::new();
+    blocked.set_label("Blocked");
+    blocked.add_action(SemanticsAction::Click, Rc::new(|_| {}));
+    let annotated = || {
+        let node = |config: &SemanticsConfiguration, blocks: bool| {
+            box_node(
+                RenderSemanticsAnnotations::from_configuration(config.clone())
+                    .with_container(true)
+                    .with_block_user_actions(blocks),
+            )
+            .child(box_node(RenderSizedBox::fixed(20.0, 10.0)))
+        };
+        box_node(RenderFlex::column())
+            .child(node(&announced, false))
+            .child(node(&blocked, true))
+    };
+    let run = RenderTester::mount(annotated())
+        .with_semantics_enabled()
+        .run_to_semantics();
+    let record = seam::semantics(run.pipeline()).expect("semantics are on");
+    // A blocked node offers none of the actions its configuration declares.
+    let expected = [
+        concat!(
+            "SemanticsNode  rect=0,0 20x600  reveal_rect=0,0 20x600  clips_children=false",
+            "  role=none  label=none  value=none  hint=none  tooltip=none  placeholder=none",
+            "  heading_level=none  toggled=none  selected=none  expanded=none  enabled=none",
+            "  read_only=none  focusable=none  focused=none  hidden=none  modal=none",
+            "  required=none  busy=none  invalid=none  current=none  has_popup=none",
+            "  auto_complete=none  orientation=none  scopes_route=none  names_route=none",
+            "  live_region=none  live_atomic=none  identifier=none  role_description=none",
+            "  keyboard_shortcut=none  language=none  url=none  text_direction=none",
+            "  position_in_set=none  row_index=none  level=none  multiselectable=none",
+            "  scroll_position=none  scroll_extent_min=none  scroll_extent_max=none",
+            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
+            "  custom_actions=[]  transform=none",
+        ),
+        concat!(
+            "  SemanticsNode  rect=0,0 20x10  reveal_rect=0,0 20x10  clips_children=false",
+            "  role=button  label=\"Save\"  value=\"draft\"  hint=\"stores the draft\"",
+            "  tooltip=\"Save the draft\"  placeholder=\"untitled\"  heading_level=none",
+            "  toggled=On  selected=true  expanded=false  enabled=none  read_only=none",
+            "  focusable=none  focused=none  hidden=none  modal=none  required=none",
+            "  busy=none  invalid=Grammar  current=Page  has_popup=Menu  auto_complete=List",
+            "  orientation=none  scopes_route=none  names_route=none  live_region=Polite",
+            "  live_atomic=none  identifier=\"save\"  role_description=\"save button\"",
+            "  keyboard_shortcut=\"Ctrl+S\"  language=\"en\"  url=\"https://example.com/save\"",
+            "  text_direction=Rtl  position_in_set=3  row_index=none  level=2",
+            "  multiselectable=true  scroll_position=none  scroll_extent_min=none",
+            "  scroll_extent_max=none  blocks_previous_siblings=false",
+            "  makes_document_selections=false  actions=[click, customAction]",
+            "  custom_actions=[\"Archive\"]  transform=none",
+        ),
+        concat!(
+            "  SemanticsNode  rect=0,10 20x10  reveal_rect=0,10 20x10  clips_children=false",
+            "  role=none  label=\"Blocked\"  value=none  hint=none  tooltip=none",
+            "  placeholder=none  heading_level=none  toggled=none  selected=none",
+            "  expanded=none  enabled=none  read_only=none  focusable=none  focused=none",
+            "  hidden=none  modal=none  required=none  busy=none  invalid=none",
+            "  current=none  has_popup=none  auto_complete=none  orientation=none",
+            "  scopes_route=none  names_route=none  live_region=none  live_atomic=none",
+            "  identifier=none  role_description=none  keyboard_shortcut=none",
+            "  language=none  url=none  text_direction=none  position_in_set=none",
+            "  row_index=none  level=none  multiselectable=none  scroll_position=none",
+            "  scroll_extent_min=none  scroll_extent_max=none",
+            "  blocks_previous_siblings=false  makes_document_selections=false  actions=[]",
+            "  custom_actions=[]  transform=none",
+        ),
+    ];
+    assert_eq!(record.lines().collect::<Vec<&str>>(), expected);
+    assert_eq!(
+        seam::semantics(RenderTester::mount(annotated()).run_frame().owner()),
+        None,
+        "a pipeline with semantics off"
     );
 }

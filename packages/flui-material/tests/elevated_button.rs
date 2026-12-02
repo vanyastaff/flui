@@ -7,7 +7,11 @@
 //! covered by each file's own unit tests), so one button's worth of
 //! integration coverage is enough to prove the wiring, not four.
 
-use flui_material::{ButtonStyle, ElevatedButton, ElevatedButtonThemeData, Theme, ThemeData};
+use std::rc::Rc;
+
+use flui_material::{
+    ButtonStyle, ElevatedButton, ElevatedButtonThemeData, FilledButton, Theme, ThemeData,
+};
 use flui_objects::RenderPhysicalShape;
 use flui_protocol::tree::outline;
 use flui_protocol::wire::{ActionName, Role};
@@ -56,6 +60,71 @@ pub fn widget_level_style_wins_over_the_elevated_button_theme() {
     assert_eq!(
         color, widget_background,
         "an explicit widget-level style must win over a configured elevated_button_theme",
+    );
+    t.finish();
+}
+
+/// A button rebuilt under another theme takes that theme's defaults: the
+/// default style the button keeps between builds follows the theme it was
+/// computed from, read as the colour of the Material surface it composes.
+pub fn a_button_rebuilt_under_another_theme_takes_its_defaults() {
+    let themed = |surface: Color| {
+        let mut theme = ThemeData::light();
+        theme.color_scheme.surface_container_low = surface;
+        theme
+    };
+    let button = || ElevatedButton::new(Text::new("Save")).on_pressed(|_ctx| {});
+    let surface = |t: &mut Tester<_>| {
+        t.frame()
+            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .expect("ElevatedButton must compose one Material surface")
+    };
+    let (first, second) = (Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255));
+
+    let mut t = Tester::mount_in(Theme::new(themed(first), button()), button_window());
+    assert_eq!(surface(&mut t), first, "the first theme's default surface");
+    t.replace_root(Theme::new(themed(second), button()));
+    t.pump();
+    assert_eq!(
+        surface(&mut t),
+        second,
+        "the button rebuilt under another theme takes that theme's default surface"
+    );
+    t.finish();
+}
+
+/// A `FilledButton` turned tonal under the same theme data takes the tonal
+/// table's defaults: the theme is the same `Rc`, so only the table tells the
+/// two default styles apart.
+pub fn a_filled_button_turned_tonal_under_one_theme_takes_the_tonal_defaults() {
+    let mut theme = ThemeData::light();
+    let (filled, tonal) = (Color::rgba(1, 2, 3, 255), Color::rgba(4, 5, 6, 255));
+    theme.color_scheme.primary = filled;
+    theme.color_scheme.secondary_container = tonal;
+    let theme = Rc::new(theme);
+    let surface = |t: &mut Tester<_>| {
+        t.frame()
+            .read::<RenderPhysicalShape, Color>(&find::root(), RenderPhysicalShape::color)
+            .expect("FilledButton must compose one Material surface")
+    };
+
+    let mut t = Tester::mount_in(
+        Theme::new(
+            Rc::clone(&theme),
+            FilledButton::new(Text::new("Save")).on_pressed(|_ctx| {}),
+        ),
+        button_window(),
+    );
+    assert_eq!(surface(&mut t), filled, "the filled table's surface");
+    t.replace_root(Theme::new(
+        Rc::clone(&theme),
+        FilledButton::tonal(Text::new("Save")).on_pressed(|_ctx| {}),
+    ));
+    t.pump();
+    assert_eq!(
+        surface(&mut t),
+        tonal,
+        "the same theme with the tonal table gives the tonal surface"
     );
     t.finish();
 }

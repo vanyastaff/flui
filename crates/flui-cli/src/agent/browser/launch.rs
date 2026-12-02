@@ -5,11 +5,12 @@
 //! browser never blocks on a full pipe. Chromium also writes the port to `DevToolsActivePort`
 //! in its profile, read as well in case its stderr is not a console's.
 
+use parking_lot::Mutex;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError, mpsc};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -164,7 +165,7 @@ impl StderrTail {
             line.push('…');
         }
         // A reader that panicked holding the lock left whole lines; they are still read.
-        let mut lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut lines = self.0.lock();
         if lines.len() == STDERR_TAIL {
             lines.pop_front();
         }
@@ -172,7 +173,7 @@ impl StderrTail {
     }
 
     fn lines(&self) -> Vec<String> {
-        let lines = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let lines = self.0.lock();
         lines.iter().cloned().collect()
     }
 }

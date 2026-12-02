@@ -54,8 +54,10 @@
 use std::time::Duration;
 
 use flui_layer::TextureRegistration;
+use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
@@ -63,12 +65,14 @@ use flui_testing::control_cost::control_over_text;
 use flui_testing::heap::{CountingAllocator, HeapCounts, assert_rounds_plateau};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::perf::{Cost, Held, measure};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved};
 use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, RawButton, RepaintBoundary, SingleChildScrollView, SizedBox,
-    SliverList, Text, Texture, Viewport,
+    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, SingleChildScrollView,
+    SizedBox, SliverList, Text, Texture, Viewport,
 };
 
 #[path = "perf/baseline.rs"]
@@ -278,11 +282,12 @@ fn perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band() {
     assert!(report.pipeline.frames_produced >= 1, "{report:#?}");
 }
 
-/// One-screen scrolls a scenario pumps before it measures a steady one. A
-/// margin, not a measured threshold: the scenario asserts that the two scrolls
-/// after it cost the same within [`STEADY_SLACK`], so a warm-up that runs past
-/// it fails there.
-const WARM_SCROLLS: u32 = 8;
+/// One-screen scrolls a scenario pumps before it measures a steady one: enough
+/// for the scene owner's spare contents to take the sizes of the band's
+/// contents (ADR-0304 §7), which takes about nine. The scenario asserts that
+/// the two scrolls after it cost the same within [`STEADY_SLACK`], so a pool
+/// that stops settling, or a warm-up that grows past this one, fails there.
+const WARM_SCROLLS: u32 = 12;
 
 /// How many allocations or reallocations two steady scrolls may differ by: the
 /// rows a band rebuilds are not the same rows from one screen to the next.
@@ -562,6 +567,89 @@ fn perf_a_label_toggling_between_kept_strings_shares_their_layouts() {
     let [buttons, _] = SCALING_ROWS;
     let cost = label_change_cost(buttons, true);
     let _baseline = baseline::baselines().hold_measured("label_change_kept", &[], &cost);
+}
+
+/// The buttons [`RebuiltButtons`] rebuilds on each frame of its scenario.
+const REBUILT_BUTTONS: usize = 100;
+
+/// A column of [`REBUILT_BUTTONS`] pressable rows that a signal rebuilds
+/// whole: every button gets a new view and the states controller it had.
+#[derive(Clone, StatefulView)]
+struct RebuiltButtons {
+    generation: SharedSignal<u32>,
+}
+
+struct RebuiltButtonsState {
+    generation: SharedSignal<u32>,
+    /// One controller per button, kept across rebuilds.
+    controllers: Vec<flui_widgets::WidgetStatesController>,
+}
+
+impl StatefulView for RebuiltButtons {
+    type State = RebuiltButtonsState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        RebuiltButtonsState {
+            generation: self.generation.clone(),
+            controllers: (0..REBUILT_BUTTONS)
+                .map(|_| flui_widgets::WidgetStatesController::default())
+                .collect(),
+        }
+    }
+}
+
+impl ViewState<RebuiltButtons> for RebuiltButtonsState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.generation.bind(ctx);
+    }
+    fn build(&self, _view: &RebuiltButtons, ctx: &dyn BuildContext) -> impl IntoView {
+        let _generation = self.generation.get(ctx);
+        let rows: Vec<_> = self
+            .controllers
+            .iter()
+            .enumerate()
+            .map(|(row, controller)| {
+                RawButton::new(Text::new(format!("Row {row}")))
+                    .states_controller(controller.clone())
+                    .on_pressed(|_ctx| {})
+                    .boxed()
+            })
+            .collect();
+        Column::new(rows)
+    }
+}
+
+/// What rebuilding [`REBUILT_BUTTONS`] buttons costs, over
+/// [`SCALING_FRAMES`] frames. A button rebuilt with the controller it already
+/// writes to keeps the hover callbacks the interaction lane holds: building
+/// and registering them again on each rebuild raises the allocations here by
+/// four for each button and frame.
+#[test]
+fn perf_rebuilt_buttons_keep_their_hover_callbacks() {
+    let generation = SharedSignal::new(0_u32);
+    let mut host = HeadlessHost::new(HeadlessWindow::new(WIDTH as u32, HEIGHT as u32));
+    host.attach(&RebuiltButtons {
+        generation: generation.clone(),
+    })
+    .expect("a fresh host takes a root");
+    for _ in 0..3 {
+        let _ = host.pump(FRAME);
+    }
+    let frames = u32::try_from(SCALING_FRAMES).expect("a handful of frames");
+    let ((), cost) = measure(|| {
+        for frame in 1..=frames {
+            generation.set(frame);
+            let _ = host.pump(FRAME);
+        }
+    });
+    let heap = cost.heap();
+    let _baseline = baseline::baselines().hold(
+        "buttons_rebuilt",
+        &[
+            ("allocations", heap.allocations),
+            ("reallocations", heap.reallocations),
+            ("allocated_bytes", heap.allocated_bytes),
+        ],
+    );
 }
 
 /// The rows a filter scenario mounts, all eager, so every one is an element,
@@ -1455,4 +1543,330 @@ fn a_round_that_keeps_its_allocation_breaks_the_plateau() {
 #[should_panic(expected = "no round allocated on this thread")]
 fn a_round_that_allocates_nothing_is_refused() {
     assert_rounds_plateau(|| {});
+}
+
+/// The lengths of the hover list: a short one and one as long as an inbox or
+/// a log view shows through a lazy list.
+const HOVER_ROWS: [usize; 2] = [300, 3_000];
+/// Pointer moves the hover scenario measures.
+const HOVER_MOVES: usize = 8;
+/// A hover row's colour while the mouse is over it, and otherwise.
+const HOVERED: Color = Color::rgb(70, 110, 150);
+const RESTING: Color = Color::rgb(40, 80, 120);
+
+thread_local! {
+    /// Builds of [`HoverRow`] on this thread. A thread-local rather than a
+    /// captured handle, as [`ROWS_BUILT`] is: an action's frames are not a
+    /// pump's, so the frame report does not count them.
+    static HOVER_BUILDS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// A row that shades itself while the mouse is over it. Its hover is a signal
+/// of its own, written by its region's enter and exit and read in `build`, so
+/// an enter or an exit rebuilds this row alone.
+#[derive(Clone, StatefulView)]
+struct HoverRow;
+
+struct HoverRowState {
+    hovered: flui_view::Signal<bool>,
+}
+
+impl StatefulView for HoverRow {
+    type State = HoverRowState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        HoverRowState {
+            hovered: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<HoverRow> for HoverRowState {
+    fn build(&self, _view: &HoverRow, ctx: &dyn BuildContext) -> impl IntoView {
+        HOVER_BUILDS.with(|built| built.set(built.get() + 1));
+        let hovered = self.hovered;
+        let shade = if hovered.get(ctx) { HOVERED } else { RESTING };
+        MouseRegion::new()
+            .on_enter(move |ctx, _pointer, _position| hovered.set(ctx, true))
+            .on_exit(move |ctx, _pointer, _position| hovered.set(ctx, false))
+            .child(SizedBox::new(WIDTH, ROW_HEIGHT).child(ColoredBox::new(shade)))
+    }
+}
+
+/// `rows` hover rows in a lazy list that fills the window.
+#[derive(Clone, StatelessView)]
+struct HoverList {
+    rows: usize,
+    position: ScrollPosition,
+}
+
+impl StatelessView for HoverList {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let count = self.rows;
+        let rows = SliverList::new(
+            count,
+            ROW_HEIGHT,
+            std::rc::Rc::new(move |index| (index < count).then(|| HoverRow.boxed())),
+        );
+        Viewport::new(self.position.clone(), (rows,))
+    }
+}
+
+/// Moves the mouse to the middle of row `row`. The host plays the move on its
+/// clock, a frame at the end of each tick, and drains what those frames queued.
+fn hover_row(t: &mut Tester<Headless<Unobserved>>, row: usize) {
+    let at = LogicalPoint::new(WIDTH / 2.0, (row as f64 + 0.5) * ROW_HEIGHT);
+    t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
+}
+
+/// Mounts a hover list of `rows` rows, puts the mouse over its second and
+/// third rows, and returns the cost of [`HOVER_MOVES`] moves, each to the next
+/// row, with how many rows those moves rebuilt and how many rows the frame
+/// after them paints hovered.
+fn hover_cost(rows: usize) -> (u64, usize, Cost) {
+    let (position, _writer) = ScrollPosition::with_writer(0.0);
+    let mut t = Tester::mount_unobserved(HoverList { rows, position }, TestWindow::default());
+    for row in [1, 2] {
+        hover_row(&mut t, row);
+    }
+    let before = HOVER_BUILDS.with(std::cell::Cell::get);
+    let cost = t.measure(|t| {
+        for step in 0..HOVER_MOVES {
+            hover_row(t, 3 + step);
+        }
+    });
+    let rebuilt = HOVER_BUILDS.with(std::cell::Cell::get) - before;
+    t.pump();
+    let shown_hovered = t
+        .frame()
+        .draw_list()
+        .iter()
+        .filter(
+            |command| matches!(&command.op, DrawOp::Rect { paint, .. } if paint.color == HOVERED),
+        )
+        .count();
+    t.finish();
+    (rebuilt, shown_hovered, cost)
+}
+
+/// The mouse moves down a lazy list one row at a time: each move rebuilds the
+/// row it leaves and the row it enters, and costs the same over 3 000 rows as
+/// over 300 (`Baselines::hold_scaling`), since hit-testing reaches only the
+/// rows the list has built. Flutter 3.50.1 does the same work: its
+/// `MouseTracker` compares the regions under the pointer before and after the
+/// move and calls `onExit` and `onEnter` (`flutter/flutter@3.50.1`
+/// `packages/flutter/lib/src/rendering/mouse_tracker.dart:410-427`), whose
+/// `setState` marks the two rows.
+#[test]
+fn perf_scaling_hovering_down_a_list_rebuilds_the_two_rows_it_crosses() {
+    let [short, long] = HOVER_ROWS;
+    let (short_rebuilt, short_shown, short_cost) = hover_cost(short);
+    let (long_rebuilt, long_shown, long_cost) = hover_cost(long);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("hover_300_rows", &short_cost),
+        ("hover_3000_rows", &long_cost),
+    );
+    let moves = u64::try_from(HOVER_MOVES).expect("BUG: a handful of moves fits u64");
+    assert_eq!(
+        (short_rebuilt, long_rebuilt),
+        (2 * moves, 2 * moves),
+        "each move rebuilds the row left and the row entered"
+    );
+    // A host that let go of the pointer after each move would also rebuild
+    // two rows a move, the one entered and then left again, and show none.
+    assert_eq!(
+        (short_shown, long_shown),
+        (1, 1),
+        "the row under the mouse is the one row shown hovered"
+    );
+}
+
+/// Labelled rows below the spinner in [`SpinnerScreen`]: a small screen and
+/// one ten times larger.
+const SPINNER_ROWS: [usize; 2] = [100, 1_000];
+/// Spinner frames each window of [`spinner_cost`] measures.
+const SPINNER_FRAMES: usize = 30;
+
+/// A spinner: a square that a repeating controller, bound to the window's
+/// frame registry, turns once a second, as a loading indicator does.
+#[derive(Clone, StatefulView)]
+struct Spinner;
+
+struct SpinnerState {
+    /// Owns the controller's seat on the frame registry; dropping it stops
+    /// the spin.
+    turns: flui_animation::DrivenController,
+}
+
+impl StatefulView for Spinner {
+    type State = SpinnerState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        use flui_animation::{AnimationController, RepeatMode, RepeatSpec};
+        let turns = AnimationController::builder(Duration::from_secs(1))
+            .debug_label("perf.spinner")
+            .build_on(flui_view::environment::VsyncScope::maybe_of(ctx).as_ref());
+        // An infinite repeat's future resolves only when the run is replaced
+        // or the controller retires; the spin needs nothing from it.
+        let _spin = turns
+            .controller()
+            .repeat(RepeatSpec::new(RepeatMode::Restart))
+            .expect("BUG: a fresh controller with a 1 s period repeats");
+        SpinnerState { turns }
+    }
+}
+
+impl ViewState<Spinner> for SpinnerState {
+    fn build(&self, _view: &Spinner, _ctx: &dyn BuildContext) -> impl IntoView {
+        let turns: std::rc::Rc<dyn flui_animation::Animation<f64>> =
+            std::rc::Rc::new(self.turns.controller().clone());
+        flui_widgets::RotationTransition::new(turns).child(
+            SizedBox::new(LABEL_HEIGHT, LABEL_HEIGHT)
+                .child(ColoredBox::new(Color::rgb(220, 120, 40))),
+        )
+    }
+}
+
+/// The spinner while `loading` holds, an empty slot of its size once the load
+/// is done: a test ends after the load, so nothing repeats at its settle.
+#[derive(Clone, StatefulView)]
+struct LoadingSlot {
+    loading: SharedSignal<bool>,
+}
+
+struct LoadingSlotState {
+    loading: SharedSignal<bool>,
+}
+
+impl StatefulView for LoadingSlot {
+    type State = LoadingSlotState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LoadingSlotState {
+            loading: self.loading.clone(),
+        }
+    }
+}
+
+impl ViewState<LoadingSlot> for LoadingSlotState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.loading.bind(ctx);
+    }
+    fn build(&self, _view: &LoadingSlot, ctx: &dyn BuildContext) -> impl IntoView {
+        if self.loading.get(ctx) {
+            Spinner.boxed()
+        } else {
+            SizedBox::new(LABEL_HEIGHT, LABEL_HEIGHT).boxed()
+        }
+    }
+}
+
+/// A spinner over `rows` labelled rows in one eager column, none of them
+/// under a boundary of its own: the screen an application shows while one
+/// part of it loads.
+#[derive(Clone, StatelessView)]
+struct SpinnerScreen {
+    loading: SharedSignal<bool>,
+    rows: usize,
+}
+
+impl StatelessView for SpinnerScreen {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows: Vec<BoxedView> = (0..self.rows)
+            .map(|row| {
+                let shade = (row % 200) as u8;
+                SizedBox::new(WIDTH, ROW_HEIGHT)
+                    .child(
+                        ColoredBox::new(Color::rgb(shade, 80, 120))
+                            .child(Text::new(format!("row {row}"))),
+                    )
+                    .boxed()
+            })
+            .collect();
+        Column::new(vec![
+            LoadingSlot {
+                loading: self.loading.clone(),
+            }
+            .boxed(),
+            Expanded::new(SingleChildScrollView::new().child(Column::new(rows))).boxed(),
+        ])
+    }
+}
+
+/// What [`SPINNER_FRAMES`] frames of the spinner over `rows` rows did, summed,
+/// and the cost of their window. The frames before the window let the mount's
+/// work and the first ticks' buffers settle.
+fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
+    let loading = SharedSignal::new(true);
+    let mut t = Tester::mount_unobserved(
+        SpinnerScreen {
+            loading: loading.clone(),
+            rows,
+        },
+        TestWindow::default(),
+    );
+    for _ in 0..3 {
+        t.pump();
+    }
+    let mut total = FrameReport::default();
+    let cost = t.measure(|t| {
+        for _ in 0..SPINNER_FRAMES {
+            t.pump();
+            total += t.frame().report();
+        }
+    });
+    // The load ends, so the end's settle finds nothing repeating.
+    loading.set(false);
+    t.finish();
+    (total, cost)
+}
+
+/// A spinner turning over a screen of labelled rows costs the same over
+/// 1 000 rows as over 100: its controller's tick patches the transform layer
+/// of `RenderAnimatedTransform` (`RotationTransition`), so a frame builds,
+/// lays out and paints nothing else, and the scene it publishes and the
+/// damage it reports are the spinner's alone. Rune shipped a spinner whose
+/// tick ran a full frame at display rate (anomalyco/rune#3016).
+#[test]
+fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
+    let [small_rows, large_rows] = SPINNER_ROWS;
+    let (small, small_cost) = spinner_cost(small_rows);
+    let (large, large_cost) = spinner_cost(large_rows);
+    let _baseline = baseline::baselines().hold_scaling(
+        ("spinner_over_100_rows", &small_cost),
+        ("spinner_over_1000_rows", &large_cost),
+    );
+
+    for name in [
+        "elements_rebuilt",
+        "nodes_laid_out",
+        "nodes_painted",
+        "scene_ops",
+        "scene_nodes_visited",
+        "damage_rects",
+        "damage_full",
+    ] {
+        assert_eq!(
+            counter(&small, name),
+            counter(&large, name),
+            "{name}: {small:#?} over {small_rows} rows, {large:#?} over {large_rows}"
+        );
+    }
+    assert_eq!(counter(&large, "elements_rebuilt"), 0, "{large:#?}");
+    assert_eq!(counter(&large, "nodes_laid_out"), 0, "{large:#?}");
+    assert_eq!(counter(&large, "damage_full"), 0, "{large:#?}");
+    // The spinner turned on every measured frame: one patch of its transform
+    // layer and one damage rect each, so the counts above are not those of
+    // frames that did nothing.
+    let frames = SPINNER_FRAMES as u64;
+    assert_eq!(
+        (
+            counter(&large, "scene_ops"),
+            counter(&large, "damage_rects")
+        ),
+        (frames, frames),
+        "{large:#?}"
+    );
+    assert_eq!(
+        large_cost.heap(),
+        HeapCounts::default(),
+        "a steady spinner frame allocates nothing"
+    );
 }

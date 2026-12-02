@@ -3,13 +3,14 @@
 
 use flui_scheduler::__runtime::DriveFrame as _;
 use flui_scheduler::{OwnerFrame, TaskToken, UpdateScheduler};
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 
 /// Counts its drop and, when armed, panics from it. One aggregate holds at
@@ -47,7 +48,7 @@ impl Future for ProbeFuture {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<()> {
-        *self.observed.lock().expect("observed waker") = Some(ctx.waker().clone());
+        *self.observed.lock() = Some(ctx.waker().clone());
         match &self.outcome {
             Outcome::Panic => {
                 ctx.waker().wake_by_ref();
@@ -141,11 +142,7 @@ fn poll_failure(eager: bool, bombs: usize) {
         bombs,
         "the failed future is destroyed after its poll failure"
     );
-    let stale = observed
-        .lock()
-        .expect("observed waker")
-        .take()
-        .expect("poll waker");
+    let stale = observed.lock().take().expect("poll waker");
     stale.wake_by_ref();
     assert_eq!(frame.ready_task_count(), 0);
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 0);
@@ -366,7 +363,6 @@ fn task_retirement_disarms_sibling_wakers() {
     let capture = ReenterOnDrop(Some(Box::new(move || {
         sibling_waker
             .lock()
-            .expect("sibling waker")
             .as_ref()
             .expect("polled sibling")
             .wake_by_ref();
@@ -377,7 +373,7 @@ fn task_retirement_disarms_sibling_wakers() {
     }));
     let second = driver
         .spawn_local_eager(Box::pin(std::future::poll_fn(move |ctx| {
-            *observed.lock().expect("observed waker") = Some(ctx.waker().clone());
+            *observed.lock() = Some(ctx.waker().clone());
             Poll::Pending
         })))
         .expect("pending sibling");

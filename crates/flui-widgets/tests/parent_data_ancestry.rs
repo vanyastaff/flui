@@ -7,27 +7,25 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use crate::common::{lay_out, tight};
+use flui_foundation::geometry::Size;
+use flui_foundation::panic::{discard_payload, payload_text};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use flui_widgets::{Expanded, SizedBox, Stack};
 
-fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = payload.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = payload.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "non-string panic payload".to_owned()
-    }
-}
-
 pub(crate) fn expanded_under_stack_panics_at_attach_with_ancestry_diagnostic() {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        lay_out(
-            Stack::new((Expanded::new(SizedBox::new(20.0, 20.0)),)),
-            tight(100.0, 100.0),
+    let payload = catch_unwind(AssertUnwindSafe(|| {
+        let _tester = Tester::mount(
+            Constrain::tight(Size::new(100.0, 100.0))
+                .child(Stack::new((Expanded::new(SizedBox::new(20.0, 20.0)),))),
         );
-    }));
-    let message = panic_message(outcome.expect_err("Expanded under Stack must panic"));
+    }))
+    .expect_err("Expanded under Stack must panic");
+    // The payload is discarded before anything here can panic, so a payload that is not text
+    // is still dropped under containment.
+    let message = payload_text(payload.as_ref()).map(str::to_owned);
+    discard_payload(payload);
+    let message = message.expect("the refusal is a text panic");
     assert!(
         message.contains("Incorrect use of ParentDataView `Expanded`"),
         "missing provider name: {message}"

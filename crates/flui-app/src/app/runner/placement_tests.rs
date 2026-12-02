@@ -384,7 +384,7 @@ struct PostedStore {
 
 /// A write's answer and the waker of whoever waits for it.
 type WriteSlot = Arc<
-    std::sync::Mutex<(
+    parking_lot::Mutex<(
         Option<Result<flui_platform::StoredVersion, flui_platform::StorageError>>,
         Option<std::task::Waker>,
     )>,
@@ -399,10 +399,7 @@ impl std::future::Future for PostedWrite {
         self: std::pin::Pin<&mut Self>,
         ctx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<Self::Output> {
-        let mut slot = self
-            .0
-            .lock()
-            .expect("BUG: the slot is never held across a panic");
+        let mut slot = self.0.lock();
         if let Some(answer) = slot.0.take() {
             std::task::Poll::Ready(answer)
         } else {
@@ -438,9 +435,7 @@ impl Storage for PostedStore {
                 let version = flui_platform::StoredVersion::of_bytes(&bytes);
                 inner.put(&name, bytes);
                 let waker = {
-                    let mut slot = answer
-                        .lock()
-                        .expect("BUG: the slot is never held across a panic");
+                    let mut slot = answer.lock();
                     slot.0 = Some(Ok(version));
                     slot.1.take()
                 };

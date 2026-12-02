@@ -14,13 +14,6 @@
 //! [build]
 //! target_platforms = ["macos", "ios", "web"]
 //!
-//! # Written by `flui create --hot-reload`; makes `flui run` use the worker host.
-//! [hot_reload]
-//! host_package = "my_app-host"
-//! worker_package = "my_app-logic"
-//! worker_lib = "my_app_logic"
-//! logic_watch = "logic/src"
-//!
 //! # Optional: raise FLUI's floor for one environment (ADR-0244 §10).
 //! [platforms.ios]
 //! min = "15.0"
@@ -61,10 +54,6 @@ pub(crate) struct FluiConfig {
     /// Build configuration.
     #[serde(default)]
     pub(crate) build: BuildConfig,
-    /// Host/worker hot reload layout, when the project was created with
-    /// `--hot-reload`.
-    #[serde(default)]
-    pub(crate) hot_reload: Option<HotReloadConfig>,
     /// The application's floor per environment (ADR-0244 §10), when it
     /// raises FLUI's: `[platforms.<environment>] min`.
     #[serde(default, skip_serializing_if = "PlatformsConfig::is_empty")]
@@ -177,6 +166,12 @@ impl FluiConfig {
                 ),
             });
         }
+        if declares_worker_reload(&content) {
+            return Err(CliError::InvalidConfig {
+                file: path.display().to_string(),
+                reason: WORKER_RELOAD_REMOVED.to_owned(),
+            });
+        }
         toml::from_str(&content).with_context(|| format!("failed to parse {}", path.display()))
     }
 
@@ -234,9 +229,8 @@ fn read_bounded(path: &Path) -> CliResult<String> {
 }
 
 /// The floors a build in `root` uses: those of the nearest `flui.toml` at or
-/// above `root`, the one `flui run` finds the project by (a worker project's
-/// host package sits below it), or FLUI's alone when there is none (an
-/// in-repo example, a plain cargo package).
+/// above `root`, so a package of a workspace reads the workspace's, or FLUI's
+/// alone when there is none (an in-repo example, a plain cargo package).
 ///
 /// # Errors
 /// When `flui.toml` cannot be read or parsed, or a `[platforms]` table is
@@ -291,31 +285,21 @@ pub(crate) fn nearest_project(root: &Path) -> CliResult<Option<Project>> {
     }))
 }
 
-/// Host/worker hot reload layout.
-///
-/// When present, `flui run` keeps the host process alive, rebuilds only the
-/// worker `cdylib` on source changes, and relies on the
-/// `flui_hot_reload::WorkerReloadHook` the host installs with
-/// `AppConfig::dev_reload` to apply the reload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct HotReloadConfig {
-    /// Host binary crate (`cargo run -p …`).
-    pub(crate) host_package: String,
-    /// Reloadable worker crate (`cargo build -p …`, `cdylib`).
-    pub(crate) worker_package: String,
-    /// `cdylib` library name (artifact: `lib{name}.so` / `{name}.dll`).
-    pub(crate) worker_lib: String,
-    /// Directory to watch for UI changes, relative to this `flui.toml`.
-    pub(crate) logic_watch: String,
-    /// Optional shared types crate; changes trigger a full host restart.
-    #[serde(default)]
-    pub(crate) types_watch: Option<String>,
-    /// The host feature that installs the reload hook. When set, `flui run`
-    /// builds and runs the host with it and with the host's default features
-    /// off, so a host whose default build links the logic crate loads the
-    /// worker library instead.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) reload_feature: Option<String>,
+/// Why a `flui.toml` with the `[hot_reload]` section of a host/worker project is refused, and
+/// what replaces it: the worker path is gone (ADR-0394 §7), and an application's own library
+/// reloads as images.
+const WORKER_RELOAD_REMOVED: &str = "`[hot_reload]` belongs to the removed host/worker reload, \
+     which nothing reads (ADR-0394 §7). Delete the `[hot_reload]` section; move the worker \
+     crate's views and the types crate into the host crate; in place of the worker's \
+     `hot_reload_worker!`, put `#[flui::main]` on a `run` function in that crate's `src/lib.rs` \
+     and call it from `src/main.rs`, as `flui create` writes. `flui run` then reloads the library \
+     as images (docs/hot-reload.md)";
+
+/// Whether `content` declares the `[hot_reload]` section of a host/worker project.
+fn declares_worker_reload(content: &str) -> bool {
+    content
+        .parse::<toml::Table>()
+        .is_ok_and(|table| table.contains_key("hot_reload"))
 }
 
 /// The identifier a `flui.toml` written before `[app] id` existed would have
@@ -523,7 +507,6 @@ mod tests {
             build: BuildConfig {
                 target_platforms: vec!["macos".into()],
             },
-            hot_reload: None,
             platforms: PlatformsConfig::default(),
             signing: SigningConfig::default(),
             web: WebConfig::default(),
@@ -552,10 +535,6 @@ mod tests {
         let toml = toml::to_string_pretty(&sample()).unwrap();
         assert!(toml.contains("name = \"my-app\""));
         assert!(toml.contains("target_platforms = [\"macos\"]"));
-        assert!(
-            !toml.contains("hot_reload"),
-            "an absent section is not written; got:\n{toml}"
-        );
         assert_eq!(toml::from_str::<FluiConfig>(&toml).unwrap(), sample());
     }
 
@@ -644,6 +623,30 @@ mod tests {
             FluiConfig::load_from(&path).is_err(),
             "a refused identifier"
         );
+    }
+
+    /// A `flui.toml` of a host/worker project is refused, naming the section to delete and the
+    /// entry that replaces the worker; the same file without the section loads.
+    #[test]
+    fn a_flui_toml_of_a_host_worker_project_names_what_replaces_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("flui.toml");
+        let app = "[app]\nname = \"host\"\nversion = \"0.1.0\"\nid = \"com.example.host\"\n";
+        std::fs::write(
+            &path,
+            format!("{app}\n[hot_reload]\nhost_package = \"host\"\nworker_package = \"logic\"\n"),
+        )
+        .expect("write flui.toml");
+        let refused = FluiConfig::load_from(&path).expect_err("a `[hot_reload]` section");
+        assert!(
+            matches!(&refused, CliError::InvalidConfig { reason, .. }
+                if reason.contains("Delete the `[hot_reload]` section")
+                    && reason.contains("`#[flui::main]`")),
+            "{refused:?}"
+        );
+
+        std::fs::write(&path, app).expect("write flui.toml");
+        FluiConfig::load_from(&path).expect("no `[hot_reload]` section");
     }
 
     /// What the project file says is checked when it loads, before any

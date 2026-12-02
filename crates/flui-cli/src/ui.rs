@@ -24,12 +24,13 @@
 //! terminal; commands are free functions and threading a context through
 //! every helper only for this would be noise.
 
+use parking_lot::Mutex;
 use serde::Serialize;
 use std::fmt::Display;
 use std::io::{IsTerminal, Write};
+use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use console::{StyledObject, Term, style};
@@ -393,10 +394,7 @@ impl Spinner {
             let _ = writeln!(std::io::stderr(), "{}  {message}", style("◇").dim());
             return;
         }
-        *active
-            .message
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = message;
+        *active.message.lock() = message;
         active.stop.store(false, Ordering::SeqCst);
         let shared = Arc::clone(&active.message);
         let stop = Arc::clone(&active.stop);
@@ -406,10 +404,7 @@ impl Spinner {
                 let _ = term.hide_cursor();
                 let mut frame = 0usize;
                 while !stop.load(Ordering::SeqCst) {
-                    let text = shared
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone();
+                    let text = shared.lock().clone();
                     let _ = term.clear_line();
                     let _ = term.write_str(&format!(
                         "{}  {text}",
@@ -422,20 +417,13 @@ impl Spinner {
                 let _ = term.show_cursor();
             })
             .ok();
-        *active
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = handle;
+        *active.thread.lock() = handle;
     }
 
     fn finish(&self, glyph: StyledObject<&'static str>, message: impl Display) {
         let Some(active) = &self.0 else { return };
         active.stop.store(true, Ordering::SeqCst);
-        let handle = active
-            .thread
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        let handle = active.thread.lock().take();
         if let Some(handle) = handle {
             let _ = handle.join();
         }
@@ -459,11 +447,7 @@ impl Drop for Spinner {
         // redrawing over whatever the error path prints next.
         if let Some(active) = &self.0 {
             active.stop.store(true, Ordering::SeqCst);
-            let handle = active
-                .thread
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+            let handle = active.thread.lock().take();
             if let Some(handle) = handle {
                 let _ = handle.join();
             }

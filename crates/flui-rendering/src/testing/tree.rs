@@ -136,9 +136,9 @@ impl TreeNode {
         self
     }
 
-    /// Attaches a [`ParentDataSeed`] cloned into the pipeline before each
-    /// layout walk so parents that read child parent data (stack, flex, …)
-    /// see widget-level configuration in headless tests.
+    /// Attaches the parent data the view above this node would set: the harness installs
+    /// it on the node at mount, as production writes it through
+    /// [`PipelineOwner::update_parent_data`], and the parent owns it from then on.
     #[must_use]
     pub fn with_parent_data_seed(mut self, seed: ParentDataSeed) -> Self {
         self.parent_data_seed = Some(seed);
@@ -219,7 +219,7 @@ pub fn mount(owner: &mut PipelineOwner, spec: TreeNode) -> (RenderId, RenderLabe
         registry.record(label, root_id);
     }
     if let Some(seed) = spec.parent_data_seed {
-        owner.seed_parent_data(root_id, seed);
+        install_parent_data(owner, root_id, &seed);
     }
     for child in spec.children {
         mount_child(owner, root_id, child, &mut registry);
@@ -248,9 +248,19 @@ fn mount_child(
         registry.record(label, id);
     }
     if let Some(seed) = spec.parent_data_seed {
-        owner.seed_parent_data(id, seed);
+        install_parent_data(owner, id, &seed);
     }
     for child in spec.children {
         mount_child(owner, id, child, registry);
     }
+}
+
+/// Installs `seed` as the parent data of the node at `id`, as the view that configures a child
+/// writes it ([`PipelineOwner::update_parent_data`]).
+fn install_parent_data(owner: &mut PipelineOwner, id: RenderId, seed: &ParentDataSeed) {
+    let installed = owner.update_parent_data(id, |parent_data| {
+        parent_data.set(seed.to_box());
+        crate::RenderUpdateImpact::NONE
+    });
+    debug_assert!(installed.is_some(), "BUG: the node was just inserted");
 }
