@@ -32,7 +32,7 @@
 | LV5. Движок под тестом: `Raster` и `Pixels` | не начата | TP20; LV2; перенос в `RasterBase` не ждёт ничего |
 | LV6. Золотой набор примитивов движка | не начата | TP20 |
 | LV7. Контракт предсказаний бокса в ките | не начата | нет |
-| LV8. Корпус чисел Flutter | не начата | нет |
+| LV8. Корпус чисел Flutter | частично: 77 случаев, генератор и чтение; сравнение ждёт `layout.json` (X5: SDK Flutter в контейнере треда не запускается, файл порождается на машине владельца) | `every_corpus_case_builds_its_boxes`; `every_corpus_case_lays_out_as_flutter_does` под `#[ignore]` до файла |
 | LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей | группировка сделана (`a_hold_names_the_section_of_each_moved_key`, файлы базы не тронуты); раздел `raster` не начат | LV5 для раздела `raster` |
 | LV10. `flui test --capture` и документы | не начата | LV1, LV2 |
 | LV11. Цель `perf` движка | не начата | LV5; опыт X6 |
@@ -257,11 +257,15 @@ more of its row» в `a_planted_change_moves_its_seam_and_its_readers`.
 
 ### LV8. Корпус чисел Flutter
 
-- **Что:** `crates/flui-objects/tests/fixtures/flutter-3.50.1/layout.json`, Dart-тест, который
-  его порождает, табличный тест `flui-objects` над `RenderTester`.
+- **Что:** `crates/flui-objects/tests/fixtures/flutter-3.50.1/`: `cases.json` (деревья и
+  ограничения, единственный источник случаев), Dart-тест в `generator/`, который пишет
+  `layout.json` (случаи с ответом Flutter: смещение от корня и размер каждого узла), и табличный
+  тест `flui-objects` над `RenderTester` (`tests/harness/flutter_corpus.rs`).
 - **Опыт:** X5.
 - **Проверка:** не меньше 60 случаев (W7); каждое расхождение закрыто дефектом или строкой
   `departs` с причиной.
+- **Остаток:** `layout.json` с машины владельца и снятие `#[ignore]`; случаи baseline и слайверов
+  списка и сетки, когда читатель корпуса строит их узлы.
 
 ### LV9. Счётчики растра в отчёте и группировка сдвинувшихся ключей
 
