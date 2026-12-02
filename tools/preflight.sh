@@ -204,7 +204,10 @@ mutants() {
     judges+=(--test-package "$(git show "$head:${dir:+$dir/}Cargo.toml" | sed -n '/^\[package\]/,/^\[/p' | sed -n 's/^name[[:space:]]*=[[:space:]]*"\(.*\)"/\1/p')")
   done < <(git -c core.quotePath=false diff --name-only "$merge_base" "$head" -- "$mutation_paths" | sed -e 's|^src/.*||' -e 's|/src/.*||' | sort -u)
   log="$tree.log"
-  (cd "$tree" && cargo heli --output full exec -- \
+  # heli schedules the run on a shared host; a host without it (a cloud session) runs cargo directly.
+  local scheduler=()
+  if cargo heli --version >/dev/null 2>&1; then scheduler=(cargo heli --output full exec --); fi
+  (cd "$tree" && ${scheduler[@]+"${scheduler[@]}"} \
       cargo gamma run --workspace --in-diff change.diff ${judges[@]+"${judges[@]}"} ${test_packages[@]+"${test_packages[@]}"}) > "$log" 2>&1 || status=$?
   echo "The whole change's \`src/\` lines, in \`$tree\` (review-before-merge's \`mutants\`); the log is \`$log\`."
   echo
