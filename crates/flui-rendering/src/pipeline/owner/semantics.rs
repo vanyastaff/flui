@@ -976,13 +976,7 @@ fn sole_control_it_names<'f>(
     hidden_by_clip: bool,
     fragments: &mut FrameVec<'f, SemanticsFragment<'f>>,
 ) -> Option<BuiltSemanticsNode<'f>> {
-    let annotation = config.has_been_annotated()
-        && !config.is_semantics_boundary()
-        && !config.is_merge_boundary()
-        && !config.explicit_child_nodes()
-        && !decisions.children_merge_into_ancestor
-        && !hidden_by_clip;
-    if !annotation {
+    if !may_name_its_sole_control(config, decisions) || hidden_by_clip {
         return None;
     }
     let [SemanticsFragment::Formed(control)] = fragments.as_mut_slice() else {
@@ -996,6 +990,21 @@ fn sole_control_it_names<'f>(
         Some(SemanticsFragment::Formed(control)) => Some(control),
         _ => None,
     }
+}
+
+/// Whether an annotation may hand its configuration to the control it holds
+/// ([`sole_control_it_names`]): it is none of a boundary, a merge or a part of
+/// one. The graft reads the same rule, since a control re-assembled alone
+/// would leave out the annotation it took (`graft::assembly_inputs_into`).
+fn may_name_its_sole_control(
+    config: &SemanticsConfiguration,
+    decisions: &NodeAssemblyDecisions,
+) -> bool {
+    config.has_been_annotated()
+        && !config.is_semantics_boundary()
+        && !config.is_merge_boundary()
+        && !config.explicit_child_nodes()
+        && !decisions.children_merge_into_ancestor
 }
 
 /// Checks that the regions holding a text's runs (ADR-0214 §2 as amended)
