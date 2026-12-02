@@ -888,6 +888,26 @@ A wake that panics fails that layout; its delivery, and a change written with no
 installed, stay owed to the next write. The rows of `harness/child_sized_header.rs` and the
 shared row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` pin it.
 
+### A sliver clip is one answer, written when layout commits
+
+`RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
+to its child and then builds its shape over the sliver's maximum paint rectangle
+(`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the scroll extent from where
+the leading edge is now, bounded by the cache the child reports where its maximum paint extent
+is infinite, across the claimed cross-axis extent). Unless `ClipOverlapBehavior::None`, the
+leading edge moves to the end of a preceding pinned sliver's overlap by Flutter's
+`getClipOriginForOverlap`; under `PreserveShape` the part that may slide under the overlap is the
+clip's length less its corners at the radii it is drawn with (`RRect::normalized`), where Flutter
+reads the radii as authored. The shape and the frame a hit is read in are one record, emptied
+when a layout starts and written once the child's geometry is in hand, so paint, the hit test,
+the semantics visit and the reported clip read one answer and a failed layout shows nothing. A
+shape that is not finite is refused the same way. The reported clip is the moved shape's
+bounding rectangle, where Flutter reports the unmoved one, so semantics and input regions are
+cut where paint is. The object does not snap: two clipped slivers meeting inside a device row
+leave a seam until the engine snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
+The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
+pin it.
+
 ### Editable text scrolls its content within the allocated viewport
 
 `RenderEditable` keeps full text layout for single-line caret movement while

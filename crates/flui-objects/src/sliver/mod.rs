@@ -1,9 +1,11 @@
 mod carousel;
 mod child_sized_header;
+mod max_paint_rect;
 pub(crate) mod pass_through;
 mod pinned;
 mod placement;
 mod sliver_animated_opacity;
+mod sliver_clip;
 mod sliver_constrained_cross_axis;
 mod sliver_cross_axis_group;
 mod sliver_fill_remaining;
@@ -34,6 +36,10 @@ pub use child_sized_header::{
 };
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;
+pub use sliver_clip::{
+    ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
+    SliverClipGeometry,
+};
 pub use sliver_constrained_cross_axis::{
     InvalidSliverCrossAxisExtent, RenderSliverConstrainedCrossAxis,
 };

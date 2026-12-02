@@ -1,12 +1,12 @@
 //! Rows of the slivers that pass layout through to one child
 //! (`crates/flui-objects/src/sliver/pass_through.rs`): `RenderSliverSemanticsAnnotations`,
 //! `RenderSliverIgnorePointer`, `RenderSliverOpacity`, `RenderSliverOffstage`,
-//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`,
-//! `RenderSliverLayoutBuilder` and `RenderSliverSubtreeAnchor`. The rows of what each adds stay
-//! in the root's families; the rows here hold what they share: a childless one takes no extent,
-//! and one that does not gate its child reports the child's geometry, a scroll-offset
-//! correction included, and finds hits where the child was laid out. A hidden
-//! `RenderSliverOffstage` is the one that drops its child's correction.
+//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClipRect`,
+//! `RenderSliverClipRRect`, `RenderSliverLayoutBuilder` and `RenderSliverSubtreeAnchor`. The
+//! rows of what each adds stay in the root's families; the rows here hold what they share: a
+//! childless one takes no extent, and one that does not gate its child reports the child's
+//! geometry, a scroll-offset correction included, and finds hits where the child was laid out.
+//! A hidden `RenderSliverOffstage` is the one that drops its child's correction.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,11 +14,11 @@ use std::rc::Rc;
 use flui_animation::{ConstantAnimation, ProxyAnimation};
 use flui_foundation::geometry::Size;
 use flui_objects::{
-    RenderColoredBox, RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis,
-    RenderSliverIgnorePointer, RenderSliverLayoutBuilder, RenderSliverOffstage,
-    RenderSliverOpacity, RenderSliverSemanticsAnnotations, RenderSliverSubtreeAnchor,
-    RenderSliverToBoxAdapter, RenderViewport, SliverBuildInput, SliverConstraintsCell,
-    SubtreeAnchor,
+    RenderColoredBox, RenderSliverAnimatedOpacity, RenderSliverClipRRect, RenderSliverClipRect,
+    RenderSliverConstrainedCrossAxis, RenderSliverIgnorePointer, RenderSliverLayoutBuilder,
+    RenderSliverOffstage, RenderSliverOpacity, RenderSliverSemanticsAnnotations,
+    RenderSliverSubtreeAnchor, RenderSliverToBoxAdapter, RenderViewport, SliverBuildInput,
+    SliverConstraintsCell, SubtreeAnchor,
 };
 use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::testing::{Probe, RenderTester, TreeNode, box_node, sliver_node};
@@ -33,7 +33,7 @@ const CONTENT_EXTENT: f64 = 40.0;
 
 /// Each pass-through sliver in a state that neither hides nor gates its child, built fresh for
 /// one mount, with whether it claims a cross-axis extent of its own.
-fn passing_proxies() -> [(&'static str, TreeNode, bool); 10] {
+fn passing_proxies() -> [(&'static str, TreeNode, bool); 12] {
     [
         (
             "RenderSliverSemanticsAnnotations",
@@ -88,11 +88,21 @@ fn passing_proxies() -> [(&'static str, TreeNode, bool); 10] {
             sliver_node(layout_builder()),
             false,
         ),
+        (
+            "RenderSliverClipRect",
+            sliver_node(RenderSliverClipRect::new()),
+            false,
+        ),
+        (
+            "RenderSliverClipRRect",
+            sliver_node(RenderSliverClipRRect::new()),
+            false,
+        ),
     ]
 }
 
 /// Each pass-through sliver without a child, built fresh for one mount.
-fn childless_proxies() -> [(&'static str, TreeNode); 9] {
+fn childless_proxies() -> [(&'static str, TreeNode); 11] {
     [
         (
             "RenderSliverSemanticsAnnotations",
@@ -130,6 +140,14 @@ fn childless_proxies() -> [(&'static str, TreeNode); 9] {
             sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())),
         ),
         ("RenderSliverLayoutBuilder", sliver_node(layout_builder())),
+        (
+            "RenderSliverClipRect",
+            sliver_node(RenderSliverClipRect::new()),
+        ),
+        (
+            "RenderSliverClipRRect",
+            sliver_node(RenderSliverClipRRect::new()),
+        ),
     ]
 }
 
