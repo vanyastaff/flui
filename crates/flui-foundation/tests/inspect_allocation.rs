@@ -160,12 +160,11 @@ fn the_snapshot_sink_is_where_allocation_happens() {
     let _ = Value::None;
 }
 
-/// A channel allocates its shared storage with its first listener, so one nobody listens to
-/// or notifies costs nothing, and its disposal makes the storage that records it; a listener
-/// that takes no argument is registered as it was given: the channel holds the caller's
-/// closure itself, with no envelope around it. The channel holds one registration inline, so
-/// its list reaches the heap with the second. A delivery to a few listeners shares their
-/// closures and allocates nothing.
+/// A channel allocates its shared storage with its first listener, so one nobody listens to,
+/// notifies or disposes costs nothing; and a listener that takes no argument is registered as
+/// it was given: the channel holds the caller's closure itself, with no envelope around it.
+/// The channel holds one registration inline, so its list reaches the heap with the second. A
+/// delivery to a few listeners shares their closures and allocates nothing.
 #[test]
 fn a_notifier_allocates_with_its_first_listener_and_a_plain_listener_none() {
     use flui_foundation::ListenerCallback;
@@ -175,18 +174,15 @@ fn a_notifier_allocates_with_its_first_listener_and_a_plain_listener_none() {
     let before = allocations();
     let unheard = black_box(Notifier::<()>::new());
     unheard.notify(&());
+    unheard.dispose();
+    assert!(
+        unheard.is_disposed(),
+        "the disposal is kept without storage"
+    );
     assert_eq!(
         allocations() - before,
         0,
         "a notifier nobody listens to allocates nothing"
-    );
-    let before = allocations();
-    unheard.dispose();
-    assert!(unheard.is_disposed());
-    assert_eq!(
-        allocations() - before,
-        1,
-        "the disposal makes the storage that records it"
     );
     drop(unheard);
 

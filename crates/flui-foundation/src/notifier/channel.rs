@@ -300,8 +300,9 @@ impl<Arg: 'static> SubscribedChannel for ListenerStorage<Arg> {
 /// Cloning shares the same underlying listener set, id counter, and disposed
 /// flag (`Rc`-backed), so a callback holding its own clone observes disposal
 /// performed elsewhere, matching `ChangeNotifier`'s semantics. The shared
-/// storage is allocated by the first registration, clone, disposal or id the
-/// channel hands out: a channel nobody listens to costs no allocation.
+/// storage is allocated by the first registration, clone or id a channel
+/// hands out: a channel nobody listens to costs no allocation, and its
+/// disposal is a flag of its own until then.
 ///
 /// Removal, clearing, disposal and final-owner destruction drop callbacks
 /// outside the borrow, in registration order. If a destructor panics, the
@@ -309,12 +310,16 @@ impl<Arg: 'static> SubscribedChannel for ListenerStorage<Arg> {
 /// while the thread is already unwinding aborts, as in std (ADR-0281).
 pub struct Notifier<Arg> {
     storage: OnceCell<Rc<ListenerStorage<Arg>>>,
+    /// Whether the channel was disposed before it had storage; the storage
+    /// made after that starts disposed.
+    disposed_unshared: Cell<bool>,
 }
 
 impl<Arg> Clone for Notifier<Arg> {
     fn clone(&self) -> Self {
         Self {
             storage: OnceCell::from(Rc::clone(self.listeners())),
+            disposed_unshared: Cell::new(false),
         }
     }
 }
@@ -341,6 +346,7 @@ impl<Arg> Notifier<Arg> {
     pub const fn new() -> Self {
         Self {
             storage: OnceCell::new(),
+            disposed_unshared: Cell::new(false),
         }
     }
 
@@ -353,7 +359,7 @@ impl<Arg> Notifier<Arg> {
                 failed: Cell::new(false),
                 retiring: RefCell::new(None),
                 next_id: IdMint::new(),
-                is_disposed: Cell::new(false),
+                is_disposed: Cell::new(self.disposed_unshared.get()),
             })
         })
     }
@@ -378,8 +384,10 @@ impl<Arg> Notifier<Arg> {
     #[must_use]
     #[inline]
     pub fn is_disposed(&self) -> bool {
-        self.shared()
-            .is_some_and(|storage| storage.is_disposed.get())
+        self.shared().map_or_else(
+            || self.disposed_unshared.get(),
+            |storage| storage.is_disposed.get(),
+        )
     }
 
     /// Debug-panics if disposed; release degrades to `tracing::warn!` + no-op.
@@ -629,10 +637,13 @@ impl<Arg> Notifier<Arg> {
         self.retire_removed_map(self.extract_locked(std::mem::take));
     }
 
-    /// Mark the channel disposed. Returns whether it already was. A channel
-    /// without storage makes it: the disposal is shared with every clone.
+    /// Mark the channel disposed, in its storage or, before it has any, in
+    /// its own flag. Returns whether it already was.
     fn mark_disposed(&self) -> bool {
-        self.listeners().is_disposed.replace(true)
+        match self.shared() {
+            Some(storage) => storage.is_disposed.replace(true),
+            None => self.disposed_unshared.replace(true),
+        }
     }
 
     /// The storage while a delivery is in progress on it.
