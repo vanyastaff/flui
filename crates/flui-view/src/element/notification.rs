@@ -5,7 +5,9 @@
 //! dispatch point until it reaches a listener that handles it.
 //!
 //! - `BuildContext::dispatch_notification` starts bubbling
-//! - `NotificationListener` is the widget that handles notifications
+//! - no production widget listens yet: a test builds its own listener element
+//!   (`docs/gaps.md`, "The notification transport has no production listener or
+//!   sender")
 //! - `NotifiableElement` is the element-side typed handler
 
 use std::any::Any;

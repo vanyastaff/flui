@@ -232,8 +232,8 @@ fn a_listener_hears_the_extents_change_and_the_clamp_that_follows() {
     assert_eq!(
         changes(&log),
         [
-            ScrollChange::ExtentsChanged,
-            ScrollChange::Moved { delta: -1500.0 }
+            ScrollChange::Moved { delta: -1500.0 },
+            ScrollChange::ExtentsChanged
         ],
         "{log:?}"
     );
@@ -805,8 +805,7 @@ impl ViewState<Resized> for ResizedState {
             move |_ctx, notification| {
                 log.borrow_mut().push(notification);
                 assert!(
-                    notification.change != ScrollChange::ExtentsChanged
-                        || notification.metrics.max_scroll_extent != 200.0,
+                    notification.change != ScrollChange::Moved { delta: -1500.0 },
                     "intentional scroll-listener panic"
                 );
             },
@@ -826,8 +825,8 @@ impl std::fmt::Debug for ResizedState {
     }
 }
 
-/// A callback that panics on the change of extents does not cost the move that the same
-/// layout clamped: both are delivered, and the panic leaves once they are. It stays on the
+/// A callback that panics on the move an extents change clamped does not cost the change of
+/// extents after it: both are delivered, and the panic leaves once they are. It stays on the
 /// widget harness: the scenario tester has no step that hands back the panic it raised (the
 /// `lay_out` entry of `docs/gaps.md`).
 #[test]
@@ -853,8 +852,8 @@ fn a_panicking_callback_does_not_cost_the_notification_beside_it() {
     assert_eq!(
         changes(&log),
         [
-            ScrollChange::ExtentsChanged,
-            ScrollChange::Moved { delta: -1500.0 }
+            ScrollChange::Moved { delta: -1500.0 },
+            ScrollChange::ExtentsChanged
         ]
     );
     // The listener still hears.
@@ -980,17 +979,17 @@ fn a_listener_unmounted_with_its_scroll_view_mid_scroll_hears_the_end() {
     t.finish();
 }
 
-/// A callback that moves the position while it hears the extents change is heard at once,
-/// and the move the same layout clamped still carries the offset that layout left.
+/// A callback that moves the position while it hears the clamp of an extents change is heard
+/// at once, and the change of extents after it says where the position is now.
 #[test]
-fn a_callback_that_jumps_on_an_extents_change_keeps_the_pending_move_s_metrics() {
+fn a_callback_that_jumps_on_a_clamp_is_followed_by_where_the_position_is() {
     let scroll = ScrollController::new();
     let log = heard();
     let jumping = |extent: f64| {
         let (log, scroll) = (Rc::clone(&log), scroll.clone());
         ScrollListener::new(column(&scroll, extent)).on_scroll(move |_ctx, notification| {
             log.borrow_mut().push(notification);
-            if notification.change == ScrollChange::ExtentsChanged
+            if matches!(notification.change, ScrollChange::Moved { .. })
                 && notification.metrics.max_scroll_extent == 200.0
             {
                 scroll.jump_to(0.0).expect("no build is running");
@@ -1010,9 +1009,9 @@ fn a_callback_that_jumps_on_an_extents_change_keeps_the_pending_move_s_metrics()
     assert_eq!(
         heard,
         [
-            (ScrollChange::ExtentsChanged, 200.0),
-            (ScrollChange::Moved { delta: -200.0 }, 0.0),
             (ScrollChange::Moved { delta: -1500.0 }, 200.0),
+            (ScrollChange::Moved { delta: -200.0 }, 0.0),
+            (ScrollChange::ExtentsChanged, 0.0),
         ]
     );
     t.finish();
@@ -1395,5 +1394,180 @@ fn a_scroll_view_carried_elsewhere_changes_who_hears_it() {
         1,
         "the key carried one scroll view throughout"
     );
+    t.finish();
+}
+
+/// Three listeners over one scroll view; the middle one panics on the start it hears when the
+/// lowest stops absorbing in the middle of an animation. The listeners after it in the chain
+/// are not reached, and the scroll view gives back the seats it took, so the lowest hears the
+/// scroll end.
+#[test]
+fn a_panic_in_the_middle_of_a_chain_reaches_no_listener_above_it() {
+    let scroll = ScrollController::new();
+    let (top, middle, bottom) = (heard(), heard(), heard());
+    let absorb = SharedSignal::new(true);
+    let armed = Rc::new(std::cell::Cell::new(false));
+    let panicking = {
+        let (middle, armed) = (Rc::clone(&middle), Rc::clone(&armed));
+        ScrollListener::new(Absorbing {
+            absorb: absorb.clone(),
+            log: Rc::clone(&bottom),
+            child: column(&scroll, 1000.0).boxed(),
+        })
+        .on_scroll(move |_ctx, notification| {
+            middle.borrow_mut().push(notification);
+            assert!(
+                !(armed.get() && notification.change == ScrollChange::Started),
+                "intentional scroll-listener panic"
+            );
+        })
+    };
+    let mut t = mount(recording(&top, panicking));
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    t.pump_for(Duration::from_millis(100));
+    t.pump_for(Duration::from_millis(100));
+    assert!(
+        changes(&bottom).contains(&ScrollChange::Started),
+        "{bottom:?}"
+    );
+    assert!(top.borrow().is_empty() && middle.borrow().is_empty());
+
+    armed.set(true);
+    absorb.update(|absorb| *absorb = false);
+    t.pump();
+    assert_eq!(
+        changes(&middle),
+        [ScrollChange::Started, ScrollChange::Ended]
+    );
+    assert!(
+        top.borrow().is_empty(),
+        "the listener after the panic is not reached: {top:?}"
+    );
+    assert_eq!(
+        changes(&bottom).last(),
+        Some(&ScrollChange::Ended),
+        "{bottom:?}"
+    );
+    assert_scrolls_are_paired(&bottom);
+    t.finish();
+}
+
+/// Two scroll views share a controller under a listener whose callback panics on the end of
+/// a scroll. One of them is unmounted in the middle of an animation: the end reaches the
+/// listener through the position's activity, the frame goes on, and the listener still hears
+/// the scroll view that is left. On the widget harness for the reason the case above gives.
+#[test]
+fn a_panic_on_an_end_heard_through_the_activity_does_not_stop_a_disposal() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let both = SharedSignal::new(true);
+    #[derive(Clone, StatefulView)]
+    struct Pair {
+        both: SharedSignal<bool>,
+        scroll: ScrollController,
+        log: Heard,
+    }
+    struct PairState {
+        both: SharedSignal<bool>,
+    }
+    impl StatefulView for Pair {
+        type State = PairState;
+        fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+            PairState {
+                both: self.both.clone(),
+            }
+        }
+    }
+    impl ViewState<Pair> for PairState {
+        fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+            self.both.bind(ctx);
+        }
+        fn build(&self, view: &Pair, ctx: &dyn BuildContext) -> impl IntoView {
+            let half = |child: BoxedView| SizedBox::new(SIDE, 150.0).child(child).boxed();
+            let first = if self.both.get(ctx) {
+                column(&view.scroll, 1000.0).boxed()
+            } else {
+                SizedBox::new(SIDE, 150.0).boxed()
+            };
+            let log = Rc::clone(&view.log);
+            ScrollListener::new(Column::new(vec![
+                half(column(&view.scroll, 1000.0).boxed()),
+                half(first),
+            ]))
+            .on_scroll(move |_ctx, notification| {
+                log.borrow_mut().push(notification);
+                assert!(
+                    notification.change != ScrollChange::Ended,
+                    "intentional scroll-listener panic"
+                );
+            })
+        }
+    }
+    impl std::fmt::Debug for Pair {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Pair")
+        }
+    }
+    impl std::fmt::Debug for PairState {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("PairState")
+        }
+    }
+    let mut app = crate::common::lay_out(
+        Pair {
+            both: both.clone(),
+            scroll: scroll.clone(),
+            log: Rc::clone(&log),
+        },
+        crate::common::tight(SIDE, SIDE),
+    );
+    app.tick();
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    app.pump_for(Duration::from_millis(100));
+    app.pump_for(Duration::from_millis(100));
+    assert!(changes(&log).contains(&ScrollChange::Started), "{log:?}");
+
+    both.update(|both| *both = false);
+    // The tree contains the panic the disposal raises; what the frame leaves is what counts.
+    app.tick();
+    assert_eq!(changes(&log).last(), Some(&ScrollChange::Ended), "{log:?}");
+    assert!(!scroll.position().is_scrolling());
+    log.borrow_mut().clear();
+    scroll.jump_to(20.0).expect("no build is running");
+    app.tick();
+    assert_eq!(scroll.pixels(), 20.0, "the scroll view that is left moves");
+    assert!(
+        matches!(changes(&log).as_slice(), [ScrollChange::Moved { .. }]),
+        "and the listener still hears it: {log:?}"
+    );
+}
+
+/// A notification carries a device pixel ratio of 1.0 on a display of three device pixels to
+/// the logical pixel, as `ScrollNotification::metrics` says.
+#[test]
+fn a_notification_s_device_pixel_ratio_is_one_on_any_display() {
+    let scroll = ScrollController::new();
+    let log = heard();
+    let t = Tester::mount_in(
+        flui_testing::fixture::Constrain::tight(flui_foundation::geometry::Size::new(SIDE, SIDE))
+            .child(recording(&log, column(&scroll, 1000.0))),
+        flui_testing::scenario::TestWindow::new(flui_testing::scenario::WindowSpec::phone()),
+    );
+    log.borrow_mut().clear();
+    scroll.jump_to(30.0).expect("no build is running");
+    assert_eq!(changes(&log), [ScrollChange::Moved { delta: 30.0 }]);
+    assert_eq!(log.borrow()[0].metrics.device_pixel_ratio, 1.0);
     t.finish();
 }

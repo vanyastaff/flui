@@ -2425,16 +2425,17 @@ One enum is matched where Flutter's `NotificationListener` tests a class with `i
   add up to the offset's travel while the listener follows it.
 - **Extents are heard after the frame that changed them**, from the position's coalesced
   post-frame flush, the first layout of a scroll view included. An offset the new range clamps
-  is heard as a `Moved` after the `ExtentsChanged` of the same flush. A controller handed to a
+  is heard as a `Moved` just before the `ExtentsChanged` of the same flush. A controller handed to a
   mounted scroll view gets the flush handle too, so its first layout is heard.
 - **The callback runs in the dispatch that changed the position** (a drag's or a wheel's input
   event, a fling's tick, a jump's call, the post-frame flush) inside a write its `WriterSource`
   opens. A scroll view attaches to and leaves its observers in `apply_view`, the hook that runs
   before its own build begins, and in `dispose`, and a controller swap lands in `did_update_view`:
   no element builds at any of them, so the start or end heard there is delivered in place, its
-  writes are accepted and the listener keeps no queue. A notification of an offset or extents
-  change is built from one reading of the position, so a callback that moves the position while
-  it hears `ExtentsChanged` is heard at once and the `Moved` still pending keeps its metrics.
+  writes are accepted and the listener keeps no queue. The `Moved` of a flush carries the reading
+  that produced its delta; the `ExtentsChanged` after it is built from the position as it is when
+  it is delivered. A callback that moves the position while it hears the `Moved` is heard at once,
+  inside the call, and the last notification of the flush still says where the position is.
   Two notifications of one position change are each delivered though the first callback panics,
   and the first panic resumes after both.
 - **A notification allocates nothing.** The listener holds one subscription pair for each

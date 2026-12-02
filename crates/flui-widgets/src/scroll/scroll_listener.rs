@@ -70,8 +70,8 @@ pub enum ScrollChange {
     /// The scroll that began with [`Started`](Self::Started) is over.
     Ended,
     /// Layout changed the scroll extents or the viewport's length. The
-    /// offset may have been clamped into the new range; a
-    /// [`Moved`](Self::Moved) follows when it was.
+    /// offset may have been clamped into the new range; the
+    /// [`Moved`](Self::Moved) of that clamp comes just before.
     ExtentsChanged,
 }
 
@@ -282,15 +282,17 @@ impl Hearing {
         let before = followed.last.replace(now);
         let delta = now.pixels - before.pixels;
         let mut first = FirstPanic::new();
-        // Both are built from the one reading: a callback that moves the
-        // position while it hears the first does not change the second.
-        if extents_differ(&before, &now) {
-            let changed = followed.notification_at(ScrollChange::ExtentsChanged, now);
-            first.contain(|| self.deliver(changed));
-        }
+        // A clamp the new extents caused is heard first, from this reading.
+        // The change of extents carries no delta and is built from the
+        // position as it is when it is delivered: a callback that moved the
+        // position on the move was heard at once, inside the call, and the
+        // last notification still says where the position is.
         if delta.is_finite() && delta != 0.0 {
             let moved = followed.notification_at(ScrollChange::Moved { delta }, now);
             first.contain(|| self.deliver(moved));
+        }
+        if extents_differ(&before, &now) {
+            first.contain(|| self.deliver(followed.notification(ScrollChange::ExtentsChanged)));
         }
         first.resume();
     }

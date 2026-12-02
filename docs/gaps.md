@@ -803,6 +803,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - Scrolling does not use it: an ancestor hears the scroll views below it through `ScrollListener`, which subscribes to their positions (`crates/flui-widgets/ARCHITECTURE.md`, "A scroll listener subscribes to the positions below it").
 - The entry closes when a production widget listens and another sends through the transport, or when the transport and its six types are deleted.
 
+### A Scrollbar over two scroll views shows one of them
+
+> **Environments:** all · **Who it hurts:** Layouts with two lists side by side under one `Scrollbar`, on a platform whose `ScrollBehavior` adds a bar · **Parity:** none yet
+
+- A `Scrollbar` follows the latest scroll view attached below it (`ScrollObserver::observed`, `crates/flui-widgets/src/scroll/scroll_observer.rs`), but every scroll view at depth zero under it marks itself as under that bar, so the behavior adds no bar to the earlier ones and they show none.
+- The mark belongs to the scroll view the bar shows, which changes when a later one attaches without rebuilding the earlier ones: the mark has to follow the observer's choice, not the chain each scroll view reads when it builds.
+- The entry closes when only the shown scroll view skips its behavior's bar, with a `tests/scrollbar.rs` case of two lists under one bar.
+
 ### No widget filters its subtree's colours or pixels
 
 > **Environments:** all · **Who it hurts:** Apps that grey out, tint or blur a part of the screen without a backdrop (a disabled section, a sepia photo, a blurred placeholder) · **Parity:** none yet (filters have no row)

@@ -1064,13 +1064,14 @@ impl ViewState<Scrollable> for ScrollableState {
     }
 
     fn dispose(&mut self) {
-        // The observers above stop following a scroll view that is gone. One
-        // of them may run a callback that panics: the rest of the disposal
-        // still runs, and the panic leaves after it.
-        let mut observers_panic = flui_foundation::panic::FirstPanic::new();
-        observers_panic.contain(|| self.observed_by.clear());
+        // The steps below run listeners of the position and of the observers
+        // above (a scroll listener's callback among them), and any may panic:
+        // each runs under one containment, the rest of the disposal still
+        // runs, and the first panic leaves after it.
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.observed_by.clear());
         self.wheel_port.set(None);
-        self.retire_owner();
+        first.contain(|| self.retire_owner());
         self.reveal.motion.borrow_mut().take();
         self.reveal.parent.borrow_mut().take();
         self.wheel_motion.borrow_mut().take();
@@ -1079,7 +1080,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // while this state still knows which position it was driving (the
         // status listener below is about to be detached and could never
         // deliver the settle).
-        self.scroll_controller.writer().set_is_scrolling(false);
+        first.contain(|| self.scroll_controller.writer().set_is_scrolling(false));
         // Remove the value listener before disposing the controller so the
         // listener closure cannot fire after the state is gone.
         drop(self.fling_listener_id.take());
@@ -1095,8 +1096,8 @@ impl ViewState<Scrollable> for ScrollableState {
         // otherwise resurface against a DIFFERENT `ScrollableState` if the
         // same controller is later re-attached to a new `Scrollable`.
         self.detach_hooks();
-        self.fling_controller.dispose();
-        observers_panic.resume();
+        first.contain(|| self.fling_controller.dispose());
+        first.resume();
     }
 }
 
