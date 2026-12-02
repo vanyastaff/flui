@@ -1852,6 +1852,18 @@ fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
     assert_eq!(counter(&large, "elements_rebuilt"), 0, "{large:#?}");
     assert_eq!(counter(&large, "nodes_laid_out"), 0, "{large:#?}");
     assert_eq!(counter(&large, "damage_full"), 0, "{large:#?}");
+    // The spinner turned on every measured frame: one patch of its transform
+    // layer and one damage rect each, so the counts above are not those of
+    // frames that did nothing.
+    let frames = SPINNER_FRAMES as u64;
+    assert_eq!(
+        (
+            counter(&large, "scene_ops"),
+            counter(&large, "damage_rects")
+        ),
+        (frames, frames),
+        "{large:#?}"
+    );
     assert_eq!(
         large_cost.heap(),
         HeapCounts::default(),

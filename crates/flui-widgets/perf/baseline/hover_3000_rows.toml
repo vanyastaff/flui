@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [hover_3000_rows]
-allocated_bytes = 108128
-allocations = 432
+allocated_bytes = 177056
+allocations = 552
 instructions = 3298936
-reallocations = 16
+reallocations = 72

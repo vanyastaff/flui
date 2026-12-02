@@ -1036,15 +1036,16 @@ mod annotations {
             // effects, `None` where the effect, or one it sits under, does not
             // take `point`. An entry's parent is always an effect.
             let mut local: SmallVec<[Option<Point<f64>>; 32]> = SmallVec::new();
-            let under = |local: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
-                None => Some(point),
-                Some(parent) => content.effect_position(parent).and_then(|at| local[at]),
-            };
+            let point_under =
+                |local: &[Option<Point<f64>>], parent: Option<EntryIndex>| match parent {
+                    None => Some(point),
+                    Some(parent) => content.effect_position(parent).and_then(|at| local[at]),
+                };
             for &index in structural {
                 let entry = &entries[index.get()];
                 if let Entry::Effect { .. } = entry {
                     let layer = layers[local.len()].as_layer();
-                    let at = under(&local, entry.parent()).and_then(|under| {
+                    let at = point_under(&local, entry.parent()).and_then(|under| {
                         self.point_in_effect(node, index.get(), layer, under)
                             .filter(|at| layer.clip_admits(*at))
                     });
@@ -1070,7 +1071,7 @@ mod annotations {
                         node: child,
                         parent,
                     } => {
-                        let Some(under) = under(&local, *parent) else {
+                        let Some(under) = point_under(&local, *parent) else {
                             continue;
                         };
                         let Some(placed) = self.node(*child) else {

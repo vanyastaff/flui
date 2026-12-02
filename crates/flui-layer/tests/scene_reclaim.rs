@@ -680,9 +680,10 @@ fn a_heavy_content_lets_its_layer_room_go() {
     }
 }
 
-/// Runs a boundary painted before its region in
-/// [`a_version_finds_a_region_past_many_runs_without_allocating`]: more than
-/// the 32 points the lookup holds inline.
+/// Runs the boundary paints before its region in
+/// [`a_version_finds_a_region_past_many_runs_without_allocating`]: a lookup
+/// that kept a point for each entry, runs included, would outgrow the 32 it
+/// holds inline and allocate.
 const RUNS_BEFORE_REGION: usize = 2_000;
 
 /// Reading a region off a version walks the content's effects and slots and
