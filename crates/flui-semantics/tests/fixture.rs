@@ -11,8 +11,8 @@ use flui_foundation::geometry::{DevicePixelRatio, Rect};
 use flui_foundation::{RenderId, SemanticsId};
 use flui_protocol::{tree::ElementId, tree::ElementRef, tree::WindowId};
 use flui_semantics::{
-    AccessibilityNodeId, Placement, SemanticsConfiguration, SemanticsNode, SemanticsOwner,
-    TreeUpdate,
+    AccessibilityNodeId, Placement, SemanticsConfiguration, SemanticsIdentitySource, SemanticsNode,
+    SemanticsOwner, TreeUpdate,
 };
 
 /// The render object that owns fixture node `index`, at generation `generation`.
@@ -56,6 +56,7 @@ pub fn placement() -> Placement {
 pub struct Fixture {
     pub owner: SemanticsOwner,
     ids: Vec<(u32, SemanticsId)>,
+    regions: SemanticsIdentitySource,
 }
 
 impl Fixture {
@@ -63,6 +64,7 @@ impl Fixture {
         Self {
             owner: SemanticsOwner::new(Rc::new(|_: &TreeUpdate| {})),
             ids: Vec::new(),
+            regions: SemanticsIdentitySource::default(),
         }
     }
 
@@ -97,6 +99,81 @@ impl Fixture {
         }
         self.ids.push((index, id));
         self
+    }
+
+    /// A region under node `parent`, authored by the render object of fixture
+    /// index `host` (which need not have a node), laid out at `rect` as
+    /// `(left, top, width, height)`. Returns its wire handle.
+    pub fn add_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        (left, top, width, height): (f64, f64, f64, f64),
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
+        let rect = Rect::from_ltwh(left, top, width, height);
+        self.insert_region(parent, host, rect, None, configure)
+    }
+
+    /// As [`Self::add_region`], for a region a pointer reaches only on
+    /// `pieces` (a link that wraps, a box per line), its rect their union.
+    pub fn add_wrapped_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        pieces: &[(f64, f64, f64, f64)],
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
+        let pieces = pieces
+            .iter()
+            .map(|&(left, top, width, height)| Rect::from_ltwh(left, top, width, height))
+            .collect::<Vec<Rect<f64>>>();
+        let rect = pieces
+            .iter()
+            .copied()
+            .reduce(|union, piece| union.union(&piece))
+            .expect("a wrapped region has pieces");
+        self.insert_region(parent, host, rect, Some(pieces), configure)
+    }
+
+    /// As [`Self::add_region`], for a region no pointer reaches: a run with no
+    /// glyphs, such as a label with no text.
+    pub fn add_unreached_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        (left, top, width, height): (f64, f64, f64, f64),
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
+        let rect = Rect::from_ltwh(left, top, width, height);
+        self.insert_region(parent, host, rect, Some(Vec::new()), configure)
+    }
+
+    fn insert_region(
+        &mut self,
+        parent: u32,
+        host: u32,
+        rect: Rect<f64>,
+        hit_rects: Option<Vec<Rect<f64>>>,
+        configure: impl FnOnce(&mut SemanticsConfiguration),
+    ) -> ElementRef {
+        let [region] = self
+            .regions
+            .allocate(1)
+            .expect("the fixture allocates few regions")[..]
+        else {
+            panic!("one region was asked for");
+        };
+        let mut node = SemanticsNode::new().with_region(region, render_id(host, 5), hit_rects);
+        node.set_rect(rect);
+        configure(node.config_mut());
+        let id = self.owner.insert(node);
+        self.owner.add_child(self.id_of(parent), id);
+        ElementRef::new(
+            window(),
+            ElementId::from_u64(region.accessibility_id().as_u64())
+                .expect("an accessibility id is non-zero"),
+        )
     }
 
     pub fn id_of(&self, index: u32) -> SemanticsId {

@@ -2,14 +2,19 @@
 //! rebuilds only when that field changes; a whole-`of` dependent rebuilds for
 //! any field; non-dependents never rebuild from a provider-only change.
 //!
-//! The provider is swapped through `pump_widget`, and the subtree below it
-//! sits behind a `should_skip_rebuild` boundary (the `rebuild_exactness`
-//! pattern), so the only way a leaf rebuilds is through the dependency path.
+//! The provider is swapped through `Tester::replace_root`, and the subtree
+//! below it sits behind a `should_skip_rebuild` boundary (the
+//! `rebuild_exactness` pattern), so the only way a leaf rebuilds is through the
+//! dependency path.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::common::{lay_out, loose};
+use crate::common::boxes_under_fixture;
+use flui_foundation::geometry::Size;
+use flui_objects::{RenderPadding, RenderParagraph};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use flui_view::element::ElementKind;
 use flui_view::environment::{MediaQuery, MediaQueryData};
 use flui_view::prelude::*;
@@ -177,6 +182,20 @@ fn snapshot(c: &Counters) -> [u32; 4] {
     [c.size.get(), c.scale.get(), c.whole.get(), c.none.get()]
 }
 
+/// `view` under loose constraints far larger than any of these views.
+fn in_space(view: impl IntoView) -> Constrain {
+    Constrain::loose(Size::new(4000.0, 4000.0)).child(view)
+}
+
+/// The one paragraph the window lays out: its render object and its size.
+fn paragraph(t: &mut Tester) -> (flui_foundation::RenderId, Size) {
+    let laid = t
+        .frame()
+        .only::<RenderParagraph>()
+        .expect("the view forms one paragraph");
+    (laid.render, laid.size.expect("the paragraph is laid out"))
+}
+
 pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
     let c = Counters {
         size: count(),
@@ -184,17 +203,14 @@ pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
         whole: count(),
         none: count(),
     };
-    let mut laid = lay_out(
-        MediaQuery::new(data(800.0, 1.0), subtree(&c)),
-        loose(4000.0),
-    );
+    let mut t = Tester::mount(in_space(MediaQuery::new(data(800.0, 1.0), subtree(&c))));
     assert_eq!(
         snapshot(&c),
         [1, 1, 1, 1],
         "every leaf builds once on mount"
     );
 
-    laid.pump_widget(MediaQuery::new(data(1000.0, 1.0), subtree(&c)));
+    t.replace_root(in_space(MediaQuery::new(data(1000.0, 1.0), subtree(&c))));
 
     assert_eq!(
         snapshot(&c),
@@ -202,6 +218,7 @@ pub(crate) fn a_size_only_change_rebuilds_size_and_whole_readers_only() {
         "size changed: the size reader and the whole-of reader rebuild; \
          the text-scale reader and the non-dependent do not"
     );
+    t.finish();
 }
 
 /// Provider updates must reach retained text through its inherited dependency.
@@ -215,36 +232,41 @@ pub(crate) fn a_text_scale_change_relayouts_a_preserved_text_subtree() {
             .style(TextStyle::default().with_font_size(16.0))
             .boxed(),
     };
-    let mut laid = lay_out(MediaQuery::new(data(800.0, 1.0), child()), loose(4000.0));
-    let original = laid.size(laid.root());
-    laid.pump_widget(MediaQuery::new(data(800.0, 2.0), child()));
-    let enlarged = laid.size(laid.root());
+    let mut t = Tester::mount(in_space(MediaQuery::new(data(800.0, 1.0), child())));
+    let (_, original) = paragraph(&mut t);
+    t.replace_root(in_space(MediaQuery::new(data(800.0, 2.0), child())));
+    let (_, enlarged) = paragraph(&mut t);
     assert!(
         enlarged.height > original.height * 1.5,
         "a scale update must re-layout retained text: original={original:?}, enlarged={enlarged:?}"
     );
-    laid.pump_widget(MediaQuery::new(data(800.0, 1.0), child()));
+    t.replace_root(in_space(MediaQuery::new(data(800.0, 1.0), child())));
     assert_eq!(
-        laid.size(laid.root()),
+        paragraph(&mut t).1,
         original,
         "restoring the preference must resolve from the original authored size"
     );
+    t.finish();
 
     let overridden_child = || StaticChild {
         inner: MediaQuery::new(data(800.0, 1.5), child()).boxed(),
     };
-    let mut overridden = lay_out(
-        MediaQuery::new(data(800.0, 1.0), overridden_child()),
-        loose(4000.0),
-    );
-    let override_size = overridden.size(overridden.root());
+    let mut overridden = Tester::mount(in_space(MediaQuery::new(
+        data(800.0, 1.0),
+        overridden_child(),
+    )));
+    let (_, override_size) = paragraph(&mut overridden);
     assert!(override_size.height > original.height);
-    overridden.pump_widget(MediaQuery::new(data(800.0, 2.0), overridden_child()));
+    overridden.replace_root(in_space(MediaQuery::new(
+        data(800.0, 2.0),
+        overridden_child(),
+    )));
     assert_eq!(
-        overridden.size(overridden.root()),
+        paragraph(&mut overridden).1,
         override_size,
         "an outer preference update must preserve the subtree's explicit sizing"
     );
+    overridden.finish();
 
     use flui_foundation::{TextScaleProfile, TextSize, TextSizeRequest};
     use flui_painting::glyphs::FontRegistry;
@@ -277,22 +299,21 @@ pub(crate) fn a_text_scale_change_relayouts_a_preserved_text_subtree() {
                 content(),
             )
         };
-        let mut laid = lay_out(view(exact(24.0)), loose(4000.0));
-        let id = laid
-            .find_text("retained paragraph")
-            .expect("actual paragraph");
+        let mut t = Tester::mount(in_space(view(exact(24.0))));
+        let (id, _) = paragraph(&mut t);
         for (policy, answer) in [
             (exact(24.0), 24.0),
             (exact(48.0), 48.0),
             (TextSizing::linear(2.0).expect("linear policy"), 32.0),
             (TextSizing::fixed(), 16.0),
         ] {
-            laid.pump_widget(view(policy));
-            assert_eq!(laid.find_text("retained paragraph"), Some(id));
+            t.replace_root(in_space(view(policy)));
+            let (render, size) = paragraph(&mut t);
+            assert_eq!(render, id, "the paragraph is retained");
             let expected = if nested == 2 { 16.0 } else { answer };
             let mut painted = 0;
             let mut registry = FontRegistry::new();
-            for command in laid.draw_ops() {
+            for command in t.frame().draw_list() {
                 let DrawOp::Paragraph { paragraph, .. } = command.op else {
                     continue;
                 };
@@ -311,25 +332,20 @@ pub(crate) fn a_text_scale_change_relayouts_a_preserved_text_subtree() {
             }
             assert!(painted > 0, "policy must reach painted glyphs");
             if expected == 16.0 {
-                assert_eq!(laid.size(id), original, "fixed resolves authored geometry");
+                assert_eq!(size, original, "fixed resolves authored geometry");
             } else {
-                assert!(
-                    laid.size(id).height > original.height,
-                    "policy changes layout"
-                );
+                assert!(size.height > original.height, "policy changes layout");
             }
         }
-        laid.pump_widget(
+        t.replace_root(in_space(
             Text::new("retained paragraph").style(TextStyle::default().with_font_size(16.0)),
-        );
-        let unscoped = laid
-            .find_text("retained paragraph")
-            .expect("unscoped paragraph");
+        ));
         assert_eq!(
-            laid.size(unscoped),
+            paragraph(&mut t).1,
             original,
             "removing the provider restores authored sizing"
         );
+        t.finish();
     }
 }
 
@@ -349,31 +365,31 @@ pub(crate) fn a_build_that_panics_before_reading_keeps_its_dependency() {
             inner: reader.clone().boxed(),
         }
     };
-    let mut laid = lay_out(
-        MediaQuery::new(data(800.0, 1.0), wrap(&reader)),
-        loose(4000.0),
-    );
+    let mut t = Tester::mount(in_space(MediaQuery::new(data(800.0, 1.0), wrap(&reader))));
     assert_eq!(builds.get(), 1);
 
     // The size change rebuilds it; this build panics before reading size.
     fail.set(true);
-    laid.pump_widget(MediaQuery::new(data(900.0, 1.0), wrap(&reader)));
+    t.replace_root(in_space(MediaQuery::new(data(900.0, 1.0), wrap(&reader))));
     assert_eq!(builds.get(), 2, "the size change reached the reader");
-    let _ = laid.with_build_owner_mut(flui_view::__runtime::BuildOwner::take_recovered_panics);
 
     // Condition fixed: the next size change must still rebuild it.
     fail.set(false);
-    laid.pump_widget(MediaQuery::new(data(1000.0, 1.0), wrap(&reader)));
+    t.replace_root(in_space(MediaQuery::new(data(1000.0, 1.0), wrap(&reader))));
     assert_eq!(
         builds.get(),
         3,
         "a recovered build keeps the dependency it had before the panic"
     );
+    let [reader_box] = boxes_under_fixture(&mut t)[..] else {
+        panic!("the reader forms one box");
+    };
     assert_eq!(
-        laid.size(laid.current_root()).width,
-        10.0,
+        reader_box.size.map(|size| size.width),
+        Some(10.0),
         "the reader rendered the new width after recovering"
     );
+    t.finish();
 }
 
 fn keyboard_over_home_indicator(keyboard_bottom: f64) -> MediaQueryData {
@@ -424,35 +440,41 @@ pub(crate) fn safe_area_reserves_the_home_indicator_only_while_the_keyboard_is_d
     use flui_widgets::SafeArea;
 
     let safe_area = || SafeArea::new(SizedBox::new(10.0, 10.0));
-    let mut laid = lay_out(
-        MediaQuery::new(keyboard_over_home_indicator(0.0), safe_area()),
-        loose(4000.0),
-    );
+    let with_keyboard = |keyboard_bottom| {
+        in_space(MediaQuery::new(
+            keyboard_over_home_indicator(keyboard_bottom),
+            safe_area(),
+        ))
+    };
+    // The height of the padding the safe area lays out around its child.
+    let height = |t: &mut Tester| {
+        t.frame()
+            .only::<RenderPadding>()
+            .expect("the safe area forms one padding")
+            .size
+            .map(|size| size.height)
+    };
+    let mut t = Tester::mount(with_keyboard(0.0));
     assert_eq!(
-        laid.size(laid.current_root()).height,
-        44.0,
+        height(&mut t),
+        Some(44.0),
         "without a keyboard the home indicator is reserved"
     );
 
-    laid.pump_widget(MediaQuery::new(
-        keyboard_over_home_indicator(300.0),
-        safe_area(),
-    ));
+    t.replace_root(with_keyboard(300.0));
     assert_eq!(
-        laid.size(laid.current_root()).height,
-        10.0,
+        height(&mut t),
+        Some(10.0),
         "a 300px keyboard covers the 34px home indicator, so SafeArea adds nothing above it"
     );
 
-    laid.pump_widget(MediaQuery::new(
-        keyboard_over_home_indicator(20.0),
-        safe_area(),
-    ));
+    t.replace_root(with_keyboard(20.0));
     assert_eq!(
-        laid.size(laid.current_root()).height,
-        24.0,
+        height(&mut t),
+        Some(24.0),
         "a keyboard shorter than the indicator leaves only the uncovered 14px"
     );
+    t.finish();
 }
 
 /// Consuming the bottom view inset keeps all three fields consistent.

@@ -150,16 +150,6 @@ enum Commands {
         #[arg(short, long)]
         interactive: bool,
 
-        /// Generate a hot-reload project (three-crate
-        /// host / worker / types layout).
-        ///
-        /// The host binary holds the element-tree state; the reloadable worker
-        /// dylib holds only the `build()` implementations, so a code change to
-        /// the worker preserves `State` across a reload. `flui run` detects the
-        /// `[hot_reload]` section this writes and drives the worker rebuild.
-        #[arg(long)]
-        hot_reload: bool,
-
         /// Skip the `cargo check` that normally runs after scaffolding.
         ///
         /// The check only reports; it never fails the command. Skipping it
@@ -431,6 +421,12 @@ enum Commands {
         subcommand: EmulatorSubcommand,
     },
 
+    /// Frame performance across runs
+    Perf {
+        #[command(subcommand)]
+        subcommand: PerfSubcommand,
+    },
+
     /// Clean build artifacts
     Clean {
         /// Deep clean (including cargo caches)
@@ -506,6 +502,66 @@ enum PlatformSubcommand {
 
     /// List supported platforms
     List,
+}
+
+#[derive(Debug, Subcommand)]
+enum PerfSubcommand {
+    /// Measure a running app's frame times until Enter or the end of input
+    ///
+    /// Starts a `perf.start` span on the window as an observer, beside a
+    /// `flui mcp` that drives the app, and stops it when standard input gives
+    /// a line or ends. The span's report is appended to FILE as one line of
+    /// JSON, the records `flui perf trend` reads. Start the app with
+    /// `flui run --agent`.
+    Record {
+        /// The records file the line is appended to
+        #[arg(value_name = "FILE")]
+        output: std::path::PathBuf,
+        /// The scenario measured, named as its perf baseline file is
+        #[arg(long)]
+        scenario: String,
+        /// The window measured, as flui_windows names it (`w3`); may be left
+        /// out when the app has one window
+        #[arg(long, value_name = "WINDOW")]
+        window: Option<String>,
+        /// The run's number, which orders the history (a workflow's
+        /// `GITHUB_RUN_NUMBER`)
+        #[arg(long, default_value_t = 0)]
+        run: u64,
+        /// Where the app runs; a trend compares a platform with itself
+        #[arg(long, default_value = std::env::consts::OS)]
+        platform: String,
+        /// The commit the app was built from
+        #[arg(long, default_value = "")]
+        commit: String,
+        /// Session file written by `flui run --agent` (default: the nearest
+        /// `target/flui-agent.json`, or FLUI_AGENT_ENDPOINT and FLUI_AGENT_TOKEN)
+        #[arg(long, value_name = "FILE")]
+        session: Option<std::path::PathBuf>,
+    },
+
+    /// Judge tonight's frame times against earlier runs
+    ///
+    /// Each record is one scenario's `perf.stop` report on one run, a line
+    /// of JSON. A scenario whose 90th-percentile frame time is over the 95th
+    /// percentile of its last 30 earlier runs on the same platform gets a
+    /// warning; the command never fails on a frame time (ADR-0396 §4).
+    Trend {
+        /// Tonight's records, JSON Lines
+        #[arg(value_name = "FILE")]
+        tonight: std::path::PathBuf,
+        /// Directory of earlier runs' records files (`*.jsonl`, searched
+        /// two levels deep); a missing directory is an empty history
+        #[arg(long, value_name = "DIR")]
+        history: std::path::PathBuf,
+        /// Append the Markdown table to this file too
+        /// (`$GITHUB_STEP_SUMMARY` in a workflow)
+        #[arg(long, value_name = "FILE")]
+        summary: Option<std::path::PathBuf>,
+        /// Print each warning as a GitHub workflow command too
+        #[arg(long)]
+        github: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -705,6 +761,11 @@ fn main() {
     // this process's stdout/stderr open behind the caller's back.
     proc::keep_own_stdio_private();
 
+    // An image build names this program cargo's rustc wrapper (ADR-0394 §1).
+    if let Some(record) = std::env::var_os(commands::run::image_compile::RECORD_VARIABLE) {
+        commands::run::image_compile::wrap(std::path::Path::new(&record));
+    }
+
     let cli = Cli::parse();
 
     let verbosity = if cli.verbose {
@@ -734,14 +795,12 @@ fn main() {
             lib,
             interactive,
             no_check,
-            hot_reload,
             dry_run,
         } => {
             let template = if lib { Template::Widget } else { template };
             let options = commands::create::CreateOptions {
                 local,
                 skip_check: no_check,
-                hot_reload,
                 dry_run,
             };
             if interactive || name.is_none() {
@@ -902,6 +961,37 @@ fn main() {
                 commands::emulators::execute_list(platform.as_deref())
             }
             EmulatorSubcommand::Launch { name } => commands::emulators::execute_launch(&name),
+        },
+
+        Commands::Perf { subcommand } => match subcommand {
+            PerfSubcommand::Record {
+                output,
+                scenario,
+                window,
+                run,
+                platform,
+                commit,
+                session,
+            } => commands::perf::execute_record(commands::perf::RecordArgs {
+                output,
+                scenario,
+                window,
+                run,
+                platform,
+                commit,
+                session,
+            }),
+            PerfSubcommand::Trend {
+                tonight,
+                history,
+                summary,
+                github,
+            } => commands::perf::execute_trend(commands::perf::TrendArgs {
+                tonight,
+                history,
+                summary,
+                github,
+            }),
         },
 
         Commands::Clean { deep, platform } => commands::clean::execute(deep, platform),

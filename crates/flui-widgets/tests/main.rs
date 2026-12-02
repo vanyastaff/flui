@@ -30,10 +30,6 @@ mod keyboard_focus;
 mod keyboard_modifiers;
 mod nested_scroll;
 mod pointer_vocabulary;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 mod refresh_indicator;
 #[expect(
     deprecated,
@@ -88,10 +84,6 @@ mod component_child_ordering;
 mod composition;
 #[path = "controller_labels.rs"]
 mod controller_labels;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "custom_multi_child_layout.rs"]
 mod custom_multi_child_layout;
 #[expect(
@@ -166,16 +158,8 @@ mod implicit_animations;
 mod layer_inspection;
 #[path = "layout_builder.rs"]
 mod layout_builder;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "lazy_grid.rs"]
 mod lazy_grid;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "lazy_list.rs"]
 mod lazy_list;
 #[path = "listenable_relays.rs"]
@@ -243,6 +227,8 @@ mod screen_reader_reach;
 )]
 #[path = "scroll.rs"]
 mod scroll;
+#[path = "scroll_listener.rs"]
+mod scroll_listener;
 #[path = "scrollbar.rs"]
 mod scrollbar;
 #[expect(
@@ -251,10 +237,6 @@ mod scrollbar;
 )]
 #[path = "selection_area.rs"]
 mod selection_area;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "selection_area_controller.rs"]
 mod selection_area_controller;
 #[expect(
@@ -293,6 +275,8 @@ mod shortcuts;
 mod signals;
 #[path = "signals_legal_shapes.rs"]
 mod signals_legal_shapes;
+#[path = "single_child_layout.rs"]
+mod single_child_layout;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
 #[path = "sliver_visibility.rs"]
@@ -310,10 +294,6 @@ mod swipe_actions;
 mod symbol_effect;
 #[path = "system_gesture_exclusion.rs"]
 mod system_gesture_exclusion;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "table.rs"]
 mod table;
 #[expect(

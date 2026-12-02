@@ -19,6 +19,10 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   (where §6's rule is held);
   [ADR-0081](ADR-0081-workspace-tiers-and-reach-facts.md) (the tiers that place §5's traits)
+- **Revised:** 2026-12-01 — the `Semantics` record is the semantics tree the pipeline assembled
+  (`flui_rendering::testing::seam::semantics`), held while the window's semantics are on, not the
+  agent's outline, which prints ids the process mints and no geometry; `FrameCapture::write`
+  replaces the capture a directory holds and refuses a directory that holds anything else
 - **Sources:** `flutter/flutter@3.50.1` (commit `ae9b586f`) `packages/flutter`,
   `packages/flutter_test`; cited inline
 
@@ -106,7 +110,7 @@ impl Seam {
 | `Configuration` | each render object's type, depth and own fields (`Inspect::inspect`), which no layout writes | the element that owns it | the pipeline's snapshot, `flui_rendering::testing::inspect::render_snapshot` | `Build` |
 | `Layout` | each render object's constraints, size or sliver geometry, offset, and what its layout computed beyond them (`inspect_layout`): every fact of the node but the dirty flags it owes | the render object's layout | the same snapshot | `Configuration` |
 | `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::seam::paint` | `Configuration`, `Layout` |
-| `Semantics` | the semantics outline | the semantics phase | `flui_protocol::tree::outline` | `Configuration`, `Layout` |
+| `Semantics` | each semantics node's depth, what its configuration says (role, names, states, actions) and its transform and rect, which hold no id | the semantics phase | the semantics tree the pipeline assembled, `flui_rendering::testing::seam::semantics` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |
 | `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`WgpuPainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
 | `Pixels` | the image the window's renderer keeps: what a window would show | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
@@ -173,9 +177,10 @@ pub struct Divergence { pub seam: Seam, pub line: usize, pub ours: String, pub t
 ```
 
 A capture exists where a `Frame` does, on `Tester<Headless<_>>`, and holds the seams that depth
-reads: `Semantics` only where the window is observed, `Raster` and `Pixels` only at a window
+reads: `Semantics` only while the window's semantics are on, `Raster` and `Pixels` only at a window
 mounted with the renderer (§5). Lending a `Frame` is one owner turn that presents no frame
-(ADR-0400 §4); every capture is taken after it, the capture of a failure included.
+(ADR-0400 §4); a capture a test asks of the frame is taken after it. The capture a failure
+writes is taken with no turn, as below.
 
 `divergence` blames a seam when its record differs and the records of the seams it reads do not.
 `Seam::reads` is the table above, and one test holds it to the code in both directions
@@ -184,34 +189,56 @@ that computes it moves that seam's record and no record outside the seams that r
 or through another; and every edge of the table is shown by a row whose planted change moves the
 reader. An edge the table lacks fails the first half, one it has without cause fails the second.
 
-**Where a capture is written.** Off `wasm32`, `FrameCapture::write(&self, directory)` empties the
-directory and writes the header and one text file a held seam, and `FrameCapture::try_read` reads
-the seams the header lists and refuses a directory that holds a seam file the header does not.
+**Where a capture is written.** Off `wasm32`, `FrameCapture::write(&self, directory)` removes the
+capture the directory held (its header and the seam files that header lists) and writes the header and one text file a held seam, and refuses a
+directory that holds anything else, which it leaves as it was; `FrameCapture::try_read` reads
+the seams the header lists and refuses a directory that holds an entry the header does not.
 With the variable `FLUI_TEST_CAPTURE` naming a root, the tester writes to
-`<root>/<binary>/<test>/<tester>/<step>/`:
+`<root>/<package>/<binary>/<test>/<tester>/<step>/`:
 
-- `<binary>` is the running test binary's name without the hash cargo appends, so two crates'
-  tests of one name write apart;
+- `<package>` is the package whose test runs, as cargo names it to the run (`CARGO_PKG_NAME`),
+  and `<binary>` the running test binary's name without the hash cargo appends, so two crates'
+  tests of one name write apart, their binaries' names alike or not;
 - `<test>` is the running test's name with `::` replaced by `.`, which no test name holds;
-- `<tester>` counts the testers that test mounted, from 1, and the first of them to write empties
-  `<root>/<binary>/<test>/`, so that directory holds one run of the test;
+- `<tester>` counts the testers that test mounted, from 1, and the first of them empties
+  `<root>/<package>/<binary>/<test>/` when it is mounted, so that directory holds one run of the
+  test, a run that writes nothing included;
 - `<step>` is the step of the tester's journal the capture was taken at, so the same step of two
   runs is the same path under two roots and `diff -r` sets like against like.
 
-One function of the tester writes every capture: the one that closes a step of the journal and
-builds a failed step's `Diagnosis`. It asks the connection through one hook, whose answer is
-typed and printed in the diagnosis: written at a path, no frame on this connection (`AppRun`,
-`Device`), no name for the running test, or capture off.
+A name is taken only when it is one plain component of a path; otherwise, as with no package,
+no binary name or no test name, the tester writes nothing and says which name it lacks, so the
+directory a first tester empties is always its test's, under the root. The process's main
+thread is no test's: libtest runs each test on a thread named for it, and a doctest or a
+`harness = false` target runs on `main`, which names nothing. When the first tester cannot empty
+the test's directory, every tester of that test is refused with the same reason, so no capture
+lands beside an earlier run's.
+
+The tester writes a capture in one of two ways, each answered in the step's `Diagnosis` with a
+typed outcome: written at a path, refused at a path with the file system's reason, no frame on
+this connection (`AppRun`, `Device`, a window whose test has ended), a name the run lacks,
+capture off, no files on this target, or a write that panicked. The frame a step raises at is
+written through the connection's one hook, which reads the trees as they stand with no owner
+turn; a parted recomputation writes the two captures it already took and compared. Writing runs
+no code of the application's, and it runs contained after the failure is built: a write that
+panics is the outcome `panicked`, so a raise records the same failure with the variable set as
+without it.
 
 - The panicking form of a verb writes before it raises, so the thread is not unwinding. The
   frame is the one presented when the verb raised: the frame the verb refused, or for `checks`
-  the frame at the end of its body, and the header's step says which.
+  the frame at the end of its body, which is later than a soft failure the body acted after, and
+  the header's step says which.
 - A `recompute` that parts writes both captures it compared: the settled frame at `<step>/` and
-  the recomputed one at `<step>.recomputed/`.
+  the recomputed one at `<step>.recomputed/`, both headers naming the recomputation's step. The
+  diagnosis names the first, and `TestError::Stale` the second.
 - A `try_` error writes nothing, since the test may expect it; the test can ask
   `t.frame().capture()` itself.
 - With `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture too: the run
-  of a commit that passes, which is what a failing run's step is compared with.
+  of a commit that passes, which is what a failing run's step is compared with. A step that
+  returns inside a `Tester::measure` window writes nothing there, so the window counts none of
+  it, and the window's last step, when it returned, writes its capture once the window closes,
+  the window's panic included. A step that began after it, a call through the connection or a
+  lent frame lets it go, since the frame at the close may not be the one it returned with.
 - A frame that panicked is not captured: the panic unwinds out of the pump with no frame
   presented, and what a tester's `Drop` could read then is half the failed frame and half the
   one before it.
@@ -305,7 +332,8 @@ committed size against its constraints and for finiteness, in every build, as
   its layer's typed error naming the node. It is production code of its crate, so in a pipeline
   crate it waits for the rule of "Working here" to open that crate.
 - More than that: it is a function of the layer's kit that a test of a render object calls,
-  behind `testing`. The first holds what a box predicts about itself to what it lays out: its
+  behind `testing`. The first, `flui_rendering::testing::check_predictions`, holds what a box
+  predicts about itself to what it lays out: its
   intrinsic sizes, its dry layout and its dry baseline, under the constraints of the layout. Its
   queries bypass the layout caches, so that turning the check on changes neither which marks
   escalate nor what a scenario counts. Flutter's `debugCheckIntrinsicSizes` holds the same three
@@ -431,7 +459,7 @@ is the one its agent answers once the window has settled after the recording's l
 |------------|---------------------|
 | is refused (`RecordingError::NonReplayable`: the recording redacted the text it would type) | not found yet: the session is recorded again with `Privacy::KeepText` |
 | fails the same way | above the host, and the seams name it; or in the rows themselves, where the native recording of the same session shows a row its platform events do not warrant: the backend's translation |
-| passes, and the device's outline differs from the replay's `Semantics` record | host state the recording's header does not restore |
+| passes, and the device's outline differs from the outline the replay's agent answers | host state the recording's header does not restore |
 | passes, and the outline is the replay's | below the scene on that device: its surface, its adapter or the engine's backend there, which the readback suites run on that platform hold |
 
 A translation defect is pinned in `flui-native` as a native recording golden or a row of the
@@ -478,8 +506,9 @@ without the fix, and a reader checks that the test is the fixed crate's own.
 
 ### Confirmation
 
-- Compile-fail: `capture` and `recompute` on a `Tester` over a generic `Connection`, in
-  `flui-testing`'s `scenario_ui` cases beside `settle_on_a_connection`.
+- Compile-fail: `recompute` and `frame`, through which alone `capture` is reached, on a
+  `Tester` over a generic `Connection`: `flui-testing`'s `scenario_ui` cases
+  `recompute_on_a_connection` and `frame_on_a_connection`, beside `settle_on_a_connection`.
 - The code a record's producer adds is behind its crate's `testing` feature, which no release
   build of an application turns on: the compiler leaves it out.
 - `captures_of_two_mounts_of_one_view_are_equal`,
@@ -513,14 +542,25 @@ without the fix, and a reader checks that the test is the fixed crate's own.
   `a_second_run_leaves_nothing_of_the_first`, a run that holds fewer seams after one that held
   more; and `a_directory_with_an_unlisted_seam_is_refused`.
 - `every_raising_verb_leaves_a_capture` (`flui-testing`), one row a panicking verb, `checks`
-  and `recompute` among them, and `a_connection_without_a_frame_says_so`.
+  and `recompute` among them; `a_parted_recomputation_writes_both_captures`, its refused second
+  capture included; `a_failure_writes_the_frame_as_it_stands`, `a_try_form_writes_no_capture`,
+  `a_refused_emptying_refuses_every_tester_of_the_test` and
+  `a_connection_without_a_frame_says_so`.
 - `PipelineOwner::reassemble` clears each node's layout cache and lifts its layout poison:
   `a_reassemble_forgets_a_memoized_intrinsic` and
   `a_reassemble_lifts_poison_and_layout_recovers` (`flui-rendering`).
 - §5's host table adds no code and no test: the instruments it orders are held by ADR-0215's
   own (`native_recording_contracts`, the replay rows of `flui-testing`'s `recording`).
+- `every_returning_verb_leaves_a_capture` (`flui-testing`): with `FLUI_TEST_CAPTURE_EVERY` set,
+  each verb that returns leaves its step's capture.
+- `check_predictions` refuses each wrong prediction alone and computes every answer again,
+  caching none: `each_wrong_prediction_is_refused_alone`,
+  `a_parent_is_held_to_the_baseline_it_forwards` and
+  `a_prediction_check_leaves_the_layout_caches_alone` (`flui-rendering`); the catalog holds
+  every row's boxes to it, `every_box_predicts_its_own_layout` (`flui-objects`).
 - `measure_counts_no_capture` (`flui-testing`): a window that `Tester::measure` counts, with
-  `FLUI_TEST_CAPTURE` set, costs what it costs with the variable unset.
+  `FLUI_TEST_CAPTURE_EVERY` set, costs what it costs with the variable unset, and only its last
+  step leaves a capture.
 
 ## Pros and cons of the options
 

@@ -13,7 +13,7 @@
 //!
 //! A `Frame` exists only on `Tester<Headless<_>>`, so a scenario over a generic
 //! [`Connection`](flui_protocol::client::Connection) that reads one does not compile: a device
-//! has no frame to lend.
+//! has no frame to lend, so nothing to capture (`scenario_ui`'s `frame_on_a_connection`).
 //!
 //! ```
 //! use flui_objects::RenderParagraph;
@@ -34,6 +34,7 @@ mod capture;
 mod draw_list;
 mod geometry;
 mod layers;
+mod recompute;
 
 use std::any::{Any, type_name};
 use std::panic::Location;
@@ -42,15 +43,17 @@ use flui_foundation::RenderId;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
-pub use self::capture::{
-    CaptureHeader, Divergence, Divergences, FrameCapture, NotComparable, Seam,
-};
+pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::capture::{CaptureReadError, CaptureWriteError};
 pub use self::draw_list::DrawList;
 pub(crate) use self::draw_list::scene_commands;
 pub use self::geometry::RenderGeometry;
 pub use self::layers::LayerOutline;
+pub use self::recompute::Recomputation;
 use crate::FrameReport;
 use crate::scenario::{Find, Headless, Observed, Target, TestError, Tester};
+pub use crate::seam::{Divergence, Divergences, Seam};
 
 /// One presented frame of a [`Headless`] connection, lent by [`Tester::frame`]: nothing acts or
 /// pumps while it lives, so every read through it reads the same frame.
@@ -86,7 +89,8 @@ where
 {
     /// The frame the window presented last, for reads in process (ADR-0400 §4). Lending it is
     /// one owner turn with no frame: the commands queued since the last turn are applied and
-    /// nothing is presented.
+    /// nothing is presented. Since that turn may change the trees, a [`Tester::measure`] window
+    /// lets go of the step it held, as it does for [`Tester::connection_mut`].
     pub fn frame(&mut self) -> Frame<'_, S> {
         if let Ok(host) = self.connection_mut().host_mut() {
             host.owner_turn();
@@ -109,7 +113,7 @@ where
         let (step, _running) = self.tester.begin("frame.only", Location::caller());
         let found = self.with_pipeline(|owner| geometry::of_type::<R>(owner, None));
         match <[RenderGeometry; 1]>::try_from(found) {
-            Ok([one]) => Ok(one),
+            Ok([one]) => Ok(self.tester.returned(&step, one)),
             Err(found) => Err(TestError::RenderObjectCount {
                 render_type: type_name::<R>(),
                 find: None,
@@ -123,8 +127,9 @@ where
     #[track_caller]
     #[must_use]
     pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry> {
-        let (_step, _running) = self.tester.begin("frame.render_all", Location::caller());
-        self.with_pipeline(|owner| geometry::of_type::<R>(owner, None))
+        let (step, _running) = self.tester.begin("frame.render_all", Location::caller());
+        let all = self.with_pipeline(|owner| geometry::of_type::<R>(owner, None));
+        self.tester.returned(&step, all)
     }
 
     /// Every render object of type `R` in the frame, in tree order, each with its geometry and the
@@ -134,8 +139,8 @@ where
     #[track_caller]
     #[must_use]
     pub fn read_all<R: Any, T>(&mut self, read: fn(&R) -> T) -> Vec<(RenderGeometry, T)> {
-        let (_step, _running) = self.tester.begin("frame.read_all", Location::caller());
-        self.with_pipeline(|owner| {
+        let (step, _running) = self.tester.begin("frame.read_all", Location::caller());
+        let all = self.with_pipeline(|owner| {
             geometry::ids_of_type::<R>(owner, None)
                 .into_iter()
                 .map(|id| {
@@ -147,7 +152,8 @@ where
                     (RenderGeometry::of(owner, id), read(render))
                 })
                 .collect::<Vec<(RenderGeometry, T)>>()
-        })
+        });
+        self.tester.returned(&step, all)
     }
 
     /// The layers of the scene the window presented last, depth first.
@@ -282,13 +288,14 @@ impl Frame<'_, Observed> {
         let found = self.tester.resolve(&step, at)?;
         let render = self.render_of(&step, at, &found)?;
         let painters = self.with_pipeline(|owner| geometry::subtree(owner, render));
-        Ok(DrawList::of_scene(
+        let commands = DrawList::of_scene(
             self.tester
                 .connection()
                 .host()
                 .and_then(|host| host.sink().version()),
             |painter| painters.contains(&painter),
-        ))
+        );
+        Ok(self.tester.returned(&step, commands))
     }
 
     /// The one render object of type `R` at or under the element `at` names, as `copy` reads it.
@@ -311,12 +318,14 @@ impl Frame<'_, Observed> {
                 }
             })
         });
-        copied.map_err(|count| TestError::RenderObjectCount {
-            render_type: type_name::<R>(),
-            find: Some(Box::new(at.locator().clone())),
-            found: count,
-            diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
-        })
+        copied
+            .map_err(|count| TestError::RenderObjectCount {
+                render_type: type_name::<R>(),
+                find: Some(Box::new(at.locator().clone())),
+                found: count,
+                diagnosis: Box::new(self.tester.diagnosis(&step, Vec::new(), Vec::new())),
+            })
+            .map(|copied| self.tester.returned(&step, copied))
     }
 
     /// The render object that forms the element `found` is, which the read starts at.

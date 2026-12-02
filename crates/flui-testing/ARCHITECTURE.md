@@ -234,7 +234,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   run and how many returned errors are alive. `finish` and `Drop` run
   `Connection::finish` with `EndChecks::default()` (settle, audit `Unnamed`,
   unmount the root, release the lease, run turns, the `DropLedger`, the list
-  of causes left behind) only when the report is not poisoned and the thread
+  of causes left behind, the nodes left in the window's element, render and
+  semantics trees, the last unread while no frame runs) only when the report
+  is not poisoned and the thread
   is not unwinding, and `Drop` only when no returned error is alive: an error
   alive as the tester drops may be travelling to the caller through `?`, and
   a test that calls `finish` says it is done. Otherwise the end checks nothing,
@@ -278,21 +280,62 @@ Its frame driver is `HeadlessHost`, which pumps a
 - **A capture is the text of each seam of a frame.** `Frame::capture` (`src/frame/capture.rs`,
   ADR-0406 §1, §2) returns a `FrameCapture`: for each `Seam` it holds, the record the crate
   that computes the seam writes (`flui_view::testing::seam::build`,
-  `flui_rendering::testing::seam::{configuration, layout, paint}`, and the scene from the
+  `flui_rendering::testing::seam::{configuration, layout, paint, semantics}`, the last only
+  while the window's semantics are on, and the scene from the
   sink's `SceneVersion`), all through one writer, `flui_foundation::testing::seam::Record`. A
   record says what the frame is, never how it was reached: no id, address or dirty flag,
   a node named by its line, an identity the process minted by the order it
   was met in (`captures_of_two_mounts_of_one_view_are_equal`,
-  `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`). `Seam::reads` is
+  `a_frame_reached_by_patches_and_the_frame_painted_whole_capture_alike`). `Seam::reads`
+  (`src/seam.rs`, below both `frame` and `scenario`, whose `TestError::Stale` carries a
+  `Divergences`) is
   the one table of which seam is computed from which, and `FrameCapture::divergence` blames
   a seam whose record differs while every seam it reads is equal, looking through a seam
   either capture lacks to what that seam reads; a planted change holds the table to the code
   (`a_planted_change_moves_its_seam_and_its_readers`). Captures of windows of another size
   or scale are refused, not compared (`captures_of_other_windows_are_not_compared`). A draw
   command prints as its `Debug`, which one build fixes and a toolchain or a field added to
-  a command may move, so two captures are compared when one build took both. The
+  a command may move, so two captures are compared when one build took both. Off `wasm32` a
+  capture is a directory (`src/frame/capture/files.rs`): `header.txt` (the window's size,
+  scale and platform convention, whether the application was settled, the journal step the
+  capture followed and the frame's number) and one `<seam>.txt` a
+  held seam, which `FrameCapture::write` writes over the capture the directory held (its
+  header and the seam files that header lists), refusing a directory with anything else in
+  it, and `FrameCapture::try_read` reads back, refusing an entry the header does not list and
+  a header in another form than `write` prints (`a_capture_survives_its_text`,
+  `a_directory_with_an_unlisted_seam_is_refused`,
+  `entries_named_like_a_capture_are_not_taken_for_one`). With `FLUI_TEST_CAPTURE` naming a
+  root, the panicking form of every verb writes its step's capture before it raises, through
+  `Tester::raise`, to `<root>/<package>/<binary>/<test>/<tester>/<step>/`
+  (`src/scenario/capture.rs`), and the diagnosis names it or says why it wrote none
+  (`StepCapture`); the connection writes it through its one hook,
+  `Connection::write_frame_capture`, which a connection with no frame in process answers
+  `NoFrame`; a parted recomputation writes the two captures it took
+  (`two_tests_and_two_testers_write_apart`, `every_raising_verb_leaves_a_capture`,
+  `a_run_with_no_place_writes_nothing`). Writing a capture runs no owner turn and no code of the
+  application's, and runs contained after the failure is built, so a write that panics is the
+  outcome `StepCapture::Panicked` (`a_failure_writes_the_frame_as_it_stands`). With
+  `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture through
+  `Tester::returned`, except inside a `Tester::measure` window, whose last step writes once the
+  window closes, its steps' panic included, when it returned and no later step, `connection_mut`
+  or `frame` moved the frame after it (`every_returning_verb_leaves_a_capture`,
+  `measure_counts_no_capture`, `a_window_writes_only_its_last_returned_step`,
+  `a_measure_that_unwinds_closes_its_window`). The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
+- **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`
+  (`src/frame/recompute.rs`, ADR-0406 §3) exists on `Tester<Headless<_>>` alone
+  (`scenario_ui`'s `recompute_on_a_connection`). It settles, captures, sends the reassemble a
+  hot reload sends (`UiCommandSender::request_reassemble`), settles, captures again and
+  compares the two: a seam they part at is `TestError::Stale`, and the window then holds the
+  frame computed whole (`a_planted_stale_result_is_named_at_its_seam`). It ends any
+  `Settled` the test held. A window that would present no frame (hidden) is refused before
+  the reassemble is sent, so a refusal leaves the tree as it was
+  (`recompute_of_a_hidden_window_is_refused`). The frame the reassemble computes is presented
+  in the turn that applies it, and a scenario's window keeps its size and scale, so a
+  recomputation that sent its reassemble always has two comparable captures
+  (`a_window_the_reassemble_minimizes_presents_the_frame_it_computed`,
+  `a_resize_asked_by_the_reassemble_leaves_the_window_compared`).
 - **A scenario's window is its `WindowSpec`, and the harness wraps nothing that lays out.**
   `scenario::WindowSpec` is the window's logical size, scale, platform convention and safe area;
   a `TestWindow` holds one and nothing else names them. `TestWindow::headless` is the one place

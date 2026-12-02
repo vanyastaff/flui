@@ -1,6 +1,6 @@
 # testing-platform: задачи
 
-- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3 — ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4 — первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1 — 1,02×; E2, E3 и E7 сняты); TP6 — кнопки и элементы выбора `flui-material`; TP7 — поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8 — навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии). Следующая: остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
+- **Статус:** утверждено владельцем 2026-11-24. Сделано: ADR-0400, эта спека, TP1, TP2, TP5; TP3: ядро (на `main`, #3189), шаблоны `flui-cli` и часть перехода (`facade_smoke`, `dialogs`, `self_rescheduling_local_post_frame`, книга, `agent_workflow` без чтений дерева рендера, раунды плато `perf.rs` у `flui-widgets` и `flui-material`); TP4: первый срез (`Frame` и типизированные чтения, `Gesture` и `perform`, `Headless<Unobserved>` и `measure`, понижение плана в строки `HostInput` и `perform` у `Unobserved`, `WindowSpec` и `fixture::Constrain`, `scenarios!` с `each`, `Tester::replace_root`, `Tester::platform`, уровень заголовка, `selected` у узла любой роли и действие `show_context_menu` у `Node` (протокол 0.37), пометка устаревшими четырёх методов `LaidOut`, у которых замена построена; на них перешли модуль `render_tree` в `agent_workflow` и фикстура `facade_extensions`, кроме одного теста, число элементов и объектов рендера окна у `Frame`, на котором `control_cost` считает их вместо `lay_out`) и пилот на `flui-cupertino` (60 из 60 тестов и цель `perf`; E1: 1,02×; E2, E3 и E7 сняты); TP6: кнопки и элементы выбора `flui-material`; TP7: поверхности и чернила, списки, поля ввода, тема, прогресс и значки `flui-material` (кроме тестов, названных в его состоянии); TP8: навигация, диалоги, приложение и каркас `flui-material` (кроме тестов, названных в его состоянии); TP9: раскладка `flui-widgets` (кроме тестов, названных в его состоянии); TP10: начато (`text.rs`, `toolbar_items.rs`, `text_field_widget.rs`, `selection_area_controller.rs`; частично `editable_text_handles.rs`, `editable_text.rs`, `selection_area_input.rs`, `selection_area_handles.rs`, `selection_area_menu.rs`, `selection_menu.rs`, `context_menu_area.rs`; `selection_area.rs` остаётся на старой форме). TP11: начато (`lazy_grid.rs`, `scrollbar.rs`; частично `page_view.rs`, `page_view_events.rs`, `sliver_persistent_header.rs`, `animated_list.rs`, `lazy_list.rs`, `carousel.rs`, `nested_scroll.rs`, `refresh_indicator.rs`; `scroll.rs` на старой форме). Следующая: остаток TP10 (редактирование `flui-widgets`) и остаток TP11, затем остаток TP4 (пометка остальных старых форм по мере постройки их замены; кучу `control_cost` мерит на голом `HeadlessHost`, а перенос на тестер поднимает `text_bytes` у `raw_button_over_text` и ждёт решения владельца), затем остаток перехода TP3 (`acceptance_app/testing.rs`, `tests/tester.rs`).
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md); решение:
   [ADR-0400](../../../adr/ADR-0400-a-test-is-one-tester-over-a-connection-and-every-claim-has-one-instrument.md)
 - **База:** `main` @ `aa45aa8`. Числа сняты поиском по именам; перед правкой сверить.
@@ -336,7 +336,11 @@
   состояние выбора, какой бы ни была его роль (как `SemanticsFlag.isSelected` Flutter 3.50.1);
   `ActionName::ShowContextMenu` (`show_context_menu`) агент в процессе перечисляет у узла с
   действием AccessKit `ShowContextMenu` (его даёт долгое нажатие) и выполняет через
-  `semantics.act`. Нормализованная проекция оставляет выбор только у ролей, которые UI
+  `semantics.act`. `Tester::secondary_tap` нажимает вторичной кнопкой (как `tap` с
+  `kSecondaryButton` у Flutter 3.50.1): правый щелчок указателем, у которого нет семантической
+  формы. `show_context_menu` — отдельный запрос вспомогательной технологии, и виджет сам решает,
+  к чему его привязать (`GestureDetector` — к долгому нажатию), поэтому политика, требующая
+  семантического пути, отказывает такому шагу с `not_supported`. Нормализованная проекция оставляет выбор только у ролей, которые UI
   Automation даёт как `SelectionItem`, и не пишет уровень, так что проекции процесса и ОС одного
   состояния совпадают. Линия UI Automation читает `HeadingLevel` или `Level` заголовка, линия
   AT-SPI — его атрибут `level`; линии macOS, симулятора iOS и Android уровня не читают, и
@@ -346,7 +350,7 @@
   `render_all`, `geometry`) и `LaidOut::pump_report` (`Frame::report` после `Tester::pump`,
   `Tester::measure`); внутри крейта их тела идут через закрытый `render_ids_named`. Их
   пользователи несут `#[expect(deprecated, reason = "ADR-0400: …")]` на строке `mod` или на
-  элементе: 28 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
+  элементе: 25 модулей `widgets_it` и цель `perf` `flui-widgets`, три теста `material_it` (`scaffold`, `ink_well`, `text_field`) и помощник модуля `drawer`
   `flui-material`, `lifecycle_panic_containment`,
   `runtime_driver` и `harness_report` в `scenario_frame` `flui-testing`, `not_shown_retry`
   `flui-runtime`. Остальные формы списка не помечены, потому что их замены нет: `lay_out` и
@@ -976,6 +980,86 @@
   семантика и изображения. Рукописные `pump` и `const FRAME` удаляются вместе с файлом.
 - **Проверка в каждом:** nextest `-p flui-widgets`; счётчик использований падает на число
   области.
+- **Состояние TP9:** сделано. На `flui_testing::scenario::Tester` перешли `wrap.rs`,
+  `table.rs`, `composition.rs`, `flex_parent_data.rs`, `custom_multi_child_layout.rs`,
+  `parent_data_ancestry.rs`, `layout_builder.rs`, `child_form.rs`, `child_type_swap.rs`,
+  `visibility.rs`, `unchanged_child.rs`, `component_child_ordering.rs`, `media_query_fields.rs`
+  и часть `stack_positioned.rs` и `directionality_dependency.rs`. Вид монтируется под
+  `fixture::Constrain`, дети различаются порядком дерева `Frame::render_all` (общая
+  `boxes_under_fixture` снимает коробку фикстуры), тождество объекта рендера — по
+  `RenderGeometry::render` через `replace_root`. На `lay_out` остаются тесты, которым тестер не
+  даёт чтения: обрезка `Stack` (в контуре слоёв нет прямоугольника обрезки),
+  `overflow_probe.rs` (`has_visual_overflow`) и четыре теста `directionality_dependency.rs`,
+  которые считают зависимых `Directionality` (`inherited_dependent_count`). Счётчик по
+  `crates/flui-widgets`: 2184 в 118 файлах → 2114 в 105; `widgets_it` — 206 из 206.
+- **Состояние TP10:** начато. На тестере целиком `toolbar_items.rs` и `text_field_widget.rs`;
+  `text.rs` — кроме четырёх тестов с пояснением в документации: рост каждого фрагмента при
+  масштабе текста (тестер не читает внутренние размеры), зависимость от `Directionality` (нет
+  счёта зависимых), курсор над ссылкой (нет курсора окна), фокус ссылки от вспомогательной
+  технологии (нет действия фокуса). В `editable_text_handles.rs` на тестере 15 тестов из 21, в
+  `editable_text.rs` 11 из 53 (касание, перетаскивание, двойное касание, пять тестов контакта
+  выделения, подсветка выделения, ambient-направление, скрытый текст); нажатие, которое держится
+  между шагами, — `tests/common/contact.rs`. На старой форме остались: шесть тестов handles (три,
+  где слушатель контроллера паникует во время ввода: тестер не шлёт событие указателя со своим
+  временем отсчёта и не принимает панику входа; три про лупу: `Frame::layers` называет только
+  виды слоёв, нет чтения тактильной отдачи и выделения текста в дереве доступности),
+  `editable_text_platform_selection.rs` (12 из 12) и `editable_text_clipboard.rs` (17 из 17):
+  нет хоста ввода/текстового хранилища в `TestWindow`, нет чтения хранилища и событий IME,
+  нет буфера обмена и первичного выделения, нет ответа «клавиша поглощена» у `press_keys`
+  (`docs/gaps.md`); 42 теста `editable_text.rs` — то же, чтение внутренних размеров
+  (`a_field_measures…`) и предков картинки в дереве слоёв. `selection_area_controller.rs` на
+  тестере целиком; на тестере частично: `selection_area_input.rs` (остались пять тестов: буфер
+  обмена, снятие фокуса у сфокусированного элемента окна, отпускание указателя в точке, которую не
+  назвало ни одно движение, и паника приложения, которую шаг не принимает),
+  `selection_area_handles.rs` (остались девять: хуки сбоя запроса кадра и отпускания первичного
+  выделения, паника приложения через касание, отпускание касания в точке без движения,
+  преобразования слоёв, чтение того, запрошен ли кадр у планировщика, и чтение полей
+  инспекции объекта отрисовки),
+  `selection_area_menu.rs` (остались пять: буфер обмена, действие узла `ShowContextMenu`,
+  перестройка `SignalProbe`, границы подложки лупы через преобразования слоёв, тактильные
+  щелчки), `selection_menu.rs` (остались девять: буфер обмена, действия узла `Click` и
+  `ShowContextMenu`, перестройки `SignalProbe` и паника), `context_menu_area.rs` (остались
+  семь: действия узла `ShowContextMenu` и `Click`, фокус по пользовательским действиям узла,
+  паника шага, таблица соответствия, которую строит `flui_testing::gesture_alternatives` на
+  старой форме); `selection_area.rs` (29 тестов) целиком на старой форме: чтение дерева
+  AccessKit и текста узла, действие `SetTextSelection` у узла и чтение первичного выделения
+  (`docs/gaps.md`). Счётчик по
+  `crates/flui-widgets`: 2114 → 1988 в 102 файлах. Дальше: остаток `editable_text*.rs`.
+- **Состояние TP11:** начато. На тестере целиком `lazy_grid.rs` и `scrollbar.rs`; частично
+  `page_view.rs`,
+  `page_view_events.rs`, `sliver_persistent_header.rs`, `animated_list.rs`, `lazy_list.rs`,
+  `carousel.rs`, `nested_scroll.rs` и `refresh_indicator.rs`. Остаются на старой
+  форме, каждый с пояснением в документации модуля:
+  `page_view.rs` (три теста: ответ менеджера фокуса «клавиша обработана», пользовательские
+  действия узла и их отправка), `page_view_events.rs` (два: паника в обратном вызове, которую
+  шаг не принимает, и семантическое действие прокрутки), `sliver_persistent_header.rs` (один:
+  замена `Vsync` окна и чтение, держит ли реестр место), `animated_list.rs` (остальные тесты, кроме
+  `a_duplicate_key_panics_naming_it`, который ничего не монтирует:
+  прозрачность строки как произведение прозрачностей над объектом рендера, переопределение
+  движения и паника при сбросе элемента), `lazy_list.rs` (один: бюджет проходов полосы и размер
+  не размещённого элемента), `carousel.rs` (три: номер элемента в наборе, порядок узлов дерева
+  и действие узла, перенос фокуса вспомогательной технологии), `nested_scroll.rs` (шаг колёсика
+  идёт через `Tester::perform` как `WheelAction`, и на тестере строки таблицы
+  `nested_scroll_channel` с колёсиком; остаются строки с фазой трекпада, которую `perform` не
+  принимает (`an_idle_wheel_sequence_ends_at_its_latch_deadline`,
+  `momentum_never_offers_post_fling`), с действием узла по имени
+  (`new_wheel_or_assistive_scroll_preempts_handed_off_fling`, `reveal_*`), с ответом менеджера
+  фокуса на клавишу, с перехватом паники по шагам и с владельцем платформенного перетаскивания),
+  `refresh_indicator.rs` (три: пан трекпада с инерцией `a_trackpad_pan_and_its_momentum_never_pull`,
+  действие узла по идентификатору вместе с менеджером фокуса в
+  `refresh_during_refresh_is_refused` и таблица соответствия, которую строит
+  `flui_testing::gesture_alternatives`). `scrollbar.rs` на тестере целиком. Перенос показал
+  дефект, которого старый стенд не видел: `Bar::did_change_dependencies` не просил рисовальщика
+  перерисоваться при смене направления текста; исправлено, и `direction_flips_under_a_kept_bar`
+  его держит. Помощники `nested_scroll.rs` (`Probe`, `Seen`, `Device`, `slow`, `settle`,
+  `remainder_preset`, `mounted`) живут, пока их используют оставшиеся тесты, `anchored_drag.rs`,
+  `collapsing_header.rs`, `refresh_indicator.rs` и подмодули; для тестера добавлены `show`,
+  `framed` и модуль `seq` (контакты и колёсико как `ActionSequence`, `drag_stepped` и
+  `drag_stepped_with` для проверок между шагами). `scroll.rs` не тронут. Недостающие чтения
+  названы в записи `lay_out` файла `docs/gaps.md`, среди них жест трекпада. Строка
+  `a_step_that_is_not_finite_reaches_no_participant` держит лишь «шаг не доходит до участника и не
+  двигает позицию»: охранники контроллера, владельца и цепочки перекрывают друг друга. Счётчик по
+  `crates/flui-widgets`: 1988 в 102 файлах → 1888 в 101. Дальше: `scroll.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 

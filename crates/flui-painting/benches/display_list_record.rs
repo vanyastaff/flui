@@ -1,5 +1,9 @@
 //! Criterion benchmark: recording a display list.
 //!
+//! The question: how long it takes to record a mixed scene (rects, rounded rects, a clip scope, a
+//! stroked path and a translated group) into a display list, and to splice a recorded run into an
+//! accumulator, to compare a change to the recorder before and after it.
+//!
 //! One `DrawCommand` per op, each stamped with the canvas's absolute
 //! transform (`Canvas::record`), paints interned per recording, paths shared
 //! by `Arc`. The two shapes bound what a frame's paint walk pays:

@@ -165,7 +165,7 @@ impl PaintedSlots {
         &mut self,
         stack: &mut Vec<u64>,
         slots: usize,
-        painted: &[super::PaintedChild],
+        painted: impl Iterator<Item = usize>,
         slot: usize,
     ) -> bool {
         let inside = self
@@ -180,8 +180,8 @@ impl PaintedSlots {
             }
             let from = stack.len();
             stack.resize(from + slots.div_ceil(64), 0);
-            for child in painted {
-                set_bit(stack, from, child.slot);
+            for earlier in painted {
+                set_bit(stack, from, earlier);
             }
             self.words_from = Some(from);
         }
@@ -289,14 +289,14 @@ mod tests {
             (&[5, 1, 70, 70, 3], &[false, false, false, true, false]),
         ] {
             let mut slots = PaintedSlots::default();
-            let mut painted = super::super::ChildPaintOrder::new();
+            let mut painted = Vec::new();
             for (&slot, &again) in order.iter().zip(again) {
                 assert_eq!(
-                    slots.paint(&mut stack, 71, &painted, slot),
+                    slots.paint(&mut stack, 71, painted.iter().copied(), slot),
                     again,
                     "slot {slot} of {order:?}"
                 );
-                painted.push(super::super::PaintedChild { slot, opacity: 1.0 });
+                painted.push(slot);
             }
             slots.release(&mut stack);
             assert_eq!(stack, [7], "{order:?} gave its words back");

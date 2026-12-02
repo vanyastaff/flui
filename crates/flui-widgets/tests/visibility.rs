@@ -2,19 +2,20 @@
 //! `Offstage`. Verifies the build branches and animation policy documented in
 //! `crates/flui-widgets/src/interaction/visibility.rs`.
 
-use crate::common::{lay_out, lay_out_animated, loose, size};
+use flui_foundation::geometry::Size;
+use flui_objects::RenderConstrainedBox;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use flui_animation::{Animation, AnimationController, DrivenController, Vsync};
+use flui_animation::{Animation, AnimationController, DrivenController};
+use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView, StatelessView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
-// Only the `#[cfg(debug_assertions)]` invalid-configuration tests drive a tree
-// by hand and assert on the ErrorView substitution, which is debug-only.
-use flui_view::environment::VsyncScope;
 use flui_widgets::{SizedBox, Visibility};
 use parking_lot::Mutex;
 
@@ -123,7 +124,6 @@ impl StatelessView for VisibilityToggleHost {
 }
 
 pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibility_changes() {
-    let vsync = Vsync::new();
     let observer = Rc::new(RefCell::new(None));
     let (probe, found_ambient, init_count, dispose_count) = animation_probe(&observer);
     let visible = Arc::new(AtomicBool::new(true));
@@ -133,9 +133,10 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
         mounted: Arc::clone(&mounted),
         probe,
     };
-    // A new root view is how the scope hands its host to build again.
-    let root = || VsyncScope::new(vsync.clone(), host.clone());
-    let mut laid = lay_out_animated(root(), loose(100.0), vsync.clone());
+    // A new root view is how the host builds again; the window's own `VsyncScope` above every
+    // root is the ambient one the probe finds.
+    let root = || Constrain::loose(Size::new(100.0, 100.0)).child(host.clone());
+    let mut t = Tester::mount(root());
 
     assert_eq!(*found_ambient.lock(), Some(true));
     assert_eq!(init_count.load(Ordering::Relaxed), 1);
@@ -146,15 +147,15 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
         .clone()
         .expect("mounted controller observer");
     controller.forward().expect("animation should start");
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
     let visible_value = controller.value();
     assert!(visible_value > 0.0, "the visible controller should advance");
 
     visible.store(false, Ordering::Relaxed);
-    laid.pump_widget(root());
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    t.replace_root(root());
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
     let hidden_value = controller.value();
     assert_eq!(
         hidden_value, visible_value,
@@ -164,9 +165,9 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
     assert_eq!(dispose_count.load(Ordering::Relaxed), 0);
 
     visible.store(true, Ordering::Relaxed);
-    laid.pump_widget(root());
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    t.replace_root(root());
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
     assert!(
         controller.value() > hidden_value,
         "the controller should resume after becoming visible"
@@ -175,25 +176,34 @@ pub(crate) fn maintained_child_mutes_and_resumes_without_remounting_as_visibilit
     assert_eq!(dispose_count.load(Ordering::Relaxed), 0);
 
     mounted.store(false, Ordering::Relaxed);
-    laid.pump_widget(root());
+    t.replace_root(root());
     assert_eq!(dispose_count.load(Ordering::Relaxed), 1);
     let unmounted_value = controller.value();
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
     assert_eq!(
         controller.value(),
         unmounted_value,
         "disposing the probe should unregister it from ambient Vsync"
     );
+    t.finish();
 }
 
 pub(crate) fn hidden_without_maintain_state_shows_the_default_replacement() {
-    let laid = lay_out(
-        Visibility::new(SizedBox::new(30.0, 20.0)).visible(false),
-        loose(1000.0),
+    let mut t = Tester::mount(
+        Constrain::loose(Size::new(1000.0, 1000.0))
+            .child(Visibility::new(SizedBox::new(30.0, 20.0)).visible(false)),
     );
 
     // Default replacement is SizedBox::shrink() -- the real 30x20 child must
-    // be entirely absent, replaced by a zero-size box.
-    assert_eq!(laid.size(laid.root()), size(0.0, 0.0));
+    // be entirely absent, replaced by a zero-size box: the fixture's box and the
+    // replacement are the only boxes, both empty.
+    let sizes: Vec<Option<Size>> = t
+        .frame()
+        .render_all::<RenderConstrainedBox>()
+        .into_iter()
+        .map(|laid| laid.size)
+        .collect();
+    assert_eq!(sizes, [Some(Size::ZERO), Some(Size::ZERO)]);
+    t.finish();
 }

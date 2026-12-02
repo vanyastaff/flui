@@ -2,7 +2,7 @@
 # counts, not timings.
 
 [elevated_button_over_text]
-allocations = 92
+allocations = 91
 bytes = 15866
 elements = 11
 reallocations = 1

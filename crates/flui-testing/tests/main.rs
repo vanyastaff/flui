@@ -254,6 +254,14 @@ fn capability_seam() {
         ],
     );
 }
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "capture_every.rs"]
+mod capture_every;
+#[path = "capture_files.rs"]
+mod capture_files;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "capture_writer.rs"]
+mod capture_writer;
 #[path = "close_guard.rs"]
 mod close_guard;
 #[path = "controller_restart.rs"]
@@ -288,6 +296,8 @@ mod multi_presentation_clock;
 mod occluded_window;
 #[path = "owner_local_write_paths.rs"]
 mod owner_local_write_paths;
+#[path = "recompute.rs"]
+mod recompute;
 
 #[test]
 fn owner_local_write_paths() {

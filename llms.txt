@@ -12,7 +12,7 @@ FLUI takes inspiration from Flutter — the tree model, the lifecycle ordering, 
 - [ADRs](docs/adr/): the cross-crate decisions the code follows, one file per decision.
 - [Crates](docs/crates.md): the tier crate map and per-crate status.
 - [Testing](docs/testing.md): the headless frame driver, snapshots, the render-object harness, the live smoke suite, and the facade-only "Agent workflow" acceptance test (`tests/agent_workflow.rs`).
-- [Hot reload](docs/hot-reload.md): the `dlopen` plugin host for desktop iteration.
+- [Hot reload](docs/hot-reload.md): how `flui run` reloads a project as images, and the scene plugin.
 
 ## Writing a view
 

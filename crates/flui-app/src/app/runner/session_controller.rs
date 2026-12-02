@@ -2,7 +2,7 @@
 use super::host::APP_RUNTIME;
 use super::installed_host::Installation;
 use super::owner_dispatch::{PresentationDispatcher, close_this_window};
-use crate::app::hot_reload::WorkerWatcherGuard;
+use crate::app::hot_reload::HookAttachment;
 use flui_native::HostWindow;
 use flui_native::WindowInstallation;
 use rustc_hash::FxHashMap;
@@ -61,17 +61,17 @@ fn retire_session(state: SessionState) {
 pub(in crate::app) struct SessionController<K: Eq + Hash> {
     installer: Option<SessionInstaller>,
     sessions: FxHashMap<K, SessionState>,
-    watcher: Option<WorkerWatcherGuard>,
+    reload_hook: Option<HookAttachment>,
 }
 impl<K: Eq + Hash + Clone> SessionController<K> {
     pub(super) fn new(
         installer: impl FnMut(Rc<dyn HostWindow>) -> anyhow::Result<Installation> + 'static,
-        watcher: Option<WorkerWatcherGuard>,
+        reload_hook: Option<HookAttachment>,
     ) -> Self {
         Self {
             installer: Some(Box::new(installer)),
             sessions: FxHashMap::default(),
-            watcher,
+            reload_hook,
         }
     }
 
@@ -231,9 +231,9 @@ impl<K: Eq + Hash> Drop for SessionController<K> {
             retire_session(state);
         }
         let installer = self.installer.take();
-        let watcher = self.watcher.take();
+        let reload_hook = self.reload_hook.take();
         contain(|| drop(installer));
-        contain(|| drop(watcher));
+        contain(|| drop(reload_hook));
     }
 }
 

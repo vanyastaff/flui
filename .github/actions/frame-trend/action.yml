@@ -1,0 +1,62 @@
+name: Frame-time trend
+description: >-
+  Judges tonight's frame-time records against the same platform's records of the last 30
+  scheduled runs on main (ADR-0396 §4) with `flui perf trend`, and keeps tonight's records as
+  the artifact the next night reads. A slower scenario is a warning on the run and a row of its
+  summary. The workflow runs it with `continue-on-error`, so nothing here fails the leg.
+
+inputs:
+  platform:
+    description: The platform the records name (`windows`, `macos`, `linux-x11`).
+    required: true
+  records:
+    description: Tonight's records file, which `flui perf record` appended to.
+    required: true
+  flui:
+    description: The `flui` binary the scenarios ran with.
+    default: target/debug/flui
+
+runs:
+  using: composite
+  steps:
+    # The history is the artifacts of earlier runs, kept 90 days: no store and no commit. A run
+    # without this platform's artifact (a leg that failed before recording) adds nothing.
+    - name: Download the history
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        history="$RUNNER_TEMP/frame-history"
+        mkdir -p "$history"
+        runs=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/nightly-platforms.yml/runs?branch=main&event=schedule&status=completed&per_page=30" \
+          --jq '.workflow_runs[].id') || {
+          echo "::warning title=Frame-time history::the earlier runs could not be listed; tonight is judged against none"
+          runs=""
+        }
+        for run in $runs; do
+          gh run download "$run" -R "$GITHUB_REPOSITORY" -n "frame-times-$PLATFORM" -D "$history/$run" 2>/dev/null || true
+        done
+        echo "history: $(find "$history" -name '*.jsonl' | wc -l) runs"
+
+    - name: Judge tonight against the history
+      shell: bash
+      env:
+        RECORDS: ${{ inputs.records }}
+        FLUI: ${{ inputs.flui }}
+      run: |
+        if [ ! -s "$RECORDS" ]; then
+          echo "::warning title=Frame-time trend::no records at $RECORDS; the scenario recorded nothing"
+          exit 0
+        fi
+        "$FLUI" perf trend "$RECORDS" --history "$RUNNER_TEMP/frame-history" \
+          --summary "$GITHUB_STEP_SUMMARY" --github \
+          || echo "::warning title=Frame-time trend::flui perf trend failed; its output above says why"
+
+    - name: Keep tonight's records
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: frame-times-${{ inputs.platform }}
+        path: ${{ inputs.records }}
+        retention-days: 90
+        if-no-files-found: ignore

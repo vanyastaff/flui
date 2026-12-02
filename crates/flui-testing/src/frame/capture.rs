@@ -29,87 +29,20 @@
 //! assert_eq!(parted.blamed[0].seam, Seam::Configuration);
 //! ```
 
-use std::fmt;
-
 use flui_foundation::geometry::{DevicePixelRatio, Size, WindowMetrics};
 use flui_foundation::testing::seam::Record;
 use flui_layer::SceneVersion;
-use flui_platform::PlatformWindow as _;
+use flui_platform::{PlatformWindow as _, TargetPlatform};
 use flui_rendering::testing::seam as render_seam;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod files;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub use self::files::{CaptureReadError, CaptureWriteError};
 use super::{DrawList, Frame};
 use crate::scenario::{Headless, Target};
-
-/// A place in a frame where one layer hands its result to the next (ADR-0406 §1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[non_exhaustive]
-pub enum Seam {
-    /// The element tree `flui-view` built from the views an application wrote.
-    Build,
-    /// Each render object as the element that owns it configured it.
-    Configuration,
-    /// The constraints, size and offset of each render object.
-    Layout,
-    /// What each repaint boundary painted, in its own coordinates.
-    Paint,
-    /// The semantics tree.
-    Semantics,
-    /// The scene the window was handed: its layers and its commands placed in the window.
-    Scene,
-    /// What the engine recorded to draw the scene whole.
-    Raster,
-    /// The image the window's renderer keeps.
-    Pixels,
-}
-
-impl Seam {
-    /// Every seam, in the order a frame computes them.
-    pub const ALL: [Self; 8] = [
-        Self::Build,
-        Self::Configuration,
-        Self::Layout,
-        Self::Paint,
-        Self::Semantics,
-        Self::Scene,
-        Self::Raster,
-        Self::Pixels,
-    ];
-
-    /// The seams this one is computed from.
-    #[must_use]
-    pub const fn reads(self) -> &'static [Self] {
-        match self {
-            Self::Build => &[],
-            Self::Configuration => &[Self::Build],
-            Self::Layout => &[Self::Configuration],
-            Self::Paint | Self::Semantics => &[Self::Configuration, Self::Layout],
-            Self::Scene => &[Self::Paint, Self::Layout],
-            Self::Raster => &[Self::Scene],
-            Self::Pixels => &[Self::Raster],
-        }
-    }
-
-    /// The seam's name in lower case, as a capture's text names it.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Build => "build",
-            Self::Configuration => "configuration",
-            Self::Layout => "layout",
-            Self::Paint => "paint",
-            Self::Semantics => "semantics",
-            Self::Scene => "scene",
-            Self::Raster => "raster",
-            Self::Pixels => "pixels",
-        }
-    }
-}
-
-impl fmt::Display for Seam {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
+use crate::seam::{Divergence, Divergences, Seam, first_difference};
 
 /// What a capture was taken on and at.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,6 +53,15 @@ pub struct CaptureHeader {
     /// How many device pixels the window draws a logical pixel with; `None` for a window with
     /// no area to draw in.
     pub scale: Option<DevicePixelRatio>,
+    /// The platform whose conventions the window follows: chords, scroll physics and the rest
+    /// that a record shows the result of.
+    pub platform: TargetPlatform,
+    /// Whether nothing kept the application busy: no frame owed, no timer, ticker or
+    /// background work waiting.
+    pub settled: bool,
+    /// The step of the tester's journal the capture was taken after, counted from 1; 0 before
+    /// the first.
+    pub step: u64,
     /// How many frames the window had presented.
     pub frame: u64,
 }
@@ -192,63 +134,6 @@ impl FrameCapture {
     }
 }
 
-/// The first line `ours` and `theirs` differ at, `None` when they are equal.
-fn first_difference(seam: Seam, ours: &str, theirs: &str) -> Option<Divergence> {
-    if ours == theirs {
-        return None;
-    }
-    let mut our_lines = ours.lines();
-    let mut their_lines = theirs.lines();
-    let mut line = 0_usize;
-    loop {
-        line += 1;
-        let (our_line, their_line) = (our_lines.next(), their_lines.next());
-        if our_line != their_line || our_line.is_none() {
-            return Some(Divergence {
-                seam,
-                line,
-                ours: our_line.unwrap_or_default().to_owned(),
-                theirs: their_line.unwrap_or_default().to_owned(),
-            });
-        }
-    }
-}
-
-/// Where two captures part ([`FrameCapture::divergence`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Divergences {
-    /// Each seam whose records differ while the records of the seams it reads do not, in the
-    /// order of the frame; empty when the two captures are equal wherever both hold a record.
-    pub blamed: Vec<Divergence>,
-    /// The seams one capture holds and the other does not, which were not compared.
-    pub absent: Vec<Seam>,
-}
-
-/// One seam two captures differ at, and the first line of its record that does.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct Divergence {
-    /// The seam.
-    pub seam: Seam,
-    /// The line of the record, from 1, which in a record of a tree is the node's place in it.
-    pub line: usize,
-    /// That line in the capture asked, empty past its last line.
-    pub ours: String,
-    /// That line in the capture it was compared with, empty past its last line.
-    pub theirs: String,
-}
-
-impl fmt::Display for Divergence {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} line {}:\n  - {}\n  + {}",
-            self.seam, self.line, self.ours, self.theirs
-        )
-    }
-}
-
 /// Two captures taken on windows of another size or scale: a record of one says nothing of the
 /// other, so they are not compared.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -288,26 +173,52 @@ where
 {
     /// The record of every seam this frame can read, as the tree stands after the owner turn
     /// that lent the frame: `Build`, `Configuration`, `Layout` and `Paint` from the window's
-    /// element tree and pipeline, and `Scene` from the scene it presented last, once it has
+    /// element tree and pipeline, `Semantics` from the semantics tree the pipeline assembled,
+    /// while semantics are on, and `Scene` from the scene it presented last, once it has
     /// presented one. A connection whose test has ended holds no seam.
     #[must_use]
     pub fn capture(&self) -> FrameCapture {
+        self.capture_of_step(self.tester.journal_step())
+    }
+
+    /// [`Self::capture`], its header naming `step` of the journal: the step a verb that captures
+    /// within steps of its own files the capture under.
+    pub(crate) fn capture_of_step(&self, step: u64) -> FrameCapture {
+        self.tester.connection().capture(step)
+    }
+}
+
+impl<S> Headless<S> {
+    /// The records of every seam the window's frame holds, as [`Frame::capture`] reads them,
+    /// the header naming `step` of the tester's journal, read from the trees as they stand:
+    /// [`Frame::capture`] after the owner turn that lends the frame, a tester's writer with no
+    /// turn.
+    pub(crate) fn capture(&self, step: u64) -> FrameCapture {
         let mut capture = FrameCapture {
             header: CaptureHeader {
                 size: Size::ZERO,
                 scale: None,
+                platform: TargetPlatform::Unknown,
+                settled: false,
+                step,
                 frame: 0,
             },
             seams: Vec::new(),
             records: Vec::new(),
         };
-        let Some(host) = self.tester.connection().host() else {
+        let Some(host) = self.host() else {
             return capture;
         };
         let window = host.window().state();
+        // `unsettled` asks each window for the frame its presentation owes, as the next turn
+        // would: the headless window records the request that turn makes, asking again with
+        // nothing changed asks nothing, and no code of the application's runs.
         capture.header = CaptureHeader {
             size: window.content_size.get(),
             scale: window.metrics.map(WindowMetrics::scale),
+            platform: host.window().platform(),
+            settled: host.unsettled().is_empty(),
+            step: capture.header.step,
             frame: host.sink().submits(),
         };
         let mut hold = |seam: Seam, record: String| {
@@ -322,17 +233,24 @@ where
                     .with_element_tree(flui_view::testing::seam::build),
             );
         }
-        if let Some(pipeline) = self.pipeline() {
-            let (configuration, layout, paint) = pipeline.with(|owner| {
+        let pipeline = host
+            .try_ui_runtime()
+            .and_then(|runtime| runtime.widgets().pipeline_owner());
+        if let Some(pipeline) = pipeline {
+            let (configuration, layout, paint, semantics) = pipeline.with(|owner| {
                 (
                     render_seam::configuration(owner),
                     render_seam::layout(owner),
                     render_seam::paint(owner),
+                    render_seam::semantics(owner),
                 )
             });
             hold(Seam::Configuration, configuration);
             hold(Seam::Layout, layout);
             hold(Seam::Paint, paint);
+            if let Some(semantics) = semantics {
+                hold(Seam::Semantics, semantics);
+            }
         }
         if let Some(version) = host.sink().version() {
             hold(Seam::Scene, scene_record(version));
@@ -345,6 +263,7 @@ where
 mod tests {
     use super::{CaptureHeader, Divergence, FrameCapture, Seam};
     use flui_foundation::geometry::{DevicePixelRatio, Size};
+    use flui_platform::TargetPlatform;
 
     /// A capture holding `records`, on an 800 by 600 window at scale 1.
     fn capture(records: &[(Seam, &str)]) -> FrameCapture {
@@ -352,6 +271,9 @@ mod tests {
             header: CaptureHeader {
                 size: Size::new(800.0, 600.0),
                 scale: Some(DevicePixelRatio::ONE),
+                platform: TargetPlatform::Unknown,
+                settled: true,
+                step: 1,
                 frame: 2,
             },
             seams: records.iter().map(|(seam, _)| *seam).collect::<Vec<Seam>>(),

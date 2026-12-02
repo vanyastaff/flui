@@ -1514,6 +1514,7 @@ fn a_frame_counts_the_chunks_it_records() {
             recording_cache_hits: 0,
             recording_cache_evictions: 0,
             recording_cache_bytes: 0,
+            gpu: counters.gpu,
         },
         "a full frame walks the whole row, and keeps no chunk it drew once"
     );
@@ -1544,6 +1545,7 @@ fn a_frame_counts_the_chunks_it_records() {
             recording_cache_hits: 0,
             recording_cache_evictions: 0,
             recording_cache_bytes: counters.recording_cache_bytes,
+            gpu: counters.gpu,
         },
         "a partial frame over one box"
     );
@@ -1556,6 +1558,159 @@ fn a_frame_counts_the_chunks_it_records() {
         capture.counters(),
         RasterCounters::default(),
         "a skipped frame keeps no count of the frame before it"
+    );
+}
+
+/// A frame tallies what its encoding asks of the GPU (`GpuWork`). Four
+/// boxes of one colour are one instanced run: one pipeline, the viewport's
+/// and the run's bind groups, one draw. A direct frame adds its clear pass; a
+/// retained full frame also blits the target to the surface; a partial frame
+/// over one box clears inside the box within its one pass, and copies twice,
+/// seeding the target from the committed image and blitting it to the
+/// surface; a skipped frame asks nothing.
+#[test]
+fn a_frame_counts_the_gpu_work_it_encodes() {
+    use crate::frame::encoder::GpuWork;
+    let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        return;
+    };
+    let one_run = GpuWork {
+        render_passes: 2,
+        pipeline_binds: 1,
+        bind_group_binds: 2,
+        draws: 1,
+        texture_copies: 0,
+    };
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    let mut row = Row::new([Color::RED, Color::RED, Color::RED, Color::RED]);
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    capture
+        .render_scene(&Scene::of_version(row.version()))
+        .expect("the first frame renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    assert_eq!(capture.counters().gpu, one_run, "a direct frame");
+
+    capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
+    capture
+        .render_scene(&Scene::of_version(row.version()))
+        .expect("the warm-up renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
+    assert_eq!(
+        capture.counters().gpu,
+        GpuWork {
+            texture_copies: 1,
+            ..one_run
+        },
+        "a retained full frame blits its target"
+    );
+
+    let damage = row.recolor(1, Color::BLUE);
+    apply(&mut capture, damage);
+    capture
+        .render_scene(&Scene::of_version(row.version()))
+        .expect("the partial frame renders");
+    assert!(
+        matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
+        "{:?}",
+        capture.last_plan()
+    );
+    assert_eq!(
+        capture.counters().gpu,
+        GpuWork {
+            render_passes: 1,
+            texture_copies: 2,
+            ..one_run
+        },
+        "a partial frame seeds and blits its target around one pass"
+    );
+
+    capture
+        .render_scene(&Scene::of_version(row.version()))
+        .expect("the frame with no damage renders");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Skip));
+    assert_eq!(
+        capture.counters().gpu,
+        GpuWork::default(),
+        "a skipped frame"
+    );
+}
+
+/// A backdrop filter's work joins its frame's count: the snapshot of what
+/// lies below it is a texture copy, and each pass of the filter draws once,
+/// without an index buffer.
+#[test]
+fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
+    use crate::frame::encoder::GpuWork;
+    use flui_layer::{BackdropFilterLayer, Effect};
+    use flui_painting::paint::{BlendMode, ImageFilter};
+
+    let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        return;
+    };
+    let frame_work = |filtered: bool| -> GpuWork {
+        let mut owner = SceneOwner::new();
+        {
+            let mut writer = owner.writer();
+            let root = writer.current().root();
+            let version = writer.next_content_version().expect("a content version");
+            let mut canvas = Canvas::new();
+            canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, f64::from(SIDE), f64::from(SIDE)),
+                &Paint::fill(Color::GREEN),
+            );
+            let mut content = BoundaryContent::builder();
+            content.chunk(Arc::new(Chunk::new(
+                RenderId::new(2),
+                0,
+                version,
+                canvas.finish(),
+            )));
+            if filtered {
+                content.push_effect(
+                    Effect::from(BackdropFilterLayer::new(
+                        ImageFilter::blur(3.0),
+                        BlendMode::SrcOver,
+                        Rect::from_ltrb(20.0, 20.0, 60.0, 60.0),
+                    )),
+                    RenderId::new(3),
+                    0,
+                );
+                content.pop_effect();
+            }
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(content.finish()),
+            });
+        }
+        owner.apply(SURFACE).expect("the scene applies");
+        let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+        apply(
+            &mut capture,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        );
+        capture
+            .render_scene(&Scene::of_version(owner.current().clone()))
+            .expect("the frame renders");
+        assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+        capture.counters().gpu
+    };
+    let plain = frame_work(false);
+    let filtered = frame_work(true);
+    let passes = filtered.render_passes - plain.render_passes;
+    assert!(
+        passes > 0,
+        "the filter draws in passes of its own: {filtered:?}"
+    );
+    assert!(
+        filtered.texture_copies > plain.texture_copies,
+        "the filter snapshots its backdrop: {plain:?} then {filtered:?}"
+    );
+    assert!(
+        filtered.draws - plain.draws >= passes,
+        "each pass of the filter draws: {plain:?} then {filtered:?}"
     );
 }
 
@@ -1728,6 +1883,52 @@ fn a_caret_blink_records_as_many_chunks_at_any_list_size() {
         (large.chunks_recorded, large.region_passes),
         (blinks, blinks),
         "one chunk, the caret's, in one pass per blink: {large:?}"
+    );
+}
+
+/// Three list rows, each a background and a label, painted in one chunk:
+/// the replay follows paint order (ARCHITECTURE.md, "Adjacent geometry
+/// shares a render pass"), so the rows' runs alternate between the rect and
+/// the glyph pipelines and each run is its own pipeline bind and draw, though
+/// no row's label overlaps another row's background.
+#[test]
+fn rows_of_background_and_label_bind_a_pipeline_per_run() {
+    use crate::frame::encoder::GpuWork;
+    let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        return;
+    };
+    let mut owner = SceneOwner::new();
+    let rows = {
+        let mut writer = owner.writer();
+        chunk_of(&mut writer, 2, |canvas| {
+            for row in 0..3_u8 {
+                let top = 8.0 + 40.0 * f64::from(row);
+                canvas.draw_rect(
+                    Rect::from_xywh(4.0, top, 112.0, 32.0),
+                    &Paint::fill(Color::rgba(230, 230, 240, 255)),
+                );
+                paint_text(canvas, "Row", Offset::new(12.0, top + 6.0));
+            }
+        })
+    };
+    let scene = Scene::of_version(publish_root(&mut owner, &[rows], None));
+    let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
+    apply(
+        &mut capture,
+        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+    );
+    capture.render_scene(&scene).expect("the rows render");
+    assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
+    assert_eq!(
+        capture.counters().gpu,
+        GpuWork {
+            render_passes: 2,
+            pipeline_binds: 6,
+            bind_group_binds: 10,
+            draws: 6,
+            texture_copies: 0,
+        },
+        "a clear and one content pass of six runs, two a row"
     );
 }
 

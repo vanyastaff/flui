@@ -24,7 +24,9 @@ use flui_sdk::view::RebuildHandle;
 use flui_sdk::view::environment::VsyncScope;
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, StatefulView, ViewState};
-use flui_sdk::widgets::__private::node::{ActionBinding, ControlTap, Description, InteractiveNode};
+use flui_sdk::widgets::__private::node::{
+    ActionBinding, ActionBindings, ControlTap, Description, InteractiveNode,
+};
 use flui_sdk::widgets::prelude::BoxConstraints;
 use flui_sdk::widgets::{
     Action, ActionOutcome, ActivateIntent, Align, ButtonActivateIntent, ConstrainedBox,
@@ -552,6 +554,9 @@ impl Action<ButtonActivateIntent> for ButtonCore {
 /// [`ViewState`].
 pub struct CupertinoButtonState {
     core: Rc<ButtonCore>,
+    /// The activation intents bound to `core`, made once, so the node keeps
+    /// the chain it layered them in across builds.
+    bindings: ActionBindings,
 }
 
 impl std::fmt::Debug for CupertinoButtonState {
@@ -569,17 +574,20 @@ impl StatefulView for CupertinoButton {
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         let rebuild = ctx.rebuild_handle();
         let vsync = VsyncScope::maybe_of(ctx);
-        CupertinoButtonState {
-            core: Rc::new_cyclic(|this| ButtonCore {
-                on_pressed: RefCell::new(None),
-                fades: Cell::new(false),
-                held: Cell::new(false),
-                controller: RefCell::new(None),
-                vsync: RefCell::new(vsync),
-                rebuild,
-                this: Weak::clone(this),
-            }),
-        }
+        let core = Rc::new_cyclic(|this| ButtonCore {
+            on_pressed: RefCell::new(None),
+            fades: Cell::new(false),
+            held: Cell::new(false),
+            controller: RefCell::new(None),
+            vsync: RefCell::new(vsync),
+            rebuild,
+            this: Weak::clone(this),
+        });
+        let bindings = ActionBindings::new([
+            ActionBinding::shared::<ActivateIntent, ButtonCore>(&core),
+            ActionBinding::shared::<ButtonActivateIntent, ButtonCore>(&core),
+        ]);
+        CupertinoButtonState { core, bindings }
     }
 }
 
@@ -688,10 +696,7 @@ impl ViewState<CupertinoButton> for CupertinoButtonState {
             .semantics(description)
             .focusable("CupertinoButton")
             .focus_ring()
-            .bindings([
-                ActionBinding::shared::<ActivateIntent, ButtonCore>(&self.core),
-                ActionBinding::shared::<ButtonActivateIntent, ButtonCore>(&self.core),
-            ]);
+            .bindings(&self.bindings);
         if enabled {
             let mut tap = ControlTap::new();
             // The fade follows the press the tap recognizer shows (Flutter's

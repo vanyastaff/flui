@@ -611,17 +611,17 @@ fn serve_agent() {
     drop(session);
 }
 
-/// A worker hot-reload project builds and starts its host under the
-/// application's floors, so a `[platforms]` table FLUI cannot honour stops
-/// `flui run` before anything is built, wherever in the project it runs
-/// (ADR-0244 §10).
+/// An application of a workspace builds and starts under the floors of the
+/// `flui.toml` at the workspace root, so a `[platforms]` table FLUI cannot
+/// honour stops `flui run` in the package below it before anything is built,
+/// with hot reload and without (ADR-0244 §10).
 #[test]
-fn a_worker_project_refuses_a_floor_flui_cannot_honour() {
+fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
     let tmp = TempDir::new().expect("fixture");
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"host\", \"worker\"]\nresolver = \"3\"\n",
+        "[workspace]\nmembers = [\"host\"]\nresolver = \"3\"\n",
     )
     .expect("workspace manifest");
     let facade = root.join("facade");
@@ -632,20 +632,17 @@ fn a_worker_project_refuses_a_floor_flui_cannot_honour() {
         "host",
         "[dependencies]\nflui = { path = \"../facade\" }\n",
     );
-    package(&root.join("worker"), "worker", "");
     std::fs::write(
         root.join("flui.toml"),
         "[app]\nname = \"host\"\nversion = \"0.1.0\"\nid = \"com.example.host\"\n\n\
-         [hot_reload]\nhost_package = \"host\"\nworker_package = \"worker\"\n\
-         worker_lib = \"worker\"\nlogic_watch = \"worker/src\"\n\n\
          [platforms.ios]\nmin = \"12.0\"\n",
     )
     .expect("application config");
-    // From the workspace root with hot reload, and from the host package
-    // below `flui.toml` without it: both paths find the same floors.
+    // From the package below `flui.toml`, with hot reload and without: both
+    // runs find the root's floors.
     let mut failures = Vec::new();
     for (dir, extra) in [
-        (root.to_path_buf(), None),
+        (root.join("host"), None),
         (root.join("host"), Some("--no-hot-reload")),
     ] {
         let output = cargo_bin_cmd!("flui")
@@ -788,4 +785,103 @@ fn a_run_of_the_release_profile_is_a_release_run() {
         .find(|event| event["event"] == "run.start")
         .unwrap_or_else(|| panic!("no run.start in {stdout}"));
     assert_eq!(start["mode"], "release", "{start}");
+}
+
+/// The record of one build that names `flui` cargo's rustc wrapper, as JSON, and whether the build
+/// succeeded; `None` for a build that recorded nothing.
+fn wrapped_build(app: &Path, record: &Path, args: &[&str]) -> (bool, Option<serde_json::Value>) {
+    let status = std::process::Command::new("cargo")
+        .current_dir(app)
+        .env("CARGO_NET_OFFLINE", "true")
+        .env("CARGO_TARGET_DIR", app.join("target"))
+        .env("RUSTC_WRAPPER", env!("CARGO_BIN_EXE_flui"))
+        .env("FLUI_RUN_RECORD_IMAGE_COMPILE", record)
+        .args(args)
+        .status()
+        .expect("cargo");
+    let recorded = std::fs::read(record)
+        .ok()
+        .map(|text| serde_json::from_slice::<serde_json::Value>(&text).expect("a JSON record"));
+    (status.success(), recorded)
+}
+
+/// ADR-0394 §1: an image's build through cargo names `flui` its rustc wrapper, which runs each
+/// compile cargo hands it and records the one that carries the image's `cfg`, the library's,
+/// with the arguments that name it and without the variables of the build that ran it. A compile
+/// that fails still fails the build.
+#[test]
+fn the_rustc_wrapper_records_the_image_compile_alone() {
+    let tmp = TempDir::new().expect("fixture");
+    let app = tmp.path().join("app");
+    package(&app, "app", "[workspace]\n[lib]\ncrate-type = [\"lib\"]\n");
+    std::fs::write(app.join("src/lib.rs"), "pub fn value() -> u32 { 1 }\n").expect("library");
+
+    let rlib = tmp.path().join("rlib.json");
+    let (built, recorded) = wrapped_build(&app, &rlib, &["build", "--lib"]);
+    assert!(built, "a compile without the image's cfg builds");
+    assert_eq!(recorded, None, "and is not recorded");
+
+    let image = tmp.path().join("image.json");
+    let image_build = [
+        "rustc",
+        "--lib",
+        "--crate-type",
+        "cdylib",
+        "--",
+        "--cfg",
+        "flui_dev_image",
+    ];
+    let (built, recorded) = wrapped_build(&app, &image, &image_build);
+    assert!(built, "the image builds through the wrapper");
+    let recorded = recorded.expect("the image's compile is recorded");
+    let args = recorded["args"].to_string();
+    assert!(
+        args.contains("flui_dev_image") && args.contains("--out-dir"),
+        "{recorded}"
+    );
+    let names: Vec<&str> = recorded["env"]
+        .as_array()
+        .expect("the environment")
+        .iter()
+        .filter_map(|pair| pair[0].as_str())
+        .collect();
+    assert!(names.contains(&"CARGO_PKG_NAME"), "{names:?}");
+    for unrecorded in [
+        "CARGO_MAKEFLAGS",
+        "RUSTC_WRAPPER",
+        "FLUI_RUN_RECORD_IMAGE_COMPILE",
+    ] {
+        assert!(!names.contains(&unrecorded), "{unrecorded} in {names:?}");
+    }
+
+    std::fs::write(app.join("src/lib.rs"), "pub fn value() -> u32 { \"\" }\n")
+        .expect("an edit with an error");
+    std::fs::remove_file(&image).expect("the first record");
+    let (built, _) = wrapped_build(&app, &image, &image_build);
+    assert!(!built, "a compile that fails fails the build");
+}
+
+/// `flui` as cargo's rustc wrapper fails as cargo's own failures do (exit 101), saying why, when
+/// it is handed no compiler or one it cannot run.
+#[test]
+fn the_rustc_wrapper_fails_without_a_compiler_to_run() {
+    let tmp = TempDir::new().expect("fixture");
+    let record = tmp.path().join("record.json");
+    for (case, args) in [
+        ("no compiler", Vec::new()),
+        ("a missing compiler", vec![tmp.path().join("no-rustc")]),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_flui"))
+            .env("FLUI_RUN_RECORD_IMAGE_COMPILE", &record)
+            .args(&args)
+            .output()
+            .expect("flui");
+        assert_eq!(output.status.code(), Some(101), "{case}");
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("error:"),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(!record.exists(), "{case}: nothing is recorded");
+    }
 }

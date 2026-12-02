@@ -2,7 +2,7 @@
 //! `WriterSource` and writes a signal (ADR-0086). Pointer and assistive
 //! technology both reach it; without a callback it is disabled.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_interaction::pointer::HitTestBehavior;
@@ -1001,6 +1001,16 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
     enabled.set(true);
     app.pump();
     assert_eq!(one.value(), WidgetStates::NONE);
+    app.dispatch_pointer_hover(20.0, 20.0);
+    app.pump();
+    assert_eq!(
+        one.value(),
+        WidgetStates::HOVERED,
+        "a button enabled again with the same controller tracks the pointer again"
+    );
+    app.dispatch_pointer_hover(300.0, 300.0);
+    app.pump();
+    assert_eq!(one.value(), WidgetStates::NONE);
 
     app.dispatch_pointer_down(20.0, 20.0);
     app.pump_for(Duration::from_millis(200));
@@ -1054,6 +1064,16 @@ pub(crate) fn raw_button_writes_its_states_to_the_controller() {
         focus_states,
         "and the one it is given starts at what the button is, whatever it held"
     );
+    app.dispatch_pointer_hover(20.0, 20.0);
+    app.pump();
+    assert_eq!(
+        (one.value(), other.value()),
+        (WidgetStates::NONE, focus_states | WidgetStates::HOVERED),
+        "a hover after the swap reaches the controller the button is given"
+    );
+    app.dispatch_pointer_hover(300.0, 300.0);
+    app.pump();
+    assert_eq!(other.value(), focus_states, "and so does its end");
 
     app.dispatch_pointer_down(20.0, 20.0);
     app.pump_for(Duration::from_millis(200));
@@ -1390,6 +1410,91 @@ fn a_label_around_a_raw_button_names_the_buttons_node() {
     assert_ne!(
         label.id, button.id,
         "a label over more than the button stays above it"
+    );
+    t.finish();
+}
+
+/// A control that keeps its [`ActionBindings`] in its state, as an `InkWell`
+/// does, and is given a press only while `armed`.
+#[derive(Clone, StatefulView)]
+struct KeptBindings {
+    armed: bool,
+    activated: Rc<Cell<u32>>,
+}
+
+/// Counts the activations it performs.
+struct Activations(Rc<Cell<u32>>);
+
+impl IntentAction<ActivateIntent> for Activations {
+    fn invoke(&self, _ctx: &mut EventContext<'_>, _intent: &ActivateIntent) -> ActionOutcome {
+        self.0.set(self.0.get() + 1);
+        ActionOutcome::Performed
+    }
+}
+
+struct KeptBindingsState {
+    bindings: flui_widgets::__private::node::ActionBindings,
+}
+
+impl StatefulView for KeptBindings {
+    type State = KeptBindingsState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        use flui_widgets::__private::node::{ActionBinding, ActionBindings};
+        KeptBindingsState {
+            bindings: ActionBindings::new([ActionBinding::shared::<ActivateIntent, Activations>(
+                &Rc::new(Activations(Rc::clone(&self.activated))),
+            )]),
+        }
+    }
+}
+
+impl ViewState<KeptBindings> for KeptBindingsState {
+    fn build(&self, view: &KeptBindings, _ctx: &dyn BuildContext) -> impl IntoView {
+        use flui_widgets::__private::node::{ControlTap, Description, InteractiveNode};
+        let node = InteractiveNode::new(flui_widgets::SizedBox::new(40.0, 40.0))
+            .focusable("kept bindings")
+            .semantics(Description::new(SemanticsRole::Button))
+            .bindings(&self.bindings);
+        let node = if view.armed {
+            node.tap(ControlTap::new().on_tap(|_ctx| {}))
+        } else {
+            node
+        };
+        Semantics::new().label("Activate").child(node)
+    }
+}
+
+/// A control rebuilt with the bindings it kept, which a press makes
+/// operable, declares them live: Tab reaches it and Enter activates it. The
+/// node keeps the chain it layered only while the view declares the same
+/// list switched the same way.
+///
+/// Red-check: let `InteractiveNode::declares_as` compare the lists alone, and
+/// the armed control keeps the switched-off chain it was mounted with, so
+/// Enter activates nothing.
+pub(crate) fn a_control_armed_with_its_kept_bindings_declares_them_live() {
+    use flui_testing::scenario::Tester;
+
+    let activated = Rc::new(Cell::new(0));
+    let view = |armed| KeptBindings {
+        armed,
+        activated: Rc::clone(&activated),
+    };
+    let mut t = Tester::mount(view(false));
+    t.press_keys(&["Tab", "Enter"]);
+    assert_eq!(
+        activated.get(),
+        0,
+        "a control with no press takes no focus and binds nothing live"
+    );
+
+    t.replace_root(view(true));
+    t.press_keys(&["Tab", "Enter"]);
+    assert_eq!(
+        activated.get(),
+        1,
+        "armed, the same bindings answer the activation key"
     );
     t.finish();
 }

@@ -47,8 +47,258 @@ fn anchor_correction_keeps_content_stationary() {
 }
 
 // ============================================================================
-// set_count — O(log n) structural edits
+// set_count: append and truncate
 // ============================================================================
+
+// ============================================================================
+// splice: the edit in the middle, and the anchor it moves
+// ============================================================================
+
+fn measured(extent: f64) -> ItemExtent {
+    ItemExtent::Measured { extent }
+}
+
+/// A splice the test knows to be in range.
+fn spliced(
+    v: &mut Virtualizer,
+    at: usize,
+    removed: usize,
+    inserted: usize,
+    anchor: (usize, f64),
+) -> SplicedAnchor {
+    v.splice(at, removed, inserted, anchor)
+        .expect("the test's splice is in range")
+}
+
+#[test]
+fn a_splice_leaves_no_equal_runs_side_by_side() {
+    // Every 50th item measured at 30 px among 20 px estimates: runs
+    // alternate measured, unmeasured, over a tree several levels deep, and
+    // there are exactly two runs per measured item.
+    let mut v = Virtualizer::new(100_000, 20.0);
+    for i in (0..100_000).step_by(50) {
+        let _ = v.set_measured(i, 30.0, (0, 0.0));
+    }
+    let two_runs_per_measurement = |v: &Virtualizer, case: &str| {
+        assert_eq!(v.tree.seams(), 0, "{case}: equal runs side by side");
+        assert_eq!(v.tree.run_count(), 2 * v.measured_count(), "{case}: runs");
+        v.tree
+            .check_invariants()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+    };
+    assert!(
+        v.tree.depth() >= 4,
+        "the case needs joins above leaf height"
+    );
+    two_runs_per_measurement(&v, "before");
+
+    // A measured item leaves: the estimates on both sides become one run.
+    let _ = spliced(&mut v, 500, 1, 0, (0, 0.0));
+    two_runs_per_measurement(&v, "a measured item removed");
+    // A measured item replaced by an estimate: the same, with the insert.
+    let _ = spliced(&mut v, 999, 1, 1, (0, 0.0));
+    two_runs_per_measurement(&v, "a measured item replaced");
+    // Estimates inserted inside a run of estimates join it.
+    let _ = spliced(&mut v, 25, 0, 3, (0, 0.0));
+    two_runs_per_measurement(&v, "estimates inserted among estimates");
+    // A range that spans many measured items: what is left on both sides
+    // of it meets as one run.
+    let _ = spliced(&mut v, 2_010, 3_000, 0, (0, 0.0));
+    two_runs_per_measurement(&v, "a range of many runs removed");
+}
+
+#[test]
+fn a_splice_of_an_unbounded_list_keeps_it_endless() {
+    let mut v = Virtualizer::new(usize::MAX, 24.0);
+    for i in 0..4 {
+        let _ = v.set_measured(i, 30.0 + i as f64, (3, 0.0));
+    }
+    // An insert near the top: the items after it keep their extents at their
+    // shifted indices, and what passes `usize::MAX` falls off the far end.
+    let result = spliced(&mut v, 1, 0, 5, (3, 0.0));
+    assert_eq!(v.len(), usize::MAX);
+    assert_eq!(result.anchor, (8, 0.0));
+    assert_eq!(
+        result.correction,
+        Some(AnchorCorrection { delta: 5.0 * 24.0 })
+    );
+    assert_eq!(v.extent_of(0), Some(measured(30.0)));
+    assert_eq!(v.extent_of(6), Some(measured(31.0)));
+    assert_eq!(v.extent_of(8), Some(measured(33.0)));
+    assert_eq!(v.measured_count(), 4);
+
+    // A delete of nearly every item finishes, which an item-wise edit would
+    // not.
+    let _ = spliced(&mut v, 2, usize::MAX - 10, 0, result.anchor);
+    assert_eq!(v.len(), 10);
+    assert_eq!(v.extent_of(0), Some(measured(30.0)));
+    assert_eq!(v.measured_count(), 1);
+    assert_eq!(v.anchor_item(), (2, 0.0));
+
+    // An anchor pushed off the far end is clamped to the last item with no
+    // correction, and the measurements pushed off leave the tally and its
+    // total. The items that fall off are large, so a correction measured
+    // against the new end of the list would show at offsets this far out.
+    let mut v = Virtualizer::new(usize::MAX, 1.0);
+    let anchor = (usize::MAX - 2, 0.0);
+    let _ = v.set_measured(0, 2.0, anchor);
+    for i in usize::MAX - 5..usize::MAX - 2 {
+        let _ = v.set_measured(i, 1e9, anchor);
+    }
+    let _ = v.set_measured(usize::MAX - 1, 7.0, anchor);
+    assert_eq!(v.measured_count(), 5);
+    let result = spliced(&mut v, 0, 0, 5, (usize::MAX - 2, 6.5));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (usize::MAX - 1, 0.0),
+            correction: None
+        }
+    );
+    assert_eq!(v.extent_of(5), Some(measured(2.0)));
+    assert_eq!(v.measured_count(), 1);
+    assert_eq!(v.measured_mean(), Some(2.0));
+    assert_eq!(
+        v.extent_of(usize::MAX - 1),
+        Some(ItemExtent::Unmeasured { hint: 1.0 })
+    );
+}
+
+#[test]
+fn a_splice_past_the_sentinel_truncates_a_deep_tree() {
+    // Twenty distinct measurements at each end of an endless list: a tree
+    // of several levels, so the far-end cut descends internal nodes.
+    let build = || {
+        let mut v = Virtualizer::new(usize::MAX, 24.0);
+        for i in 0..20 {
+            let _ = v.set_measured(i, 30.0 + i as f64, (0, 0.0));
+            let _ = v.set_measured(usize::MAX - 20 + i, 1000.0 + i as f64, (0, 0.0));
+        }
+        v
+    };
+    let v = build();
+    assert!(v.tree.depth() >= 2, "the case needs an internal root");
+
+    // Ten inserted at the top push the last ten measurements off.
+    let mut v = build();
+    let _ = spliced(&mut v, 0, 0, 10, (0, 0.0));
+    assert_eq!(v.len(), usize::MAX);
+    assert_eq!(v.measured_count(), 30);
+    assert_eq!(v.measured_mean(), Some((790.0 + 10_045.0) / 30.0));
+    assert_eq!(v.extent_of(10), Some(measured(30.0)));
+    assert_eq!(v.extent_of(usize::MAX - 1), Some(measured(1009.0)));
+    v.tree
+        .check_invariants()
+        .unwrap_or_else(|e| panic!("after a far-end cut: {e}"));
+
+    // An insert of `usize::MAX` items is clamped to the room left: every
+    // item from the edit on is pushed off, and the count stays at the
+    // sentinel.
+    let mut v = build();
+    let result = spliced(&mut v, 5, 0, usize::MAX, (2, 0.0));
+    assert_eq!(
+        result,
+        SplicedAnchor {
+            anchor: (2, 0.0),
+            correction: None
+        }
+    );
+    assert_eq!(v.len(), usize::MAX);
+    assert_eq!(v.measured_count(), 5);
+    // The measured item at the edit, the rest of its run, fell off with
+    // its extent: the mean holds only items 0 to 4.
+    assert_eq!(v.measured_mean(), Some(32.0));
+    assert_eq!(v.extent_of(4), Some(measured(34.0)));
+    assert_eq!(v.extent_of(5), Some(ItemExtent::Unmeasured { hint: 24.0 }));
+    assert_eq!(
+        v.extent_of(usize::MAX - 1),
+        Some(ItemExtent::Unmeasured { hint: 24.0 })
+    );
+    v.tree
+        .check_invariants()
+        .unwrap_or_else(|e| panic!("after a clamped insert: {e}"));
+}
+
+#[test]
+fn a_join_that_overflows_the_root_grows_the_tree() {
+    // A bulk rebuild packs 144 distinct runs into twelve full leaves under
+    // one full root.
+    let mut v = Virtualizer::new(145, 1.0);
+    for i in 0..144 {
+        let _ = v.set_measured(i, 10.0 + i as f64, (0, 0.0));
+    }
+    v.set_count(144);
+    assert_eq!(v.tree.leaf_run_counts(), vec![12; 12]);
+    let depth = v.tree.depth();
+
+    // An insert before the last item: the middle leaf (the estimate and item
+    // 143) joins the head's last leaf of eleven runs, which splits, and the
+    // root, given a thirteenth child, splits too.
+    let _ = spliced(&mut v, 143, 0, 1, (0, 0.0));
+    assert_eq!(v.tree.depth(), depth + 1);
+    v.tree
+        .check_invariants()
+        .unwrap_or_else(|e| panic!("after the root grew: {e}"));
+    for i in 0..143 {
+        assert_eq!(v.extent_of(i), Some(measured(10.0 + i as f64)), "item {i}");
+    }
+    assert_eq!(v.extent_of(143), Some(ItemExtent::Unmeasured { hint: 1.0 }));
+    assert_eq!(v.extent_of(144), Some(measured(153.0)));
+    assert_eq!(v.extent_of(145), None);
+}
+
+#[test]
+fn a_coalescing_write_borrows_or_merges_its_leaf() {
+    // 57 distinct measurements written in order: eight leaves at `MIN` and
+    // a last one of nine under one root. Writing an item at its left
+    // neighbour's extent coalesces the two, and its leaf falls below `MIN`.
+    let mut v = Virtualizer::new(57, 1.0);
+    let mut extents: Vec<f64> = (0..57).map(|i| 10.0 + f64::from(i)).collect();
+    for (i, &extent) in extents.iter().enumerate() {
+        let _ = v.set_measured(i, extent, (0, 0.0));
+    }
+    assert_eq!(v.tree.depth(), 2);
+    assert_eq!(
+        v.tree.leaf_run_counts(),
+        vec![6, 6, 6, 6, 6, 6, 6, 6, 9],
+        "the case's starting shape"
+    );
+    let mut coalesce = |v: &mut Virtualizer, index: usize, case: &str, leaves: Vec<usize>| {
+        extents[index] = extents[index - 1];
+        let _ = v.set_measured(index, extents[index], (0, 0.0));
+        assert_eq!(v.tree.leaf_run_counts(), leaves, "{case}");
+        v.tree
+            .check_invariants()
+            .unwrap_or_else(|e| panic!("{case}: {e}"));
+        for (i, &extent) in extents.iter().enumerate() {
+            assert_eq!(v.extent_of(i), Some(measured(extent)), "{case}: item {i}");
+        }
+        assert!(approx(
+            v.total_extent().value(),
+            extents.iter().sum::<f64>()
+        ));
+    };
+
+    // Items 18 to 23 are the fourth leaf; both its neighbours are at `MIN`,
+    // so it merges into its left one.
+    coalesce(&mut v, 19, "merge", vec![6, 6, 11, 6, 6, 6, 6, 9]);
+    // Items 24 to 29 are now the fourth leaf; its left neighbour holds
+    // eleven runs and lends one.
+    coalesce(
+        &mut v,
+        25,
+        "borrow from the left",
+        vec![6, 6, 10, 6, 6, 6, 6, 9],
+    );
+    // Items 42 to 47 are the seventh leaf; its left neighbour is at `MIN`,
+    // its right one holds nine and lends one.
+    coalesce(
+        &mut v,
+        43,
+        "borrow from the right",
+        vec![6, 6, 10, 6, 6, 6, 6, 8],
+    );
+}
 
 // ============================================================================
 // invalidate_from
@@ -146,6 +396,25 @@ mod prop {
             }
         }
 
+        fn splice(&mut self, at: usize, removed: usize, inserted: usize) {
+            let est = self.default_estimate;
+            let end = at + removed.min(self.items.len() - at);
+            self.items.splice(
+                at..end,
+                std::iter::repeat_n(ItemExtent::Unmeasured { hint: est }, inserted),
+            );
+        }
+
+        fn measured_mean(&self) -> Option<f64> {
+            let measured: Vec<f64> = self
+                .items
+                .iter()
+                .filter(|i| i.is_measured())
+                .map(ItemExtent::extent)
+                .collect();
+            (!measured.is_empty()).then(|| measured.iter().sum::<f64>() / measured.len() as f64)
+        }
+
         fn total(&self) -> f64 {
             self.items.iter().map(ItemExtent::extent).sum()
         }
@@ -188,8 +457,22 @@ mod prop {
     #[derive(Debug, Clone)]
     enum Op {
         SetCount(usize),
-        SetMeasured { index: usize, extent: f64 },
+        SetMeasured {
+            index: usize,
+            extent: f64,
+        },
         InvalidateFrom(usize),
+        Splice {
+            at: usize,
+            removed: usize,
+            inserted: usize,
+            /// The caller's anchor index, taken modulo two past the length,
+            /// so it is sometimes out of range.
+            anchor: usize,
+        },
+        /// Stores an anchor through `scroll_to_item`, the one a splice keeps
+        /// when the caller's is out of range.
+        ScrollTo(usize),
     }
 
     fn op_strategy() -> impl Strategy<Value = Op> {
@@ -198,6 +481,22 @@ mod prop {
             (0usize..200, extent_in(0.1, 100.0))
                 .prop_map(|(index, extent)| Op::SetMeasured { index, extent }),
             (0usize..200).prop_map(Op::InvalidateFrom),
+        ]
+    }
+
+    /// The ops of [`op_strategy`] with splices and anchor moves among them.
+    fn splice_op_strategy() -> impl Strategy<Value = Op> {
+        // Small edits and edits that span many leaves; the truncating ops of
+        // `op_strategy` are rare, so the trees stay deep.
+        let span = || prop_oneof![0usize..8, 0usize..600];
+        prop_oneof![
+            6 => (0usize..4000, span(), span(), 0usize..4000).prop_map(
+                |(at, removed, inserted, anchor)| Op::Splice { at, removed, inserted, anchor }
+            ),
+            2 => (0usize..4000).prop_map(Op::ScrollTo),
+            3 => (0usize..4000, extent_in(0.1, 100.0))
+                .prop_map(|(index, extent)| Op::SetMeasured { index, extent }),
+            1 => op_strategy(),
         ]
     }
 
@@ -223,7 +522,48 @@ mod prop {
                 v.invalidate_from(i);
                 oracle.invalidate_from(i);
             }
+            Op::Splice { .. } => {
+                unreachable!("splice_matches_the_item_wise_model applies its splices itself")
+            }
+            Op::ScrollTo(index) => {
+                if !oracle.items.is_empty() {
+                    let _ = v.scroll_to_item(index % oracle.items.len(), 0.0, 100.0);
+                }
+            }
         }
+    }
+
+    /// Where the item-wise model puts `anchor` after
+    /// `oracle.splice(at, removed, inserted)`, and the correction it expects:
+    /// `None` where none may be returned, else the change of the anchored
+    /// position, `offset_of(landed.0) + landed.1` after the edit less
+    /// `offset_of(anchor.0) + anchor.1` before it. `before` is the model's
+    /// length and the anchor item's offset before the edit; `caller_in_range`
+    /// whether `anchor` is the caller's own rather than the stored one.
+    fn spliced_anchor(
+        oracle: &Oracle,
+        before: (usize, f64),
+        anchor: (usize, f64),
+        caller_in_range: bool,
+        (at, removed, inserted): (usize, usize, usize),
+    ) -> ((usize, f64), Option<f64>) {
+        let (len, offset_before) = before;
+        if len == 0 || anchor.0 < at {
+            return (anchor, None);
+        }
+        let removed = removed.min(len - at);
+        let new_len = oracle.items.len();
+        let landed = if anchor.0 >= at + removed {
+            (anchor.0 - removed + inserted, anchor.1)
+        } else if at < new_len {
+            (at, 0.0)
+        } else {
+            (new_len.saturating_sub(1), 0.0)
+        };
+        let delta = oracle.offset_of(landed.0) + landed.1 - (offset_before + anchor.1);
+        // A removal that begins at the anchor's leading edge moves nothing.
+        let moved = !(anchor.0 == at && anchor.1 == 0.0 && at < new_len);
+        (landed, (caller_in_range && moved).then_some(delta))
     }
 
     proptest! {
@@ -319,7 +659,139 @@ mod prop {
                 }
             }
         }
+    }
 
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        /// `splice` against `Vec::splice` on the item-wise model, over trees
+        /// of up to 2000 distinct runs (four levels), so the cuts and joins
+        /// meet subtrees of every height: the items, their extents read back
+        /// exactly, the offsets, the measured tally and its mean, the tree's
+        /// balance, and the anchor with its correction.
+        #[test]
+        fn splice_matches_the_item_wise_model(
+            measured_head in proptest::collection::vec(extent_in(0.1, 100.0), 0..2000),
+            unmeasured_tail in 0usize..60,
+            default_estimate in extent_in(0.5, 50.0),
+            ops in proptest::collection::vec(splice_op_strategy(), 0..80),
+        ) {
+            let count = measured_head.len() + unmeasured_tail;
+            let mut v = Virtualizer::new(count, default_estimate);
+            let mut oracle = Oracle::new(count, default_estimate);
+            for (i, &extent) in measured_head.iter().enumerate() {
+                let _ = v.set_measured(i, extent, (0, 0.0));
+                oracle.set_measured(i, extent);
+            }
+
+            for op in &ops {
+                if let Op::Splice { at, removed, inserted, anchor } = *op {
+                    let len = oracle.items.len();
+                    let at = at % (len + 1);
+                    // An index past the end hands the splice an anchor it
+                    // must ignore in favour of the stored one.
+                    let caller = (anchor % (len + 2), 2.5);
+                    let caller_in_range = caller.0 < len;
+                    let anchor = if caller_in_range { caller } else { v.anchor_item() };
+                    let offset_before = if anchor.0 < len { oracle.offset_of(anchor.0) } else { 0.0 };
+                    let seams_before = v.tree.seams();
+                    let result = v
+                        .splice(at, removed, inserted, caller)
+                        .expect("`at` is taken modulo one past the length");
+                    oracle.splice(at, removed, inserted);
+
+                    let (expected_anchor, expected_delta) = spliced_anchor(
+                        &oracle,
+                        (len, offset_before),
+                        anchor,
+                        caller_in_range,
+                        (at, removed, inserted),
+                    );
+                    prop_assert_eq!(result.anchor, expected_anchor);
+                    prop_assert_eq!(v.anchor_item(), expected_anchor);
+                    match expected_delta {
+                        None => prop_assert_eq!(
+                            result.correction, None,
+                            "splice({}, {}, {}) corrected where nothing above the anchor moved",
+                            at, removed, inserted
+                        ),
+                        Some(expected) => {
+                            let delta = result.correction.map_or(0.0, |c| c.delta);
+                            prop_assert!(
+                                approx_sum(delta, expected),
+                                "splice({}, {}, {}) corrected {} where the model moved the anchor by {}",
+                                at, removed, inserted, delta, expected
+                            );
+                        }
+                    }
+                    prop_assert!(
+                        v.tree.seams() <= seams_before,
+                        "splice({}, {}, {}) left equal runs side by side: {} seams, {} before",
+                        at, removed, inserted, v.tree.seams(), seams_before
+                    );
+                } else {
+                    apply(op, &mut v, &mut oracle);
+                }
+                assert_matches_model(&v, &oracle)?;
+            }
+
+            for (i, item) in oracle.items.iter().enumerate() {
+                prop_assert_eq!(v.extent_of(i), Some(*item), "item {}", i);
+            }
+            prop_assert_eq!(v.extent_of(oracle.items.len()), None);
+            for i in 0..=v.len() {
+                prop_assert!(
+                    approx_sum(v.offset_of(i), oracle.offset_of(i)),
+                    "offset_of({}) {} != oracle {}", i, v.offset_of(i), oracle.offset_of(i)
+                );
+            }
+        }
+    }
+
+    /// The per-op checks of `splice_matches_the_item_wise_model`: count,
+    /// balance, total, the measured tally, its tag and its mean.
+    fn assert_matches_model(v: &Virtualizer, oracle: &Oracle) -> Result<(), TestCaseError> {
+        prop_assert_eq!(v.len(), oracle.items.len());
+        v.tree
+            .check_invariants()
+            .map_err(|e| TestCaseError::fail(format!("tree invariant: {e}")))?;
+        prop_assert!(
+            v.tree.depth() <= depth_bound(v.len()),
+            "depth {} exceeds log-bound {} for n={}",
+            v.tree.depth(),
+            depth_bound(v.len()),
+            v.len()
+        );
+        prop_assert!(
+            approx_sum(v.total_extent().value(), oracle.total()),
+            "total {} != oracle {}",
+            v.total_extent().value(),
+            oracle.total()
+        );
+        prop_assert_eq!(v.measured_count(), oracle.measured_count());
+        match (v.total_extent(), v.len() == v.measured_count()) {
+            (Extent::Exact(_), true) | (Extent::Estimated(_), false) => {}
+            (total, all_measured) => {
+                return Err(TestCaseError::fail(format!(
+                    "{total:?} with every item measured: {all_measured}"
+                )));
+            }
+        }
+        match (v.measured_mean(), oracle.measured_mean()) {
+            (None, None) => {}
+            (Some(mean), Some(expected)) => prop_assert!(
+                approx_sum(mean, expected),
+                "measured mean {} != oracle {}",
+                mean,
+                expected
+            ),
+            (mean, expected) => {
+                return Err(TestCaseError::fail(format!(
+                    "measured mean {mean:?} != oracle {expected:?}"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// A provably-safe upper bound on the depth of the balanced B-tree holding

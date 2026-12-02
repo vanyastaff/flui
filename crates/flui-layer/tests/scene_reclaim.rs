@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use flui_foundation::RenderId;
 use flui_foundation::SurfaceGeneration;
-use flui_foundation::geometry::{Matrix4, Offset, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, Rect};
 use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 use flui_layer::Effect;
 use flui_layer::{
@@ -273,16 +273,28 @@ fn repaint_root(
     owner: &mut SceneOwner,
     width: f64,
 ) -> (Arc<Chunk>, DisplayList, Arc<BoundaryContent>) {
+    repaint_root_with(owner, 0, &[width])
+}
+
+/// [`repaint_root`] with a run that is the `ordinal`th of its owner and draws
+/// one rect per width, each at the origin.
+fn repaint_root_with(
+    owner: &mut SceneOwner,
+    ordinal: u32,
+    widths: &[f64],
+) -> (Arc<Chunk>, DisplayList, Arc<BoundaryContent>) {
     let mut writer = owner.writer();
     let root = writer.current().root();
     let version = writer.next_content_version().expect("a version");
     let mut canvas = Canvas::new();
-    canvas.draw_rect(
-        Rect::from_xywh(0.0, 0.0, width, 10.0),
-        &Paint::fill(Color::RED),
-    );
+    for &width in widths {
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, width, 10.0),
+            &Paint::fill(Color::RED),
+        );
+    }
     let mut commands = canvas.take_recording();
-    let chunk = writer.chunk(RenderId::new(1), 0, version, &mut commands);
+    let chunk = writer.chunk(RenderId::new(1), ordinal, version, &mut commands);
     let mut content = writer.content_builder();
     content.chunk(Arc::clone(&chunk));
     let content = content.finish_shared();
@@ -340,6 +352,43 @@ fn a_repaint_records_into_the_chunks_the_owner_reclaimed() {
                 "the reclaimed chunk's emptied buffer comes back for the canvas"
             );
         }
+    }
+}
+
+/// A reclaimed chunk is written again as the run the next repaint names, its
+/// owner's ordinal included, and the owner keeps a chunk whose buffer holds
+/// room for at most 256 commands: a run of 256 rects leaves a chunk that is
+/// written again, one of 257 a chunk whose buffer goes.
+#[test]
+fn a_reclaimed_chunk_is_written_as_the_next_run_and_kept_up_to_its_room() {
+    for (rects, kept) in [(256, true), (257, false)] {
+        let mut owner = SceneOwner::new();
+        let (first, _, _) = repaint_root_with(&mut owner, 0, &vec![10.0; rects]);
+        let room = first.commands().room();
+        assert_eq!(
+            room > 256,
+            !kept,
+            "{rects} rects: the first run's buffer holds room for {room} commands"
+        );
+        drop(first);
+        drop(repaint_root(&mut owner, 20.0));
+        show(&mut owner);
+        let (third, left, _) = repaint_root_with(&mut owner, 7, &[30.0]);
+        assert_eq!(
+            (third.owner(), third.ordinal()),
+            (RenderId::new(1), 7),
+            "{rects} rects: the chunk is the run the repaint names"
+        );
+        assert_eq!(
+            third.bounds(),
+            Bounds::Finite(Rect::from_xywh(0.0, 0.0, 30.0, 10.0)),
+            "{rects} rects: the chunk holds the new run"
+        );
+        assert_eq!(
+            left.room(),
+            if kept { room } else { 0 },
+            "{rects} rects: the canvas gets the reclaimed chunk's emptied buffer only when it was kept"
+        );
     }
 }
 
@@ -629,4 +678,59 @@ fn a_heavy_content_lets_its_layer_room_go() {
             );
         }
     }
+}
+
+/// Runs the boundary paints before its region in
+/// [`a_version_finds_a_region_past_many_runs_without_allocating`]: a lookup
+/// that kept a point for each entry, runs included, would outgrow the 32 it
+/// holds inline and allocate.
+const RUNS_BEFORE_REGION: usize = 2_000;
+
+/// Reading a region off a version walks the content's effects and slots and
+/// none of its chunks, so a boundary that painted thousands of runs answers
+/// without asking anything of the heap: the runtime reads the system chrome's
+/// style this way on every frame it presents.
+#[test]
+fn a_version_finds_a_region_past_many_runs_without_allocating() {
+    assert!(
+        CountingAllocator::is_installed(),
+        "the layer contracts count allocations"
+    );
+    let mut owner = SceneOwner::new();
+    let mut writer = owner.writer();
+    let root = writer.current().root();
+    let version = writer.next_content_version().expect("a version");
+    let mut content = BoundaryContent::builder();
+    for run in 0..RUNS_BEFORE_REGION {
+        content.chunk(chunk(run + 1, version));
+    }
+    content.push_effect(
+        Effect::from(AnnotatedRegionLayer::new(
+            Rect::from_xywh(0.0, 0.0, 10.0, 10.0),
+            Arc::new(7_u32),
+        )),
+        RenderId::new(RUNS_BEFORE_REGION + 1),
+        0,
+    );
+    content.chunk(chunk(RUNS_BEFORE_REGION + 1, version));
+    content.pop_effect();
+    writer.push(SceneOp::Publish {
+        node: root,
+        content: Arc::new(content.finish()),
+    });
+    drop(owner.apply(SURFACE).expect("the frame applies"));
+    let shown = owner.current();
+
+    let (heap, found) = HeapCounts::during(|| {
+        (
+            shown.find_annotation::<u32>(Point::new(5.0, 5.0)),
+            shown.find_annotation::<u32>(Point::new(50.0, 5.0)),
+        )
+    });
+    assert_eq!(
+        (found.0.as_deref(), found.1.as_deref()),
+        (Some(&7), None),
+        "the region answers inside its bounds and nowhere else"
+    );
+    assert_eq!(heap.allocations, 0, "{heap:?}");
 }

@@ -14,12 +14,19 @@
 //! regardless of who depends on what, so it reports the same count for a
 //! dependent and a non-dependent child. It looked convincing -- red exactly
 //! like the defect -- and applying the fix did not turn it green.
+//!
+//! The scenario tester reads no element's dependents, so the tests that count
+//! them stay on the `lay_out` harness until a frame read does; the rest run on
+//! the scenario tester.
 
-use crate::common::{lay_out, tight};
+use crate::common::{boxes_under_fixture, lay_out, tight};
 use flui_foundation::TextDirection;
+use flui_foundation::geometry::Size;
 use flui_objects::CrossAxisAlignment;
 use flui_painting::{Alignment, AlignmentDirectional};
 use flui_rendering::constraints::AxisDirection;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Tester, find};
 use flui_widgets::{Align, Column, Directionality, SizedBox, Stack, Viewport};
 
 /// Dependents of the ambient `Directionality` for a `Column` with `cross`.
@@ -181,10 +188,10 @@ fn probe() -> (
 /// `Ltr`) and then the real one.
 pub(crate) fn a_swapped_render_view_reconfigures_once_with_its_inherited_data() {
     let (view, log, _fail) = probe();
-    let mut laid = lay_out(
-        Directionality::new(TextDirection::Rtl, view.clone()),
-        tight(200.0, 200.0),
-    );
+    let mut t = Tester::mount(in_space(Directionality::new(
+        TextDirection::Rtl,
+        view.clone(),
+    )));
     assert_eq!(
         *log.borrow(),
         [Some(TextDirection::Rtl)],
@@ -192,12 +199,25 @@ pub(crate) fn a_swapped_render_view_reconfigures_once_with_its_inherited_data() 
     );
 
     log.borrow_mut().clear();
-    laid.pump_widget(Directionality::new(TextDirection::Rtl, view));
+    t.replace_root(in_space(Directionality::new(TextDirection::Rtl, view)));
     assert_eq!(
         *log.borrow(),
         [Some(TextDirection::Rtl)],
         "a view swap runs update_render_object once, with the tree in reach"
     );
+    t.finish();
+}
+
+/// `view` in the 200×200 space these tests lay out in.
+fn in_space(view: impl flui_view::IntoView) -> Constrain {
+    Constrain::tight(Size::new(200.0, 200.0)).child(view)
+}
+
+/// Whether the window shows an error view.
+fn shows_an_error_view(t: &mut Tester) -> bool {
+    !t.frame()
+        .render_all::<flui_objects::RenderErrorBox>()
+        .is_empty()
 }
 
 /// A render view whose `update_render_object` panics on a dependency rebuild is
@@ -211,32 +231,36 @@ pub(crate) fn a_render_update_panic_on_a_dependency_rebuild_shows_the_error_view
     let preserved = |view: &DirectionProbe| StaticChild {
         inner: view.clone().boxed(),
     };
-    let mut laid = lay_out(
-        Directionality::new(TextDirection::Ltr, preserved(&view)),
-        tight(200.0, 200.0),
-    );
-    assert!(laid.try_find_by_render_type("RenderErrorBox").is_none());
+    let mut t = Tester::mount(in_space(Directionality::new(
+        TextDirection::Ltr,
+        preserved(&view),
+    )));
+    assert!(!shows_an_error_view(&mut t));
 
     fail.set(true);
-    laid.pump_widget(Directionality::new(TextDirection::Rtl, preserved(&view)));
+    t.replace_root(in_space(Directionality::new(
+        TextDirection::Rtl,
+        preserved(&view),
+    )));
     assert_eq!(
         log.borrow().last(),
         Some(&Some(TextDirection::Rtl)),
         "the direction change reached the preserved probe as a dependency rebuild"
     );
     assert!(
-        laid.try_find_by_render_type("RenderErrorBox").is_some(),
+        shows_an_error_view(&mut t),
         "the panicking render view is replaced by the error view"
     );
 
     fail.set(false);
-    laid.pump();
-    laid.pump_widget(Directionality::new(TextDirection::Rtl, view));
+    t.pump();
+    t.replace_root(in_space(Directionality::new(TextDirection::Rtl, view)));
     assert!(
-        laid.try_find_by_render_type("RenderErrorBox").is_none(),
+        !shows_an_error_view(&mut t),
         "the next frame mounts the fixed view in the error view's place"
     );
     assert_eq!(log.borrow().last(), Some(&Some(TextDirection::Rtl)));
+    t.finish();
 }
 
 /// Flipping the ambient direction above a preserved `Row`, `Align` and `Table` reaches
@@ -264,41 +288,68 @@ pub(crate) fn a_direction_flip_reconfigures_preserved_render_objects_in_place() 
         .boxed(),
     };
 
-    for (name, view, ltr_x, rtl_x, render_type) in [
-        ("Row", row().boxed(), 0.0, 150.0, "RenderFlex"),
-        ("Align", align().boxed(), 0.0, 160.0, "RenderAlign"),
-        ("Table", table().boxed(), 0.0, 100.0, "RenderTable"),
-    ] {
-        let mut laid = lay_out(
-            Directionality::new(TextDirection::Ltr, view.clone()),
-            tight(200.0, 200.0),
-        );
-        let object = laid.find_by_render_type(render_type);
-        let first_child_x = |laid: &crate::common::LaidOut| {
-            let object = laid.find_by_render_type(render_type);
-            laid.offset(laid.children(object)[0]).dx
-        };
+    // The render object a row lays out, read by its type.
+    type Parent = fn(&mut Tester) -> flui_foundation::RenderId;
+    let parent: [Parent; 3] = [
+        |t| {
+            t.frame()
+                .only::<flui_objects::RenderFlex>()
+                .expect("one row")
+                .render
+        },
+        |t| {
+            t.frame()
+                .only::<flui_objects::RenderAlign>()
+                .expect("one align")
+                .render
+        },
+        |t| {
+            t.frame()
+                .only::<flui_objects::RenderTable>()
+                .expect("one table")
+                .render
+        },
+    ];
+    // The first child's box comes first under the fixture's, in tree order.
+    let first_child_x = |t: &mut Tester| boxes_under_fixture(t)[0].offset.dx;
+    for ((name, view, ltr_x, rtl_x), parent) in [
+        ("Row", row().boxed(), 0.0, 150.0),
+        ("Align", align().boxed(), 0.0, 160.0),
+        ("Table", table().boxed(), 0.0, 100.0),
+    ]
+    .into_iter()
+    .zip(parent)
+    {
+        let mut t = Tester::mount(in_space(Directionality::new(
+            TextDirection::Ltr,
+            view.clone(),
+        )));
+        let object = parent(&mut t);
         assert_eq!(
-            first_child_x(&laid),
+            first_child_x(&mut t),
             ltr_x,
             "{name}: Ltr starts at the left"
         );
 
-        laid.pump_widget(Directionality::new(TextDirection::Rtl, view.clone()));
+        t.replace_root(in_space(Directionality::new(
+            TextDirection::Rtl,
+            view.clone(),
+        )));
         assert_eq!(
-            laid.find_by_render_type(render_type),
+            parent(&mut t),
             object,
             "{name}: the render object is preserved, not remounted"
         );
         assert_eq!(
-            first_child_x(&laid),
+            first_child_x(&mut t),
             rtl_x,
             "{name}: Rtl starts at the right"
         );
 
-        laid.pump_widget(Directionality::new(TextDirection::Ltr, view));
-        assert_eq!(laid.find_by_render_type(render_type), object);
-        assert_eq!(first_child_x(&laid), ltr_x, "{name}: back to Ltr");
+        t.replace_root(in_space(Directionality::new(TextDirection::Ltr, view)));
+        assert_eq!(parent(&mut t), object);
+        assert_eq!(first_child_x(&mut t), ltr_x, "{name}: back to Ltr");
+        t.finish();
     }
 }
 
@@ -509,30 +560,18 @@ pub(crate) fn a_fitted_child_moved_by_a_direction_flip_moves_its_semantics() {
         }
         .boxed()
     };
-    let mut laid = lay_out(
-        Directionality::new(TextDirection::Ltr, fitted()),
-        tight(200.0, 200.0),
-    );
-    laid.enable_semantics();
-    laid.tick();
-    let left = |laid: &crate::common::LaidOut| {
-        let tree = laid.a11y_tree().expect("semantics enabled");
-        let node = tree
-            .find_by_label("fitted")
-            .expect("the fitted child is published");
-        tree.window_bounds(&node).expect("the node has bounds").x0
-    };
+    let mut t = Tester::mount(in_space(Directionality::new(TextDirection::Ltr, fitted())));
     assert_eq!(
-        left(&laid),
+        t.rect(&find::text("fitted")).x,
         0.0,
         "LTR: the child's node is at the left edge"
     );
 
-    laid.pump_widget(Directionality::new(TextDirection::Rtl, fitted()));
-    laid.tick();
+    t.replace_root(in_space(Directionality::new(TextDirection::Rtl, fitted())));
     assert_eq!(
-        left(&laid),
+        t.rect(&find::text("fitted")).x,
         160.0,
         "RTL: the child's node moved to the right edge"
     );
+    t.finish();
 }

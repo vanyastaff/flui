@@ -39,8 +39,8 @@ holds:
 | What an application's entry hands the loop is more than a root: capability providers keyed by `TypeId`, plugins, handlers, services, an exit policy and a main-window factory, from which the loop builds state of its own once per run | `Application` in `crates/flui-app/src/app/launch.rs`; `crates/flui-app/src/app/runtime.rs`; `crates/flui-app/src/app/runner/main_window.rs` |
 | `Application::run` starts and drives the platform loop and returns when the run ends; only Android hands something into a run already going | ADR-0326; `hand_android_entry` in `crates/flui-app/src/app/runner/mod.rs` |
 | A UI runtime owns its text context and font collection, and its id is a generational key | `crates/flui-runtime/src/ui_runtime/construct.rs`; `UiRuntimeId` in `crates/flui-foundation/src/id.rs` |
-| An edit that cannot keep `State` replaces the process: every edit in a project from `flui create`, and an edit to the types crate of one from `flui create --hot-reload`. The tool builds beside the running process and replaces it once the build succeeds; the process runs from a staged copy of its executable, so it keeps running through the build on Windows too, which refuses to overwrite a running executable | [`docs/hot-reload.md`](../hot-reload.md); `on_change` of the process strategy in `crates/flui-cli/src/commands/run/process_restart.rs` |
-| A process restart after a one-line edit takes about 2.9 s, of which about 0.25 s is the start to the first frame and the rest is the build; a worker reload takes 1.5–2.0 s | run of 2026-11-23, generated counter, Linux x86_64, 4 cores |
+| An edit that cannot keep `State` replaces the process: every edit in a run that loads no images, and an edit an image cannot apply (ADR-0394). The tool builds beside the running process and replaces it once the build succeeds; the process runs from a staged copy of its executable, so it keeps running through the build on Windows too, which refuses to overwrite a running executable | [`docs/hot-reload.md`](../hot-reload.md); `on_change` of the process strategy in `crates/flui-cli/src/commands/run/process_restart.rs` |
+| A process restart after a one-line edit takes about 2.9 s, of which about 0.25 s is the start to the first frame and the rest is the build | run of 2026-11-23, generated counter, Linux x86_64, 4 cores |
 | Between two builds of one crate with the same `-C metadata`, a type's `TypeId` is unchanged when a field's type changes and when an `async` block keeps more across an `.await`, while its size changes | run of 2026-11-23, rustc 1.100.0 |
 | Flutter keeps `State` across a hot reload and rebuilds every element without running `main`; a hot restart ends the isolates of the running program and runs `main` again in a new isolate, in the same engine and window | Sources |
 
@@ -129,9 +129,7 @@ process. The mechanism tells the tool which crates those are.
   process that replaces the running one, so the running process never loads a build made against
   other dependencies.
 - A mechanism that cannot restart in the process takes a process restart where the table says
-  Restart, and the tool applies it. The worker path is one: its `State` types are linked into the
-  host. An edit that changes the shape of its worker crate therefore replaces the process, where
-  today it reloads with nothing guarding the element that an older worker built.
+  Restart, and the tool applies it.
 - The supervisor replaces the process only after the new build succeeds, so a build error leaves
   the old window on screen at every tier. A process runs from copies of its executable and
   libraries staged under content-addressed names, so a build never writes a file the running
@@ -183,12 +181,6 @@ pub trait DevReloadHook: 'static {
 
     /// What the loop did with a version, after the turn that applied it.
     fn applied(&mut self, outcome: &ReloadOutcome<'_>) {}
-
-    /// At the same boundary, after `poll`: whether the code already loaded asked every UI
-    /// runtime to rebuild (a worker's own request). The loop reassembles each UI runtime once,
-    /// outside the record, and reports no outcome; as Flutter's `ext.flutter.reassemble`, it
-    /// delivers no code.
-    fn reassemble_requested(&mut self) -> bool { false }
 }
 
 #[derive(Debug)]
@@ -254,7 +246,7 @@ pub enum RestartFailure<'a> {
   that needs one (an image it cannot load) says so to its tool on its own channel and reports
   `Unchanged`. A hook mints no version.
 - **The outcome is the report's source.** The host calls `applied` once per UI runtime that
-  reassembled and once per restart, succeeded or failed. A panic in `poll`, `reassemble_requested`
+  reassembled and once per restart, succeeded or failed. A panic in `poll`
   or `applied` retires the hook as ADR-0311 §5 says. A panic in `run_entry` is the application's entry panicking: it fails
   that restart and the hook stays.
 - **A mechanism may add ways for a reassemble to stop.** A mechanism whose record lets an element
@@ -382,7 +374,6 @@ says so. Which hosts have a mechanism is the mechanism's record and
   whose size changed.
 - Bad, because a restart builds the UI runtimes again: their element, render and semantics trees
   and their caches start empty.
-- Bad, because the worker path restarts the process on an edit that today reloads.
 - Bad, because the entry runs again in the same process, where Flutter gives `main` a new isolate:
   an entry that sets a process-wide value a second time (a global log subscriber) fails every
   restart, and each of its Restart-tier edits costs a process restart.
@@ -401,7 +392,6 @@ scripted hook from the testing kit. They replace ADR-0311's
 |---|---|
 | §2 placement by shape | `flui-cli` table test `an_edit_is_placed_by_its_shape`: a body edit, a field added, a field's type changed, a doc comment, a `const fn` body, an `async fn` body, an `async` block in a body, an item declared inside a body, an item macro, a body macro with and without an item keyword, a file the build read and the tool does not parse, a manifest, the lock file, a build script, a crate that is not reloadable, the author's two requests, and sources that do not build |
 | §2 versions | `flui-cli`: `a_restart_tier_build_gets_a_new_layout_and_a_reassemble_keeps_it`, `a_process_restart_build_is_staged_only_for_the_next_process` |
-| §2 the worker path restarts the process on a changed worker shape | `flui-cli`: `a_changed_worker_shape_restarts_the_process` |
 | §2 the old process runs until the build succeeds, from staged copies | `flui-cli`: `a_restart_replaces_the_running_build_only_with_one_that_succeeded`, `an_agent_reloads_the_app_through_the_run_that_started_it` (a restart whose build failed leaves the app running), `a_process_runs_from_staged_copies` and `a_run_never_removes_the_copies_of_another_run` |
 | §3 the tier is derived per UI runtime | `flui-app`: `a_window_that_draws_late_reassembles_to_the_latest_revision`, `a_changed_layout_restarts_and_a_later_body_edit_reassembles`, `two_versions_before_a_boundary_apply_once`, `a_version_reported_twice_changes_nothing`, `a_restart_tier_save_then_a_body_save_restart_once` |
 | §3 where the loop polls | `flui-app`: `an_idle_loop_restarts_on_the_wake_that_reported_the_version`, `a_loop_without_a_ui_runtime_polls_on_the_wake` |

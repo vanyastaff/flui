@@ -22,6 +22,7 @@ use flui_view::{BoxedView, IntoView, ViewExt as _};
 
 use super::clock::{Advanced, VirtualClock};
 use super::report::{TestReport, write_report};
+use super::residue::TreeCounts;
 use super::root::RootSlot;
 use super::target::sealed::Ends;
 use super::window::{TestWindow, WindowStorage};
@@ -371,6 +372,12 @@ impl<S> Headless<S> {
                     unsettled.causes(),
                 )));
             }
+            if let Some(reason) = TreeCounts::of(host).residue() {
+                unpassed.extend(UnpassedCheck::try_from_check(Check::new(
+                    "left_behind",
+                    Outcome::Failed { reason },
+                )));
+            }
         }
         first
     }
@@ -551,6 +558,15 @@ impl Connection for Headless<Observed> {
         let agent = self.attached.agent.take();
         self.conclude(first, agent, unpassed)
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_frame_capture(
+        &mut self,
+        step: u64,
+        directory: &std::path::Path,
+    ) -> flui_protocol::client::FrameCaptureWrite {
+        self.write_capture(step, directory)
+    }
 }
 
 impl Ends for Headless<Unobserved> {
@@ -633,6 +649,15 @@ impl Ends for Headless<Unobserved> {
          `Tester::frame`)"
             .to_owned()
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_capture(
+        &mut self,
+        step: u64,
+        directory: &std::path::Path,
+    ) -> flui_protocol::client::FrameCaptureWrite {
+        Headless::write_capture(self, step, directory)
+    }
 }
 
 impl<S> VirtualClock for Headless<S> {
@@ -649,5 +674,67 @@ impl<S> VirtualClock for Headless<S> {
         }
         let frames = host.sink().submits().saturating_sub(before);
         Ok(Advanced { frames })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flui_protocol::report::Outcome;
+    use flui_widgets::Text;
+
+    use super::super::tester::Tester;
+    use super::super::window::TestWindow;
+    use super::Headless;
+
+    /// A render object the unmounted root did not take with it fails the end's `left_behind`
+    /// check, named by the tree that holds it.
+    #[test]
+    fn a_node_the_unmount_left_in_a_tree_fails_the_end() {
+        let connection = Headless::mount(Text::new("Shown"), &TestWindow::default());
+        let window = connection.window_id();
+        let pipeline = connection
+            .host
+            .as_ref()
+            .and_then(|host| host.ui_runtime().widgets().pipeline_owner())
+            .expect("a mounted window has a pipeline");
+        pipeline.with_mut(|owner| {
+            owner.insert(Box::new(flui_objects::RenderSizedBox::new(
+                Some(1.0),
+                Some(1.0),
+            )));
+        });
+        let report = Tester::over(connection, window)
+            .try_finish()
+            .expect_err("the stray render object fails the end");
+        let reasons: Vec<&str> = report
+            .unpassed
+            .iter()
+            .map(flui_protocol::report::UnpassedCheck::check)
+            .filter(|check| check.name == "left_behind")
+            .filter_map(|check| match &check.outcome {
+                Outcome::Failed { reason } => Some(reason.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            ["the window's trees hold nodes once the root is unmounted: render objects 1"],
+            "{report:?}"
+        );
+    }
+
+    /// The counts read each of the window's three trees: a mounted window holds nodes in all.
+    #[test]
+    fn a_mounted_window_counts_nodes_in_each_tree() {
+        let connection = Headless::mount(Text::new("Shown"), &TestWindow::default());
+        let host = connection
+            .host
+            .as_ref()
+            .expect("a mounted window has a host");
+        let counts = crate::scenario::residue::TreeCounts::of(host);
+        assert!(
+            counts.elements > 0 && counts.render_objects > 0 && counts.semantics_nodes > 0,
+            "{counts:?}"
+        );
     }
 }

@@ -1086,12 +1086,11 @@ impl SceneWriter<'_> {
         version: ContentVersion,
         commands: &mut DisplayList,
     ) -> Arc<Chunk> {
-        if let Some(mut spare) = self.owner.spare_chunks.pop() {
-            let refilled = Arc::get_mut(&mut spare)
-                .and_then(|held| held.refill(owner, ordinal, version, commands));
-            if refilled.is_some() {
-                return spare;
-            }
+        if let Some(mut spare) = self.owner.spare_chunks.pop()
+            && let Some(held) = Arc::get_mut(&mut spare)
+        {
+            held.refill(owner, ordinal, version, commands);
+            return spare;
         }
         Arc::new(Chunk::new(
             owner,

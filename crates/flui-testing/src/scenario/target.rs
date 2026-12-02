@@ -48,6 +48,15 @@ pub(super) mod sealed {
         fn end(&mut self, checks: &EndChecks) -> Vec<UnpassedCheck>;
         /// The window's outline a diagnosis shows, cut to its first lines.
         fn outline(&mut self, window: WindowId) -> String;
+        /// Write the window's frame capture to `directory`, its header naming `step`, as
+        /// [`Connection::write_frame_capture`](flui_protocol::client::Connection::write_frame_capture)
+        /// does (ADR-0406 §2).
+        #[cfg(not(target_arch = "wasm32"))]
+        fn write_capture(
+            &mut self,
+            step: u64,
+            directory: &std::path::Path,
+        ) -> flui_protocol::client::FrameCaptureWrite;
     }
 }
 
@@ -87,5 +96,14 @@ impl<C: Connection> sealed::Ends for C {
             Ok(tree) => super::tester::excerpt(&tree),
             Err(error) => format!("(the semantics tree could not be read: {error})"),
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_capture(
+        &mut self,
+        step: u64,
+        directory: &std::path::Path,
+    ) -> flui_protocol::client::FrameCaptureWrite {
+        self.write_frame_capture(step, directory)
     }
 }

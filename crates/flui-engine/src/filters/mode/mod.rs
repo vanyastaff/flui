@@ -68,7 +68,7 @@ pub(crate) fn apply_mode(
     pipeline: &ModePipeline,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
     let (vp_w, vp_h) = viewport_size;
 
@@ -130,7 +130,7 @@ pub(crate) fn apply_mode(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        bind_group.set(&mut render_pass);
+        render_pass.set_bind_group(0, bind_group.inner(), &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

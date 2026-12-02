@@ -163,8 +163,17 @@ fn dev_dylib(fixture: &Fixture, plan: &Plan) -> Result<super::DevDylib, DevDylib
     builds(fixture, |builds| builds.dev_dylib(plan))
 }
 
-/// `build` run with the fixture's builds for the host.
+/// `build` run with the fixture's builds for the host, which count no exports.
 fn builds<T>(fixture: &Fixture, build: impl FnOnce(&Builds<'_>) -> T) -> T {
+    builds_with(fixture, None, build)
+}
+
+/// [`builds`] that count the dylib's exports against `export_budget`.
+fn builds_with<T>(
+    fixture: &Fixture,
+    export_budget: Option<usize>,
+    build: impl FnOnce(&Builds<'_>) -> T,
+) -> T {
     let app = fixture.app();
     let host = rust_host_triple(&app).expect("the host");
     build(&Builds {
@@ -175,6 +184,8 @@ fn builds<T>(fixture: &Fixture, build: impl FnOnce(&Builds<'_>) -> T) -> T {
         profile: None,
         features: &[],
         env: &[],
+        export_budget,
+        recorder: None,
     })
 }
 
@@ -246,7 +257,12 @@ fn the_image_exports_its_entry_and_imports_what_the_dylib_holds() {
     let metadata = fixture.metadata();
     let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
     let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
-    let image = builds(&fixture, |builds| builds.image(&plan, &built)).expect("the image builds");
+    let units = fixture.app().join("target/units");
+    super::gather_units(&units, &built.units).expect("gather the units");
+    let image = builds(&fixture, |builds| {
+        builds.image(&plan, &built, &units, &units.join("record.json"))
+    })
+    .expect("the image builds");
     let bytes = std::fs::read(&image).expect("read the image");
     let file = object::File::parse(&*bytes).expect("the image is an object file");
     assert!(
@@ -528,5 +544,203 @@ fn the_unit_check_names_each_way_two_builds_disagree() {
         nothing.why.contains("no unit was compared"),
         "{}",
         nothing.why
+    );
+}
+
+/// ADR-0096 §4: a dylib is counted after it links where the host has a budget, and a failure no
+/// edit of the application's code can fix leaves the run on the static build: a dylib past the
+/// budget, one whose exports cannot be read, and any failure of the dylib's own build, a link
+/// past the PE export table among them, whatever line the linker's message starts with. A failure
+/// of the application's own build is a build error the next edit retries. Fails if the budget
+/// admits one export more, if the count reads nothing, if a host without a budget counts, or if a
+/// failure of either kind is read as the other.
+#[test]
+fn a_dylib_no_application_edit_fixes_leaves_the_static_build() {
+    use flui_protocol::build::{Diagnostic, Diagnostics};
+
+    assert!(super::within_export_budget(10, 10).is_ok());
+    let over = super::within_export_budget(11, 10).expect_err("one export past the budget");
+    assert!(
+        matches!(
+            over,
+            DevDylibError::Exports {
+                count: 11,
+                budget: 10
+            }
+        ),
+        "{over}"
+    );
+    assert!(over.fixed_only_by_dependencies());
+    assert!(
+        DevDylibError::UnreadableExports {
+            path: PathBuf::from("dylib"),
+            why: "truncated".to_owned(),
+        }
+        .fixed_only_by_dependencies(),
+        "an export table that cannot be read is not the application's to fix"
+    );
+    let failed = |what: &'static str, message: &str| {
+        let mut errors = Diagnostics::new();
+        errors.push(Diagnostic::new(message.to_owned(), None));
+        DevDylibError::Build { what, errors }
+    };
+    for message in [
+        "linking with `link.exe` failed: exit code: 1189",
+        "linking with `rust-lld` failed: exit code: 1",
+        "linking with `cc` failed: exit status: 1",
+    ] {
+        assert!(
+            failed(super::DYLIB_BUILD, message).fixed_only_by_dependencies(),
+            "{message}"
+        );
+        assert!(
+            !failed("application's library", message).fixed_only_by_dependencies(),
+            "the application's own build is retried by its next edit: {message}"
+        );
+    }
+
+    let fixture = Fixture::new(None);
+    let metadata = fixture.metadata();
+    let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
+    let uncounted = dev_dylib(&fixture, &plan).expect("the dylib builds");
+    assert_eq!(
+        uncounted.exports, None,
+        "a host without a budget counts nothing"
+    );
+    let counted = builds_with(&fixture, Some(usize::MAX), |builds| builds.dev_dylib(&plan))
+        .expect("the dylib builds within its budget");
+    let count = counted.exports.expect("a counted dylib");
+    assert!(count > 0, "the dylib exports what the image imports");
+    let refused = builds_with(&fixture, Some(count - 1), |builds| builds.dev_dylib(&plan))
+        .expect_err("one export past the budget");
+    assert!(
+        matches!(refused, DevDylibError::Exports { count: refused, .. } if refused == count),
+        "{refused}"
+    );
+}
+
+/// An image's build finds the dylib's units through one directory, gathered afresh for each
+/// dylib: a unit listed twice is linked once, and a unit an earlier dylib held and this one does
+/// not is gone. Fails if a stale unit stays beside its successor, or a unit is missing.
+#[test]
+fn the_units_are_gathered_afresh_into_one_directory() {
+    let root = tempfile::tempdir().expect("a directory");
+    let unit = |dir: &str, name: &str| {
+        let path = root.path().join(dir).join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent"))
+            .expect("make the unit's directory");
+        std::fs::write(&path, name).expect("write the unit");
+        path
+    };
+    let view = unit("build/flui-view/1a", "libflui_view-1a.rlib");
+    let macros = unit("build/flui-macros/2b", "flui_macros-2b.dll");
+    let units = root.path().join("units");
+    std::fs::create_dir_all(&units).expect("make the directory");
+    std::fs::write(units.join("libstale-0.rlib"), "stale").expect("write a stale unit");
+
+    super::gather_units(&units, &[view.clone(), macros.clone(), view]).expect("gather the units");
+    let mut gathered = std::fs::read_dir(&units)
+        .expect("read the units")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect::<Vec<std::ffi::OsString>>();
+    gathered.sort();
+    assert_eq!(gathered, ["flui_macros-2b.dll", "libflui_view-1a.rlib"]);
+    assert_eq!(
+        std::fs::read_to_string(units.join("libflui_view-1a.rlib")).expect("read a unit"),
+        "libflui_view-1a.rlib"
+    );
+
+    super::gather_units(&units, &[macros]).expect("gather again");
+    assert!(
+        !units.join("libflui_view-1a.rlib").exists(),
+        "a unit the next dylib does not hold is gone"
+    );
+}
+
+/// A script at `path` that runs the compile it is handed, having written `marker` to the file the
+/// recording variable names when `marker` is given.
+#[cfg(unix)]
+fn wrapper_script(path: &Path, marker: Option<&str>) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let record = marker.map_or_else(String::new, |marker| {
+        format!(
+            "printf {marker} > \"${}\"\n",
+            super::image_compile::RECORD_VARIABLE
+        )
+    });
+    std::fs::write(path, format!("#!/bin/sh\n{record}exec \"$@\"\n")).expect("the script");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+        .expect("the script runs");
+}
+
+/// ADR-0394 §1: an image's build through cargo names the recorder its rustc wrapper, with the file
+/// to record in, so the wrapper sees the image's compile; a project whose cargo configuration
+/// names a wrapper of its own keeps it, and nothing is recorded.
+#[cfg(unix)]
+#[test]
+fn an_image_build_names_the_recorder_unless_the_author_names_a_wrapper() {
+    let fixture = Fixture::new(None);
+    let metadata = fixture.metadata();
+    let plan = Plan::of(&metadata, &id(&metadata, "app")).expect("a plan");
+    let built = dev_dylib(&fixture, &plan).expect("the dylib builds");
+    let app = fixture.app();
+    let units = app.join("target/units");
+    super::gather_units(&units, &built.units).expect("gather the units");
+    let recorder = fixture.root.join("recorder");
+    wrapper_script(&recorder, Some("recorded"));
+    let host = rust_host_triple(&app).expect("the host");
+    let image = |record: &Path| {
+        Builds {
+            workspace_root: &app,
+            library_manifest: &app.join("Cargo.toml"),
+            target_directory: &app.join("target"),
+            host: &host,
+            profile: None,
+            features: &[],
+            env: &[],
+            export_budget: None,
+            recorder: Some(&recorder),
+        }
+        .image(&plan, &built, &units, record)
+        .expect("the image builds")
+    };
+
+    // A wrapper the host running the test names (an `sccache` in the environment or the user's
+    // configuration) is the author's to the build as much as one the project names.
+    let hosts_wrapper = super::image_compile::authored_wrapper(
+        |name| std::env::var_os(name),
+        &crate::build::util::cargo_config::tables_by_precedence(
+            &app,
+            crate::build::util::cargo_config::cargo_home(&app),
+        ),
+    );
+    let record = fixture.root.join("record");
+    image(&record);
+    assert_eq!(
+        std::fs::read_to_string(&record).ok().as_deref(),
+        (!hosts_wrapper).then_some("recorded"),
+        "the image's build ran the recorder with the record's file, unless the host names a \
+         wrapper"
+    );
+
+    let authored = fixture.root.join("authored");
+    wrapper_script(&authored, None);
+    std::fs::write(
+        app.join(".cargo/config.toml"),
+        format!(
+            "[build]\nrustflags = [\"--cfg\", \"fixture_author\"]\nrustc-wrapper = {:?}\n",
+            authored.display().to_string()
+        ),
+    )
+    .expect("the author's wrapper");
+    let lib = app.join("src/lib.rs");
+    let source = std::fs::read_to_string(&lib).expect("the library");
+    std::fs::write(&lib, format!("{source}\npub fn edited() {{}}\n")).expect("an edit");
+    let second = fixture.root.join("second");
+    image(&second);
+    assert!(
+        !second.exists(),
+        "the author's wrapper builds the image, and records nothing"
     );
 }

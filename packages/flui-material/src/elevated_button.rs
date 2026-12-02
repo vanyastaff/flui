@@ -11,7 +11,7 @@ use flui_sdk::widgets::{WidgetState, WidgetStateProperty};
 
 use crate::ThemeData;
 use crate::button_style::ButtonStyle;
-use crate::button_style_button::{ButtonStyleButtonCore, PressCallback};
+use crate::button_style_button::{ButtonStyleButtonCore, DefaultStyle, PressCallback};
 use crate::ripple::StateLayerAlpha;
 use crate::shape::MaterialShape;
 use crate::theme::Theme;
@@ -99,8 +99,11 @@ impl ElevatedButton {
 impl StatelessView for ElevatedButton {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let theme = Theme::of(ctx);
-        let mut core = ButtonStyleButtonCore::new(default_style(&theme), self.child.clone())
-            .style(self.style.clone());
+        let mut core = ButtonStyleButtonCore::new(
+            DefaultStyle::new(Rc::clone(&theme), default_style),
+            self.child.clone(),
+        )
+        .style(self.style.clone());
         // Middle cascade tier: FLUI has no per-button `InheritedTheme`
         // wrapper yet, so this reads the button style off the ambient
         // `ThemeData`'s `elevated_button_theme` slot instead (see

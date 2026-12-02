@@ -7,10 +7,12 @@
 
 use std::panic::Location;
 
+use flui_foundation::panic::FirstPanic;
 use flui_protocol::input::ActionSequence;
 use flui_view::{IntoView, ViewExt as _};
 
-use super::error::{OrRaise as _, TestError};
+use super::capture::OpenWindow;
+use super::error::TestError;
 use super::headless::{Headless, Unobserved};
 use super::target::Target;
 use super::target::sealed::Ends;
@@ -27,7 +29,8 @@ impl Tester<Headless<Unobserved>> {
     /// [`Tester::measure`] and plays a gesture as it was built through [`Tester::perform`], as
     /// host input on its clock; it finds, aims and expects nothing, since nothing resolves a
     /// locator. Its end settles, unmounts, releases and reads the [ledger](Self::ledger) and what
-    /// is left behind; it audits nothing, as no agent reads the window's semantics.
+    /// is left behind (causes still running, nodes left in the window's trees); it audits
+    /// nothing, as no agent reads the window's semantics.
     ///
     /// # Panics
     ///
@@ -53,13 +56,25 @@ where
     /// None of the tester's own bookkeeping is counted: its journal of the steps and its reports
     /// of their frames are kept in storage made with the tester, so they ask nothing inside the
     /// window. An attached agent's work is counted, which is why a cost scenario mounts with
-    /// [`Tester::mount_unobserved`].
+    /// [`Tester::mount_unobserved`]. With `FLUI_TEST_CAPTURE_EVERY` set, the steps write no
+    /// capture inside the window: its last step, when it returned and nothing moved the frame
+    /// after it, writes its capture once the window closes, before a panic of `steps` resumes.
     ///
     /// The counterpart in Flutter 3.50.1 is `traceAction`, whose timeline a benchmark reads in
     /// time; FLUI counts, so a baseline is held exactly.
     pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost {
-        let ((), cost) = measure(|| steps(self));
-        cost
+        // With every step's capture on, the steps write none inside the window, and its last
+        // step, when it returned and no step began after it, writes its capture once the window
+        // closes (ADR-0406 §2): after the steps return, and before their panic resumes, since a
+        // failed assertion on what the step returned is when its capture is read.
+        let window = self.capture_window();
+        let mut steps_panic = FirstPanic::new();
+        let cost = steps_panic.contain(|| measure(|| steps(self)).1);
+        if let Some(step) = window.and_then(OpenWindow::close) {
+            self.write_returned(step);
+        }
+        steps_panic.resume();
+        cost.expect("BUG: steps that return leave the window's cost")
     }
 
     /// Replace the view the test mounted with `view` and present the next frame: at once, or
@@ -82,9 +97,11 @@ where
     pub fn replace_root(&mut self, view: impl IntoView) {
         let (step, _running) = self.begin("replace_root", Location::caller());
         let view = view.into_view().boxed();
-        if let Err(error) = self.connection_mut().replace_root(view) {
-            self.failed(&step, error).raise();
+        if let Err(error) = self.connection_of_step().replace_root(view) {
+            let error = self.failed(&step, error);
+            self.raise(error);
         }
+        self.returned(&step, ());
     }
 
     /// Play `actions`, a [`Gesture`](super::gesture::Gesture) as it was built, on the window's
@@ -103,7 +120,8 @@ where
     /// As [`Self::try_perform`] fails.
     #[track_caller]
     pub fn perform(&mut self, actions: &ActionSequence) {
-        self.try_perform(actions).or_raise();
+        let result = self.try_perform(actions);
+        self.raised(result);
     }
 
     /// Play `actions` on the window's own input path.
@@ -117,8 +135,11 @@ where
     #[track_caller]
     pub fn try_perform(&mut self, actions: &ActionSequence) -> Result<(), TestError> {
         let (step, _running) = self.begin("perform", Location::caller());
-        match Ends::perform(self.connection_mut(), actions) {
-            Ok(()) => Ok(()),
+        match Ends::perform(self.connection_of_step(), actions) {
+            Ok(()) => {
+                self.returned(&step, ());
+                Ok(())
+            }
             Err(error) => Err(self.failed(&step, error)),
         }
     }

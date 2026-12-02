@@ -60,13 +60,27 @@ pub(crate) fn finished<T>(built: &Result<T, Diagnostics>) -> BuildState {
 
 /// The reporter's thread: each report, or the latest of those that waited, to every window.
 fn send_reports(credentials: &Credentials, pending: &mpsc::Receiver<BuildState>) {
-    let mut connection = None;
-    while let Ok(state) = pending.recv() {
-        let state = latest(state, pending);
+    let mut connection: Option<Connection> = None;
+    while let Ok(mut state) = pending.recv() {
         // A connection to an app that has since exited breaks on first use: the run replaced
         // the app, so the report goes to its successor over a new connection, once.
         for _ in 0..2 {
-            match show(credentials, &mut connection, &state) {
+            let open = match connection {
+                Some(ref mut open) => open,
+                None => {
+                    match Connection::connect(credentials, ClientRole::Observer, CONNECT_WAIT) {
+                        Ok(open) => connection.insert(open),
+                        Err(why) => {
+                            crate::ui::debug(format!("build report not shown: {why}"));
+                            continue;
+                        }
+                    }
+                }
+            };
+            // Folded once the connection is open: connecting waits for an app that is still
+            // starting, and the reports made meanwhile are newer than `state`.
+            state = latest(state, pending);
+            match show(open, &state) {
                 Ok(()) => break,
                 Err(why) => {
                     connection = None;
@@ -82,20 +96,8 @@ fn latest(state: BuildState, pending: &mpsc::Receiver<BuildState>) -> BuildState
     pending.try_iter().last().unwrap_or(state)
 }
 
-/// Show `state` in every window over `connection`, opening it first when there is none.
-fn show(
-    credentials: &Credentials,
-    connection: &mut Option<Connection>,
-    state: &BuildState,
-) -> Result<(), String> {
-    let connection = match connection {
-        Some(connection) => connection,
-        None => connection.insert(Connection::connect(
-            credentials,
-            ClientRole::Observer,
-            CONNECT_WAIT,
-        )?),
-    };
+/// Show `state` in every window over `connection`.
+fn show(connection: &mut Connection, state: &BuildState) -> Result<(), String> {
     let listed = connection
         .request(WindowsList::NAME, serde_json::json!({}), Duration::ZERO)
         .map_err(|failure| describe(&failure))?;

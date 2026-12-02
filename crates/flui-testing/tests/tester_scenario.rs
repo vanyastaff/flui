@@ -1433,3 +1433,13 @@ fn a_read_reports_a_heading_level_a_selection_of_any_role_and_the_context_menu()
     assert_eq!(opened.get(), 1, "the context-menu handler ran once");
     t.finish();
 }
+
+/// A window hidden at the end runs no frame to assemble its semantics, and its end passes:
+/// the semantics tree of a runtime that runs no frames is not counted.
+#[test]
+fn a_window_hidden_at_the_end_passes_it() {
+    let mut t = Tester::mount(Text::new("Shown"));
+    t.platform().set_window_visible(false);
+    t.pump();
+    t.finish();
+}
