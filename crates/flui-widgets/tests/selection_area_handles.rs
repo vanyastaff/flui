@@ -272,8 +272,7 @@ pub(crate) fn a_long_press_selects_a_word_and_shows_a_handle_under_each_end() {
 /// passes the other.
 ///
 /// Red-check: leave the handle's box deferring to its child (the square
-/// paints nothing that takes a touch, so the drag reaches nothing); move
-/// both ends with either handle (the end leaves no "beta").
+/// paints nothing that takes a touch, so the drag reaches nothing).
 pub(crate) fn dragging_a_handle_moves_its_end() {
     let mut scene = Scene::over(Some(Marked::default()));
     let at = scene.along(width_of("alpha be"));
@@ -303,9 +302,8 @@ pub(crate) fn dragging_a_handle_moves_its_end() {
 /// A tap, Esc or a mouse selection hides the handles, a Shift+click too,
 /// though it keeps a selection.
 ///
-/// Red-check: keep the handles when the selection clears (Esc leaves them
-/// in the overlay); keep them for a tap that selects (the Shift+click); keep
-/// them for a mouse drag.
+/// Red-check: keep the handles for a tap that selects (the Shift+click);
+/// keep them for a mouse drag.
 pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
     let mut scene = Scene::over(None);
     let beta = scene.along(width_of("alpha be"));
@@ -346,6 +344,9 @@ pub(crate) fn a_tap_esc_or_the_mouse_hides_the_handles() {
 /// A long press is reported as touch; a controller's selection, even of the
 /// range a touch selected, is under no
 /// finger, so it hides the handles.
+///
+/// Red-check: leave the handles shown for a controller selection of the
+/// same range; the same for a different range.
 pub(crate) fn a_controller_selection_hides_the_handles() {
     let controller = SelectionController::new();
     let heard: Heard = Rc::default();
@@ -397,6 +398,9 @@ pub(crate) fn a_controller_selection_hides_the_handles() {
 
 /// A listener that answers a long press by selecting another range through
 /// a controller leaves no handles: the word they were for is gone.
+///
+/// Red-check: show the handles though the listener replaced the word (read
+/// while the touch is down).
 pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
     let controller = SelectionController::new();
     let heard: Heard = Rc::default();
@@ -422,7 +426,19 @@ pub(crate) fn a_listener_selecting_elsewhere_leaves_no_handles() {
         });
     let mut scene = Scene::mounted(WidgetsApp::new(area), heard);
     let at = scene.along(width_of("alpha be"));
-    scene.long_press(at);
+    // The touch is held down: lifting it would select the word again and
+    // hide the handles whichever way the press ended.
+    let finger = Contact::touch();
+    finger.press(&mut scene.t, at);
+    scene.t.pump_for(Duration::from_millis(800));
+    scene.settle();
+    assert_eq!(
+        (scene.selected().as_deref(), scene.handles()),
+        (Some("alpha"), 0),
+        "while the touch is down"
+    );
+    finger.release(&mut scene.t);
+    scene.settle();
     assert_eq!(
         (scene.selected().as_deref(), scene.handles()),
         (Some("alpha"), 0)
@@ -744,8 +760,8 @@ pub(crate) fn a_listener_taking_the_focus_away_leaves_no_handles() {
     let at = scene.along(width_of("alpha be"));
     scene.long_press(at);
     assert_eq!(scene.selected().as_deref(), Some("beta"));
-    assert!(elsewhere.has_primary_focus());
     assert_eq!(scene.handles(), 0);
+    assert!(elsewhere.has_primary_focus());
     scene.t.finish();
 }
 
