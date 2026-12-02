@@ -339,7 +339,8 @@ need their own channel ([followups](https://github.com/vanyastaff/flui/blob/083b
 The `nested_scroll_channel` table in `crates/flui-widgets/tests/contracts.rs`, driven by
 `PointerScript` for touch and mouse at least, holds `list_in_pager_shares_deltas_by_axis`,
 `photo_in_pager_hands_pan_remainder_to_pager` (30° and 50° starts, edge at start, second finger,
-cancel), `pull_to_refresh_ignores_wheel_and_momentum_and_resets_on_loss`,
+cancel), `pull_to_refresh_ignores_wheel_and_fling_and_resets_on_loss`,
+`a_trackpad_pan_and_its_momentum_never_pull`,
 `collapsing_header_reveals_focused_row_from_tab_and_assistive_request`,
 `fling_handoff_inherits_sequence_across_three_levels`, `momentum_never_offers_post_fling`,
 `new_touch_preempts_handed_off_fling`, `new_wheel_or_assistive_scroll_preempts_handed_off_fling`,

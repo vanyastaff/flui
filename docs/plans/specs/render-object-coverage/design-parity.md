@@ -130,13 +130,18 @@ left stale. `RenderToolbarItems` still clips its paint from such a flag (its gap
   reports `true`, the state `begin` wrote. `flui-testing` reads it
   (`crates/flui-testing/src/widgets.rs`); `flui-rendering`'s `docs/TESTING.md` shows how a test
   reads it.
-- **Shape, second task.** `ShownChildren` lands with every lazy sliver `main` has:
+- **Shape, second task.** `SliverParts` lands with every lazy sliver `main` has:
   `RenderSliverCarousel` moves from its private `Shown` table, and `RenderSliverList`,
   `RenderSliverFixedExtentList` and `RenderSliverGrid` stop asking
   `PinnedChildren::is_pinned_slot` in `paint` and `hit_test`. Each announces the slots
-  `PinnedChildren::lay_out` returns; `slots`, `is_pinned_slot` and `clear_slots` are deleted.
-  No behaviour changes (their rows and ADR-0265's tests are the check). The carousel's
-  `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for an item's mask.
+  `PinnedChildren::lay_out` lays out on its pass; `slots`, `is_pinned_slot` and `clear_slots` are
+  deleted. Two behaviours change: the three slivers paint and hit only the children their last
+  layout showed and publish those and the ones it announced, where they painted and hit every
+  attached child but
+  the pinned and let the semantics walk publish every child it saw placed, and after their own
+  failed layout they show nothing until one succeeds. Their rows and ADR-0265's tests are the
+  check. The carousel's `describe_semantics_clip` keeps returning `SemanticsClip::Bounds` for
+  an item's mask.
 - **What an overflow clip does to semantics** is what any authored clip does
   ([design.md](design.md), "Which clip hook"): the overflow objects report through the paint-clip
   hook, as `RenderClip` does, and add no semantics-clip override. R2 holds that by comparison,
@@ -369,7 +374,7 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   element reports next is the truth. The adaptive default estimate applies only to items
   not yet asked. The source re-stores the first visible item each pass, which hands the
   walk's anchor to the index and changes no extent.
-- **Readers.** The list is born on `ShownChildren`: its band children are parts and its
+- **Readers.** The list is born on `SliverParts`: its band children are parts and its
   ADR-0265 pinned slots are announced. It has no `is_pinned_slot` call to remove.
 - **The count, and how much one layout asks.** `LazyMultiBoxRender::create` takes a `usize`,
   and an `ItemCount::Unknown` source that probes as endless arrives as `usize::MAX`.
@@ -532,7 +537,7 @@ gets wrong.
 - **Layout.** A row is laid out with the cross-axis extent left after its indent and placed at
   the cross-axis start plus the indent, so in a right-to-left context it indents from the
   right. The indent and the reveal shift are the row's committed paint offset; the clips are
-  committed through `ShownChildren`. All four axis directions work.
+  committed through `SliverParts`. All four axis directions work.
 - **Paint, hit test, semantics** read the shown answer: a row under a reveal clip takes no hit
   where it is clipped, and a row wholly outside it is not shown (PR #194172). The reveal clip
   is in the sliver's paint coordinates, which already include the scroll offset, because it is
@@ -604,7 +609,7 @@ same three behaviours with extents measured from children.
   - *Alternative: a dry-layout entry on the sliver layout context.* A frozen-crate addition for
     one caller. Rejected.
 - **Prototypes are not shown.** They are laid out and have no part in the header's
-  `ShownChildren`, so they are not painted, not hit and not published (#153014).
+  `SliverParts`, so they are not painted, not hit and not published (#153014).
 - **The element.** No slot-typed multi-child sliver element exists. The widget is a
   `Variable`-arity sliver render view whose children reconcile densely, as `SliverMainAxisGroup`
   is; a dense list has no slot tag, so the render object learns "has a minimum prototype" and
@@ -958,7 +963,7 @@ The seam is designed once and both text objects use it.
   a measured placeholder returns a typed error; it never asserts (#49883).
 - **`InlineBoxes`** *(proposed, `pub(crate)`, `crates/flui-objects/src/text/inline_boxes.rs`)*:
   the one owner of the relation between child slots and placeholder ordinals. After the text
-  is laid out it commits the placed children to a `ShownChildren`; paint, hit testing,
+  is laid out it commits the placed children to a `SliverParts`; paint, hit testing,
   `apply_paint_transform`, `visits_child_for_semantics` and the dry measurements read that
   answer. There is no nullable offset in parent data as in Flutter's `TextParentData`, and no
   loop that stops at the first child without one.
@@ -1072,7 +1077,7 @@ context, and the element is `SliverMultiBoxAdaptor`.
     (#31650).
   - *Layout.* Children in the window are requested, laid out at the item extent and the full
     cross-axis extent, and for each the object computes its transform, its opacity and its
-    clip and commits them as `ShownChildren`. Items beyond a quarter turn are laid out and not
+    clip and commits them as `SliverParts`. Items beyond a quarter turn are laid out and not
     shown. The transform therefore exists after the first layout, before any paint (#126491).
   - *Paint, hit test, semantics* read the shown answer; the semantics rectangle goes through
     the sliver's paint-transform hook.

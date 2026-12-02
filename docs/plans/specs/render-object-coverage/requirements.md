@@ -213,8 +213,8 @@ For `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`, `Rende
 
 For every object of this spec that clips, hides or transforms a child (R3, R5, R6, R7, R13, R15,
 R16, R20, R21, R22, R24, R25), and for the four lazy slivers `main` has (the carousel, which
-already works this way, and the list, the fixed-extent list and the grid, which ask
-`PinnedChildren::is_pinned_slot` instead):
+already worked this way, and the list, the fixed-extent list and the grid, which asked
+`PinnedChildren::is_pinned_slot` instead before this spec):
 
 - the clip, the transform and whether the child is shown at all are computed in layout and kept
   in one record ([design.md](design.md), "The shown answer"). Paint, hit testing, the
@@ -228,7 +228,11 @@ already works this way, and the list, the fixed-extent list and the grid, which 
 - an object commits the record once per layout, whatever number of rules decided it, and one
   child is laid out by one of them;
 - after a layout that fails or panics the record is empty: no child is hit or published until
-  a layout succeeds, and the picture stays the last one painted;
+  a layout succeeds. After an error, which ends the frame, the picture stays the last one
+  painted. A panic in the sliver's own layout poisons it, and it shows nothing until it or a
+  descendant is marked as needing layout: at the zero stand-in geometry its parent is handed in
+  the frame of the panic, and as a blank band at the last geometry it committed in a later pass
+  that skips it, with the slivers after it in their places;
 - no lazy sliver answers "is this slot pinned" anywhere but the record: `PinnedChildren`'s
   `slots`, `is_pinned_slot` and `clear_slots` are gone;
 - a type that keeps a record runs the shared row, and a test of the crate fails for one that
@@ -249,14 +253,16 @@ loses its children; an indexed stack's index becomes none),
 `harness_an_unclipped_overflow_is_painted_and_published_but_hit_only_inside_the_box`,
 `harness_a_sliver_part_is_hit_where_it_is_painted` (four axis directions, both growth
 directions), `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails` (a returned
-error and a panic), `harness_overlapping_parts_are_hit_in_reverse_paint_order`,
+error, a panic, and a later pass that skips the poisoned sliver),
+`harness_overlapping_parts_are_hit_in_reverse_paint_order`,
 `harness_a_part_with_a_non_finite_clip_is_not_shown`,
 `every_keeper_of_a_shown_record_runs_the_shared_row` with its matcher's test on literal text,
 and for every object that keeps a record the shared row
 `harness_<object>_hits_and_publishes_a_child_only_where_it_paints`, run alone and under a
 scrollable, with a layout that shows and one that takes the early exit. The four lazy
 slivers' existing rows stay green over the shared record, with a pinned-slot row for each
-(`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added), and `rg
+(`harness_<sliver>_publishes_its_pinned_child_without_painting_it`, named or added) and a
+pinned child under the point that is not hit (`harness_a_pinned_child_under_the_point_is_not_hit`), and `rg
 is_pinned_slot crates/` finds nothing. With the overflow objects' change the gap entry of
 [gaps.md](../../../gaps.md) narrows to `RenderToolbarItems`, which still clips its paint from a
 flag of its own ("A toolbar's overflow clip cuts off paint but not semantics or input
