@@ -73,9 +73,16 @@ the process loads the copy, so the next build can overwrite the original.
 ### Projects of the former worker template
 
 A project the removed `flui create --hot-reload` wrote (host, worker and types crates, and a
-`[hot_reload]` section in `flui.toml`) no longer reloads: `flui run` reads no `[hot_reload]` and
-`flui-hot-reload` has no worker hook for its host to install (ADR-0394 §7). Move such a project to
-one crate whose library holds `#[flui::main]`, which `flui run` reloads as images.
+`[hot_reload]` section in `flui.toml`) no longer builds: `flui-hot-reload` has no worker hook for
+its host to install, and a `flui` command that reads `flui.toml` refuses one that holds `[hot_reload]`
+(ADR-0394 §7). Move such a project to one crate, as `flui create` writes one:
+
+1. Delete the `[hot_reload]` section of `flui.toml`.
+2. Move the worker crate's views and the types crate into the host crate.
+3. In place of the worker's `hot_reload_worker!`, put `#[flui::main]` on a `run` function in the
+   crate's `src/lib.rs`, and call it from `src/main.rs`.
+
+`flui run` then reloads that library as images.
 
 ## Two-Layer Model (build orchestration)
 
