@@ -19,7 +19,7 @@
 //!
 //! `lazy_list_view_builder_exhausted_pass_budget_defers_the_rest_to_the_next_frame` stays on the
 //! widget harness: it sets the build owner's lazy-band pass budget and reads an unlaid item's
-//! size, which the Tester does not expose (the `Harness` entry of `docs/gaps.md`).
+//! size, which the Tester does not expose (the `lay_out` entry of `docs/gaps.md`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -168,7 +168,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
         .collect();
     assert!(
         inits_at_start.contains(&0) && inits_at_start.contains(&4),
-        "visible items must have initialised state in the bootstrap frame; got {inits_at_start:?}"
+        "visible items must have initialised state by the end of the mount; got {inits_at_start:?}"
     );
     assert!(
         !inits_at_start.contains(&50),
@@ -298,7 +298,7 @@ fn pathological_extents_defer(nesting: usize) {
     }
     // Past the entry point the remaining 375 items sum to under 200 px, so a
     // settled band reaches the list's end: every one of them is resident,
-    // each a 200 px wide box no taller than the seed under the fixture's
+    // each a 200 px wide box shorter than the seed under the fixture's
     // 600 px one. The 25 items above the entry are never measured (they stay
     // hinted), so the total extent is deliberately not asserted here.
     let mut frame = t.frame();
@@ -307,7 +307,7 @@ fn pathological_extents_defer(nesting: usize) {
         .iter()
         .filter(|item| {
             item.size
-                .is_some_and(|size| size.width == 200.0 && size.height <= SEED)
+                .is_some_and(|size| size.width == 200.0 && size.height < SEED)
         })
         .count();
     assert!(

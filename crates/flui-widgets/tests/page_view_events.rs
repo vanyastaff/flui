@@ -6,7 +6,7 @@
 //!
 //! `a_panicking_page_change_does_not_discard_the_later_pages` (the Tester takes no panic out of a
 //! step) and `assistive_page_scroll_settles_on_a_page` (no verb sends a node a semantic action)
-//! keep the widget harness; the `Harness` entry of `docs/gaps.md` lists both.
+//! keep the widget harness; the `lay_out` entry of `docs/gaps.md` lists both.
 
 use flui_widgets::ScrollView;
 use std::cell::{Cell, RefCell};
@@ -334,7 +334,7 @@ fn a_page_change_mid_drag_keeps_the_drag() {
 /// panics on one page does not take the pages after it with it: the lane
 /// recovers and the next frame delivers the rest, in order. It stays on the widget
 /// harness: a step that unwinds poisons the Tester, which takes no panic out of a step
-/// (the `Harness` entry of `docs/gaps.md`).
+/// (the `lay_out` entry of `docs/gaps.md`).
 #[test]
 fn a_panicking_page_change_does_not_discard_the_later_pages() {
     let controller = PageController::new();

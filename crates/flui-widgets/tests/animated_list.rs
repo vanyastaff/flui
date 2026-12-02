@@ -5,11 +5,12 @@
 //!
 //! `swapped_items_slide_between_their_places`, `an_item_entering_the_band_takes_its_place_without_sliding`,
 //! `a_resized_item_moves_its_followers_at_once` and `grid_tiles_slide_between_cells` run on the
-//! scenario `Tester`, which reads where each row's text sits. The other tests read the opacity an
+//! scenario `Tester`, which reads where each row's text sits. The other tests but one read the opacity an
 //! item is painted with, the product of the animated opacities above its render object, and the
-//! Tester reads no render object above an element, so they keep the widget harness (the `Harness`
+//! Tester reads no render object above an element, so they keep the widget harness (the `lay_out`
 //! entry of `docs/gaps.md`); `reduced_motion_lands_every_change_on_the_next_frame` also sets the
 //! motion override and `a_panicking_item_drop_leaves_the_list_working` takes a panic out of a step.
+//! `a_duplicate_key_panics_naming_it` mounts nothing: it builds the list and reads the refusal.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

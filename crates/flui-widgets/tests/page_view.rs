@@ -3,7 +3,7 @@
 //! author names, and assistive technology reads which page is showing.
 //!
 //! The tests run on the scenario `Tester` except the ones whose read the
-//! Tester lacks, which keep the widget harness (the `Harness` entry of
+//! Tester lacks, which keep the widget harness (the `lay_out` entry of
 //! `docs/gaps.md` lists the reads):
 //! `a_page_view_turns_pages_with_the_scroll_keys` asks the focus manager
 //! whether a key was handled and where the focus went,
@@ -507,23 +507,23 @@ fn a_viewport_fraction_that_is_not_finite_and_positive_is_refused() {
     }
 
     let half = ViewportFraction::try_new(0.5).expect("a positive share");
-    let controller = PageController::with_params(1, half);
-    let mut t = show(PageView::new(pager_alternatives(), pages(4)).controller(controller.clone()));
-    assert_eq!(controller.page(), Some(1.0));
-    assert!(near(
-        controller.position().extents_snapshot().pixels,
-        PAGE / 2.0
-    ));
+    let controller = PageController::with_params(2, half);
+    let mut t = show(PageView::new(pager_alternatives(), pages(6)).controller(controller.clone()));
+    assert_eq!(controller.page(), Some(2.0));
+    assert!(near(controller.position().extents_snapshot().pixels, PAGE));
+    // About 120 px past page 2, after the touch slop: the nearest half-viewport
+    // page is page 3 (450 px), while a snap of full-viewport pages would rest
+    // on 300 px, which is page 2, the page the drag began on.
     t.perform(&slow_drag(
         PointerDevice::Touch,
         at(250.0, 150.0),
-        at(120.0, 150.0),
+        at(110.0, 150.0),
     ));
     t.settle();
-    let page = controller.page().expect("laid out");
-    assert!(
-        (page - page.round()).abs() < 1e-6,
-        "a release rests on a half-viewport page, at page {page}"
+    assert_eq!(
+        controller.page(),
+        Some(3.0),
+        "a release rests on the nearest half-viewport page"
     );
     t.finish();
 }

@@ -20,7 +20,7 @@
 //!
 //! `an_active_floating_snap_migrates_and_unmounts` stays on the widget harness: it replaces the
 //! window's `Vsync` with a registry of its own and reads whether that registry holds a seat
-//! (`Vsync::has_running`, `is_empty`), which the Tester does not expose (the `Harness` entry
+//! (`Vsync::has_running`, `is_empty`), which the Tester does not expose (the `lay_out` entry
 //! of `docs/gaps.md`).
 
 use flui_widgets::ScrollView;

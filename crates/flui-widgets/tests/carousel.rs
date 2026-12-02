@@ -2,7 +2,7 @@
 //! land only where an item shows, the controller's index and moves, `KeylineSnap`, and
 //! autoplay with its pause rules.
 //!
-//! Three tests keep the widget harness for a read or verb the Tester lacks (the `Harness` entry of
+//! Three tests keep the widget harness for a read or verb the Tester lacks (the `lay_out` entry of
 //! `docs/gaps.md`): `items_are_numbered_and_scroll_actions_stop_at_the_ends` reads each item's
 //! position in its set, `the_pause_control_is_a_labelled_button_that_toggles` reads the order of
 //! the tree's nodes and sends a node an action, and
@@ -23,8 +23,8 @@ use flui_protocol::input::ActionSequence;
 use flui_testing::a11y::Role;
 use flui_testing::a11y::{Action, ActionRequest, NodeId, TreeId};
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::Tester;
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
+use flui_testing::scenario::{Tester, find};
 use flui_view::ViewExt;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
@@ -563,7 +563,7 @@ fn autoplaying(controller: &CarouselController, count: usize) -> Carousel {
 fn input_on_the_carousel_pauses_autoplay_for_good() {
     type Touch = fn(&mut Tester);
     let cases: [(&str, Touch); 2] = [
-        ("a press", |t| t.perform(&tap_at(point(WIDTH / 2.0)))),
+        ("a press", |t| t.tap(&find::text("item 0"))),
         ("a hover", |t| {
             t.perform(
                 &Gesture::new()
