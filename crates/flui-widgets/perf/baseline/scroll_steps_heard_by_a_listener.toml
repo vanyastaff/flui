@@ -1,0 +1,8 @@
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
+# counts, not timings.
+
+[scroll_steps_heard_by_a_listener]
+allocated_bytes = 441480
+allocations = 1230
+notifications = 120
+reallocations = 60

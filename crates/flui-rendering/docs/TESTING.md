@@ -41,9 +41,9 @@ Snapshots combine each render object's **own fields** (its [`Inspect`](../../flu
 impl, its configuration, then what a parent-data view set on it as `parent.<name>` fields, such as
 `parent.flex`) with the **facts** of its node: what the tree committed (`offset`, `size`,
 sliver `geometry`, the dirty flags) and what the object's layout computed beyond that (its
-`inspect_layout`, such as `attached_child_count` or `shrink_wrap_extent`). Names use **snake_case**;
+`inspect_layout`, such as `shown` or `shrink_wrap_extent`). Names use **snake_case**;
 read a field by type with `node.get::<f64>("width")` and a fact with
-`node.fact_as::<u64>("attached_child_count")`.
+`node.fact_as::<u64>("shown")`.
 
 ## Core API
 

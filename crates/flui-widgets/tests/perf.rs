@@ -58,6 +58,7 @@ use flui_painting::DrawOp;
 use flui_painting::paint::{Image as PixelImage, TextureId};
 use flui_painting::styling::Color;
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, InputSource, ScrollUnit, WheelAction};
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_testing::FrameReport;
@@ -71,8 +72,9 @@ use flui_testing::widgets::SharedSignal;
 use flui_testing::widgets::{LaidOut, lay_out, tight};
 use flui_widgets::prelude::*;
 use flui_widgets::{
-    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, SingleChildScrollView,
-    SizedBox, SliverList, Text, Texture, Viewport,
+    ColoredBox, Column, Expanded, MouseRegion, RawButton, RepaintBoundary, ScrollController,
+    ScrollListener, ScrollView, SingleChildScrollView, SizedBox, SliverList, Text, Texture,
+    Viewport,
 };
 
 #[path = "perf/baseline.rs"]
@@ -1868,5 +1870,97 @@ fn perf_scaling_a_spinner_costs_the_same_on_any_screen_size() {
         large_cost.heap(),
         HeapCounts::default(),
         "a steady spinner frame allocates nothing"
+    );
+}
+
+/// Scroll steps each window of [`scroll_cost`] measures.
+const LISTENED_STEPS: u32 = 30;
+
+/// Mounts a scroll view of ten screens of content, under a [`ScrollListener`] when
+/// `listened`, and returns what [`LISTENED_STEPS`] steps cost: a jump and the frame that
+/// shows it, then a wheel notch and the frames its scroll runs for. With them, how many
+/// notifications the listener heard inside the window.
+fn scroll_cost(listened: bool) -> (u32, Cost) {
+    let scroll = ScrollController::new();
+    let heard = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+    let list = SingleChildScrollView::new()
+        .controller(scroll.clone())
+        .child(SizedBox::new(WIDTH, HEIGHT * 10.0));
+    let view = if listened {
+        let heard = std::rc::Rc::clone(&heard);
+        ScrollListener::new(list)
+            .on_scroll(move |_ctx, _notification| heard.set(heard.get() + 1))
+            .boxed()
+    } else {
+        list.boxed()
+    };
+    let mut t = Tester::mount_unobserved(view, TestWindow::default());
+    let notch = |t: &mut Tester<Headless<Unobserved>>| {
+        t.perform(&ActionSequence::new(vec![InputSource::Wheel {
+            id: "wheel".into(),
+            actions: vec![WheelAction::Scroll {
+                at: LogicalPoint::new(WIDTH / 2.0, HEIGHT / 2.0),
+                delta_x: 0.0,
+                delta_y: 1.0,
+                unit: ScrollUnit::Line,
+            }],
+        }]));
+        t.pump_for(Duration::from_millis(300));
+    };
+    // Warm: the first steps size what the later ones reuse.
+    for step in 1..=3 {
+        scroll
+            .jump_to(f64::from(step))
+            .expect("no build is running");
+        t.pump();
+        notch(&mut t);
+    }
+    let before = heard.get();
+    let cost = t.measure(|t| {
+        for step in 1..=LISTENED_STEPS {
+            scroll
+                .jump_to(f64::from(step) * 7.0)
+                .expect("no build is running");
+            t.pump();
+            notch(t);
+        }
+    });
+    let during = heard.get() - before;
+    t.finish();
+    (during, cost)
+}
+
+/// A scroll step with a listener attached asks the heap for what the same step asks without
+/// one: delivering a notification allocates nothing. Flutter 3.50.1 allocates a notification
+/// object for each start, update and end and walks the notification tree with it
+/// (`flutter/flutter@3.50.1` `packages/flutter/lib/src/widgets/scroll_activity.dart:99-132`,
+/// `framework.dart:3512-3517`).
+#[test]
+fn a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap() {
+    let (unheard, bare) = scroll_cost(false);
+    let (heard, listened) = scroll_cost(true);
+    assert_eq!(unheard, 0);
+    // Each step is a jump's move and a notch's start, moves and end.
+    assert!(
+        heard >= LISTENED_STEPS * 4,
+        "the listener heard every step: {heard} notifications over {LISTENED_STEPS} steps"
+    );
+    assert_eq!(
+        listened.heap(),
+        bare.heap(),
+        "{heard} notifications cost the heap nothing"
+    );
+    // What the listened steps ask of the heap is held in the scenario's file, with the
+    // notifications they deliver: the equality above says the listener adds nothing, the file
+    // says what a step costs.
+    let heap = listened.heap();
+    let _baseline = baseline::baselines().hold(
+        "scroll_steps_heard_by_a_listener",
+        &[
+            ("allocated_bytes", heap.allocated_bytes),
+            ("allocations", heap.allocations),
+            ("notifications", heard as u64),
+            ("reallocations", heap.reallocations),
+        ],
     );
 }
