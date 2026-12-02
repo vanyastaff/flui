@@ -207,7 +207,9 @@ fn a_drag_across_the_axis_does_not_turn_the_page() {
 /// A pager is a leaf of the nested scroll channel and its page snap settles
 /// through it: a connection above it hears the drag's steps, the release,
 /// then the settle onto the page as the same sequence's `SideEffect` steps,
-/// and the end once the page is reached.
+/// and the end once the page is reached. It stays on the harness: it reads the
+/// scroll position at the instant the probe hears the release, which the
+/// Tester does not give (`docs/gaps.md`).
 #[test]
 fn a_page_view_settles_onto_its_page_through_the_channel() {
     use std::cell::Cell;
