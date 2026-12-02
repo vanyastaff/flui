@@ -3,18 +3,27 @@
 //! frame on the local post-frame lane, outside any build, so its writes land
 //! — every recorded page, in order, through whichever callback is current
 //! when it runs.
+//!
+//! `a_panicking_page_change_does_not_discard_the_later_pages` (the Tester takes no panic out of a
+//! step) and `assistive_page_scroll_settles_on_a_page` (no verb sends a node a semantic action)
+//! keep the widget harness; the `Harness` entry of `docs/gaps.md` lists both.
 
 use flui_widgets::ScrollView;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::view::ViewportOffset as _;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{ColoredBox, ListView, PageController, PageView, SizedBox};
 
-use crate::common::{LaidOut, ProbeSignals, SignalProbe, lay_out, pager_alternatives, tight};
+use crate::common::contact::Contact;
+use crate::common::{ProbeSignals, SignalProbe, pager_alternatives};
 
 const PAGE: f64 = 300.0;
 
@@ -32,8 +41,8 @@ fn page_view(controller: &PageController) -> PageView {
     PageView::new(pager_alternatives(), pages()).controller(controller.clone())
 }
 
-fn mounted(probe: &SignalProbe) -> LaidOut {
-    lay_out(probe.view(), tight(PAGE, PAGE))
+fn mounted(probe: &SignalProbe) -> Tester {
+    Tester::mount(Constrain::tight(Size::new(PAGE, PAGE)).child(probe.view()))
 }
 
 #[test]
@@ -45,7 +54,7 @@ fn page_change_writes_a_signal_after_the_frame() {
             page_view(&controller).on_page_changed(move |ctx, page| count.set(ctx, page as u32))
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
 
     controller.jump_to_page(2);
     assert_eq!(
@@ -54,15 +63,16 @@ fn page_change_writes_a_signal_after_the_frame() {
         "the listener records, it does not call"
     );
 
-    let ((), log) = flui_testing::log_capture::capture(|| app.tick());
+    let ((), log) = flui_testing::log_capture::capture(|| t.pump());
     assert_eq!(probe.value(), Ok(2), "delivered after the frame");
     assert!(
         !log.contains("refused"),
         "the write did not run inside a build: {log}"
     );
 
-    app.tick();
+    t.pump();
     assert_eq!(probe.reads(), [0, 2], "and the reader rebuilt once");
+    t.finish();
 }
 
 #[test]
@@ -80,11 +90,11 @@ fn page_changes_in_one_frame_are_delivered_in_order() {
             })
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
 
     controller.jump_to_page(1);
     controller.jump_to_page(2);
-    app.tick();
+    t.pump();
 
     assert_eq!(*delivered.borrow(), [1, 2], "both pages, in order");
     assert_eq!(probe.value(), Ok(12), "each wrote through its own ctx");
@@ -126,13 +136,13 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
                 .boxed()
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
     let drops_while_mounted = drops.get();
 
     controller.jump_to_page(2);
     show.set(false);
-    app.pump();
-    app.tick();
+    t.replace_root(probe.view());
+    t.pump();
 
     assert_eq!(
         probe.value(),
@@ -143,6 +153,7 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
         drops.get() > drops_while_mounted,
         "the mounted callback's capture was released"
     );
+    t.finish();
 }
 
 /// A page view that queues a page in its own `build` and is then unmounted
@@ -151,6 +162,10 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
 /// it (queueing the page), then the list's layout evicts it. `finalize_tree`
 /// drops the state before the post-frame lane runs, and the queued entry
 /// holds only a weak reference to the delivery target.
+///
+/// The test stays green when the queued entry holds the state strongly, so it pins that
+/// nothing reaches the callback and its captures are gone after the frame, not the weak
+/// reference itself.
 #[test]
 fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
     const ITEMS: usize = 20;
@@ -188,7 +203,7 @@ fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
             ))
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
     let drops_while_mounted = drops.get();
 
     // The page is recorded now. The pump rebuilds the root, moving the
@@ -197,8 +212,8 @@ fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
     // layout then evicts it.
     controller.jump_to_page(2);
     offset.set(PAGE * 10.0);
-    let ((), log) = flui_testing::log_capture::capture(|| app.pump());
-    app.tick();
+    let ((), log) = flui_testing::log_capture::capture(|| t.replace_root(probe.view()));
+    t.pump();
 
     assert!(
         !log.contains("dropping page changes"),
@@ -214,6 +229,7 @@ fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
         drops.get() > drops_while_mounted,
         "the mounted callback's capture was released"
     );
+    t.finish();
 }
 
 /// A change recorded before a rebuild that installs a new callback reaches
@@ -231,17 +247,18 @@ fn the_latest_callback_receives_a_queued_page_change() {
                 .on_page_changed(move |ctx, page| count.set(ctx, base + page as u32))
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
 
     controller.jump_to_page(2);
     generation.set(2);
-    app.pump();
-
+    t.replace_root(probe.view());
+    t.pump();
     assert_eq!(
         probe.value(),
         Ok(202),
         "the rebuilt closure ran, not the old one"
     );
+    t.finish();
 }
 
 #[test]
@@ -253,22 +270,23 @@ fn a_refused_page_change_write_is_reported_not_panicked() {
             page_view(&controller).on_page_changed(move |ctx, _page| released.set(ctx, 1))
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
 
     controller.jump_to_page(1);
-    let ((), log) = flui_testing::log_capture::capture(|| app.tick());
+    let ((), log) = flui_testing::log_capture::capture(|| t.pump());
 
     assert!(
         log.contains("an event callback's signal write was refused"),
         "the refusal is logged at the dispatch boundary: {log}"
     );
-    app.tick();
+    t.pump();
     assert_eq!(probe.value(), Ok(0), "other state is intact");
     assert_eq!(
         controller.page().map(f64::round),
         Some(1.0),
         "and the page view kept its page"
     );
+    t.finish();
 }
 
 /// A drag that crosses the halfway point changes the page mid-drag; the
@@ -283,30 +301,35 @@ fn a_page_change_mid_drag_keeps_the_drag() {
             page_view(&controller).on_page_changed(move |ctx, page| count.set(ctx, page as u32))
         })
     };
-    let mut app = mounted(&probe);
+    let mut t = mounted(&probe);
     let pixels = || controller.position().pixels();
 
-    app.dispatch_pointer_down(280.0, 150.0);
-    app.dispatch_pointer_move(250.0, 150.0);
-    app.dispatch_pointer_move(200.0, 150.0);
-    app.dispatch_pointer_move(100.0, 150.0);
-    app.tick();
+    let touch = Contact::touch();
+    let at = |x: f64| LogicalPoint::new(x, 150.0);
+    touch.press(&mut t, at(280.0));
+    for x in [250.0, 200.0, 100.0] {
+        touch.move_to(&mut t, at(x));
+    }
+    t.pump();
     assert_eq!(probe.value(), Ok(1), "premise: the page changed mid-drag");
-    app.tick();
+    t.pump();
 
     let before = pixels();
-    app.dispatch_pointer_move(60.0, 150.0);
+    touch.move_to(&mut t, at(60.0));
     let after = pixels();
     assert!(
         (after - before - 40.0).abs() < 1e-6,
         "the drag still scrolls after the rebuild: {before} -> {after}"
     );
-    app.dispatch_pointer_up(60.0, 150.0);
+    touch.release(&mut t);
+    t.finish();
 }
 
 /// Each recorded page is its own post-frame entry, so a callback that
 /// panics on one page does not take the pages after it with it: the lane
-/// recovers and the next frame delivers the rest, in order.
+/// recovers and the next frame delivers the rest, in order. It stays on the widget
+/// harness: a step that unwinds poisons the Tester, which takes no panic out of a step
+/// (the `Harness` entry of `docs/gaps.md`).
 #[test]
 fn a_panicking_page_change_does_not_discard_the_later_pages() {
     let controller = PageController::new();
@@ -323,7 +346,7 @@ fn a_panicking_page_change_does_not_discard_the_later_pages() {
             })
         })
     };
-    let mut app = mounted(&probe);
+    let mut app = crate::common::lay_out(probe.view(), crate::common::tight(PAGE, PAGE));
 
     controller.jump_to_page(1);
     controller.jump_to_page(2);
@@ -339,7 +362,7 @@ fn a_panicking_page_change_does_not_discard_the_later_pages() {
 fn assistive_page_scroll_settles_on_a_page() {
     use flui_testing::a11y::{Action, ActionRequest};
     let controller = PageController::new();
-    let mut app = lay_out(page_view(&controller), tight(PAGE, PAGE));
+    let mut app = crate::common::lay_out(page_view(&controller), crate::common::tight(PAGE, PAGE));
     app.enable_semantics();
     app.tick();
     let tree = app.a11y_tree().expect("semantics");
