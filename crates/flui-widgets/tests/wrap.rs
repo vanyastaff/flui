@@ -189,3 +189,66 @@ pub(crate) fn wrap_starts_its_runs_at_the_reading_edge() {
     );
     t.finish();
 }
+
+/// Each option of `Wrap` reaches the `RenderWrap`. Children of 40×40, 40×20 and
+/// 40×40 in a 100×100 wrap form two runs 40 deep: the first two children, then the
+/// third at y 40. Each row sets one option and the children move as its rule says
+/// (the rules are the `wrap_*` tables of `flui-objects`' render-object harness).
+pub(crate) fn wrap_options_reach_the_render_wrap() {
+    use flui_objects::{WrapAlignment, WrapCrossAlignment};
+
+    let wrap = || {
+        Wrap::new(vec![
+            SizedBox::new(40.0, 40.0).boxed(),
+            SizedBox::new(40.0, 20.0).boxed(),
+            SizedBox::new(40.0, 40.0).boxed(),
+        ])
+    };
+    /// A case: its name, the wrap, and each child's expected (x, y).
+    type Case = (&'static str, Wrap, [(f64, f64); 3]);
+    let rows: Vec<Case> = vec![
+        // each run's free space leads: 100 − 80 and 100 − 40
+        (
+            "alignment end",
+            wrap().alignment(WrapAlignment::End),
+            [(20.0, 0.0), (60.0, 0.0), (60.0, 40.0)],
+        ),
+        // 40 + 10 + 40 still fits the first run
+        (
+            "spacing",
+            wrap().spacing(10.0),
+            [(0.0, 0.0), (50.0, 0.0), (0.0, 40.0)],
+        ),
+        // the runs' free space, 100 − 80, leads
+        (
+            "run alignment end",
+            wrap().run_alignment(WrapAlignment::End),
+            [(0.0, 20.0), (40.0, 20.0), (0.0, 60.0)],
+        ),
+        (
+            "run spacing",
+            wrap().run_spacing(10.0),
+            [(0.0, 0.0), (40.0, 0.0), (0.0, 50.0)],
+        ),
+        // the 20-tall child sits at its run's bottom, 40 − 20
+        (
+            "cross axis alignment end",
+            wrap().cross_axis_alignment(WrapCrossAlignment::End),
+            [(0.0, 0.0), (40.0, 20.0), (0.0, 40.0)],
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (case, wrap, expected) in rows {
+        let mut t = Tester::mount(Constrain::tight(Size::new(100.0, 100.0)).child(wrap));
+        let actual: Vec<Offset> = crate::common::boxes_under_fixture(&mut t)
+            .into_iter()
+            .map(|child| child.offset)
+            .collect();
+        let expected: Vec<Offset> = expected.iter().map(|&(x, y)| Offset::new(x, y)).collect();
+        if actual != expected {
+            failures.push(format!("{case}: {actual:?}, expected {expected:?}"));
+        }
+        t.finish();
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
