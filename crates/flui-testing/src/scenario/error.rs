@@ -251,7 +251,7 @@ impl TestError {
                     report.findings.len()
                 )?;
                 if report.truncated > 0 {
-                    write!(f, " and {} more are not listed", report.truncated)?;
+                    write!(f, " and {} more not listed", report.truncated)?;
                 }
                 for skipped in &report.not_checked {
                     write!(

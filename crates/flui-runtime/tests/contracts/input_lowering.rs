@@ -627,6 +627,18 @@ fn each_kind_of_input_lowers_into_the_rows_a_platform_delivers() {
                 reason: "a sequence ends within the event timeline",
             }),
         ),
+        (
+            "a stroke whose second step is past the end of the event timeline",
+            vec![source(
+                "mouse",
+                PointerDevice::Mouse,
+                vec![to(1.0, 1.0, 32)],
+            )],
+            EventTime::from_nanos(u64::MAX - 1_000_000),
+            Err(LoweringError::InvalidArgument {
+                reason: "a sequence ends within the event timeline",
+            }),
+        ),
     ];
     for (case, sources, start, expected) in cases {
         let lowered = host_input(&ActionSequence::new(sources), start)
@@ -755,6 +767,14 @@ fn a_trackpad_gesture_lowers_into_a_pan_zoom_and_a_phased_scroll() {
         (
             "a pinch with no gesture begun",
             vec![trackpad(vec![TrackpadAction::Pinch { scale: 1.5 }])],
+            START,
+            Err(LoweringError::InvalidArgument {
+                reason: "a trackpad gesture begins before it pinches, rotates, pans or ends",
+            }),
+        ),
+        (
+            "a pan with no gesture begun",
+            vec![trackpad(vec![TrackpadAction::Pan { dx: 0.0, dy: 8.0 }])],
             START,
             Err(LoweringError::InvalidArgument {
                 reason: "a trackpad gesture begins before it pinches, rotates, pans or ends",

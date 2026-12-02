@@ -504,6 +504,138 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
     );
 }
 
+/// A source keeps the kind of pointer it was first used as, across the injections of a lease:
+/// a trackpad gesture named as a contact the lease holds is refused, and the contact stays held.
+///
+/// Fails if the gesture plays on the contact's pointer, or the refusal takes the contact away.
+#[test]
+fn a_trackpad_source_named_as_a_held_contact_is_refused() {
+    let (mut host, _agent, window, seen) = shown();
+    let lease = window.input_lease().expect("leased");
+    let mut press = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down()])]);
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("the press plays");
+    let mut gesture = inject(
+        &lease,
+        vec![InputSource::Trackpad {
+            id: "finger".to_owned(),
+            actions: vec![
+                TrackpadAction::Begin {
+                    at: LogicalPoint::new(50.0, 50.0),
+                },
+                TrackpadAction::End,
+            ],
+        }],
+    );
+    let refused = answered(&mut host, &mut gesture, 10)
+        .0
+        .expect_err("`finger` is a touch contact");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument, "{refused:?}");
+    assert!(
+        refused.message.contains("keeps the kind of pointer"),
+        "{refused:?}"
+    );
+    assert_eq!(*seen.lock(), ["down"], "the contact is still the lease's");
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!((released.pointers, released.keys), (1, 0), "{released:?}");
+}
+
+/// A release lets go the latest contact first, and takes back of a trackpad gesture only the
+/// streams it began: a gesture that only panned ends in a cancelled scroll and no gesture step,
+/// one that only pinched in a cancelled gesture step and no scroll.
+///
+/// Fails if a release cancels the contacts in the order they went down, cancels a pan-zoom
+/// that never started, or leaves a scroll gesture begun.
+#[test]
+fn a_release_lets_go_the_latest_first_and_only_the_streams_a_gesture_began() {
+    use flui_widgets::Row;
+
+    let seen: Seen = Arc::default();
+    let cancelled = |name: &'static str| {
+        let seen = Arc::clone(&seen);
+        Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_cancel(
+                move |_: &mut flui_view::EventContext<'_>,
+                      _: flui_interaction::pointer::PointerDispatch<'_>| {
+                    seen.lock().push(name);
+                },
+            )
+            .child(SizedBox::new(100.0, 200.0))
+    };
+    let (mut host, _agent, window) = opened(&Row::new((cancelled("left"), cancelled("right"))));
+    let lease = window.input_lease().expect("leased");
+    let finger = |id: &str, x: f64| InputSource::Pointer {
+        id: id.to_owned(),
+        device: PointerDevice::Touch,
+        actions: vec![to(x, 100.0), down()],
+    };
+    let mut press = inject(&lease, vec![finger("first", 50.0), finger("second", 150.0)]);
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("both contacts go down");
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!((released.pointers, released.keys), (2, 0), "{released:?}");
+    assert_eq!(
+        *seen.lock(),
+        ["right", "left"],
+        "the contact that went down last is let go first"
+    );
+
+    let begin = TrackpadAction::Begin {
+        at: LogicalPoint::new(50.0, 100.0),
+    };
+    let rows = [
+        (
+            "a gesture that only panned",
+            TrackpadAction::Pan { dx: 0.0, dy: 8.0 },
+            vec![InputKind::Scroll, InputKind::Scroll, InputKind::Scroll],
+        ),
+        (
+            "a gesture that only pinched",
+            TrackpadAction::Pinch { scale: 2.0 },
+            vec![InputKind::Gesture, InputKind::Gesture, InputKind::Gesture],
+        ),
+    ];
+    for (case, step, expected) in rows {
+        let from = read_journal(&mut host, &window, None, None)
+            .span
+            .map(|span| span.to);
+        let mut begun = inject(
+            &lease,
+            vec![InputSource::Trackpad {
+                id: "pad".to_owned(),
+                actions: vec![begin.clone(), step],
+            }],
+        );
+        answered(&mut host, &mut begun, 10)
+            .0
+            .expect("the gesture begins");
+        let mut released = release(&lease);
+        let released = answered(&mut host, &mut released, 4)
+            .0
+            .expect("the release runs");
+        assert_eq!((released.pointers, released.keys), (1, 0), "{case}");
+        let journal = read_journal(&mut host, &window, from, None);
+        assert_eq!(
+            journal
+                .entries
+                .iter()
+                .map(|entry| entry.kind)
+                .collect::<Vec<InputKind>>(),
+            expected,
+            "{case}: the stream's start, its step and its cancel: {journal:?}"
+        );
+    }
+}
+
 /// A window that closes answers the input queued on it `gone`.
 #[test]
 fn a_closing_window_answers_its_queued_input_gone() {

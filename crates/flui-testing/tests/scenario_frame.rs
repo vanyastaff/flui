@@ -1065,13 +1065,15 @@ fn trackpad_target(
     ))
 }
 
-/// A trackpad gesture of the builder is one source that ends where its steps end, and it plays
-/// alike with the window's agent and without it: a pan over a list scrolls it by the pan, as a
-/// wheel's delta would, and a pinch in two steps and a quarter turn reach a detector as the
-/// cumulative scale and the clockwise rotation in radians.
+/// A trackpad gesture of the builder is one source that ends where its steps end, each step the
+/// action it names (a pinch or a pan split into equal steps, one step for none, a hold as a
+/// pause), and it plays alike with the window's agent and without it: a pan over a list scrolls
+/// it by the pan, as a wheel's delta would, and a pinch in two steps and a quarter turn reach a
+/// detector as the cumulative scale and the clockwise rotation in radians.
 ///
-/// Fails if the builder leaves the gesture begun, if either depth refuses or drops a trackpad
-/// step, if a pinch is reported as its last factor, or if the pan scrolls against its delta.
+/// Fails if the builder leaves the gesture begun, drops a part of a pan or a hold, or splits a
+/// step it was told to play in one, if either depth refuses or drops a trackpad step, if a pinch
+/// is reported as its last factor, or if the pan scrolls against its delta.
 #[test]
 fn a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent() {
     use flui_protocol::input::{InputSource, TrackpadAction};
@@ -1102,6 +1104,62 @@ fn a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent() {
         }],
         "the gesture ends itself"
     );
+    // What each builder step adds between the begin and the end.
+    let steps = |pad: Trackpad| -> Vec<TrackpadAction> {
+        let sources = Gesture::new().trackpad(pad).build().sources;
+        let [InputSource::Trackpad { actions, .. }] = sources.as_slice() else {
+            panic!("a trackpad gesture is one trackpad source: {sources:?}");
+        };
+        actions[1..actions.len() - 1].to_vec()
+    };
+    let pad = || Trackpad::at(over_list);
+    let rows: [(&str, Trackpad, Vec<TrackpadAction>); 7] = [
+        (
+            "a pinch in one step is the whole factor",
+            pad().pinch_in(4.0, 1),
+            vec![TrackpadAction::Pinch { scale: 4.0 }],
+        ),
+        (
+            "a pinch in no step is one step",
+            pad().pinch_in(4.0, 0),
+            vec![TrackpadAction::Pinch { scale: 4.0 }],
+        ),
+        (
+            "a pan keeps both its parts",
+            pad().pan(3.0, 5.0),
+            vec![TrackpadAction::Pan { dx: 3.0, dy: 5.0 }],
+        ),
+        (
+            "a pan in three steps is a third of each part a step",
+            pad().pan_in(6.0, 90.0, 3),
+            vec![TrackpadAction::Pan { dx: 2.0, dy: 30.0 }; 3],
+        ),
+        (
+            "a pan in one step is the whole of it",
+            pad().pan_in(6.0, 90.0, 1),
+            vec![TrackpadAction::Pan { dx: 6.0, dy: 90.0 }],
+        ),
+        (
+            "a pan in no step is one step",
+            pad().pan_in(6.0, 90.0, 0),
+            vec![TrackpadAction::Pan { dx: 6.0, dy: 90.0 }],
+        ),
+        (
+            "a hold is a pause of its time between two steps",
+            pad()
+                .pan(0.0, 1.0)
+                .hold(Duration::from_millis(40))
+                .pan(0.0, 2.0),
+            vec![
+                TrackpadAction::Pan { dx: 0.0, dy: 1.0 },
+                TrackpadAction::Pause { duration_ms: 40 },
+                TrackpadAction::Pan { dx: 0.0, dy: 2.0 },
+            ],
+        ),
+    ];
+    for (case, built, expected) in rows {
+        assert_eq!(steps(built), expected, "{case}");
+    }
 
     let play = |observed: bool| -> TrackpadSeen {
         let list = ScrollController::new();
@@ -1196,16 +1254,16 @@ fn pointer_log(log: &Rc<RefCell<Vec<Seen>>>) -> impl IntoView + use<> {
 /// A held pointer's verbs are each one step, and the window keeps what a step leaves: the press
 /// is down between two steps, a move after it is a move of the pressed pointer, a sweep reports
 /// its points a frame apart in one step, a flick lifts a frame after its last point, and a
-/// cancel takes the pointer away with no release. A pointer is of its device and keeps its
-/// button, two pointers of two names are held at once, and a path of another device is refused
-/// before anything is played.
+/// cancel takes the pointer away with no release. A pointer is of its device, under the name its
+/// constructor documents, and keeps its button, two pointers of two names are held at once, and
+/// a path of another device is refused before anything is played.
 ///
 /// Fails if a verb lifts what it pressed, plays a sweep's points at one instant or a step each,
-/// drops the button or the device, shares one contact between two names, or plays a path of a
-/// device the pointer is not.
+/// drops the button or the device, renames a device's pointer, shares one contact between two
+/// names, or plays a path of a device the pointer is not.
 #[test]
 fn a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart() {
-    use flui_protocol::input::PointerButton;
+    use flui_protocol::input::{PointerButton, PointerDevice};
 
     let point = |x: f64, y: f64| LogicalPoint::new(x, y);
     let log = Rc::new(RefCell::new(Vec::<Seen>::new()));
@@ -1222,6 +1280,18 @@ fn a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apar
             .map(|pair| Duration::from_nanos(pair[1].1.as_nanos() - pair[0].1.as_nanos()))
             .collect::<Vec<Duration>>()
     };
+
+    for (built, name, device) in [
+        (HeldPointer::touch(), "held-touch", PointerDevice::Touch),
+        (HeldPointer::mouse(), "held-mouse", PointerDevice::Mouse),
+        (HeldPointer::pen(), "held-pen", PointerDevice::Pen),
+    ] {
+        assert_eq!(
+            built,
+            HeldPointer::named(name, device),
+            "a pointer of a device is the one of its documented name"
+        );
+    }
 
     let finger = HeldPointer::touch();
     finger.press(&mut t, point(100.0, 150.0));
@@ -1328,9 +1398,9 @@ fn a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_a
     };
 
     let at = LogicalPoint::new(400.0, 150.0);
-    let scroll = |delta_y, unit, precision, phase| WheelAction::Scroll {
+    let scroll = |delta_x, delta_y, unit, precision, phase| WheelAction::Scroll {
         at,
-        delta_x: 0.0,
+        delta_x,
         delta_y,
         unit,
         precision,
@@ -1340,29 +1410,31 @@ fn a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_a
         Gesture::new()
             .wheel(
                 Wheel::at(at)
-                    .scroll(0.0, 5.0)
+                    .scroll(1.0, 5.0)
                     .notched()
-                    .lines(0.0, 3.0)
+                    .lines(2.0, 3.0)
                     .hold(Duration::from_millis(40))
                     .precise()
                     .in_phase(ScrollPhase::Began, 0.0, 0.0)
-                    .in_phase(ScrollPhase::Changed, 0.0, 24.0),
+                    .in_phase(ScrollPhase::Changed, 4.0, 24.0),
             )
             .build()
             .sources,
         [InputSource::Wheel {
             id: "gesture-wheel".to_owned(),
             actions: vec![
-                scroll(5.0, ScrollUnit::Pixel, ScrollPrecision::Unknown, None),
-                scroll(3.0, ScrollUnit::Line, ScrollPrecision::Notched, None),
+                scroll(1.0, 5.0, ScrollUnit::Pixel, ScrollPrecision::Unknown, None),
+                scroll(2.0, 3.0, ScrollUnit::Line, ScrollPrecision::Notched, None),
                 WheelAction::Pause { duration_ms: 40 },
                 scroll(
+                    0.0,
                     0.0,
                     ScrollUnit::Pixel,
                     ScrollPrecision::Precise,
                     Some(ScrollPhase::Began)
                 ),
                 scroll(
+                    4.0,
                     24.0,
                     ScrollUnit::Pixel,
                     ScrollPrecision::Precise,

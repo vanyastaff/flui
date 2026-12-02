@@ -1491,7 +1491,25 @@ fn a_semantics_action_reaches_the_handler_an_element_published() {
         matches!(refused, TestError::Agent { .. }),
         "the window refuses an action the element does not offer: {refused}"
     );
+    assert_eq!(
+        refused.diagnosis().verb,
+        "semantics_action",
+        "the failure is the verb's step"
+    );
     drop(refused);
+    let unset = t
+        .try_set_value(&find::button("Save"), "Ada")
+        .expect_err("a button takes no value");
+    assert!(
+        matches!(unset, TestError::Agent { .. }),
+        "the window refuses a value the element does not take: {unset}"
+    );
+    assert_eq!(
+        unset.diagnosis().verb,
+        "set_value",
+        "the failure is the verb's step"
+    );
+    drop(unset);
     assert_eq!(clicks.get(), 1, "a refused action runs nothing");
     t.finish();
 }
@@ -1544,6 +1562,11 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
         unverified.to_string().contains("`focus_order` did not run"),
         "the failure names the rule that did not run: {unverified}"
     );
+    assert_eq!(
+        unverified.diagnosis().verb,
+        "audit",
+        "the failure is the verb's step"
+    );
     drop(unverified);
 
     t.replace_root(Center::new().child(counting_button("Save", (20.0, 12.0), &clicks)));
@@ -1568,6 +1591,135 @@ fn an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in() {
         small.to_string().contains("target_size at "),
         "the failure lists each finding with its element: {small}"
     );
+    assert!(
+        !small.to_string().contains("not listed"),
+        "a report that lists every finding counts none past it: {small}"
+    );
     drop(small);
     t.finish();
+}
+
+/// `count` named buttons of 10 by 10, ten a row: each a target under the minimum size.
+fn small_targets(count: usize, clicks: &Rc<std::cell::Cell<u32>>) -> flui_widgets::Column {
+    use flui_view::BoxedView;
+    use flui_widgets::{Column, Row};
+
+    let labels = (0..count)
+        .map(|index| format!("Target {index}"))
+        .collect::<Vec<String>>();
+    Column::new(
+        labels
+            .chunks(10)
+            .map(|row| {
+                Row::new(
+                    row.iter()
+                        .map(|label| {
+                            counting_button(label, (10.0, 10.0), clicks)
+                                .into_view()
+                                .boxed()
+                        })
+                        .collect::<Vec<BoxedView>>(),
+                )
+                .into_view()
+                .boxed()
+            })
+            .collect::<Vec<BoxedView>>(),
+    )
+}
+
+/// A sink that takes a number of bytes and refuses the rest.
+struct Bounded(usize);
+
+impl std::fmt::Write for Bounded {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.checked_sub(text.len()).ok_or(std::fmt::Error)?;
+        Ok(())
+    }
+}
+
+/// An audit's failure says how many findings its report lists and how many it counts past
+/// them, one more than the report holds included, then each rule that did not run; written to
+/// a sink that refuses part of it, the message ends there with the sink's refusal.
+///
+/// Fails if the message drops the count of the findings a report does not list, counts none
+/// when one is left, or panics where its sink refuses.
+#[test]
+fn an_audit_failure_counts_the_findings_its_report_does_not_list() {
+    use flui_protocol::audit::{AuditReport, AuditRule};
+    use std::cell::Cell;
+    use std::fmt::Write as _;
+
+    let clicks = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(small_targets(AuditReport::MAX_FINDINGS + 1, &clicks));
+    let failed = t
+        .try_audit(&[AuditRule::TargetSize, AuditRule::FocusOrder])
+        .expect_err("every target is under the minimum");
+    let TestError::AuditFailed { report, .. } = &failed else {
+        panic!("a finding fails the audit: {failed}");
+    };
+    assert_eq!(
+        (report.findings.len(), report.truncated),
+        (AuditReport::MAX_FINDINGS, 1),
+        "one finding past the most a report lists"
+    );
+    let message = failed.to_string();
+    let headline = "256 element(s) break a rule and 1 more not listed\n`focus_order` did not run";
+    let Some(starts) = message.find(headline) else {
+        panic!(
+            "the failure counts what it lists, what it does not and the rule not run: {message}"
+        );
+    };
+    for room in 0..starts + headline.len() {
+        let written = catch_unwind(AssertUnwindSafe(|| write!(Bounded(room), "{failed}")));
+        assert!(
+            matches!(written, Ok(Err(std::fmt::Error))),
+            "a sink with room for {room} bytes refuses the rest, and the message says so"
+        );
+    }
+    drop(failed);
+    t.finish();
+}
+
+/// The verbs that ask a semantics action raise a refusal as every verb does, and an audit of a
+/// test that has ended fails as an error its `try_` form returns.
+///
+/// Fails against a verb that returns from a refusal as if the action ran, and against an audit
+/// that panics where its `try_` form names a failure.
+#[test]
+fn a_refused_semantics_action_raises_and_an_audit_after_the_end_is_an_error() {
+    use flui_protocol::wire::ActionName;
+    use std::cell::Cell;
+
+    type Ask = fn(&mut Tester);
+    let rows: [(&str, Ask); 2] = [
+        ("semantics_action", |t| {
+            t.semantics_action(&find::button("Save"), ActionName::Expand);
+        }),
+        ("set_value", |t| t.set_value(&find::button("Save"), "Ada")),
+    ];
+    for (verb, ask) in rows {
+        let clicks = Rc::new(Cell::new(0_u32));
+        let mut t = Tester::mount(counting_button("Save", (80.0, 48.0), &clicks));
+        let caught = catch_unwind(AssertUnwindSafe(|| ask(&mut t)));
+        let payload = caught.expect_err("a button offers neither");
+        let message = payload_text(&*payload).unwrap_or_default().to_owned();
+        assert!(
+            message.contains("the window answered"),
+            "{verb}: the refusal is the failure: {message}"
+        );
+        assert_eq!(clicks.get(), 0, "{verb}: a refused action runs nothing");
+    }
+
+    let clicks = Rc::new(Cell::new(0_u32));
+    let mut t = Tester::mount(counting_button("Save", (80.0, 48.0), &clicks));
+    let unpassed = t
+        .connection_mut()
+        .finish(&flui_protocol::client::EndChecks::default());
+    assert!(unpassed.is_empty(), "{unpassed:?}");
+    let ended = t.try_audit(&[]).expect_err("the test has ended");
+    assert!(
+        matches!(ended, TestError::Agent { .. })
+            && ended.to_string().contains("the test has ended"),
+        "an audit after the end fails as every step then does: {ended}"
+    );
 }
