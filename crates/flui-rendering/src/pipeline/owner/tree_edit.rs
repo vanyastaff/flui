@@ -321,7 +321,7 @@ impl PipelineOwner {
 
         self.subtree_buffers = self.render_tree.take_subtree(subtree, edge, removed_nodes);
         if self.root_id == Some(id) {
-            self.root_id = None;
+            self.replace_root_id(None);
         }
         former_parent
     }

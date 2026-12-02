@@ -5,6 +5,17 @@
 //! technology reads, and the menu's long press handing its contact to a drag.
 //! Its rows of the input-path matrix sit with the other behavioural widgets'
 //! in `gesture_alternatives`.
+//!
+//! The placement from a pointer, the keys inside the menu, the unmounting of
+//! the area, the reading direction and colour of the labels and the hand-off to a drag run
+//! on the scenario `Tester`. The rest keep the widget harness for a read or
+//! verb the tester lacks, which the `Harness` entry of `docs/gaps.md` lists:
+//! `the_menu_opens_below_the_row_for_assistive_technology`,
+//! `assistive_technology_reads_a_menu_of_menu_items` and
+//! `a_missing_navigator_is_reported` send a node an action; `escape_and_an_outside_tap_close_the_menu_and_restore_focus`
+//! reads the focus through a node's custom actions;
+//! `a_panicking_item_leaves_no_menu_open` takes a panic out of a step;
+//! the matrix rows are built on the harness by `flui_testing::gesture_alternatives`.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -17,11 +28,17 @@ use flui_painting::styling::Color;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::PointerButton;
+use flui_protocol::geometry::{LogicalPoint, LogicalRect};
+use flui_protocol::input::PointerButton as WireButton;
+use flui_protocol::locator::Locator;
+use flui_protocol::wire::Role as WireRole;
 use flui_testing::a11y::{A11yRect, A11yTree, Action, ActionRequest, Role, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
-use flui_testing::replay::{MouseScript, PointerScript, TouchScript};
+use flui_testing::replay::{MouseScript, PointerScript};
+use flui_testing::scenario::tree::nodes_below_window;
+use flui_testing::scenario::{Find, TestWindow, Tester, WindowSpec, find};
 use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
@@ -32,6 +49,8 @@ use flui_widgets::{
     Intent, MenuSpec, Padding, PageRoute, Positioned, SizedBox, Stack,
 };
 
+use crate::common::contact::Contact;
+use crate::common::paragraphs::paragraph_with;
 use crate::common::{LaidOut, lay_out, tight};
 
 /// Delete the message.
@@ -181,11 +200,7 @@ impl Scene {
         let mut laid = lay_out(flui_widgets::WidgetsApp::new(home), tight(400.0, 300.0));
         laid.enable_semantics();
         laid.pump();
-        Mounted {
-            laid,
-            log,
-            shown: SharedSignal::new(true),
-        }
+        Mounted { laid, log }
     }
 
     /// The scene mounted in a 400 × 300 window, semantics on.
@@ -195,7 +210,7 @@ impl Scene {
         let mut laid = lay_out(view, tight(400.0, 300.0));
         laid.enable_semantics();
         laid.pump();
-        Mounted { laid, log, shown }
+        Mounted { laid, log }
     }
 }
 
@@ -203,7 +218,6 @@ impl Scene {
 struct Mounted {
     laid: LaidOut,
     log: Log,
-    shown: SharedSignal<bool>,
 }
 
 impl Mounted {
@@ -240,16 +254,6 @@ impl Mounted {
             .build()
             .expect("the click releases its button");
         self.replay(&click);
-    }
-
-    fn long_press(&mut self, at: Offset<f64>) {
-        let press = TouchScript::new("long press")
-            .down(1, at)
-            .wait(Duration::from_secs(1))
-            .up(1)
-            .build()
-            .expect("the press lifts its finger");
-        self.replay(&press);
     }
 
     fn key(&mut self, key: NamedKey) {
@@ -335,26 +339,6 @@ impl Mounted {
         )
     }
 
-    /// The left and right window edges of the painted text `label`, and the
-    /// direction it is laid out in.
-    fn text(&self, label: &str) -> (f64, f64, Option<String>) {
-        let mut pending = vec![self.laid.root()];
-        while let Some(id) = pending.pop() {
-            if self.laid.render_node(id).get::<&str>("text") == Ok(label) {
-                let left = self.laid.absolute_offset(id).dx;
-                let direction = self
-                    .laid
-                    .render_node(id)
-                    .get::<flui_foundation::inspect::Variant<'_>>("text_direction")
-                    .ok()
-                    .map(|variant| variant.name.to_owned());
-                return (left, left + self.laid.size(id).width, direction);
-            }
-            pending.extend(self.laid.children(id));
-        }
-        panic!("no text {label:?} is painted");
-    }
-
     /// Whether assistive technology reaches the row.
     fn row_is_reachable(&self) -> bool {
         self.tree().nodes().any(|node| {
@@ -363,6 +347,84 @@ impl Mounted {
                 .iter()
                 .any(|action| action.description == DELETE)
         })
+    }
+}
+
+/// A scene mounted on the scenario tester, semantics on.
+struct Live {
+    t: Tester,
+    log: Log,
+    shown: SharedSignal<bool>,
+}
+
+impl Live {
+    /// `view`, in a 400 × 300 window.
+    fn over(view: impl IntoView, log: Log, shown: SharedSignal<bool>) -> Self {
+        Self {
+            t: Tester::mount_in(view, TestWindow::new(WindowSpec::new(400, 300))),
+            log,
+            shown,
+        }
+    }
+
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.t.pump_for(Duration::from_millis(16));
+        }
+    }
+
+    fn secondary_click(&mut self, at: LogicalPoint) {
+        let mouse = Contact::mouse();
+        mouse.press_button(&mut self.t, at, WireButton::Secondary);
+        self.t.pump_for(Duration::from_millis(16));
+        mouse.release_button(&mut self.t, WireButton::Secondary);
+        self.settle();
+    }
+
+    fn click(&mut self, at: LogicalPoint) {
+        let mouse = Contact::mouse();
+        mouse.press(&mut self.t, at);
+        self.t.pump_for(Duration::from_millis(16));
+        mouse.release(&mut self.t);
+        self.settle();
+    }
+
+    fn key(&mut self, key: &str) {
+        self.t.press_keys(&[key]);
+        self.settle();
+    }
+
+    /// The label of the element holding the focus.
+    fn focused_label(&mut self) -> Option<String> {
+        let tree = self.t.snapshot();
+        nodes_below_window(&tree)
+            .into_iter()
+            .find(|node| node.focused)
+            .and_then(|node| node.name.clone())
+    }
+
+    /// The open menu's window rectangle; `None` while no menu is open.
+    fn menu(&mut self) -> Option<LogicalRect> {
+        let menu = find::role(WireRole::Menu);
+        if self.t.find_all(&menu.clone().all()).is_empty() {
+            return None;
+        }
+        Some(self.t.rect(&menu))
+    }
+
+    fn item(&mut self, label: &str) -> LogicalRect {
+        self.t.rect(&Find::from_locator(
+            Locator::role(WireRole::MenuItem).name(label),
+        ))
+    }
+}
+
+impl Scene {
+    /// The scene on the scenario tester.
+    fn live(self) -> Live {
+        let shown = SharedSignal::new(true);
+        let (view, log) = self.view(&shown);
+        Live::over(view, log, shown)
     }
 }
 
@@ -375,8 +437,6 @@ impl Mounted {
 enum Trigger {
     SecondaryClick(f64, f64),
     LongPress(f64, f64),
-    /// The row's `ShowContextMenu`, which carries no position.
-    Assistive,
 }
 
 /// Which edges of the menu a placement row pins, in window coordinates.
@@ -402,13 +462,35 @@ const fn edges(
     }
 }
 
-/// Each trigger opens the menu where it points: at the pointer, growing
-/// towards the trailing side and down; below the row from its leading edge
-/// when no pointer opened it; flipped across that point at a window edge
+/// Whether the menu with edges `menu` (left, right, top, bottom) stands where
+/// `expected` pins it, inside the window.
+fn assert_placed(name: &str, menu: (f64, f64, f64, f64), expected: Edges) {
+    let close = |actual: f64, expected: Option<f64>| {
+        expected.is_none_or(|expected| (actual - expected).abs() < 0.5)
+    };
+    let (x0, x1, y0, y1) = menu;
+    assert!(
+        close(x0, expected.left)
+            && close(x1, expected.right)
+            && close(y0, expected.top)
+            && close(y1, expected.bottom),
+        "{name}: the menu is at {menu:?}, expected {expected:?}"
+    );
+    assert!(
+        x0 >= -0.5 && x1 <= 400.5 && y0 >= -0.5 && y1 <= 300.5,
+        "{name}: the menu stays inside the window: {menu:?}"
+    );
+}
+
+/// A pointer opens the menu where it points: at the pointer, growing towards
+/// the trailing side and down; flipped across that point at a window edge
 /// without room; mirrored right-to-left; and placed in the overlay's own
 /// space when the navigator does not start at the window's corner.
-pub(crate) fn the_menu_opens_where_its_trigger_points() {
-    let rows: [(&str, Scene, Trigger, Edges); 9] = [
+///
+/// Red-check: grow the menu the same way whatever the reading direction
+/// (the right-to-left row grows rightwards from the click).
+pub(crate) fn the_menu_opens_where_the_pointer_points() {
+    let rows: [(&str, Scene, Trigger, Edges); 7] = [
         (
             "a secondary click",
             Scene::new(),
@@ -446,18 +528,6 @@ pub(crate) fn the_menu_opens_where_its_trigger_points() {
             edges(Some(10.0), None, Some(25.0), None),
         ),
         (
-            "assistive technology opens it below the row",
-            Scene::new().row_at(40.0, 20.0),
-            Trigger::Assistive,
-            edges(Some(40.0), None, Some(70.0), None),
-        ),
-        (
-            "right-to-left, below the row from its right edge",
-            Scene::new().rtl().row_at(40.0, 20.0),
-            Trigger::Assistive,
-            edges(None, Some(340.0), Some(70.0), None),
-        ),
-        (
             "an inset navigator",
             Scene::new().inset(40.0, 30.0).row_at(10.0, 10.0),
             Trigger::SecondaryClick(150.0, 60.0),
@@ -465,29 +535,53 @@ pub(crate) fn the_menu_opens_where_its_trigger_points() {
         ),
     ];
     for (name, scene, trigger, expected) in rows {
-        let mut mounted = scene.mount();
+        let mut live = scene.live();
         match trigger {
-            Trigger::SecondaryClick(x, y) => mounted.secondary_click(Offset::new(x, y)),
-            Trigger::LongPress(x, y) => mounted.long_press(Offset::new(x, y)),
-            Trigger::Assistive => mounted.show_context_menu(),
+            Trigger::SecondaryClick(x, y) => live.secondary_click(LogicalPoint::new(x, y)),
+            Trigger::LongPress(x, y) => {
+                let finger = Contact::touch();
+                finger.press(&mut live.t, LogicalPoint::new(x, y));
+                live.t.pump_for(Duration::from_secs(1));
+                finger.release(&mut live.t);
+                live.settle();
+            }
         }
+        let menu = live
+            .menu()
+            .unwrap_or_else(|| panic!("{name}: the menu opens"));
+        assert_placed(
+            name,
+            (menu.x, menu.x + menu.width, menu.y, menu.y + menu.height),
+            expected,
+        );
+        live.t.finish();
+    }
+}
+
+/// Assistive technology's `ShowContextMenu`, which carries no position,
+/// opens the menu below the row from its leading edge, mirrored
+/// right-to-left. It stays on the widget harness: the tester has no verb that
+/// sends a node an action.
+pub(crate) fn the_menu_opens_below_the_row_for_assistive_technology() {
+    let rows: [(&str, Scene, Edges); 2] = [
+        (
+            "assistive technology opens it below the row",
+            Scene::new().row_at(40.0, 20.0),
+            edges(Some(40.0), None, Some(70.0), None),
+        ),
+        (
+            "right-to-left, below the row from its right edge",
+            Scene::new().rtl().row_at(40.0, 20.0),
+            edges(None, Some(340.0), Some(70.0), None),
+        ),
+    ];
+    for (name, scene, expected) in rows {
+        let mut mounted = scene.mount();
+        mounted.show_context_menu();
         let menu = mounted
             .menu()
             .unwrap_or_else(|| panic!("{name}: the menu opens:\n{}", mounted.tree().describe()));
-        let close = |actual: f64, expected: Option<f64>| {
-            expected.is_none_or(|expected| (actual - expected).abs() < 0.5)
-        };
-        assert!(
-            close(menu.x0, expected.left)
-                && close(menu.x1, expected.right)
-                && close(menu.y0, expected.top)
-                && close(menu.y1, expected.bottom),
-            "{name}: the menu is at {menu:?}, expected {expected:?}"
-        );
-        assert!(
-            menu.x0 >= -0.5 && menu.x1 <= 400.5 && menu.y0 >= -0.5 && menu.y1 <= 300.5,
-            "{name}: the menu stays inside the window: {menu:?}"
-        );
+        assert_placed(name, (menu.x0, menu.x1, menu.y0, menu.y1), expected);
     }
 }
 
@@ -498,33 +592,38 @@ pub(crate) fn the_menu_opens_where_its_trigger_points() {
 /// The menu takes the focus on its first item; Down and Up move between the
 /// items and wrap at either end, Home and End go to the first and the last,
 /// Tab stays inside, and Enter chooses the focused item.
+///
+/// Red-check: bind no End key in the menu (the focus stays on Delete after
+/// it). Down and Up are also moved by the default focus traversal, so only Home
+/// and End pin the menu's own keys.
 pub(crate) fn arrow_keys_home_and_end_move_between_items() {
-    let mut mounted = Scene::new().mount();
-    mounted.secondary_click(Offset::new(150.0, 25.0));
+    let mut live = Scene::new().live();
+    live.secondary_click(LogicalPoint::new(150.0, 25.0));
     let steps = [
         (None, DELETE),
-        (Some(NamedKey::ArrowDown), ARCHIVE),
-        (Some(NamedKey::ArrowDown), PIN),
-        (Some(NamedKey::ArrowDown), DELETE),
-        (Some(NamedKey::ArrowUp), PIN),
-        (Some(NamedKey::Home), DELETE),
-        (Some(NamedKey::End), PIN),
-        (Some(NamedKey::Tab), DELETE),
-        (Some(NamedKey::ArrowDown), ARCHIVE),
+        (Some("ArrowDown"), ARCHIVE),
+        (Some("ArrowDown"), PIN),
+        (Some("ArrowDown"), DELETE),
+        (Some("ArrowUp"), PIN),
+        (Some("Home"), DELETE),
+        (Some("End"), PIN),
+        (Some("Tab"), DELETE),
+        (Some("ArrowDown"), ARCHIVE),
     ];
     for (key, expected) in steps {
         if let Some(key) = key {
-            mounted.key(key);
+            live.key(key);
         }
         assert_eq!(
-            mounted.focused_label().as_deref(),
+            live.focused_label().as_deref(),
             Some(expected),
             "after {key:?}"
         );
     }
-    mounted.key(NamedKey::Enter);
-    assert_eq!(*mounted.log.borrow(), [ARCHIVE], "Enter chooses Archive");
-    assert!(mounted.menu().is_none(), "choosing an item closes the menu");
+    live.key("Enter");
+    assert_eq!(*live.log.borrow(), [ARCHIVE], "Enter chooses Archive");
+    assert!(live.menu().is_none(), "choosing an item closes the menu");
+    live.t.finish();
 }
 
 // ============================================================================
@@ -581,27 +680,26 @@ pub(crate) fn escape_and_an_outside_tap_close_the_menu_and_restore_focus() {
 
 /// Unmounting the area closes its menu, and the navigator goes on taking
 /// routes afterwards.
+///
+/// Red-check: leave the menu open when its area unmounts (it stays).
 pub(crate) fn the_menu_closes_when_its_area_unmounts() {
-    let mut mounted = Scene::new().mount();
-    mounted.secondary_click(Offset::new(150.0, 25.0));
-    assert!(mounted.menu().is_some(), "the menu opens");
-    mounted.shown.update(|shown| *shown = false);
-    mounted.settle();
-    assert!(
-        mounted.menu().is_none(),
-        "the menu goes with its area:\n{}",
-        mounted.tree().describe()
-    );
-    mounted.shown.update(|shown| *shown = true);
-    mounted.settle();
-    mounted.secondary_click(Offset::new(150.0, 25.0));
-    let archive = mounted.item_center(ARCHIVE);
-    mounted.click(archive);
+    let mut live = Scene::new().live();
+    live.secondary_click(LogicalPoint::new(150.0, 25.0));
+    assert!(live.menu().is_some(), "the menu opens");
+    live.shown.update(|shown| *shown = false);
+    live.settle();
+    assert!(live.menu().is_none(), "the menu goes with its area");
+    live.shown.update(|shown| *shown = true);
+    live.settle();
+    live.secondary_click(LogicalPoint::new(150.0, 25.0));
+    let archive = live.item(ARCHIVE).center();
+    live.click(archive);
     assert_eq!(
-        *mounted.log.borrow(),
+        *live.log.borrow(),
         [ARCHIVE],
         "a remounted area's menu works"
     );
+    live.t.finish();
 }
 
 /// Without a navigator to show the menu in, a request is a `flui.a11y`
@@ -638,29 +736,36 @@ pub(crate) fn a_missing_navigator_is_reported() {
 /// The menu reads in the area's direction, which the overlay it is shown in
 /// does not inherit: each label is laid out in it and starts at its item's
 /// leading edge.
+///
+/// Red-check: lay the labels out left to right whatever the area's direction
+/// (the right-to-left label is laid out Ltr).
 pub(crate) fn items_read_in_the_area_direction() {
     for (direction, scene) in [
         (TextDirection::Ltr, Scene::new()),
         (TextDirection::Rtl, Scene::new().rtl()),
     ] {
-        let mut mounted = scene.mount();
-        mounted.secondary_click(Offset::new(150.0, 25.0));
-        let item = mounted.item(DELETE);
-        let (left, right, laid_out_in) = mounted.text(DELETE);
+        let mut live = scene.live();
+        live.secondary_click(LogicalPoint::new(150.0, 25.0));
+        let item = live.item(DELETE);
+        let label = paragraph_with(&mut live.t, DELETE);
+        let (left, right, laid_out_in) =
+            (label.rect.left(), label.rect.right(), label.text_direction);
         assert_eq!(
-            laid_out_in.as_deref(),
-            Some(format!("{direction:?}").as_str()),
+            laid_out_in,
+            Some(direction),
             "the label is laid out {direction:?}"
         );
+        let (item_left, item_right) = (item.x, item.x + item.width);
         let (start_gap, end_gap) = match direction {
-            TextDirection::Ltr => (left - item.x0, item.x1 - right),
-            TextDirection::Rtl => (item.x1 - right, left - item.x0),
+            TextDirection::Ltr => (left - item_left, item_right - right),
+            TextDirection::Rtl => (item_right - right, left - item_left),
         };
         assert!(
             start_gap < end_gap,
             "{direction:?}: the label starts at the item's {direction:?} start: \
              text {left}..{right} in item {item:?}"
         );
+        live.t.finish();
     }
 }
 
@@ -674,23 +779,25 @@ pub(crate) fn the_menu_labels_contrast_with_its_surface_under_any_text_colour() 
 
     let shown = SharedSignal::new(true);
     let (view, log) = Scene::new().view(&shown);
-    let mut laid = lay_out(
+    let mut live = Live::over(
         DefaultTextStyle::new(TextStyle::default().with_color(Color::WHITE), view),
-        tight(400.0, 300.0),
+        log,
+        shown,
     );
-    laid.pump();
-    let mut mounted = Mounted { laid, log, shown };
-    mounted.secondary_click(Offset::new(150.0, 25.0));
-    mounted.laid.pump();
-    let label_colours: Vec<Color> = mounted
-        .laid
-        .draw_ops()
-        .into_iter()
-        .filter_map(|command| match command.op {
-            DrawOp::Paragraph { color, .. } => Some(color),
+    live.settle();
+    live.secondary_click(LogicalPoint::new(150.0, 25.0));
+    let label_colours: Vec<Color> = live
+        .t
+        .frame()
+        .draw_list()
+        .commands()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::Paragraph { color, .. } => Some(*color),
             _ => None,
         })
         .collect();
+    live.t.finish();
     assert_eq!(label_colours.len(), 3, "the three items are painted");
     assert!(
         label_colours.iter().all(|colour| *colour != Color::WHITE),
@@ -749,75 +856,61 @@ fn long_press_card(events: &Events, own_menu: bool) -> Draggable {
     .on_drag_started(move |_| started.borrow_mut().push("drag"))
 }
 
-/// `content` as a `WidgetsApp`'s home, in a 400 × 300 window.
-fn mount_home(content: impl IntoView) -> LaidOut {
-    let mut laid = lay_out(flui_widgets::WidgetsApp::new(content), tight(400.0, 300.0));
-    laid.pump();
-    laid
-}
-
-/// A finger held past the long-press timeout, then moved past the slop.
-fn hold_then_drag(at: Offset<f64>) -> PointerScript {
-    let mut script = TouchScript::new("hold, then drag")
-        .down(1, at)
-        .wait(Duration::from_secs(1));
-    for dx in [1.0, 2.0, 60.0, 80.0] {
-        script = script
-            .move_to(1, at + Offset::new(dx, 0.0))
-            .wait(Duration::from_millis(16));
-    }
-    script.up(1).build().expect("the press lifts its finger")
-}
-
 /// A menu's long press around a long-press drag is the drag's hold, not a
 /// second one: the press opens the menu, and once the finger moves past the
 /// slop the menu closes and the drag takes the contact, with the page's
 /// elements, and so the drag's gesture, kept through the menu's opening. A
 /// long press that does not move keeps the menu and starts no drag. A card
 /// whose own commands open a menu hands over the same way.
+///
+/// Red-check: leave the menu open when the drag takes the contact (the
+/// moved row still shows the menu).
 pub(crate) fn a_held_press_moved_past_the_slop_closes_the_menu_and_drags() {
-    let at = Offset::new(150.0, 25.0);
+    let at = LogicalPoint::new(150.0, 25.0);
     let area = |events: &Events| {
         ContextMenuArea::try_new(GestureCommand::new(DELETE, Delete), [])
             .expect("one labelled command")
             .child(long_press_card(events, false))
     };
-    let still = TouchScript::new("long press")
-        .down(1, at)
-        .wait(Duration::from_secs(1))
-        .up(1)
-        .build()
-        .expect("the press lifts its finger");
-    // Whether the area's menu is open at the end; a card with its own menu
-    // (`None`) logs its opening instead.
-    let rows: [(&str, &PointerScript, &[&str], Option<bool>); 3] = [
-        ("around: moved", &hold_then_drag(at), &["drag"], Some(false)),
-        ("around: still", &still, &[], Some(true)),
-        (
-            "own menu: moved",
-            &hold_then_drag(at),
-            &["open", "drag"],
-            None,
-        ),
+    // Whether the finger moves after the hold, and whether the area's menu is
+    // open at the end; a card with its own menu (`None`) logs its opening
+    // instead.
+    let rows: [(&str, bool, &[&str], Option<bool>); 3] = [
+        ("around: moved", true, &["drag"], Some(false)),
+        ("around: still", false, &[], Some(true)),
+        ("own menu: moved", true, &["open", "drag"], None),
     ];
-    for (name, script, expected, menu_open) in rows {
+    for (name, moves, expected, menu_open) in rows {
         let events = Events::default();
-        let mut laid = if menu_open.is_none() {
-            mount_home(long_press_card(&events, true))
+        let content = if menu_open.is_none() {
+            long_press_card(&events, true).boxed()
         } else {
-            mount_home(area(&events))
+            area(&events).boxed()
         };
-        laid.enable_semantics();
-        laid.pump();
-        laid.replay(script);
+        let mut t = Tester::mount_in(
+            flui_widgets::WidgetsApp::new(content),
+            TestWindow::new(WindowSpec::new(400, 300)),
+        );
+        let finger = Contact::touch();
+        finger.press(&mut t, at);
+        t.pump_for(Duration::from_secs(1));
+        if moves {
+            // Past the slop, in steps.
+            for dx in [1.0, 2.0, 60.0, 80.0] {
+                finger.move_to(&mut t, LogicalPoint::new(at.x + dx, at.y));
+                t.pump_for(Duration::from_millis(16));
+            }
+        }
+        finger.release(&mut t);
         for _ in 0..4 {
-            laid.pump_for(Duration::from_millis(16));
+            t.pump_for(Duration::from_millis(16));
         }
         assert_eq!(*events.borrow(), expected, "{name}");
         if let Some(open) = menu_open {
-            let tree = laid.a11y_tree().expect("semantics enabled");
-            assert_eq!(tree.find(Role::Menu).is_ok(), open, "{name}: menu open");
+            let menus = t.find_all(&find::role(WireRole::Menu).all());
+            assert_eq!(!menus.is_empty(), open, "{name}: menu open");
         }
+        t.finish();
     }
 }
 

@@ -62,6 +62,9 @@ pub struct DetachedRenderSubtrees {
     /// deliberately does not, since the canonical `remove_render_object` path
     /// clears `root_id` for a removed root itself.
     vacated_owner_root: Option<RenderId>,
+    /// Whether the semantics tree was owed a fresh assembly before this detach vacated the
+    /// owner root: reattaching the same root restores that, since the root it built is back.
+    semantics_root_vacated_before: bool,
 }
 
 impl DetachedRenderSubtrees {
@@ -345,16 +348,18 @@ impl PipelineOwner {
         // Leaving `root_id` on a node whose interval just closed would let the
         // paint and semantics walks — both of which start from `root_id`
         // without consulting the interval — enter a detached object.
+        let semantics_root_vacated_before = self.semantics_root_vacated;
         let vacated_owner_root = self
             .root_id
             .filter(|root_id| root_ids.contains(root_id))
-            .inspect(|_| self.root_id = None);
+            .inspect(|_| self.replace_root_id(None));
 
         Ok(DetachedRenderSubtrees {
             owner_seal: Rc::clone(&self.relocation_owner_seal),
             roots: root_ids.to_vec(),
             nodes,
             vacated_owner_root,
+            semantics_root_vacated_before,
         })
     }
 
@@ -447,7 +452,8 @@ impl PipelineOwner {
         // Restore the root slot this batch vacated, before the dirty marks
         // below — a re-rooted owner must be able to schedule from it.
         if let Some(owner_root) = token.vacated_owner_root {
-            self.root_id = Some(owner_root);
+            self.replace_root_id(Some(owner_root));
+            self.semantics_root_vacated = token.semantics_root_vacated_before;
         }
 
         // A fresh attachment must repaint every nested retained boundary.

@@ -18,7 +18,7 @@ use super::host::APP_RUNTIME;
 use super::main_window::{KeptMain, compose};
 use crate::app::LaunchError;
 use crate::app::application_control::contain;
-use crate::app::hot_reload::WorkerReload;
+use crate::app::hot_reload::CodeReload;
 use crate::app::hot_reload::hand_over::EntryFailure;
 
 /// How long a restart waits for the retired application's flush, its
@@ -124,7 +124,7 @@ pub(super) fn restart_if_due() {
 /// failed install fails it, and what it composed retires as after a failed
 /// composition. Returns whether no restart still waits for its install, so
 /// that the next one may run.
-fn settle_restart(reload: &WorkerReload) -> bool {
+fn settle_restart(reload: &CodeReload) -> bool {
     let waiting = APP_RUNTIME.with(|slot| {
         slot.borrow()
             .desktop_loop
@@ -162,7 +162,7 @@ fn settle_restart(reload: &WorkerReload) -> bool {
     true
 }
 
-fn report_failure(reload: &WorkerReload, version: CodeVersion, failure: &Failure) {
+fn report_failure(reload: &CodeReload, version: CodeVersion, failure: &Failure) {
     let reason = failure.reason();
     tracing::warn!(?reason, "hot reload: the restart composed no application");
     reload.restart_failed(version, reason);
@@ -178,7 +178,7 @@ fn request_exit_question() {
 /// over (§4 steps 1 to 3), and say what of it the loop did not apply. A
 /// failure after step 1 leaves the loop with its
 /// kept windows and no application.
-fn restart(reload: &WorkerReload) -> Result<Unapplied, Failure> {
+fn restart(reload: &CodeReload) -> Result<Unapplied, Failure> {
     // The loop holds the kept window from here: whatever fails after this,
     // it stays open for the next restart.
     keep(retire_application());

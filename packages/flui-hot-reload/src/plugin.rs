@@ -131,61 +131,6 @@ macro_rules! scene_plugin {
     };
 }
 
-/// Generates `extern "C"` entry points for a hot-reload **worker** crate.
-///
-/// The worker owns reloadable `build()` logic only; the host binary retains
-/// element-tree `State`. Call an init function that registers build dispatch.
-///
-/// # Generated symbols
-///
-/// - `flui_worker_init(register, request_rebuild) -> bool` — register build fns
-///   (called on load + every reload); `request_rebuild` is the host's entry
-///   the worker's [`request_rebuild`](crate::request_rebuild) forwards to;
-///   `false` when the init panicked
-/// - `flui_worker_fingerprint() -> u64` — optional layout-change detection
-///
-/// Requires the `app-plugin` feature on `flui-hot-reload`.
-#[cfg(feature = "app-plugin")]
-#[macro_export]
-macro_rules! hot_reload_worker {
-    ($init_fn:ident) => {
-        $crate::hot_reload_worker!($init_fn, fingerprint: $crate::DEFAULT_FINGERPRINT);
-    };
-    ($init_fn:ident, fingerprint: $fp:expr) => {
-        /// Worker registration hook — runs on load and after every dylib reload.
-        ///
-        /// `register` is host-owned storage; never write build pointers into
-        /// dylib-local `static` variables. `request_rebuild` is bound first,
-        /// so a rebuild the worker's init asks for already reaches the host.
-        /// `false` when the worker's init panicked: the panic is reported and
-        /// destroyed in this image, and the host refuses the image.
-        // SAFETY: the plugin contract permits one definition of this symbol family per image.
-        #[unsafe(no_mangle)]
-        pub extern "C" fn flui_worker_init(
-            register: $crate::RegisterWorkerBuildFn,
-            request_rebuild: $crate::HostRequestRebuildFn,
-        ) -> bool {
-            $crate::__private_forward_rebuild_requests_to(request_rebuild);
-            $crate::__private_contain_entry("flui_worker_init", || $init_fn(register)).is_some()
-        }
-
-        /// Stable-layout fingerprint for the shared `types` crate.
-        // SAFETY: the plugin contract permits one definition of this symbol family per image.
-        #[unsafe(no_mangle)]
-        pub extern "C" fn flui_worker_fingerprint() -> u64 {
-            $fp
-        }
-
-        /// Worker-side ABI-compatibility token; the host refuses to load this
-        /// library unless it equals the host's own token.
-        // SAFETY: the plugin contract permits one definition of this symbol family per image.
-        #[unsafe(no_mangle)]
-        pub extern "C" fn flui_worker_abi_token() -> u64 {
-            $crate::abi_token()
-        }
-    };
-}
-
 /// Generates `extern "C"` FFI wrappers for a widget-based hot-reload plugin.
 ///
 /// Unlike `scene_plugin!` which wraps a raw scene-building function, this

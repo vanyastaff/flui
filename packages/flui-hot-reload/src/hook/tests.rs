@@ -3,31 +3,29 @@ use std::time::Instant;
 
 use super::*;
 
-/// A worker path under a fresh scratch directory, which does not exist yet.
-fn scratch_worker(test: &str) -> PathBuf {
+/// An artifact path under a fresh scratch directory, which does not exist yet.
+fn scratch_artifact(test: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "flui-hot-reload-hook-{}-{test}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
-    dir.join("worker-that-is-not-a-library.bin")
+    dir.join("artifact.json")
 }
 
-/// A hook watching `path`, polling fast enough for a test.
-fn fast_hook(path: &Path) -> WorkerReloadHook {
-    let mut hook = WorkerReloadHook::new(path);
-    hook.watch_interval = Duration::from_millis(10);
-    hook
+/// The stamp a watcher compares: the file's modification time.
+fn file_stamp(path: &Path) -> (PathBuf, Option<std::time::SystemTime>) {
+    let modified = std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok();
+    (path.to_path_buf(), modified)
 }
 
-/// When the hook's driver last read the artifact.
-fn driver_read(hook: &WorkerReloadHook) -> Instant {
-    hook.driver
-        .as_ref()
-        .expect("the test installed a driver")
-        .last_poll
-}
+const FILE: ArtifactWatch = ArtifactWatch {
+    stamp: file_stamp,
+    what: "test artifact",
+};
 
 /// A wake that reports each call on a channel.
 fn channel_wake() -> (ReloadWake, mpsc::Receiver<()>) {
@@ -41,170 +39,56 @@ fn channel_wake() -> (ReloadWake, mpsc::Receiver<()>) {
 }
 
 #[test]
-fn event_for_maps_each_driver_outcome() {
-    use ReloadEvent::{Loaded, Unchanged};
-    use WorkerPollOutcome::{Degraded, NoChange, ReloadFailed, Reloaded};
-
-    let version = CodeVersion::new(
-        flui_sdk::view::dev_reload::LayoutEpoch::try_new(1).expect("not zero"),
-        flui_sdk::view::dev_reload::Revision::try_new(2).expect("not zero"),
-    );
-    let degraded = Degraded {
-        old_fingerprint: 1,
-        new_fingerprint: 2,
-    };
-    let reloaded = Reloaded { reload_count: 2 };
-    for (outcome, loaded, expected) in [
-        (reloaded, Some(version), Loaded(version)),
-        (reloaded, None, Unchanged),
-        (NoChange, Some(version), Unchanged),
-        (degraded, Some(version), Unchanged),
-        (ReloadFailed, Some(version), Unchanged),
-    ] {
-        assert_eq!(
-            event_for(outcome, loaded),
-            expected,
-            "{outcome:?}, version: {loaded:?}"
-        );
-    }
-}
-
-#[cfg(feature = "app-plugin")]
-#[test]
-fn a_rebuild_request_asks_for_a_reassemble_and_wakes_once_until_detached() {
-    let _registry = crate::dispatch::REBUILD_HOOK_TEST_LOCK.lock();
-    let mut hook = WorkerReloadHook::new(scratch_worker("rebuild-request"));
-    // No watcher: only the rebuild registration may wake the host here.
-    hook.watch_path = PathBuf::new();
-    let (wake, wakes) = channel_wake();
-    hook.attach(wake);
-    assert!(!hook.reassemble_requested(), "nothing requested yet");
-
-    // A worker's gesture handler, on any thread.
-    std::thread::spawn(crate::request_rebuild)
-        .join()
-        .expect("the request runs");
-    assert!(wakes.try_recv().is_ok(), "the request woke the host");
-    assert!(wakes.try_recv().is_err(), "exactly once");
-    assert_eq!(
-        hook.poll(),
-        ReloadEvent::Unchanged,
-        "a request delivers no code"
-    );
-    assert!(hook.reassemble_requested(), "the next boundary asks for it");
-    assert!(!hook.reassemble_requested(), "once");
-
-    hook.detach();
-    crate::request_rebuild();
-    assert!(
-        wakes.try_recv().is_err(),
-        "a detached hook's registration is gone: no wake"
-    );
-    assert!(!hook.reassemble_requested(), "and no reassemble");
-}
-
-#[test]
 fn an_artifact_change_wakes_the_host() {
-    #[cfg(feature = "app-plugin")]
-    let _registry = crate::dispatch::REBUILD_HOOK_TEST_LOCK.lock();
-    let path = scratch_worker("artifact-change");
-    let mut hook = fast_hook(&path);
+    let path = scratch_artifact("artifact-change");
+    let changed = Arc::new(AtomicBool::new(false));
     let (wake, wakes) = channel_wake();
-    hook.attach(wake);
+    let watcher = ArtifactWatcher::spawn(
+        &path,
+        Duration::from_millis(10),
+        Arc::clone(&changed),
+        wake,
+        FILE,
+    )
+    .expect("the watcher starts");
     std::thread::sleep(Duration::from_millis(50));
     assert!(wakes.try_recv().is_err(), "no change, no wake");
+    assert!(!changed.load(Ordering::Acquire), "no change is recorded");
 
-    std::fs::write(&path, b"a rebuilt worker").expect("write the artifact");
+    // The artifact appears after the watcher read its baseline, when no file was there.
+    std::fs::write(&path, b"a rebuilt artifact").expect("write the artifact");
     // Timing-bounded: the watcher polls every 10 ms, the bound is generous.
     wakes
         .recv_timeout(Duration::from_secs(10))
         .expect("the watcher woke the host after the artifact appeared");
-
-    hook.detach();
-    let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
-}
-
-/// An idle host draws one frame for the watcher's wake, so that frame's poll
-/// reads the artifact even when a frame polled moments before: held to the
-/// driver's poll interval it would report no change, and nothing would draw
-/// again to pick the rebuild up.
-#[test]
-fn the_poll_a_watcher_wakes_reads_the_artifact_inside_the_poll_interval() {
-    #[cfg(feature = "app-plugin")]
-    let _registry = crate::dispatch::REBUILD_HOOK_TEST_LOCK.lock();
-    let path = scratch_worker("woken-poll");
-    let mut hook = fast_hook(&path);
-    hook.driver =
-        Some(WorkerReloadDriver::new(&path).with_poll_interval(Duration::from_secs(3600)));
-    let (wake, wakes) = channel_wake();
-    hook.attach(wake);
-    assert_eq!(hook.poll(), ReloadEvent::Unchanged);
-    let read_before = driver_read(&hook);
-
-    // Renamed into place, as a build lands it: the watcher sees one change.
-    let staged = path.with_extension("staged");
-    std::fs::write(&staged, b"a rebuilt worker").expect("write the artifact");
-    std::fs::rename(&staged, &path).expect("land the artifact");
-    wakes
-        .recv_timeout(Duration::from_secs(10))
-        .expect("the watcher woke the host after the artifact appeared");
-    hook.poll();
     assert!(
-        driver_read(&hook) > read_before,
-        "the woken poll read the artifact although the interval has not passed"
-    );
-    let read_on_wake = driver_read(&hook);
-    hook.poll();
-    assert_eq!(
-        driver_read(&hook),
-        read_on_wake,
-        "a later poll with no new change keeps to the interval"
+        changed.load(Ordering::Acquire),
+        "the change is recorded by the time the host wakes"
     );
 
-    hook.detach();
-    let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
-}
-
-/// A rebuild that lands between the hook being made and attached, which the
-/// watcher's baseline already holds, is read by the first poll after attach.
-#[test]
-fn the_first_poll_after_attach_reads_a_rebuild_made_before_it() {
-    #[cfg(feature = "app-plugin")]
-    let _registry = crate::dispatch::REBUILD_HOOK_TEST_LOCK.lock();
-    let path = scratch_worker("before-attach");
-    let mut hook = fast_hook(&path);
-    hook.driver =
-        Some(WorkerReloadDriver::new(&path).with_poll_interval(Duration::from_secs(3600)));
-    let made = driver_read(&hook);
-    std::fs::write(&path, b"a rebuilt worker").expect("write the artifact");
-
-    let (wake, _wakes) = channel_wake();
-    hook.attach(wake);
-    hook.poll();
-    assert!(
-        driver_read(&hook) > made,
-        "the first poll after attach read the artifact inside the poll interval"
-    );
-
-    hook.detach();
+    drop(watcher);
     let _ = std::fs::remove_dir_all(path.parent().expect("scratch dir"));
 }
 
 #[test]
-fn dropping_an_attached_hook_joins_its_watcher() {
-    #[cfg(feature = "app-plugin")]
-    let _registry = crate::dispatch::REBUILD_HOOK_TEST_LOCK.lock();
-    let path = scratch_worker("drop-joins");
-    let mut hook = fast_hook(&path);
+fn dropping_a_watcher_joins_its_thread() {
+    let path = scratch_artifact("drop-joins");
     let token = Arc::new(());
     let held = Arc::clone(&token);
-    hook.attach(ReloadWake::new(move || {
-        let _ = &held;
-    }));
+    let watcher = ArtifactWatcher::spawn(
+        &path,
+        Duration::from_millis(10),
+        Arc::new(AtomicBool::new(false)),
+        ReloadWake::new(move || {
+            let _ = &held;
+        }),
+        FILE,
+    )
+    .expect("the watcher starts");
     assert!(Arc::strong_count(&token) > 1, "the watcher holds the wake");
 
     let started = Instant::now();
-    drop(hook);
+    drop(watcher);
     assert_eq!(
         Arc::strong_count(&token),
         1,
@@ -218,7 +102,7 @@ fn dropping_an_attached_hook_joins_its_watcher() {
 }
 
 fn scene_frame_without_a_loaded_plugin_draws_nothing() {
-    let path = scratch_worker("no-scene").with_file_name(ScenePluginHook::LIBRARY_NAME);
+    let path = scratch_artifact("no-scene").with_file_name(ScenePluginHook::LIBRARY_NAME);
     let mut hook = ScenePluginHook::new(&path);
     let mut renders = 0;
     // SAFETY: no image is loaded, and this callback retains no scene data.
@@ -248,7 +132,7 @@ fn the_device_library_path_is_where_flui_run_scene_pushes_it() {
 }
 
 fn first_render_and_replacement_reset_fonts() {
-    let path = scratch_worker("font-reset-generations");
+    let path = scratch_artifact("font-reset-generations");
     let mut hook = ScenePluginHook::new(&path);
     let scene = Scene::default();
     assert!(ScenePluginHook::render_loaded_scene(
@@ -289,7 +173,7 @@ fn first_render_and_replacement_reset_fonts() {
 }
 
 fn failed_render_preserves_font_reset_for_retry() {
-    let path = scratch_worker("font-reset-refusal");
+    let path = scratch_artifact("font-reset-refusal");
     let mut hook = ScenePluginHook::new(&path);
     let scene = Scene::default();
     assert!(!ScenePluginHook::render_loaded_scene(
@@ -321,7 +205,7 @@ fn failed_render_preserves_font_reset_for_retry() {
 }
 
 fn panicking_render_preserves_font_reset_for_retry() {
-    let path = scratch_worker("font-reset-panic");
+    let path = scratch_artifact("font-reset-panic");
     let mut hook = ScenePluginHook::new(&path);
     let scene = Scene::default();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

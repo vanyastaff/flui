@@ -2,8 +2,7 @@
 
 - Keep Messenger subprocess readiness markers in temporary storage so tests
   also work when Cargo's target and build directories are outside the checkout.
-- Isolate hot-reload tests that replace the process-global rebuild callback,
-  and keep scoped runtime diagnostic capture reliable under parallel tests.
+- Keep scoped runtime diagnostic capture reliable under parallel tests.
 - Check Windows text-service teardown against the owned STA lifetime, allowing
   an unrelated process MTA; restrict orphan-window checks to their owner thread
   so another worktree's same-title window cannot produce a false failure.

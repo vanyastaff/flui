@@ -356,6 +356,57 @@ mod tests {
 
     use super::LoadRefusal;
 
+    #[test]
+    fn same_path_subsecond_revisions_and_recreation_are_detected() {
+        use std::fs::FileTimes;
+        use std::time::{Duration, SystemTime};
+
+        let directory = std::env::temp_dir().join(format!(
+            "flui-artifact-stamp-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("current time follows the epoch")
+                .as_nanos(),
+        ));
+        std::fs::create_dir(&directory).expect("create artifact directory");
+        let path = directory.join("artifact.bin");
+        let file = std::fs::File::create(&path).expect("create artifact");
+        let second = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        file.set_times(FileTimes::new().set_modified(second + Duration::from_millis(100)))
+            .expect("set initial native timestamp");
+        let first = super::file_revision(&path);
+        let seconds_only = first
+            .expect("metadata available")
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("timestamp follows epoch")
+            .as_secs();
+        file.set_times(FileTimes::new().set_modified(second + Duration::from_millis(900)))
+            .expect("set replacement native timestamp");
+        let second_revision = super::file_revision(&path);
+        assert_eq!(
+            second_revision
+                .expect("metadata available")
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .expect("timestamp follows epoch")
+                .as_secs(),
+            seconds_only
+        );
+        assert_ne!(
+            first, second_revision,
+            "a rebuild within the same second changes the revision"
+        );
+        drop(file);
+        std::fs::remove_file(&path).expect("remove artifact");
+        let unavailable = super::file_revision(&path);
+        assert!(unavailable.is_none());
+        assert_ne!(second_revision, unavailable);
+        std::fs::write(&path, b"recreated").expect("recreate artifact");
+        assert_ne!(super::file_revision(&path), unavailable);
+        std::fs::remove_dir_all(path.parent().expect("scratch directory"))
+            .expect("remove scratch directory");
+    }
+
     /// A refused artifact is opened again only once it changes, and a
     /// successful load forgets the refusal.
     #[test]
