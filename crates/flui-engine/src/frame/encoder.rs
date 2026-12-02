@@ -46,12 +46,26 @@ fn bump(count: &mut u64) {
 }
 
 /// A `wgpu::CommandEncoder` that tallies the [`GpuWork`] recorded into it.
+#[cfg_attr(
+    not(feature = "testing"),
+    expect(
+        unreachable_pub,
+        reason = "the crate root re-exports `FrameEncoder` only under `testing`, for the benches"
+    )
+)]
 #[derive(Debug)]
 pub struct FrameEncoder {
     encoder: wgpu::CommandEncoder,
     work: GpuWork,
 }
 
+#[cfg_attr(
+    not(feature = "testing"),
+    expect(
+        unreachable_pub,
+        reason = "the crate root re-exports `FrameEncoder` only under `testing`, for the benches"
+    )
+)]
 impl FrameEncoder {
     /// A new encoder on `device`, with nothing tallied.
     pub fn new(device: &wgpu::Device, label: Option<&str>) -> Self {
