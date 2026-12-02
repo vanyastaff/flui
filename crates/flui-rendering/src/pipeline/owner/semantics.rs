@@ -170,7 +170,8 @@ impl PipelineOwner {
             .as_ref()
             .is_some_and(|owner| owner.tree().is_empty());
         // A tree whose root render object left assembles afresh, which empties it.
-        let root_vacated = std::mem::take(&mut self.semantics_root_vacated);
+        // The flag is cleared once the pass completes; a failed pass leaves it for the next.
+        let root_vacated = self.semantics_root_vacated;
         let assemble_afresh = tree_is_empty || root_vacated;
         let should_build = pending_count > 0 || moved_count > 0 || assemble_afresh;
 
@@ -265,8 +266,6 @@ impl PipelineOwner {
                         Ok(plan) => plan,
                         Err(error) => {
                             regions.callbacks.rejected = true;
-                            // A failed pass still owes the fresh assembly the vacated root asked for.
-                            self.semantics_root_vacated |= root_vacated;
                             let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
                             return Err(crate::error::RenderError::Semantics(error));
                         }
@@ -279,7 +278,6 @@ impl PipelineOwner {
                     if let Err(error) = self.semantics_regions.prepare(&regions, &self.render_tree)
                     {
                         regions.callbacks.rejected = true;
-                        self.semantics_root_vacated |= root_vacated;
                         let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
                         retire_rejected_plan(planned);
                         return Err(crate::error::RenderError::Semantics(error));
@@ -378,6 +376,7 @@ impl PipelineOwner {
         // `clear()` retains the Vec's allocated capacity; next frame's
         // pushes amortise into the existing buffer.
         self.scheduler.clear_semantics_queue();
+        self.semantics_root_vacated = false;
 
         // exit_phase clears debug_doing_semantics AND drains mid-semantics
         // marks so semantics marks made during this iteration's

@@ -59,3 +59,24 @@ impl TreeCounts {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TreeCounts;
+
+    #[test]
+    fn the_residue_names_each_tree_that_kept_nodes_in_order() {
+        assert_eq!(TreeCounts::default().residue(), None);
+        let counts = TreeCounts {
+            elements: 2,
+            render_objects: 0,
+            semantics_nodes: 3,
+        };
+        assert_eq!(
+            counts.residue().as_deref(),
+            Some(
+                "the window's trees hold nodes once the root is unmounted: elements 2, semantics nodes 3"
+            )
+        );
+    }
+}
