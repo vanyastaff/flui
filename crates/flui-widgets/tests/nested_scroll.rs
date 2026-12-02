@@ -1,5 +1,28 @@
 //! The nested scroll channel (ADR-0209): rows of the `nested_scroll_channel`
-//! table in `contracts.rs`, each driven by touch and mouse scripts.
+//! table in `contracts.rs`, each driven by touch, pen and mouse contacts.
+//!
+//! The rows run on the scenario `Tester` (`show`, `seq`) except the ones whose read or verb it
+//! lacks, which keep the widget harness (`LaidOut`, `mounted`; the `lay_out` entry of
+//! `docs/gaps.md` lists the reads):
+//! - a trackpad phase, which `Tester::perform` refuses as `NotSupported`:
+//!   `an_idle_wheel_sequence_ends_at_its_latch_deadline` (its phased pans) and
+//!   `momentum_never_offers_post_fling`;
+//! - a wheel notch together with a node's action by name:
+//!   `new_wheel_or_assistive_scroll_preempts_handed_off_fling`;
+//! - the focus manager's answer to a key a participant sends from inside a step:
+//!   `a_participant_cannot_dispatch_input_into_its_own_chain` and its assistive twin,
+//!   `shared_connection_hears_a_sequence_once`, `dragging_a_scrollable_gives_it_the_scroll_keys`
+//!   and the `keyboard_*` rows;
+//! - a node's actions by name: `reveal_and_assistive_scroll_go_through_the_chain` and
+//!   `a_nested_reveal_moves_each_ancestor_in_a_sequence_of_its_own`;
+//! - a step that panics, caught one at a time by `replay_contained`, which `perform` does not
+//!   offer: `participant_panic_consumes_all_and_next_sequence_recovers` and
+//!   `a_panic_in_post_scroll_consumes_the_remainder`;
+//! - the platform drag's owner scope and a hit test at a point: the `drag_autoscroll_*` rows.
+//!
+//! The old helpers (`slow`, `fling`, `press`, `drag`, `settle`, `mounted`, `Device`) stay for
+//! those rows and for `anchored_drag`, `collapsing_header`, `refresh_indicator` and the
+//! `nested_scroll` submodules.
 
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -9,15 +32,20 @@ use std::time::Duration;
 
 use flui_animation::Vsync;
 use flui_foundation::InputSequenceId;
-use flui_foundation::geometry::{Axis, Offset, Point, Vec2};
+use flui_foundation::geometry::{Axis, DevicePixelRatio, Offset, Point, Size, Vec2};
 use flui_interaction::gesture::{
     GestureProfiles, GestureSettings, GestureSettingsSource, GestureValues, RemainderHandoff,
 };
 use flui_platform::{EventTime, TargetPlatform};
+use flui_protocol::input::ActionSequence;
+use flui_testing::fixture::Constrain;
 use flui_testing::replay::{
     MouseScript, PenScript, PointerScript, ScriptStep, TouchScript, TrackpadScript,
 };
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 use flui_view::environment::VsyncScope;
+use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
     AnchorSnap, AnchorSnapError, Column, FlingHandoff, FlingStep, ListView, NestedScroll,
@@ -26,6 +54,7 @@ use flui_widgets::{
     SizedBox, SnapPolicy, Transform, ViewportFraction,
 };
 
+use crate::common::contact::Contact;
 use crate::common::{LaidOut, lay_out_animated, tight};
 
 pub(crate) mod caught;
@@ -357,6 +386,163 @@ pub(crate) fn settle(laid: &mut LaidOut) {
     }
 }
 
+/// The same contacts as [`drag`], [`slow`], [`fling`] and [`press`], as the scenario tester
+/// plays them.
+pub(crate) mod seq {
+    use std::time::Duration;
+
+    use flui_foundation::geometry::Offset;
+    use flui_protocol::geometry::LogicalPoint;
+    use flui_protocol::input::{
+        ActionSequence, InputSource, PointerDevice, ScrollUnit, WheelAction,
+    };
+    use flui_testing::scenario::Tester;
+    use flui_testing::scenario::gesture::{Gesture, Pointer};
+
+    use crate::common::contact::Contact;
+
+    use super::{Device, SAMPLE, line};
+
+    impl Device {
+        /// The scenario tester's name for this device.
+        pub(crate) fn pointer(self) -> PointerDevice {
+            match self {
+                Self::Touch => PointerDevice::Touch,
+                Self::Pen => PointerDevice::Pen,
+                Self::Mouse => PointerDevice::Mouse,
+            }
+        }
+    }
+
+    pub(crate) fn point(at: Offset<f64>) -> LogicalPoint {
+        LogicalPoint::new(at.dx, at.dy)
+    }
+
+    /// A contact through `points`, `sample` between moves, held still for `hold` before it
+    /// lifts.
+    pub(crate) fn drag(
+        device: Device,
+        points: &[Offset<f64>],
+        sample: Duration,
+        hold: Duration,
+    ) -> ActionSequence {
+        let (first, rest) = points.split_first().expect("a drag has a start");
+        let mut pointer = Pointer::new(device.pointer(), point(*first)).down();
+        for next in rest {
+            pointer = pointer.move_to(point(*next), sample);
+        }
+        if !hold.is_zero() {
+            pointer = pointer.hold(hold);
+        }
+        Gesture::new().pointer(pointer.up()).build()
+    }
+
+    /// A drag that comes to rest before it lifts: no fling.
+    pub(crate) fn slow(device: Device, from: Offset<f64>, to: Offset<f64>) -> ActionSequence {
+        drag(
+            device,
+            &line(from, to, 10),
+            SAMPLE,
+            Duration::from_millis(300),
+        )
+    }
+
+    /// A fast drag that lifts while moving.
+    pub(crate) fn fling(device: Device, from: Offset<f64>, to: Offset<f64>) -> ActionSequence {
+        drag(
+            device,
+            &line(from, to, 6),
+            Duration::from_millis(8),
+            Duration::ZERO,
+        )
+    }
+
+    /// [`drag`] played a point at a time: `each` runs with the index of each point once the
+    /// contact has reached it, the first being where it went down.
+    pub(crate) fn drag_stepped(
+        t: &mut Tester,
+        device: Device,
+        points: &[Offset<f64>],
+        sample: Duration,
+        hold: Duration,
+        mut each: impl FnMut(usize),
+    ) {
+        drag_stepped_with(t, device, points, sample, hold, |_, index| each(index));
+    }
+
+    /// [`drag_stepped`] with the tester lent to `each`, for a read of the frame at each point.
+    pub(crate) fn drag_stepped_with(
+        t: &mut Tester,
+        device: Device,
+        points: &[Offset<f64>],
+        sample: Duration,
+        hold: Duration,
+        mut each: impl FnMut(&mut Tester, usize),
+    ) {
+        let (first, rest) = points.split_first().expect("a drag has a start");
+        let contact = Contact::named(&format!("held-drag-{device:?}"), device.pointer());
+        contact.press(t, point(*first));
+        each(t, 0);
+        for (index, next) in rest.iter().enumerate() {
+            t.pump_for(sample);
+            contact.move_to(t, point(*next));
+            each(t, index + 1);
+        }
+        t.pump_for(hold);
+        contact.release(t);
+    }
+
+    /// Wheel notches with the pointer at `at`: each of `lines` lines (positive scrolls down),
+    /// followed by a pause of the given length.
+    pub(crate) fn notches(at: Offset<f64>, notches: &[(f64, Duration)]) -> ActionSequence {
+        let mut actions = Vec::new();
+        for &(lines, pause) in notches {
+            actions.push(WheelAction::Scroll {
+                at: point(at),
+                delta_x: 0.0,
+                delta_y: lines,
+                unit: ScrollUnit::Line,
+            });
+            if !pause.is_zero() {
+                actions.push(WheelAction::Pause {
+                    duration_ms: u64::try_from(pause.as_millis()).expect("a short pause"),
+                });
+            }
+        }
+        ActionSequence::new(vec![InputSource::Wheel {
+            id: "wheel".into(),
+            actions,
+        }])
+    }
+
+    /// One wheel notch of `lines` lines with the pointer at `at`.
+    pub(crate) fn notch(at: Offset<f64>, lines: f64) -> ActionSequence {
+        notches(at, &[(lines, Duration::ZERO)])
+    }
+
+    /// A press that lifts where it went down.
+    pub(crate) fn press(device: Device, at: Offset<f64>) -> ActionSequence {
+        Gesture::new()
+            .pointer(
+                Pointer::new(device.pointer(), point(at))
+                    .down()
+                    .hold(Duration::from_millis(50))
+                    .up(),
+            )
+            .build()
+    }
+}
+
+/// `view` under a window of exactly `width` by `height`.
+pub(crate) fn framed(width: f64, height: f64, view: impl IntoView) -> Constrain {
+    Constrain::tight(Size::new(width, height)).child(view)
+}
+
+/// `view` mounted in a window of exactly `width` by `height`.
+pub(crate) fn show(width: f64, height: f64, view: impl IntoView) -> Tester {
+    Tester::mount(framed(width, height, view))
+}
+
 // ---------------------------------------------------------------------------
 // Layouts
 // ---------------------------------------------------------------------------
@@ -373,7 +559,6 @@ fn list_in_pager(
     pager: &ScrollController,
     list_controller: &ScrollController,
     probe: &Rc<Probe>,
-    vsync: &Vsync,
 ) -> BoxedView {
     let pages = Row::new(vec![
         SizedBox::new(300.0, 300.0)
@@ -382,15 +567,12 @@ fn list_in_pager(
         SizedBox::new(300.0, 300.0).boxed(),
         SizedBox::new(300.0, 300.0).boxed(),
     ]);
-    VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(
-            probe.connection(),
-            SingleChildScrollView::new()
-                .controller(pager.clone())
-                .scroll_direction(Axis::Horizontal)
-                .child(pages),
-        ),
+    NestedScroll::new(
+        probe.connection(),
+        SingleChildScrollView::new()
+            .controller(pager.clone())
+            .scroll_direction(Axis::Horizontal)
+            .child(pages),
     )
     .boxed()
 }
@@ -404,7 +586,6 @@ fn list_in_list(
     top: &Rc<Probe>,
     middle: &Rc<Probe>,
     presets: Option<GestureProfiles>,
-    vsync: &Vsync,
 ) -> BoxedView {
     let content = Column::new(vec![
         SizedBox::new(300.0, 600.0).boxed(),
@@ -420,15 +601,19 @@ fn list_in_list(
             .child(content),
     )
     .boxed();
-    let tree = match presets {
+    match presets {
         Some(presets) => crate::scroll::FlingProfile {
             provider: GestureSettingsSource::new(presets).provider(),
             child: tree,
         }
         .boxed(),
         None => tree,
-    };
-    VsyncScope::new(vsync.clone(), tree).boxed()
+    }
+}
+
+/// `view` under a scope of the widget harness's clock `vsync`.
+fn scoped(view: BoxedView, vsync: &Vsync) -> BoxedView {
+    VsyncScope::new(vsync.clone(), view).boxed()
 }
 
 pub(crate) fn mounted(view: BoxedView, vsync: Vsync) -> LaidOut {
@@ -453,15 +638,17 @@ pub(crate) fn remainder_preset(handoff: RemainderHandoff) -> GestureProfiles {
 /// the release's point and ratio, a wheel's point at the pointer, and a
 /// programmatic step points at the middle of its leaf.
 pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(probe.connection(), list(&controller)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    laid.set_scale_factor(
-        flui_foundation::geometry::DevicePixelRatio::try_new(2.0).expect("a ratio in range"),
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = Tester::mount_in(
+        framed(
+            300.0,
+            300.0,
+            NestedScroll::new(probe.connection(), list(&controller)),
+        ),
+        TestWindow::new(
+            WindowSpec::new(300, 300)
+                .scale(DevicePixelRatio::try_new(2.0).expect("a ratio in range")),
+        ),
     );
     probe.take();
     let by_cause = |cause: ScrollCause| {
@@ -472,8 +659,12 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
             .collect::<Vec<_>>()
     };
 
-    laid.replay(&fling(Device::Touch, at(150.0, 250.0), at(150.0, 160.0)));
-    settle(&mut laid);
+    t.perform(&seq::fling(
+        Device::Touch,
+        at(150.0, 250.0),
+        at(150.0, 160.0),
+    ));
+    t.settle();
     let contact = by_cause(ScrollCause::UserInput);
     assert!(!contact.is_empty(), "the drag offered steps");
     for step in &contact {
@@ -506,16 +697,10 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
     assert_eq!(released.device_pixel_ratio, 2.0);
 
     controller.jump_to(0.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     probe.take();
-    laid.replay(
-        &MouseScript::new("notch")
-            .move_to(at(120.0, 80.0))
-            .wheel(1.0)
-            .build()
-            .expect("a hovering mouse"),
-    );
-    settle(&mut laid);
+    t.perform(&seq::notch(at(120.0, 80.0), 1.0));
+    t.settle();
     let wheel = by_cause(ScrollCause::UserInput);
     assert!(!wheel.is_empty(), "the notch offered steps");
     assert!(
@@ -527,7 +712,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
 
     probe.take();
     controller.jump_to(300.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     let jump = by_cause(ScrollCause::Programmatic);
     assert_eq!(jump.len(), 1, "the jump is one step");
     assert_eq!(
@@ -536,6 +721,7 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
         "a step without a position points at the middle of the leaf"
     );
     assert_eq!(jump[0].device_pixel_ratio, 2.0);
+    t.finish();
 }
 
 /// Each participant is offered a step in its own plane (ADR-0209 §1): above
@@ -546,16 +732,16 @@ pub(crate) fn steps_carry_the_focal_point_and_the_device_pixel_ratio() {
 /// publishes nothing that is not finite.
 pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     let mount = |transform: Transform, controller: &ScrollController| {
-        let (outer, inner, vsync) = (Probe::new(), Probe::new(), Vsync::new());
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let (outer, inner) = (Probe::new(), Probe::new());
+        let t = show(
+            300.0,
+            300.0,
             NestedScroll::new(
                 outer.connection(),
                 transform.child(NestedScroll::new(inner.connection(), list(controller))),
             ),
-        )
-        .boxed();
-        (mounted(tree, vsync), outer, inner)
+        );
+        (t, outer, inner)
     };
     let pre = |probe: &Probe| {
         probe
@@ -579,8 +765,12 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     // Twice the size about the centre: the screen's motion is twice the
     // list's.
     let controller = ScrollController::new();
-    let (mut laid, outer, inner) = mount(Transform::scale(2.0, 2.0), &controller);
-    laid.replay(&fling(Device::Touch, at(150.0, 280.0), at(150.0, 160.0)));
+    let (mut t, outer, inner) = mount(Transform::scale(2.0, 2.0), &controller);
+    t.perform(&seq::fling(
+        Device::Touch,
+        at(150.0, 280.0),
+        at(150.0, 160.0),
+    ));
     let (above, below) = (pre(&outer), pre(&inner));
     assert!(!below.is_empty(), "the drag reached the list");
     assert_eq!(above.len(), below.len(), "one step each per dispatch");
@@ -608,15 +798,20 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
     let (above, below) = (released(&outer), released(&inner));
     assert!(below.dy > 0.0, "the release flings the list on");
     assert_eq!(above.dy, below.dy * 2.0, "a velocity crosses the plane too");
+    t.finish();
 
     // A quarter turn: a horizontal swipe on screen scrolls the vertical
     // list, and the participant above sees it horizontal.
     let controller = ScrollController::new();
-    let (mut laid, outer, inner) = mount(
+    let (mut t, outer, inner) = mount(
         Transform::rotation(std::f64::consts::FRAC_PI_2),
         &controller,
     );
-    laid.replay(&slow(Device::Touch, at(100.0, 150.0), at(200.0, 150.0)));
+    t.perform(&seq::slow(
+        Device::Touch,
+        at(100.0, 150.0),
+        at(200.0, 150.0),
+    ));
     let (above, below) = (pre(&outer), pre(&inner));
     assert!(!below.is_empty(), "the swipe reached the list");
     assert_eq!(above.len(), below.len());
@@ -640,15 +835,16 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
         close(controller.pixels(), moved),
         "the list moved by its own steps"
     );
+    t.finish();
 
     // Squashed flat: the leaf's plane cannot be crossed, so a jump moves the
     // list alone and the participants are offered nothing.
     let controller = ScrollController::new();
-    let (mut laid, outer, inner) = mount(Transform::scale(0.0, 1.0), &controller);
+    let (mut t, outer, inner) = mount(Transform::scale(0.0, 1.0), &controller);
     outer.take();
     inner.take();
     controller.jump_to(100.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(controller.pixels(), 100.0, "the jump moves the list");
     assert!(
         outer.steps().is_empty() && inner.steps().is_empty(),
@@ -657,6 +853,7 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
         inner.seen()
     );
     assert_eq!(outer.ended().len(), 1, "the jump is still a sequence");
+    t.finish();
 }
 
 /// A vertical list on a horizontal pager's page: a vertical drag moves the
@@ -664,19 +861,19 @@ pub(crate) fn each_participant_is_offered_the_step_in_its_own_plane() {
 /// its owner's axis only (ADR-0209 C1).
 pub(crate) fn list_in_pager_shares_deltas_by_axis() {
     for device in DEVICES {
-        let (pager, list_controller, probe, vsync) = (
+        let (pager, list_controller, probe) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
-            Vsync::new(),
         );
-        let mut laid = mounted(
-            list_in_pager(&pager, &list_controller, &probe, &vsync),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            list_in_pager(&pager, &list_controller, &probe),
         );
 
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 100.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 100.0)));
+        t.settle();
         assert!(
             list_controller.pixels() > 100.0,
             "{device:?}: a vertical drag moves the list, got {}",
@@ -697,8 +894,8 @@ pub(crate) fn list_in_pager_shares_deltas_by_axis() {
         let listed = list_controller.pixels();
         probe.take();
 
-        laid.replay(&slow(device, at(250.0, 150.0), at(100.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(250.0, 150.0), at(100.0, 150.0)));
+        t.settle();
         assert!(
             pager.pixels() > 100.0,
             "{device:?}: a horizontal drag moves the pager, got {}",
@@ -718,9 +915,9 @@ pub(crate) fn list_in_pager_shares_deltas_by_axis() {
         );
 
         pager.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        laid.replay(&slow(device, at(250.0, 200.0), at(100.0, 113.4)));
-        settle(&mut laid);
+        t.pump();
+        t.perform(&seq::slow(device, at(250.0, 200.0), at(100.0, 113.4)));
+        t.settle();
         assert!(
             pager.pixels() > 100.0,
             "{device:?}: a drag 30° off horizontal belongs to the pager, got {}",
@@ -731,6 +928,7 @@ pub(crate) fn list_in_pager_shares_deltas_by_axis() {
             listed,
             "{device:?}: not to the list"
         );
+        t.finish();
     }
 }
 
@@ -748,36 +946,41 @@ pub(crate) fn edge_at_start_latches_ancestor_on_every_preset() {
     ];
     for platform in platforms {
         for device in DEVICES {
-            let (outer, inner, top, middle, vsync) = (
+            let (outer, inner, top, middle) = (
                 ScrollController::new(),
                 ScrollController::new(),
                 Probe::new(),
                 Probe::new(),
-                Vsync::new(),
             );
-            let mut laid = mounted(
+            let mut t = show(
+                300.0,
+                300.0,
                 list_in_list(
                     &outer,
                     &inner,
                     &top,
                     &middle,
                     Some(GestureProfiles::preset(platform)),
-                    &vsync,
                 ),
-                vsync,
             );
             outer.jump_to(600.0).expect("no build is running");
-            laid.tick();
+            t.pump();
             let mut points = line(at(150.0, 40.0), at(150.0, 160.0), 8);
             points.extend(
                 line(at(150.0, 160.0), at(150.0, 20.0), 8)
                     .into_iter()
                     .skip(1),
             );
-            let script = drag(device, &points, SAMPLE, Duration::from_millis(300));
             let lowest = Cell::new(outer.pixels());
-            laid.replay_with(&script, |_, _| lowest.set(lowest.get().min(outer.pixels())));
-            settle(&mut laid);
+            seq::drag_stepped(
+                &mut t,
+                device,
+                &points,
+                SAMPLE,
+                Duration::from_millis(300),
+                |_| lowest.set(lowest.get().min(outer.pixels())),
+            );
+            t.settle();
             assert!(
                 lowest.get() < 520.0,
                 "{platform:?}/{device:?}: the outer list takes the pull past the inner one's \
@@ -794,6 +997,7 @@ pub(crate) fn edge_at_start_latches_ancestor_on_every_preset() {
                 0.0,
                 "{platform:?}/{device:?}: the inner list never moves in that sequence"
             );
+            t.finish();
         }
     }
 }
@@ -808,27 +1012,26 @@ pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
             RemainderHandoff::AtEdgeWithinSequence,
             RemainderHandoff::NextSequence,
         ] {
-            let (outer, inner, top, middle, vsync) = (
+            let (outer, inner, top, middle) = (
                 ScrollController::new(),
                 ScrollController::new(),
                 Probe::new(),
                 Probe::new(),
-                Vsync::new(),
             );
-            let mut laid = mounted(
+            let mut t = show(
+                300.0,
+                300.0,
                 list_in_list(
                     &outer,
                     &inner,
                     &top,
                     &middle,
                     Some(remainder_preset(handoff)),
-                    &vsync,
                 ),
-                vsync,
             );
             outer.jump_to(600.0).expect("no build is running");
             inner.jump_to(700.0).expect("no build is running");
-            laid.tick();
+            t.pump();
             let up = line(at(150.0, 190.0), at(150.0, 10.0), 12);
             let up_steps = up.len();
             let mut points = up;
@@ -837,16 +1040,21 @@ pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
                     .into_iter()
                     .skip(1),
             );
-            let script = drag(device, &points, SAMPLE, Duration::from_millis(300));
-            // The contact's Down is the first step; the last move up is the
-            // step after its last point.
+            // The last move up is the point at index `up_steps - 1`.
             let turned = Cell::new((0.0, 0.0));
-            laid.replay_with(&script, |_, index| {
-                if index + 1 == up_steps {
-                    turned.set((inner.pixels(), outer.pixels()));
-                }
-            });
-            settle(&mut laid);
+            seq::drag_stepped(
+                &mut t,
+                device,
+                &points,
+                SAMPLE,
+                Duration::from_millis(300),
+                |index| {
+                    if index + 1 == up_steps {
+                        turned.set((inner.pixels(), outer.pixels()));
+                    }
+                },
+            );
+            t.settle();
             let (inner_at_turn, outer_at_turn) = turned.get();
             assert_eq!(
                 inner_at_turn, 800.0,
@@ -874,6 +1082,7 @@ pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
                     "{device:?}: the latched inner list keeps the reversed drag"
                 );
             }
+            t.finish();
         }
     }
 }
@@ -883,32 +1092,25 @@ pub(crate) fn mid_drag_transfer_relatches_only_at_edge_within_the_sequence() {
 /// it, and each contact is its own (ADR-0209 §5).
 pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
     let idle = GestureSettings::default().contactless_latch_idle();
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = show(
+        300.0,
+        300.0,
         NestedScroll::new(probe.connection(), list(&controller)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    let wheel = MouseScript::new("wheel burst")
-        .move_to(at(150.0, 150.0))
-        .wheel(1.0)
-        .wait(Duration::from_millis(100))
-        .wheel(1.0)
-        .wait(idle.saturating_sub(Duration::from_millis(1)))
-        .wheel(1.0)
-        // Frames that let the third notch's eased motion come to rest.
-        .wait(Duration::from_millis(100))
-        .frame()
-        .wait(Duration::from_millis(100))
-        .frame()
-        .wait(idle.saturating_sub(Duration::from_millis(200)))
-        .wheel(1.0)
-        .build()
-        .expect("a hovering mouse");
-    let notches = Cell::new(0);
-    laid.replay_with(&wheel, |_, _| notches.set(notches.get() + 1));
-    settle(&mut laid);
+    );
+    let ms = Duration::from_millis;
+    // Three notches within the idle time (notches land on frames, so two frames of margin), then
+    // a fourth one idle time after the third, once its latch has lapsed.
+    t.perform(&seq::notches(
+        at(150.0, 150.0),
+        &[
+            (1.0, ms(100)),
+            (1.0, idle.saturating_sub(ms(32))),
+            (1.0, idle),
+            (1.0, Duration::ZERO),
+        ],
+    ));
+    t.settle();
     let started = probe.started();
     assert_eq!(
         started.len(),
@@ -927,15 +1129,20 @@ pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
         Seen::Ended(started[0], ScrollEndReason::Released),
         "the first sequence ends exactly where the binding began the next"
     );
-    probe.take();
 
+    t.finish();
+
+    // A tester of its own for each device: a window's pointer keeps the kind of its first use.
     for device in DEVICES {
-        controller.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        probe.take();
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(probe.connection(), list(&controller)),
+        );
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.settle();
         let started = probe.started();
         assert_eq!(started.len(), 2, "{device:?}: each contact is a sequence");
         assert_ne!(started[0], started[1]);
@@ -947,6 +1154,7 @@ pub(crate) fn channel_latch_ends_exactly_when_binding_mints_a_new_sequence() {
             ],
             "{device:?}: each ends once, released"
         );
+        t.finish();
     }
 }
 
@@ -1151,13 +1359,12 @@ pub(crate) fn an_idle_wheel_sequence_ends_at_its_latch_deadline() {
 /// end once, after the last run (ADR-0209 §4, C5).
 pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
     for device in DEVICES {
-        let (outer, middle, inner, top, between, vsync) = (
+        let (outer, middle, inner, top, between) = (
             ScrollController::new(),
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
             Probe::new(),
-            Vsync::new(),
         );
         let middle_view = NestedScroll::new(
             between.connection(),
@@ -1168,8 +1375,9 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
                     SizedBox::new(200.0, 200.0).child(list(&inner)).boxed(),
                 ])),
         );
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let mut t = show(
+            200.0,
+            200.0,
             NestedScroll::new(
                 top.connection(),
                 SingleChildScrollView::new()
@@ -1180,21 +1388,19 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
                         SizedBox::new(200.0, 4800.0).boxed(),
                     ])),
             ),
-        )
-        .boxed();
-        let mut laid = lay_out_animated(tree, tight(200.0, 200.0), vsync);
+        );
         outer.jump_to(600.0).expect("no build is running");
         middle.jump_to(795.0).expect("no build is running");
         inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         top.take();
         between.take();
 
-        laid.replay(&fling(device, at(100.0, 150.0), at(100.0, 60.0)));
+        t.perform(&seq::fling(device, at(100.0, 150.0), at(100.0, 60.0)));
         // Where the outer list stands in the frame its sequence ended.
         let mut rest = None;
         for _ in 0..400 {
-            laid.pump_for(SAMPLE);
+            t.pump_for(SAMPLE);
             if rest.is_none() && !top.ended().is_empty() {
                 rest = Some(outer.pixels());
             }
@@ -1260,6 +1466,7 @@ pub(crate) fn fling_handoff_inherits_sequence_across_three_levels() {
                 .any(|step| step.cause == ScrollCause::SideEffect && step.available.y > 0.0),
             "{device:?}: the outer run's own steps reach the participant above it"
         );
+        t.finish();
     }
 }
 
@@ -1276,7 +1483,7 @@ pub(crate) fn momentum_never_offers_post_fling() {
             Vsync::new(),
         );
         let mut laid = mounted(
-            list_in_list(&outer, &inner, &top, &middle, None, &vsync),
+            scoped(list_in_list(&outer, &inner, &top, &middle, None), &vsync),
             vsync,
         );
         outer.jump_to(600.0).expect("no build is running");
@@ -1359,36 +1566,36 @@ pub(crate) fn momentum_never_offers_post_fling() {
 /// that run, and the fling's sequence ends `Preempted` (ADR-0209 §4).
 pub(crate) fn new_touch_preempts_handed_off_fling() {
     for device in DEVICES {
-        let (outer, inner, top, middle, vsync) = (
+        let (outer, inner, top, middle) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
             Probe::new(),
-            Vsync::new(),
         );
-        let mut laid = mounted(
-            list_in_list(&outer, &inner, &top, &middle, None, &vsync),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            list_in_list(&outer, &inner, &top, &middle, None),
         );
         outer.jump_to(600.0).expect("no build is running");
         inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         top.take();
-        laid.replay(&fling(device, at(150.0, 150.0), at(150.0, 60.0)));
+        t.perform(&seq::fling(device, at(150.0, 150.0), at(150.0, 60.0)));
         let released = top.started()[0];
         for _ in 0..30 {
             if outer.pixels() > 610.0 {
                 break;
             }
-            laid.pump_for(SAMPLE);
+            t.pump_for(SAMPLE);
         }
         assert!(
             outer.pixels() > 600.0,
             "{device:?}: the outer list runs the residual"
         );
-        laid.replay(&press(device, at(150.0, 100.0)));
+        t.perform(&seq::press(device, at(150.0, 100.0)));
         let stopped = outer.pixels();
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             outer.pixels(),
             stopped,
@@ -1400,6 +1607,7 @@ pub(crate) fn new_touch_preempts_handed_off_fling() {
             "{device:?}: the fling's sequence ends preempted: {:?}",
             top.ended()
         );
+        t.finish();
     }
 }
 
@@ -1426,7 +1634,7 @@ pub(crate) fn new_wheel_or_assistive_scroll_preempts_handed_off_fling() {
             Vsync::new(),
         );
         let mut laid = mounted(
-            list_in_list(&outer, &inner, &top, &middle, None, &vsync),
+            scoped(list_in_list(&outer, &inner, &top, &middle, None), &vsync),
             vsync,
         );
         outer.jump_to(600.0).expect("no build is running");
@@ -1557,9 +1765,10 @@ impl flui_widgets::ScrollPhysics for GlideShort {
 /// of the list's length.
 pub(crate) fn a_run_short_of_the_edge_of_a_long_list_hands_nothing_on() {
     let flings_after = |short_by: f64| {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(
                 probe.connection(),
                 SingleChildScrollView::new()
@@ -1567,22 +1776,26 @@ pub(crate) fn a_run_short_of_the_edge_of_a_long_list_hands_nothing_on() {
                     .physics(Rc::new(GlideShort { short_by }))
                     .child(SizedBox::new(300.0, 5.0e7)),
             ),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
+        );
         let end = controller.max_scroll_extent();
         controller
             .jump_to(end - 500.0)
             .expect("no build is running");
-        laid.tick();
-        laid.replay(&fling(Device::Touch, at(150.0, 250.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        t.pump();
+        t.perform(&seq::fling(
+            Device::Touch,
+            at(150.0, 250.0),
+            at(150.0, 150.0),
+        ));
+        t.settle();
         assert_eq!(
             controller.pixels(),
             end - short_by,
             "the run rests where it glides"
         );
-        probe.flings()
+        let flings = probe.flings();
+        t.finish();
+        flings
     };
     assert_eq!(
         flings_after(10.0),
@@ -1597,13 +1810,12 @@ pub(crate) fn a_run_short_of_the_edge_of_a_long_list_hands_nothing_on() {
 /// (ADR-0209 §3).
 pub(crate) fn user_input_preempts_programmatic_scroll() {
     for device in DEVICES {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(probe.connection(), list(&controller)),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
+        );
         controller
             .animate_to(
                 700.0,
@@ -1612,7 +1824,7 @@ pub(crate) fn user_input_preempts_programmatic_scroll() {
             )
             .expect("no build is running");
         for _ in 0..12 {
-            laid.pump_for(SAMPLE);
+            t.pump_for(SAMPLE);
         }
         let animated = probe.started();
         assert_eq!(animated.len(), 1, "{device:?}: the animation is a sequence");
@@ -1628,9 +1840,9 @@ pub(crate) fn user_input_preempts_programmatic_scroll() {
         );
         assert!(controller.pixels() > 0.0 && controller.pixels() < 700.0);
 
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 200.0)));
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 200.0)));
         let after_drag = controller.pixels();
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             controller.pixels(),
             after_drag,
@@ -1647,6 +1859,7 @@ pub(crate) fn user_input_preempts_programmatic_scroll() {
             probe.started().len() >= 2,
             "{device:?}: the drag is a sequence of its own"
         );
+        t.finish();
     }
 }
 
@@ -1657,26 +1870,24 @@ pub(crate) fn user_input_preempts_programmatic_scroll() {
 /// reaches the declining one.
 pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() {
     for device in DEVICES {
-        let (controller, accepting, greedy, vsync) = (
+        let (controller, accepting, greedy) = (
             ScrollController::new(),
             Probe::new(),
             Probe::declining_programmatic(),
-            Vsync::new(),
         );
         // Takes every step it is offered, whatever its cause.
         greedy.set_pre(|step| step.available);
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(
                 accepting.connection(),
                 NestedScroll::new(greedy.connection(), list(&controller)),
             ),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
+        );
 
         controller.jump_to(200.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         assert_eq!(
             controller.pixels(),
             200.0,
@@ -1689,7 +1900,7 @@ pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() 
                 flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
             )
             .expect("no build is running");
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             controller.pixels(),
             400.0,
@@ -1724,8 +1935,8 @@ pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() 
         );
         accepting.take();
 
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.settle();
         assert_eq!(
             controller.pixels(),
             400.0,
@@ -1738,6 +1949,7 @@ pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() 
                 .any(|step| step.cause == ScrollCause::UserInput),
             "{device:?}: user input reaches it"
         );
+        t.finish();
     }
 }
 
@@ -1748,25 +1960,25 @@ pub(crate) fn a_participant_declining_programmatic_scrolls_hears_none_of_them() 
 /// started under; the next drag is heard by the current one.
 pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
     for device in DEVICES {
-        let (controller, vsync) = (ScrollController::new(), Vsync::new());
+        let controller = ScrollController::new();
         let physics: flui_widgets::SharedScrollPhysics =
             Rc::new(flui_widgets::BouncingScrollPhysics::new());
         let tree = |probe: &Rc<Probe>| {
-            VsyncScope::new(
-                vsync.clone(),
+            framed(
+                300.0,
+                300.0,
                 NestedScroll::new(
                     probe.connection(),
                     list(&controller).physics(physics.clone()),
                 ),
             )
-            .boxed()
         };
         let first = Probe::new();
-        let mut laid = mounted(tree(&first), vsync.clone());
+        let mut t = Tester::mount(tree(&first));
         controller.jump_to(450.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         first.take();
-        laid.replay(&fling(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.perform(&seq::fling(device, at(150.0, 250.0), at(150.0, 150.0)));
         let released = first.started();
         assert_eq!(released.len(), 1, "{device:?}: the fling's sequence");
 
@@ -1775,9 +1987,9 @@ pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
         for frame in 0..240 {
             let before = controller.pixels();
             let rebuilt = Probe::new();
-            laid.pump_widget(tree(&rebuilt));
+            t.replace_root(tree(&rebuilt));
             current = rebuilt;
-            laid.pump_for(SAMPLE);
+            t.pump_for(SAMPLE);
             if frame < 3 {
                 assert!(
                     controller.pixels() > before,
@@ -1803,12 +2015,13 @@ pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
             first.seen()
         );
 
-        laid.replay(&slow(device, at(150.0, 100.0), at(150.0, 200.0)));
+        t.perform(&seq::slow(device, at(150.0, 100.0), at(150.0, 200.0)));
         assert_eq!(
             current.started().len(),
             1,
             "{device:?}: the next drag is the current chain's"
         );
+        t.finish();
     }
 }
 
@@ -1816,36 +2029,39 @@ pub(crate) fn a_new_chain_above_keeps_the_leaf_run() {
 /// writes `.physics(Rc::new(..))` does, stays the same link of the drag's
 /// chain: the remainder of the list inside it goes on moving it.
 pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
-    let (outer, inner, vsync) = (
-        ScrollController::new(),
-        ScrollController::new(),
-        Vsync::new(),
-    );
-    let mut laid = mounted(
-        list_at_the_top_of_a_bouncing_list(&outer, &inner, &vsync),
-        vsync.clone(),
+    let (outer, inner) = (ScrollController::new(), ScrollController::new());
+    let mut t = show(
+        300.0,
+        300.0,
+        list_at_the_top_of_a_bouncing_list(&outer, &inner),
     );
     inner.jump_to(800.0).expect("no build is running");
-    laid.tick();
-    laid.dispatch_pointer_down(150.0, 190.0);
+    t.pump();
+    let finger = Contact::touch();
+    finger.press(&mut t, seq::point(at(150.0, 190.0)));
     for y in [170.0, 150.0, 130.0] {
-        laid.dispatch_pointer_move(150.0, y);
+        finger.move_to(&mut t, seq::point(at(150.0, y)));
     }
     let before = outer.pixels();
     assert!(
         before > 0.0,
         "the remainder moves the ancestor, at {before}"
     );
-    laid.pump_widget(list_at_the_top_of_a_bouncing_list(&outer, &inner, &vsync));
+    t.replace_root(framed(
+        300.0,
+        300.0,
+        list_at_the_top_of_a_bouncing_list(&outer, &inner),
+    ));
     for y in [110.0, 90.0] {
-        laid.dispatch_pointer_move(150.0, y);
+        finger.move_to(&mut t, seq::point(at(150.0, y)));
     }
     assert_eq!(
         outer.pixels(),
         before + 40.0,
         "the rebuilt ancestor keeps taking the remainder"
     );
-    laid.dispatch_pointer_up(150.0, 90.0);
+    finger.release(&mut t);
+    t.finish();
 }
 
 /// A participant's answer outside what it was offered is clamped: wrong
@@ -1854,23 +2070,24 @@ pub(crate) fn a_fresh_ancestor_physics_mid_drag_keeps_taking_the_remainder() {
 pub(crate) fn participant_result_is_clamped() {
     for device in DEVICES {
         let moved = |answer: fn(Vec2) -> Vec2| {
-            let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-            let tree = VsyncScope::new(
-                vsync.clone(),
+            let (controller, probe) = (ScrollController::new(), Probe::new());
+            let mut t = show(
+                300.0,
+                300.0,
                 NestedScroll::new(probe.connection(), list(&controller)),
-            )
-            .boxed();
-            let mut laid = mounted(tree, vsync);
+            );
             controller.jump_to(300.0).expect("no build is running");
-            laid.tick();
+            t.pump();
             probe.set_pre(move |step| answer(step.available));
-            laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 100.0)));
-            settle(&mut laid);
+            t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 100.0)));
+            t.settle();
             assert!(
                 controller.pixels().is_finite(),
                 "{device:?}: the offset stays finite"
             );
-            controller.pixels() - 300.0
+            let moved = controller.pixels() - 300.0;
+            t.finish();
+            moved
         };
         let taken_nothing = moved(|_| Vec2::ZERO);
         assert!(
@@ -1902,16 +2119,11 @@ pub(crate) fn participant_result_is_clamped() {
         // the start to `near`, and what `near` is taken to have consumed
         // shows in what is left for `far` above it.
         let left_above = |answer: fn(Vec2) -> Vec2| {
-            let (controller, near, far, vsync) = (
-                ScrollController::new(),
-                Probe::new(),
-                Probe::new(),
-                Vsync::new(),
-            );
-            let mut laid = mounted(panic_tree(&controller, &near, &far, &vsync), vsync);
+            let (controller, near, far) = (ScrollController::new(), Probe::new(), Probe::new());
+            let mut t = show(300.0, 300.0, panic_content(&controller, &near, &far));
             near.set_post(move |step| answer(step.available));
-            laid.replay(&slow(device, at(150.0, 100.0), at(150.0, 250.0)));
-            settle(&mut laid);
+            t.perform(&seq::slow(device, at(150.0, 100.0), at(150.0, 250.0)));
+            t.settle();
             assert_eq!(
                 controller.pixels(),
                 0.0,
@@ -1924,7 +2136,9 @@ pub(crate) fn participant_result_is_clamped() {
                 "{device:?}: nothing above sees a value that is not finite: {:?}",
                 far.seen()
             );
-            far.posts().iter().map(|step| step.available.y).sum::<f64>()
+            let remainder = far.posts().iter().map(|step| step.available.y).sum::<f64>();
+            t.finish();
+            remainder
         };
         let taken_nothing = left_above(|_| Vec2::ZERO);
         assert!(
@@ -1954,21 +2168,22 @@ pub(crate) fn participant_result_is_clamped() {
     }
 }
 
-/// A step that is not finite never enters the chain: a jump to NaN moves
-/// nothing and reaches no participant, even one that opts into programmatic
-/// steps and answers with what fits, and the next jump goes through. Finite
-/// values make one too: a jump across extents near `f64::MAX` overflows the
-/// distance; no participant is offered it, and the jump still lands.
-pub(crate) fn a_step_that_is_not_finite_is_dropped_at_the_channel() {
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
+/// A step that is not finite reaches no participant and moves no position:
+/// a jump to NaN moves nothing, even with a participant that opts into
+/// programmatic steps and answers with what fits, and the next jump goes
+/// through. Finite values make one too: a jump across extents near
+/// `f64::MAX` overflows the distance, no participant is offered it, and the
+/// jump still lands. The row does not say which guard refuses the step: the
+/// controller, the owner and the chain each hold one.
+pub(crate) fn a_step_that_is_not_finite_reaches_no_participant() {
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = show(
+        300.0,
+        300.0,
         NestedScroll::new(probe.connection(), list(&controller)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
+    );
     controller.jump_to(300.0).expect("no build is running");
-    laid.tick();
+    t.pump();
     probe.set_pre(|step| {
         if step.cause == ScrollCause::Programmatic {
             // What fits of the step, as a participant with room for 50
@@ -2018,6 +2233,7 @@ pub(crate) fn a_step_that_is_not_finite_is_dropped_at_the_channel() {
         f64::MAX,
         "the jump still lands, though no step could carry it"
     );
+    t.finish();
 }
 
 /// User input a participant dispatches into the chain that called it is
@@ -2258,27 +2474,19 @@ pub(crate) fn participant_panic_consumes_all_and_next_sequence_recovers() {
 /// `released`, and the next drag is a sequence like any other.
 pub(crate) fn a_contact_that_ends_without_release_names_why() {
     // Cancelled: touch only, a mouse press cannot be cancelled.
-    let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-    let tree = VsyncScope::new(
-        vsync.clone(),
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = show(
+        300.0,
+        300.0,
         NestedScroll::new(probe.connection(), list(&controller)),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
-    let mut script = TouchScript::new("drag, then cancel").down(1, at(150.0, 250.0));
-    for point in line(at(150.0, 250.0), at(150.0, 150.0), 8)
-        .into_iter()
-        .skip(1)
-    {
-        script = script.wait(SAMPLE).move_to(1, point);
+    );
+    let points = line(at(150.0, 250.0), at(150.0, 150.0), 8);
+    let mut touch = Pointer::touch(seq::point(points[0])).down();
+    for next in &points[1..] {
+        touch = touch.move_to(seq::point(*next), SAMPLE);
     }
-    let script = script
-        .wait(SAMPLE)
-        .cancel(1)
-        .build()
-        .expect("one cancelled contact");
-    laid.replay(&script);
-    settle(&mut laid);
+    t.perform(&Gesture::new().pointer(touch.hold(SAMPLE).cancel()).build());
+    t.settle();
     let sequence = probe.started();
     assert_eq!(sequence.len(), 1, "the drag is one sequence");
     assert_eq!(
@@ -2294,16 +2502,16 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
         "and is never released: {:?}",
         probe.seen()
     );
+    t.finish();
 
     // ArenaLost: a probe between the list and the pager hears the list's
     // sequences only.
     for device in DEVICES {
-        let (pager, list_controller, top, inner, vsync) = (
+        let (pager, list_controller, top, inner) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
             Probe::new(),
-            Vsync::new(),
         );
         let pages = Row::new(vec![
             SizedBox::new(300.0, 300.0)
@@ -2315,8 +2523,9 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
             SizedBox::new(300.0, 300.0).boxed(),
             SizedBox::new(300.0, 300.0).boxed(),
         ]);
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(
                 top.connection(),
                 SingleChildScrollView::new()
@@ -2324,21 +2533,19 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
                     .scroll_direction(Axis::Horizontal)
                     .child(pages),
             ),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
-        laid.replay(&fling(device, at(150.0, 250.0), at(150.0, 100.0)));
-        laid.pump_for(SAMPLE);
-        laid.pump_for(SAMPLE);
+        );
+        t.perform(&seq::fling(device, at(150.0, 250.0), at(150.0, 100.0)));
+        t.pump_for(SAMPLE);
+        t.pump_for(SAMPLE);
         let moving = list_controller.pixels();
-        laid.pump_for(SAMPLE);
+        t.pump_for(SAMPLE);
         assert!(
             list_controller.pixels() > moving,
             "{device:?}: the list still flings"
         );
         inner.take();
-        laid.replay(&slow(device, at(200.0, 150.0), at(40.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(200.0, 150.0), at(40.0, 150.0)));
+        t.settle();
         assert!(
             pager.pixels() > 100.0,
             "{device:?}: the pager's drag took the contact, at {}",
@@ -2377,9 +2584,9 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
 
         inner.take();
         pager.jump_to(0.0).expect("no build is running");
-        laid.tick();
-        laid.replay(&slow(device, at(150.0, 250.0), at(150.0, 150.0)));
-        settle(&mut laid);
+        t.pump();
+        t.perform(&seq::slow(device, at(150.0, 250.0), at(150.0, 150.0)));
+        t.settle();
         let next = inner.started();
         assert_eq!(next.len(), 1, "{device:?}: the next drag is a sequence");
         assert_eq!(
@@ -2387,6 +2594,7 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
             vec![(next[0], ScrollEndReason::Released)],
             "{device:?}: released as usual"
         );
+        t.finish();
     }
 }
 
@@ -2397,9 +2605,10 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
 /// contact, and the jump is a sequence of its own.
 pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
     for device in DEVICES {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(
                 probe.connection(),
                 SingleChildScrollView::new()
@@ -2407,14 +2616,12 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
                     .snap_policy(Rc::new(PageSnap::new(ViewportFraction::FULL)))
                     .child(SizedBox::new(300.0, 3000.0)),
             ),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
-        laid.replay(&fling(device, at(150.0, 250.0), at(150.0, 100.0)));
-        laid.pump_for(SAMPLE);
-        laid.pump_for(SAMPLE);
+        );
+        t.perform(&seq::fling(device, at(150.0, 250.0), at(150.0, 100.0)));
+        t.pump_for(SAMPLE);
+        t.pump_for(SAMPLE);
         let moving = controller.pixels();
-        laid.pump_for(SAMPLE);
+        t.pump_for(SAMPLE);
         assert!(
             controller.pixels() > moving && controller.pixels() % 300.0 != 0.0,
             "{device:?}: the pager settles between pages, at {}",
@@ -2429,8 +2636,8 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
             }
         }));
         probe.take();
-        laid.replay(&press(device, at(150.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::press(device, at(150.0, 150.0)));
+        t.settle();
         listener.detach();
         assert!(!armed.get(), "{device:?}: the settle raised the activity");
         assert_eq!(controller.pixels(), 900.0, "{device:?}: the jump took over");
@@ -2455,6 +2662,7 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
             "{device:?}: the jump ends, then the press it took over: {:?}",
             probe.seen()
         );
+        t.finish();
     }
 }
 
@@ -2526,12 +2734,14 @@ fn panic_tree(
     far: &Rc<Probe>,
     vsync: &Vsync,
 ) -> BoxedView {
-    VsyncScope::new(
-        vsync.clone(),
-        NestedScroll::new(
-            far.connection(),
-            NestedScroll::new(near.connection(), list(controller)),
-        ),
+    scoped(panic_content(controller, near, far), vsync)
+}
+
+/// A list under `near`, itself under `far`.
+fn panic_content(controller: &ScrollController, near: &Rc<Probe>, far: &Rc<Probe>) -> BoxedView {
+    NestedScroll::new(
+        far.connection(),
+        NestedScroll::new(near.connection(), list(controller)),
     )
     .boxed()
 }
@@ -2542,7 +2752,7 @@ fn panic_tree(
 /// (ADR-0209 §3, ADR-0051).
 pub(crate) fn anchor_correction_bypasses_the_channel() {
     for device in DEVICES {
-        let (controller, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
+        let (controller, probe) = (ScrollController::new(), Probe::new());
         // Item 98 sits in the cache band above the viewport; it grows by 200
         // in the middle of the drag.
         let grown = Rc::new(Cell::new(100.0));
@@ -2565,15 +2775,14 @@ pub(crate) fn anchor_correction_bypasses_the_channel() {
             })
         })
         .controller(controller.clone());
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(probe.connection(), list_view),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
+        );
         controller.jump_to(10_000.0).expect("no build is running");
         for _ in 0..4 {
-            laid.tick();
+            t.pump();
         }
         probe.take();
 
@@ -2583,7 +2792,7 @@ pub(crate) fn anchor_correction_bypasses_the_channel() {
         // the probe hears exactly what moved.
         let resting = controller.pixels();
         controller.place_for_test(resting - 30.0);
-        laid.tick();
+        t.pump();
         assert_eq!(
             probe.steps(),
             vec![],
@@ -2603,16 +2812,20 @@ pub(crate) fn anchor_correction_bypasses_the_channel() {
         );
         probe.take();
         let before = controller.pixels();
-        laid.replay_with(
-            &slow(device, at(150.0, 40.0), at(150.0, 160.0)),
-            |_, index| {
+        seq::drag_stepped(
+            &mut t,
+            device,
+            &line(at(150.0, 40.0), at(150.0, 160.0), 10),
+            SAMPLE,
+            Duration::from_millis(300),
+            |index| {
                 if index == 5 {
                     grown.set(300.0);
                     grow.notify_listeners();
                 }
             },
         );
-        settle(&mut laid);
+        t.settle();
         let offered: f64 = probe.steps().iter().map(|step| step.available.y).sum();
         let moved = controller.pixels() - before;
         assert!(
@@ -2638,6 +2851,7 @@ pub(crate) fn anchor_correction_bypasses_the_channel() {
             vec![(started[0], ScrollEndReason::Released)],
             "{device:?}: the correction neither ended nor split the sequence"
         );
+        t.finish();
     }
 }
 
@@ -2654,47 +2868,57 @@ pub(crate) fn snap_policy_targets() {
         }
     }
     for device in DEVICES {
-        let rests = |policy: Rc<dyn SnapPolicy>, script: PointerScript| {
-            let (controller, vsync) = (ScrollController::new(), Vsync::new());
+        let rests = |policy: Rc<dyn SnapPolicy>, script: ActionSequence| {
+            let controller = ScrollController::new();
             let pages = Row::new(vec![
                 SizedBox::new(300.0, 300.0).boxed(),
                 SizedBox::new(300.0, 300.0).boxed(),
                 SizedBox::new(300.0, 300.0).boxed(),
             ]);
-            let tree = VsyncScope::new(
-                vsync.clone(),
+            let mut t = show(
+                300.0,
+                300.0,
                 SingleChildScrollView::new()
                     .controller(controller.clone())
                     .scroll_direction(Axis::Horizontal)
                     .snap_policy(policy)
                     .child(pages),
-            )
-            .boxed();
-            let mut laid = mounted(tree, vsync);
-            laid.replay(&script);
-            settle(&mut laid);
-            controller.pixels()
+            );
+            t.perform(&script);
+            t.settle();
+            let rest = controller.pixels();
+            t.finish();
+            rest
         };
         let pages = || Rc::new(PageSnap::new(ViewportFraction::FULL)) as Rc<dyn SnapPolicy>;
         let near = |pixels: f64, target: f64| (pixels - target).abs() < 1.0;
-        let short = rests(pages(), slow(device, at(250.0, 150.0), at(150.0, 150.0)));
+        let short = rests(
+            pages(),
+            seq::slow(device, at(250.0, 150.0), at(150.0, 150.0)),
+        );
         assert!(
             near(short, 0.0),
             "{device:?}: a short drag returns to its page, at {short}"
         );
-        let long = rests(pages(), slow(device, at(280.0, 150.0), at(80.0, 150.0)));
+        let long = rests(
+            pages(),
+            seq::slow(device, at(280.0, 150.0), at(80.0, 150.0)),
+        );
         assert!(
             near(long, 300.0),
             "{device:?}: past half a page, the next one, at {long}"
         );
-        let flung = rests(pages(), fling(device, at(250.0, 150.0), at(190.0, 150.0)));
+        let flung = rests(
+            pages(),
+            seq::fling(device, at(250.0, 150.0), at(190.0, 150.0)),
+        );
         assert!(
             near(flung, 300.0),
             "{device:?}: a fling commits to the next page, at {flung}"
         );
         let broken = rests(
             Rc::new(Broken(f64::NAN)),
-            slow(device, at(280.0, 150.0), at(80.0, 150.0)),
+            seq::slow(device, at(280.0, 150.0), at(80.0, 150.0)),
         );
         assert!(
             near(broken, 0.0),
@@ -2702,7 +2926,7 @@ pub(crate) fn snap_policy_targets() {
         );
         let beyond = rests(
             Rc::new(Broken(f64::INFINITY)),
-            slow(device, at(280.0, 150.0), at(80.0, 150.0)),
+            seq::slow(device, at(280.0, 150.0), at(80.0, 150.0)),
         );
         assert!(
             near(beyond, 600.0),
@@ -2712,19 +2936,25 @@ pub(crate) fn snap_policy_targets() {
             Rc::new(AnchorSnap::try_new([500.0, 0.0, 120.0]).expect("finite anchors"))
                 as Rc<dyn SnapPolicy>
         };
-        let anchored = rests(stops(), slow(device, at(250.0, 150.0), at(150.0, 150.0)));
+        let anchored = rests(
+            stops(),
+            seq::slow(device, at(250.0, 150.0), at(150.0, 150.0)),
+        );
         assert!(
             near(anchored, 120.0),
             "{device:?}: a drag rests on the nearest anchor, at {anchored}"
         );
-        let anchor_fling = rests(stops(), fling(device, at(250.0, 150.0), at(190.0, 150.0)));
+        let anchor_fling = rests(
+            stops(),
+            seq::fling(device, at(250.0, 150.0), at(190.0, 150.0)),
+        );
         assert!(
             near(anchor_fling, 120.0),
             "{device:?}: a fling takes the next anchor, at {anchor_fling}"
         );
         let past_extent = rests(
             Rc::new(AnchorSnap::try_new([0.0, 900.0]).expect("finite anchors")),
-            fling(device, at(250.0, 150.0), at(190.0, 150.0)),
+            seq::fling(device, at(250.0, 150.0), at(190.0, 150.0)),
         );
         assert!(
             near(past_extent, 600.0),
@@ -2828,11 +3058,10 @@ pub(crate) fn scroll_channel_data_is_send() {
 /// above it is offered either (ADR-0209 §6).
 pub(crate) fn contained_scrollable_keeps_its_remainder() {
     for device in DEVICES {
-        let (outer, inner, top, vsync) = (
+        let (outer, inner, top) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
-            Vsync::new(),
         );
         top.takes_remainder.set(true);
         let content = Column::new(vec![
@@ -2842,23 +3071,22 @@ pub(crate) fn contained_scrollable_keeps_its_remainder() {
                 .boxed(),
             SizedBox::new(300.0, 4800.0).boxed(),
         ]);
-        let tree = VsyncScope::new(
-            vsync.clone(),
+        let mut t = show(
+            300.0,
+            300.0,
             NestedScroll::new(
                 top.connection(),
                 SingleChildScrollView::new()
                     .controller(outer.clone())
                     .child(content),
             ),
-        )
-        .boxed();
-        let mut laid = mounted(tree, vsync);
+        );
         outer.jump_to(600.0).expect("no build is running");
         inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         top.take();
-        laid.replay(&fling(device, at(150.0, 190.0), at(150.0, 40.0)));
-        settle(&mut laid);
+        t.perform(&seq::fling(device, at(150.0, 190.0), at(150.0, 40.0)));
+        t.settle();
         assert_eq!(
             inner.pixels(),
             800.0,
@@ -2876,6 +3104,7 @@ pub(crate) fn contained_scrollable_keeps_its_remainder() {
             !top.steps().is_empty(),
             "{device:?}: it still sees the steps first"
         );
+        t.finish();
     }
 }
 
@@ -2884,20 +3113,16 @@ pub(crate) fn contained_scrollable_keeps_its_remainder() {
 fn list_at_the_top_of_a_bouncing_list(
     outer: &ScrollController,
     inner: &ScrollController,
-    vsync: &Vsync,
 ) -> BoxedView {
     let content = Column::new(vec![
         SizedBox::new(300.0, 200.0).child(list(inner)).boxed(),
         SizedBox::new(300.0, 4800.0).boxed(),
     ]);
-    VsyncScope::new(
-        vsync.clone(),
-        SingleChildScrollView::new()
-            .controller(outer.clone())
-            .physics(Rc::new(flui_widgets::BouncingScrollPhysics::new()))
-            .child(content),
-    )
-    .boxed()
+    SingleChildScrollView::new()
+        .controller(outer.clone())
+        .physics(Rc::new(flui_widgets::BouncingScrollPhysics::new()))
+        .child(content)
+        .boxed()
 }
 
 /// A remainder that reaches an ancestor scrolled past its edge moves it by
@@ -2907,23 +3132,25 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range()
     for device in DEVICES {
         // The inner list at its end: a finger moving up leaves its whole
         // move to the ancestor, which follows it back toward its top.
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
-        );
-        let mut laid = mounted(
-            list_at_the_top_of_a_bouncing_list(&outer, &inner, &vsync),
-            vsync,
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            list_at_the_top_of_a_bouncing_list(&outer, &inner),
         );
         inner.jump_to(800.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         outer.place_for_test(-100.0);
-        laid.tick();
+        t.pump();
         let mut track = Vec::new();
-        laid.replay_with(&slow(device, at(150.0, 280.0), at(150.0, 230.0)), |_, _| {
-            track.push(outer.pixels());
-        });
+        seq::drag_stepped(
+            &mut t,
+            device,
+            &line(at(150.0, 280.0), at(150.0, 230.0), 10),
+            SAMPLE,
+            Duration::from_millis(300),
+            |_| track.push(outer.pixels()),
+        );
         assert!(
             track.iter().all(|pixels| *pixels < -50.0),
             "{device:?}: a 50 px move moves the ancestor less than 50 px: {track:?}"
@@ -2932,29 +3159,33 @@ pub(crate) fn a_remainder_moves_an_overscrolled_ancestor_only_toward_its_range()
             outer.pixels() > -100.0,
             "{device:?}: toward its range: {track:?}"
         );
+        t.finish();
 
         // The inner list at its top: a finger moving down asks the ancestor
         // to go farther past its top, which a remainder never does.
-        let (outer, inner, vsync) = (
-            ScrollController::new(),
-            ScrollController::new(),
-            Vsync::new(),
+        let (outer, inner) = (ScrollController::new(), ScrollController::new());
+        let mut t = show(
+            300.0,
+            300.0,
+            list_at_the_top_of_a_bouncing_list(&outer, &inner),
         );
-        let mut laid = mounted(
-            list_at_the_top_of_a_bouncing_list(&outer, &inner, &vsync),
-            vsync,
-        );
-        laid.tick();
+        t.pump();
         outer.place_for_test(-100.0);
-        laid.tick();
+        t.pump();
         let mut track = Vec::new();
-        laid.replay_with(&slow(device, at(150.0, 180.0), at(150.0, 230.0)), |_, _| {
-            track.push(outer.pixels());
-        });
+        seq::drag_stepped(
+            &mut t,
+            device,
+            &line(at(150.0, 180.0), at(150.0, 230.0), 10),
+            SAMPLE,
+            Duration::from_millis(300),
+            |_| track.push(outer.pixels()),
+        );
         assert!(
             track.iter().all(|pixels| *pixels == -100.0),
             "{device:?}: an outward remainder moves nothing: {track:?}"
         );
+        t.finish();
     }
 }
 
@@ -3212,16 +3443,16 @@ pub(crate) fn connection_defaults_take_nothing() {
 /// chain all the same (ADR-0209 §4).
 pub(crate) fn fling_residual_survives_a_participant_taking_part_of_it() {
     for device in DEVICES {
-        let (outer, inner, top, middle, vsync) = (
+        let (outer, inner, top, middle) = (
             ScrollController::new(),
             ScrollController::new(),
             Probe::new(),
             Probe::new(),
-            Vsync::new(),
         );
-        let mut laid = mounted(
-            list_in_list(&outer, &inner, &top, &middle, None, &vsync),
-            vsync,
+        let mut t = show(
+            300.0,
+            300.0,
+            list_in_list(&outer, &inner, &top, &middle, None),
         );
         middle.set_pre(|step| {
             if step.cause == ScrollCause::SideEffect {
@@ -3232,12 +3463,12 @@ pub(crate) fn fling_residual_survives_a_participant_taking_part_of_it() {
         });
         outer.jump_to(600.0).expect("no build is running");
         inner.jump_to(650.0).expect("no build is running");
-        laid.tick();
+        t.pump();
         top.take();
         middle.take();
-        laid.replay(&fling(device, at(150.0, 150.0), at(150.0, 60.0)));
+        t.perform(&seq::fling(device, at(150.0, 150.0), at(150.0, 60.0)));
         for _ in 0..400 {
-            laid.pump_for(SAMPLE);
+            t.pump_for(SAMPLE);
         }
         let taken: f64 = middle
             .steps()
@@ -3268,6 +3499,7 @@ pub(crate) fn fling_residual_survives_a_participant_taking_part_of_it() {
             vec![(started[0], ScrollEndReason::Released)],
             "{device:?}: ended once, after the hand-off"
         );
+        t.finish();
     }
 }
 
@@ -3284,7 +3516,7 @@ pub(crate) fn shared_connection_hears_a_sequence_once() {
             Vsync::new(),
         );
         let mut laid = mounted(
-            list_in_list(&outer, &inner, &top, &middle, None, &vsync),
+            scoped(list_in_list(&outer, &inner, &top, &middle, None), &vsync),
             vsync,
         );
         outer.jump_to(600.0).expect("no build is running");

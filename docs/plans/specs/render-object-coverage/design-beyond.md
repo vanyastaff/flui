@@ -122,8 +122,9 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   `LayoutConstraintsCell`. Cheap for size; it cannot see a position that changes without its
   own layout (a scroll). Rejected.
 - **Alternative: build the notification layer** (`NotificationListener`, senders). It is the
-  gap "No scroll notifications", which is to build on `ScrollObserverScope`
-  (`scroll/scroll_observer.rs`, module documentation); geometry does not bubble. Rejected here.
+  gap "The notification transport has no production listener or sender"; scrolling is heard
+  through `ScrollListener` over `ScrollObserverScope` (`scroll/scroll_observer.rs`, module
+  documentation), and geometry does not bubble. Rejected here.
 
 ## W20. Sticky rows in a lazy list
 
@@ -280,7 +281,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     last allowed run is split by the rule with the indicator's main-axis size as the reserve,
     and the indicator is placed after it.
   - The hidden children and, when everything fits, the indicator have no part in the wrap's
-    `ShownChildren`.
+    `SliverParts`.
   - Each layout writes a `WrapSplit` *(proposed: shown, hidden)*, the form of
     `ToolbarItemsSplit`.
 - **Who relabels the indicator.** A value written in layout wakes nobody:
@@ -442,7 +443,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **A probe is a real layout.** A dry layout would be cheaper and cannot answer for a child
   that builds during layout: `RenderLayoutBuilder::compute_dry_layout` returns zero and
   reports through `tracing::error!`.
-- **Shown.** Only the choice is in `ShownChildren`. The others stay mounted, so their state
+- **Shown.** Only the choice is in `SliverParts`. The others stay mounted, so their state
   survives a switch; they are not painted, not hit and not published.
 - **Alternatives after the choice** are not laid out in that pass
   ([design.md](design.md), "Unverified"); if the pipeline does not accept a mounted child that

@@ -425,8 +425,9 @@ pub struct ScrollableState {
     /// `build` to read: the axis direction, the semantic mover (none for an
     /// anchored drag) and the label of the position control.
     applied: Option<Applied>,
-    /// This scroll view's attachment to the scroll observer above it, if
-    /// it is the one at depth zero there.
+    /// This scroll view's seats with the scroll observers over it (every
+    /// scope up to the first that absorbs), held while it is at depth zero
+    /// under them.
     observed_by: ObservedBy,
     /// This scroll view's wheel handling, for a bar over it; its handler
     /// is set on each build.
@@ -901,7 +902,7 @@ impl ViewState<Scrollable> for ScrollableState {
         } else {
             self.observed_by.sync(
                 ctx,
-                ObservedScroll {
+                &ObservedScroll {
                     controller: self.scroll_controller.clone(),
                     axis_direction,
                 },
@@ -1048,6 +1049,13 @@ impl ViewState<Scrollable> for ScrollableState {
         self.remove_command_listener();
         self.detach_hooks();
         self.scroll_controller = incoming;
+        // The incoming position reports the extents its first layout gives
+        // it, as the one this state was mounted with does.
+        if let Some(handle) = &self.post_frame {
+            self.scroll_controller
+                .position()
+                .set_flush_handle(handle.clone());
+        }
         self.recognizer_owner = Rc::new(());
         self.install_fling_listener();
         self.install_fling_status_listener();
@@ -1056,10 +1064,14 @@ impl ViewState<Scrollable> for ScrollableState {
     }
 
     fn dispose(&mut self) {
-        // The bar above stops following a scroll view that is gone.
-        self.observed_by.clear();
+        // The steps below run listeners of the position and of the observers
+        // above (a scroll listener's callback among them), and any may panic:
+        // each runs under one containment, the rest of the disposal still
+        // runs, and the first panic leaves after it.
+        let mut first = flui_foundation::panic::FirstPanic::new();
+        first.contain(|| self.observed_by.clear());
         self.wheel_port.set(None);
-        self.retire_owner();
+        first.contain(|| self.retire_owner());
         self.reveal.motion.borrow_mut().take();
         self.reveal.parent.borrow_mut().take();
         self.wheel_motion.borrow_mut().take();
@@ -1068,7 +1080,7 @@ impl ViewState<Scrollable> for ScrollableState {
         // while this state still knows which position it was driving (the
         // status listener below is about to be detached and could never
         // deliver the settle).
-        self.scroll_controller.writer().set_is_scrolling(false);
+        first.contain(|| self.scroll_controller.writer().set_is_scrolling(false));
         // Remove the value listener before disposing the controller so the
         // listener closure cannot fire after the state is gone.
         drop(self.fling_listener_id.take());
@@ -1084,7 +1096,8 @@ impl ViewState<Scrollable> for ScrollableState {
         // otherwise resurface against a DIFFERENT `ScrollableState` if the
         // same controller is later re-attached to a new `Scrollable`.
         self.detach_hooks();
-        self.fling_controller.dispose();
+        first.contain(|| self.fling_controller.dispose());
+        first.resume();
     }
 }
 

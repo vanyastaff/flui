@@ -37,7 +37,7 @@ use std::borrow::Cow;
 use std::fmt;
 #[cfg(any(test, feature = "testing"))]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 
 use flui_foundation::memory::MemoryPressureLevel;
@@ -64,6 +64,9 @@ struct FontCollectionInner {
     collection: parley::fontique::Collection,
     /// One source cache shared by every context built from the collection.
     source_cache: parley::fontique::SourceCache,
+    /// One bit per [`EMBEDDED_ICON_FACES`] entry whose absence from this
+    /// collection a shaping has reported.
+    reported_icon_faces: AtomicU8,
     /// Whether a host feed has finished on the collection; read by tests
     /// through `testing::host_fed`.
     #[cfg(any(test, feature = "testing"))]
@@ -371,6 +374,7 @@ impl FontCollectionInner {
             generation: AtomicU64::new(0),
             collection,
             source_cache: SourceCache::new_shared(),
+            reported_icon_faces: AtomicU8::new(0),
             #[cfg(any(test, feature = "testing"))]
             host_fed: AtomicBool::new(host.is_some()),
         }
@@ -934,7 +938,45 @@ fn bind_unbound_generics(
 /// The families of the icon faces FLUI embeds under `material-icons` and
 /// `cupertino-icons`. A host feed never supplies one (ADR-0397 §2), so without
 /// its feature the family is the application's to register.
-const EMBEDDED_ICON_FAMILIES: [&str; 2] = ["Material Icons", "CupertinoIcons"];
+const EMBEDDED_ICON_FAMILIES: [&str; 2] = [EMBEDDED_ICON_FACES[0].0, EMBEDDED_ICON_FACES[1].0];
+
+/// Each embedded icon family with the facade feature that brings its face
+/// (ADR-0397 §3).
+const EMBEDDED_ICON_FACES: [(&str, &str); 2] = [
+    ("Material Icons", "material-icons"),
+    ("CupertinoIcons", "cupertino-icons"),
+];
+
+impl FontCollection {
+    /// Reports, once per collection and family, that a style names an icon
+    /// family FLUI embeds under a feature this collection does not hold,
+    /// naming the feature. `holds` says whether the collection has `family`;
+    /// it is asked only until the family has been reported.
+    ///
+    /// Any other family is not this method's to judge: a collection does not
+    /// know which faces an application registered by name.
+    pub(crate) fn report_missing_icon_face(&self, family: &str, holds: impl FnOnce() -> bool) {
+        let Some(index) = EMBEDDED_ICON_FACES
+            .iter()
+            .position(|(icon_family, _)| *icon_family == family)
+        else {
+            return;
+        };
+        let bit = 1_u8 << index;
+        if self.0.reported_icon_faces.load(Ordering::Relaxed) & bit != 0 || holds() {
+            return;
+        }
+        if self.0.reported_icon_faces.fetch_or(bit, Ordering::Relaxed) & bit == 0 {
+            let feature = EMBEDDED_ICON_FACES[index].1;
+            tracing::warn!(
+                family,
+                feature,
+                "no face for the icon family {family:?} in this font collection: its icons draw as .notdef; \
+                 turn on the `{feature}` feature, or register the face with `register_font`"
+            );
+        }
+    }
+}
 
 /// Registers the faces this build embeds (`crate::fonts`).
 ///
@@ -1000,7 +1042,7 @@ const TRIM_MAX_AGE: u64 = 4;
 /// built on one thread and run on another, and it holds no lock: two UI runtimes
 /// shape at the same time without waiting on each other.
 pub struct TextContext {
-    fonts: FontCollection,
+    pub(crate) fonts: FontCollection,
     /// How many measurements this context was lent for; read by tests
     /// through `testing::text_context_lends`.
     #[cfg(any(test, feature = "testing"))]
@@ -1138,6 +1180,7 @@ mod tests {
             generation: std::sync::atomic::AtomicU64::new(0),
             collection,
             source_cache: SourceCache::new_shared(),
+            reported_icon_faces: std::sync::atomic::AtomicU8::new(0),
             host_fed: std::sync::atomic::AtomicBool::new(false),
         }))
     }
@@ -1606,6 +1649,7 @@ mod tests {
             generation: std::sync::atomic::AtomicU64::new(0),
             collection,
             source_cache: SourceCache::new_shared(),
+            reported_icon_faces: std::sync::atomic::AtomicU8::new(0),
             host_fed: std::sync::atomic::AtomicBool::new(false),
         }));
         (fonts, path)

@@ -1,10 +1,8 @@
 //! Integration tests for the lazy-sliver backend.
 //!
 //! Exercises the correctness paths the single-node `LeafBox` harness misses.
-//! Each test drives frames of a UI runtime (`lay_out`), which, since the
-//! child-manager wiring landed, calls `service_child_requests` after `run_frame` — so two `tick` calls
-//! are enough to settle a visible window: the first dispatches the child-build
-//! request; the second lays out the now-built children.
+//! Every test but the pass-budget one below drives frames of a UI runtime through the scenario
+//! `Tester`; a frame calls `service_child_requests` after `run_frame`.
 //!
 //! # Frame sequence (per frame)
 //!
@@ -16,17 +14,39 @@
 //!    `build_scope` for freshly-scheduled children, marks the sliver dirty,
 //!    and finalizes inactive elements through their complete owned child graph.
 //!
-//! So: after `lay_out` the sliver has no children; after `tick1` children are
-//! built and the sliver is marked dirty; after `tick2` the sliver lays out
-//! its real children and reaches a stable state.
+//! So the two frames a mount presents build the visible band and lay it out, and a change the
+//! test makes settles in the frame that presents it.
+//!
+//! `lazy_list_view_builder_exhausted_pass_budget_defers_the_rest_to_the_next_frame` stays on the
+//! widget harness: it sets the build owner's lazy-band pass budget and reads an unlaid item's
+//! size, which the Tester does not expose (the `lay_out` entry of `docs/gaps.md`).
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::common::{LaidOut, lay_out, tight};
+use flui_foundation::geometry::Size;
+use flui_objects::{RenderConstrainedBox, RenderSliverList};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Tester, find};
 use flui_view::ViewExt;
 use flui_widgets::prelude::*;
+
+/// `view` under the 200 × 200 fixture the lists here lay out in.
+fn constrained(view: impl IntoView) -> Constrain {
+    Constrain::tight(Size::new(200.0, 200.0)).child(view)
+}
+
+/// `view` in a window of exactly 200 × 200.
+fn show(view: impl IntoView) -> Tester {
+    Tester::mount(constrained(view))
+}
+
+/// Whether the semantics tree names an element `label`.
+fn announces(t: &mut Tester, label: &str) -> bool {
+    !t.find_all(&find::text(label).all()).is_empty()
+}
 
 // ============================================================================
 // Stateful items — init on entering the band, dispose on leaving it
@@ -89,7 +109,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
         )
     })
     .repaint_boundaries(false);
-    let mut laid = lay_out(outer, tight(200.0, 200.0));
+    let mut t = show(outer);
     let residents: Vec<_> = log
         .lock()
         .iter()
@@ -100,7 +120,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
         residents.len() >= 6,
         "both nested lazy hosts must have built visible children: {residents:?}"
     );
-    laid.pump_widget(SizedBox::new(200.0, 200.0));
+    t.replace_root(constrained(SizedBox::new(200.0, 200.0)));
     let entries = log.lock();
     for index in residents {
         assert_eq!(
@@ -112,6 +132,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
             "nested resident {index} must retire exactly once before its host"
         );
     }
+    t.finish();
 }
 
 /// Stateful rows initialise on entry and dispose once on band eviction or host replacement.
@@ -137,7 +158,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
             .controller(ScrollController::with_initial_scroll_offset(offset))
         }
     };
-    let mut laid = lay_out(list(0.0), tight(200.0, 200.0));
+    let mut t = show(list(0.0));
 
     let inits_at_start: Vec<usize> = log
         .lock()
@@ -147,7 +168,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
         .collect();
     assert!(
         inits_at_start.contains(&0) && inits_at_start.contains(&4),
-        "visible items must have initialised state in the bootstrap frame; got {inits_at_start:?}"
+        "visible items must have initialised state by the end of the mount; got {inits_at_start:?}"
     );
     assert!(
         !inits_at_start.contains(&50),
@@ -158,7 +179,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
         "nothing is disposed before the band moves"
     );
 
-    laid.pump_widget(list(50.0 * ITEM_EXTENT));
+    t.replace_root(constrained(list(50.0 * ITEM_EXTENT)));
     let entries = log.lock().clone();
     let disposed: Vec<usize> = entries
         .iter()
@@ -197,7 +218,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
             _ => unreachable!(),
         }
     }
-    laid.pump_widget(SizedBox::new(200.0, 200.0));
+    t.replace_root(constrained(SizedBox::new(200.0, 200.0)));
     let entries = log.lock().clone();
     for index in live {
         assert_eq!(
@@ -209,19 +230,13 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
             "replacing the lazy host must dispose resident {index} exactly once"
         );
     }
+    t.finish();
 }
 
 // ============================================================================
 // Estimate adaptation — a wrong seed estimate must not cost a frame per band
 // generation, nor trip the frame's pass bound
 // ============================================================================
-
-/// The geometry of the tree's single `RenderSliverList`.
-fn sliver_list_geometry(laid: &LaidOut) -> flui_rendering::constraints::SliverGeometry {
-    let slivers = laid.find_all_by_render_type("RenderSliverList");
-    assert_eq!(slivers.len(), 1, "expected exactly one RenderSliverList");
-    laid.sliver_geometry(slivers[0])
-}
 
 /// Content whose measured extents keep falling faster than the mean can
 /// follow — every item past the entry point is half the height of the one
@@ -273,30 +288,42 @@ fn pathological_extents_defer(nesting: usize) {
         )
         .boxed()
     });
-    let mut laid = lay_out(
-        crate::layout_builder::inside_layout_builders(nesting, list),
-        tight(200.0, 600.0),
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(200.0, 600.0))
+            .child(crate::layout_builder::inside_layout_builders(nesting, list)),
     );
     // Whatever the first frame managed, the following frames finish the band.
     for _ in 0..12 {
-        laid.tick();
+        t.pump();
     }
     // Past the entry point the remaining 375 items sum to under 200 px, so a
-    // settled band reaches the list's end: every one of them is resident
-    // (one boundary + one box each, plus the viewport, the sliver and one
-    // node per enclosing builder). The 25 items above the entry are never
-    // measured — they stay hinted — so the total extent is deliberately not
-    // asserted here.
-    let resident_items = laid.render_node_count().saturating_sub(2 + nesting) / 2;
+    // settled band reaches the list's end: every one of them is resident,
+    // each a 200 px wide box shorter than the seed under the fixture's
+    // 600 px one. The 25 items above the entry are never measured (they stay
+    // hinted), so the total extent is deliberately not asserted here.
+    let mut frame = t.frame();
+    let resident_items = frame
+        .render_all::<RenderConstrainedBox>()
+        .iter()
+        .filter(|item| {
+            item.size
+                .is_some_and(|size| size.width == 200.0 && size.height < SEED)
+        })
+        .count();
     assert!(
         resident_items >= ITEM_COUNT - ENTRY,
         "the band must reach the list's end over a few frames; resident items={resident_items}"
     );
-    let geometry = sliver_list_geometry(&laid);
+    let geometry = frame
+        .only::<RenderSliverList>()
+        .expect("one sliver list")
+        .sliver
+        .expect("the sliver list is laid out");
     assert!(
         geometry.scroll_extent.is_finite() && geometry.scroll_extent > 0.0,
         "geometry must stay sane while the band settles; {geometry:?}"
     );
+    t.finish();
 }
 
 /// The lazy-band pass budget is a deferral, never a panic. With the budget
@@ -425,14 +452,13 @@ fn keyed_list(
 }
 
 /// The id every on-stage row's STATE was born as, in list order.
-fn born_ids(laid: &LaidOut, ids: &[u32]) -> Vec<u32> {
-    let mut found: Vec<(f64, u32)> = ids
-        .iter()
-        .filter_map(|&id| {
-            laid.find_text(&format!("row{id}"))
-                .map(|node| (laid.absolute_offset(node).dy, id))
-        })
-        .collect();
+fn born_ids(t: &mut Tester, ids: &[u32]) -> Vec<u32> {
+    let mut found: Vec<(f64, u32)> = Vec::new();
+    for &id in ids {
+        if announces(t, &format!("row{id}")) {
+            found.push((t.rect(&find::text(format!("row{id}"))).y, id));
+        }
+    }
     found.sort_by(|a, b| a.0.total_cmp(&b.0));
     found.into_iter().map(|(_, id)| id).collect()
 }
@@ -445,8 +471,8 @@ pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_st
     const EXTENT: f64 = 48.0;
     let data: Data = Arc::new(parking_lot::Mutex::new((0..100).collect()));
     let inits = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let mut laid = lay_out(keyed_list(&data, &inits, true), tight(200.0, 200.0));
-    assert_eq!(born_ids(&laid, &[0, 1, 2]), vec![0, 1, 2]);
+    let mut t = show(keyed_list(&data, &inits, true));
+    assert_eq!(born_ids(&mut t, &[0, 1, 2]), vec![0, 1, 2]);
 
     // Row 1 moves to index 60; the viewport jumps there in the same frame.
     {
@@ -454,16 +480,10 @@ pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_st
         let row = d.remove(1);
         d.insert(60, row);
     }
-    laid.pump_widget(
-        keyed_list(&data, &inits, true)
-            .controller(ScrollController::with_initial_scroll_offset(58.0 * EXTENT)),
-    );
-    let top = laid
-        .absolute_offset(
-            laid.find_text("row1")
-                .expect("row 1 must be resident at its new index"),
-        )
-        .dy;
+    t.replace_root(constrained(keyed_list(&data, &inits, true).controller(
+        ScrollController::with_initial_scroll_offset(58.0 * EXTENT),
+    )));
+    let top = t.rect(&find::text("row1")).y;
     assert!(
         (0.0..200.0).contains(&top),
         "row 1 is on screen at its new index; top={top}"
@@ -476,6 +496,7 @@ pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_st
         states_for_1, 1,
         "row 1's state must be created once and carried to its new index"
     );
+    t.finish();
 }
 
 /// A key finder or an item builder that panics with a payload whose own drop
@@ -491,8 +512,8 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
 
     let data: Data = Arc::new(parking_lot::Mutex::new((0..10).collect()));
     let inits = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let mut laid = lay_out(keyed_list(&data, &inits, false), tight(200.0, 200.0));
-    assert_eq!(born_ids(&laid, &[0, 1, 2]), vec![0, 1, 2]);
+    let mut t = show(keyed_list(&data, &inits, false));
+    assert_eq!(born_ids(&mut t, &[0, 1, 2]), vec![0, 1, 2]);
 
     // Row 1 moves; resolving the residents' new indexes calls the finder.
     {
@@ -518,11 +539,11 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
         finder_asked.set(true);
         std::panic::panic_any(DropPanics)
     });
-    laid.pump_widget(list);
+    t.replace_root(constrained(list));
 
     assert!(asked.get(), "the rebuild asked the key finder");
     assert!(
-        laid.find_text("row0").is_some(),
+        announces(&mut t, "row0"),
         "the list still lays out after the contained lookup"
     );
 
@@ -531,7 +552,7 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
     let rows: Vec<u32> = data.lock().clone();
     let built = Rc::new(Cell::new(false));
     let builder_ran = Rc::clone(&built);
-    laid.pump_widget(ListView::builder(rows.len(), 48.0, move |i| {
+    t.replace_root(constrained(ListView::builder(rows.len(), 48.0, move |i| {
         if i == 1 {
             builder_ran.set(true);
             std::panic::panic_any(DropPanics);
@@ -544,12 +565,13 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
             }
             .boxed()
         })
-    }));
+    })));
     assert!(built.get(), "the rebuild built the panicking index");
     assert!(
-        laid.find_text("row0").is_some(),
+        announces(&mut t, "row0"),
         "the list still lays out after the contained build"
     );
+    t.finish();
 }
 
 // ============================================================================
@@ -594,13 +616,6 @@ impl ViewState<PinnedRow> for PinnedRowState {
     }
 }
 
-fn announces_pinned(laid: &LaidOut) -> bool {
-    laid.a11y_tree()
-        .expect("semantics are enabled")
-        .nodes()
-        .any(|node| node.label() == Some("pinned"))
-}
-
 /// A pinned row scrolled far out of the band keeps its state and its place in
 /// the accessibility tree; releasing the pin evicts it on the next frame,
 /// with no scroll to prompt a relayout.
@@ -627,29 +642,32 @@ pub(crate) fn a_pinned_row_stays_announced_until_its_pin_is_released() {
     };
     let scroll = ScrollController::new();
     let list = ListView::builder(500, 48.0, move |i| row(i)).controller(scroll.clone());
-    let mut laid = lay_out(list, tight(200.0, 200.0));
-    laid.enable_semantics();
-    laid.tick();
-    laid.tick();
+    let mut t = show(list);
+    t.pump();
+    t.pump();
     assert!(lease.borrow().is_some(), "precondition: row 0 took its pin");
 
     scroll.jump_to(10_000.0).expect("no build is running");
     for _ in 0..3 {
-        laid.tick();
+        t.pump();
     }
     assert!(!disposed.get(), "the band eviction keeps a pinned row");
     assert!(
-        announces_pinned(&laid),
+        announces(&mut t, "pinned"),
         "a pinned row stays in the accessibility tree while scrolled away"
     );
 
     drop(lease.borrow_mut().take());
     for _ in 0..3 {
-        laid.tick();
+        t.pump();
     }
     assert!(
         disposed.get(),
         "a released pin lets the next band eviction drop the row"
     );
-    assert!(!announces_pinned(&laid), "the released row leaves the tree");
+    assert!(
+        !announces(&mut t, "pinned"),
+        "the released row leaves the tree"
+    );
+    t.finish();
 }

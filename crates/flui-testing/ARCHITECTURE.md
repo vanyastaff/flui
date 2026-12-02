@@ -314,7 +314,13 @@ Its frame driver is `HeadlessHost`, which pumps a
   (`two_tests_and_two_testers_write_apart`, `every_raising_verb_leaves_a_capture`,
   `a_run_with_no_place_writes_nothing`). Writing a capture runs no owner turn and no code of the
   application's, and runs contained after the failure is built, so a write that panics is the
-  outcome `StepCapture::Panicked` (`a_failure_writes_the_frame_as_it_stands`). The
+  outcome `StepCapture::Panicked` (`a_failure_writes_the_frame_as_it_stands`). With
+  `FLUI_TEST_CAPTURE_EVERY` set as well, a step that returns writes its capture through
+  `Tester::returned`, except inside a `Tester::measure` window, whose last step writes once the
+  window closes, its steps' panic included, when it returned and no later step, `connection_mut`
+  or `frame` moved the frame after it (`every_returning_verb_leaves_a_capture`,
+  `measure_counts_no_capture`, `a_window_writes_only_its_last_returned_step`,
+  `a_measure_that_unwinds_closes_its_window`). The
   seams not held yet and what no record holds are in
   [gaps](../../docs/gaps.md#accepted-adr-sections-not-built-yet).
 - **A tree is held to the frame its reassemble computes whole.** `Tester::recompute`

@@ -29,6 +29,7 @@ const SCENARIOS: &[&str] = &[
     "list_10k_scroll_warm",
     "not_shown_retry",
     "raw_button_over_text",
+    "scroll_steps_heard_by_a_listener",
     "semantics_action_over_text",
     "slide_transition_tick",
     "spinner_over_1000_rows",

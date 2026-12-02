@@ -2,10 +2,11 @@
 //! scroll view below it.
 //!
 //! The counterpart of Flutter's `RawScrollbar` and its `ScrollbarPainter`.
-//! The bar finds its scroll view through a scroll observer scope: the
-//! nearest [`Scrollable`](super::Scrollable) under it attaches its position
-//! and the direction it scrolls in, and a list nested inside that one stays
-//! out. [`controller`](Scrollbar::controller) names the scroll view instead.
+//! The bar finds its scroll view through a scroll observer scope: each
+//! [`Scrollable`](super::Scrollable) at depth zero under it attaches its
+//! position and the direction it scrolls in, the bar follows the latest
+//! attached, and a list nested inside that one stays out.
+//! [`controller`](Scrollbar::controller) names the scroll view instead.
 //!
 //! The bar is a foreground painter whose repaint source is the position and
 //! the fade, so a scroll frame repaints the bar and rebuilds nothing. Where
@@ -52,7 +53,7 @@ use flui_view::environment::{GestureArenaScope, MediaQuery, VsyncScope};
 use flui_view::prelude::StatefulView;
 use flui_view::{BoxedView, BuildContext, IntoView, LifecycleContext, ViewState};
 
-use super::scroll_observer::{ObservedScroll, ScrollObserver, ScrollObserverScope};
+use super::scroll_observer::{Observation, ObservedScroll, ScrollObserver, ScrollObserverScope};
 use super::{ScrollController, ScrollableDetails, WheelScrollDistances, wheel_axis_delta};
 use crate::interaction::ContactAdmission;
 use crate::{CustomPaint, Directionality, DragSlot, GestureDetector, Listener};
@@ -1000,9 +1001,13 @@ impl ViewState<Scrollbar> for ScrollbarState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.bar
-            .text_direction
-            .set(Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr));
+        // The painter reads the direction when it paints, and a dependency
+        // change rebuilds no view the painter compares against, so a new
+        // direction asks the painter to repaint as a new system setting does.
+        let direction = Directionality::maybe_of(ctx).unwrap_or(TextDirection::Ltr);
+        if self.bar.text_direction.replace(direction) != direction {
+            self.bar.repaint.notify_listeners();
+        }
         self.bar
             .reduced_motion
             .set(MediaQuery::motion_of(ctx) == Some(MotionPolicy::Reduce));
@@ -1082,7 +1087,10 @@ impl ViewState<Scrollbar> for ScrollbarState {
                         Rc::clone(&self.bar.observer),
                         // A bar with a controller of its own shows that one,
                         // not the scroll view below it.
-                        view.followed.is_none(),
+                        Observation {
+                            paints_scrollbar: view.followed.is_none(),
+                            absorbs: false,
+                        },
                         view.child.clone(),
                     ),
                 ));
