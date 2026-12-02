@@ -416,6 +416,13 @@ jobs:
         if: ${{ !cancelled() }}
         run: zizmor .
 
+      # The cases of the Claude Code hook that refuses a push failing
+      # `cargo fmt --check` and a pull request without its `## Preflight` and
+      # `## Review` sections (CLAUDE.md).
+      - name: The pull request gate hook
+        if: ${{ !cancelled() }}
+        run: .claude/hooks/pr-gate.test.sh
+
   # ─────────────────────────────────────────────────────────────────────────
   # plan — what this run has to build: one `lane` output.
   #   push, merge_group, workflow_dispatch   full

@@ -49,14 +49,14 @@ use super::actions::{
     Action, ActionChain, EnclosingActions, ErasedAction, FocusRecord, Intent, layered_chain,
     shared_action,
 };
-use super::focus::{FocusChangeHandler, render_box_rect_provider};
+use super::focus::render_box_rect_provider;
 use super::focus_host::{FocusConfig, FocusEdges, FocusHost};
 use super::focus_ring::DefaultFocusRingStyle;
 use super::gesture_detector::{PressCallbacks, PressShape, PressSource, TapSlot};
 use super::listener::{ContactCallbacks, pointer_callback, release_targets};
 use super::raw_gesture_detector::{FactoryEntry, RecognizerHost};
 use crate::support::{event_callback, value_callback};
-use crate::widget_state::{WidgetState, WidgetStates, WidgetStatesController};
+use crate::widget_state::{WidgetStates, WidgetStatesController};
 use crate::{Listener, MouseRegion, Semantics};
 use flui_semantics::{SemanticsAnchor, SemanticsRole, Toggled};
 
@@ -278,6 +278,34 @@ impl std::fmt::Debug for ActionBinding {
     }
 }
 
+/// The bindings a control declares on its [`InteractiveNode`], in one list
+/// of exactly their length. A control whose actions live in its state
+/// builds them once and hands a clone to each build, which shares the list.
+#[derive(Clone)]
+pub struct ActionBindings(Rc<Vec<(TypeId, ErasedAction)>>);
+
+impl ActionBindings {
+    /// The list of `bindings`, in their order: a later binding of an intent
+    /// type wins over an earlier one.
+    #[must_use]
+    pub fn new<const N: usize>(bindings: [ActionBinding; N]) -> Self {
+        Self(Rc::new(
+            bindings
+                .into_iter()
+                .map(|binding| binding.0)
+                .collect::<Vec<(TypeId, ErasedAction)>>(),
+        ))
+    }
+}
+
+impl std::fmt::Debug for ActionBindings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list()
+            .entries(self.0.iter().map(|(intent, _)| intent))
+            .finish()
+    }
+}
+
 /// The tap family and the long press of a control on an
 /// [`InteractiveNode`]: the slots of [`GestureDetector`](crate::GestureDetector)
 /// of those families, mounted as the same press group, so the control
@@ -492,19 +520,15 @@ impl InteractiveNode {
     }
 
     /// The focus edges the focus part reports to: the control's own, after
-    /// the states the node writes. They stay out of the configuration, so
-    /// a node that writes states copies no handlers into it.
+    /// the states the node writes, which the focus part writes itself.
     fn focus_edges(&self) -> FocusEdges {
         let own = self
             .focus
             .as_ref()
             .map_or_else(FocusEdges::default, FocusConfig::edges);
-        match &self.states {
-            Some(states) => FocusEdges {
-                focused: Some(writing_focus(states, WidgetState::Focused, own.focused)),
-                shown: Some(writing_focus(states, WidgetState::FocusVisible, own.shown)),
-            },
-            None => own,
+        FocusEdges {
+            states: self.states.clone(),
+            ..own
         }
     }
 
@@ -522,6 +546,17 @@ impl InteractiveNode {
                 .map(|(intent, action)| (*intent, action.switched_off()))
                 .collect::<Vec<(TypeId, ErasedAction)>>(),
         ))
+    }
+
+    /// Whether the node declares what `other` declares: the same list of
+    /// bindings, by identity, switched the same way.
+    fn declares_as(&self, other: &Self) -> bool {
+        let same_list = match (&self.actions, &other.actions) {
+            (Some(own), Some(other)) => Rc::ptr_eq(own, other),
+            (None, None) => true,
+            _ => false,
+        };
+        same_list && self.operable() == other.operable()
     }
 
     /// Answer the tap family `tap` sets, recognized as a
@@ -588,18 +623,12 @@ impl InteractiveNode {
     /// focus node and the subtree, as an [`Actions`](crate::Actions) around
     /// a `Focus` does. The bindings replace the ones the node held.
     ///
-    /// A control names all its bindings at once, so the node keeps a list
-    /// of exactly that length.
+    /// A control that keeps its [`ActionBindings`] across builds hands the
+    /// same ones to each: the node then keeps the chain it layered them in,
+    /// and a rebuild allocates nothing for them.
     #[must_use]
-    pub fn bindings<const N: usize>(mut self, bindings: [ActionBinding; N]) -> Self {
-        self.actions = (N > 0).then(|| {
-            Rc::new(
-                bindings
-                    .into_iter()
-                    .map(|binding| binding.0)
-                    .collect::<Vec<(TypeId, ErasedAction)>>(),
-            )
-        });
+    pub fn bindings(mut self, bindings: &ActionBindings) -> Self {
+        self.actions = (!bindings.0.is_empty()).then(|| Rc::clone(&bindings.0));
         self
     }
 
@@ -633,30 +662,14 @@ const WRITTEN: WidgetStates = WidgetStates::HOVERED
     .union(WidgetStates::FOCUS_VISIBLE)
     .union(WidgetStates::DISABLED);
 
-/// A focus handler that writes `state` to `states`, then calls the
-/// control's own. The value is committed before either listener runs
-/// (ADR-0287).
-fn writing_focus(
-    states: &WidgetStatesController,
-    state: WidgetState,
-    then: Option<FocusChangeHandler>,
-) -> FocusChangeHandler {
-    let states = states.clone();
-    Rc::new(move |ctx: &mut EventContext<'_>, on: bool| {
-        states.update(state, on);
-        if let Some(then) = &then {
-            then(ctx, on);
-        }
-    })
-}
-
 /// The hosts of a mounted [`InteractiveNode`].
 pub struct InteractiveNodeState {
     tap: TapSlot,
     recognizers: RecognizerHost,
     focus: Option<FocusHost>,
     /// The chain in force at the node. While `layered`, it is the node's
-    /// own bindings, as the latest view gave them, hung under the chain
+    /// own bindings (the list a view gave, kept while each later view gives
+    /// the same list), hung under the chain
     /// above the node, and the node publishes it; otherwise the node binds
     /// nothing, this is the chain above it, and the node publishes none.
     /// One field for the three, since a layered link holds the other two.
@@ -937,15 +950,19 @@ impl RenderViewState<InteractiveNode> for InteractiveNodeState {
     /// The recognizers follow the new view first; a callback of a retired
     /// one that panics does not leave the focus node on the old
     /// configuration.
-    fn did_update_view(&mut self, _old: &InteractiveNode, new: &InteractiveNode) {
+    fn did_update_view(&mut self, old: &InteractiveNode, new: &InteractiveNode) {
         let mut failure = FirstPanic::new();
         failure.contain(|| {
             self.tap.set(new.live_tap(), new.states.as_ref());
             self.recognizers.update(self.tap.factory().as_slice());
         });
-        // The replaced bindings drop here; an action is user code.
-        let ambient = self.ambient_actions();
-        failure.contain(|| drop(self.layer_actions(ambient, new.declared_actions())));
+        // A view that declares what the old one did keeps the chain the
+        // node layered; the dependencies hang it under a new enclosing one.
+        if !new.declares_as(old) {
+            // The replaced bindings drop here; an action is user code.
+            let ambient = self.ambient_actions();
+            failure.contain(|| drop(self.layer_actions(ambient, new.declared_actions())));
+        }
         let record = self.focus_record();
         if let (Some(focus), Some(config)) = (&mut self.focus, &new.focus_config()) {
             failure.contain(|| {
@@ -1136,9 +1153,9 @@ mod switch_tests {
     fn node(enabled: bool) -> InteractiveNode {
         InteractiveNode::new(SizedBox::new(10.0, 10.0))
             .tap(super::ControlTap::new().on_tap(|_ctx| {}))
-            .bindings([super::ActionBinding::shared::<ActivateIntent, Willing>(
-                &Rc::new(Willing),
-            )])
+            .bindings(&super::ActionBindings::new([
+                super::ActionBinding::shared::<ActivateIntent, Willing>(&Rc::new(Willing)),
+            ]))
             .enabled(enabled)
     }
 
@@ -1171,9 +1188,9 @@ mod switch_tests {
     #[test]
     fn an_enabled_node_without_a_press_binds_nothing_live() {
         let pressless = InteractiveNode::new(SizedBox::new(10.0, 10.0))
-            .bindings([super::ActionBinding::shared::<ActivateIntent, Willing>(
-                &Rc::new(Willing),
-            )])
+            .bindings(&super::ActionBindings::new([
+                super::ActionBinding::shared::<ActivateIntent, Willing>(&Rc::new(Willing)),
+            ]))
             .focusable("pressless")
             .enabled(true);
         let declared = pressless

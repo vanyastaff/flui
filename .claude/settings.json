@@ -18,5 +18,19 @@
     "RUST_STUDIO_AUTO_CAPTURE": "off",
     "RUST_STUDIO_PROCESS_BRIEFING": "off"
   },
-  "workflowSizeGuideline": "small"
+  "workflowSizeGuideline": "small",
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__.*create_pull_request",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/pr-gate.sh",
+            "timeout": 180
+          }
+        ]
+      }
+    ]
+  }
 }
