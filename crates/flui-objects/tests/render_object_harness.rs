@@ -159,6 +159,8 @@ mod configuration;
 mod first_that_fits;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
+#[path = "harness/frame_contracts.rs"]
+mod frame_contracts;
 #[path = "harness/image_paint.rs"]
 mod image_paint;
 #[path = "harness/layout_geometry.rs"]
@@ -13497,6 +13499,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     configuration,
     first_that_fits,
     flutter_corpus,
+    frame_contracts,
     image_paint,
     layout_geometry,
     overflow_bar,

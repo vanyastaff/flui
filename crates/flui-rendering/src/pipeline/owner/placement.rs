@@ -145,7 +145,7 @@ impl PipelineOwner {
     /// Composes the transform the last composite resolved for follower `id` (a
     /// `CompositedTransformFollower` placed against its leader), the same placement the
     /// engine paints its subtree with and hit-testing applies.
-    fn compose_follower_placement(&self, id: RenderId, transform: &mut Matrix4) {
+    pub(super) fn compose_follower_placement(&self, id: RenderId, transform: &mut Matrix4) {
         if let Some(follower) = self.last_follower_transforms.get(&id) {
             *transform *= *follower;
         }
