@@ -444,37 +444,61 @@ two things the new users need are not there.
   The record in `ARCHITECTURE.md` is rewritten to state both sources.
 - **A stored extent cannot be read.** `virtualized_band.rs` recovers an item's extent as
   `offset_of(i + 1) - offset_of(i)`, the subtraction Flutter's PR #192384 was corrected for,
-  and `Virtualizer` has no public method that returns what `set_measured` stored. The
-  authored source reads `Virtualizer::extent_of(index) -> Option<ItemExtent>` *(proposed)*,
+  and `Virtualizer` had no public method that returned what `set_measured` stored. The
+  authored source reads `Virtualizer::extent_of(index) -> Option<ItemExtent>`,
   which returns the run's stored value. ADR-0003 lists `ItemExtent` on the public surface and
-  nothing returns one; the read lands with the fix below ("Decisions for the owner", 13).
+  nothing returned one; the read lands with the fix below ("Decisions for the owner", 13).
 - **A change in the middle.** ADR-0003 decided "`O(log n)` seek in both directions and
   `O(log n)` insert/delete" and rejected a Fenwick tree for its O(n) mid-list edits. The
-  public `set_count` appends or truncates, the sum tree's item-wise insert and delete are
-  `#[cfg(test)]`, and the module documentation says a mid-list insert or delete goes through
-  `set_count`. Code and a document that disagree with the accepted ADR: a defect, which the
+  public `set_count` appended or truncated only, the sum tree had no structural edit but
+  those, and the module documentation said a mid-list insert or delete went through
+  `set_count`. Code and a document that disagreed with the accepted ADR: a defect, which the
   freeze admits.
 
-  *Decision.* `Virtualizer::splice(at, removed, inserted) -> Option<AnchorCorrection>`
-  *(proposed)*: `removed` items leave at `at` and `inserted` unmeasured ones take their place,
-  in O(log n) plus the runs touched. Items on either side keep their state. The anchor moves
-  with its item: an anchor after the edit shifts by `inserted - removed`, one inside the
-  removed range moves to `at`. The result is the change of the anchor item's offset, the
-  value `set_measured` returns for a re-measure above the anchor, so the caller adds it to
-  the accumulator the walk already drains into `SliverGeometry`'s scroll offset correction
-  (`accumulate_anchor_correction`, `virtualized_band.rs`). The module documentation is
-  corrected in the same change. Acceptance, in `flui-rendering`'s tests:
+  *Decision.* `Virtualizer::splice(at, removed, inserted, anchor) -> Result<SplicedAnchor,
+  SpliceOutOfRange>`: `removed` items leave at `at` and `inserted` unmeasured ones take their
+  place, in O(log n) plus the runs it removes (the tree is cut at `at` and at the end of the
+  run after the edit, and the pieces are joined). Items on either side keep their state, and
+  what the run after the edit keeps is rebuilt with the inserted run, so no two equal runs are
+  left side by side. The caller passes its anchor, as it does to `set_measured`; one past the
+  end leaves the stored anchor in place and returns no correction. The anchor moves with its
+  item: one after the edit shifts by `inserted - removed` and keeps its sub-offset (one pushed
+  past the end of an endless list lands on its last item, with no correction); one inside the
+  removed range lands on the leading edge of the item at `at`, of the last item when the edit
+  took the tail, or at `(0, 0.0)` when it took every item. `SplicedAnchor` carries the anchor
+  where it landed and the change of the anchored position, so that `offset_of(anchor.0) +
+  anchor.1` after the splice is the position before it plus `delta`: the sum of the extents
+  the edit inserted less those it removed above the anchor (and, for a removed anchor, its
+  sub-offset into the removed item), read from the runs it cut, so an edit that moves nothing
+  above the anchor returns `None` exactly. The correction is relative to the scroll offset the
+  anchor was observed at, not to the offset the next layout starts from, so it is never added
+  to the accumulator the walk drains (`accumulate_anchor_correction`, `virtualized_band.rs`):
+  the sliver sums the corrections of the splices it applied and returns that sum as the
+  scroll offset correction of a pass that does nothing else, before its walk queries, and the
+  viewport lays out again at the corrected offset. An `at` past the end is
+  `SpliceOutOfRange` in every build and changes nothing. The module documentation states the
+  splice. Acceptance, in `flui-rendering`'s tests: through the public API in `tests/`,
   `a_splice_keeps_the_extents_on_both_sides`, `a_splice_moves_the_anchor_with_its_item`,
   `a_splice_above_the_anchor_returns_its_correction`,
-  `a_splice_of_a_removed_anchor_lands_on_the_edit`, and a property test of `splice` against
-  the item-wise model the test build already has.
+  `a_splice_of_a_removed_anchor_lands_on_the_edit`,
+  `a_splice_that_moves_no_content_returns_no_correction`,
+  `a_splice_correction_is_applied_before_the_next_query`,
+  `a_splice_or_a_measure_past_the_end_changes_nothing` and
+  `an_insert_into_an_endless_feed_drops_no_measurement`; beside the tree, which they read,
+  `a_splice_leaves_no_equal_runs_side_by_side`, the far-end truncation of an endless list
+  (`a_splice_of_an_unbounded_list_keeps_it_endless`,
+  `a_splice_past_the_sentinel_truncates_a_deep_tree`),
+  `a_join_that_overflows_the_root_grows_the_tree`, and
+  `splice_matches_the_item_wise_model`, a property test against `Vec::splice` on an
+  item-wise model.
 - **The anchor the index holds is the walk's.** The index adopts the anchor its caller
-  passes to `set_measured`, and the walk passes its first visible item
+  passes to `set_measured` and `splice`, and the walk passes its first visible item
   (`anchor = (range.first, 0.0)`). The measured source stores every resident in every pass,
   so its anchor is current. The authored source stores only what the index has not been
   told, so in every pass it also re-stores the first visible item at its stored extent, which
-  changes no extent and hands the anchor over. A splice between two layouts then corrects
-  against the row the user is looking at.
+  changes no extent and hands the anchor over. A splice between two layouts takes the anchor
+  the last layout saw and returns where it moved, so its correction, applied before the next
+  walk queries, puts the row the user was looking at back at the top.
 - **One owner, every writer.** The render object owns its `Virtualizer`, and an object whose
   extents are authored states every operation that writes it, because a write the design
   missed is a row that asks its delegate at the wrong revision. For the walk these are
@@ -786,13 +810,13 @@ so a different answer can be given per item.
     and a different concept (if that reads badly the new one is `PopupPlacement`).
 12. **Is `Virtualizer::splice` a defect fix the freeze admits?** Recommended: yes. ADR-0003
     decided "`O(log n)` insert/delete", the module documentation of
-    `crates/flui-rendering/src/virtualization/mod.rs` says a mid-list insert or delete goes
+    `crates/flui-rendering/src/virtualization/mod.rs` said a mid-list insert or delete went
     through `set_count`, and `set_count` appends or truncates only: code and a document that
-    disagree with an accepted ADR. The fix is RC42 and it blocks the tree (W9). Alternative: the
+    disagreed with an accepted ADR. The fix is RC42 and it blocks the tree (W9). Alternative: the
     tree waits for the freeze to lift. There is no ungated form: without the splice a toggle
     re-asks every row after it and loses their measured state.
 13. **Does the same fix add a read of one item's stored extent?** Recommended: yes,
-    `Virtualizer::extent_of(index) -> Option<ItemExtent>` *(proposed)*. ADR-0003 lists
+    `Virtualizer::extent_of(index) -> Option<ItemExtent>`. ADR-0003 lists
     `ItemExtent` on the public surface and no public method returns one, so an authored extent
     can be written and not read back; the varied-extent list needs it to lay a child out at
     exactly what was stored. Alternative: the list keeps the answers of its resident band in a
