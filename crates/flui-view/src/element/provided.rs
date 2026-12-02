@@ -172,8 +172,9 @@ impl DependentEntry {
 /// keeps an index from element to position.
 const SCANNED_DEPENDENTS: usize = 8;
 
-/// The slots of a provider's dependents, in registration order.
-type Slots = Vec<Option<(ElementId, DependentEntry)>>;
+/// The slots of a provider's dependents, in registration order. Most
+/// providers have one dependent, which stays inline.
+type Slots = SmallVec<[Option<(ElementId, DependentEntry)>; 1]>;
 
 /// `position` as the index stores it.
 fn index_position(position: usize) -> u32 {
@@ -240,6 +241,11 @@ impl Dependents {
 
     fn push(&mut self, element: ElementId, depth: usize) -> usize {
         let position = self.entries.len();
+        if position == self.entries.inline_size() && !self.entries.spilled() {
+            // The second dependent spills to the heap at the first capacity a
+            // `Vec` takes, so the list grows from there as a `Vec` would.
+            self.entries.grow(4);
+        }
         self.entries.push(Some((
             element,
             DependentEntry {
@@ -324,7 +330,7 @@ impl Dependents {
             self.entries.clear();
             self.index = None;
         } else if self.entries.len() - self.live > self.live {
-            self.entries.retain(Option::is_some);
+            self.entries.retain(|slot| slot.is_some());
             if self.index.is_some() {
                 self.rebuild_index();
             }
