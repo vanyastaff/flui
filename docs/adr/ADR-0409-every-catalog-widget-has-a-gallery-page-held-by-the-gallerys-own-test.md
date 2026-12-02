@@ -20,15 +20,15 @@
 
 ## Context and problem statement
 
-The three catalogs (`flui::widgets`, `flui::material`, `flui::cupertino`) export 686 public
-names, 267 of them views an application author places in a tree and one a namespace that holds
+The three catalogs (`flui::widgets`, `flui::material`, `flui::cupertino`) exported 686 public
+names at `496b0ab`, 267 of them views an application author places in a tree and one a namespace that holds
 a view. Many have no caller outside
 their own crate's tests, and a contributor who searches for the callers of such a widget finds
 none and removes it as unused. The repository had a `widgets_gallery` and a dozen other demo
 applications; they were deleted because most were checked by nothing and had gone stale
 against the API.
 
-| Fact | Value | Evidence |
+| Fact at `496b0ab` | Value | Evidence |
 |---|---|---|
 | Names the three catalog roots export | 533, 128 and 25 | the `pub use` lists of each `src/lib.rs`, as `every_catalog_export_is_shown_or_classified` reads them |
 | Views among them | 205, 52 and 10, and the `particles` namespace, which holds one more | a file of one `fn v<T: View>() {}` and a line `v::<flui::widgets::Name>();` for each name, compiled once: the lines that compile are views; a generic name is read by hand |
@@ -273,7 +273,7 @@ stories top to bottom. A slug is the page's stable address, unique in the galler
   type aliases (`SliverList`, `SliverGrid`) and the views defined in `flui-view`. A check that
   passes over nine widgets is the defect it was written against.
 - A variant asks the compiler: `support` written as a macro over the names, with a probe that
-  fails to compile when a name is a view. The 418 names are of mixed kinds (types, generic
+  fails to compile when a name is a view. The names under `support` are of mixed kinds (types, generic
   types, traits, functions, constants, modules), so each needs its kind and its type arguments
   beside it for the probe to name it, and the list becomes a second, hand-kept description of
   the catalogs. Not taken; "More information" says when it is revisited.

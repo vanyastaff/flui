@@ -18,6 +18,7 @@ macro_rules! shows {
 
 mod flex;
 mod layout;
+mod scroll;
 mod stack;
 mod wrap;
 
@@ -29,6 +30,7 @@ pub(super) const SECTION: Section = Section {
     families: &[
         flex::FAMILY,
         layout::FAMILY,
+        scroll::FAMILY,
         stack::FAMILY,
         wrap::FAMILY,
     ],
