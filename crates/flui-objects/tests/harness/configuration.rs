@@ -39,7 +39,7 @@ use super::RENDER_OBJECT_TYPES;
 
 /// The two constraints a row's tree is laid out under: a loose window and a small tight one,
 /// so a size, a count of children shown and an overflow can each come out otherwise.
-fn constraints() -> [BoxConstraints; 2] {
+pub(super) fn constraints() -> [BoxConstraints; 2] {
     [
         BoxConstraints::loose(Size::new(400.0, 300.0)),
         BoxConstraints::tight(Size::new(60.0, 45.0)),
@@ -112,10 +112,10 @@ fn leader_and_follower() -> TreeNode {
 }
 
 /// What builds a row's tree, each time the row mounts it.
-type BuildTree = fn() -> TreeNode;
+pub(super) type BuildTree = fn() -> TreeNode;
 
 /// Each type of `RENDER_OBJECT_TYPES`, with the tree that holds it.
-const ROWS: &[(&str, BuildTree)] = &[
+pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderAlign", || {
         box_node(RenderAlign::new(Alignment::TOP_LEFT)).child(leaf())
     }),
@@ -665,9 +665,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderToolbarItems", "row_len", "2"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverCarousel", "shown", "5"),
-    ("RenderSliverFixedExtentList", "attached_child_count", "12"),
-    ("RenderSliverGrid", "attached_child_count", "12"),
-    ("RenderSliverList", "attached_child_count", "12"),
+    ("RenderSliverFixedExtentList", "shown", "11"),
+    ("RenderSliverGrid", "shown", "6"),
+    ("RenderSliverList", "shown", "12"),
     ("RenderSliverList", "pending_correction", "0"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
@@ -835,7 +835,7 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
     let mut run = RenderTester::mount(viewport)
         .with_constraints(first)
         .run_mount();
-    // The offset the list's constraints carry, its children laid out, and the offset the
+    // The offset the list's constraints carry, the children it shows, and the offset the
     // viewport's line reports.
     let read = |run: &flui_rendering::testing::LayoutRun| {
         let layout = seam::layout(run.owner());
@@ -847,20 +847,20 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
             .nth(1)
             .and_then(|rest| rest.split(',').next())
             .map(str::to_owned);
-        let attached = line
+        let shown = line
             .split("  ")
-            .find_map(|field| field.strip_prefix("attached_child_count="))
+            .find_map(|field| field.strip_prefix("shown="))
             .map(str::to_owned);
         let viewport = line_of(&layout, "RenderViewport").and_then(|line| {
             line.split("  ")
                 .find_map(|field| field.strip_prefix("scroll_offset="))
                 .map(str::to_owned)
         });
-        (offset, attached, viewport, layout)
+        (offset, shown, viewport, layout)
     };
-    let (offset, attached, viewport, _) = read(&run);
+    let (offset, shown, viewport, _) = read(&run);
     assert_eq!(
-        (offset, attached, viewport),
+        (offset, shown, viewport),
         (None, None, None),
         "no layout has run, so nothing was computed"
     );

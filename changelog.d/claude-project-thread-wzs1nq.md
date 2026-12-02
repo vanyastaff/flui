@@ -30,8 +30,7 @@
 - Also `#[non_exhaustive]` (ADR-0329): the scheduler's `SchedulerPhase`,
   `FramePhase` and `Priority`; the layer crate's `DamageMode`,
   `SceneError`, `FullReason` and `ResyncReason`; flui-log's `EventOrigin`, `SubscriberPolicy`,
-  `InstallPolicy` and `LogBridgePolicy`; and flui-hot-reload's `ReloadStrategy`,
-  `PluginKind` and `WorkerPollOutcome`.
+  `InstallPolicy` and `LogBridgePolicy`; and flui-hot-reload's `PluginKind`.
 - Also `#[non_exhaustive]` (ADR-0329): `MainAxisAlignment`, `CrossAxisAlignment`, `StackFit`,
   `OverflowBoxFit`, `TableColumnWidth`, `WrapAlignment`, `WrapCrossAlignment`, `MinTarget`,
   `ViewFocusDirection`, `KeyLookup`, `GeometryError`, the inspect `Change`, `FieldError`,

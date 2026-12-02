@@ -34,18 +34,13 @@ with `cargo ndk` and pushes it to the device ([`docs/hot-reload.md`](../../docs/
 `DevReloadHook`s (ADR-0311) on its configuration, and the runner drives it.
 The hooks sit behind the `host-hook` feature, which only a host's development
 build turns on (an application adds this package itself, ADR-0311 §6, or runs
-under the launcher `flui run` builds); a scene plugin or worker crate leaves it
-off. The desktop and iOS runners drive `WorkerReloadHook`, which only a project
-of the former `flui create --hot-reload` installs; every
-native runner (Windows, macOS, Linux, iOS and Android) asks `ScenePluginHook`
-for each window's frame, and the Android runner drives only that hook
-(ADR-0391):
+under the launcher `flui run` builds); a scene plugin leaves it off. The
+launcher installs `ImageReloadHook` itself; every native runner (Windows,
+macOS, Linux, iOS and Android) asks `ScenePluginHook` for each window's frame,
+and the Android runner drives only that hook (ADR-0391):
 
 ```rust,ignore
-use flui_hot_reload::{ScenePluginHook, WorkerReloadHook};
-
-// A host/worker project of the former `flui create --hot-reload`:
-let config = AppConfig::new().dev_reload(WorkerReloadHook::new(worker_path));
+use flui_hot_reload::ScenePluginHook;
 
 // A scene plugin on the desktop or iOS:
 let config = AppConfig::new().dev_reload(ScenePluginHook::new(scene_path));

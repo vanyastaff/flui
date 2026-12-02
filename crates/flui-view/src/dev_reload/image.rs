@@ -137,8 +137,8 @@ impl Adoptions {
 #[derive(Clone)]
 #[non_exhaustive]
 pub enum ReassembleImage {
-    /// The one the build owner kept from its last reassemble to a version: for a rebuild the
-    /// loaded code asked for, or one the UI runtime ran on its own command.
+    /// The one the build owner kept from its last reassemble to a version: for a reassemble the
+    /// UI runtime ran on its own command.
     Kept,
     /// The code of the image of the version the reassemble is to, as the reload hook lent it,
     /// which the build owner keeps from now on.

@@ -611,17 +611,17 @@ fn serve_agent() {
     drop(session);
 }
 
-/// A worker hot-reload project builds and starts its host under the
-/// application's floors, so a `[platforms]` table FLUI cannot honour stops
-/// `flui run` before anything is built, wherever in the project it runs
-/// (ADR-0244 §10).
+/// An application of a workspace builds and starts under the floors of the
+/// `flui.toml` at the workspace root, so a `[platforms]` table FLUI cannot
+/// honour stops `flui run` in the package below it before anything is built,
+/// with hot reload and without (ADR-0244 §10).
 #[test]
-fn a_worker_project_refuses_a_floor_flui_cannot_honour() {
+fn a_workspace_application_refuses_a_floor_flui_cannot_honour() {
     let tmp = TempDir::new().expect("fixture");
     let root = tmp.path();
     std::fs::write(
         root.join("Cargo.toml"),
-        "[workspace]\nmembers = [\"host\", \"worker\"]\nresolver = \"3\"\n",
+        "[workspace]\nmembers = [\"host\"]\nresolver = \"3\"\n",
     )
     .expect("workspace manifest");
     let facade = root.join("facade");
@@ -632,20 +632,17 @@ fn a_worker_project_refuses_a_floor_flui_cannot_honour() {
         "host",
         "[dependencies]\nflui = { path = \"../facade\" }\n",
     );
-    package(&root.join("worker"), "worker", "");
     std::fs::write(
         root.join("flui.toml"),
         "[app]\nname = \"host\"\nversion = \"0.1.0\"\nid = \"com.example.host\"\n\n\
-         [hot_reload]\nhost_package = \"host\"\nworker_package = \"worker\"\n\
-         worker_lib = \"worker\"\nlogic_watch = \"worker/src\"\n\n\
          [platforms.ios]\nmin = \"12.0\"\n",
     )
     .expect("application config");
-    // From the workspace root with hot reload, and from the host package
-    // below `flui.toml` without it: both paths find the same floors.
+    // From the package below `flui.toml`, with hot reload and without: both
+    // runs find the root's floors.
     let mut failures = Vec::new();
     for (dir, extra) in [
-        (root.to_path_buf(), None),
+        (root.join("host"), None),
         (root.join("host"), Some("--no-hot-reload")),
     ] {
         let output = cargo_bin_cmd!("flui")

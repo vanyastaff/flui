@@ -5,10 +5,10 @@
 - **Amends:** [ADR-0003](ADR-0003-virtualization-core-and-reentrant-build.md) (its consumer note on backward suppression is retired)
 - **Related:** [ADR-0017](ADR-0017-build-during-layout-callback-seam.md) (the in-frame fixpoint that services lazy requests); issue #530
 
-*When something above the first visible item of a lazy sliver changes extent —
-a child is remeasured, an unmeasured item is re-hinted — the sliver corrects
-the viewport's scroll offset by exactly that growth, in the same layout pass,
-in either scroll direction, so the first visible item does not move on screen.
+*When something above the first visible item of a lazy sliver changes extent (a child is remeasured, an unmeasured item is re-hinted, items are inserted or
+removed above it), the sliver corrects the viewport's scroll offset by exactly
+that growth, in the layout that follows, before the frame paints, in either
+scroll direction, so the first visible item does not move on screen.
 Flutter's `RenderSliverList` instead retains each resident child's stale
 `layoutOffset` and corrects only when the walk hits a boundary, letting growth
 of retained-but-invisible children shift the visible content. FLUI keeps the
@@ -85,13 +85,19 @@ Two things were unsettled when #530 opened:
 ## Decision
 
 1. **The anchor is the first visible item, and it stays pixel-stationary.**
-   Every extent change above it — a remeasure (`Virtualizer::set_measured`) or
-   an adaptive re-hint of unmeasured items (`Virtualizer::adapt_default_estimate`)
-   — contributes its delta to one accumulator, emitted as
-   `SliverGeometry::scroll_offset_correction` at the end of the pass. The
-   viewport applies it and re-runs layout in the same pass (Flutter's own
-   correction loop, `RenderViewport.performLayout`), so a frame never paints an
-   anchor that moved.
+   Every extent change above it during a pass, a remeasure
+   (`Virtualizer::set_measured`) or an adaptive re-hint of unmeasured items
+   (`Virtualizer::adapt_default_estimate`), contributes its delta to one
+   accumulator, emitted as `SliverGeometry::scroll_offset_correction` at the
+   end of the pass. The viewport applies it and re-runs layout in the same
+   pass (Flutter's own correction loop, `RenderViewport.performLayout`), so a
+   frame never paints an anchor that moved. A structural edit above the anchor
+   between two passes (`Virtualizer::splice`) moves the anchor index with its
+   item and returns its own correction, relative to the scroll offset the
+   anchor was observed at rather than to the next pass's: the sliver returns
+   the sum of those corrections as the scroll offset correction of a pass that
+   does nothing else, before its walk queries, and never adds them to the
+   accumulator.
 2. **Corrections are direction-independent.** `take_anchor_correction` drains
    the accumulator whenever it is non-zero; scroll direction is not an input.
    ADR-0003's backward-suppression note is retired.

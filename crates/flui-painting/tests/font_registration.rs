@@ -453,3 +453,108 @@ fn host_feed_contract() {
         ],
     );
 }
+
+/// Records the `feature` field of every warning a subscriber hears.
+struct FeatureReports(std::sync::Mutex<Vec<String>>);
+
+impl tracing::Subscriber for FeatureReports {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        struct Feature(Option<String>);
+        impl tracing::field::Visit for Feature {
+            fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+                if field.name() == "feature" {
+                    self.0 = Some(value.to_owned());
+                }
+            }
+
+            fn record_debug(
+                &mut self,
+                _field: &tracing::field::Field,
+                _value: &dyn std::fmt::Debug,
+            ) {
+            }
+        }
+        let mut feature = Feature(None);
+        event.record(&mut feature);
+        if let Some(feature) = feature.0 {
+            self.0
+                .lock()
+                .expect("BUG: the test's own lock")
+                .push(feature);
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+/// Lays out `text` in `family` on a context of its own over `fonts`.
+fn lay_out_in_family(fonts: &FontCollection, family: &str, text: &str) {
+    let mut context = TextContext::new(fonts);
+    let mut painter = TextPainter::new()
+        .with_text(TextSpan::new(text).with_style(TextStyle {
+            font_family: Some(family.into()),
+            ..TextStyle::default()
+        }))
+        .with_text_direction(TextDirection::Ltr);
+    painter
+        .layout(&mut context, 0.0, WIDTH)
+        .expect("valid fixture lays out");
+}
+
+/// Shaping a style of an icon family the collection lacks reports it once per
+/// collection and family, naming the feature that brings the face (ADR-0397);
+/// a collection that holds the face reports nothing. Fails if a family is
+/// reported twice, never, or under the wrong feature.
+#[test]
+fn a_missing_icon_face_is_reported_once_per_collection_and_family() {
+    use flui_painting::testing::collection_holds;
+
+    let families = [
+        ("Material Icons", "material-icons"),
+        ("CupertinoIcons", "cupertino-icons"),
+    ];
+    let reports = Arc::new(FeatureReports(std::sync::Mutex::new(Vec::new())));
+    let (first, second) = (FontCollection::new(), FontCollection::new());
+    tracing::subscriber::with_default(Arc::clone(&reports), || {
+        // Interest cached by an earlier dispatcher would hide this one.
+        tracing::callsite::rebuild_interest_cache();
+        for fonts in [&first, &second] {
+            for _ in 0..3 {
+                for (family, _) in families {
+                    lay_out_in_family(fonts, family, "\u{e000}");
+                    lay_out_in_family(fonts, family, "\u{e001}");
+                }
+                lay_out_in_family(fonts, "Roboto", "text");
+            }
+        }
+    });
+    let mut expected = Vec::new();
+    for _collection in 0..2 {
+        for (family, feature) in families {
+            if !collection_holds(&first, family) {
+                expected.push(feature.to_owned());
+            }
+        }
+    }
+    let mut heard = reports.0.lock().expect("BUG: the test's own lock").clone();
+    heard.sort();
+    expected.sort();
+    assert_eq!(
+        heard, expected,
+        "one report per collection and absent icon family, naming its feature"
+    );
+}

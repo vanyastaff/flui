@@ -168,6 +168,18 @@ impl PipelineOwner {
             .is_some_and(flui_semantics::SemanticsOwner::has_undelivered_announcements)
     }
 
+    /// Whether the semantics tree still holds nodes a root that left the root slot built,
+    /// which the next frame's semantics phase removes though no node is dirty.
+    #[must_use]
+    pub fn has_stale_semantics(&self) -> bool {
+        self.semantics_enabled
+            && self.semantics_root_vacated
+            && self
+                .semantics_owner
+                .as_ref()
+                .is_some_and(|owner| !owner.tree().is_empty())
+    }
+
     /// Returns the semantics owner, if semantics is currently enabled.
     ///
     /// `None` until [`Self::set_semantics_enabled`]`(true)` lazily creates
