@@ -421,6 +421,12 @@ enum Commands {
         subcommand: EmulatorSubcommand,
     },
 
+    /// Frame performance across runs
+    Perf {
+        #[command(subcommand)]
+        subcommand: PerfSubcommand,
+    },
+
     /// Clean build artifacts
     Clean {
         /// Deep clean (including cargo caches)
@@ -496,6 +502,32 @@ enum PlatformSubcommand {
 
     /// List supported platforms
     List,
+}
+
+#[derive(Debug, Subcommand)]
+enum PerfSubcommand {
+    /// Judge tonight's frame times against earlier runs
+    ///
+    /// Each record is one scenario's `perf.stop` report on one run, a line
+    /// of JSON. A scenario whose 90th-percentile frame time is over the 95th
+    /// percentile of its last 30 earlier runs on the same platform gets a
+    /// warning; the command never fails on a frame time (ADR-0396 §4).
+    Trend {
+        /// Tonight's records, JSON Lines
+        #[arg(value_name = "FILE")]
+        tonight: std::path::PathBuf,
+        /// Directory of earlier runs' records files (`*.jsonl`, searched
+        /// two levels deep); a missing directory is an empty history
+        #[arg(long, value_name = "DIR")]
+        history: std::path::PathBuf,
+        /// Append the Markdown table to this file too
+        /// (`$GITHUB_STEP_SUMMARY` in a workflow)
+        #[arg(long, value_name = "FILE")]
+        summary: Option<std::path::PathBuf>,
+        /// Print each warning as a GitHub workflow command too
+        #[arg(long)]
+        github: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -895,6 +927,20 @@ fn main() {
                 commands::emulators::execute_list(platform.as_deref())
             }
             EmulatorSubcommand::Launch { name } => commands::emulators::execute_launch(&name),
+        },
+
+        Commands::Perf { subcommand } => match subcommand {
+            PerfSubcommand::Trend {
+                tonight,
+                history,
+                summary,
+                github,
+            } => commands::perf::execute_trend(commands::perf::TrendArgs {
+                tonight,
+                history,
+                summary,
+                github,
+            }),
         },
 
         Commands::Clean { deep, platform } => commands::clean::execute(deep, platform),
