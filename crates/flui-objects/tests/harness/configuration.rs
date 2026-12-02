@@ -426,6 +426,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderFirstThatFits", || {
+        // The first alternative is wider than the larger window, so the second is shown in both.
+        box_node(RenderFirstThatFits::new().with_axes(FitAxes::Horizontal))
+            .child(box_node(RenderColoredBox::red(500.0, 40.0)))
+            .child(leaf())
+            .child(leaf())
+    }),
     ("RenderToolbarItems", || {
         box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
             .child(leaf())
@@ -706,6 +713,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
         "300",
     ),
     ("RenderToolbarItems", "row_len", "2"),
+    ("RenderFirstThatFits", "shown", "1"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverCarousel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),

@@ -120,6 +120,8 @@ mod editable_text_handles;
 mod editable_text_platform_selection;
 #[path = "first_click.rs"]
 mod first_click;
+#[path = "first_that_fits.rs"]
+mod first_that_fits;
 #[path = "flex_parent_data.rs"]
 mod flex_parent_data;
 #[path = "focus.rs"]

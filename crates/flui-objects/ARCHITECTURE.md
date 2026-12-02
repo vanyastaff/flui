@@ -284,6 +284,55 @@ out only when the configuration changes and drops the recorded baselines
 (`harness_overflow_bar_describes_its_configuration`);
 `an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
 
+### A first-that-fits layout lays each alternative out once and skips the rest
+
+`RenderFirstThatFits` probes its alternatives in order under its constraints loosened, with the
+maximum lifted on the axes `FitAxes` names, and shows the first whose size there is within the
+maximum it was given, at that size: the probe is the layout, never followed by a second one under
+other constraints. The last alternative is never probed; when nothing earlier fits it is laid out
+once under the incoming constraints. One set of constraints per child per pass is what lets a
+`LayoutBuilder` in an alternative settle: two would rebuild it twice a pass and change its
+constraints on every pass of the frame. A probe would be cheaper as a dry layout and cannot be
+one, since `RenderLayoutBuilder` answers a dry layout with zero. The alternatives after the
+choice are not laid out at all. The pipeline accepts a mounted child its parent skips: one that
+needs layout marks its parent, which skips it again, and keeps its flag; a queued entry whose
+parent did not lay it out and that has no cached constraints is dropped from the batch
+(`flush_layout`, `crates/flui-rendering/src/pipeline/owner/layout.rs`); one that is a relayout
+boundary is laid out alone under the constraints it last had; and paint, hit testing and the
+semantics walk pass over a child whose placement stamp is not the parent's current layout
+(`RenderState::was_placed_by`). A child never laid out has no stamp and reads as placed, so the
+object's paint, hit test and semantics visit read its own record, as `RenderTheater` does for
+its offstage entries.
+
+A refused size ends the probing. An alternative that fills what it is given has no finite size
+once a maximum is lifted, and the walk refuses a non-finite size as a failure and hands the
+parent a zero stand-in, which would fit. The context answers only whether some layout of the
+pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
+probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
+the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
+probe served from a cache that a degraded pass built counts as degraded too, so an alternative
+that recovers below a relayout boundary is passed over until it is marked itself
+([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A dry layout sees no failure, poison or degraded cache, so the dry choice and the layout's are
+the same only while no alternative the layout lays out is degraded. SwiftUI's `ViewThatFits` compares each alternative's
+ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
+is not the size it then takes; here the probe's size is the size shown, so an alternative that
+fills never fits and belongs last.
+
+The shown child and its baselines are one record, cleared when a layout starts and written when
+it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
+succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
+pass in which a probe fails commits the last alternative while the walk keeps the object needing
+layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
+semantics reach the last alternative; the object cannot tell that pass from one that serves a
+poisoned probe's stand-in, which it should show
+([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
+`tests/harness/first_that_fits.rs` and the shared row
+`harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
+`a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles` in `flui-widgets` the
+builder's.
+
 ### Custom-painted accessibility follows paint traversal order
 
 `RenderCustomPaint` supplies background regions, real child semantics, then
