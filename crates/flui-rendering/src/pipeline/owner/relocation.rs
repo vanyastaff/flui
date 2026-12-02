@@ -348,7 +348,7 @@ impl PipelineOwner {
         let vacated_owner_root = self
             .root_id
             .filter(|root_id| root_ids.contains(root_id))
-            .inspect(|_| self.root_id = None);
+            .inspect(|_| self.replace_root_id(None));
 
         Ok(DetachedRenderSubtrees {
             owner_seal: Rc::clone(&self.relocation_owner_seal),
@@ -447,7 +447,7 @@ impl PipelineOwner {
         // Restore the root slot this batch vacated, before the dirty marks
         // below — a re-rooted owner must be able to schedule from it.
         if let Some(owner_root) = token.vacated_owner_root {
-            self.root_id = Some(owner_root);
+            self.replace_root_id(Some(owner_root));
         }
 
         // A fresh attachment must repaint every nested retained boundary.

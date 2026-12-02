@@ -169,9 +169,9 @@ impl PipelineOwner {
             .semantics_owner
             .as_ref()
             .is_some_and(|owner| owner.tree().is_empty());
-        // A tree with no root render object under it is assembled afresh, and so emptied:
-        // no mark is left to say so once the root's subtree is removed.
-        let assemble_afresh = tree_is_empty || self.root_id.is_none();
+        // A tree whose root render object left assembles afresh, which empties it.
+        let root_vacated = std::mem::take(&mut self.semantics_root_vacated);
+        let assemble_afresh = tree_is_empty || root_vacated;
         let should_build = pending_count > 0 || moved_count > 0 || assemble_afresh;
 
         if should_build {
@@ -265,6 +265,8 @@ impl PipelineOwner {
                         Ok(plan) => plan,
                         Err(error) => {
                             regions.callbacks.rejected = true;
+                            // A failed pass still owes the fresh assembly the vacated root asked for.
+                            self.semantics_root_vacated |= root_vacated;
                             let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
                             return Err(crate::error::RenderError::Semantics(error));
                         }
@@ -277,6 +279,7 @@ impl PipelineOwner {
                     if let Err(error) = self.semantics_regions.prepare(&regions, &self.render_tree)
                     {
                         regions.callbacks.rejected = true;
+                        self.semantics_root_vacated |= root_vacated;
                         let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
                         retire_rejected_plan(planned);
                         return Err(crate::error::RenderError::Semantics(error));

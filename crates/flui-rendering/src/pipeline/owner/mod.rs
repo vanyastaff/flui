@@ -203,6 +203,11 @@ pub struct PipelineOwner {
     /// fallback only fires on the very first layout pass.
     root_constraints: Option<BoxConstraints>,
 
+    /// Set when a root leaves the root slot (`replace_root_id`), so the next semantics pass
+    /// assembles the tree afresh and empties it: the removed subtree leaves no mark behind.
+    /// The pass clears it.
+    semantics_root_vacated: bool,
+
     /// Whether semantics are enabled.
     semantics_enabled: bool,
 
