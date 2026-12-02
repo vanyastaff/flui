@@ -332,6 +332,15 @@ impl ProvidedValue for Tint {
     }
 }
 
+/// A second value a [`Publisher`] publishes beside its [`Tint`].
+struct Grain(u32);
+
+impl ProvidedValue for Grain {
+    fn update_should_notify(&self, old: &Self) -> bool {
+        self.0 != old.0
+    }
+}
+
 /// A row that depends on the [`Tint`] above it, so a change of the tint
 /// rebuilds it.
 #[derive(Clone, StatelessView)]
@@ -347,9 +356,10 @@ impl StatelessView for Reader {
     }
 }
 
-/// Publishes a [`Tint`] read from a signal from its own element, over a child
-/// built once: each rebuild publishes a new value of the same type and hands
-/// back the same child, so only the rows that read the tint rebuild.
+/// Publishes a [`Tint`] and a [`Grain`] read from a signal from its own
+/// element, over a child built once: each rebuild publishes new values of the
+/// same two types and hands back the same child, so only the rows that read
+/// the tint rebuild.
 #[derive(Clone, StatefulView)]
 struct Publisher {
     value: SharedSignal<u32>,
@@ -380,7 +390,10 @@ impl ViewState<Publisher> for PublisherState {
     }
 
     fn provide(&self, _view: &Publisher, ctx: &dyn BuildContext, values: &mut Provided<'_>) {
-        values.value(Tint(self.value.get(ctx)));
+        let value = self.value.get(ctx);
+        values.value(Tint(value));
+        // A second type no row reads, so a rebuild fills both spare slots.
+        values.value(Grain(value));
     }
 }
 
