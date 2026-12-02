@@ -20,6 +20,7 @@ mod render_custody;
 pub(crate) mod render_object_element;
 pub(crate) mod root;
 pub(crate) mod sliver_adaptor;
+pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
 pub(crate) mod sparse_children;
 mod stateful_render;
@@ -77,6 +78,7 @@ pub use sliver_adaptor::{
     SemanticSetMapping, SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList,
     SliverMultiBoxAdaptor, StaticChildren, probe_item_count,
 };
+pub use sliver_layout_builder::SliverLayoutBuilder;
 pub use sliver_persistent_header::{
     FloatingPersistentHeaderView, FloatingPinnedPersistentHeaderView, PersistentHeaderView,
     PinnedPersistentHeaderView, ScrollingPersistentHeaderView, SharedHeaderDelegate,

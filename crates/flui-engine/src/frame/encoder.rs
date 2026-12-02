@@ -31,13 +31,17 @@ pub(crate) struct GpuWork {
     /// Texture-to-texture copies: a retained frame's blit to the surface, a
     /// backdrop snapshot, a destination read.
     pub(crate) texture_copies: u64,
+    /// Clip coverage masks resolved: each is a render pass of its own, counted
+    /// in [`Self::render_passes`] too, and a texture the draws under the clip
+    /// sample.
+    pub(crate) clip_masks: u64,
 }
 
 fn bump(count: &mut u64) {
     *count = count.saturating_add(1);
 }
 
-/// A `wgpu::CommandEncoder` that tallies the [`GpuWork`] recorded into it.
+/// A `wgpu::CommandEncoder` that tallies the `GpuWork` recorded into it.
 #[cfg_attr(
     not(feature = "testing"),
     expect(
@@ -70,6 +74,16 @@ impl FrameEncoder {
     /// What has been recorded so far.
     pub(crate) fn work(&self) -> GpuWork {
         self.work
+    }
+
+    /// Begins the render pass that resolves a clip coverage mask, tallied as a
+    /// render pass and as a clip mask.
+    pub(crate) fn begin_clip_mask_pass<'e>(
+        &'e mut self,
+        desc: &wgpu::RenderPassDescriptor<'_>,
+    ) -> CountedPass<'e> {
+        bump(&mut self.work.clip_masks);
+        self.begin_render_pass(desc)
     }
 
     /// Begins a render pass whose pipelines, bind groups and draws are tallied.

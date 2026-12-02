@@ -597,11 +597,24 @@ same three behaviours with extents measured from children.
 - **The resizing header's maximum.** With a maximum prototype it is the prototype's extent.
   Without one it is the child's maximum intrinsic extent on the main axis, asked through the
   sliver layout context's `box_child_intrinsic`, which `sliver_fill_remaining.rs` already uses.
-  A query that returns an error makes the layout fail with a typed error that names the
-  remedy: a maximum prototype. A child that builds during layout does not return one:
-  `RenderLayoutBuilder`'s intrinsics answer zero and report through `tracing::error!`, so the
-  header would take its minimum as its maximum. The widget's documentation says such a child
-  needs a maximum prototype, and an answer below the minimum is raised to it.
+  The query is asked before any child is laid out, so the layout context's
+  `descendant_layout_degraded` after it says whether it failed: the pipeline answers a failed
+  query with a stand-in of zero, which is not a measure. A poisoned child answers from its
+  cache, or with zero, and degrades nothing, so the answer is a measure only when the child's
+  last layout under the header was measured in a pass that had not degraded; a descendant of
+  the child that recovers in the pass its poison answered is the case this misses
+  ([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)). A
+  measure the walk substituted for a prototype or a pinned header's child (`measure_box_child`
+  answers `StandIn`), a failed or untrusted query and a non-finite answer leave the header on
+  both extents of its last measured layout, and it writes nothing to its record and reports
+  `measured=false` (ADR-0054, "A stand-in is not a measurement"); before any measured layout it
+  takes zero for each stand-in, and a maximum below the minimum is raised to it. The resizing
+  header's own child is not a measure: over a stand-in for it, the header takes the extent it
+  offered. `RenderLayoutBuilder`'s
+  intrinsics answer zero without a failure, so such a header takes its minimum as its maximum,
+  since an answer below the minimum is raised to it. The widget's documentation says such a
+  child needs a maximum prototype. A typed error naming that remedy would need the context to
+  hand the query's error to the header, a frozen-crate change.
   - *Alternative: a probing layout* (lay the child out unbounded, read its size, lay it out
     again under the real constraint). `measure_box_child` is a real layout, so this works with
     no new seam; it lays the child out twice on every pass and commits a size the child's
@@ -609,27 +622,37 @@ same three behaviours with extents measured from children.
   - *Alternative: a dry-layout entry on the sliver layout context.* A frozen-crate addition for
     one caller. Rejected.
 - **Prototypes are not shown.** They are laid out and have no part in the header's
-  `SliverParts`, so they are not painted, not hit and not published (#153014).
+  `SliverParts`, so they are not painted, not hit and not published (#153014). The widget
+  mounts each inside `ExcludeFocus` and a disabled `TickerMode`, as `Visibility` keeps
+  `Offstage` content, so they take no focus and run no ticker, and inside the header's
+  `HeaderFrame`, so a prototype that reads it is measured in the state its child reads.
 - **The element.** No slot-typed multi-child sliver element exists. The widget is a
   `Variable`-arity sliver render view whose children reconcile densely, as `SliverMainAxisGroup`
   is; a dense list has no slot tag, so the render object learns "has a minimum prototype" and
   "has a maximum prototype" from its configuration in `update_render_object`. `flui-view` is
   not touched. The flags and the children are two records of one fact, so layout checks them
   first: the number of children must be one plus the prototypes the flags name, and a
-  difference is a typed layout error that states both numbers. No child is read by a
+  difference is a typed layout error that states the number the flags name and the number
+  found, up to three: the pipeline's error carries a static message, so past three it says
+  "more than 3", and a message with any count needs an owned field in `RenderError`, a
+  frozen-crate change. No child is read by a
   position the flags imply before that check.
-- **What the child can read.** `HeaderFrame` *(proposed)*: the minimum and maximum extent and
-  whether content is scrolled under the header (the overlap is positive or the header is
-  shrunk). The current extent is not in it: it is the child's own constraint, which a child
-  reads in the same frame with a `LayoutBuilder`. `HeaderFrame::of(ctx)` is an inherited
-  value, so a child that reads it depends on it like any other.
+- **What the child can read.** `HeaderFrame::of(ctx)`, an inherited view the header puts
+  around its child, returns a `HeaderLayout` (`flui-objects`, re-exported by `flui-widgets`):
+  the minimum and maximum extent and whether content is scrolled under the header (the
+  overlap or the scroll offset is positive). It is `None` outside a child-sized header and
+  before the header's first measured layout has reached the child. The current extent is not in it: it
+  is the child's own constraint, which a child reads in the same frame with a `LayoutBuilder`.
+  A child that reads it depends on it like on any inherited value.
 - **How the child learns it changed.** A pinned header's "content is scrolled under it" flips
   on a scroll that lays out neither the header's child nor anything that repaints it. The
   header is the owner that knows: it writes the frame to the record it shares with the
   widget's state when layout commits, and calls the state's wake when the value differs
   from the last ([design.md](design.md), "A value a frame decided reaches a widget on a
-  change"). The state rebuilds with the new value and the dependents of `HeaderFrame::of`
-  rebuild with it; a scroll that changes nothing wakes nobody. The child follows one frame
+  change"). The state installs the wake when it is created; the wake schedules one
+  post-frame callback, which requests the header's rebuild. The state rebuilds with the new
+  value and the dependents of `HeaderFrame::of` rebuild with it; a scroll that changes nothing
+  wakes nobody. The child follows one frame
   late, which the documentation states. A header whose content must follow in the same
   frame uses the existing persistent header, which builds during layout.
 - **Overlap arithmetic.** The floating header's return under a preceding pinned sliver is where

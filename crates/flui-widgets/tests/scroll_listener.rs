@@ -1572,9 +1572,10 @@ fn a_notification_s_device_pixel_ratio_is_one_on_any_display() {
     t.finish();
 }
 
-/// A scroll view carried from under listeners [inner one, outer] to under [inner two, outer]
-/// keeps the length of its chain and changes one observer of it: it leaves the first inner
-/// listener and joins the second, and the outer one hears it throughout.
+/// A scroll view carried, in the middle of an animation, from under listeners [inner one,
+/// outer] to under [inner two, outer] keeps the length of its chain and changes one observer of
+/// it: the first inner listener hears the scroll end and nothing after, the second hears it start
+/// and every move after, and the outer one hears it throughout with one start and one end.
 #[test]
 fn a_scroll_view_carried_between_chains_of_one_length_changes_who_hears_it() {
     let scroll = ScrollController::new();
@@ -1603,25 +1604,83 @@ fn a_scroll_view_carried_between_chains_of_one_length_changes_who_hears_it() {
             ]),
         )
     };
-    let lengths = || {
-        let length = |log: &Heard| log.borrow().len();
-        (length(&outer), length(&one), length(&two))
-    };
-    let clear = || {
-        for log in [&outer, &one, &two] {
-            log.borrow_mut().clear();
-        }
-    };
     let mut t = mount(tree(0));
-    clear();
-    scroll.jump_to(10.0).expect("no build is running");
-    assert_eq!(lengths(), (1, 1, 0));
+    for log in [&outer, &one, &two] {
+        log.borrow_mut().clear();
+    }
+    scroll
+        .animate_to(
+            500.0,
+            Duration::from_secs(1),
+            flui_animation::SharedCurve::new(flui_animation::curves::LINEAR),
+        )
+        .expect("no build is running");
+    t.pump_for(Duration::from_millis(100));
+    assert!(scroll.position().is_scrolling());
+    assert_eq!(changes(&outer).first(), Some(&ScrollChange::Started));
+    assert_eq!(changes(&one).first(), Some(&ScrollChange::Started));
+    assert!(two.borrow().is_empty(), "{two:?}");
 
     t.replace_root(root(tree(1)));
     t.pump();
-    clear();
-    scroll.jump_to(20.0).expect("no build is running");
-    assert_eq!(lengths(), (1, 0, 1), "under the second inner listener");
     assert_eq!(mounts.get(), 1, "the key carried one scroll view");
+    assert!(
+        scroll.position().is_scrolling(),
+        "the carry did not end the scroll"
+    );
+    assert_eq!(
+        changes(&one).last(),
+        Some(&ScrollChange::Ended),
+        "the listener left behind hears the end: {one:?}"
+    );
+    assert_eq!(
+        changes(&two).first(),
+        Some(&ScrollChange::Started),
+        "the listener joined hears the start: {two:?}"
+    );
+    let heard_by_one = one.borrow().len();
+    let heard_by_two = two.borrow().len();
+    let (pixels_at_carry, two_at_carry) = (scroll.pixels(), travelled(&two));
+
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        one.borrow().len(),
+        heard_by_one,
+        "nothing after the end: {one:?}"
+    );
+    assert!(
+        two.borrow()[heard_by_two..]
+            .iter()
+            .any(|heard| matches!(heard.change, ScrollChange::Moved { .. })),
+        "the scroll's moves: {two:?}"
+    );
+
+    t.pump_for(Duration::from_secs(1));
+    assert!(!scroll.position().is_scrolling());
+    assert_eq!(
+        one.borrow().len(),
+        heard_by_one,
+        "nothing after the end, to the end of the scroll: {one:?}"
+    );
+    assert!(
+        (travelled(&two) - two_at_carry - (500.0 - pixels_at_carry)).abs() < 1e-9,
+        "the listener joined heard every move after the carry: {two:?}"
+    );
+    let edges = |log: &Heard| {
+        changes(log)
+            .into_iter()
+            .filter(|change| matches!(change, ScrollChange::Started | ScrollChange::Ended))
+            .collect::<Vec<ScrollChange>>()
+    };
+    assert_eq!(
+        edges(&outer),
+        [ScrollChange::Started, ScrollChange::Ended],
+        "the outer listener kept its seat across the carry: {outer:?}"
+    );
+    assert_eq!(edges(&two), [ScrollChange::Started, ScrollChange::Ended]);
+    assert!(
+        (travelled(&outer) - 500.0).abs() < 1e-9,
+        "the outer listener heard every move: {outer:?}"
+    );
     t.finish();
 }

@@ -98,10 +98,13 @@
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
 //! | `RenderSliverOpacity` | `harness_sliver_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | compositing, pass-through |
 //! | `RenderSliverAnimatedOpacity` | `harness_sliver_animated_opacity_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | tick dirty-marking, pass-through |
+//! | `RenderSliverLayoutBuilder` | `harness_sliver_layout_builder_*`, `harness_sliver_constraints_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | no | yes | published constraints, pass-through |
+//! | `RenderSliverFractionalPadding` | `harness_sliver_fractional_padding_*` | yes | yes | no | yes | viewport fraction, refused fraction |
 //! | `RenderViewport` | `harness_viewport_*` | yes | — | — | yes | — |
 //! | `RenderShrinkWrappingViewport` | `harness_shrink_wrapping_viewport_*` | yes | — | — | yes | — |
 //! | `RenderWrap` | `harness_render_wrap_*`, `harness_wrap_*` | yes | yes | yes | yes | shown clip |
 //! | `RenderOverflowBar` | `harness_overflow_bar_*` | yes | yes | — | yes | dry layout, intrinsics, baseline, rtl, updates |
+//! | `RenderFirstThatFits` | `harness_first_that_fits_*` | yes | yes | yes | yes | dry layout, baseline, shown record |
 //! | `RenderIntrinsicWidth` | `harness_intrinsic_width_*` | yes | — | — | yes | queries |
 //! | `RenderIntrinsicHeight` | `harness_intrinsic_height_*` | yes | — | — | yes | queries |
 //! | `RenderConstrainedOverflowBox` | `harness_constrained_overflow_box_*` | yes | — | — | yes | — |
@@ -113,6 +116,8 @@
 //! | `RenderSliverPinnedPersistentHeader` | `harness_sliver_persistent_header_pinned_*` | yes | — | — | — | viewport wiring |
 //! | `RenderSliverFloatingPersistentHeader` | `harness_sliver_persistent_header_floating_*` | yes | — | — | — | state machine |
 //! | `RenderSliverFloatingPinnedPersistentHeader` | `harness_sliver_persistent_header_floating_pinned_*` | yes | — | — | — | state machine |
+//! | `RenderPinnedHeaderSliver` | `harness_pinned_header_*`, `harness_child_sized_header_*`, `harness_a_header_frame_*`, group rows | yes | yes | yes | no | header frame, groups |
+//! | `RenderSliverResizingHeader` | `harness_resizing_header_*`, `harness_child_sized_header_*`, `harness_pinned_header_taller_than_the_viewport_stays_finite`, group rows | yes | yes | yes | yes | prototypes, header frame, shown record, groups |
 //!
 //! [`catalog_covers_every_render_object_name`] guards the catalog: every type
 //! of `RENDER_OBJECT_TYPES` must appear, as a whole identifier in code (not in
@@ -146,8 +151,12 @@
 mod harness_snapshot;
 
 // The modules of `harness/`, listed in `FAMILY_FILES`.
+#[path = "harness/child_sized_header.rs"]
+mod child_sized_header;
 #[path = "harness/configuration.rs"]
 mod configuration;
+#[path = "harness/first_that_fits.rs"]
+mod first_that_fits;
 #[path = "harness/flutter_corpus.rs"]
 mod flutter_corpus;
 #[path = "harness/image_paint.rs"]
@@ -160,6 +169,10 @@ mod overflow_bar;
 mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
+#[path = "harness/sliver_geometry.rs"]
+mod sliver_geometry;
+#[path = "harness/sliver_layout_builder.rs"]
+mod sliver_layout_builder;
 #[path = "harness/sliver_pass_through.rs"]
 mod sliver_pass_through;
 
@@ -318,10 +331,13 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverOffstage",
     "RenderSliverOpacity",
     "RenderSliverAnimatedOpacity",
+    "RenderSliverLayoutBuilder",
+    "RenderSliverFractionalPadding",
     "RenderViewport",
     "RenderShrinkWrappingViewport",
     "RenderWrap",
     "RenderOverflowBar",
+    "RenderFirstThatFits",
     "RenderIntrinsicWidth",
     "RenderIntrinsicHeight",
     "RenderConstrainedOverflowBox",
@@ -333,6 +349,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverPinnedPersistentHeader",
     "RenderSliverFloatingPersistentHeader",
     "RenderSliverFloatingPinnedPersistentHeader",
+    "RenderPinnedHeaderSliver",
+    "RenderSliverResizingHeader",
 ];
 
 fn loose(max: f64) -> BoxConstraints {
@@ -13531,6 +13549,7 @@ fn harness_sliver_persistent_header_floating_pinned_shares_reveal_sequence_but_c
 // `perform_layout` takes no lock, which only a `!Sync` cell can promise.
 static_assertions::assert_not_impl_any!(LayoutConstraintsCell: Sync);
 static_assertions::assert_not_impl_any!(flui_objects::HeaderShrinkCell: Sync);
+static_assertions::assert_not_impl_any!(flui_objects::SliverConstraintsCell: Sync);
 
 /// A layout pass must publish the **real** incoming constraints — not a
 /// placeholder, and not a default. This is the regression that catches a
@@ -13640,13 +13659,17 @@ macro_rules! family_files {
 /// toward the catalog only when it is listed here and mounted
 /// (`family_files_are_mounted_and_listed`).
 const FAMILY_FILES: &[(&str, &str)] = family_files![
+    child_sized_header,
     configuration,
+    first_that_fits,
     flutter_corpus,
     image_paint,
     layout_geometry,
     overflow_bar,
     predictions,
     shown,
+    sliver_geometry,
+    sliver_layout_builder,
     sliver_pass_through
 ];
 
@@ -16139,6 +16162,67 @@ fn family_multi_child() {
 }
 
 #[test]
+fn family_sliver_geometry() {
+    run_family(
+        "sliver_geometry",
+        &[
+            (
+                "sliver_fixed_extent_list_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fixed_extent_list_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_list_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_list_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_grid_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_grid_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_padding_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_padding_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_remaining_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_remaining_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_remaining_with_scrollable_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_remaining_and_overscroll_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_fill_viewport_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_fill_viewport_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_main_axis_group_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_main_axis_group_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_cross_axis_group_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_cross_axis_group_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_persistent_header_scrolling_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_persistent_header_scrolling_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_persistent_header_pinned_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_persistent_header_pinned_geometry_by_scroll_offset,
+            ),
+            (
+                "sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset",
+                sliver_geometry::harness_sliver_persistent_header_floating_and_floating_pinned_geometry_by_scroll_offset,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_layout_geometry() {
     run_family(
         "layout_geometry",
@@ -16166,6 +16250,20 @@ fn family_layout_geometry() {
             ("aspect_ratio_solves_its_size_from_the_constraints", layout_geometry::harness_aspect_ratio_solves_its_size_from_the_constraints),
             ("padding_insets_its_child_per_edge", layout_geometry::harness_padding_insets_its_child_per_edge),
             ("transform_and_fractional_translation_move_only_paint", layout_geometry::harness_transform_and_fractional_translation_move_only_paint),
+            ("list_body_stacks_its_children_along_each_direction", layout_geometry::harness_list_body_stacks_its_children_along_each_direction),
+            ("flow_sizes_constrains_and_paints_by_its_delegate", layout_geometry::harness_flow_sizes_constrains_and_paints_by_its_delegate),
+            ("table_resolves_each_column_width_kind", layout_geometry::harness_table_resolves_each_column_width_kind),
+            ("table_shrinks_columns_to_their_minimums_and_stacks_rows", layout_geometry::harness_table_shrinks_columns_to_their_minimums_and_stacks_rows),
+            ("table_aligns_cells_vertically_in_their_row", layout_geometry::harness_table_aligns_cells_vertically_in_their_row),
+            ("table_lines_baseline_cells_up_and_grows_the_row_below", layout_geometry::harness_table_lines_baseline_cells_up_and_grows_the_row_below),
+            ("overflow_bar_places_its_column_for_each_alignment_and_direction", layout_geometry::harness_overflow_bar_places_its_column_for_each_alignment_and_direction),
+            ("intrinsic_width_steps_its_child_to_whole_steps", layout_geometry::harness_intrinsic_width_steps_its_child_to_whole_steps),
+            ("intrinsic_height_forces_its_child_to_its_intrinsic_height", layout_geometry::harness_intrinsic_height_forces_its_child_to_its_intrinsic_height),
+            ("sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child", layout_geometry::harness_sized_overflow_box_claims_its_size_and_aligns_an_overflowing_child),
+            ("constrained_overflow_box_fits_and_aligns_for_each_fit", layout_geometry::harness_constrained_overflow_box_fits_and_aligns_for_each_fit),
+            ("baseline_moves_its_child_baseline_to_the_offset", layout_geometry::harness_baseline_moves_its_child_baseline_to_the_offset),
+            ("custom_single_child_layout_feeds_its_delegate_what_it_measured", layout_geometry::harness_custom_single_child_layout_feeds_its_delegate_what_it_measured),
+            ("custom_multi_child_layout_reaches_children_by_id_in_any_order", layout_geometry::harness_custom_multi_child_layout_reaches_children_by_id_in_any_order),
         ],
     );
 }
@@ -16221,6 +16319,10 @@ fn family_shown() {
                 shown::harness_animated_inset_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "first_that_fits_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "sliver_list_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_list_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16235,6 +16337,10 @@ fn family_shown() {
             (
                 "sliver_carousel_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
+                "resizing_header_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
                 "a_sliver_part_is_hit_where_it_is_painted",
@@ -16361,6 +16467,88 @@ fn family_shown() {
 }
 
 #[test]
+fn family_child_sized_header() {
+    run_family(
+        "child_sized_header",
+        &[
+            (
+                "pinned_header_takes_its_extent_from_its_child",
+                child_sized_header::harness_pinned_header_takes_its_extent_from_its_child,
+            ),
+            (
+                "pinned_header_taller_than_the_viewport_stays_finite",
+                child_sized_header::harness_pinned_header_taller_than_the_viewport_stays_finite,
+            ),
+            (
+                "resizing_header_never_paints_hits_or_publishes_its_prototypes",
+                child_sized_header::harness_resizing_header_never_paints_hits_or_publishes_its_prototypes,
+            ),
+            (
+                "resizing_header_reports_its_minimum_as_obstruction",
+                child_sized_header::harness_resizing_header_reports_its_minimum_as_obstruction,
+            ),
+            (
+                "resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent",
+                child_sized_header::harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent,
+            ),
+            (
+                "child_sized_header_keeps_its_measured_extents_over_a_stand_in",
+                child_sized_header::harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in,
+            ),
+            (
+                "child_sized_header_reports_whether_its_last_layout_measured",
+                child_sized_header::harness_child_sized_header_reports_whether_its_last_layout_measured,
+            ),
+            (
+                "child_sized_header_publishes_its_extents_and_overlap",
+                child_sized_header::harness_child_sized_header_publishes_its_extents_and_overlap,
+            ),
+            (
+                "a_header_frame_is_delivered_until_a_wake_returns",
+                child_sized_header::harness_a_header_frame_is_delivered_until_a_wake_returns,
+            ),
+            (
+                "resizing_header_refuses_children_that_differ_from_its_prototype_flags",
+                child_sized_header::harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags,
+            ),
+            (
+                "a_pinned_header_in_a_group_leaves_with_its_group",
+                child_sized_header::harness_a_pinned_header_in_a_group_leaves_with_its_group,
+            ),
+            (
+                "two_pinned_headers_in_one_group_stack",
+                child_sized_header::harness_two_pinned_headers_in_one_group_stack,
+            ),
+            (
+                "a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver",
+                child_sized_header::harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_layout_builder() {
+    run_family(
+        "sliver_layout_builder",
+        &[
+            (
+                "sliver_layout_builder_passes_its_dimensions_to_its_cell",
+                sliver_layout_builder::harness_sliver_layout_builder_passes_its_dimensions_to_its_cell,
+            ),
+            (
+                "sliver_constraints_report_the_logical_scroll_direction",
+                sliver_layout_builder::harness_sliver_constraints_report_the_logical_scroll_direction,
+            ),
+            (
+                "sliver_fractional_padding_pads_by_the_viewport_fraction",
+                sliver_layout_builder::harness_sliver_fractional_padding_pads_by_the_viewport_fraction,
+            ),
+        ],
+    );
+}
+
+#[test]
 fn family_sliver_pass_through() {
     run_family(
         "sliver_pass_through",
@@ -16417,6 +16605,39 @@ fn family_overflow_bar() {
             (
                 "overflow_bar_describes_its_configuration",
                 overflow_bar::harness_overflow_bar_describes_its_configuration,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_first_that_fits() {
+    run_family(
+        "first_that_fits",
+        &[
+            (
+                "first_that_fits_shows_the_first_alternative_that_fits",
+                first_that_fits::harness_first_that_fits_shows_the_first_alternative_that_fits,
+            ),
+            (
+                "first_that_fits_lays_each_alternative_out_once_per_pass",
+                first_that_fits::harness_first_that_fits_lays_each_alternative_out_once_per_pass,
+            ),
+            (
+                "first_that_fits_falls_back_to_its_last_alternative",
+                first_that_fits::harness_first_that_fits_falls_back_to_its_last_alternative,
+            ),
+            (
+                "first_that_fits_hides_the_others_from_hits_and_semantics",
+                first_that_fits::harness_first_that_fits_hides_the_others_from_hits_and_semantics,
+            ),
+            (
+                "first_that_fits_on_one_axis_ignores_the_other",
+                first_that_fits::harness_first_that_fits_on_one_axis_ignores_the_other,
+            ),
+            (
+                "first_that_fits_dry_layout_makes_the_same_choice",
+                first_that_fits::harness_first_that_fits_dry_layout_makes_the_same_choice,
             ),
         ],
     );

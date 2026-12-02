@@ -234,14 +234,21 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
         let cache_extent =
             self.calculate_cache_offset(&constraints, 0.0, constraints.viewport_main_axis_extent);
 
-        if ctx.child_count() > 0 {
+        let child_main_extent = if ctx.child_count() > 0 {
             let max_extent = if extent == 0.0 && cache_extent > 0.0 {
                 cache_extent
             } else {
                 extent
             };
-            ctx.layout_box_child(0, constraints.as_box_constraints(extent, max_extent, None))?;
-        }
+            let size =
+                ctx.layout_box_child(0, constraints.as_box_constraints(extent, max_extent, None))?;
+            Some(match constraints.axis_direction.axis() {
+                flui_foundation::geometry::Axis::Horizontal => size.width,
+                flui_foundation::geometry::Axis::Vertical => size.height,
+            })
+        } else {
+            None
+        };
 
         let painted_child_size = self.calculate_paint_offset(&constraints, 0.0, extent);
         let geometry = SliverGeometry::new(
@@ -253,8 +260,16 @@ impl RenderSliver for RenderSliverFillRemainingWithScrollable {
         .with_visual_overflow(
             extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
         );
-        if ctx.child_count() > 0 {
-            ctx.position_child(0, child_paint_offset(&constraints, &geometry));
+        // The child is the remaining extent long, not the viewport-long scroll
+        // extent, so a reversed axis anchors it by its own extent: the mirror of
+        // the forward axis's `-scroll_offset`. Flutter 3.50.1's
+        // `setChildParentData` anchors by the scroll extent and leaves the child
+        // off its strip on a reversed axis.
+        if let Some(child_main_extent) = child_main_extent {
+            ctx.position_child(
+                0,
+                child_paint_offset_for_extent(&constraints, &geometry, child_main_extent),
+            );
         }
         Ok(geometry)
     }

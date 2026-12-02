@@ -83,9 +83,9 @@
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | not started |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
-| RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | not started |
+| RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | not started |
-| RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | not started |
+| RC12 | `RenderSliverLayoutBuilder` and its element, `RenderSliverFractionalPadding`, `PageView::pad_ends` | R8 | `flui-objects`, `flui-view`, `flui-widgets` | RC2 | | done |
 | RC13 | "Mapping decisions" entries for what stays covered by a different design; the nested-scroll behaviours against ADR-0209 | R18 | docs, `flui-widgets` (tests) | — | | not started |
 | RC14 | ADR: a tap is classified against the regions on the path of its down, by the binding; it supersedes ADR-0208 §2 rule 4 in part | R12 | `docs/adr`, `docs/gaps.md` | — | | not started |
 | RC15 | Tap regions, the pointer route: event, registry, snapshot, every end of a contact, hold, capability, group liveness, `RenderTapRegion`, `TapRegion`, the popup's group, the field's overlays, the `flui-sdk` re-exports | R12 | `flui-interaction`, `flui-objects`, `flui-view`, `flui-runtime`, `flui-widgets`, `flui-sdk`, `flui-testing` | RC14, RC0 | | not started |
@@ -107,7 +107,7 @@
 | RC31 | The sliver per-child transform seam: the hook, the hit-test transform, a twice-painted child walked once | R15, R25 | `flui-rendering` | RC26 | yes | not started |
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
-| RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | not started |
+| RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | not started |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | not started |
@@ -558,7 +558,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   (new), `page_view.rs`, `crates/flui-objects/tests/harness/sliver_layout_builder.rs` (new).
 - **Tests:** `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`,
   `a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,
-  `a_sliver_layout_builder_adopts_its_childs_geometry`,
+  `a_sliver_layout_builder_adopts_its_child_geometry`,
   `a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (one table over both
   builders), `a_padded_page_view_centres_its_first_and_last_page`,
   `an_unpadded_page_view_leaves_no_blank_space`, `an_unpadded_page_view_reaches_its_last_page`,
@@ -961,8 +961,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 
 - **What:** W24. `RenderFirstThatFits`, `FitAxes`, `FirstThatFits`: each alternative laid out
   once per pass, the probe's size the shown size, the last alternative never probed. The
-  first step settles whether a mounted child may be skipped by a layout
-  ([design.md](design.md), "Unverified").
+  pipeline accepts a mounted child that a layout skips
+  ([design-beyond.md](design-beyond.md#w24-first-that-fits), "Alternatives after the choice").
 - **Owns:** `crates/flui-objects/src/layout/first_that_fits.rs` (new),
   `crates/flui-objects/tests/harness/first_that_fits.rs` (new),
   `crates/flui-widgets/src/layout/first_that_fits.rs` (new) and its test module.
@@ -1632,3 +1632,398 @@ between `Image` and its leaf, each setter left out of the update, and `update_pa
 `update_render_object`. The intrinsics row caught the overflow cap taken out of
 `compute_size`. Typos and lychee were not run, and the change to the GL step, which only main
 runs, still needs `gh workflow run CI --ref` on the branch.
+
+### RC12
+
+Built: `SliverConstraintsCell` (`crates/flui-objects/src/layout/sliver_constraints_cell.rs`)
+with `SliverLayoutDimensions` and `SliverBuildInput`, the sliver half of ADR-0017's seam. It
+keeps the box cell's mailbox shape and is serviced by the same registry through
+`BuildDuringLayoutCell`, so the delivered-rebuild rule stays in one place for both builders.
+Its edge trigger compares what the builder is built from: the dimensions, which a scroll does
+not change, or the whole constraints. `RenderSliverLayoutBuilder` publishes its constraints
+and lays its child out through `sliver/pass_through.rs`. `SliverLayoutBuilder`
+(`crates/flui-view/src/element/sliver_layout_builder.rs`, re-exported by `flui-widgets`) has
+`new` (dimensions) and `of_constraints`; a widget rebuilt with the other constructor sets the
+cell's input in `update_render_object`, and its element, its own layout-builder scope, builds
+only in `service_layout_builders`, after the frame's layout has published, so a switched
+builder never builds from the constraints of an earlier frame. That pass commits the cell of
+every scope it rebuilt, whether its constraints changed or the widget asked, so the cell learns
+what its element last built from in one place and the layout that follows a switch does not
+build again. A builder that panics is
+replaced by the error view inside a `RenderSliverToBoxAdapter`, since the builder lays its
+child out as a sliver. `RenderSliverFractionalPadding` resolves a `RenderSliverPadding` of
+`fraction` times the viewport's main-axis extent on each layout, and keeps the trait's
+child-position hooks, which nothing calls; it pads nothing when the two insets together are not
+finite, and
+`try_new` refuses a negative or non-finite fraction with `InvalidSliverPaddingFraction`.
+`SliverFractionalPadding` is its widget. `PageView::pad_ends` (default on) wraps the pages in a
+padding of half what a page leaves of the viewport, and adds nothing at a fraction of 1 or more.
+The page count is the pager's own cell, written by `build` and read by its listener and its
+page action; the pager lends it to its controller through a `PageCountAttachment` that it drops
+on a controller swap and at disposal, so `PageController::page` reads the count of the pager
+attached now and of no other. `ScrollMetrics::at_the_end` is the one rule for the end of a
+range longer than half a logical pixel, and it holds within half a logical pixel on every display
+(`END_SLOP`): the controller reads a position, which has no pixel ratio, and the snap agrees
+with it. There the current page is at least the last one, a `PageSnap` release at rest over
+pages narrower than the viewport stays, and a turn back skips the pages that share the end (R8
+states which those are). The fraction of
+`SliverFractionalPadding` is not capped at 0.5: above it, the two insets together are longer
+than the viewport.
+
+Not built: a scroll offset set before the first frame is lost under a sliver builder, as under a
+box `LayoutBuilder` in a `SliverToBoxAdapter`; [gaps](../../../gaps.md#a-layout-builder-in-a-scroll-view-loses-the-scroll-offset-set-before-the-first-frame)
+holds it with what a fix needs.
+
+Tests. Harness (`crates/flui-objects/tests/harness/sliver_layout_builder.rs`, the family
+`family_sliver_layout_builder`): `harness_sliver_layout_builder_passes_its_dimensions_to_its_cell`
+(four axes, both inputs, a scroll and a resize),
+`harness_sliver_constraints_report_the_logical_scroll_direction` (four axes, idle, forward and
+reverse), `harness_sliver_fractional_padding_pads_by_the_viewport_fraction` (four axes, hits at
+both insets, a resize, an unbounded shrink-wrapping viewport, two insets that overflow, refused
+fractions, the setter's impact). `RenderSliverLayoutBuilder` also
+joins the rows of `sliver_pass_through.rs`
+(`harness_a_sliver_proxy_reports_its_child_geometry_and_passes_hits_to_it`,
+`harness_a_sliver_proxy_forwards_its_child_correction_unless_hidden`,
+`harness_a_childless_sliver_proxy_has_zero_geometry`), both new types have rows in
+`configuration.rs`, `a_sliver_layout_builder_describes_what_it_is_built_from` reads its `input`
+for both forms and its `needs_build` before and after a commit, and `SliverConstraintsCell` is
+held `!Sync`. `flui-view`'s `a_sliver_layout_builder_leaves_the_registry_when_it_is_unmounted`
+(`crates/flui-view/tests/sliver_layout_builder.rs`) reads the registry's count after a parent
+drops the builder. Widget tests (`crates/flui-widgets/tests/sliver_layout_builder.rs`, over the
+scenario tester): `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change` and
+`a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll` (each also hands down another
+closure of its form), `a_sliver_layout_builder_switched_to_its_constraints_builds_for_its_offset`
+(the switch in the frame that scrolls back), `a_sliver_layout_builder_switched_at_rest_builds_once`
+(a switch whose child lays the builder out again counts one build),
+`a_sliver_layout_builder_adopts_its_child_geometry`,
+`a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (a table over
+`LayoutBuilder`, `SliverLayoutBuilder::new`, `SliverLayoutBuilder::of_constraints` and a sliver
+builder under a box one),
+`a_panicking_sliver_layout_builder_shows_the_error_view_until_it_recovers` (both forms, a panic
+on the first build and one after a successful build, each with the recovery). In
+`crates/flui-widgets/tests/sliver_fractional_padding.rs`:
+`a_sliver_fractional_padding_pads_by_its_current_fraction`. In
+`crates/flui-widgets/tests/page_view.rs`: `a_padded_page_view_centres_its_first_and_last_page`,
+`an_unpadded_page_view_leaves_no_blank_space` (fractions of 1 and 1.5 with the padding asked
+for), `an_unpadded_page_view_reaches_its_last_page` (a release at rest at the end, and rows
+whose range is zero and within half a logical pixel),
+`a_page_overlapping_the_viewport_edge_is_hit_where_it_is_painted`,
+`a_page_controller_forgets_the_page_count_of_a_pager_it_left`,
+`a_page_controller_keeps_the_page_count_of_a_pager_that_takes_it_over`,
+`a_page_view_given_another_controller_lends_it_its_page_count`. `snap_policy_targets` (run by
+`contracts::nested_scroll_channel`) holds `PageSnap` at a ratio of 2 at the end of a range that
+stops short of a page, on both sides of half a logical pixel and of the device slop, at the fling
+tolerance and past it, over ranges of half a logical pixel and less, and for pages wider than
+the viewport, which snap to a page at the end.
+
+`cargo fmt --all --check` and `cargo clippy --locked -p <crate> --all-targets -- -D warnings`
+for `flui-objects`, `flui-view` and `flui-widgets`: clean. `cargo test --locked --no-fail-fast
+-p flui-objects`: 14 unit, 54 harness (1 ignored), 19 and 2 doc tests passed. `-p flui-view`:
+39 unit, 1 error-view, 8 perf, 109 `main` and 25 and 16 doc tests passed. `-p flui-widgets`:
+35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 254 `widgets_it` and 73 and 3 doc
+tests passed. `tools/prose-check.sh origin/main` prints nothing. No `app_start` or `list_10k_`
+scenario mounts what this task changes (the acceptance app has no pager and `ListView` is
+untouched), so the workspace perf command was not run; the `flui-widgets` perf target, which
+holds the `list_10k_` scenarios, passed. Heli and nextest were not installed, so plain cargo
+ran.
+
+cargo-gamma was not installed, so each changed line was mutated by hand, one at a time, and
+the tests rerun. Caught: in the cell, the first publish not raising the flag, the dimensions
+compared as whole constraints and the whole constraints compared as dimensions, the cross-axis
+extent read from the main axis, `commit` leaving the flag raised, `set_input` a no-op, the
+snapshot's `input` labels swapped, its `needs_build` fact fixed at false; in the render object,
+no publish, a zero geometry in place of the child's, hits not passed on; in the element, no
+registration in `on_mount`, no unregistration in `on_unmount`, `update_render_object` not
+setting the input, `should_skip_rebuild` always true and always false, either half of its
+closure comparison always true, a builder's view never wrapped in the box adapter and always
+wrapped; in the build owner, a frame's global build accepting a layout builder's own element
+instead of deferring it (the switch test then sees the child built for the scrolled offset), the
+registry committing only the cells whose constraints changed (the switch at rest then builds
+twice); in
+the padding, the inset taken from the cross-axis extent, the non-finite guard removed, the guard
+on one inset in place of the two together, the axis swapped, a negative and an infinite fraction
+accepted, `set_fraction` without its equality check, the widget not setting the fraction, the
+widget not refusing a fraction, hits not passed on; in `PageView` and its snap, no end padding,
+the padding not halved, the zero-padding filter removed, the last-page clamp removed, the guard
+for a range that has no end put back as a plain comparison with zero, the end slop removed,
+either use of the end slop replaced by the device's rest slop, the range compared with `>=` and
+the end with `>`, the skip of the turn back removed, `PageSnap`'s rest at the end removed, taken
+at any release speed, taken for pages as wide as the viewport or wider, and its fling tolerance
+taken strictly, the page count not written in `build`, the page action counting no pages, the
+attachment not lent, a swap that does not register again, a detachment that clears nothing, a
+detachment that clears the controller's count whoever holds it (survived until the takeover
+test mounted the new pager shallower than the old, so that it attaches first), `previous_page`
+from the first page turning to page 1, the page listener reading the raw page. Two
+`.max(0.0)` calls, on the inset and on the validated fraction, could not be shown by any
+mutation and were removed.
+
+### RC34
+
+Built: `RenderFirstThatFits` with `FitAxes` (`crates/flui-objects/src/layout/first_that_fits.rs`)
+and its widget `FirstThatFits` (`crates/flui-widgets/src/layout/first_that_fits.rs`). Every
+alternative but the last is laid out once, in order, under the incoming constraints loosened
+with the maximum lifted on the chosen axes (`Both` by default); the first whose size is within
+the incoming maximum is shown at that size and not laid out again. When none fits the last is
+laid out once under the incoming constraints; it is never probed. The alternatives after the
+choice are not laid out. The child sits at the top left and the object takes its size
+constrained by the incoming constraints. A degraded probe (`descendant_layout_degraded`: its
+layout or a node in it failed, it is poisoned, or it serves a cache a degraded pass built) ends
+the probing on the last alternative, since a refused size is answered with a zero that would
+fit; the dry layout ends at a dry size the walk would refuse (`validate_layout_output` against
+the probe constraints). The
+shown slot and its baselines are one record of the object, cleared when a layout starts and
+written only when `validate_layout_output` accepts the size, so a failed or refused layout shows
+nothing until one succeeds; paint, hit testing, `visits_child_for_semantics` and the actual
+baseline read it. The intrinsic sizes are the first alternative's, and the dry layout and the
+dry baseline make the layout's choice while no alternative the layout lays out is degraded: a
+dry layout sees none of that, so then the dry choice may name an alternative the layout passed
+over, or size a last alternative whose layout the walk refused.
+
+Two consequences of the frozen pipeline are recorded in `docs/gaps.md` rather than fixed here,
+since a box layout context answers only whether some layout of the pass was degraded and tells
+no stand-in of this pass from an old degraded cache or a poisoned child's stand-in. An
+alternative that recovers below a relayout boundary keeps serving the degraded cache, so the
+object passes over it until it is marked itself
+([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A pass whose probe fails commits the last alternative while the walk keeps the object needing
+layout, so hit testing and semantics reach the last alternative before paint does
+([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+Under tight constraints the object is a relayout boundary of one size whatever it shows, so a
+new choice that moves the baseline does not reach a baseline-aligned parent: the
+[gaps](../../../gaps.md#a-baseline-that-moves-below-a-relayout-boundary-leaves-its-reader-where-it-was)
+entry for that names it beside `RenderOverflowBar`.
+
+The pipeline accepts a mounted child that a layout skips, so no frozen crate changed. A dirty
+child marks its parent, which skips it again, and keeps its flag; `flush_layout` drops a queued
+entry with no cached constraints and keeps its flag
+(`crates/flui-rendering/src/pipeline/owner/layout.rs:206-254`); a skipped relayout boundary is
+queued by the mark walk (`crates/flui-rendering/src/pipeline/scheduler.rs:306-317`) and laid out
+alone under its cached constraints; and paint
+(`crates/flui-rendering/src/pipeline/owner/paint.rs:1006-1017`), hit testing
+(`crates/flui-rendering/src/pipeline/owner/hit_test.rs:192-197`) and semantics
+(`crates/flui-rendering/src/pipeline/owner/semantics.rs:813-818`) pass over a child whose
+placement stamp is not its parent's current layout
+(`crates/flui-rendering/src/storage/state/offset.rs:150-154`; stamps are written only for the
+children a pass laid out, `crates/flui-rendering/src/pipeline/owner/subtree_arena.rs:164-176`).
+A child never laid out has no stamp and reads as placed, so the object's own paint, hit test
+and semantics visit read its record. `RenderTheater` relies on the same for its offstage entries
+(`crates/flui-objects/src/layout/theater.rs:29-42`).
+
+Decisions the spec left open: the record is the object's own `Option<Shown>`, since
+`SliverParts` is a sliver's record; the shared row
+`harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` runs, though
+`every_keeper_of_a_shown_record_runs_the_shared_row` detects only `OverflowClip` and
+`SliverParts` fields and was not extended; the hit test does not check the object's own size,
+since the child lies inside it and paint does not clip; an actual baseline is taken from the
+walk, which answers only finite distances, and a dry baseline that is not finite is left out.
+
+Tests. Harness (`crates/flui-objects/tests/harness/first_that_fits.rs`, the family
+`family_first_that_fits`): `harness_first_that_fits_shows_the_first_alternative_that_fits` (the
+probes' constraints, a size exactly the maximum, a minimum, a baseline that is not finite, no
+alternative), `harness_first_that_fits_lays_each_alternative_out_once_per_pass` (passes on one
+axis, a tight pass that makes the last a relayout boundary, a skipped boundary and a skipped
+child marked dirty, then idle frames),
+`harness_first_that_fits_falls_back_to_its_last_alternative` (a filling first alternative,
+poisoned until the layout settles), `harness_first_that_fits_hides_the_others_from_hits_and_semantics`
+(the published labels, hits at a switch, the hidden alternative still under the layout in the
+render tree, a failed layout, and a size the walk refuses under an overflow box that keeps its
+own size), `harness_first_that_fits_on_one_axis_ignores_the_other`
+(three axes, the probes' constraints, `set_axes` and its impact, a change of axes in place),
+`harness_first_that_fits_dry_layout_makes_the_same_choice` (ten cases, among them an
+alternative whose size follows its maximum, probed and last, a probe whose size lies outside the
+probe constraints, and a baseline that is not finite, each pumped eight frames and
+settled, plus the intrinsics). The shared row
+`harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` (in `shown.rs`), a
+row of `configuration.rs` and its `shown` layout fact. Widget tests
+(`crates/flui-widgets/tests/first_that_fits.rs`, over the scenario tester):
+`a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles` and
+`a_first_that_fits_hands_its_axes_to_its_layout`.
+
+`cargo fmt --all --check` and `cargo clippy --locked -p flui-objects -p flui-widgets
+--all-targets -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
+flui-widgets`: `flui-objects` 14 unit, 55 harness (1 ignored), 19 and 2 doc tests passed;
+`flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 256 `widgets_it` and
+73 and 3 doc tests passed. `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and
+cargo-gamma were not installed, so plain cargo ran and each changed line was mutated by hand.
+
+Mutations caught: `fits` with `<` on either axis or either axis left out; `lifts_width` or
+`lifts_height` true only for `Both`, `lifts_width` true for `Vertical`; the probe never lifting
+and always lifting; the probe keeping the incoming minimum width or height; the last alternative
+probed; the fit check dropped; an alternative that does not fit ending the probing; a degraded
+probe not ending it, and degradation ignored; the dry probe's finiteness check dropped, and the
+dry probe accepting any finite size, one outside the probe constraints included; the probe
+constraints of a probed choice replaced by the
+incoming ones in the dry baseline; no alternative taking the biggest size, in the layout and the
+dry layout; the last laid out under the probe constraints, in the layout and the dry layout; a
+probed choice laid out again under the incoming constraints, and measured again in the dry
+layout; the child placed off the origin; the size left unconstrained; the record not cleared;
+the record written for a size the walk refuses; the dry baseline's finiteness filter dropped;
+the baseline slots swapped and the ideographic read as alphabetic; each intrinsic answering 1 with
+no children or reading the last child; paint dropped and painting the first child; every child
+published; the first child hit; `set_axes` with its equality inverted and with no impact; the
+`shown` layout fact not written; the widget not setting the axes on an update. Equivalent:
+`position_child(slot, Offset::ZERO)` dropped, since a child's offset is seeded from the one it
+last committed, which this object only ever sets to zero (kept for a child adopted with
+another parent's offset); `FitAxes::Both` as the inspector's default replaced, which changes only
+whether the field prints at its default and which no row of any render object reads; the
+widget's `create_render_object` not setting the axes, since the first build pushes the
+configuration through `update_render_object`
+(`crates/flui-view/src/element/behavior.rs:1412-1415`).
+Two lines survived and were removed: the finiteness filter on the actual baseline, which the
+walk applies, and the hit test's check of the object's own size, which holds its child within
+it. One was removed on reading, before the run: the check of only the lifted axes in `fits`,
+which now reads both, since on the other axis the walk refuses a laid-out size outside the
+probe constraints and the dry choice refuses a dry one.
+
+### RC10
+
+Built: `crates/flui-objects/src/sliver/child_sized_header.rs` holds `RenderPinnedHeaderSliver`,
+`RenderSliverResizingHeader`, the record they write and the geometry they share.
+`HeaderFrameRecord` is the one owner of what a header's layout decided: a layout that measured
+its extents writes a `HeaderLayout` (minimum and maximum extent, scrolled under), and when the
+value differs from the last one it runs the wake the widget installed, through an `Obligation`
+that stays owed until a wake returns, so a wake that panics poisons that layout and the next
+write delivers again. The wake runs and a replaced wake drops with no borrow of the record held.
+Scrolled under means an overlap above zero or a scroll offset above zero. The pinned header lays
+its child out under an unbounded main axis and takes its extent as its scroll extent, maximum
+paint extent and obstruction, with a minimum and maximum equal to it. The resizing header
+measures its minimum from a minimum prototype (zero without one) and its maximum from a maximum
+prototype, or from the child's maximum intrinsic extent without one, asked before any child is
+laid out and raised to the minimum; the child shrinks between them by the scroll offset, the
+obstruction is the minimum and the maximum paint extent the maximum. `HeaderPrototypes` names
+which prototypes the children hold after the child, and children that differ are a
+`ContractViolation` that states the count the flags name and the count found, up to three. Both
+headers paint at most the room after the overlap, nothing when a parent reports an overlap past
+the remaining paint extent, keep the layout extent within the paint extent, and take a cache
+extent of the child. A stand-in is not a measure (ADR-0054): a prototype or a pinned header's
+child that `measure_box_child` answers with `StandIn`, an intrinsic query after which
+`descendant_layout_degraded` holds, a non-finite intrinsic, and the intrinsic of a child whose
+last layout under the header was a stand-in or degraded the pass (a poisoned child answers from
+its cache, or with zero, and degrades nothing) leave the header on both extents of its last
+measured layout (zero for each stand-in before one), and it writes nothing; a resizing header
+whose own child is a stand-in takes the extent it offered the child and still writes its
+extents. Both headers clear `measured` when a layout starts and set it before the wake runs,
+and write it, the record's extents and scrolled-under flag in `inspect_layout`, with the shown
+count for the resizing one. `check_children` compares the count it is given with the flags and
+states that count in the refusal, so the count the layout passes is the one the comparison
+reads. The prototypes are laid out and
+never painted, hit or shown. The floating header of RC11 can join the file as a third render
+object over the same record and geometry.
+
+`Obligation::take` (`crates/flui-foundation/src/panic/commit.rs`) built its obligation with an
+eager `then_some`, so a take that found nothing owed dropped one undischarged and raised the
+flag; it builds it with `then` now, and the record takes without reading the flag first.
+
+In `flui-widgets`, `HeaderFrame` (`crates/flui-widgets/src/scroll/header_frame.rs`) is the
+inherited view the header puts above its child and above each prototype, and
+`HeaderFrame::of(ctx)` returns `Option<HeaderLayout>`: `None` outside a header and before its
+first measured layout reaches the child. `HeaderFrameState`, the state of both widgets, creates
+the record in `create_state` and installs a wake when a post-frame lane exists: the wake
+schedules one post-frame callback that rebuilds the header with `RebuildReason::StateChange`, so
+the child follows one frame late and a scroll that changes no value runs nothing. Every
+presentation installs the lane with its pipeline owner (`crates/flui-runtime/src/presentation/assembly.rs`),
+so a header that lays out has one. `PinnedHeaderSliver` and `SliverResizingHeader`
+(`.min_extent_prototype(..)`, `.max_extent_prototype(..)`) build private render views; the
+resizing one mounts each prototype inside `ExcludeFocus`, a disabled `TickerMode` and its
+`HeaderFrame`, and sets the flags from the prototypes it holds in `update_render_object`. The
+group rows passed over the existing groups, so `sliver_main_axis_group.rs` and
+`sliver_cross_axis_group.rs` are unchanged.
+
+Not built: the child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge`, since
+RC3 has not landed. The refusal of a child count states it only up to three (R7 asks for both
+numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
+change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
+sliver under a pinned header in a main-axis group publishes the part the header covers
+([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
+A poisoned node answers an intrinsic query without degrading the pass, and only a change to
+`flui-rendering` can tell a parent so. The resizing header covers a poisoned child and a
+descendant that stays poisoned; a descendant of the child that recovers in the pass its poison
+answered is in `docs/gaps.md`
+([gaps](../../../gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+
+Tests. Harness (`crates/flui-objects/tests/harness/child_sized_header.rs`, the family
+`family_child_sized_header`): `harness_pinned_header_takes_its_extent_from_its_child` (four
+axes at three offsets, a child that grows while pinned, a childless header, a header in the
+cache area), `harness_pinned_header_taller_than_the_viewport_stays_finite` (both headers, four
+axes at four offsets, the cache extent, the child's origin, a shrink-wrapping viewport),
+`harness_resizing_header_never_paints_hits_or_publishes_its_prototypes`,
+`harness_resizing_header_reports_its_minimum_as_obstruction`,
+`harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent`,
+`harness_child_sized_header_keeps_its_measured_extents_over_a_stand_in` (a failing pinned child,
+minimum prototype and maximum prototype, each after a measured layout and from the first; a
+maximum prototype that grows while the minimum fails; a failing resizing child; a refused
+intrinsic, the poisoned child's answer after it, an infinite and then a healthy one; a child
+that recovers from a panic under a narrower viewport; a descendant that stays poisoned),
+`harness_child_sized_header_reports_whether_its_last_layout_measured` (a child's recoverable
+error under either header, mismatched children, a wake that panics),
+`harness_child_sized_header_publishes_its_extents_and_overlap` (both
+headers, a scroll that changes no value, a preceding pinned sliver, a child longer than the room
+after the overlap, a parent whose overlap passes the remaining paint extent),
+`harness_a_header_frame_is_delivered_until_a_wake_returns` (with a wake that replaces itself and
+replaced wakes that read the record as they drop),
+`harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags`,
+`harness_a_pinned_header_in_a_group_leaves_with_its_group`,
+`harness_two_pinned_headers_in_one_group_stack`,
+`harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver`. The shared
+row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` is in `shown.rs`;
+both types have rows in `configuration.rs` and in its `LAYOUT_FACTS`; the unit test
+`the_flagged_count_is_accepted_and_a_mismatch_states_both_up_to_three` reads the error's wording;
+`an_obligation_is_owed_until_discharged` (`crates/flui-foundation/tests/commit.rs`) asserts a
+take that finds nothing leaves the flag clear. Widget tests
+(`crates/flui-widgets/tests/child_sized_header.rs`, over the scenario tester):
+`a_header_child_rebuilds_when_content_scrolls_under_it`,
+`a_scroll_that_changes_no_header_value_rebuilds_nothing` (against a plain sliver of the same
+extent), `a_rebuilt_header_delivers_to_its_current_child`,
+`a_resizing_header_follows_its_prototypes_through_a_rebuild`,
+`a_pinned_header_is_read_where_it_is_painted` (alone and in a group),
+`a_resizing_header_prototype_takes_no_focus_and_runs_no_ticker`,
+`a_resizing_header_prototype_reads_the_frame_of_its_header`,
+`a_header_removed_before_its_rebuild_rebuilds_nothing`.
+
+`cargo fmt --all` and `cargo clippy --locked -p flui-foundation -p flui-objects -p flui-widgets
+--all-targets -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-foundation -p
+flui-objects -p flui-widgets`: `flui-foundation` 39 unit, 103 `foundation_it`, 5 heap-counting,
+3 inspect-allocation and 144 and 12 doc tests passed; `flui-objects` 15 unit, 55 harness (1
+ignored), 19 and 2 doc tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26
+perf, 1 routable, 262 `widgets_it` and 73 and 3 doc tests passed. `tools/prose-check.sh
+origin/main` prints nothing. Heli, nextest and cargo-gamma were not installed, so plain cargo
+ran.
+
+Each changed line was mutated by hand, one at a time, and the tests rerun. Caught in the render
+objects: the child count dropping the child, the count check removed, the minimum prototype
+ignored, the maximum prototype read at the wrong index or ignored for the intrinsic, the
+intrinsic axis swapped on either axis, the maximum not raised to the minimum, the child not
+shrinking, the shrink floor removed, the resizing scroll extent and obstruction taken from the
+child, the resizing child not positioned or not shown, the room ignoring the overlap, the room
+floor removed, the paint not capped by the room, the layout extent not capped by the paint or
+ignoring the scroll offset, the paint origin zero, the maximum paint extent equal to the paint
+extent, no obstruction, no cache extent or the paint extent as the cache, the resizing cache
+taken from the maximum or zero, no visual overflow, scrolled under ignoring the overlap or the
+scroll offset, the main-axis extent read on the other axis, the pinned child not positioned at
+the scroll offset, the pinned header painting or hitting nothing, the pinned header or the
+resizing one recording the wrong extents, the record never owing or owing on every layout, the
+delivery not discharged, the replaced wake dropped under the record's borrow, the wake run under
+it, `set_prototypes` always asking for layout or keeping the old flags, the inspected fields
+swapped, the resizing header publishing every child, hitting nothing or painting nothing; for
+stand-ins, a stand-in taken as a measure, a write over a stand-in for either header or for
+either prototype alone, no kept minimum or maximum, the kept extents mixed with a fresh measure
+of the other or swapped, a stand-in before any measured layout taken as other than zero for the
+pinned header or for either resizing extent, the pinned header's childless guard removed, the
+intrinsic trusted without its finiteness, without the degradation seen after it or without the
+child's last layout, the child's last layout recorded as healthy always or never, or as broken
+before the first, a stand-in resizing child taking zero, `measured` ignoring either extent; for
+the facts, `measured` not cleared when either header's layout starts, cleared after the count
+check, or set after the wake runs; the count check always or never refusing, its call passing
+the flagged count or a constant or ignoring the result, the found count capped at three, and
+each `inspect_layout` field left out. Caught in the
+widgets: `update_should_notify` always false and always true, `of` reading nothing, the scope
+handing down no layout, no wake installed, a wake that schedules no rebuild or rebuilds with
+another reason (read from the frame report), each render view writing another record, either
+child outside the frame, the update setting no flags, the flags swapped, the prototypes visited
+maximum first, either prototype builder ignored, a prototype without `ExcludeFocus`, without the
+disabled `TickerMode` or outside the header's frame. In `flui-foundation`, `take` with
+`then_some` again. Equivalent: the prototypes `create_render_object` passes, since the element
+runs `update_render_object` after it on the first build too. A clamp of the shrink and a cap of
+the layout extent at the child's extent could not be shown by any mutation and were removed,
+as was the guard on positioning the pinned header's child, since positioning a missing child does
+nothing.

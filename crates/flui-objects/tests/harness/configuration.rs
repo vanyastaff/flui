@@ -426,6 +426,13 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(leaf())
             .child(leaf())
     }),
+    ("RenderFirstThatFits", || {
+        // The first alternative is wider than the larger window, so the second is shown in both.
+        box_node(RenderFirstThatFits::new().with_axes(FitAxes::Horizontal))
+            .child(box_node(RenderColoredBox::red(500.0, 40.0)))
+            .child(leaf())
+            .child(leaf())
+    }),
     ("RenderToolbarItems", || {
         box_node(RenderToolbarItems::new(ToolbarItemsSplit::new()).with_expanded(true))
             .child(leaf())
@@ -521,6 +528,23 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             sliver_node(RenderSliverSubtreeAnchor::new(SubtreeAnchor::new())).child(adapter()),
         )
     }),
+    ("RenderSliverLayoutBuilder", || {
+        in_viewport(
+            sliver_node(RenderSliverLayoutBuilder::new(Rc::new(
+                SliverConstraintsCell::new(SliverBuildInput::Dimensions),
+            )))
+            .child(adapter()),
+        )
+    }),
+    ("RenderSliverFractionalPadding", || {
+        in_viewport(
+            sliver_node(
+                RenderSliverFractionalPadding::try_new(0.1)
+                    .expect("a finite nonnegative fraction is valid"),
+            )
+            .child(adapter()),
+        )
+    }),
     ("RenderSliverList", || {
         with_items(sliver_node(RenderSliverList::new(12, 50.0)))
     }),
@@ -602,6 +626,22 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             40.0, 120.0, None,
         ))
     }),
+    ("RenderPinnedHeaderSliver", || {
+        header(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+    }),
+    ("RenderSliverResizingHeader", || {
+        in_viewport(
+            sliver_node(RenderSliverResizingHeader::new(
+                HeaderFrameRecord::new(),
+                HeaderPrototypes {
+                    min_extent: true,
+                    max_extent: false,
+                },
+            ))
+            .child(box_node(RenderColoredBox::red(300.0, 1000.0)))
+            .child(leaf()),
+        )
+    }),
 ];
 
 /// The `Configuration` records of `tree` mounted and not laid out, laid out under the first
@@ -662,13 +702,29 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderLayoutBuilder", "published_min_height", "0"),
     ("RenderLayoutBuilder", "published_max_width", "400"),
     ("RenderLayoutBuilder", "published_max_height", "300"),
+    (
+        "RenderSliverLayoutBuilder",
+        "published_cross_axis_extent",
+        "400",
+    ),
+    (
+        "RenderSliverLayoutBuilder",
+        "published_viewport_main_axis_extent",
+        "300",
+    ),
     ("RenderToolbarItems", "row_len", "2"),
+    ("RenderFirstThatFits", "shown", "1"),
     ("RenderListener", "has_child", "true"),
     ("RenderSliverCarousel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),
     ("RenderSliverGrid", "shown", "6"),
     ("RenderSliverList", "shown", "12"),
     ("RenderSliverList", "pending_correction", "0"),
+    ("RenderPinnedHeaderSliver", "measured", "true"),
+    ("RenderPinnedHeaderSliver", "max_extent", "1000"),
+    ("RenderSliverResizingHeader", "shown", "1"),
+    ("RenderSliverResizingHeader", "measured", "true"),
+    ("RenderSliverResizingHeader", "min_extent", "40"),
     ("RenderSliverMainAxisGroup", "laid_out_children", "2"),
     ("RenderViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),
@@ -755,6 +811,40 @@ fn what_a_layout_computes_is_a_fact_of_the_node() {
     );
     for record in [seam::layout(run.owner()), seam::configuration(run.owner())] {
         assert!(!record.contains("needs_build"), "{record}");
+    }
+}
+
+/// A sliver layout builder describes what it is built from, its dimensions or its whole
+/// constraints, and reports what its child owes as a fact of the node: its first layout asks
+/// for a build, and a commit of what it published settles it.
+///
+/// Fails if `input` names the other form, or if `needs_build` does not follow the cell.
+#[test]
+fn a_sliver_layout_builder_describes_what_it_is_built_from() {
+    let [first, _] = constraints();
+    for (input, label) in [
+        (SliverBuildInput::Dimensions, "dimensions"),
+        (SliverBuildInput::Constraints, "constraints"),
+    ] {
+        let cell = Rc::new(SliverConstraintsCell::new(input));
+        let mut run = RenderTester::mount(in_viewport(
+            sliver_node(RenderSliverLayoutBuilder::new(Rc::clone(&cell))).child(adapter()),
+        ))
+        .with_constraints(first)
+        .run_mount();
+        run.relayout();
+        let needs_build = |run: &flui_rendering::testing::LayoutRun| {
+            let snapshot = flui_rendering::testing::inspect::render_snapshot(run.owner());
+            let builder = snapshot
+                .find_by_kind("RenderSliverLayoutBuilder")
+                .unique()
+                .expect("one sliver layout builder");
+            assert_eq!(builder.get::<&str>("input").ok(), Some(label));
+            builder.fact_as::<bool>("needs_build").ok()
+        };
+        assert_eq!(needs_build(&run), Some(true), "{label}: the first layout");
+        cell.commit();
+        assert_eq!(needs_build(&run), Some(false), "{label}: committed");
     }
 }
 

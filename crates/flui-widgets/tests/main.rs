@@ -74,6 +74,8 @@ mod block_semantics;
 mod carousel;
 #[path = "child_form.rs"]
 mod child_form;
+#[path = "child_sized_header.rs"]
+mod child_sized_header;
 #[path = "child_type_swap.rs"]
 mod child_type_swap;
 #[path = "collection_semantics.rs"]
@@ -118,6 +120,8 @@ mod editable_text_handles;
 mod editable_text_platform_selection;
 #[path = "first_click.rs"]
 mod first_click;
+#[path = "first_that_fits.rs"]
+mod first_that_fits;
 #[path = "flex_parent_data.rs"]
 mod flex_parent_data;
 #[path = "focus.rs"]
@@ -158,6 +162,8 @@ mod implicit_animations;
 mod layer_inspection;
 #[path = "layout_builder.rs"]
 mod layout_builder;
+#[path = "layout_options.rs"]
+mod layout_options;
 #[path = "lazy_grid.rs"]
 mod lazy_grid;
 #[path = "lazy_list.rs"]
@@ -277,6 +283,10 @@ mod signals;
 mod signals_legal_shapes;
 #[path = "single_child_layout.rs"]
 mod single_child_layout;
+#[path = "sliver_fractional_padding.rs"]
+mod sliver_fractional_padding;
+#[path = "sliver_layout_builder.rs"]
+mod sliver_layout_builder;
 #[path = "sliver_persistent_header.rs"]
 mod sliver_persistent_header;
 #[path = "sliver_visibility.rs"]

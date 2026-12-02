@@ -1437,6 +1437,74 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
     );
 }
 
+/// A change below a control an annotation names keeps the annotation on the control's node
+/// (ADR-0407 §2): the mark re-assembles the annotation, whose assembly is what names the node,
+/// not only the control's subtree.
+///
+/// Fails if a graft anchored at the control assembles it without the annotation above it, which
+/// drops the annotation's label and identifier from the node.
+pub(crate) fn a_change_below_a_named_control_keeps_the_annotation_on_its_node() {
+    let mut control = labelled("Go");
+    control.set_role(SemanticsRole::Button);
+    let mut annotation = labelled("Send");
+    annotation.set_identifier("send");
+    let mut run = RenderTester::mount(
+        box_node(SemanticsContainer::default()).label("root").child(
+            box_node(SemanticsContainer::default().with_boundary())
+                .label("group")
+                .child(
+                    box_node(SemanticsContainer::default().with_configuration(annotation)).child(
+                        box_node(
+                            SemanticsContainer::default()
+                                .with_boundary()
+                                .with_configuration(control),
+                        )
+                        .label("button")
+                        .child(
+                            box_node(SemanticsLeaf::new(20.0).with_label("Draft")).label("text"),
+                        ),
+                    ),
+                ),
+        ),
+    )
+    .with_constraints(constraints())
+    .with_semantics_enabled()
+    .run_frame();
+    let button = accessibility_id(run.id("button"));
+    let text = run.id("text");
+    let named = |run: &FrameRun| {
+        let node = run
+            .owner()
+            .semantics_owner()
+            .expect("semantics must remain enabled")
+            .tree()
+            .iter()
+            .find(|(_, node)| node.accessibility_id() == Some(button))
+            .map(|(_, node)| node)
+            .expect("the control forms its node");
+        (
+            node.label().map(str::to_owned),
+            node.config().identifier().map(str::to_owned),
+        )
+    };
+    assert_eq!(
+        named(&run),
+        (Some("Send Go Draft".to_owned()), Some("send".to_owned())),
+        "the annotation names the control's node"
+    );
+
+    edit_render_object::<SemanticsLeaf, _>(run.owner_mut(), text, |leaf| {
+        leaf.label = Some("Final");
+    });
+    run.owner_mut().mark_needs_semantics(text);
+    run.pump();
+    assert_eq!(
+        named(&run),
+        (Some("Send Go Final".to_owned()), Some("send".to_owned())),
+        "the annotation still names the control's node after a change below it"
+    );
+}
+
 /// A configuration with `label` and nothing else.
 fn labelled(label: &str) -> SemanticsConfiguration {
     let mut config = SemanticsConfiguration::new();

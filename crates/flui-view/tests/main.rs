@@ -95,6 +95,8 @@ mod runtime_seam;
 mod seam_record;
 #[path = "signal_reads.rs"]
 mod signal_reads;
+#[path = "sliver_layout_builder.rs"]
+mod sliver_layout_builder;
 #[path = "stateful_render_view.rs"]
 mod stateful_render_view;
 #[path = "stateless_stateful_tests.rs"]

@@ -178,7 +178,7 @@ impl<'a> Obligation<'a> {
     /// Claim the obligation `flag` records: `None` when nothing is owed.
     #[must_use = "an obligation dropped at once is owed again"]
     pub fn take(flag: &'a Cell<bool>) -> Option<Self> {
-        flag.replace(false).then_some(Self {
+        flag.replace(false).then(|| Self {
             flag,
             discharged: false,
         })

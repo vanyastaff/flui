@@ -520,7 +520,7 @@ Acceptance: `harness_pinned_header_takes_its_extent_from_its_child`,
 `harness_pinned_header_taller_than_the_viewport_stays_finite`,
 `harness_resizing_header_never_paints_hits_or_publishes_its_prototypes`,
 `harness_resizing_header_reports_its_minimum_as_obstruction`,
-`harness_resizing_header_without_a_maximum_prototype_takes_its_childs_intrinsic_extent`,
+`harness_resizing_header_without_a_maximum_prototype_takes_its_child_intrinsic_extent`,
 `harness_child_sized_header_publishes_its_extents_and_overlap`,
 `harness_resizing_header_refuses_children_that_differ_from_its_prototype_flags`,
 `harness_floating_header_returns_by_the_distance_scrolled_back`,
@@ -570,12 +570,20 @@ Widgets `SliverLayoutBuilder` and `SliverFractionalPadding`; `PageView::pad_ends
   computed in layout with no rebuild. A page view whose `viewport_fraction` is below 1 centres
   its first and last page with it when `pad_ends` is set (the default), and leaves no blank
   space when it is not.
-- Every page can become the current page under either value of `pad_ends`: a target past the
-  maximum scroll extent clamps to it, and at the maximum extent the current page is the last.
+- With `pad_ends` set, every page can become the current page. With it unset, a target past the
+  maximum scroll extent clamps to it, and at the maximum extent, within half a logical pixel on
+  every display, the current page is the last and a release at rest stays there, so the last
+  page becomes current. Every other page whose offset lies below the maximum extent by more than
+  half a logical pixel becomes current too. The pages before the last whose offset lies past the
+  maximum extent, at it or within half a logical pixel of it share the end with the last page:
+  the pager never rests on one, and a turn back from the end skips them so that it moves the
+  pager. That takes a viewport fraction of 0.5 or below, or one just above 0.5 where
+  `(2 * fraction - 1)` times the viewport is within half a logical pixel. A range no longer than
+  half a logical pixel has no end, and its first page stays current.
 
 Acceptance: widget tests `a_sliver_layout_builder_rebuilds_only_when_its_dimensions_change`
 (scrolled; the builder runs once), `a_sliver_layout_builder_of_constraints_rebuilds_on_a_scroll`,
-`a_sliver_layout_builder_adopts_its_childs_geometry`,
+`a_sliver_layout_builder_adopts_its_child_geometry`,
 `a_rebuild_requested_during_layout_is_delivered_and_the_next_one_too` (one table over
 `LayoutBuilder` and `SliverLayoutBuilder`), `a_padded_page_view_centres_its_first_and_last_page`,
 `an_unpadded_page_view_leaves_no_blank_space`, `an_unpadded_page_view_reaches_its_last_page`,
@@ -592,7 +600,7 @@ Flutter's record:
 | #79250 | `userScrollDirection` reports the physical direction while its documentation describes the logical one | **pin**: the scroll-direction row |
 | PR #37024†, PR #44778† | `PageView` was rebuilt on `SliverLayoutBuilder` and reverted for a 4.5 % build regression | **avoid**: `pad_ends` is a padding sliver, not a builder |
 | #48252, PR #48207 | Padding both ends shows blank space when the fill-viewport sliver shares a scroll view | **pin**: the no-blank-space test |
-| #115755 (open) | With `padEnds: false` and a fraction below 1 the last pages never become the current page | **pin**: the last-page test |
+| #115755 (open) | With `padEnds: false` and a fraction below 1 the last pages never become the current page | **pin**: the last-page test, for the last page; the pages that share the end with it are never the resting page, as the rule above states |
 | #95710 | A fraction computed from a zero width (minus infinity) shows a white screen in release | Already avoided: `ViewportFraction::try_new` refuses a fraction that is not finite and positive |
 | PR #34608† | Pages that overlap the viewport edge were hit in the wrong place | **pin**: the hit test |
 
@@ -1289,7 +1297,8 @@ and flip; an anchor outside the area; keyboard insets.
 - A child is laid out at most once in a layout pass, under one set of constraints, so an
   alternative that builds during layout is built once per pass and the choice settles in the
   frame.
-- Intrinsic sizes are those of the first alternative; the dry layout runs the same choice.
+- Intrinsic sizes are those of the first alternative; the dry layout runs the same choice, and
+  agrees with the layout while no alternative the layout lays out is degraded.
 
 Acceptance: `harness_first_that_fits_shows_the_first_alternative_that_fits`,
 `harness_first_that_fits_lays_each_alternative_out_once_per_pass`,
@@ -1299,8 +1308,10 @@ Acceptance: `harness_first_that_fits_shows_the_first_alternative_that_fits`,
 `harness_first_that_fits_dry_layout_makes_the_same_choice`; widget test
 `a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles`.
 
-Pitfalls elsewhere (recollection): every alternative is instantiated, with its side effects; an
-alternative that expands always "fits".
+Pitfalls elsewhere: SwiftUI's `ViewThatFits` selects by the ideal size on the constrained axes
+(Apple's documentation), which for a flexible view is not the size it takes. That every
+alternative is instantiated, with its side effects, is a recollection the documentation does not
+state.
 
 ### R25. A lazy list transforms each item by its place in the viewport
 

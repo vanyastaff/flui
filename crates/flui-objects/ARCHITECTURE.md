@@ -284,6 +284,55 @@ out only when the configuration changes and drops the recorded baselines
 (`harness_overflow_bar_describes_its_configuration`);
 `an_expanded_child_of_an_overflow_bar_is_refused` pins the refusal.
 
+### A first-that-fits layout lays each alternative out once and skips the rest
+
+`RenderFirstThatFits` probes its alternatives in order under its constraints loosened, with the
+maximum lifted on the axes `FitAxes` names, and shows the first whose size there is within the
+maximum it was given, at that size: the probe is the layout, never followed by a second one under
+other constraints. The last alternative is never probed; when nothing earlier fits it is laid out
+once under the incoming constraints. One set of constraints per child per pass is what lets a
+`LayoutBuilder` in an alternative settle: two would rebuild it twice a pass and change its
+constraints on every pass of the frame. A probe would be cheaper as a dry layout and cannot be
+one, since `RenderLayoutBuilder` answers a dry layout with zero. The alternatives after the
+choice are not laid out at all. The pipeline accepts a mounted child its parent skips: one that
+needs layout marks its parent, which skips it again, and keeps its flag; a queued entry whose
+parent did not lay it out and that has no cached constraints is dropped from the batch
+(`flush_layout`, `crates/flui-rendering/src/pipeline/owner/layout.rs`); one that is a relayout
+boundary is laid out alone under the constraints it last had; and paint, hit testing and the
+semantics walk pass over a child whose placement stamp is not the parent's current layout
+(`RenderState::was_placed_by`). A child never laid out has no stamp and reads as placed, so the
+object's paint, hit test and semantics visit read its own record, as `RenderTheater` does for
+its offstage entries.
+
+A refused size ends the probing. An alternative that fills what it is given has no finite size
+once a maximum is lifted, and the walk refuses a non-finite size as a failure and hands the
+parent a zero stand-in, which would fit. The context answers only whether some layout of the
+pass was degraded (`descendant_layout_degraded`), so after a probe that degraded it no later
+probe can be told from a stand-in: the layout shows the last alternative, and its dry layout does
+the same at a dry size the walk would refuse (not finite, or outside the probe constraints). A
+probe served from a cache that a degraded pass built counts as degraded too, so an alternative
+that recovers below a relayout boundary is passed over until it is marked itself
+([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
+A dry layout sees no failure, poison or degraded cache, so the dry choice and the layout's are
+the same only while no alternative the layout lays out is degraded. SwiftUI's `ViewThatFits` compares each alternative's
+ideal size on the constrained axes with the proposed size, and the ideal size of a flexible view
+is not the size it then takes; here the probe's size is the size shown, so an alternative that
+fills never fits and belongs last.
+
+The shown child and its baselines are one record, cleared when a layout starts and written when
+it returns a size the walk accepts, so a layout that fails or is refused shows nothing until one
+succeeds. Paint, hit testing, `visits_child_for_semantics` and the actual baseline read it. A
+pass in which a probe fails commits the last alternative while the walk keeps the object needing
+layout, so until the probe is poisoned or recovers paint skips the object and hit testing and
+semantics reach the last alternative; the object cannot tell that pass from one that serves a
+poisoned probe's stand-in, which it should show
+([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+The intrinsic sizes are the first alternative's. `harness_first_that_fits_*` in
+`tests/harness/first_that_fits.rs` and the shared row
+`harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints` pin each rule, and
+`a_layout_builder_in_an_alternative_builds_once_per_pass_and_settles` in `flui-widgets` the
+builder's.
+
 ### Custom-painted accessibility follows paint traversal order
 
 `RenderCustomPaint` supplies background regions, real child semantics, then
@@ -809,6 +858,35 @@ against: the sliver publishes zero geometry and warns once.
 `harness_a_carousel_item_with_an_empty_mask_is_not_shown`
 and the widgets row
 `carousel::a_tap_lands_only_where_an_item_shows` pin it.
+
+### A child-sized header measures its extents and wakes its widget on a change
+
+`RenderPinnedHeaderSliver` lays its child out with an unbounded main axis and takes the child's
+extent as its scroll extent, its most paint and its scroll obstruction; it paints from the
+overlap, at most what the viewport leaves after it. `RenderSliverResizingHeader` takes the
+child first and then the prototypes its `HeaderPrototypes` name. Its layout checks the number of
+children against the flags before it reads any child by position, and a difference is a
+contract violation that states the count the flags name and the count found, up to three (the
+pipeline's error carries a static message). The minimum is the minimum prototype's extent, or
+zero; the maximum is the maximum prototype's extent, or the child's maximum intrinsic extent,
+raised to the minimum. The child is laid out between the minimum and what the scroll leaves of
+the maximum, and the obstruction is the minimum. Prototypes are laid out and have no part in
+the header's `SliverParts`, so they are not painted, hit or published. A size the walk
+substituted (`BoxChildSize::StandIn`), an intrinsic query after which the pass is degraded and
+a non-finite intrinsic measure nothing (ADR-0054). A poisoned child answers an intrinsic query
+without degrading the pass, so the child's answer counts only when its last layout under the
+header was measured in a pass that had not degraded ([gaps](../../docs/gaps.md#a-poisoned-node-answers-an-intrinsic-query-as-if-it-measured)).
+Over a stand-in for a measure the header writes nothing, its `Layout` facts say
+`measured=false`, and it lays out with both extents of the last layout it wrote, or zero for
+each stand-in before it has one. The resizing header's own child is not one of its measures:
+over a stand-in for the child it takes the extent it offered and still writes its extents. A
+layout clears `measured` when it starts and sets it before the wake runs. Each
+layout that measured its extents writes the minimum, the maximum and whether content is
+scrolled under (the overlap or the scroll offset is positive) to the `HeaderFrameRecord` the
+header shares with its widget, and runs the widget's wake when the value differs from the last.
+A wake that panics fails that layout; its delivery, and a change written with no wake
+installed, stay owed to the next write. The rows of `harness/child_sized_header.rs` and the
+shared row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints` pin it.
 
 ### Editable text scrolls its content within the allocated viewport
 

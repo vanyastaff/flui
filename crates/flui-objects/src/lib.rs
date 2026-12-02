@@ -13,9 +13,9 @@
 //! Objects are grouped into six domain families:
 //!
 //! - `layout` — sizing, padding, alignment, baseline, aspect ratio, flex, wrap, overflow bar,
-//!   flow, list body, stack, indexed stack, theater, table, transform, fractional translation,
-//!   fitted box, intrinsics, overflow and limits, rotation, custom layout delegates, layout
-//!   builder, container, toolbar items
+//!   first that fits, flow, list body, stack, indexed stack, theater, table, transform,
+//!   fractional translation, fitted box, intrinsics, overflow and limits, rotation, custom layout
+//!   delegates, layout builder, container, toolbar items
 //! - `proxy` — paint-effect and annotation proxies (opacity, clips, decoration, color, custom
 //!   paint, backdrop filter, shader mask, physical model, repaint boundary, leader/follower,
 //!   paint and subtree anchors including [`RenderSliverSubtreeAnchor`], semantics annotations,
@@ -54,7 +54,7 @@ mod text;
 
 // --- flat re-exports (layout) ---
 pub use layout::{
-    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FlexDirection, MainAxisAlignment,
+    AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, MainAxisAlignment,
     MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TableColumnWidth,
     TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
@@ -63,12 +63,13 @@ pub use layout::{
     LayoutConstraintsCell, RenderAlign, RenderAnimatedAlign, RenderAnimatedInset,
     RenderAnimatedSize, RenderAspectRatio, RenderBaseline, RenderCenter, RenderConstrainedBox,
     RenderConstrainedOverflowBox, RenderConstraintsTransformBox, RenderContainer,
-    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFittedBox, RenderFlex,
-    RenderFlow, RenderFractionalTranslation, RenderFractionallySizedBox, RenderIndexedStack,
-    RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLayoutBuilder, RenderLimitedBox,
-    RenderListBody, RenderOverflowBar, RenderPadding, RenderRotatedBox, RenderSizedBox,
-    RenderSizedOverflowBox, RenderStack, RenderTable, RenderTheater, RenderToolbarItems,
-    RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle, ToolbarItemsSplit,
+    RenderCustomMultiChildLayoutBox, RenderCustomSingleChildLayoutBox, RenderFirstThatFits,
+    RenderFittedBox, RenderFlex, RenderFlow, RenderFractionalTranslation,
+    RenderFractionallySizedBox, RenderIndexedStack, RenderIntrinsicHeight, RenderIntrinsicWidth,
+    RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar, RenderPadding,
+    RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
+    RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle,
+    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit,
 };
 
 // --- flat re-exports (proxy) ---
@@ -117,16 +118,20 @@ pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingHeaderBase,
 };
 pub use sliver::{
-    FloatingHeaderSnapConfiguration, InvalidSliverCrossAxisExtent,
+    FloatingHeaderSnapConfiguration, InvalidSliverCrossAxisExtent, InvalidSliverPaddingFraction,
     OverScrollHeaderStretchConfiguration, RenderShrinkWrappingViewport,
     RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup,
     RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
     RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
     RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
-    RenderSliverGrid, RenderSliverIgnorePointer, RenderSliverList, RenderSliverMainAxisGroup,
-    RenderSliverOffstage, RenderSliverOpacity, RenderSliverPadding,
-    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader,
-    RenderSliverSemanticsAnnotations, RenderSliverToBoxAdapter, RenderViewport, SnapAction,
-    SnapCommand, StretchTrigger,
+    RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverIgnorePointer,
+    RenderSliverLayoutBuilder, RenderSliverList, RenderSliverMainAxisGroup, RenderSliverOffstage,
+    RenderSliverOpacity, RenderSliverPadding, RenderSliverPinnedPersistentHeader,
+    RenderSliverScrollingPersistentHeader, RenderSliverSemanticsAnnotations,
+    RenderSliverToBoxAdapter, RenderViewport, SnapAction, SnapCommand, StretchTrigger,
+};
+pub use sliver::{
+    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
+    RenderSliverResizingHeader,
 };
 pub use sliver::{Placement, PlacementSlot};

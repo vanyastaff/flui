@@ -28,12 +28,14 @@ mod custom_scroll_view;
 mod drag_autoscroll;
 mod focusable_sliver;
 mod grid_view;
+mod header_frame;
 mod interactive_viewer;
 mod list_focus;
 mod list_view;
 mod nested;
 mod page_indicator;
 mod page_view;
+mod pinned_header_sliver;
 mod refresh_indicator;
 mod scroll_behavior;
 mod scroll_controller;
@@ -50,14 +52,17 @@ mod sliver_cross_axis_group;
 mod sliver_fill_remaining;
 mod sliver_fill_viewport;
 mod sliver_fixed_extent_list;
+mod sliver_fractional_padding;
 mod sliver_grid;
 mod sliver_ignore_pointer;
+mod sliver_layout_builder;
 mod sliver_list;
 mod sliver_main_axis_group;
 mod sliver_offstage;
 mod sliver_opacity;
 mod sliver_padding;
 mod sliver_persistent_header;
+mod sliver_resizing_header;
 mod sliver_to_box_adapter;
 mod sliver_visibility;
 mod viewport;
@@ -78,6 +83,7 @@ pub use config::{ScrollView, ScrollViewConfig};
 pub use custom_scroll_view::CustomScrollView;
 pub use focusable_sliver::{FocusableSliver, FocusableSliverParts, IntoFocusableSliver};
 pub use grid_view::GridView;
+pub use header_frame::{HeaderFrame, HeaderFrameState, HeaderLayout};
 pub use interactive_viewer::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,
     InteractiveViewerState, PanAxis, PanIntent, WheelScaleGate, ZoomIntent,
@@ -92,6 +98,7 @@ pub use page_indicator::{
     PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
 };
 pub use page_view::{PageController, PageIntent, PageView, PageViewState};
+pub use pinned_header_sliver::PinnedHeaderSliver;
 pub use refresh_indicator::{
     RefreshController, RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState,
     RefreshIndicatorStyle, RefreshIntent,
@@ -119,14 +126,17 @@ pub use sliver_fill_remaining::{
 };
 pub use sliver_fill_viewport::SliverFillViewport;
 pub use sliver_fixed_extent_list::SliverFixedExtentList;
+pub use sliver_fractional_padding::SliverFractionalPadding;
 pub use sliver_grid::SliverGrid;
 pub use sliver_ignore_pointer::SliverIgnorePointer;
+pub use sliver_layout_builder::{SliverLayoutBuilder, SliverLayoutDimensions};
 pub use sliver_list::{SliverChildBuilderDelegate, SliverList};
 pub use sliver_main_axis_group::SliverMainAxisGroup;
 pub use sliver_offstage::SliverOffstage;
 pub use sliver_opacity::SliverOpacity;
 pub use sliver_padding::SliverPadding;
 pub use sliver_persistent_header::SliverPersistentHeader;
+pub use sliver_resizing_header::SliverResizingHeader;
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
 pub use sliver_visibility::SliverVisibility;
 pub use viewport::{ShrinkWrappingViewport, Viewport};

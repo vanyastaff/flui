@@ -1,4 +1,5 @@
 mod carousel;
+mod child_sized_header;
 pub(crate) mod pass_through;
 mod pinned;
 mod placement;
@@ -8,8 +9,10 @@ mod sliver_cross_axis_group;
 mod sliver_fill_remaining;
 mod sliver_fill_viewport;
 mod sliver_fixed_extent_list;
+mod sliver_fractional_padding;
 mod sliver_grid;
 mod sliver_ignore_pointer;
+mod sliver_layout_builder;
 mod sliver_list;
 mod sliver_main_axis_group;
 mod sliver_offstage;
@@ -25,6 +28,10 @@ pub use carousel::{
     CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselItemPlacement, CarouselLayout,
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
 };
+pub use child_sized_header::{
+    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
+    RenderSliverResizingHeader,
+};
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;
 pub use sliver_constrained_cross_axis::{
@@ -34,8 +41,10 @@ pub use sliver_cross_axis_group::RenderSliverCrossAxisGroup;
 pub use sliver_fill_remaining::*;
 pub use sliver_fill_viewport::*;
 pub use sliver_fixed_extent_list::*;
+pub use sliver_fractional_padding::{InvalidSliverPaddingFraction, RenderSliverFractionalPadding};
 pub use sliver_grid::*;
 pub use sliver_ignore_pointer::*;
+pub use sliver_layout_builder::RenderSliverLayoutBuilder;
 pub use sliver_list::*;
 pub use sliver_main_axis_group::*;
 pub use sliver_offstage::*;

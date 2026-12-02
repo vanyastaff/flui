@@ -19,7 +19,14 @@
 //! The lazy slivers (`RenderSliverList`, `RenderSliverFixedExtentList`,
 //! `RenderSliverGrid`, `RenderSliverCarousel`) are each a
 //! [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport whose
-//! item at index 0 is such a child.
+//! item at index 0 is such a child. The resizing header
+//! (`RenderSliverResizingHeader`) is a [`ResizingHeaderKeeper`] whose one
+//! child is such a child, in the same viewport.
+//!
+//! `RenderFirstThatFits` keeps the shown answer of a box that shows one of its
+//! children: its paint, hit testing, semantics visit and actual baseline read
+//! it. Its shared row is driven by a [`FirstThatFitsKeeper`] over three such
+//! children, `target` in the one it shows.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -34,10 +41,11 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
-    RenderAlign, RenderAnimatedInset, RenderAnimatedSize, RenderClipRect, RenderColoredBox,
-    RenderConstrainedBox, RenderConstraintsTransformBox, RenderFittedBox, RenderIndexedStack,
-    RenderInputRegion, RenderSemanticsAnnotations, RenderSliverCarousel,
-    RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList, RenderSliverToBoxAdapter,
+    HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
+    RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
+    RenderFirstThatFits, RenderFittedBox, RenderIndexedStack, RenderInputRegion,
+    RenderSemanticsAnnotations, RenderSliverCarousel, RenderSliverFixedExtentList,
+    RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
     RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
@@ -681,6 +689,70 @@ pub(super) fn harness_animated_inset_hits_and_publishes_a_child_only_where_it_pa
 }
 
 // ============================================================================
+// The first-that-fits layout
+// ============================================================================
+
+/// The labels of the first-that-fits layout's three alternatives, in order: one wider than
+/// either host, which its probe finds, the one holding `target`, which fits and is shown, and
+/// one after it, which is not laid out.
+const ALTERNATIVES: [&str; 3] = ["too wide", "fitting", "after"];
+
+/// `RenderFirstThatFits` as the shared row drives it. It does not clip, so `target` is shown
+/// whole; its early exit is a layout with no alternative left.
+#[derive(Clone, Copy)]
+struct FirstThatFitsKeeper;
+
+impl Keeper for FirstThatFitsKeeper {
+    fn name(self) -> &'static str {
+        "first_that_fits"
+    }
+
+    fn label(self) -> &'static str {
+        "box"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("box");
+        run.owner()
+            .render_object::<RenderFirstThatFits>(id)
+            .expect("the keeper is a first-that-fits layout")
+            .describe_approximate_paint_clip(1, run.box_geometry(id))
+    }
+
+    fn shown_clip(self, _run: &FrameRun, _target: Rect) -> Option<Rect> {
+        None
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        for label in ALTERNATIVES {
+            let id = run.id(label);
+            assert!(run.owner_mut().remove_render_object(id) > 0);
+        }
+    }
+}
+
+/// The layout over its three alternatives, `target` a 40×40 leaf in the second.
+fn first_that_fits() -> TreeNode {
+    let [too_wide, fitting, after] = ALTERNATIVES;
+    box_node(RenderFirstThatFits::new())
+        .label("box")
+        .child(seen_child("wide", leaf_of(Rect::from_ltrb(0.0, 0.0, 400.0, 40.0))).label(too_wide))
+        .child(seen_child("target", leaf_of(Rect::from_ltrb(0.0, 0.0, 40.0, 40.0))).label(fitting))
+        .child(seen_child("last", leaf_of(Rect::from_ltrb(0.0, 0.0, 20.0, 20.0))).label(after))
+}
+
+pub(super) fn harness_first_that_fits_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderFirstThatFits>(
+        FirstThatFitsKeeper,
+        first_that_fits,
+    );
+}
+
+// ============================================================================
 // The lazy slivers
 // ============================================================================
 
@@ -928,6 +1000,77 @@ pub(super) fn harness_sliver_carousel_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverCarousel>(
         SLIVER_CAROUSEL,
         || SLIVER_CAROUSEL.shows(),
+    );
+}
+
+// ============================================================================
+// The resizing header
+// ============================================================================
+
+/// The resizing header as the shared row drives it: its child `target`, with
+/// no prototypes, so its extents come from `target` itself. Its early exit is
+/// a refused layout: flags that name a prototype it does not have.
+#[derive(Clone, Copy)]
+struct ResizingHeaderKeeper;
+
+impl ResizingHeaderKeeper {
+    /// The shared row's layout: the header first in an unscrolled viewport,
+    /// its child `target`.
+    fn shows() -> TreeNode {
+        let header = sliver_node(RenderSliverResizingHeader::new(
+            HeaderFrameRecord::new(),
+            HeaderPrototypes::default(),
+        ))
+        .label("header")
+        .child(seen_child("target", leaf_of(ITEM)));
+        in_viewport(scrolled_viewport(AxisDirection::TopToBottom, 0.0), [header])
+    }
+}
+
+impl Keeper for ResizingHeaderKeeper {
+    fn name(self) -> &'static str {
+        "resizing_header"
+    }
+
+    fn label(self) -> &'static str {
+        "header"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        RenderSliver::describe_approximate_paint_clip(
+            run.owner()
+                .render_object::<RenderSliverResizingHeader>(run.id("header"))
+                .expect("the header is the type under test"),
+            0,
+            Size::ZERO,
+        )
+    }
+
+    /// The header shows its child whole at the viewport's origin.
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        assert_eq!(target, ITEM, "resizing_header: target fills the header");
+        None
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        let id = run.id("header");
+        run.update::<RenderSliverResizingHeader>(id, |header| {
+            let _impact = header.set_prototypes(HeaderPrototypes {
+                min_extent: true,
+                max_extent: false,
+            });
+        });
+    }
+}
+
+pub(super) fn harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverResizingHeader>(
+        ResizingHeaderKeeper,
+        ResizingHeaderKeeper::shows,
     );
 }
 
