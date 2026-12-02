@@ -1,20 +1,30 @@
 //! `Carousel` on the keyline model: checked layouts, items masked between keylines, taps that
 //! land only where an item shows, the controller's index and moves, `KeylineSnap`, and
 //! autoplay with its pause rules.
+//!
+//! Three tests keep the widget harness for a read or verb the Tester lacks (the `Harness` entry of
+//! `docs/gaps.md`): `items_are_numbered_and_scroll_actions_stop_at_the_ends` reads each item's
+//! position in its set, `the_pause_control_is_a_labelled_button_that_toggles` reads the order of
+//! the tree's nodes and sends a node an action, and
+//! `the_screen_reader_entering_the_carousel_pauses_autoplay` moves the assistive focus.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{MotionOverride, Vsync};
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::Size;
 use flui_objects::CarouselGeometry;
 use flui_objects::{CarouselLayout, CarouselLayoutError};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ActionSequence;
 use flui_testing::a11y::Role;
 use flui_testing::a11y::{Action, ActionRequest, NodeId, TreeId};
-use flui_testing::replay::{PointerScript, TouchScript};
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_view::ViewExt;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
@@ -63,7 +73,12 @@ impl Seen {
     }
 }
 
-fn mount(view: impl IntoView) -> LaidOut {
+/// `view` in a window of exactly the carousel's size.
+fn mount(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::tight(Size::new(WIDTH, HEIGHT)).child(view))
+}
+
+fn mount_laid(view: impl IntoView) -> LaidOut {
     let vsync = Vsync::new();
     let tree = VsyncScope::new(vsync.clone(), view).boxed();
     let mut laid = lay_out_animated(tree, tight(WIDTH, HEIGHT), vsync);
@@ -71,14 +86,14 @@ fn mount(view: impl IntoView) -> LaidOut {
     laid
 }
 
-fn settle(laid: &mut LaidOut) {
+fn settle_laid(laid: &mut LaidOut) {
     for _ in 0..120 {
         laid.pump_for(Duration::from_millis(16));
     }
 }
 
 /// Runs `span` of frames a quarter second apart.
-fn run_for(laid: &mut LaidOut, span: Duration) {
+fn run_for_laid(laid: &mut LaidOut, span: Duration) {
     let frame = Duration::from_millis(250);
     let mut run = Duration::ZERO;
     while run < span {
@@ -87,20 +102,18 @@ fn run_for(laid: &mut LaidOut, span: Duration) {
     }
 }
 
-fn at(x: f64) -> Offset<f64> {
-    Offset::new(x, HEIGHT / 2.0)
+fn point(x: f64) -> LogicalPoint {
+    LogicalPoint::new(x, HEIGHT / 2.0)
 }
 
 /// A touch drag from `from` to `to` over ten samples that lifts while still moving.
-fn fling(from: f64, to: f64) -> PointerScript {
-    let mut script = TouchScript::new("fling").down(1, at(from));
+fn fling(from: f64, to: f64) -> ActionSequence {
+    let mut pointer = Pointer::touch(point(from)).down();
     for step in 1..=10 {
         let t = f64::from(step) / 10.0;
-        script = script
-            .wait(Duration::from_millis(16))
-            .move_to(1, at(from + (to - from) * t));
+        pointer = pointer.move_to(point(from + (to - from) * t), Duration::from_millis(16));
     }
-    script.up(1).build().expect("one whole contact")
+    Gesture::new().pointer(pointer.up()).build()
 }
 
 fn geometry(layout: &CarouselLayout, count: usize) -> CarouselGeometry {
@@ -188,9 +201,10 @@ fn layouts_and_autoplay_are_checked_when_made() {
 fn extreme_weights_give_equal_shares() {
     let layout = CarouselLayout::weighted([f64::MAX, f64::MAX]).expect("finite weights");
     let seen = Seen::default();
-    let _laid = mount(seen.carousel(4).layout(layout).item_spacing(0.0));
+    let t = mount(seen.carousel(4).layout(layout).item_spacing(0.0));
     assert_eq!(seen.shown(0), Some(WIDTH / 2.0));
     assert_eq!(seen.shown(1), Some(WIDTH / 2.0));
+    t.finish();
 }
 
 #[test]
@@ -199,7 +213,7 @@ fn items_are_masked_to_the_keylines_they_pass() {
     let shape = geometry(&layout, 10);
     let controller = CarouselController::new();
     let seen = Seen::default();
-    let mut laid = mount(seen.carousel(10).controller(controller.clone()));
+    let mut t = mount(seen.carousel(10).controller(controller.clone()));
 
     let (large, medium, small) = (
         seen.shown(0).expect("item 0 shows"),
@@ -216,7 +230,7 @@ fn items_are_masked_to_the_keylines_they_pass() {
     // strictly between the extents of the keylines on either side.
     let between = f64::midpoint(shape.rest_offset(1), shape.rest_offset(2));
     controller.jump_to_item(1).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(
         seen.shown(1),
         Some(large),
@@ -226,6 +240,7 @@ fn items_are_masked_to_the_keylines_they_pass() {
     assert!(position.progress > 0.0 && position.progress < 1.0);
     let travelling = position.mask_extent;
     assert!(travelling > medium && travelling < large, "{travelling}");
+    t.finish();
 }
 
 #[test]
@@ -233,7 +248,7 @@ fn a_tap_lands_only_where_an_item_shows() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
     let seen = Seen::default();
-    let laid = mount(seen.carousel(10));
+    let mut t = mount(seen.carousel(10));
     // Item 1 is laid out at the large extent about its centre, so its box reaches over the
     // leading part of where item 2 shows; only item 2 takes a tap there.
     let (medium, small) = (shape.place(1, 0.0), shape.place(2, 0.0));
@@ -246,9 +261,9 @@ fn a_tap_lands_only_where_an_item_shows() {
         x < medium.center + shape.item_extent() / 2.0,
         "inside item 1's box"
     );
-    laid.dispatch_pointer_down(x, HEIGHT / 2.0);
-    laid.dispatch_pointer_up(x, HEIGHT / 2.0);
+    t.perform(&tap_at(point(x)));
     assert_eq!(*seen.taps.borrow(), [2]);
+    t.finish();
 }
 
 #[test]
@@ -257,8 +272,8 @@ fn the_controller_tracks_one_carousel() {
     assert_eq!(controller.index(), None, "not taken by a carousel");
     controller.animate_to_item(2).expect("no build is running");
     let seen = Seen::default();
-    let mut laid = mount(seen.carousel(10).controller(controller.clone()));
-    laid.tick();
+    let mut t = mount(seen.carousel(10).controller(controller.clone()));
+    t.pump();
     assert_eq!(
         controller.index(),
         Some(2),
@@ -268,29 +283,30 @@ fn the_controller_tracks_one_carousel() {
     controller
         .jump_to_item(usize::MAX)
         .expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(controller.index(), Some(9), "past the end is the last item");
-
-    laid.pump_widget(VsyncScope::new(Vsync::new(), ColoredBox::new(Color::BLACK)));
+    t.replace_root(Constrain::tight(Size::new(WIDTH, HEIGHT)).child(ColoredBox::new(Color::BLACK)));
     assert_eq!(controller.index(), None, "let go on unmount");
+    t.finish();
 
     let empty = CarouselController::new();
-    let mut laid = mount(seen.carousel(0).controller(empty.clone()));
+    let mut t = mount(seen.carousel(0).controller(empty.clone()));
     empty.jump_to_item(3).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(empty.index(), None, "an empty carousel has no active item");
+    t.finish();
 }
 
 #[test]
 fn a_second_carousel_runs_on_its_own_controller() {
     let controller = CarouselController::new();
     let (first, second) = (Seen::default(), Seen::default());
-    let mut laid = mount(flui_widgets::Column::new(vec![
+    let mut t = mount(flui_widgets::Column::new(vec![
         flui_widgets::Expanded::new(first.carousel(10).controller(controller.clone())).boxed(),
         flui_widgets::Expanded::new(second.carousel(10).controller(controller.clone())).boxed(),
     ]));
     controller.jump_to_item(4).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(controller.index(), Some(4));
     let large = first.shown(4).expect("the first carousel moved");
     assert_eq!(
@@ -298,6 +314,7 @@ fn a_second_carousel_runs_on_its_own_controller() {
         Some(large),
         "the second stayed on its first item"
     );
+    t.finish();
 }
 
 #[test]
@@ -316,8 +333,8 @@ fn index_changes_are_heard_once_each() {
         });
     }
     let seen = Seen::default();
-    let mut laid = mount(seen.carousel(10).controller(controller.clone()));
-    settle(&mut laid);
+    let mut t = mount(seen.carousel(10).controller(controller.clone()));
+    t.settle();
     assert_eq!(
         *heard.borrow(),
         [] as [usize; 0],
@@ -325,7 +342,7 @@ fn index_changes_are_heard_once_each() {
     );
 
     controller.jump_to_item(3).expect("no build is running");
-    settle(&mut laid);
+    t.settle();
     assert_eq!(*heard.borrow(), [3, 5]);
     assert_eq!(controller.index(), Some(5));
 
@@ -335,13 +352,14 @@ fn index_changes_are_heard_once_each() {
         controller.on_index_changed(move |_ctx, index| replaced.borrow_mut().push(index));
     }
     controller.jump_to_item(1).expect("no build is running");
-    settle(&mut laid);
+    t.settle();
     assert_eq!(
         *heard.borrow(),
         [3, 5],
         "the replaced callback hears nothing more"
     );
     assert_eq!(*replaced.borrow(), [1]);
+    t.finish();
 }
 
 #[test]
@@ -357,20 +375,21 @@ fn single_advance_moves_one_item_from_where_the_drag_began() {
         let controller = CarouselController::new();
         controller.jump_to_item(start).expect("no build is running");
         let seen = Seen::default();
-        let mut laid = mount(
+        let mut t = mount(
             seen.carousel(10)
                 .layout(layout.clone())
                 .snap(KeylineSnap::SingleAdvance)
                 .controller(controller.clone()),
         );
-        laid.tick();
+        t.pump();
         assert!(
             (to - from).abs() > 2.0 * shape.stride(),
             "the drag crosses more than two items"
         );
-        laid.replay(&fling(from, to));
-        settle(&mut laid);
+        t.perform(&fling(from, to));
+        t.settle();
         assert_eq!(controller.index(), Some(expected), "from item {start}");
+        t.finish();
     }
 }
 
@@ -383,20 +402,20 @@ fn autoplay_steps_and_wraps_until_paused() {
         controller.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
     }
     let seen = Seen::default();
-    let mut laid = mount(
+    let mut t = mount(
         seen.carousel(3)
             .layout(CarouselLayout::full_screen())
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
     );
     // A step every five seconds, each a short animation the next period starts after.
-    run_for(&mut laid, Duration::from_secs(4));
+    t.pump_for(Duration::from_secs(4));
     assert_eq!(
         *heard.borrow(),
         [] as [usize; 0],
         "nothing before the first period"
     );
-    run_for(&mut laid, Duration::from_secs(13));
+    t.pump_for(Duration::from_secs(13));
     // The wrap scrolls back over item 1, which is active on the way, as with any scroll.
     assert_eq!(
         *heard.borrow(),
@@ -405,15 +424,16 @@ fn autoplay_steps_and_wraps_until_paused() {
     );
 
     controller.pause();
-    run_for(&mut laid, Duration::from_secs(12));
+    t.pump_for(Duration::from_secs(12));
     assert_eq!(*heard.borrow(), [1, 2, 1, 0], "no step while paused");
     controller.resume();
-    run_for(&mut laid, Duration::from_secs(6));
+    t.pump_for(Duration::from_secs(6));
     assert_eq!(
         *heard.borrow(),
         [1, 2, 1, 0, 1],
         "a full period after resuming"
     );
+    t.finish_unchecked("autoplay's timer repeats while the carousel is mounted");
 }
 
 #[test]
@@ -425,15 +445,15 @@ fn reduced_motion_stops_autoplay_and_moves_at_once() {
         controller.on_index_changed(move |_ctx, index| heard.borrow_mut().push(index));
     }
     let seen = Seen::default();
-    let mut laid = mount(
+    let mut t = mount(
         seen.carousel(3)
             .layout(CarouselLayout::full_screen())
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
     );
-    laid.set_motion_override(MotionOverride::Reduce);
-    laid.tick();
-    run_for(&mut laid, Duration::from_secs(12));
+    t.platform().set_motion(MotionOverride::Reduce);
+    t.pump();
+    t.pump_for(Duration::from_secs(12));
     assert_eq!(
         *heard.borrow(),
         [] as [usize; 0],
@@ -441,8 +461,9 @@ fn reduced_motion_stops_autoplay_and_moves_at_once() {
     );
 
     controller.animate_to_item(2).expect("no build is running");
-    laid.tick();
+    t.pump();
     assert_eq!(controller.index(), Some(2), "the move takes one frame");
+    t.finish();
 }
 
 fn labelled(count: usize) -> Carousel {
@@ -462,13 +483,13 @@ fn act(laid: &mut LaidOut, node: NodeId, action: Action) {
         data: None,
     })
     .expect("the request resolves");
-    settle(laid);
+    settle_laid(laid);
 }
 
 #[test]
 fn items_are_numbered_and_scroll_actions_stop_at_the_ends() {
     let controller = CarouselController::new();
-    let mut laid = mount(labelled(5).controller(controller.clone()));
+    let mut laid = mount_laid(labelled(5).controller(controller.clone()));
     laid.enable_semantics();
     laid.tick();
     let tree = laid.a11y_tree().expect("published semantics");
@@ -500,7 +521,7 @@ fn items_are_numbered_and_scroll_actions_stop_at_the_ends() {
 #[test]
 fn the_pause_control_is_a_labelled_button_that_toggles() {
     let controller = CarouselController::new();
-    let mut laid = mount(
+    let mut laid = mount_laid(
         labelled(5)
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
@@ -540,31 +561,33 @@ fn autoplaying(controller: &CarouselController, count: usize) -> Carousel {
 
 #[test]
 fn input_on_the_carousel_pauses_autoplay_for_good() {
-    type Touch = fn(&mut LaidOut);
+    type Touch = fn(&mut Tester);
     let cases: [(&str, Touch); 2] = [
-        ("a press", |laid| {
-            laid.dispatch_pointer_down(WIDTH / 2.0, HEIGHT / 2.0);
-            laid.dispatch_pointer_up(WIDTH / 2.0, HEIGHT / 2.0);
-        }),
-        ("a hover", |laid| {
-            laid.dispatch_pointer_hover(WIDTH / 2.0, HEIGHT / 2.0);
+        ("a press", |t| t.perform(&tap_at(point(WIDTH / 2.0)))),
+        ("a hover", |t| {
+            t.perform(
+                &Gesture::new()
+                    .pointer(Pointer::mouse(point(WIDTH / 2.0)))
+                    .build(),
+            );
         }),
     ];
     for (name, touch) in cases {
         let controller = CarouselController::new();
-        let mut laid = mount(autoplaying(&controller, 3));
-        touch(&mut laid);
-        laid.tick();
+        let mut t = mount(autoplaying(&controller, 3));
+        touch(&mut t);
+        t.pump();
         assert!(controller.is_paused(), "{name}");
-        run_for(&mut laid, Duration::from_secs(12));
+        t.pump_for(Duration::from_secs(12));
         assert_eq!(controller.index(), Some(0), "{name} keeps it still");
+        t.finish();
     }
 }
 
 #[test]
 fn the_screen_reader_entering_the_carousel_pauses_autoplay() {
     let controller = CarouselController::new();
-    let mut laid = mount(autoplaying(&controller, 3));
+    let mut laid = mount_laid(autoplaying(&controller, 3));
     laid.enable_semantics();
     laid.tick();
     let item = laid
@@ -578,21 +601,22 @@ fn the_screen_reader_entering_the_carousel_pauses_autoplay() {
     laid.tick();
     assert!(controller.is_paused(), "the cursor on an item pauses it");
     laid.move_assistive_focus(None);
-    run_for(&mut laid, Duration::from_secs(12));
+    run_for_laid(&mut laid, Duration::from_secs(12));
     assert_eq!(controller.index(), Some(0), "leaving does not resume it");
 }
 
 #[test]
 fn autoplay_takes_no_step_when_every_item_fits() {
     let controller = CarouselController::new();
-    let mut laid = mount(
+    let mut t = mount(
         labelled(2)
             .layout(CarouselLayout::weighted([1.0, 1.0]).expect("positive weights"))
             .controller(controller.clone())
             .autoplay(CarouselAutoplay::every(Duration::from_secs(5)).expect("long enough")),
     );
-    run_for(&mut laid, Duration::from_secs(12));
+    t.pump_for(Duration::from_secs(12));
     assert_eq!(controller.index(), Some(0));
+    t.finish_unchecked("autoplay's timer repeats while the carousel is mounted");
 }
 
 #[test]
@@ -600,15 +624,15 @@ fn right_to_left_puts_the_first_item_at_the_right() {
     let layout = CarouselLayout::default();
     let shape = geometry(&layout, 10);
     let seen = Seen::default();
-    let laid = mount(flui_widgets::Directionality::new(
+    let mut t = mount(flui_widgets::Directionality::new(
         flui_foundation::TextDirection::Rtl,
         seen.carousel(10),
     ));
     let first = shape.place(0, 0.0);
     let x = WIDTH - first.center;
-    laid.dispatch_pointer_down(x, HEIGHT / 2.0);
-    laid.dispatch_pointer_up(x, HEIGHT / 2.0);
+    t.perform(&tap_at(point(x)));
     assert_eq!(*seen.taps.borrow(), [0]);
+    t.finish();
 }
 
 #[test]
