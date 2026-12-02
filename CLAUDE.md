@@ -21,6 +21,14 @@ that hands two steps back to the agent before CI or a person sees them: a `git p
 passes. It runs no model and reads a command by its shell segments, so a push inside `bash -c`
 is not seen. CI runs its cases, with jq and without (`pr-gate.test.sh`).
 
+A `SessionStart` hook, [`.claude/hooks/session-start.sh`](.claude/hooks/session-start.sh), runs
+[`tools/cloud-setup.sh`](tools/cloud-setup.sh) in a Claude Code cloud session only
+(`CLAUDE_CODE_REMOTE`): it installs cargo-heli, cargo-gamma, cargo-nextest, typos, taplo, lychee,
+cargo-deny, actionlint and jq at the versions CI pins, so `tools/preflight.sh` and the `checks`
+job's steps run there. A cloud session reaches crates.io but not GitHub release downloads, so the
+first session of an environment builds them from source for several minutes; later ones find them
+installed.
+
 ## Delegating
 
 The session keeps what needs the whole picture: the decomposition, the design decisions and the

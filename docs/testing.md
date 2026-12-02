@@ -621,7 +621,7 @@ over a whole crate takes minutes rather than a rebuild per mutant.
 floor, and skipping the nested-cargo tests).
 
 ```bash
-cargo binstall cargo-gamma      # or: cargo install cargo-gamma --locked
+tools/cloud-setup.sh            # the pinned cargo-gamma, with the other tools the checks run
 cargo gamma run -p flui-painting --file crates/flui-painting/src/styling/color.rs
 cargo gamma run -p flui-foundation # a whole crate
 # Let another crate's tests judge the mutants too (a crate that depends on it). Naming one
