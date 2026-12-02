@@ -383,7 +383,7 @@ pub(crate) fn readback_rgba(
     });
 
     let mut encoder = crate::frame::encoder::FrameEncoder::new(
-        &device,
+        device,
         Some("FLUI Headless Capture Readback Encoder"),
     );
     encoder.copy_texture_to_buffer(

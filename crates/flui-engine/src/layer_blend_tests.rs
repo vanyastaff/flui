@@ -210,7 +210,7 @@ mod gpu_tests {
         let mut painter = build_painter(Arc::clone(device), Arc::clone(queue));
         scene(&mut painter);
         let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(&device, Some("Layer Region Test Encoder"));
+            crate::frame::encoder::FrameEncoder::new(device, Some("Layer Region Test Encoder"));
         painter
             .render(
                 RenderTarget::sampleable(&surface_view, &surface_texture),

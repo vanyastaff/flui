@@ -681,7 +681,7 @@ fn render_direct(
         wgpu::TextureFormat::Rgba8Unorm,
     );
     crate::test_support::clear_target(painter.device(), painter.queue(), &view, wgpu::Color::WHITE);
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&painter.device(), None);
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(painter.device(), None);
     painter
         .render_to_texture(&texture, &mut encoder)
         .expect("foreground crop encodes");

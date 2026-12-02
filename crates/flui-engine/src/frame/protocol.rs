@@ -515,7 +515,7 @@ impl FrameProtocol {
         let _submission_scope = domain.begin_frame_scope()?;
         let steps = FrameCleanup(steps);
         let mut encoder = crate::frame::encoder::FrameEncoder::new(
-            &domain.device(),
+            domain.device(),
             Some("FLUI Complete Frame Encoder"),
         );
         // The frame's first timestamp precedes its clear, so the time covers

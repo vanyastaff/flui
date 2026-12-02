@@ -142,7 +142,7 @@ pub(crate) fn clear_target(
     color: wgpu::Color,
 ) {
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(&device, Some("test_support clear encoder"));
+        crate::frame::encoder::FrameEncoder::new(device, Some("test_support clear encoder"));
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("test_support clear pass"),
@@ -204,7 +204,7 @@ pub(crate) fn readback_texels(
     });
 
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(&device, Some("test_support readback encoder"));
+        crate::frame::encoder::FrameEncoder::new(device, Some("test_support readback encoder"));
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,

@@ -81,7 +81,7 @@ impl RetainedTarget {
         format: wgpu::TextureFormat,
         partial: bool,
     ) -> EngineResult<CandidateTarget> {
-        let mut encoder = crate::frame::encoder::FrameEncoder::new(&domain.device(), None);
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
         let candidate = self.begin_encoded(domain, size, format, partial, &mut encoder)?;
         if partial {
             domain

@@ -149,7 +149,7 @@ fn submit_frame(
     queue: &wgpu::Queue,
     view: &wgpu::TextureView,
 ) {
-    let mut enc = flui_engine::FrameEncoder::new(&device, Some("text-bench-frame"));
+    let mut enc = flui_engine::FrameEncoder::new(device, Some("text-bench-frame"));
     let result = painter.render_to_view(view, &mut enc);
     queue.submit([enc.finish()]);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());

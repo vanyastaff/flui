@@ -519,7 +519,7 @@ fn render_to_rgba(
         (size, size),
     );
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("readback clear"),

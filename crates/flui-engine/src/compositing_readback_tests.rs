@@ -162,7 +162,7 @@ fn readback_rgba_pixel(
         mapped_at_creation: false,
     });
 
-    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some("Readback Encoder"));
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(device, Some("Readback Encoder"));
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -233,7 +233,7 @@ fn clear_texture(
     color: wgpu::Color,
 ) {
     let mut encoder =
-        crate::frame::encoder::FrameEncoder::new(&device, Some("Follower Test Clear Encoder"));
+        crate::frame::encoder::FrameEncoder::new(device, Some("Follower Test Clear Encoder"));
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Follower Test Clear Pass"),

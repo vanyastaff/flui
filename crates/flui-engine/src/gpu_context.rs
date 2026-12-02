@@ -1135,7 +1135,7 @@ impl GpuContext {
                 };
                 painter.settle_recording_cache();
                 let mut encoder = crate::frame::encoder::FrameEncoder::new(
-                    &domain.device(),
+                    domain.device(),
                     Some("FLUI Slot Render Encoder"),
                 );
                 // The frame's first timestamp precedes its clear (ADR-0388).
