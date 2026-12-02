@@ -16,6 +16,8 @@ macro_rules! shows {
 
 mod flex;
 mod layout;
+mod stack;
+mod wrap;
 
 pub(super) const SECTION: Section = Section {
     catalog: Catalog::Widgets,
@@ -27,6 +29,14 @@ pub(super) const SECTION: Section = Section {
         Family {
             title: "Flex",
             pages: flex::PAGES,
+        },
+        Family {
+            title: "Stack",
+            pages: stack::PAGES,
+        },
+        Family {
+            title: "Wrap",
+            pages: wrap::PAGES,
         },
     ],
 };

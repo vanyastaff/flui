@@ -43,6 +43,11 @@ pub(crate) mod stage {
         SizedBox::new(width, height).child(ColoredBox::new(color))
     }
 
+    /// `child` at its own size, at the left of the page.
+    pub(crate) fn left(child: impl IntoView) -> BoxedView {
+        Align::new(Alignment::CENTER_LEFT).child(child).boxed()
+    }
+
     /// The box a story is about, 48 by 48.
     pub(crate) fn subject() -> SizedBox {
         tile(swatch::SUBJECT, 48.0, 48.0)

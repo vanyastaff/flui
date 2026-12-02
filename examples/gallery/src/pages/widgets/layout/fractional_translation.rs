@@ -1,0 +1,23 @@
+use flui::prelude::*;
+
+use crate::page::{Page, Story};
+use crate::pages::{stage, swatch};
+
+pub(super) const PAGE: Page = Page {
+    slug: "fractional-translation",
+    title: "FractionalTranslation",
+    summary: "Paints its child moved by a fraction of the child's own size.",
+    shows: shows![FractionalTranslation],
+    stories: &[Story {
+        name: "Half its width to the right, a quarter of its height down",
+        build: || {
+            stage::ground(
+                120.0,
+                Center::new().child(
+                    ColoredBox::new(swatch::OTHER)
+                        .child(FractionalTranslation::new(0.5, 0.25).child(stage::subject())),
+                ),
+            )
+        },
+    }],
+};
