@@ -203,7 +203,7 @@ fn run_session(
     let root = std::env::current_dir().context("failed to resolve application directory")?;
     // A `[platforms]` table FLUI cannot honour is refused before anything is
     // built, whichever loop the run then takes.
-    crate::config::project_floors(&root)?;
+    let floors = crate::config::project_floors(&root)?;
     let host = crate::build::DesktopBuilder::detect_host_target(&root)?;
     let build = desktop_build(&selected, release, agent.as_ref());
     require_one_instance(&root, &host, &selected.built_package(), &build.features)?;
@@ -229,7 +229,7 @@ fn run_session(
     let (agent, build_report) = overlay_session(agent, build_overlay)?;
     if let Some((image_project, plan)) = images {
         ui::success("Hot reload enabled (the library reloads as an image)")?;
-        let floor_env = crate::config::project_floors(&root)?.host_cargo_env();
+        let floor_env = floors.host_cargo_env();
         let mut strategy = image_session::ImageSession::new(
             image_project,
             plan,
