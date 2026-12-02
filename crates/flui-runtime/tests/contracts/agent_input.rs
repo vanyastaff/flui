@@ -490,13 +490,15 @@ fn input_the_window_cannot_play_as_asked_is_refused_whole() {
 
 /// A sequence that fails part of the way through stops there: the error says how many of its
 /// ticks went out in full, and says so even when none did but an input of the failing tick had
-/// already reached the window. A contact that goes down before it has moved fails so, and so
-/// does a trackpad step with no gesture begun, which only the held input knows as the step is
-/// played. A failure with nothing of the sequence sent carries no effect.
+/// already reached the window, which the window then has. A contact that goes down before it has
+/// moved fails so, and so does a trackpad step with no gesture begun, which only the held input
+/// knows as the step is played. A failure with nothing of the sequence sent carries no effect,
+/// a step of the failing tick that made no event included.
 ///
 /// Fails if a step the window cannot play is refused before the ticks ahead of it play, answers
 /// without the count of the ticks that went out, answers as if nothing had happened after a key
-/// of the same tick went down, or claims an effect when nothing was sent.
+/// of the same tick went down, drops that key before the window has it, or claims an effect when
+/// nothing was sent.
 #[test]
 fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
     let (mut host, _agent, window, _seen) = shown();
@@ -509,22 +511,40 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
             actions,
         }
     };
-    // Each case: its sources, and the ticks sent of the ticks it has, or none for no effect.
+    // Each case: its sources, the ticks sent of the ticks it has, or none for no effect, and
+    // what the window was delivered.
     let cases = [
         (
             "a contact that presses before it has moved anywhere, at the second tick",
             vec![pointer(vec![pause(0), down(), up()])],
             Some((1, 3)),
+            vec![],
         ),
         (
             "a pinch with no gesture begun, at the second tick",
             vec![lone_pinch(vec![TrackpadAction::Pause { duration_ms: 0 }])],
             Some((1, 2)),
+            vec![],
         ),
         (
             "a pinch with no gesture begun, at the first tick with nothing ahead of it",
             vec![lone_pinch(Vec::new())],
             None,
+            vec![],
+        ),
+        (
+            "a pinch with no gesture begun, in the first tick after a finger lifted a button that \
+             was up, which sends nothing",
+            vec![
+                InputSource::Pointer {
+                    id: "lifted".to_owned(),
+                    device: PointerDevice::Touch,
+                    actions: vec![up()],
+                },
+                lone_pinch(Vec::new()),
+            ],
+            None,
+            vec![],
         ),
         (
             "a pinch with no gesture begun, in the first tick after a key of that tick went down",
@@ -538,9 +558,13 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
                 lone_pinch(Vec::new()),
             ],
             Some((0, 1)),
+            vec![InputKind::KeyDown],
         ),
     ];
-    for (case, sources, partial) in cases {
+    for (case, sources, partial, delivered) in cases {
+        let from = read_journal(&mut host, &window, None, None)
+            .span
+            .map(|span| span.to);
         let mut failing = inject(&lease, sources);
         let failed = answered(&mut host, &mut failing, 10).0.expect_err(case);
         assert_eq!(
@@ -561,6 +585,16 @@ fn an_injection_that_fails_part_of_the_way_says_how_far_it_got() {
             )
         });
         assert_eq!(effect, expected, "{case}: {failed:?}");
+        let journal = read_journal(&mut host, &window, from, None);
+        assert_eq!(
+            journal
+                .entries
+                .iter()
+                .map(|entry| entry.kind)
+                .collect::<Vec<InputKind>>(),
+            delivered,
+            "{case}: {journal:?}"
+        );
     }
     // The key the last case sent is held, which its partial effect is there to say.
     let mut released = release(&lease);
@@ -666,6 +700,180 @@ fn a_trackpad_source_named_as_a_held_contact_is_refused() {
         .0
         .expect("the release runs");
     assert_eq!(counts(&released), (1, 0, 0), "{released:?}");
+}
+
+/// A source keeps the kind of pointer it was first used as for every input that names it: a
+/// touch contact the lease holds, named again as a mouse, is refused whether the mouse would
+/// press, lift, move or cancel, and so is a wheel of that name, and the contact stays held.
+///
+/// Fails if any of those inputs plays on the contact's pointer, or takes the contact away.
+#[test]
+fn a_contact_named_again_as_another_kind_of_pointer_is_refused() {
+    let (mut host, _agent, window, seen) = shown();
+    let lease = window.input_lease().expect("leased");
+    let mut press = inject(&lease, vec![pointer(vec![to(50.0, 50.0), down()])]);
+    answered(&mut host, &mut press, 10)
+        .0
+        .expect("the press plays");
+    let mouse = |actions: Vec<PointerAction>| InputSource::Pointer {
+        id: "finger".to_owned(),
+        device: PointerDevice::Mouse,
+        actions,
+    };
+    let cases = [
+        ("a press", mouse(vec![down()])),
+        ("a lift", mouse(vec![up()])),
+        ("a move", mouse(vec![to(60.0, 60.0)])),
+        ("a cancel", mouse(vec![PointerAction::Cancel])),
+        ("a scroll", wheel("finger", vec![scroll(4.0, None)])),
+    ];
+    for (case, source) in cases {
+        let mut refused = inject(&lease, vec![source]);
+        let refused = answered(&mut host, &mut refused, 10).0.expect_err(case);
+        assert!(
+            refused.message.contains("keeps the kind of pointer"),
+            "{case}: {refused:?}"
+        );
+    }
+    assert_eq!(
+        *seen.lock(),
+        ["down"],
+        "nothing reached the contact's pointer"
+    );
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!(
+        counts(&released),
+        (1, 0, 0),
+        "the contact is still held: {released:?}"
+    );
+}
+
+/// A refused input hands out no pointer id: the source a refused press named for the first time
+/// takes none, so the next new source's contact has the id after the last one the window saw.
+///
+/// Fails if the refused source keeps the id it was handed.
+#[test]
+fn an_input_that_is_refused_takes_no_pointer_id() {
+    use flui_interaction::events::PointerEventExt;
+
+    let ids: Arc<Mutex<Vec<u64>>> = Arc::default();
+    let heard = Arc::clone(&ids);
+    let (mut host, _agent, window) = opened(
+        &Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_down(
+                move |_: &mut flui_view::EventContext<'_>,
+                      dispatch: flui_interaction::pointer::PointerDispatch<'_>| {
+                    heard
+                        .lock()
+                        .extend(dispatch.global.pointer_id().map(|id| u64::from(id.get())));
+                },
+            )
+            .child(SizedBox::new(200.0, 200.0)),
+    );
+    let lease = window.input_lease().expect("leased");
+    let touch = |id: &str, actions: Vec<PointerAction>| InputSource::Pointer {
+        id: id.to_owned(),
+        device: PointerDevice::Touch,
+        actions,
+    };
+    let mut first = inject(
+        &lease,
+        vec![touch("one", vec![to(50.0, 50.0), down(), up()])],
+    );
+    answered(&mut host, &mut first, 10)
+        .0
+        .expect("the first contact plays");
+    let mut refused = inject(&lease, vec![touch("two", vec![down()])]);
+    answered(&mut host, &mut refused, 10)
+        .0
+        .expect_err("a press before any move");
+    let mut next = inject(
+        &lease,
+        vec![touch("three", vec![to(50.0, 50.0), down(), up()])],
+    );
+    answered(&mut host, &mut next, 10)
+        .0
+        .expect("the next contact plays");
+    let ids = ids.lock().clone();
+    let [one, three] = ids[..] else {
+        panic!("two presses heard, not {ids:?}");
+    };
+    assert_eq!(three, one + 1, "the refused source took no id");
+}
+
+/// A second button on a pointer already down changes its buttons: the window hears a button
+/// change, which a listener takes as a move of that pointer, not a second press. The pointer did
+/// not go down again, so a release still lets go first the pointer that went down last.
+///
+/// Fails if a second button is sent as a press, or moves its pointer to the end of the order a
+/// release walks back.
+#[test]
+fn a_second_button_changes_the_buttons_of_a_pressed_pointer_and_keeps_its_place() {
+    use flui_widgets::Row;
+
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let listening = |name: &'static str| {
+        let log = |what: &'static str| {
+            let seen = Arc::clone(&seen);
+            move |_: &mut flui_view::EventContext<'_>,
+                  _: flui_interaction::pointer::PointerDispatch<'_>| {
+                seen.lock().push(format!("{name} {what}"));
+            }
+        };
+        Listener::new()
+            .behavior(HitTestBehavior::Opaque)
+            .on_pointer_down(log("down"))
+            .on_pointer_move(log("move"))
+            .on_pointer_cancel(log("cancel"))
+            .child(SizedBox::new(100.0, 200.0))
+    };
+    let (mut host, _agent, window) = opened(&Row::new((listening("left"), listening("right"))));
+    let lease = window.input_lease().expect("leased");
+    let take = || -> Vec<String> { seen.lock().drain(..).collect() };
+    let mouse = |id: &str, actions: Vec<PointerAction>| InputSource::Pointer {
+        id: id.to_owned(),
+        device: PointerDevice::Mouse,
+        actions,
+    };
+    let mut pressed = inject(
+        &lease,
+        vec![
+            mouse("left", vec![to(50.0, 100.0), down()]),
+            mouse("right", vec![to(150.0, 100.0), pause(0), down()]),
+        ],
+    );
+    answered(&mut host, &mut pressed, 10)
+        .0
+        .expect("both pointers go down, the left one first");
+    take();
+    let mut second = inject(
+        &lease,
+        vec![mouse(
+            "left",
+            vec![PointerAction::Down {
+                button: PointerButton::Secondary,
+                pressure: None,
+            }],
+        )],
+    );
+    answered(&mut host, &mut second, 10)
+        .0
+        .expect("a second button on the left pointer");
+    assert_eq!(take(), ["left move"], "a button change, not a press");
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!(counts(&released), (2, 0, 0), "{released:?}");
+    assert_eq!(
+        take(),
+        ["right cancel", "left cancel"],
+        "the pointer that went down last is let go first"
+    );
 }
 
 /// A release takes back the scroll or trackpad gesture under way, then lets go the latest
@@ -908,14 +1116,17 @@ fn assert_one_gesture_at_a_time(refused: &ErrorObject, sent: u32, total: u32, ca
 
 /// The agent's device is one for a window, whichever lease plays it. While a scroll gesture one
 /// lease opened is under way, another source's scroll fails at its tick with the device's
-/// reason, through the same lease and through a second one, and the gesture goes on. A contact
-/// the second lease lets go is cancelled, which withdraws the device's scroll in the window, so
-/// the gesture is taken back ahead of that cancel though the first lease began it; the second
+/// reason, through the same lease and through a second one, and the gesture goes on. A lease
+/// that presses nothing lets go of nothing the window withdraws, so its release leaves the
+/// gesture under way. A contact the second lease lets go is cancelled, which withdraws the
+/// device's scroll in the window, so the gesture is taken back ahead of that cancel though the
+/// first lease began it, and the pointer that lease only moved does not stop that; the second
 /// lease's release counts no gesture, and the first's then finds none.
 ///
 /// Fails if each lease keeps the rule for its own sources: a second lease's scroll would
 /// replace the first's latch in the window with nothing said, and its cancel would leave the
-/// first lease counting a gesture the window withdrew.
+/// first lease counting a gesture the window withdrew. Fails too if any release takes the
+/// gesture back, or only one whose every pointer is pressed.
 #[test]
 fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
     use flui_protocol::input::{ScrollPhase, WheelAction};
@@ -958,6 +1169,11 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
         vec![
             pointer(vec![to(50.0, 50.0), down(), pause(0)]),
             wheel("wheel", vec![still(), still(), scroll(4.0, None)]),
+            InputSource::Pointer {
+                id: "hover".to_owned(),
+                device: PointerDevice::Mouse,
+                actions: vec![to(150.0, 150.0)],
+            },
         ],
     );
     let refused = answered(&mut host, &mut other_lease, 10)
@@ -977,6 +1193,29 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
         .0
         .expect("the source that began the gesture goes on with it");
     assert_eq!(take(), ["scroll Some(Changed) by 2"]);
+
+    let idle = window.input_lease().expect("leased");
+    let mut hovered = inject(
+        &idle,
+        vec![InputSource::Pointer {
+            id: "idle".to_owned(),
+            device: PointerDevice::Mouse,
+            actions: vec![to(120.0, 120.0)],
+        }],
+    );
+    answered(&mut host, &mut hovered, 10)
+        .0
+        .expect("a pointer that only moves");
+    let mut released = release(&idle);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("a lease that pressed nothing releases");
+    assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
+    assert_eq!(
+        take(),
+        [] as [&str; 0],
+        "a lease that presses nothing leaves the device's gesture under way"
+    );
 
     let mut released = release(&second);
     let released = answered(&mut host, &mut released, 4)
@@ -999,6 +1238,61 @@ fn the_agents_device_carries_one_gesture_across_the_leases_of_a_window() {
         .expect("the first lease releases");
     assert_eq!(counts(&released), (0, 0, 0), "{released:?}");
     assert_eq!(take(), [] as [&str; 0], "nothing is cancelled twice");
+}
+
+/// A scroll with no phase from the source whose gesture is under way moves where that gesture
+/// is: the release cancels the gesture where its pointer last scrolled.
+///
+/// Fails if the gesture keeps the point it began at.
+#[test]
+fn a_gesture_taken_back_is_cancelled_where_its_pointer_last_scrolled() {
+    use flui_protocol::input::{ScrollPhase, ScrollPrecision, ScrollUnit, WheelAction};
+
+    let (mut host, _agent, window, _seen) = scrolls_shown();
+    let lease = window.input_lease().expect("leased");
+    let at = |x: f64, y: f64, delta_y: f64, phase: Option<ScrollPhase>| WheelAction::Scroll {
+        at: LogicalPoint::new(x, y),
+        delta_x: 0.0,
+        delta_y,
+        unit: ScrollUnit::Pixel,
+        precision: ScrollPrecision::Precise,
+        phase,
+    };
+    let mut began = inject(
+        &lease,
+        vec![wheel(
+            "wheel",
+            vec![at(100.0, 100.0, 0.0, Some(ScrollPhase::Began))],
+        )],
+    );
+    answered(&mut host, &mut began, 10)
+        .0
+        .expect("the gesture is left under way");
+    let mut moved = inject(
+        &lease,
+        vec![wheel("wheel", vec![at(40.0, 60.0, 4.0, None)])],
+    );
+    answered(&mut host, &mut moved, 10)
+        .0
+        .expect("its source scrolls elsewhere with no phase");
+    let from = read_journal(&mut host, &window, None, None)
+        .span
+        .map(|span| span.to);
+    let mut released = release(&lease);
+    let released = answered(&mut host, &mut released, 4)
+        .0
+        .expect("the release runs");
+    assert_eq!(counts(&released), (0, 1, 0), "{released:?}");
+    let journal = read_journal(&mut host, &window, from, None);
+    assert_eq!(
+        journal
+            .entries
+            .iter()
+            .map(|entry| (entry.kind, entry.at.map(|at| (at.x, at.y))))
+            .collect::<Vec<_>>(),
+        [(InputKind::Scroll, Some((40.0, 60.0)))],
+        "{journal:?}"
+    );
 }
 
 /// The gesture under way is the device's side of it and outlasts the window's own record. A

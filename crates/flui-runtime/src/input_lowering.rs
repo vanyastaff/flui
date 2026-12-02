@@ -754,15 +754,15 @@ impl AgentDevice {
 
     /// The platform takes back the gesture under way, stamped `time`: each stream the window
     /// was told of is cancelled, into `out`, a trackpad gesture's pan-zoom and phased scroll or
-    /// the scroll gesture a wheel's phase opened. Whether one was under way.
-    pub(crate) fn take_back(&mut self, time: EventTime, out: &mut impl Events) -> bool {
+    /// the scroll gesture a wheel's phase opened. Nothing when none is under way.
+    pub(crate) fn take_back(&mut self, time: EventTime, out: &mut impl Events) {
         let Some(UnderWay {
             pointer,
             at,
             streams,
         }) = self.under_way.take()
         else {
-            return false;
+            return;
         };
         let still = ScrollDelta::zero(ScrollUnit::Pixels);
         match streams {
@@ -795,7 +795,6 @@ impl AgentDevice {
                 )));
             }
         }
-        true
     }
 
     /// A wheel's scroll of `pointer` at `at` with `phase`, after its event was made: a phase
