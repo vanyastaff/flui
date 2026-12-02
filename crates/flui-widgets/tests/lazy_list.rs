@@ -1,8 +1,8 @@
 //! Integration tests for the lazy-sliver backend.
 //!
 //! Exercises the correctness paths the single-node `LeafBox` harness misses.
-//! Each test drives frames of a UI runtime through the scenario `Tester`; a frame calls
-//! `service_child_requests` after `run_frame`.
+//! Every test but the pass-budget one below drives frames of a UI runtime through the scenario
+//! `Tester`; a frame calls `service_child_requests` after `run_frame`.
 //!
 //! # Frame sequence (per frame)
 //!
@@ -18,9 +18,9 @@
 //! test makes settles in the frame that presents it.
 //!
 //! `lazy_list_view_builder_exhausted_pass_budget_defers_the_rest_to_the_next_frame` stays on the
-
 //! widget harness: it sets the build owner's lazy-band pass budget and reads an unlaid item's
 //! size, which the Tester does not expose (the `Harness` entry of `docs/gaps.md`).
+
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;

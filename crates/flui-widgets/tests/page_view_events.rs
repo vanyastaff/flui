@@ -41,8 +41,16 @@ fn page_view(controller: &PageController) -> PageView {
     PageView::new(pager_alternatives(), pages()).controller(controller.clone())
 }
 
+/// The probe under a page-sized fixture. Handing the same shape to
+/// `replace_root` rebuilds the mounted tree in place, so the probe's state and
+/// the page view under it survive; a root of another type would replace the
+/// tree and dispose them.
+fn root(probe: &SignalProbe) -> Constrain {
+    Constrain::tight(Size::new(PAGE, PAGE)).child(probe.view())
+}
+
 fn mounted(probe: &SignalProbe) -> Tester {
-    Tester::mount(Constrain::tight(Size::new(PAGE, PAGE)).child(probe.view()))
+    Tester::mount(root(probe))
 }
 
 #[test]
@@ -98,6 +106,7 @@ fn page_changes_in_one_frame_are_delivered_in_order() {
 
     assert_eq!(*delivered.borrow(), [1, 2], "both pages, in order");
     assert_eq!(probe.value(), Ok(12), "each wrote through its own ctx");
+    t.finish();
 }
 
 /// Counts its drops, so a test can see when a callback's captures go.
@@ -141,7 +150,7 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
 
     controller.jump_to_page(2);
     show.set(false);
-    t.replace_root(probe.view());
+    t.replace_root(root(&probe));
     t.pump();
 
     assert_eq!(
@@ -162,10 +171,6 @@ fn a_page_view_unmounted_before_it_rebuilds_drops_its_recorded_change() {
 /// it (queueing the page), then the list's layout evicts it. `finalize_tree`
 /// drops the state before the post-frame lane runs, and the queued entry
 /// holds only a weak reference to the delivery target.
-///
-/// The test stays green when the queued entry holds the state strongly, so it pins that
-/// nothing reaches the callback and its captures are gone after the frame, not the weak
-/// reference itself.
 #[test]
 fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
     const ITEMS: usize = 20;
@@ -212,7 +217,7 @@ fn a_page_view_unmounted_after_queueing_a_change_delivers_nothing() {
     // layout then evicts it.
     controller.jump_to_page(2);
     offset.set(PAGE * 10.0);
-    let ((), log) = flui_testing::log_capture::capture(|| t.replace_root(probe.view()));
+    let ((), log) = flui_testing::log_capture::capture(|| t.replace_root(root(&probe)));
     t.pump();
 
     assert!(
@@ -251,7 +256,7 @@ fn the_latest_callback_receives_a_queued_page_change() {
 
     controller.jump_to_page(2);
     generation.set(2);
-    t.replace_root(probe.view());
+    t.replace_root(root(&probe));
     t.pump();
     assert_eq!(
         probe.value(),

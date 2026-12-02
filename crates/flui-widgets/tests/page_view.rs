@@ -9,8 +9,7 @@
 //! whether a key was handled and where the focus went,
 //! `assistive_technology_is_offered_only_the_turns_the_page_can_make` and
 //! `a_turn_withdrawn_from_the_offer_is_refused_to_an_agent_too` read and send
-//! a node's custom actions, and `a_page_view_settles_onto_its_page_through_the_channel`
-//! observes the scroll position at the instant a nested-scroll probe hears the release.
+//! a node's custom actions.
 
 use std::time::Duration;
 
@@ -159,7 +158,7 @@ fn a_release_settles_on_a_page() {
 }
 
 /// The pager's drag is axial: a drag along its axis turns the page, one
-/// across drag.
+/// across it never moves the pager, for either axis and device.
 #[test]
 fn a_drag_across_the_axis_does_not_turn_the_page() {
     let horizontal = (at(280.0, 150.0), at(80.0, 150.0));
@@ -207,9 +206,7 @@ fn a_drag_across_the_axis_does_not_turn_the_page() {
 /// A pager is a leaf of the nested scroll channel and its page snap settles
 /// through it: a connection above it hears the drag's steps, the release,
 /// then the settle onto the page as the same sequence's `SideEffect` steps,
-/// and the end once the page is reached. It stays on the harness: it reads the
-/// scroll position at the instant the probe hears the release, which the
-/// Tester does not give (`docs/gaps.md`).
+/// and the end once the page is reached.
 #[test]
 fn a_page_view_settles_onto_its_page_through_the_channel() {
     use std::cell::Cell;
