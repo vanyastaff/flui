@@ -681,9 +681,7 @@ fn render_direct(
         wgpu::TextureFormat::Rgba8Unorm,
     );
     crate::test_support::clear_target(painter.device(), painter.queue(), &view, wgpu::Color::WHITE);
-    let mut encoder = painter
-        .device()
-        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&painter.device(), None);
     painter
         .render_to_texture(&texture, &mut encoder)
         .expect("foreground crop encodes");
@@ -964,8 +962,7 @@ fn foreground_filter_invalid_parameters_refuse_and_recover() {
                     32,
                     wgpu::TextureFormat::Rgba8Unorm,
                 );
-                let mut encoder =
-                    device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
                 let error = painter
                     .render_to_texture(&texture, &mut encoder)
                     .expect_err("invalid direct filter must be refused");
@@ -1053,8 +1050,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
                 32,
                 wgpu::TextureFormat::Rgba8Unorm,
             );
-            let mut encoder =
-                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
             let result = painter.render_to_texture(&texture, &mut encoder);
             painter.finish_frame();
             assert!(
@@ -1120,7 +1116,7 @@ fn foreground_filter_prepared_quota_refusal_keeps_next_frame_deliverable() {
         32,
         wgpu::TextureFormat::Rgba8Unorm,
     );
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     let result = normal.render_to_texture(&texture, &mut encoder);
     normal.finish_frame();
     assert!(

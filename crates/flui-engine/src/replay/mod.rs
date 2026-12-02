@@ -376,7 +376,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         glyphs: &TextAtlas,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
     ) -> EngineResult<()> {
         // A new encoder must enroll its own completion-owned prepared costs.

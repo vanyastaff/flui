@@ -67,7 +67,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<PooledTexture> {
         resources.admit_foreground_filter(
             op.fb_dim,
@@ -150,7 +150,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<PooledTexture> {
         let (vp_w, vp_h) = viewport_size;
         if self.filter_attachment_depth != 0 {
@@ -325,7 +325,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<PooledTexture> {
         let (vp_w, vp_h) = viewport_size;
         if self.filter_attachment_depth != 0 {
@@ -670,7 +670,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         main_target: RenderTarget<'_>,
     ) -> EngineResult<()> {
         // Zero-size viewports produce no visible pixels; skip GPU work entirely.
@@ -809,7 +809,7 @@ fn fold_layer_filter_chain(
     pipelines: &mut crate::pipelines::set::PipelineSet,
     resources: &mut crate::resources::GpuResources,
     device: &std::sync::Arc<wgpu::Device>,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
     if filters.is_empty() {
         return input_tex;
@@ -911,7 +911,7 @@ pub(crate) fn apply_image_filter_passes(
     pipelines: &mut PipelineSet,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
-    encoder: &mut wgpu::CommandEncoder,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> EngineResult<PooledTexture> {
     // Each pass consumes the preceding intermediate support, not the original
     // source bounds. The working frame is the bounded backwards dependency.

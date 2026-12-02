@@ -1134,16 +1134,14 @@ impl GpuContext {
                     crate::layers::walk::record_scene(scene, None, reads, &mut backend)?
                 };
                 painter.settle_recording_cache();
-                let mut encoder =
-                    domain
-                        .device()
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("FLUI Slot Render Encoder"),
-                        });
+                let mut encoder = crate::frame::encoder::FrameEncoder::new(
+                    &domain.device(),
+                    Some("FLUI Slot Render Encoder"),
+                );
                 // The frame's first timestamp precedes its clear (ADR-0388).
                 let timed = timer
                     .as_mut()
-                    .and_then(|(timer, epoch)| timer.begin(&mut encoder, *epoch));
+                    .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
                 // The clear goes in the frame's own encoder, so a frame that
                 // fails or unwinds before its submission leaves the slot's
                 // committed image in place (ADR-0100).
@@ -1151,18 +1149,19 @@ impl GpuContext {
                 crate::headless::record_background_clear(&mut encoder, &view);
                 painter.render_to_texture(&texture, &mut encoder)?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
-                    timer.end(&mut encoder, timed);
+                    timer.end(encoder.untallied(), timed);
                 }
                 #[cfg(test)]
                 assert!(
                     !panics,
                     "injected panic between a slot's encoding and its submission"
                 );
+                let gpu = encoder.work();
                 painter.submit_encoder(encoder)?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.submitted(timed);
                 }
-                Ok::<_, EngineError>(counters)
+                Ok::<_, EngineError>(crate::frame::protocol::RasterCounters { gpu, ..counters })
             })();
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.

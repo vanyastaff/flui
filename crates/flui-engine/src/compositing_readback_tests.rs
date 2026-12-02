@@ -102,7 +102,7 @@ fn sdr_surface_selection_painter_readback_preserves_swatches_and_blending() {
                 &Paint::fill(*color),
             );
         }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         painter
             .render_to_view(&view, &mut encoder)
             .expect("paint swatches");
@@ -162,9 +162,7 @@ fn readback_rgba_pixel(
         mapped_at_creation: false,
     });
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Readback Encoder"),
-    });
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, Some("Readback Encoder"));
     encoder.copy_texture_to_buffer(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -234,9 +232,8 @@ fn clear_texture(
     view: &wgpu::TextureView,
     color: wgpu::Color,
 ) {
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Follower Test Clear Encoder"),
-    });
+    let mut encoder =
+        crate::frame::encoder::FrameEncoder::new(&device, Some("Follower Test Clear Encoder"));
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Follower Test Clear Pass"),
@@ -357,9 +354,8 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     .expect("layer tree records");
     drop(backend);
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("Follower GPU Test Render Encoder"),
-    });
+    let mut encoder =
+        crate::frame::encoder::FrameEncoder::new(&device, Some("Follower GPU Test Render Encoder"));
     let render_target = RenderTarget::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
@@ -466,9 +462,10 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
     .expect("layer tree records");
     drop(backend);
 
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("ShaderMask Root GPU Test Render Encoder"),
-    });
+    let mut encoder = crate::frame::encoder::FrameEncoder::new(
+        &device,
+        Some("ShaderMask Root GPU Test Render Encoder"),
+    );
     let render_target = RenderTarget::sampleable(&render_view, &render_texture);
     painter
         .render(render_target, &mut encoder)
@@ -667,9 +664,8 @@ fn optimized_fxc_tessellated_clip_readback() {
                 crate::record::cache::CacheReads::On,
             )
             .expect("optimized FXC scene records through the window frame path");
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("optimized FXC clip encoder"),
-        });
+        let mut encoder =
+            crate::frame::encoder::FrameEncoder::new(&device, Some("optimized FXC clip encoder"));
         painter
             .render_to_texture(&target, &mut encoder)
             .expect("optimized FXC scene encodes");

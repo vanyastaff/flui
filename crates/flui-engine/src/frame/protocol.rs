@@ -52,6 +52,10 @@ pub(crate) struct RasterCounters {
     /// The bytes the cache held once the frame's recording settled: a level,
     /// not a count, so adding two counts keeps the larger.
     pub(crate) recording_cache_bytes: u64,
+    /// What the frame's encoding asked of the GPU: passes, pipeline and bind
+    /// group binds, draws and copies, the clear and a retained frame's blit
+    /// included.
+    pub(crate) gpu: crate::frame::encoder::GpuWork,
 }
 
 impl std::ops::AddAssign for RasterCounters {
@@ -67,6 +71,7 @@ impl std::ops::AddAssign for RasterCounters {
             .recording_cache_evictions
             .saturating_add(rhs.recording_cache_evictions);
         self.recording_cache_bytes = self.recording_cache_bytes.max(rhs.recording_cache_bytes);
+        self.gpu += rhs.gpu;
     }
 }
 
@@ -163,7 +168,7 @@ pub(crate) trait FrameSteps {
     fn clear(
         &mut self,
         view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<()>;
 
     /// Records and encodes the frame's content into `(view, texture)`;
@@ -181,7 +186,7 @@ pub(crate) trait FrameSteps {
         retained: bool,
         partial: Option<&flui_layer::Region>,
         reads: crate::record::cache::CacheReads,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<RasterCounters>;
 
     /// Copies the whole retained texture onto the surface's view.
@@ -190,13 +195,13 @@ pub(crate) trait FrameSteps {
         retained: &wgpu::Texture,
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>>;
 
     /// Transfers all prepared ownership with the complete ordered frame.
     fn submit(
         &mut self,
-        encoder: wgpu::CommandEncoder,
+        encoder: crate::frame::encoder::FrameEncoder,
         permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
     ) -> EngineResult<()>;
 
@@ -509,16 +514,15 @@ impl FrameProtocol {
         self.force_full_next_frame = true;
         let _submission_scope = domain.begin_frame_scope()?;
         let steps = FrameCleanup(steps);
-        let mut encoder = domain
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("FLUI Complete Frame Encoder"),
-            });
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(
+            &domain.device(),
+            Some("FLUI Complete Frame Encoder"),
+        );
         // The frame's first timestamp precedes its clear, so the time covers
         // every pass of the frame (ADR-0388).
         let timed = timer
             .as_mut()
-            .and_then(|(timer, epoch)| timer.begin(&mut encoder, *epoch));
+            .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
         let (retained, partial) = match plan {
             FramePlan::Skip => return Ok(()),
             FramePlan::Direct => {
@@ -576,8 +580,9 @@ impl FrameProtocol {
             )?);
         }
         if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
-            timer.end(&mut encoder, timed);
+            timer.end(encoder.untallied(), timed);
         }
+        let gpu = encoder.work();
         steps.0.submit(encoder, permits)?;
         if let (Some((timer, _)), Some(timed)) = (timer, timed) {
             timer.submitted(timed);
@@ -588,7 +593,7 @@ impl FrameProtocol {
         // The frame committed: the full retry armed when it began is withdrawn.
         self.force_full_next_frame = false;
         self.damage_off = false;
-        self.counters = recorded;
+        self.counters = RasterCounters { gpu, ..recorded };
         let (evictions, bytes) = steps.0.recording_cache_counts();
         self.counters.recording_cache_evictions = evictions;
         self.counters.recording_cache_bytes = bytes;
@@ -600,6 +605,11 @@ impl FrameProtocol {
             recording_cache_hits = self.counters.recording_cache_hits,
             recording_cache_evictions = self.counters.recording_cache_evictions,
             recording_cache_bytes = self.counters.recording_cache_bytes,
+            render_passes = self.counters.gpu.render_passes,
+            pipeline_binds = self.counters.gpu.pipeline_binds,
+            bind_group_binds = self.counters.gpu.bind_group_binds,
+            draws = self.counters.gpu.draws,
+            texture_copies = self.counters.gpu.texture_copies,
             "frame submitted"
         );
         Ok(())

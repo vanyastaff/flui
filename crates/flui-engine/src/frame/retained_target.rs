@@ -81,9 +81,7 @@ impl RetainedTarget {
         format: wgpu::TextureFormat,
         partial: bool,
     ) -> EngineResult<CandidateTarget> {
-        let mut encoder = domain
-            .device()
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = crate::frame::encoder::FrameEncoder::new(&domain.device(), None);
         let candidate = self.begin_encoded(domain, size, format, partial, &mut encoder)?;
         if partial {
             domain
@@ -98,7 +96,7 @@ impl RetainedTarget {
         size: (u32, u32),
         format: wgpu::TextureFormat,
         partial: bool,
-        encoder: &mut wgpu::CommandEncoder,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> EngineResult<CandidateTarget> {
         domain.poll()?;
         let limit = domain.device().limits().max_texture_dimension_2d;
