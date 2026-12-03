@@ -2,6 +2,7 @@
 
 use crate::page::{Family, Page};
 
+mod decorated_sliver;
 mod scroll_listener;
 mod sliver_clip;
 
@@ -11,4 +12,8 @@ pub(super) const FAMILY: Family = Family {
     pages: PAGES,
 };
 
-const PAGES: &[&Page] = &[&scroll_listener::PAGE, &sliver_clip::PAGE];
+const PAGES: &[&Page] = &[
+    &scroll_listener::PAGE,
+    &sliver_clip::PAGE,
+    &decorated_sliver::PAGE,
+];

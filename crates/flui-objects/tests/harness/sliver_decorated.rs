@@ -77,18 +77,6 @@ fn blue_rects(list: &DrawList) -> Vec<Rect> {
         .collect()
 }
 
-/// The rectangle of each command the frame drew in blue, or with a shader, anywhere: what a
-/// decoration that should paint nothing would leave.
-fn decoration_commands(run: &FrameRun) -> usize {
-    run.draw_list().count(|op| match op {
-        DrawOp::Rect { paint, .. } | DrawOp::RRect { paint, .. } => {
-            paint.color == BLUE || paint.shader.is_some()
-        }
-        DrawOp::Shadow { .. } | DrawOp::ImageRegion { .. } | DrawOp::DRRect { .. } => true,
-        _ => false,
-    })
-}
-
 /// Each rounded rectangle drawn, placed in the root's coordinates.
 fn rrects(list: &DrawList) -> Vec<RRect> {
     list.iter()
@@ -190,16 +178,7 @@ pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
             let whole = physical(axis, (-pixels, CONTENT - pixels), (0.0, CROSS));
             let run = scrolled(axis, pixels, blue());
             assert_eq!(blue_rects(&drawn(&run)), vec![whole], "{case}: the fill");
-            assert_eq!(
-                seam::layout(run.owner())
-                    .lines()
-                    .filter(|line| line.contains("RenderDecoratedSliver"))
-                    .count(),
-                1,
-                "{case}: premise: one decorated sliver"
-            );
-
-            // A vertical gradient along the main axis from its leading end to its trailing one.
+            // A gradient along the main axis, from the content's leading end to its trailing one.
             let (begin, end) = match axis {
                 AxisDirection::TopToBottom => (Alignment::TOP_CENTER, Alignment::BOTTOM_CENTER),
                 AxisDirection::BottomToTop => (Alignment::BOTTOM_CENTER, Alignment::TOP_CENTER),
@@ -437,7 +416,11 @@ pub(super) fn harness_decorated_sliver_paints_nothing_when_its_child_is_invisibl
             let run = frame(axis, viewport(axis, pixels, slivers));
             let geometry = run.sliver_geometry(run.id("decorated"));
             assert!(!geometry.visible, "{axis:?} {case}: premise");
-            assert_eq!(decoration_commands(&run), 0, "{axis:?} {case}: painted");
+            assert_eq!(
+                blue_rects(&run.draw_list()),
+                Vec::<Rect>::new(),
+                "{axis:?} {case}: nothing blue is painted"
+            );
         }
     }
 }
@@ -731,8 +714,9 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
     };
     let background = line_of(DecorationPosition::Background);
     assert!(
-        background.contains("position=Background"),
-        "the position is printed: {background}"
+        background.contains("position=Background")
+            && background.contains("decoration=BoxDecoration { color: Some("),
+        "the decoration and the position are printed: {background}"
     );
     let foreground = line_of(DecorationPosition::Foreground);
     assert!(

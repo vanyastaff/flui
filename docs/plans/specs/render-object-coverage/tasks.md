@@ -77,7 +77,7 @@
 | RC43 | `SliverParts` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` announces its slots on the pass and keeps none | R2 | `flui-objects`, docs | RC1 | | done |
 | RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
 | RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | done |
-| RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
+| RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | in review |
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | done |
@@ -325,8 +325,10 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `harness_decorated_sliver_over_an_unbounded_list_is_finite`,
   `harness_decorated_sliver_paints_nothing_when_its_child_is_invisible`,
   `harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice`,
-  `harness_decorated_sliver_around_a_pinned_child_follows_it`; widget test
-  `a_decorated_slivers_shadow_is_cut_by_the_viewport_clip`; RC3's readback row gains the
+  `harness_decorated_sliver_around_a_pinned_child_follows_it`,
+  `harness_decorated_sliver_paints_where_its_position_says`; widget tests
+  `a_decorated_slivers_shadow_is_cut_by_the_viewport_clip` and
+  `a_decorated_sliver_widget_configures_its_render_object`; RC3's readback rows gain the
   two-decorated-slivers case.
 - **Checks:** clippy and nextest for `flui-objects` and `flui-widgets`.
 - **Depends:** RC3 (for `MaxPaintRect`) **Size:** S

@@ -321,8 +321,9 @@ Flutter's record:
   visible slice.
 - `DecorationPosition` chooses background or foreground, as for `RenderDecoratedBox`.
 - An invisible child paints no decoration.
-- A decoration is clipped by the viewport like any other paint: a shadow that reaches outside
-  the viewport shows only when the scroll view's `clip_behavior` is `Clip::None`.
+- A decoration is clipped by the viewport like any other paint: while the content overflows the
+  viewport, a shadow that reaches outside it shows only when the scroll view's `clip_behavior` is
+  `Clip::None`. Content that fits is not clipped.
 
 Acceptance: `harness_decorated_sliver_covers_its_whole_scroll_extent`,
 `harness_decorated_sliver_over_an_unbounded_list_is_finite`,
@@ -336,7 +337,7 @@ Flutter's record:
 | Issue | Scenario | Answer |
 |-------|----------|--------|
 | #107498 | The first attempt sized the decoration from the child's paint extent, so rounded corners sat on the visible slice, and ignored overlap and the horizontal axis | **pin**: the rounded-ends row, in all four axis directions |
-| #179801, PR #179802† | A decorated sliver around a pinned header is wrong under bouncing overscroll and `reverse` | **pin**: the pinned-child row |
+| #179801, PR #179802† | A decorated sliver around a pinned header is wrong under bouncing overscroll and `reverse`. Flutter's regression tests for it (`decorated_sliver_test.dart` on master, read from the source since the thread could not be reached) wrap a `PinnedHeaderSliver` scrolled past its extent and a stretching pinned `SliverPersistentHeader` dragged into overscroll, and its paint reads `getMaxPaintRect` | **pin**: the pinned-child row, both headers, overscrolled at both ends in the four axis directions |
 | #156819 | A shadow is cut on all sides by the scroll view's hard-edge clip; closed as intended | **pin** the stated rule (fourth bullet) with the widget test |
 | #166822† | A gap of a few pixels between two decorated slivers while scrolling | **pin**: R3's readback row runs over two decorated slivers too |
 
