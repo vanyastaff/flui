@@ -1,24 +1,28 @@
 //! Rows of the headers sized by their children (`sliver/child_sized_header.rs`):
-//! `RenderPinnedHeaderSliver`, which pins at its child's extent, and
+//! `RenderPinnedHeaderSliver`, which pins at its child's extent,
 //! `RenderSliverResizingHeader`, which shrinks from a maximum to a minimum
-//! extent measured by prototype children, both writing what their layout
-//! decided to a `HeaderFrameRecord`; and the group rows over them and the
-//! pinned persistent header. The shared row of the resizing header's shown
-//! record is in `shown.rs`.
+//! extent measured by prototype children, and `RenderSliverFloatingHeader`,
+//! which returns on a scroll back, all writing what their layout decided to a
+//! `HeaderFrameRecord`; and the group rows over them and the pinned
+//! persistent header. The shared row of the resizing header's shown record is
+//! in `shown.rs`.
 
 use std::cell::Cell;
 use std::rc::Rc;
+
+use flui_animation::AnimationController;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Axis, Point, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, Single};
 use flui_objects::{
-    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderCenter, RenderColoredBox,
-    RenderConstrainedBox, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
-    RenderShrinkWrappingViewport, RenderSliverCrossAxisGroup, RenderSliverMainAxisGroup,
+    FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout,
+    HeaderPrototypes, RenderCenter, RenderColoredBox, RenderConstrainedBox,
+    RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderShrinkWrappingViewport,
+    RenderSliverCrossAxisGroup, RenderSliverFloatingHeader, RenderSliverMainAxisGroup,
     RenderSliverPinnedPersistentHeader, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderViewport,
+    RenderViewport, SnapAction, SnapCommand,
 };
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverGeometry};
 use flui_rendering::context::{
@@ -29,7 +33,7 @@ use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, TreeNode, box_node, seam, sliver_node,
 };
 use flui_rendering::traits::{RenderBox, RenderSliver};
-use flui_rendering::view::ScrollPosition;
+use flui_rendering::view::{ScrollDirection, ScrollPosition};
 use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
 use super::{RenderTestBox, labelled};
@@ -761,7 +765,18 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
         &'static str,
         (f64, f64),
     );
-    let cases: [Case; 3] = [
+    let cases: [Case; 4] = [
+        (
+            "floating header's child",
+            Box::new(move |record: &HeaderFrameRecord| {
+                sliver_node(RenderSliverFloatingHeader::new(record.clone(), None))
+                    .label("header")
+                    .child(fragile(30.0, "child", 1))
+            }),
+            "child",
+            "RenderSliverFloatingHeader",
+            (0.0, 30.0),
+        ),
         (
             "pinned header's child",
             Box::new(move |record: &HeaderFrameRecord| {
@@ -853,7 +868,17 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
         &'static str,
         (f64, f64),
     );
-    let first_cases: [FirstCase; 3] = [
+    let first_cases: [FirstCase; 4] = [
+        (
+            "floating header's child",
+            Box::new(move |record: &HeaderFrameRecord| {
+                sliver_node(RenderSliverFloatingHeader::new(record.clone(), None))
+                    .label("header")
+                    .child(fragile(30.0, "child", 0))
+            }),
+            "RenderSliverFloatingHeader",
+            (0.0, 0.0),
+        ),
         (
             "pinned header's child",
             Box::new(move |record: &HeaderFrameRecord| {
@@ -1164,18 +1189,29 @@ pub(super) fn harness_child_sized_header_reports_whether_its_last_layout_measure
         line
     };
     // A child's recoverable error reaches the header's layout as an `Err`.
-    for kind in ["RenderPinnedHeaderSliver", "RenderSliverResizingHeader"] {
+    for kind in [
+        "RenderPinnedHeaderSliver",
+        "RenderSliverResizingHeader",
+        "RenderSliverFloatingHeader",
+    ] {
         let layout = Rc::new(Cell::new(AnsweredLayout::Measures));
-        let header = if kind == "RenderPinnedHeaderSliver" {
-            sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
-                .label("header")
-                .child(AnsweredIntrinsic::node(30.0, &answer, &layout, "failing"))
-        } else {
-            resizing_over_minimum(
+        let header = match kind {
+            "RenderPinnedHeaderSliver" => {
+                sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+                    .label("header")
+                    .child(AnsweredIntrinsic::node(30.0, &answer, &layout, "failing"))
+            }
+            "RenderSliverFloatingHeader" => sliver_node(RenderSliverFloatingHeader::new(
+                HeaderFrameRecord::new(),
+                None,
+            ))
+            .label("header")
+            .child(AnsweredIntrinsic::node(30.0, &answer, &layout, "failing")),
+            _ => resizing_over_minimum(
                 axis,
                 AnsweredIntrinsic::node(20.0, &answer, &layout, "failing"),
                 &HeaderFrameRecord::new(),
-            )
+            ),
         };
         let mut run = frame(
             axis,
@@ -1870,5 +1906,454 @@ pub(super) fn harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_precedi
             );
             assert!(hits(&run, "preceding", Point::new(5.0, 39.0)), "{case}");
         }
+    }
+}
+
+// =============================================================================
+// RenderSliverFloatingHeader
+// =============================================================================
+
+/// A floating header over a child `main` long, labelled `header` and `child`,
+/// snapping with `controller` when one is given.
+fn floating(
+    axis: AxisDirection,
+    main: f64,
+    frame: &HeaderFrameRecord,
+    controller: Option<AnimationController>,
+) -> TreeNode {
+    sliver_node(RenderSliverFloatingHeader::new(frame.clone(), controller))
+        .label("header")
+        .child(leaf(axis, main, "child"))
+}
+
+/// Scrolls the viewport labelled `viewport` to `pixels` by a user scroll moving
+/// in `direction`, and runs a frame.
+fn user_scroll_to(run: &mut FrameRun, pixels: f64, direction: ScrollDirection) {
+    let (position, writer) = ScrollPosition::with_writer(pixels);
+    writer.set_is_scrolling(direction != ScrollDirection::Idle);
+    writer.set_user_scroll_direction(direction);
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let _impact = viewport.set_offset(position);
+    });
+    run.pump();
+}
+
+/// The floating header's effective scroll offset after the last frame.
+fn effective_of(run: &mut FrameRun) -> f64 {
+    let id = run.id("header");
+    let mut effective = None;
+    run.update::<RenderSliverFloatingHeader>(id, |header| {
+        effective = header.effective_scroll_offset();
+    });
+    effective.expect("the header was laid out")
+}
+
+/// The distance from the viewport's leading edge along `axis` to the leading
+/// edge of the node `id`, which is `main` long.
+fn leading_edge(run: &FrameRun, axis: AxisDirection, id: RenderId, main: f64) -> f64 {
+    let origin = origin_in_root(run, id);
+    match axis {
+        AxisDirection::TopToBottom => origin.y,
+        AxisDirection::LeftToRight => origin.x,
+        AxisDirection::BottomToTop => MAIN - origin.y - main,
+        AxisDirection::RightToLeft => MAIN - origin.x - main,
+    }
+}
+
+/// A floating header scrolls away with the content, and a scroll back toward
+/// the start returns it by the distance scrolled, wherever the content is,
+/// with its child sliding in from the viewport's leading edge, in the four
+/// axis directions. A scroll toward the end while it shows hides it at the
+/// rate the content moves; a scroll toward the start that is not a reveal
+/// moves nothing. The header returns over the content after it, which keeps
+/// its place; with `FloatingHeaderSnapMode::Scroll` it pushes that content.
+/// Each layout writes a minimum of zero and the child's extent to its record.
+pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
+    use ScrollDirection::{Forward, Idle, Reverse};
+    for axis in AXES {
+        let record = HeaderFrameRecord::new();
+        let mut run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [
+                    floating(axis, 50.0, &record, None),
+                    adapted(axis, 500.0, "after"),
+                ],
+            ),
+        );
+        let child = run.id("child");
+        let after = run.id("after");
+        // The real offset, its direction, the effective offset, the paint
+        // and layout extents, and where the child and `after` begin.
+        let steps = [
+            (0.0, Idle, 0.0, 50.0, 50.0, 0.0, 50.0, "at rest"),
+            (
+                20.0,
+                Reverse,
+                20.0,
+                30.0,
+                30.0,
+                -20.0,
+                30.0,
+                "scrolled with the content",
+            ),
+            (
+                200.0,
+                Reverse,
+                200.0,
+                0.0,
+                0.0,
+                -150.0,
+                -150.0,
+                "scrolled away",
+            ),
+            (
+                180.0,
+                Forward,
+                30.0,
+                20.0,
+                0.0,
+                -30.0,
+                -130.0,
+                "returns by 20",
+            ),
+            (150.0, Forward, 0.0, 50.0, 0.0, 0.0, -100.0, "returns whole"),
+            (140.0, Forward, 0.0, 50.0, 0.0, 0.0, -90.0, "stays whole"),
+            (
+                170.0,
+                Reverse,
+                30.0,
+                20.0,
+                0.0,
+                -30.0,
+                -120.0,
+                "hides as content moves",
+            ),
+            (165.0, Idle, 30.0, 20.0, 0.0, -30.0, -115.0, "not a reveal"),
+        ];
+        for (pixels, direction, effective, paint, layout, child_at, after_at, why) in steps {
+            user_scroll_to(&mut run, pixels, direction);
+            let case = format!("{axis:?} at {pixels} {direction:?}: {why}");
+            assert_eq!(effective_of(&mut run), effective, "{case}");
+            let geometry = run.sliver_geometry(run.id("header"));
+            assert_eq!(geometry.validation_error(), None, "{case}");
+            assert_eq!(geometry.scroll_extent, 50.0, "{case}");
+            assert_eq!(geometry.max_paint_extent, 50.0, "{case}");
+            assert_eq!(
+                (geometry.paint_extent, geometry.layout_extent),
+                (paint, layout),
+                "{case}"
+            );
+            assert_eq!(geometry.paint_origin, 0.0, "{case}");
+            assert!(geometry.has_visual_overflow, "{case}");
+            if paint > 0.0 {
+                assert_eq!(leading_edge(&run, axis, child, 50.0), child_at, "{case}");
+                assert!(hits(&run, "child", at(axis, paint - 1.0, 10.0)), "{case}");
+            }
+            assert!(!hits(&run, "child", at(axis, paint + 1.0, 10.0)), "{case}");
+            assert!(hits(&run, "after", at(axis, paint + 1.0, 10.0)), "{case}");
+            assert_eq!(leading_edge(&run, axis, after, 500.0), after_at, "{case}");
+            let written = layout_of(&record);
+            assert_eq!(
+                (
+                    written.min_extent(),
+                    written.max_extent(),
+                    written.is_scrolled_under()
+                ),
+                (0.0, 50.0, pixels > 0.0),
+                "{case}"
+            );
+            assert!(
+                layout_line(&run, "RenderSliverFloatingHeader").contains("  measured=true"),
+                "{case}"
+            );
+        }
+
+        // Pushing the content: the layout extent is the paint extent.
+        let id = run.id("header");
+        run.update::<RenderSliverFloatingHeader>(id, |header| {
+            let impact = header.set_snap_mode(FloatingHeaderSnapMode::Scroll);
+            assert_eq!(impact, RenderUpdateImpact::LAYOUT, "{axis:?}");
+            let unchanged = header.set_snap_mode(FloatingHeaderSnapMode::Scroll);
+            assert_eq!(unchanged, RenderUpdateImpact::NONE, "{axis:?}");
+        });
+        run.pump();
+        let geometry = run.sliver_geometry(run.id("header"));
+        assert_eq!(
+            (geometry.paint_extent, geometry.layout_extent),
+            (20.0, 20.0),
+            "{axis:?}: the scroll mode pushes the content"
+        );
+        assert_eq!(
+            leading_edge(&run, axis, after, 500.0),
+            -95.0,
+            "{axis:?}: `after` moves down by the header's 20"
+        );
+    }
+
+    // A header with no child takes no space and writes a zero extent.
+    let axis = AxisDirection::TopToBottom;
+    let record = HeaderFrameRecord::new();
+    let run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [
+                sliver_node(RenderSliverFloatingHeader::new(record.clone(), None)).label("header"),
+                adapted(axis, 500.0, "after"),
+            ],
+        ),
+    );
+    assert!(run.sliver_geometry(run.id("header")).is_zero());
+    assert_eq!(layout_of(&record).max_extent(), 0.0);
+    assert!(hits(&run, "after", at(axis, 1.0, 10.0)));
+
+    // Past the viewport's trailing edge, inside its cache area: the header
+    // paints nothing and takes its child's extent of cache.
+    let record = HeaderFrameRecord::new();
+    let run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [
+                adapted(axis, 150.0, "before"),
+                floating(axis, 30.0, &record, None),
+            ],
+        ),
+    );
+    let geometry = run.sliver_geometry(run.id("header"));
+    assert_eq!(
+        (geometry.paint_extent, geometry.cache_extent),
+        (0.0, 30.0),
+        "a header in the cache area"
+    );
+}
+
+/// A floating header after a pinned sliver returns below it, by the distance
+/// scrolled back, and hides under it again as the content moves on, in the
+/// four axis directions: it paints from the overlap the pinned sliver leaves,
+/// its child slides out from under that sliver's trailing edge, and the
+/// pinned sliver keeps the hits on what it covers. A child longer than the
+/// room after the overlap paints only that room.
+pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() {
+    use ScrollDirection::{Forward, Reverse};
+    for axis in AXES {
+        for (child_main, room) in [(50.0, 70.0), (90.0, 70.0)] {
+            let mut run = frame(
+                axis,
+                viewport(
+                    axis,
+                    0.0,
+                    [
+                        sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new()))
+                            .label("pinned")
+                            .child(leaf(axis, 30.0, "bar")),
+                        floating(axis, child_main, &HeaderFrameRecord::new(), None),
+                        adapted(axis, 1_000.0, "after"),
+                    ],
+                ),
+            );
+            let child = run.id("child");
+            // The real offset, its direction, and what of the child shows.
+            let steps = [
+                (400.0, Reverse, 0.0, "hidden under the pinned sliver"),
+                (380.0, Forward, 20.0, "returns by 20 below it"),
+                (390.0, Reverse, 10.0, "hides as the content moves"),
+                (300.0, Forward, child_main, "returns whole"),
+            ];
+            for (pixels, direction, shown, why) in steps {
+                user_scroll_to(&mut run, pixels, direction);
+                let case = format!("{axis:?} over {child_main} at {pixels} {direction:?}: {why}");
+                let geometry = run.sliver_geometry(run.id("header"));
+                assert_eq!(geometry.validation_error(), None, "{case}");
+                let paint = shown.min(room);
+                assert_eq!(
+                    geometry.paint_origin, 30.0,
+                    "{case}: below the pinned sliver"
+                );
+                assert_eq!(geometry.paint_extent, paint, "{case}");
+                assert!(hits(&run, "bar", at(axis, 29.0, 10.0)), "{case}");
+                if paint > 0.0 {
+                    assert_eq!(
+                        leading_edge(&run, axis, child, child_main),
+                        30.0 + shown - child_main,
+                        "{case}: the child's trailing edge follows what shows"
+                    );
+                    assert!(hits(&run, "child", at(axis, 31.0, 10.0)), "{case}");
+                    assert!(
+                        hits(&run, "child", at(axis, 30.0 + paint - 1.0, 10.0)),
+                        "{case}"
+                    );
+                }
+                if 30.0 + paint < MAIN {
+                    assert!(
+                        hits(&run, "after", at(axis, 30.0 + paint + 1.0, 10.0)),
+                        "{case}"
+                    );
+                } else {
+                    assert!(!hits(&run, "after", at(axis, MAIN - 1.0, 10.0)), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A settle snaps a partly shown floating header to the nearer edge over the
+/// configured duration: open when more than half of it shows, hidden
+/// otherwise. A header shown whole or hidden, or still at its own place,
+/// does not snap; a stop halts a snap in flight; a command is applied once
+/// per epoch; a real scroll after a snap moves the header from where the
+/// snap left it. A header with no controller or no snap configuration does
+/// not snap.
+pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
+    use ScrollDirection::{Forward, Idle, Reverse};
+    use flui_animation::__runtime::VsyncDriver;
+    use flui_animation::{Animation, MotionClock, SharedCurve, curves};
+    use std::time::Duration;
+
+    let axis = AxisDirection::TopToBottom;
+    let driver = VsyncDriver::new();
+    let mut clock = MotionClock::new();
+    let mut elapsed = 0;
+    let mut tick = |run: &mut FrameRun, millis: u64| {
+        elapsed += millis;
+        driver.tick_all(&clock.frame(Duration::from_millis(elapsed)));
+        run.pump();
+    };
+    let settle = |run: &mut FrameRun, epoch: u64, action: SnapAction| {
+        let id = run.id("header");
+        run.update::<RenderSliverFloatingHeader>(id, |header| {
+            header.apply_snap_command(SnapCommand { epoch, action });
+        });
+        run.pump();
+    };
+    let mount = |controller: Option<AnimationController>| {
+        let mut run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [
+                    floating(axis, 50.0, &HeaderFrameRecord::new(), controller),
+                    adapted(axis, 1_000.0, "after"),
+                ],
+            ),
+        );
+        let id = run.id("header");
+        run.update::<RenderSliverFloatingHeader>(id, |header| {
+            header.set_snap_configuration(Some(FloatingHeaderSnapConfiguration::new(
+                SharedCurve::new(curves::LINEAR),
+                Duration::from_millis(100),
+            )));
+        });
+        run
+    };
+    let controller =
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(&driver.vsync()));
+
+    // 30 of 50 shows: past half, the header snaps open over 100 ms while the
+    // offset stays.
+    let snap = controller();
+    let mut run = mount(Some(snap.controller().clone()));
+    user_scroll_to(&mut run, 300.0, Reverse);
+    user_scroll_to(&mut run, 270.0, Forward);
+    assert_eq!(effective_of(&mut run), 20.0, "premise: 30 shows");
+    settle(&mut run, 1, SnapAction::Settle(Forward));
+    tick(&mut run, 0);
+    tick(&mut run, 50);
+    assert_eq!(effective_of(&mut run), 10.0, "half way through the snap");
+    assert_eq!(run.sliver_geometry(run.id("header")).paint_extent, 40.0);
+    tick(&mut run, 50);
+    tick(&mut run, 16);
+    assert_eq!(effective_of(&mut run), 0.0, "the header snapped open");
+    assert_eq!(run.sliver_geometry(run.id("header")).paint_extent, 50.0);
+    // The same epoch again starts nothing; a real scroll moves the header
+    // from where the snap left it.
+    settle(&mut run, 1, SnapAction::Settle(Reverse));
+    tick(&mut run, 50);
+    assert_eq!(effective_of(&mut run), 0.0, "an applied epoch is refused");
+    user_scroll_to(&mut run, 280.0, Reverse);
+    assert_eq!(
+        effective_of(&mut run),
+        10.0,
+        "the scroll is not pulled back"
+    );
+
+    // 20 of 50 shows: the header snaps hidden, whatever the direction.
+    let snap = controller();
+    let mut run = mount(Some(snap.controller().clone()));
+    user_scroll_to(&mut run, 300.0, Reverse);
+    user_scroll_to(&mut run, 280.0, Forward);
+    settle(&mut run, 1, SnapAction::Settle(Forward));
+    tick(&mut run, 0);
+    tick(&mut run, 50);
+    assert_eq!(effective_of(&mut run), 40.0, "half way to hidden");
+    // A stop halts it where it is.
+    settle(&mut run, 2, SnapAction::Stop);
+    tick(&mut run, 50);
+    assert_eq!(effective_of(&mut run), 40.0, "stopped");
+    settle(&mut run, 3, SnapAction::Settle(Idle));
+    tick(&mut run, 0);
+    tick(&mut run, 100);
+    tick(&mut run, 16);
+    assert_eq!(
+        effective_of(&mut run),
+        280.0,
+        "the header snapped hidden, where the real offset takes over"
+    );
+    assert_eq!(run.sliver_geometry(run.id("header")).paint_extent, 0.0);
+
+    // Exactly half is not past half.
+    let snap = controller();
+    let mut run = mount(Some(snap.controller().clone()));
+    user_scroll_to(&mut run, 300.0, Reverse);
+    user_scroll_to(&mut run, 275.0, Forward);
+    settle(&mut run, 1, SnapAction::Settle(Forward));
+    tick(&mut run, 0);
+    tick(&mut run, 116);
+    assert_eq!(
+        run.sliver_geometry(run.id("header")).paint_extent,
+        0.0,
+        "half hides"
+    );
+
+    // No snap: shown whole, hidden, at its own place, without a
+    // configuration, without a controller.
+    let returned: &[(f64, ScrollDirection)] = &[(300.0, Reverse), (270.0, Forward)];
+    let unsnapped: [(&str, &[(f64, ScrollDirection)], bool, bool); 5] = [
+        (
+            "shown whole",
+            &[(300.0, Reverse), (150.0, Forward)],
+            true,
+            true,
+        ),
+        ("hidden", &[(300.0, Reverse)], true, true),
+        ("at its place", &[(30.0, Reverse)], true, true),
+        ("no configuration", returned, false, true),
+        ("no controller", returned, true, false),
+    ];
+    for (case, scrolls, configured, controlled) in unsnapped {
+        let snap = controller();
+        let mut run = mount(controlled.then(|| snap.controller().clone()));
+        for &(pixels, direction) in scrolls {
+            user_scroll_to(&mut run, pixels, direction);
+        }
+        if !configured {
+            let id = run.id("header");
+            run.update::<RenderSliverFloatingHeader>(id, |header| {
+                header.set_snap_configuration(None);
+            });
+        }
+        let before = effective_of(&mut run);
+        settle(&mut run, 1, SnapAction::Settle(Forward));
+        tick(&mut run, 0);
+        tick(&mut run, 116);
+        assert_eq!(effective_of(&mut run), before, "{case}: no snap");
+        assert!(!snap.controller().is_animating(), "{case}");
     }
 }

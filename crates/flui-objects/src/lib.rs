@@ -131,7 +131,7 @@ pub use sliver::{
     RenderSliverToBoxAdapter, RenderViewport, SnapAction, SnapCommand, StretchTrigger,
 };
 pub use sliver::{
-    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
-    RenderSliverResizingHeader,
+    FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
+    RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
 pub use sliver::{Placement, PlacementSlot};
