@@ -12,9 +12,12 @@
 //! implement `PartialEq`, which is impossible for views that carry
 //! callbacks or `Arc<dyn Fn>` fields (closures are not `PartialEq`).
 //! Druid added this bound and it poisoned its entire ecosystem of view
-//! types. `Memo<V>` is the opt-in surface; non-`PartialEq` views use the
-//! safe default ([`View::should_skip_rebuild`] returns `false` = always
-//! rebuild). `Clone` is *not* part of the trap — the whole view universe
+//! types. A view type that derives `StatelessView` or `StatefulView` and is
+//! `PartialEq` already skips an equal rebuild (ADR-0412), so `Memo<V>` is for
+//! a view type the caller does not own or one that implements `View` by hand.
+//! A view that is not `PartialEq` keeps the default
+//! ([`View::should_skip_rebuild`] returns `false`, always rebuild).
+//! `Clone` is *not* part of the trap: the whole view universe
 //! is already `Clone` (`ProxyView: Clone`, and an element's view type is),
 //! so `Memo<V>` requires `V: Clone` like any other proxy wrapper.
 //!
@@ -114,10 +117,11 @@ impl<V: View + PartialEq + Clone> View for Memo<V> {
 
     /// Skip the rebuild when `self.inner == prev.inner`.
     ///
-    /// This is the only site in the codebase that uses a `PartialEq`
-    /// bound to drive the skip decision — the bound is scoped here, not on
-    /// the base `View` trait (C1). Both `self` and `prev` are concrete
-    /// `Memo<V>` values; no `dyn` dispatch occurs at the comparison (C9).
+    /// The `PartialEq` bound is on `Memo<V>`, not on the base `View` trait
+    /// (C1); the view derives reach the same comparison for a type that is
+    /// `PartialEq` without a bound (ADR-0412). Both `self` and `prev` are
+    /// concrete `Memo<V>` values, so no `dyn` dispatch occurs at the
+    /// comparison (C9).
     fn should_skip_rebuild(&self, prev: &Self) -> bool
     where
         Self: Sized,

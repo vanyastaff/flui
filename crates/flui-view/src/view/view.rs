@@ -179,10 +179,12 @@ pub trait View: Any + 'static {
     ///
     /// # Opting in
     ///
-    /// Override this method, or wrap your view in [`crate::Memo<V>`] which
-    /// provides a `PartialEq`-based implementation. The `PartialEq` bound
-    /// lives **only** on `Memo<V>` — there is no blanket bound on `View`
-    /// (the Druid trap).
+    /// A view type that derives `StatelessView` or `StatefulView` opts in by
+    /// being `PartialEq`: the derive writes this method as the comparison of
+    /// the two views (ADR-0412). A view that implements `View` by hand
+    /// overrides the method, and [`crate::Memo<V>`] wraps a `PartialEq` view
+    /// whose type the caller does not own. `View` itself carries no
+    /// `PartialEq` bound (the Druid trap).
     ///
     /// # Opposite polarity to `can_update`
     ///

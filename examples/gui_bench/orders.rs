@@ -96,7 +96,7 @@ pub fn header(sorted: bool, signal: Signal<bool>, radius: f64) -> Container {
 }
 
 /// One order row, which keeps its own hover state.
-#[derive(Clone, StatefulView)]
+#[derive(Clone, PartialEq, StatefulView)]
 pub struct OrderRow {
     #[view(key)]
     pub key: ValueKey<u32>,

@@ -267,6 +267,25 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         }
     }
 
+    // A view type with `PartialEq` skips the rebuild of an equal view (ADR-0412). The lookup
+    // below resolves at the derive's type: `ByPartialEq` where it is `PartialEq`, `Always`
+    // (never equal) where it is not. A type with parameters is `PartialEq` here only when its
+    // own bounds say so, since the impl is written for every parameter those bounds admit.
+    {
+        let this = receiver();
+        let prev = local("prev");
+        methods.extend(quote! {
+            fn should_skip_rebuild(&self, #prev: &Self) -> bool {
+                #[allow(
+                    unused_imports,
+                    reason = "the lookup uses one of the two traits, by whether the view is `PartialEq`"
+                )]
+                use #runtime::__equal::{Always as _, ByPartialEq as _};
+                (&#runtime::__equal::Pair(#this, #prev)).equal()
+            }
+        });
+    }
+
     // The image's table names each concrete view type (ADR-0394 §2); a generic one has no single
     // instance to name, and its elements are adopted by the view their parent hands them.
     let adopter_entry = input.generics.params.is_empty().then(|| {

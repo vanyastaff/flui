@@ -4,7 +4,8 @@
 //!
 //! The app follows the suite's rule (its `IDIOMS.md`): FLUI's own widgets, the documented
 //! pattern (a `Signal` per value, created in `create_state` and read in `build` by the view that
-//! shows it, a stateful view per part that hovers), framework defaults, no caching of its own.
+//! shows it, a stateful view per part that hovers, `PartialEq` on a view made of data), framework
+//! defaults, no caching of its own.
 //! `flui-widgets` has no checkbox, switch or menu outside the Material catalog, whose look the
 //! spec does not match, so those are built from boxes and gestures, as the suite does for egui
 //! and Lorelei.

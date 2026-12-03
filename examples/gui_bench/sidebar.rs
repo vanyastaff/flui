@@ -6,7 +6,7 @@ use crate::spec;
 use crate::style::{BOLD, REGULAR, WHITE, avatar, color, filled, pill, sized, text};
 
 /// The dark sidebar of the app.
-#[derive(Clone, StatelessView)]
+#[derive(Clone, PartialEq, StatelessView)]
 pub struct Sidebar {
     pub nav: Signal<usize>,
 }
@@ -79,7 +79,7 @@ fn user() -> BoxedView {
 
 /// One nav item: its own hover state, the active look from the nav signal, and a click that
 /// makes it active.
-#[derive(Clone, StatefulView)]
+#[derive(Clone, PartialEq, StatefulView)]
 pub struct NavItem {
     index: usize,
     nav: Signal<usize>,

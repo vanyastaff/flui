@@ -15,7 +15,7 @@ fn at(x: f64, y: f64, child: impl IntoView) -> Positioned {
 }
 
 /// The four metric cards, which show the live values while live is on.
-#[derive(Clone, StatelessView)]
+#[derive(Clone, PartialEq, StatelessView)]
 pub struct Kpis {
     pub tick: Signal<u64>,
 }
@@ -74,7 +74,7 @@ fn kpi_card(k: usize, kpi: &spec::Kpi, tick: u64) -> impl IntoView {
 }
 
 /// The revenue chart: the title, the segmented control and the bars of the selected series.
-#[derive(Clone, StatelessView)]
+#[derive(Clone, PartialEq, StatelessView)]
 pub struct Chart {
     pub segment: Signal<usize>,
     pub compare: Signal<bool>,
@@ -266,7 +266,7 @@ impl StatelessView for Filters {
 
 /// One status checkbox and its label. `flui-widgets` has no checkbox outside the Material
 /// catalog, so it is a box under a tap gesture.
-#[derive(Clone, StatelessView)]
+#[derive(Clone, PartialEq, StatelessView)]
 struct StatusCheckbox {
     row: usize,
     label: &'static str,
