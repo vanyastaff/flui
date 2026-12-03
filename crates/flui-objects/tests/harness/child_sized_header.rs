@@ -2306,7 +2306,7 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         run
     };
     let controller =
-        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(&driver.vsync()));
+        || AnimationController::builder(Duration::from_millis(1)).build_on(Some(driver.vsync()));
 
     // 30 of 50 shows: past half, the header snaps open over 100 ms while the
     // offset stays.
@@ -2391,9 +2391,11 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     );
 
     // No snap: shown whole, hidden, at its own place, without a
-    // configuration, without a controller.
-    let returned: &[(f64, ScrollDirection)] = &[(300.0, Reverse), (270.0, Forward)];
-    let unsnapped: [(&str, &[(f64, ScrollDirection)], bool, bool); 6] = [
+    // configuration, without a controller. `Scrolls` are the real offsets and
+    // directions of the scrolls before the settle.
+    type Scrolls = &'static [(f64, ScrollDirection)];
+    let returned: Scrolls = &[(300.0, Reverse), (270.0, Forward)];
+    let unsnapped: [(&str, Scrolls, bool, bool); 6] = [
         (
             "shown whole",
             &[(300.0, Reverse), (150.0, Forward)],
