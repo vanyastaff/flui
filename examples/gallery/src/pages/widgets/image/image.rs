@@ -1,11 +1,13 @@
-//! `Image::file`, `Image::asset` and `Image::network` have no story: a path, an asset key and a
-//! URL are the host's to resolve, and the gallery has no file, asset bundle or network that
-//! every target and the headless test can count on. `Image::memory` decodes the same way.
+//! `Image::asset` and `Image::network` have no story: an asset is read through the bundle the
+//! application declares in `flui.toml`, which the gallery has none of, and a page that fetched
+//! a URL whenever it opened would reach the network unasked. `Image::memory`, `Image::file` and
+//! `Image::new` decode bytes the gallery holds.
 
 use flui::geometry::Rect;
 use flui::painting::paint::{BlendMode, ImageRepeat};
 use flui::painting::{BoxFit, ImagePlacement};
 use flui::prelude::*;
+use flui::widgets::MemoryImage;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
@@ -40,10 +42,15 @@ impl StatefulView for Switching {
 impl ViewState<Switching> for Second {
     fn build(&self, view: &Switching, ctx: &dyn BuildContext) -> impl IntoView {
         let second = self.0;
-        let bytes = if second.get(ctx) { WIDER } else { WIDE };
+        let (name, bytes) = if second.get(ctx) {
+            ("wider.png", WIDER)
+        } else {
+            ("wide.png", WIDE)
+        };
         Column::new((
             OutlinedButton::new(Text::new(NEXT_IMAGE))
                 .on_pressed(move |ctx| second.update(ctx, |second| *second = !*second)),
+            Text::new(format!("Decoding {name}")),
             boxed(
                 Image::memory(bytes)
                     .fit(BoxFit::Fill)
@@ -169,6 +176,26 @@ pub(super) const PAGE: Page = Page {
                     176.0,
                     &[("wide.png", WIDE), ("wider.png", WIDER)],
                     |bytes| boxed(Image::memory(bytes).fit(BoxFit::Fill)),
+                )
+            },
+        },
+        Story {
+            name: "The same bytes read from a file and handed over as a provider",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[
+                        ("Image::file(..)", true),
+                        ("Image::new(MemoryImage::new(..))", false),
+                    ],
+                    |file| {
+                        let image = if file {
+                            Image::file(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/wide.png"))
+                        } else {
+                            Image::new(MemoryImage::new(WIDE))
+                        };
+                        boxed(image.fit(BoxFit::Fill))
+                    },
                 )
             },
         },

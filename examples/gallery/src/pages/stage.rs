@@ -243,39 +243,3 @@ pub(crate) fn cases<T: Copy>(
     .cross_axis_alignment(WrapCrossAlignment::End)
     .boxed()
 }
-
-/// A story `build` draws from the number of presses of a button labelled `label` above it: a
-/// one-shot effect, a transition or a switch of content plays at a press, so the page is still
-/// when it opens.
-pub(crate) fn on_press(label: &'static str, build: fn(u64) -> BoxedView) -> BoxedView {
-    Pressed { label, build }.boxed()
-}
-
-#[derive(Clone, StatefulView)]
-struct Pressed {
-    label: &'static str,
-    build: fn(u64) -> BoxedView,
-}
-
-struct Presses(Signal<u64>);
-
-impl StatefulView for Pressed {
-    type State = Presses;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Presses(ctx.signal(0))
-    }
-}
-
-impl ViewState<Pressed> for Presses {
-    fn build(&self, view: &Pressed, ctx: &dyn BuildContext) -> impl IntoView {
-        let presses = self.0;
-        Column::new((
-            OutlinedButton::new(Text::new(view.label))
-                .on_pressed(move |ctx| presses.update(ctx, |presses| *presses += 1)),
-            (view.build)(presses.get(ctx)),
-        ))
-        .cross_axis_alignment(CrossAxisAlignment::Start)
-        .spacing(8.0)
-    }
-}

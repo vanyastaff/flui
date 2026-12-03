@@ -6,7 +6,7 @@ use flui::prelude::*;
 use flui::widgets::{AnimatedIconData, PathEffect, Speed, SymbolEffect};
 
 use crate::page::{Page, Story};
-use crate::pages::{stage, swatch};
+use crate::pages::{motion, stage, swatch};
 
 shows!(AnimatedIcon);
 
@@ -83,7 +83,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A symbol effect, played once at each press",
             build: || {
-                stage::on_press("Bounce the animated icon", |presses| {
+                motion::on_press(|presses| {
                     stage::left(
                         at(AnimatedIcons::ADD_EVENT, 0.0)
                             .symbol_effect(SymbolEffect::bounce().on_change(presses)),
@@ -94,7 +94,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Its paths drawn off and on in turn, at two speeds",
             build: || {
-                stage::on_press("Draw off or on", |presses| {
+                motion::on_press(|presses| {
                     stage::cases(
                         272.0,
                         &[

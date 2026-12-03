@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
 use flui::prelude::*;
-use flui::rendering::objects::RenderErrorBox;
+use flui::widgets::AnimatedOpacity;
+use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
 use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
-use flui_gallery::motion::{self, RUN, STOP};
+use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
 
 /// A verb's failure as the line of a page's failure.
@@ -38,8 +39,9 @@ fn nothing_animates(t: &mut Tester, when: &str) -> Result<(), String> {
 }
 
 /// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, nothing
-/// animates until a story is started, and each story a button starts animates once started,
-/// stops again, and panics at neither change.
+/// animates until a story is started, each story `Run` starts animates once started and stops
+/// again, each story `Play` plays animates at the press and has stopped 5 s later, and no view
+/// panics at any of these changes.
 fn check_stories(t: &mut Tester) -> Result<(), String> {
     no_view_panicked(t, "while building")?;
     nothing_animates(t, "before any story is started")?;
@@ -64,6 +66,27 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         t.pump();
         no_view_panicked(t, "once stopped")?;
         nothing_animates(t, &format!("after story {index} is stopped"))?;
+    }
+    let pressed = t
+        .try_find_all(&find::button(PLAY).all())
+        .map_err(text)?
+        .len();
+    let pressed = u32::try_from(pressed).map_err(|_| "too many stories".to_owned())?;
+    for index in 0..pressed {
+        let play = find::button(PLAY).all().nth(index);
+        t.try_scroll_into_view(&play).map_err(text)?;
+        t.try_tap(&play).map_err(text)?;
+        let plays = t.freeze_at(Duration::from_millis(100)).ticking();
+        no_view_panicked(t, "once played")?;
+        if !plays {
+            return Err(format!("story {index} under `{PLAY}` plays nothing"));
+        }
+        if t.freeze_at(Duration::from_secs(5)).ticking() {
+            return Err(format!(
+                "story {index} under `{PLAY}` still animates 5 s after its press"
+            ));
+        }
+        no_view_panicked(t, "once it played")?;
     }
     Ok(())
 }
@@ -243,6 +266,38 @@ fn panics_once_stopped() -> BoxedView {
     })
 }
 
+/// Plays at the first press and never stops.
+fn plays_forever() -> BoxedView {
+    motion::on_press(|presses| {
+        CupertinoActivityIndicator::new()
+            .animating(presses > 0)
+            .boxed()
+    })
+}
+
+fn plays_nothing() -> BoxedView {
+    motion::on_press(|_presses| Text::new("Plays nothing").boxed())
+}
+
+/// Fades at each press, and has faded well within 5 s.
+fn plays_briefly() -> BoxedView {
+    motion::on_press(|presses| {
+        AnimatedOpacity::new(if presses % 2 == 1 { 0.2 } else { 1.0 })
+            .child(Text::new("Fades"))
+            .boxed()
+    })
+}
+
+fn panics_once_played() -> BoxedView {
+    motion::on_press(|presses| {
+        if presses > 0 {
+            PanicsInBuild.boxed()
+        } else {
+            Text::new("Not played").boxed()
+        }
+    })
+}
+
 /// A row of `the_page_checks_refuse_each_broken_story`.
 type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
 
@@ -251,7 +306,20 @@ type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
 /// started as the first is, and a panic the tree kept to its view is a failure at every point.
 #[test]
 fn the_page_checks_refuse_each_broken_story() {
-    let cases: [BrokenStories; 10] = [
+    let cases: [BrokenStories; 14] = [
+        (&[plays_briefly], None),
+        (
+            &[still, plays_nothing],
+            Some("story 0 under `Play` plays nothing"),
+        ),
+        (
+            &[plays_forever],
+            Some("story 0 under `Play` still animates 5 s after its press"),
+        ),
+        (
+            &[plays_briefly, panics_once_played],
+            Some("panicked once played"),
+        ),
         (&[still], None),
         (&[spins], None),
         (&[spins, spins], None),
@@ -511,53 +579,30 @@ fn the_toolbar_stories_expand_and_go_back() {
     t.finish();
 }
 
-/// Each story a button plays (a one-shot effect, a transition, a switch of glyph or style) is
-/// still when its page opens and animates once its button is pressed, with no view panicked.
+/// The `Image` page's gapless stories hand their image the other bytes at a press, kept and
+/// cleared, with no view panicked. Which frame shows while the new bytes decode is not read:
+/// the headless window draws nothing.
 #[test]
-fn each_story_a_press_plays_animates_at_the_press() {
-    for (slug, label) in [
-        ("icon", "Play the one-shot effects"),
-        ("icon", "Show or hide"),
-        ("icon", "Switch the glyph"),
-        ("icon-theme", "Bounce the themed icons"),
-        ("animated-icon", "Bounce the animated icon"),
-        ("animated-icon", "Draw off or on"),
-        ("animated-default-text-style", "Next style"),
-    ] {
-        let mut t = at(slug);
-        assert!(
-            !t.freeze_at(Duration::from_millis(100)).ticking(),
-            "`{slug}` animates before `{label}` is pressed"
-        );
-        t.tap(&find::button(label));
-        assert!(
-            t.freeze_at(Duration::from_millis(100)).ticking(),
-            "`{slug}`: `{label}` plays nothing"
-        );
-        no_view_panicked(&mut t, "while it plays").expect("the played story builds");
-        t.finish();
-    }
-}
-
-/// The `Image` page's gapless story decodes the other bytes at a press, kept and cleared,
-/// with no view panicked.
-#[test]
-fn the_gapless_image_story_switches_its_bytes_at_a_press() {
+fn the_gapless_image_stories_switch_their_bytes_at_a_press() {
     let mut t = at("image");
+    let decoding = |name: &str| find::text(format!("Decoding {name}")).all();
+    assert_eq!(t.find_all(&decoding("wide.png")).len(), 2);
     let next = find::button("Next image").all();
     t.tap(&next.clone().nth(0));
     t.tap(&next.nth(1));
     t.pump();
+    assert_eq!(t.find_all(&decoding("wider.png")).len(), 2);
     no_view_panicked(&mut t, "after the switch").expect("the switched images build");
     t.finish();
 }
 
-/// The `Texture` page registers its texture with the window's registry: the stand-in for a
-/// window with none is not shown.
+/// The `Texture` page registers its texture with the window's registry and draws it at each
+/// filter quality.
 #[test]
-fn the_texture_story_registers_its_texture() {
+fn the_texture_story_registers_and_draws_its_texture() {
     let mut t = at("texture");
     t.expect(&find::text("No texture registry in this window"), gone());
+    assert_eq!(t.frame().render_all::<RenderTexture>().len(), 4);
     t.finish();
 }
 

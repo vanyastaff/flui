@@ -5,50 +5,28 @@ use flui::prelude::*;
 
 use crate::page::{Page, Story};
 use crate::pages::widgets::text::text::PARAGRAPH;
-use crate::pages::{stage, swatch};
+use crate::pages::{motion, stage, swatch};
 
 shows!(AnimatedDefaultTextStyle);
 
-/// The label of the button that switches the style.
-const NEXT_STYLE: &str = "Next style";
-
-/// Text under an animated style, and a button that switches between two styles.
-#[derive(Clone, StatefulView)]
-struct Switching;
-
-struct Large(Signal<bool>);
-
-impl StatefulView for Switching {
-    type State = Large;
-
-    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        Large(ctx.signal(false))
-    }
-}
-
-impl ViewState<Switching> for Large {
-    fn build(&self, _view: &Switching, ctx: &dyn BuildContext) -> impl IntoView {
-        let large = self.0;
-        let style = if large.get(ctx) {
-            TextStyle::new()
-                .with_font_size(32.0)
-                .with_font_weight(FontWeight::BOLD)
-                .with_color(swatch::SUBJECT)
-        } else {
-            TextStyle::new()
-                .with_font_size(16.0)
-                .with_color(swatch::LINE)
-        };
-        Column::new((
-            FilledButton::new(Text::new(NEXT_STYLE))
-                .on_pressed(move |ctx| large.update(ctx, |large| *large = !*large)),
-            SizedBox::height(48.0).child(
-                AnimatedDefaultTextStyle::new(style, Text::new("Inbox"))
-                    .duration(Duration::from_millis(600)),
-            ),
-        ))
-        .spacing(8.0)
-    }
+/// Text under an animated style, which each press switches to the other of two styles.
+fn switching(presses: u64) -> BoxedView {
+    let style = if presses % 2 == 1 {
+        TextStyle::new()
+            .with_font_size(32.0)
+            .with_font_weight(FontWeight::BOLD)
+            .with_color(swatch::SUBJECT)
+    } else {
+        TextStyle::new()
+            .with_font_size(16.0)
+            .with_color(swatch::LINE)
+    };
+    SizedBox::height(48.0)
+        .child(
+            AnimatedDefaultTextStyle::new(style, Text::new("Inbox"))
+                .duration(Duration::from_millis(600)),
+        )
+        .boxed()
 }
 
 pub(super) const PAGE: Page = Page {
@@ -59,7 +37,7 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "Size, weight and color animated at a press",
-            build: || stage::left(Switching),
+            build: || motion::on_press(switching),
         },
         Story {
             name: "An alignment and a line limit, applied at once",

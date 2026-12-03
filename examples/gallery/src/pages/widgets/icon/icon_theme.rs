@@ -5,7 +5,7 @@ use flui::widgets::{IconThemeData, SymbolEffect};
 
 use super::icon::heart;
 use crate::page::{Page, Story};
-use crate::pages::{stage, swatch};
+use crate::pages::{motion, stage, swatch};
 
 shows!(IconTheme);
 
@@ -73,7 +73,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A symbol effect of the theme, which every icon under it plays",
             build: || {
-                stage::on_press("Bounce the themed icons", |presses| {
+                motion::on_press(|presses| {
                     themed(
                         IconThemeData::fallback()
                             .symbol_effect(SymbolEffect::bounce().on_change(presses)),

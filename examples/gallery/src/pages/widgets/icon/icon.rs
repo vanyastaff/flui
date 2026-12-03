@@ -99,7 +99,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Every one-shot effect, played once at each press",
             build: || {
-                stage::on_press("Play the one-shot effects", |presses| {
+                motion::on_press(|presses| {
                     stage::cases(200.0, &ONE_SHOTS, |effect| playing(effect(presses)))
                 })
             },
@@ -107,7 +107,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Transitions: appearing on mount, and appearing and disappearing in turn",
             build: || {
-                stage::on_press("Show or hide", |presses| {
+                motion::on_press(|presses| {
                     let odd = presses % 2 == 1;
                     stage::cases(
                         320.0,
@@ -135,7 +135,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "A glyph replaced by another at each press",
             build: || {
-                stage::on_press("Switch the glyph", |presses| {
+                motion::on_press(|presses| {
                     let glyph = if presses % 2 == 0 { heart() } else { star() };
                     stage::left(
                         Icon::new(glyph)
