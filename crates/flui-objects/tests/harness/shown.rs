@@ -16,10 +16,10 @@
 //! The hosts put the box at the root's origin, alone or as the first sliver
 //! of an unscrolled viewport, so the box's coordinates are the root's.
 //!
-//! The lazy slivers (`RenderSliverList`, `RenderSliverFixedExtentList`,
-//! `RenderSliverGrid`, `RenderSliverCarousel`) are each a
-//! [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport whose
-//! item at index 0 is such a child. The resizing header
+//! The lazy slivers (`RenderSliverList`, `RenderSliverVariedExtentList`,
+//! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`) are
+//! each a [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport
+//! whose item at index 0 is such a child. The resizing header
 //! (`RenderSliverResizingHeader`) is a [`ResizingHeaderKeeper`] whose one
 //! child is such a child, in the same viewport.
 //!
@@ -47,7 +47,8 @@ use flui_objects::{
     RenderFirstThatFits, RenderFittedBox, RenderIndexedStack, RenderInputRegion,
     RenderSemanticsAnnotations, RenderSliverCarousel, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
+    RenderSliverVariedExtentList, RenderStack, RenderViewport, RenderWrap, SizeMotion,
+    SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
@@ -72,7 +73,7 @@ use flui_semantics::{SemanticsAction, SemanticsConfiguration};
 
 use super::{
     LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    viewport_with_scroll,
+    varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -864,6 +865,15 @@ fn sliver_list(count: usize) -> TreeNode {
     sliver_node(RenderSliverList::new(count, 50.0)).label("sliver")
 }
 
+/// Every item 50 px, as the delegate answers.
+fn varied_extent_list(count: usize) -> TreeNode {
+    sliver_node(RenderSliverVariedExtentList::new(
+        Rc::new(varied_extent::Extents::fixed(50.0)),
+        count,
+    ))
+    .label("sliver")
+}
+
 fn sliver_fixed_extent_list(count: usize) -> TreeNode {
     sliver_node(RenderSliverFixedExtentList::new(50.0, count)).label("sliver")
 }
@@ -896,6 +906,13 @@ fn sliver_carousel(count: usize) -> TreeNode {
 
 const SLIVER_LIST: LazySliverKeeper =
     lazy_sliver!("sliver_list", RenderSliverList, sliver_list, 1, false);
+const VARIED_EXTENT_LIST: LazySliverKeeper = lazy_sliver!(
+    "varied_extent_list",
+    RenderSliverVariedExtentList,
+    varied_extent_list,
+    1,
+    false
+);
 const SLIVER_FIXED_EXTENT_LIST: LazySliverKeeper = lazy_sliver!(
     "sliver_fixed_extent_list",
     RenderSliverFixedExtentList,
@@ -914,8 +931,9 @@ const SLIVER_CAROUSEL: LazySliverKeeper = lazy_sliver!(
 );
 
 /// The lazy slivers.
-const LAZY_SLIVERS: [LazySliverKeeper; 4] = [
+const LAZY_SLIVERS: [LazySliverKeeper; 5] = [
     SLIVER_LIST,
+    VARIED_EXTENT_LIST,
     SLIVER_FIXED_EXTENT_LIST,
     SLIVER_GRID,
     SLIVER_CAROUSEL,
@@ -1025,6 +1043,13 @@ pub(super) fn harness_sliver_list_hits_and_publishes_a_child_only_where_it_paint
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverList>(SLIVER_LIST, || {
         SLIVER_LIST.shows()
     });
+}
+
+pub(super) fn harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverVariedExtentList>(
+        VARIED_EXTENT_LIST,
+        || VARIED_EXTENT_LIST.shows(),
+    );
 }
 
 pub(super) fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
@@ -1715,6 +1740,7 @@ fn keeper_of(sliver: LazySliver) -> LazySliverKeeper {
         LazySliver::FixedExtentList => SLIVER_FIXED_EXTENT_LIST,
         LazySliver::Grid => SLIVER_GRID,
         LazySliver::Carousel => SLIVER_CAROUSEL,
+        LazySliver::VariedExtentList => VARIED_EXTENT_LIST,
     }
 }
 
@@ -1876,6 +1902,10 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
 
 pub(super) fn harness_sliver_list_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::List);
+}
+
+pub(super) fn harness_varied_extent_list_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::VariedExtentList);
 }
 
 pub(super) fn harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it() {

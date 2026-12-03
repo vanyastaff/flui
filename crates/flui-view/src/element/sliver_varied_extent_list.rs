@@ -17,7 +17,7 @@ impl LazyMultiBoxRender for RenderSliverVariedExtentList {
     const KIND: &'static str = "SliverVariedExtentList";
 
     fn create(config: &Self::Config, item_count: usize) -> Self {
-        RenderSliverVariedExtentList::with_shared_delegate(Rc::clone(config), item_count)
+        RenderSliverVariedExtentList::new(Rc::clone(config), item_count)
     }
 
     fn update(&mut self, config: &Self::Config) -> flui_rendering::RenderUpdateImpact {

@@ -98,7 +98,7 @@ const FIRST_ESTIMATE: f64 = 50.0;
 ///     }
 /// }
 ///
-/// let list = RenderSliverVariedExtentList::new(Alternating, 1_000);
+/// let list = RenderSliverVariedExtentList::new(std::rc::Rc::new(Alternating), 1_000);
 /// assert_eq!(list.item_count(), 1_000);
 /// ```
 pub struct RenderSliverVariedExtentList {
@@ -139,15 +139,10 @@ pub struct RenderSliverVariedExtentList {
 }
 
 impl RenderSliverVariedExtentList {
-    /// A list of `item_count` items whose extents `delegate` gives.
+    /// A list of `item_count` items whose extents `delegate` gives. The delegate is shared, so
+    /// the view that configures the list hands the same one on across rebuilds.
     #[must_use]
-    pub fn new(delegate: impl ItemExtentDelegate, item_count: usize) -> Self {
-        Self::with_shared_delegate(Rc::new(delegate), item_count)
-    }
-
-    /// [`Self::new`] over a delegate its view shares across rebuilds.
-    #[must_use]
-    pub fn with_shared_delegate(delegate: Rc<dyn ItemExtentDelegate>, item_count: usize) -> Self {
+    pub fn new(delegate: Rc<dyn ItemExtentDelegate>, item_count: usize) -> Self {
         Self {
             item_count,
             collection: None,
@@ -170,12 +165,6 @@ impl RenderSliverVariedExtentList {
     #[must_use]
     pub fn item_count(&self) -> usize {
         self.item_count
-    }
-
-    /// The delegate that gives each item its extent.
-    #[must_use]
-    pub fn delegate(&self) -> &dyn ItemExtentDelegate {
-        &*self.delegate
     }
 
     /// Replaces the delegate. Every answer is forgotten and asked again when the new delegate
