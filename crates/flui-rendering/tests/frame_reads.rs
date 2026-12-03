@@ -156,3 +156,39 @@ fn a_frame_that_paints_nothing_has_an_empty_draw_list() {
     assert!(run.draw_list().is_empty());
     assert!(run.draw_commands(run.root()).is_empty());
 }
+
+/// A list's selectors answer for the commands that are not shapes: a clip is counted, and a
+/// fill of the canvas has a colour as a rectangle's paint has.
+///
+/// Fails if `clips` counts no clip command, or `colors` leaves out a command that names its
+/// colour in the command and not in a paint.
+#[test]
+fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
+    use flui_foundation::generation::Generation;
+    use flui_layer::{Layer, LayerNode, LayerTree, OffsetLayer, PictureLayer, SceneVersion};
+    use flui_painting::Canvas;
+    use flui_painting::paint::{BlendMode, Paint};
+    use flui_painting::styling::Color;
+    use flui_rendering::testing::DrawList;
+
+    let mut canvas = Canvas::new();
+    let frame = Rect::from_origin_size(Point::ZERO, Size::new(10.0, 10.0));
+    canvas.clip_rect(frame);
+    canvas.draw_rect(frame, &Paint::fill(Color::RED));
+    canvas.draw_color(Color::BLUE, BlendMode::SrcOver);
+    let mut tree = LayerTree::new(Layer::Offset(OffsetLayer::zero()));
+    let root = tree.root();
+    tree.push_child(
+        root,
+        LayerNode::new(Layer::Picture(PictureLayer::new(canvas.finish())))
+            .with_render(flui_foundation::RenderId::new_gen(1, Generation::FIRST)),
+    );
+    let version = SceneVersion::from_tree(&tree);
+    let list = flui_rendering::testing::frame::scene_commands(&version, version.root(), |_| true)
+        .into_iter()
+        .collect::<DrawList>();
+
+    assert_eq!(list.len(), 3, "the clip, the rectangle and the fill");
+    assert_eq!(list.clips(), 1);
+    assert_eq!(list.colors(), [Color::RED, Color::BLUE]);
+}

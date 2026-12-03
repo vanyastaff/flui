@@ -101,7 +101,7 @@ pub trait RenderReads: Probe {
 
     /// The geometry of every render object of type `R` in the tree, in tree order.
     fn render_all<R: Any>(&self) -> Vec<RenderGeometry> {
-        of_type::<R>(self.pipeline(), None)
+        of_type::<R>(self.pipeline())
     }
 
     /// Every render object of type `R` in the tree, in tree order, each with its geometry and

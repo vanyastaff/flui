@@ -138,6 +138,14 @@ impl DrawList {
     }
 }
 
+impl FromIterator<DrawCommandBuf> for DrawList {
+    fn from_iter<I: IntoIterator<Item = DrawCommandBuf>>(commands: I) -> Self {
+        Self {
+            commands: commands.into_iter().collect(),
+        }
+    }
+}
+
 impl IntoIterator for DrawList {
     type Item = DrawCommandBuf;
     type IntoIter = std::vec::IntoIter<DrawCommandBuf>;

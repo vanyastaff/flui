@@ -109,7 +109,7 @@ where
     #[track_caller]
     pub fn only<R: Any>(&mut self) -> Result<RenderGeometry, TestError> {
         let (step, _running) = self.tester.begin("frame.only", Location::caller());
-        let found = self.with_pipeline(|owner| reads::of_type::<R>(owner, None));
+        let found = self.with_pipeline(|owner| reads::of_type::<R>(owner));
         match <[RenderGeometry; 1]>::try_from(found) {
             Ok([one]) => Ok(self.tester.returned(&step, one)),
             Err(found) => Err(TestError::RenderObjectCount {
@@ -126,7 +126,7 @@ where
     #[must_use]
     pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry> {
         let (step, _running) = self.tester.begin("frame.render_all", Location::caller());
-        let all = self.with_pipeline(|owner| reads::of_type::<R>(owner, None));
+        let all = self.with_pipeline(|owner| reads::of_type::<R>(owner));
         self.tester.returned(&step, all)
     }
 

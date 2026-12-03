@@ -95,9 +95,9 @@ pub fn ids_of_type<R: Any>(owner: &PipelineOwner, start: Option<RenderId>) -> Ve
         .collect()
 }
 
-/// The geometry of every render object of type `R` at or under `start`, in tree order.
-pub fn of_type<R: Any>(owner: &PipelineOwner, start: Option<RenderId>) -> Vec<RenderGeometry> {
-    ids_of_type::<R>(owner, start)
+/// The geometry of every render object of type `R` in the tree, in tree order.
+pub fn of_type<R: Any>(owner: &PipelineOwner) -> Vec<RenderGeometry> {
+    ids_of_type::<R>(owner, None)
         .into_iter()
         .map(|id| RenderGeometry::of(owner, id))
         .collect()
