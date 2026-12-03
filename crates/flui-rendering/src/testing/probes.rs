@@ -1,14 +1,17 @@
 //! Work a pipeline does that only a test reads: the render objects it takes into its tree and
 //! the nodes its hit tests walk, as totals since the owner was made.
 //!
-//! [`PipelineCounters`](super::PipelineCounters) counts the four phases of a frame in every
-//! build. These totals are test support: they exist only under the `testing` feature, so a build
-//! without it carries neither the fields nor the bumps. A harness reads them on both sides of what
-//! it measures and takes the difference, as it does the counters.
+//! [`PipelineCounters`](crate::pipeline::PipelineCounters) counts the four phases of a frame in
+//! every build. These totals are test support: they exist only under the `testing` feature, so a
+//! build without it carries neither the fields nor the bumps. They live in this module, which
+//! a build without `testing` never parses, so such a build records no name of theirs either:
+//! rustc keeps the names of the items a `cfg` strips in a crate's metadata, for its "configured
+//! out" hint. A harness reads them on both sides of what it measures and takes the difference,
+//! as it does the counters.
 
 use std::cell::Cell;
 
-use super::PipelineOwner;
+use crate::pipeline::PipelineOwner;
 
 /// What a pipeline has inserted and hit-tested since it was made, read by
 /// [`PipelineOwner::probes`]: two readings bracket the work between them.
@@ -41,20 +44,27 @@ impl PipelineProbes {
 /// The owner's running totals behind [`PipelineProbes`]. A hit test walks through `&self`,
 /// so each total is a `Cell`.
 #[derive(Debug, Default)]
-pub(super) struct ProbeTotals {
+pub(crate) struct ProbeTotals {
     render_objects_created: Cell<u64>,
     hit_test_nodes_visited: Cell<u64>,
 }
 
 impl ProbeTotals {
     /// A render object entered the owner's tree.
-    pub(super) fn render_object_created(&self) {
+    pub(crate) fn render_object_created(&self) {
         bump(&self.render_objects_created);
     }
 
     /// A hit test entered a render node.
-    pub(super) fn hit_test_node_visited(&self) {
+    pub(crate) fn hit_test_node_visited(&self) {
         bump(&self.hit_test_nodes_visited);
+    }
+
+    fn read(&self) -> PipelineProbes {
+        PipelineProbes {
+            render_objects_created: self.render_objects_created.get(),
+            hit_test_nodes_visited: self.hit_test_nodes_visited.get(),
+        }
     }
 }
 
@@ -66,9 +76,6 @@ impl PipelineOwner {
     /// What this owner has inserted and hit-tested since it was made; see [`PipelineProbes`].
     #[must_use]
     pub fn probes(&self) -> PipelineProbes {
-        PipelineProbes {
-            render_objects_created: self.probes.render_objects_created.get(),
-            hit_test_nodes_visited: self.probes.hit_test_nodes_visited.get(),
-        }
+        self.probes.read()
     }
 }

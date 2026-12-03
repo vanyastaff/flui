@@ -1,7 +1,8 @@
 //! What a host's window has done since it opened, as running totals: [`WorkTotals`], read on
 //! both sides of a frame or a measured window, and the [`FrameReport`] their difference is.
 
-use flui_rendering::pipeline::{PipelineCounters, PipelineProbes};
+use flui_rendering::pipeline::PipelineCounters;
+use flui_rendering::testing::PipelineProbes;
 use flui_runtime::testing::SceneTotals;
 use flui_view::__runtime::BuildTotals;
 

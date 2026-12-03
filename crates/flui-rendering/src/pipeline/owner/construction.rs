@@ -105,7 +105,7 @@ impl PipelineOwner {
             pending_retain_bands: Vec::new(),
             counters: super::PipelineCounters::default(),
             #[cfg(any(test, feature = "testing"))]
-            probes: super::probes::ProbeTotals::default(),
+            probes: crate::testing::ProbeTotals::default(),
         }
     }
 
