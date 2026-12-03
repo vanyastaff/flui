@@ -173,18 +173,26 @@ pub trait View: Any + 'static {
     ///
     /// # Default
     ///
-    /// `false` — always rebuild. This is the safe default:
-    /// skipping a rebuild whose output *would* have differed silently loses
-    /// user-visible state, so the opt-in direction is the only safe one.
+    /// `false`: the offered view is taken and built. Skipping a rebuild whose
+    /// output would have differed shows stale content, so a view type skips
+    /// only where it states that two of its values are interchangeable.
     ///
     /// # Opting in
     ///
-    /// A view type that derives `StatelessView` or `StatefulView` opts in by
+    /// A view type that derives `StatelessView` or `StatefulView` states it by
     /// being `PartialEq`: the derive writes this method as the comparison of
-    /// the two views (ADR-0412). A view that implements `View` by hand
-    /// overrides the method, and [`crate::Memo<V>`] wraps a `PartialEq` view
-    /// whose type the caller does not own. `View` itself carries no
-    /// `PartialEq` bound (the Druid trap).
+    /// the two views (ADR-0412). That comparison has to see everything `build`
+    /// reads. A `PartialEq` that leaves a field out, or a field that is a cell
+    /// the view shares (`Rc<RefCell<_>>`, `Rc<Cell<_>>`), compares equal over
+    /// a change and the view is not built again: such a type is marked
+    /// `#[view(always_rebuild)]`, which keeps this default, or reads the value
+    /// through a signal. A view that implements `View` by hand overrides the
+    /// method, and [`crate::Memo<V>`] wraps a `PartialEq` view whose type the
+    /// caller does not own. `View` itself carries no `PartialEq` bound (the
+    /// Druid trap).
+    ///
+    /// An element that skips still takes the equal view it was offered, so a
+    /// later build of its own reads the latest one.
     ///
     /// # Opposite polarity to `can_update`
     ///

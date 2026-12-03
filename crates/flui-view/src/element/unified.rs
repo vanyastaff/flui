@@ -387,10 +387,10 @@ where
                 self.behavior.on_update(&self.core, owner);
                 self.behavior.on_view_updated(&self.core, &previous, owner);
             }
-            ViewUpdate::Equal => {
+            ViewUpdate::Equal { previous } => {
                 self.behavior.on_update(&self.core, owner);
-                self.behavior
-                    .on_view_updated(&self.core, self.core.view(), owner);
+                let previous = previous.as_deref().unwrap_or(self.core.view());
+                self.behavior.on_view_updated(&self.core, previous, owner);
             }
             ViewUpdate::Unchanged | ViewUpdate::Mismatch => {}
         }
