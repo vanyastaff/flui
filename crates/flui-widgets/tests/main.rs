@@ -330,6 +330,8 @@ mod widgets_app_router;
 mod window_chrome;
 #[path = "wrap.rs"]
 mod wrap;
+#[path = "wrap_overflow.rs"]
+mod wrap_overflow;
 
 // Localization delegates, image providers and animated-list keys carry no
 // thread bound (ADR-0323 §4).
