@@ -250,7 +250,8 @@ impl AnswerSettlement {
     /// list no layout has shown owes nothing.
     pub(super) fn owe_walk(&mut self, at: f64, correction: f64) {
         let owed = match self.phase {
-            // A walk runs only once its layout settled any change, so none is open here.
+            // A list no layout has shown owes nothing (no test reaches a non-zero correction
+            // here); a walk runs only once its layout settled any change, so none is open.
             Phase::Unshown | Phase::Changing { .. } => return,
             Phase::Owing { at: owing_at, owed } if owing_at == at => owed + correction,
             Phase::Settled | Phase::Owing { .. } => correction,

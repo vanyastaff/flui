@@ -835,6 +835,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A varied-extent list owes a correction only at the scroll offset where it computed it (`crates/flui-objects/src/sliver/answer_settlement.rs`). A jump made while the viewport stops its pass over a failed sliver above the list, which takes no room until it recovers, is laid out again at another offset once that sliver takes its room back, and the correction is dropped: a row other than the one the jump showed lands on top. Holding that row is scroll anchoring across slivers, which belongs to `RenderViewport` in `flui-rendering`, frozen.
 - The entry closes when the viewport keeps a row in place across a change of extent of the slivers above it, with a row in `flui-rendering`'s harness for a sliver above a list that changes its extent.
 
+### A sliver list returns a failed walk's correction at any offset
+
+> **Environments:** all · **Who it hurts:** Apps whose `SliverList` child fails its layout part-way through a walk: the next layout returns the correction the failed walk had gathered, at whatever offset it runs, so the viewport moves by an amount nothing owes there · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderSliverList` (`crates/flui-objects/src/sliver/sliver_list.rs`) keeps `pending_correction` across layouts and hands it to `walk_virtualizer_band`, which clears it only when the walk returns. The varied-extent list fixes the same class: its `AnswerSettlement` owes a walk's correction only at that walk's offset (`harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change`, the failed-walk cases). The nearest `SliverList` row is `harness_sliver_list_records_each_child_at_its_own_extent`, which has no failing child.
+- The entry closes when the sliver list owes a failed walk's correction only at that walk's offset, with a row that fails a child part-way and relays out at the same offset and at another one.
+
+### A correction carried to the same offset walks rows the viewport does not show
+
+> **Environments:** all · **Who it hurts:** Apps with a varied-extent list above the eager limit, in a viewport that stops its pass over a failed sliver: the layout at the offset the viewport never left walks the rows at that offset, and when their answers move the estimate, the correction it returns again no longer puts the row that was shown on top · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `AnswerSettlement::prepare` (`crates/flui-objects/src/sliver/answer_settlement.rs`) adds the owed correction to the walk of the next layout at the same offset, and the walk runs at that uncorrected offset. A jump to 300,050 that returned 54,652 px returned 1,206 px at the next layout there, the rows it walked having pulled the estimate back. Change corrections carried to the same offset take the same path. The stopped-pass case of `harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change` keeps the band's mean at 50 px, so it does not reach this.
+- The entry closes when a layout at an offset that owes a correction walks the rows the viewport shows, or returns the correction alone, with a stopped-pass row whose walk moves the estimate.
+
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 
 > **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a first-that-fits layout that shows another alternative, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)

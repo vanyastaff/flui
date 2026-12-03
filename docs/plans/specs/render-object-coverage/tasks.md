@@ -81,7 +81,7 @@
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | done |
 | RC7 | `RenderImage` colour, blend mode and opacity | R10 | `flui-objects`, `flui-widgets` | RC0 | | done |
-| RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | in review |
+| RC8 | The walk takes its extent source; `RenderSliverVariedExtentList` with authored extents, `SliverVariedExtentList`, the `ListView` constructor | R5 | `flui-objects`, `flui-view`, `flui-widgets` | RC0, RC42, RC43 | | done |
 | RC9 | `RenderTreeSliver` with the reveal map and roster snapshots, `TreeSliver` and its roster | R6 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43, RC42 | | not started |
 | RC10 | `RenderPinnedHeaderSliver`, `RenderSliverResizingHeader`, `HeaderFrame`, their widgets; group rows | R7 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC11 | `RenderSliverFloatingHeader`, `SliverFloatingHeader`; the floating state leaves `sliver_persistent_header.rs` | R7 | `flui-objects`, `flui-widgets` | RC10 | | not started |
@@ -2637,3 +2637,25 @@ anchor and the pipeline it reads through) in place of the closure that read a sl
 and `ListView` holds the delegate alone, so the start allocates 8 bytes fewer than on `main`
 at 8eaf500a (1,485,957 against 1,485,965 bytes, 5,439 allocations each, measured with the
 bless command's features at `opt-level` 0). The baseline is not raised.
+
+The CodeRabbit round at 9380f172 had six findings, each fixed in 2d20fa37. An authored band's
+cut that starts above the range it covered no longer ranges over the inverted span (the 0.1 px
+rows mounted at 5,000 in `…_of_zero_extents_builds_a_bounded_window`). The correction a walk's
+own answers make is owed by `AnswerSettlement` at that walk's offset, whether the walk returned
+it, failed part-way or was followed by a failure, and the list keeps no copy between layouts
+(the failed walk, the pinned row refusing after the walk, the stopped pass after a walk, the
+failed change while owing and the correction lost to rounding at 1e16, in
+`…_keeps_the_point_it_shows_across_an_interrupted_change`). The four test findings: the eager
+pass's index trace is compared sorted with its repeats, the request log is drained once, the
+tiny rows at 300 hold `BOUND`, and the deep jump of the endless source must ask rows. Mutated by
+hand and caught: the inverted-span skip, the failed walk's `moved` and the returned walk's
+correction both dropped, the `owe_walk` call, the sum with what is owed at the same offset, the
+settled arm, `moves` in `owe_walk` (caught by the 1e16 case), `owed` for an owed and for a
+carried correction, and `walked` never marking the list shown. Survivor: the `Unshown` arm of
+`owe_walk` made to owe. A first walk has no resident row to measure against, so its correction
+is zero; with a zero correction the mutant marks the list shown, and the one probe of a change
+after a failed first layout landed at the same offset with the arm and without it. Three tests
+written for a non-zero correction on an unshown list landed where the estimate's mean moved
+them, so none gives an expected value; the arm stays, with its comment, untested. The
+`Changing` half of the arm is not reachable: a walk runs only once its layout settled any
+change.
