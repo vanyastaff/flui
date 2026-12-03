@@ -340,7 +340,8 @@ clip, an unclipped child, and the resumed parent run through a real frame and GP
 The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
 and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
 parent with several children, a child that is not a repaint boundary and whose reach misses that
-rect by more than a device pixel (and at least a logical one) is not in the boundary's content
+rect by more than a device pixel (and at least a logical one of the content) is not in the
+boundary's content
 ([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
 one with a kept reach is not walked, and any other is painted and then taken out through
 `Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
@@ -352,6 +353,13 @@ or a backdrop filter, a paint that read its anchor. A transform scope or the nod
 effect opens the cull below it, since the clip is not mapped through the transform. And a clip
 declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
 replaces it without a paint.
+
+The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
+root, wider under a transform scope that shrinks, and without a measure under a node's own
+transform effect, where a clip then hides only what drew nothing. For the same reason an update
+of a node's effects records the chunks below that node again: a transform it brings or takes
+moves where a parent under a clip cuts its runs
+(`a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again`).
 
 A kept reach is a copy of what a paint of the subtree records, forgotten by whatever changes
 that recording without a paint mark on the child: a composited-layer update forgets the reaches

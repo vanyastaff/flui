@@ -145,6 +145,9 @@ fn paint_matrix() {
         ("paint_reach::a_clipped_subtree_reaches_as_far_as_its_clip", crate::paint_reach::a_clipped_subtree_reaches_as_far_as_its_clip),
         ("paint_reach::a_clip_hides_only_what_is_painted_inside_it", crate::paint_reach::a_clip_hides_only_what_is_painted_inside_it),
         ("paint_reach::a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing", crate::paint_reach::a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing),
+        ("paint_reach::a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again", crate::paint_reach::a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again),
+        ("paint_reach::a_clip_that_is_an_effect_leaves_no_child_out", crate::paint_reach::a_clip_that_is_an_effect_leaves_no_child_out),
+        ("paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there", crate::paint_reach::a_clip_under_a_transform_hides_by_the_device_pixel_there),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {

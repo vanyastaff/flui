@@ -20,8 +20,14 @@
 //! owner's runs are cut into chunks depends on which children add entries
 //! between them, and a child that starts or stops adding one is marked: its
 //! mark walks up through the owner to the boundary, unless it meets a node
-//! marked already, whose own mark walked the same way. Effects are entries
-//! of their own, so a composited-layer update changes no chunk.
+//! marked already, whose own mark walked the same way. Under a fragment clip
+//! a parent of several children also cuts its run before each child
+//! (ADR-0411 §3), so the cut depends on whether a cull is open there. A
+//! composited-layer update can open or close it by bringing or taking a
+//! node's own transform, and the paint that serves such an update keeps no
+//! chunk below that node: the walk passes that down as `placed_as_before`
+//! too. Effects are entries of their own, so a composited-layer update
+//! changes no other chunk.
 //!
 //! A chunk is matched to the previous one by its owner and ordinal. Those
 //! name the same run of the same paint because a run of another paint seals

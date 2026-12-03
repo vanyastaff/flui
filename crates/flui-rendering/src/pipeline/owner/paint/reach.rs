@@ -15,7 +15,7 @@
 //! from the walk.
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, Matrix4, Offset, Point, Rect};
 use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
 
@@ -24,18 +24,49 @@ use crate::traits::PaintClip;
 
 /// What a clip must leave of the content's space for a subtree to show: its ink and the
 /// pixel around it that the renderer's antialiased edge covers. That pixel is a device
-/// pixel, and never less than a logical one.
+/// pixel, and never less than a logical one of the content.
 ///
-/// A scale the scene applies above the content is not known to a paint: under one below 1
-/// a device pixel is wider than this edge (`docs/gaps.md`, "A clip in a node's own content
-/// under an ancestor's scale below 1").
+/// How wide a device pixel is depends on what scales the content. The walk knows the pixel
+/// ratio and the transforms its own fragments record ([`Self::under`]). It does not know a
+/// transform a render object declares as an effect, which a composited-layer update replaces
+/// without a paint: below one the edge is [`Self::UNMEASURED`]. Nor does it know a scale the
+/// scene applies above the content: under one below 1 a device pixel is wider than this
+/// edge (`docs/gaps.md`, "A clip in a node's own content under an ancestor's scale below
+/// 1").
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Edge(f64);
 
 impl Edge {
+    /// The edge where no measure holds: every clip is as wide as the plane, so it hides
+    /// only a subtree that draws nothing.
+    pub(super) const UNMEASURED: Self = Self(f64::INFINITY);
+
     /// The edge of content painted at `ratio` device pixels to a logical pixel.
     pub(super) fn at(ratio: DevicePixelRatio) -> Self {
         Self((1.0 / ratio.get()).max(1.0))
+    }
+
+    /// The edge below `matrix`, a transform the paint records around what follows: where
+    /// the transform shrinks by a factor, a device pixel is that much wider. A transform
+    /// that enlarges leaves the edge as it is, and one that is not affine in the plane, or
+    /// that flattens it, leaves no measure.
+    pub(super) fn under(self, matrix: &Matrix4) -> Self {
+        let cells = &matrix.m;
+        let affine = cells[3] == 0.0 && cells[7] == 0.0 && cells[15] == 1.0;
+        if !affine {
+            return Self::UNMEASURED;
+        }
+        // The smaller singular value of the plane's 2 x 2 part: the least factor any
+        // direction is scaled by.
+        let [xx, yx, xy, yy] = [cells[0], cells[1], cells[4], cells[5]];
+        let sum = xx * xx + yx * yx + xy * xy + yy * yy;
+        let det = xx * yy - yx * xy;
+        let least = ((sum - (sum * sum - 4.0 * det * det).max(0.0).sqrt()) / 2.0).sqrt();
+        if least.is_finite() && least > 0.0 {
+            Self(self.0 / least.min(1.0))
+        } else {
+            Self::UNMEASURED
+        }
     }
 }
 
@@ -342,6 +373,57 @@ mod tests {
 
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Rect<f64> {
         Rect::from_min_max(Point::new(left, top), Point::new(right, bottom))
+    }
+
+    #[test]
+    fn the_edge_under_a_transform_is_as_much_wider_as_the_transform_shrinks() {
+        assert_eq!(EDGE.under(&Matrix4::translation(30.0, -4.0, 0.0)), EDGE);
+        assert_eq!(EDGE.under(&Matrix4::scaling(0.25, 0.25, 1.0)), Edge(4.0));
+        assert_eq!(
+            EDGE.under(&Matrix4::scaling(1.0, 0.5, 1.0)),
+            Edge(2.0),
+            "the axis that shrinks most decides",
+        );
+        assert_eq!(EDGE.under(&Matrix4::scaling(3.0, 2.0, 1.0)), EDGE);
+        let turned = EDGE.under(&(Matrix4::rotation_z(0.7) * Matrix4::scaling(0.5, 0.5, 1.0)));
+        assert!(
+            (turned.0 - 2.0).abs() < 1e-9,
+            "a rotation scales nothing: {turned:?}"
+        );
+        assert_eq!(Edge(2.0).under(&Matrix4::scaling(0.5, 0.5, 1.0)), Edge(4.0));
+        assert_eq!(
+            EDGE.under(&Matrix4::scaling(0.0, 1.0, 1.0)),
+            Edge::UNMEASURED,
+            "a transform that flattens the plane",
+        );
+        assert_eq!(
+            EDGE.under(&Matrix4::rotation_x(0.5)),
+            EDGE.under(&Matrix4::scaling(1.0, 0.5_f64.cos(), 1.0)),
+            "a turn out of the plane without perspective shrinks one axis",
+        );
+        let mut perspective = Matrix4::scaling(1.0, 1.0, 1.0);
+        perspective.m[3] = 0.001;
+        assert_eq!(EDGE.under(&perspective), Edge::UNMEASURED);
+        // Nothing with ink is hidden where no measure holds.
+        let far = Reach::Within(rect(0.0, 1e6, 10.0, 1e6 + 10.0));
+        let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 10.0));
+        assert!(far.hidden_by(clip, EDGE));
+        assert!(!far.hidden_by(clip, Edge::UNMEASURED));
+        assert!(Reach::Nothing.hidden_by(clip, Edge::UNMEASURED));
+    }
+
+    #[test]
+    fn a_child_that_drew_nothing_is_kept_as_nothing() {
+        let child = RenderId::new_gen(2, Generation::FIRST);
+        let mut cache = ReachCache::default();
+        let origin = Offset::new(5.0, 7.0);
+        assert_eq!(cache.keep(child, origin, Reach::Nothing), Reach::Nothing);
+        let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 10.0));
+        assert_eq!(
+            cache.hidden(child, origin, clip, EDGE),
+            Some(Reach::Nothing),
+            "nothing is hidden by any clip, wherever the child is painted",
+        );
     }
 
     #[test]

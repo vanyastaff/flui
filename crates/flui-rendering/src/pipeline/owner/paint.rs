@@ -426,8 +426,13 @@ impl PipelineOwner {
                 inputs,
             )
         } else {
-            self.paint_subtree(composer, root_id, PaintSite::root(None), inputs)
-                .map(drop)
+            self.paint_subtree(
+                composer,
+                root_id,
+                PaintSite::root(None, Edge::at(self.device_pixel_ratio)),
+                inputs,
+            )
+            .map(drop)
         };
         composer.pop_layer();
         painted?;
@@ -694,6 +699,7 @@ impl PipelineOwner {
             anchor,
             placed_as_before,
             cull,
+            edge,
         } = site;
         let Some(render_node) = self.render_tree.get(node_id) else {
             return Ok(Reach::Nothing);
@@ -765,7 +771,12 @@ impl PipelineOwner {
             || paint_changed
             || render_node.needs_paint()
             || render_node.needs_composited_layer_update();
-        let may_have_moved_children = laid_out || paint_changed;
+        // An update of the node's own effects can bring or take a transform,
+        // which opens or closes the cull below it (ADR-0411 §2) and with that
+        // where a parent of several children cuts its runs: the chunks below
+        // are recorded again, as below a node that moved its children.
+        let may_have_moved_children =
+            laid_out || paint_changed || render_node.needs_composited_layer_update();
 
         // Clear BEFORE paint so the post-paint check catches a paint
         // body that marks its own node dirty (paint-must-not-redirty).
@@ -955,7 +966,15 @@ impl PipelineOwner {
         // open leave visible; each open scope keeps what was outside it.
         let mut reach = Reach::Nothing;
         let mut cull = if own_transform { Cull::Open } else { cull };
-        let mut scopes: SmallVec<[(Reach, Cull, ScopeReach); 4]> = SmallVec::new();
+        // A transform of the node's own is replaced by a composited-layer
+        // update without a paint, so no paint below it knows how wide a
+        // device pixel is there.
+        let mut edge = if own_transform {
+            Edge::UNMEASURED
+        } else {
+            edge
+        };
+        let mut scopes: SmallVec<[(Reach, Cull, Edge, ScopeReach); 4]> = SmallVec::new();
         // A parent of one child is itself the subtree a clip hides.
         let leaves_out = child_ids.len() > 1;
         for at in start..end {
@@ -973,7 +992,12 @@ impl PipelineOwner {
                 }
                 FragmentOp::Push(scope) => {
                     let inside = ScopeReach::of(&scope, origin);
-                    scopes.push((std::mem::replace(&mut reach, Reach::Nothing), cull, inside));
+                    scopes.push((
+                        std::mem::replace(&mut reach, Reach::Nothing),
+                        cull,
+                        edge,
+                        inside,
+                    ));
                     cull = inside.cull(cull);
                     // Follower hit-testing: capture the RenderId -> LayerId
                     // correlation as a near-free byproduct of pushing a
@@ -994,9 +1018,11 @@ impl PipelineOwner {
                     scopes.push((
                         std::mem::replace(&mut reach, Reach::Nothing),
                         cull,
+                        edge,
                         ScopeReach::Transformed,
                     ));
                     cull = Cull::Open;
+                    edge = edge.under(&matrix);
                     scope_opacity.push(1.0);
                     composer.push_layer(
                         node_id,
@@ -1004,11 +1030,12 @@ impl PipelineOwner {
                     );
                 }
                 FragmentOp::Pop => {
-                    if let Some((outside, outer_cull, scope)) = scopes.pop() {
+                    if let Some((outside, outer_cull, outer_edge, scope)) = scopes.pop() {
                         let inside = scope.close(reach);
                         reach = outside;
                         reach.add(inside);
                         cull = outer_cull;
+                        edge = outer_edge;
                     }
                     scope_opacity.pop();
                     composer.pop_layer();
@@ -1087,7 +1114,6 @@ impl PipelineOwner {
                         // node's open run on both paths, so its chunks do
                         // not depend on which one was taken.
                         let mark = (leaves_out && cull != Cull::Open).then(|| composer.mark());
-                        let edge = Edge::at(self.device_pixel_ratio);
                         if mark.is_some()
                             && !child_node.owes_paint_work()
                             && let Some(hidden) =
@@ -1113,6 +1139,7 @@ impl PipelineOwner {
                                 anchor,
                                 placed_as_before: children_placed_as_before && !repeated,
                                 cull,
+                                edge,
                             },
                             inputs,
                         )?;
@@ -1347,7 +1374,12 @@ impl PipelineOwner {
             .map(|record| &record.content);
         composer.begin_boundary(Some(id), previous);
         let painted = self
-            .paint_subtree(composer, id, PaintSite::root(region_anchor), inputs)
+            .paint_subtree(
+                composer,
+                id,
+                PaintSite::root(region_anchor, Edge::at(self.device_pixel_ratio)),
+                inputs,
+            )
             .map(drop);
         let build = composer.end_boundary();
         painted?;
@@ -1415,17 +1447,20 @@ struct PaintSite {
     placed_as_before: bool,
     /// What the clips open around the node leave visible (ADR-0411).
     cull: Cull,
+    /// How far past a clip's edge ink still shares a device pixel with it here.
+    edge: Edge,
 }
 
 impl PaintSite {
-    /// The site of a content's root: at its origin, where it was, under no clip of the
-    /// content.
-    fn root(anchor: Option<AnchorFrame>) -> Self {
+    /// The site of a content's root: at its origin, where it was, under no clip or transform of the
+    /// content, where a device pixel is `edge` wide.
+    fn root(anchor: Option<AnchorFrame>, edge: Edge) -> Self {
         Self {
             origin: Offset::ZERO,
             anchor,
             placed_as_before: true,
             cull: Cull::Open,
+            edge,
         }
     }
 }
