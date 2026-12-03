@@ -2331,7 +2331,7 @@ invalidation that returned its correction alone),
 and a shrink below the eager limit, each in the frame of a jump to the top),
 `harness_varied_extent_list_recovers_from_a_delegate_that_panics`,
 `harness_varied_extent_list_asks_only_the_items_a_count_change_adds` (20 grown to 30, 20,000
-shrunk to 100), `harness_sliver_list_records_each_child_at_its_own_extent`. In `shown.rs` the shared row
+shrunk to 100 from the top and from 4000 px, its first visible row kept in place), `harness_sliver_list_records_each_child_at_its_own_extent`. In `shown.rs` the shared row
 `harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints` and
 `harness_varied_extent_list_publishes_its_pinned_child_without_painting_it`; a row of
 `configuration.rs` with its `shown`, `exact` and `pending_correction` layout facts; the list,
@@ -2350,14 +2350,14 @@ flui-gallery --all-targets -- -D warnings` and `cargo clippy --locked -p flui
 1 `error_view_recovery`, 8 perf, 109 `view_it` and 25 and 16 doc tests passed; `flui-widgets` 35
 unit, 2 `image`, 1 nested-scroll, 27 perf, 1 routable, 280 `widgets_it` and 73 and 3 doc tests
 passed; `flui-gallery` 14 `gallery_it` passed. `FLUI_PERF_BASELINE=check` passes the new
-scenario. `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and cargo-gamma were
+scenario. `tools/prose-check.sh` over the merge base prints nothing. Heli, nextest and cargo-gamma were
 not installed, so plain cargo ran and the changed lines were mutated by hand.
 
 Each changed line that carries behaviour was mutated by hand, one at a time, and the tests rerun.
 Caught: `stored_extent` recovering the extent as a difference of two offsets; the ask's skip of
 an answered index dropped; the eager pass dropped, never run, run from `>=` the limit (also by the
 perf scenario's check) or asked against a zero anchor; the resident laid out loose; the in-band
-item not asked; the anchor not handed over; the band's ceiling dropped and the band limit
+item not asked; the band's ceiling dropped and the band limit
 unbounded; the finiteness or the sign check dropped and a zero answer refused; the invalidation's
 correction dropped or its sign reversed and its pass of its own dropped; new dimensions always or
 never forgetting the answers, and not recorded; a delegate that replaces ignored and every
@@ -2365,12 +2365,28 @@ delegate replacing; the `exact` layout fact inverted; a first estimate of 5; the
 not shown. Survivors of the first run, pinned by the rows named above and caught on the rerun:
 the re-hint always, never, without its check of an asking pass, and without its check of an
 unasked item (the rule is now the asking pass alone); the re-query's two span clamps and its
-floor (replaced by one stop at the limit, whose `>=` the zero-extents row catches); a delegate of
+floor (replaced by `BandCut`); a delegate of
 another type ignored; the count it holds answered as a change; the pinned item laid out loose;
 placement dropped, and a pass with a pending request taken as settled; the retained band not
 emitted. In the widgets: `ListView::varied_extent` building the measured list; the wrapper's
 `semantics_label` not forwarded; the adaptor's `update` not handing the delegate on; the count
 the adaptor is created with halved (caught by the unknown-count test; an exact count is pushed
-again by `update_render_object`); the focus estimate at 5 (caught by the focus test). Removed on
+again by `update_render_object`). Removed on
 reading: `set_item_count`'s own `set_count` on the index, a second writer of the count, since the
 walk's `set_count` repeats the count before anything reads the index.
+
+The review's fixes were seen to fail with the fix reverted: the new rows ran against the reviewed
+head in a worktree of their own, where `…_lands_a_jump_made_in_the_frame_of_an_invalidation`
+(both cases, at 160,000 and 1,480 px), both new cases of `…_of_zero_extents_builds_a_bounded_window`
+and the same-`Rc` case of `…_asks_the_delegate_once_per_item_between_invalidations` fail; the
+focus test fails with the row offset put back to 50 px a row. Mutated and caught on the fixed
+code: `viewport_main_axis_extent` read from the cross axis; the pinned closure of either list
+taking the difference of two offsets (the `RenderSliverList` case first survived, since its
+reversed frame was mounted at 500 and corrected; it is now mounted at 0 and scrolled); the eager
+pass run only before the first answer; `ask_again` leaving the estimate, ignoring an index with no
+answer or returning no correction; the walk's eager pass anchored on the window with no answer
+held, or at item 0 when one is (caught by the shrink from 4000 px); the lead taken as the query's first item; the cut counted from the first item or keeping
+the whole covered range; the resident laid out at a vertical-only tight size; the `Rc::ptr_eq`
+short-circuit dropped; a replaced delegate or new dimensions not marking the answers stale;
+`item_offset` halved. `preceding_scroll_extent` in the focus's row offset is 0 for the one sliver
+a `ListView` viewport holds, so dropping it changes nothing a `ListView` can show.

@@ -1198,6 +1198,38 @@ pub(super) fn harness_varied_extent_list_asks_only_the_items_a_count_change_adds
         "every row asked once"
     );
     assert_eq!(run.sliver_geometry(run.id("list")).scroll_extent, 5_000.0);
+
+    // A windowed list scrolled to 4000 shrinks into the eager limit: the rows above its first
+    // visible row are asked at last, and the correction keeps that row where it was shown.
+    let item_offset = |run: &FrameRun, index: usize| {
+        run.owner()
+            .render_object::<RenderSliverVariedExtentList>(run.id("list"))
+            .expect("the list is a varied-extent list")
+            .item_offset(index)
+            .expect("the index is in the list")
+    };
+    let taller_head = |index: usize, _: &ItemExtentDimensions| if index < 50 { 80.0 } else { 40.0 };
+    let mut run = frame(scrolled(
+        4_000.0,
+        list(Extents::by(taller_head), 20_000, &[]),
+    ));
+    let before = list_scroll_offset(&run);
+    let first = (0..100)
+        .take_while(|index| item_offset(&run, *index) <= before)
+        .last()
+        .expect("precondition: a row starts at or above the scroll offset");
+    let shown_at = item_offset(&run, first) - before;
+    set_count(&mut run, 100);
+    let after = list_scroll_offset(&run);
+    assert_ne!(
+        after, before,
+        "precondition: the rows above were taller than estimated"
+    );
+    assert_eq!(
+        item_offset(&run, first) - after,
+        shown_at,
+        "row {first} stays where it was shown"
+    );
 }
 
 /// `RenderSliverList` walks the band with the measured source: a child laid out with an
