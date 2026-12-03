@@ -1,0 +1,33 @@
+//! Painting: widgets that fill, decorate, fade, filter or raise the box of a child.
+
+use crate::page::{Family, Page};
+
+mod annotated_region;
+mod backdrop_filter;
+mod colored_box;
+mod custom_paint;
+mod decorated_box;
+mod ignore_pointer;
+mod opacity;
+mod physical_model;
+mod physical_shape;
+mod repaint_boundary;
+
+/// The family's heading on the home and its pages, in the order the home lists them.
+pub(super) const FAMILY: Family = Family {
+    title: "Paint",
+    pages: PAGES,
+};
+
+const PAGES: &[&Page] = &[
+    &annotated_region::PAGE,
+    &backdrop_filter::PAGE,
+    &colored_box::PAGE,
+    &custom_paint::PAGE,
+    &decorated_box::PAGE,
+    &ignore_pointer::PAGE,
+    &opacity::PAGE,
+    &physical_model::PAGE,
+    &physical_shape::PAGE,
+    &repaint_boundary::PAGE,
+];
