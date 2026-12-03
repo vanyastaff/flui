@@ -3,6 +3,7 @@
 //! its state binds to the window's frames when it is created, and hears a
 //! scroll a nested scrollable hands to its scroll view.
 
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -10,15 +11,18 @@ use flui_animation::Vsync;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderParagraph, RenderSliverFloatingHeader};
 use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ScrollPhase;
+use flui_rendering::view::ScrollDirection;
 use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    BouncingScrollPhysics, CustomScrollView, FloatingHeaderSnapMode, HeaderFrame, HeaderLayout,
-    ListView, ScrollController, ScrollView, SizedBox, SliverFloatingHeader, SliverToBoxAdapter,
-    Text,
+    AnchorSnap, BouncingScrollPhysics, CustomScrollView, FloatingHeaderSnapMode, HeaderFrame,
+    HeaderLayout, ListView, ScrollController, ScrollMetrics, ScrollView, SharedSnapPolicy,
+    SizedBox, SliverFloatingHeader, SliverToBoxAdapter, SnapPolicy, Text,
 };
 
 /// The window the scroll views fill.
@@ -43,11 +47,24 @@ fn header_child() -> SizedBox {
     SizedBox::new(WINDOW.width, HEADER).child(Text::new("Header"))
 }
 
-/// `header`, then `items` items, in a scroll view driven by `controller`.
+/// `header`, then 20 items, in a scroll view driven by `controller`.
 fn scroll_view(controller: &ScrollController, header: SliverFloatingHeader) -> impl IntoView {
+    scroll_view_with(controller, header, None)
+}
+
+/// [`scroll_view`] that `snap` snaps when given.
+fn scroll_view_with(
+    controller: &ScrollController,
+    header: SliverFloatingHeader,
+    snap: Option<SharedSnapPolicy>,
+) -> impl IntoView {
     let mut slivers = vec![header.into_view().boxed()];
     slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
-    Constrain::tight(WINDOW).child(CustomScrollView::new(slivers).controller(controller.clone()))
+    let view = CustomScrollView::new(slivers).controller(controller.clone());
+    Constrain::tight(WINDOW).child(match snap {
+        Some(snap) => view.snap_policy(snap),
+        None => view,
+    })
 }
 
 /// A point in the middle of the window's width, `y` from its top.
@@ -55,7 +72,9 @@ fn at(y: f64) -> LogicalPoint {
     LogicalPoint::new(150.0, y)
 }
 
-/// The header's paint extent and its effective scroll offset.
+/// The header's paint extent and the top of its child in the window: the
+/// child slides in from above the window's top edge as the header returns,
+/// and rests a whole extent above it while the header is hidden.
 fn header_state(t: &mut Tester) -> (f64, f64) {
     let paint = t
         .frame()
@@ -64,13 +83,7 @@ fn header_state(t: &mut Tester) -> (f64, f64) {
         .sliver
         .expect("the header was laid out")
         .paint_extent;
-    let effective = t.frame().read_all::<RenderSliverFloatingHeader, _>(
-        RenderSliverFloatingHeader::effective_scroll_offset,
-    );
-    let [(_, Some(effective))] = effective[..] else {
-        panic!("one floating header laid out: {effective:?}");
-    };
-    (paint, effective)
+    (paint, top_of(t, "Header"))
 }
 
 /// The top in the window of the paragraph showing `text`, painted or not.
@@ -83,13 +96,13 @@ fn top_of(t: &mut Tester, text: &str) -> f64 {
         .top()
 }
 
-/// Hides the header under a jump to `pixels` and presses `finger` at `y`.
+/// Hides the header under a jump to 300 and presses `finger` at `y`.
 fn hide_and_press(t: &mut Tester, controller: &ScrollController, finger: &HeldPointer, y: f64) {
     controller.jump_to(300.0).expect("no build is running");
     t.pump();
     assert_eq!(
         header_state(t),
-        (0.0, 300.0),
+        (0.0, -HEADER),
         "premise: the jump hides the header"
     );
     finger.press(t, at(y));
@@ -110,7 +123,7 @@ fn release_at_rest(t: &mut Tester, finger: &HeldPointer) {
 /// Deep in the content, a drag back toward the start returns the header by
 /// the distance dragged, its child sliding in from the window's top edge
 /// over the content, which keeps its place; a drag on toward the end hides
-/// it again at the rate the content moves. A drag that lifts with a tenth of
+/// it again at the rate the content moves. A drag that lifts with a fifth of
 /// it shown snaps it hidden. With `FloatingHeaderSnapMode::Scroll` the
 /// returning header pushes the content.
 #[test]
@@ -129,7 +142,6 @@ fn a_floating_header_shows_and_hides_on_scroll_direction() {
             (HEADER, 0.0),
             "{snap_mode:?}: at rest"
         );
-        assert_eq!(top_of(&mut t, "Header"), 0.0, "{snap_mode:?}: at rest");
 
         let finger = HeldPointer::touch();
         hide_and_press(&mut t, &controller, &finger, 200.0);
@@ -141,13 +153,8 @@ fn a_floating_header_shows_and_hides_on_scroll_direction() {
         );
         assert_eq!(
             header_state(&mut t),
-            (20.0, 30.0),
-            "{snap_mode:?}: the header returns by 20"
-        );
-        assert_eq!(
-            top_of(&mut t, "Header"),
-            -30.0,
-            "{snap_mode:?}: its last 20 show"
+            (20.0, -30.0),
+            "{snap_mode:?}: the header returns by 20, its last 20 showing"
         );
         // Item 5 begins at 50 + 5 * 50 = 300 of the content: at 20 in the
         // window, under the header or below it.
@@ -163,7 +170,7 @@ fn a_floating_header_shows_and_hides_on_scroll_direction() {
         assert_eq!(controller.pixels(), 290.0);
         assert_eq!(
             header_state(&mut t),
-            (10.0, 40.0),
+            (10.0, -40.0),
             "{snap_mode:?}: the header leaves as the content moves"
         );
         release_at_rest(&mut t, &finger);
@@ -171,7 +178,7 @@ fn a_floating_header_shows_and_hides_on_scroll_direction() {
         assert_eq!(
             header_state(&mut t).0,
             0.0,
-            "{snap_mode:?}: a tenth shown snaps hidden"
+            "{snap_mode:?}: a fifth shown snaps hidden"
         );
         assert_eq!(
             controller.pixels(),
@@ -364,30 +371,7 @@ fn a_floating_header_moves_with_the_content_pulled_past_the_start() {
 fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
     let controller = ScrollController::new();
     let inner = ScrollController::new();
-    let body = SliverToBoxAdapter::new().child(
-        SizedBox::new(WINDOW.width, WINDOW.height).child(
-            ListView::builder(40, ITEM, |index| {
-                (index < 40).then(|| {
-                    SizedBox::new(WINDOW.width, ITEM)
-                        .child(Text::new(format!("Row {index}")))
-                        .into_view()
-                        .boxed()
-                })
-            })
-            .controller(inner.clone()),
-        ),
-    );
-    let slivers: Vec<BoxedView> = vec![
-        SliverFloatingHeader::new(header_child())
-            .into_view()
-            .boxed(),
-        body.into_view().boxed(),
-        item("After"),
-    ];
-    let mut t = Tester::mount(
-        Constrain::tight(WINDOW)
-            .child(CustomScrollView::new(slivers).controller(controller.clone())),
-    );
+    let mut t = Tester::mount(nested_body(&controller, &inner, None));
 
     // The outer view's range is 50 + 400 + 50 - 400 = 100: its end hides
     // the header and leaves the list from -50 to 350.
@@ -395,7 +379,7 @@ fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
     inner.jump_to(200.0).expect("no build is running");
     controller.jump_to(100.0).expect("no build is running");
     t.pump();
-    assert_eq!(header_state(&mut t), (0.0, 100.0), "premise: hidden");
+    assert_eq!(header_state(&mut t), (0.0, -HEADER), "premise: hidden");
 
     // The list away from its start takes the drag. The first move wins the
     // contact for the list, and the second moves it by its distance.
@@ -429,7 +413,7 @@ fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
     drag_to(&mut t, &finger, 190.0);
     assert_eq!(
         (controller.pixels(), header_state(&mut t)),
-        (100.0, (0.0, 100.0)),
+        (100.0, (0.0, -HEADER)),
         "premise: the first move claims the contact and moves nothing"
     );
     drag_to(&mut t, &finger, 220.0);
@@ -441,7 +425,7 @@ fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
     );
     assert_eq!(
         header_state(&mut t),
-        (30.0, 20.0),
+        (30.0, -20.0),
         "the header returns by the distance dragged"
     );
     release_at_rest(&mut t, &finger);
@@ -466,5 +450,400 @@ fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
         "a remainder the outer view cannot take is no scroll of it"
     );
     release_at_rest(&mut t, &finger);
+    t.finish();
+}
+
+/// The header, a box holding a list of 40 rows that `inner` drives, and an
+/// item after it, in a scroll view that `controller` drives and `snap` snaps
+/// when given. The outer view's range is 50 + 400 + 50 - 400 = 100: its end
+/// hides the header and leaves the list from -50 to 350.
+fn nested_body(
+    controller: &ScrollController,
+    inner: &ScrollController,
+    snap: Option<SharedSnapPolicy>,
+) -> impl IntoView {
+    let body = SliverToBoxAdapter::new().child(
+        SizedBox::new(WINDOW.width, WINDOW.height).child(
+            ListView::builder(40, ITEM, |index| {
+                (index < 40).then(|| {
+                    SizedBox::new(WINDOW.width, ITEM)
+                        .child(Text::new(format!("Row {index}")))
+                        .into_view()
+                        .boxed()
+                })
+            })
+            .controller(inner.clone()),
+        ),
+    );
+    let slivers: Vec<BoxedView> = vec![
+        SliverFloatingHeader::new(header_child())
+            .into_view()
+            .boxed(),
+        body.into_view().boxed(),
+        item("After"),
+    ];
+    let view = CustomScrollView::new(slivers).controller(controller.clone());
+    Constrain::tight(WINDOW).child(match snap {
+        Some(snap) => view.snap_policy(snap),
+        None => view,
+    })
+}
+
+/// [`nested_body`] mounted with the header hidden at the outer view's end,
+/// and the list at its start under a finger pressed at 150 that has claimed
+/// the contact.
+fn hidden_over_a_list_at_its_start(
+    snap: Option<SharedSnapPolicy>,
+) -> (Tester, ScrollController, HeldPointer) {
+    let (controller, inner) = (ScrollController::new(), ScrollController::new());
+    let mut t = Tester::mount(nested_body(&controller, &inner, snap));
+    controller.jump_to(100.0).expect("no build is running");
+    t.pump();
+    assert_eq!(header_state(&mut t), (0.0, -HEADER), "premise: hidden");
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(150.0));
+    drag_to(&mut t, &finger, 190.0);
+    assert_eq!(
+        controller.pixels(),
+        100.0,
+        "premise: the first move claims the contact and moves nothing"
+    );
+    (t, controller, finger)
+}
+
+/// A snap policy whose target a test writes: one that panics, or one that
+/// takes the scroll view over.
+struct SnapBy(Box<dyn Fn(&ScrollMetrics) -> f64>);
+
+impl std::fmt::Debug for SnapBy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnapBy").finish_non_exhaustive()
+    }
+}
+
+impl SnapPolicy for SnapBy {
+    fn target(&self, metrics: &ScrollMetrics, _velocity: f64) -> f64 {
+        (self.0)(metrics)
+    }
+}
+
+/// A snap policy that panics the first time a release asks it for a
+/// target, and rests every later release where it is.
+fn panicking_once() -> SharedSnapPolicy {
+    let armed = Cell::new(true);
+    Rc::new(SnapBy(Box::new(move |metrics| {
+        assert!(!armed.replace(false), "snap policy failure");
+        metrics.pixels
+    })))
+}
+
+/// The text of the panic `run` resumed, if it resumed one.
+fn raised(run: impl FnOnce()) -> Option<String> {
+    let payload = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).err()?;
+    let text = flui_foundation::panic::payload_text(&*payload)
+        .unwrap_or("an opaque payload")
+        .to_owned();
+    flui_foundation::panic::discard_payload(payload);
+    Some(text)
+}
+
+/// A snap policy that panics when a release asks it for a target starts no
+/// run: its panic reaches the lift, once, the scroll view stops scrolling,
+/// and its next scroll ends as usual. The lift of the view's own drag ends
+/// so, and so does the settle a nested list's drag owes it, whose falling
+/// edge snaps the header it returned open.
+#[test]
+fn a_snap_policy_that_panics_ends_the_scroll_it_was_to_settle() {
+    // The view's own drag.
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view_with(
+        &controller,
+        SliverFloatingHeader::new(header_child()),
+        Some(panicking_once()),
+    ));
+    let finger = HeldPointer::touch();
+    for (attempt, failure) in [Some("snap policy failure"), None].into_iter().enumerate() {
+        finger.press(&mut t, at(200.0));
+        drag_to(&mut t, &finger, 170.0);
+        drag_to(&mut t, &finger, 140.0);
+        assert!(
+            controller.position().is_scrolling(),
+            "own drag {attempt}: premise: the drag scrolls"
+        );
+        t.pump_for(Duration::from_millis(100));
+        assert_eq!(
+            raised(|| finger.release(&mut t)).as_deref(),
+            failure,
+            "own drag {attempt}: the policy's panic reaches the lift"
+        );
+        t.settle();
+        assert!(
+            !controller.position().is_scrolling(),
+            "own drag {attempt}: the lift ends the scroll"
+        );
+    }
+    t.finish_unchecked("an input step unwound with the panic the test raises");
+
+    // A nested list's remainder.
+    let (mut t, controller, finger) = hidden_over_a_list_at_its_start(Some(panicking_once()));
+    drag_to(&mut t, &finger, 220.0);
+    assert_eq!(
+        header_state(&mut t),
+        (30.0, -20.0),
+        "premise: the remainder returns the header"
+    );
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        raised(|| finger.release(&mut t)).as_deref(),
+        Some("snap policy failure"),
+        "nested: the policy's panic reaches the lift"
+    );
+    t.settle();
+    assert!(
+        !controller.position().is_scrolling(),
+        "nested: the settle ends the outer view's scroll"
+    );
+    assert_eq!(
+        header_state(&mut t).0,
+        HEADER,
+        "nested: the end of the scroll snaps the header open"
+    );
+    finger.press(&mut t, at(150.0));
+    drag_to(&mut t, &finger, 190.0);
+    drag_to(&mut t, &finger, 220.0);
+    assert_eq!(controller.pixels(), 40.0, "nested: the next drag scrolls");
+    release_at_rest(&mut t, &finger);
+    t.settle();
+    assert!(
+        !controller.position().is_scrolling(),
+        "nested: and ends as usual"
+    );
+    t.finish_unchecked("an input step unwound with the panic the test raises");
+}
+
+/// An activity listener of the outer scroll view that panics on each edge of
+/// a nested list's remainder: the step is still taken in the user's
+/// direction, so the header returns by it; the lift still ends the scroll
+/// and snaps the header open; each panic reaches the input that raised it,
+/// once; and the next drag scrolls as usual.
+#[test]
+fn an_activity_listener_that_panics_leaves_a_remainder_taken() {
+    let (mut t, controller, finger) = hidden_over_a_list_at_its_start(None);
+    let armed = Rc::new(Cell::new(true));
+    let (watched, arm, was_scrolling) = (controller.clone(), Rc::clone(&armed), Cell::new(false));
+    let listener = controller
+        .position()
+        .add_activity_listener(Rc::new(move || {
+            let scrolling = watched.position().is_scrolling();
+            if was_scrolling.replace(scrolling) != scrolling && arm.get() {
+                panic!("activity listener failure");
+            }
+        }));
+
+    assert_eq!(
+        raised(|| finger.move_to(&mut t, at(220.0))).as_deref(),
+        Some("activity listener failure"),
+        "the rising edge's panic reaches the move"
+    );
+    t.pump();
+    let position = controller.position();
+    assert_eq!(controller.pixels(), 70.0, "the step is taken");
+    assert_eq!(
+        (position.is_scrolling(), position.user_scroll_direction()),
+        (true, ScrollDirection::Forward),
+        "the step scrolls in the user's direction"
+    );
+    assert_eq!(
+        header_state(&mut t),
+        (30.0, -20.0),
+        "the header returns by the step"
+    );
+
+    t.pump_for(Duration::from_millis(100));
+    assert_eq!(
+        raised(|| finger.release(&mut t)).as_deref(),
+        Some("activity listener failure"),
+        "the falling edge's panic reaches the lift"
+    );
+    t.settle();
+    assert!(!position.is_scrolling(), "the lift ends the scroll");
+    assert_eq!(header_state(&mut t).0, HEADER, "and snaps the header open");
+
+    armed.set(false);
+    finger.press(&mut t, at(150.0));
+    drag_to(&mut t, &finger, 190.0);
+    drag_to(&mut t, &finger, 220.0);
+    assert_eq!(controller.pixels(), 40.0, "the next drag scrolls");
+    release_at_rest(&mut t, &finger);
+    t.settle();
+    assert!(!position.is_scrolling(), "and ends as usual");
+    listener.detach();
+    t.finish_unchecked("an input step unwound with the panic the test raises");
+}
+
+/// A nested list's remainder keeps the outer scroll view scrolling for as
+/// long as something moves it: a lift at speed hands the outer view a run,
+/// which scrolls on in the user's direction and ends the scroll when it
+/// rests; a snap policy that takes the view over with a jump ends it at the
+/// lift; and a trackpad's momentum the list cannot take moves it and
+/// returns the header as a drag does.
+#[test]
+fn a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends() {
+    // A lift at speed.
+    let (mut t, controller, finger) = hidden_over_a_list_at_its_start(None);
+    finger.flick(&mut t, &[at(200.0), at(210.0), at(220.0), at(230.0)]);
+    let position = controller.position();
+    let lifted = controller.pixels();
+    assert!(lifted < 100.0, "premise: the remainder moved it: {lifted}");
+    assert_eq!(
+        (position.is_scrolling(), position.user_scroll_direction()),
+        (true, ScrollDirection::Forward),
+        "the outer view's run scrolls on in the user's direction"
+    );
+    t.pump();
+    assert!(
+        controller.pixels() < lifted,
+        "the run moves it: {}",
+        controller.pixels()
+    );
+    t.settle();
+    assert!(!position.is_scrolling(), "the run ends the scroll at rest");
+    t.finish();
+
+    // A snap policy that jumps the view.
+    let jumps = Rc::new(std::cell::RefCell::new(None::<ScrollController>));
+    let jumper = Rc::clone(&jumps);
+    let snap: SharedSnapPolicy = Rc::new(SnapBy(Box::new(move |metrics| {
+        if let Some(controller) = jumper.borrow_mut().take() {
+            controller.jump_to(100.0).expect("no build is running");
+        }
+        metrics.pixels
+    })));
+    let (mut t, controller, finger) = hidden_over_a_list_at_its_start(Some(snap));
+    drag_to(&mut t, &finger, 220.0);
+    assert_eq!(controller.pixels(), 70.0, "premise: the remainder moved it");
+    *jumps.borrow_mut() = Some(controller.clone());
+    release_at_rest(&mut t, &finger);
+    assert!(jumps.borrow().is_none(), "premise: the policy jumped");
+    assert_eq!(controller.pixels(), 100.0, "the jump takes the view over");
+    assert!(
+        !controller.position().is_scrolling(),
+        "the lift ends the scroll the jump left with no run"
+    );
+    t.finish();
+
+    // A trackpad's momentum.
+    let (controller, inner) = (ScrollController::new(), ScrollController::new());
+    let mut t = Tester::mount(nested_body(&controller, &inner, None));
+    controller.jump_to(100.0).expect("no build is running");
+    t.pump();
+    let momentum = (0..3).fold(
+        Wheel::at(at(150.0))
+            .precise()
+            .in_phase(ScrollPhase::MomentumBegan, 0.0, 0.0),
+        |wheel, _| wheel.in_phase(ScrollPhase::MomentumChanged, 0.0, -10.0),
+    );
+    t.perform(&Gesture::new().wheel(momentum).build());
+    t.pump();
+    let position = controller.position();
+    assert_eq!(
+        (inner.pixels(), controller.pixels()),
+        (0.0, 70.0),
+        "premise: the outer view takes the momentum"
+    );
+    assert_eq!(
+        header_state(&mut t),
+        (30.0, -20.0),
+        "the momentum returns the header, in the user's direction"
+    );
+    t.perform(
+        &Gesture::new()
+            .wheel(
+                Wheel::at(at(150.0))
+                    .precise()
+                    .in_phase(ScrollPhase::MomentumEnded, 0.0, 0.0),
+            )
+            .build(),
+    );
+    t.settle();
+    assert!(
+        !position.is_scrolling(),
+        "the momentum's end ends the scroll"
+    );
+    assert_eq!(header_state(&mut t).0, HEADER, "and snaps the header open");
+    t.finish();
+}
+
+/// A lift at rest under a snap policy springs the view to its target,
+/// whichever way that lies, and the spring keeps the direction the user
+/// scrolled in, which a floating header's snap reads when the run ends: a
+/// drag toward the end that springs back toward the start still reads
+/// `Reverse`, for the view's own drag and for a nested list's remainder.
+#[test]
+fn a_spring_after_a_lift_at_rest_keeps_the_users_direction() {
+    let anchors = |far: f64| -> SharedSnapPolicy {
+        Rc::new(AnchorSnap::try_new([0.0, far]).expect("ascending anchors"))
+    };
+    // The view's own drag.
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view_with(
+        &controller,
+        SliverFloatingHeader::new(header_child()),
+        Some(anchors(150.0)),
+    ));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(200.0));
+    drag_to(&mut t, &finger, 170.0);
+    drag_to(&mut t, &finger, 140.0);
+    let dragged = controller.pixels();
+    assert!(
+        dragged > 0.0 && dragged < 75.0,
+        "premise: nearer the anchor at the start: {dragged}"
+    );
+    release_at_rest(&mut t, &finger);
+    t.pump();
+    let position = controller.position();
+    assert!(
+        controller.pixels() < dragged && position.is_scrolling(),
+        "premise: the spring runs back toward the start: {}",
+        controller.pixels()
+    );
+    assert_eq!(
+        position.user_scroll_direction(),
+        ScrollDirection::Reverse,
+        "own drag: the spring keeps the user's direction"
+    );
+    t.settle();
+    assert_eq!(controller.pixels(), 0.0, "premise: the spring rests");
+    t.finish();
+
+    // A nested list's remainder, the list at its end.
+    let (controller, inner) = (ScrollController::new(), ScrollController::new());
+    let mut t = Tester::mount(nested_body(&controller, &inner, Some(anchors(100.0))));
+    inner.jump_to(1600.0).expect("no build is running");
+    t.pump();
+    finger.press(&mut t, at(200.0));
+    drag_to(&mut t, &finger, 170.0);
+    drag_to(&mut t, &finger, 140.0);
+    assert_eq!(
+        (inner.pixels(), controller.pixels()),
+        (1600.0, 30.0),
+        "premise: the outer view takes the remainder"
+    );
+    release_at_rest(&mut t, &finger);
+    t.pump();
+    let position = controller.position();
+    assert!(
+        controller.pixels() < 30.0 && position.is_scrolling(),
+        "premise: the spring runs back toward the start: {}",
+        controller.pixels()
+    );
+    assert_eq!(
+        position.user_scroll_direction(),
+        ScrollDirection::Reverse,
+        "nested: the spring keeps the user's direction"
+    );
+    t.settle();
+    assert_eq!(controller.pixels(), 0.0, "premise: the spring rests");
     t.finish();
 }

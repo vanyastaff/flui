@@ -632,10 +632,8 @@ impl ScrollableState {
             })
             .on_release(move |end| {
                 let owner = released.borrow().clone();
-                if let Some(owner) = owner
-                    && !owner.hold_ended(end, presentation_device_pixel_ratio(pipeline.as_ref()))
-                {
-                    owner.writer().set_is_scrolling(false);
+                if let Some(owner) = owner {
+                    owner.hold_ended(end, presentation_device_pixel_ratio(pipeline.as_ref()));
                 }
             })
             .build()
@@ -1157,7 +1155,6 @@ impl ScrollableState {
         let owner_lost = Rc::clone(&applied.owner);
         let pipeline_fling = self.pipeline.clone();
         let activity_start = self.scroll_controller.clone();
-        let activity_end = self.scroll_controller.clone();
 
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
@@ -1234,14 +1231,12 @@ impl ScrollableState {
                     } else {
                         0.0
                     };
-                    if !owner_end.drag_ended(
+                    // With no run after it, the release ends the scrolling.
+                    owner_end.drag_ended(
                         completed,
                         owner_end.finger_to_physical(finger),
                         presentation_device_pixel_ratio(pipeline_fling.as_ref()),
-                    ) {
-                        // No run: the release IS the end of scrolling.
-                        activity_end.writer().set_is_scrolling(false);
-                    }
+                    );
                     // After the drag's own settle: an anchored drag's host may
                     // replace it with a return.
                     if !completed && let Some(cancelled) = &cancelled {
@@ -1273,12 +1268,10 @@ impl ScrollableState {
                 return;
             }
             owner.hold(None, hold.pointer().kind);
-            if !owner.hold_ended(
+            owner.hold_ended(
                 HoldEnd::Lifted,
                 presentation_device_pixel_ratio(pipeline.as_ref()),
-            ) {
-                owner.writer().set_is_scrolling(false);
-            }
+            );
         }
     }
 
