@@ -1044,7 +1044,27 @@ impl ScrollOwner {
             }
             self.stop_motion(failure);
         }
-        self.take_within_extents(step.available, step.cause)
+        let taken = self.take_within_extents(step.available, step.cause);
+        let delta = self.to_scroll(taken);
+        if delta != 0.0 {
+            // A remainder is the user's scroll reaching this view, so its
+            // activity subscribers (a floating header's reveal and snap) hear
+            // it as they hear a drag of this view: scrolling, in the user's
+            // direction. The sequence settles this owner when it ends
+            // (`settle_owed`), which ends the activity unless a run follows.
+            // A subscriber that panics leaves the step taken and its panic
+            // with the chain's.
+            let direction = if delta > 0.0 {
+                ScrollDirection::Reverse
+            } else {
+                ScrollDirection::Forward
+            };
+            let _: Option<()> = failure.contain(|| {
+                self.writer().set_is_scrolling(true);
+                self.writer().set_user_scroll_direction(direction);
+            });
+        }
+        taken
     }
 
     /// Whether the owner drives a run of its own now.
@@ -1484,6 +1504,9 @@ impl ScrollOwner {
             failure,
         ) == RunStart::Running;
         if !started {
+            // No run carries the remainder on: the activity a remainder
+            // began ends here, as a drag's ends at a release with no fling.
+            let _: Option<()> = failure.contain(|| self.writer().set_is_scrolling(false));
             Self::settle(&sequence, ScrollEndReason::Released, failure);
         }
         started
