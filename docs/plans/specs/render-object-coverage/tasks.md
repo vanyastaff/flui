@@ -2232,8 +2232,10 @@ and the child's geometry, emptied when a layout starts and written once the geom
 It paints the decoration over that rectangle before the child (`DecorationPosition::Background`,
 the default) or after it (`Foreground`), and the setters ask for a repaint only when the value
 changes. The widget `DecoratedSliver` (`crates/flui-widgets/src/scroll/decorated_sliver.rs`)
-takes a decoration and a sliver, and `.foreground()` moves the decoration in front; it is
-exported from `flui_widgets` and its prelude. The object has a `configuration.rs` row and the
+takes a decoration in `new` and its sliver through `.child(..)`, since the child is optional as
+on `DecoratedBox` and `SliverOpacity` (without one the sliver takes no space), and
+`.foreground()` moves the decoration in front; it is exported from `flui_widgets` and its
+prelude. The object has no getters: the configuration line and the draws read what it holds. The object has a `configuration.rs` row and the
 `LAYOUT_FACTS` entry `decoration_rect`, joins the pass-through tables of `sliver_pass_through.rs`
 (thirteen passing proxies, twelve childless) and has a coverage-map row. The crate's
 `ARCHITECTURE.md` states the rule ("A decorated sliver covers its maximum paint rectangle"),
@@ -2268,6 +2270,15 @@ Decisions the design left open, taken here:
   viewport clips only while its content overflows (`has_visual_overflow`), so R4's fourth bullet
   and W5 of [design-parity.md](design-parity.md) were rewritten to say so: content that fits is
   not clipped, at either clip behaviour.
+- A rectangle over a geometry the walk serves from an earlier pass is placed by the constraints
+  that geometry was computed under. A layout-poisoned child is not laid out again under the
+  constraints it failed under, and the walk serves its parent the geometry it last committed,
+  computed at another scroll offset, say; placed by the constraints of the serving pass, the
+  rectangle lay where the child does not paint. The context answers only
+  `descendant_layout_degraded`, so `ComputedUnder` (`sliver/max_paint_rect.rs`) keeps the
+  constraints and the geometry of the last pass that computed one and places a degraded pass that
+  hands back that geometry by those constraints. `RenderSliverClip` had the same arithmetic and
+  builds its shape through the same type.
 - `MaxPaintRect` writes its leading edge `0.0 - leading`, so a sliver at rest starts at 0 and
   not at -0.0, which the layout fact printed as `-0`; the rectangle compares equal either way.
 - R4's flutter/flutter#179801 row cites the test of Flutter's master branch
@@ -2275,32 +2286,44 @@ Decisions the design left open, taken here:
   not be read from this session (403).
 
 Tests: the family file `crates/flui-objects/tests/harness/sliver_decorated.rs`, each row over
-the four axis directions: `harness_decorated_sliver_covers_its_whole_scroll_extent` (at four
-offsets, the fill is the whole content and anti-aliased, a linear gradient's ends lie at the
-content's real ends, a box shadow is cast by the whole rectangle inflated by its spread, an
-image is fitted into it; a child that claims a narrower cross axis, and a `SliverMainAxisGroup`
-child covered as one), `harness_decorated_sliver_over_an_unbounded_list_is_finite` (endless
-content covered as far as the cache reaches; under a parent double that hands on an infinite
-cross axis the layout fact reads `decoration_rect=none`, no decoration is drawn and the child is
-painted), `harness_decorated_sliver_paints_nothing_when_its_child_is_invisible` (a child
-scrolled past, one after the viewport that the cache reaches, one of zero extent, no child),
+the four axis directions: `harness_decorated_sliver_covers_its_whole_scroll_extent` (at three
+offsets, 0, 30 and 150, the fill is the whole content and anti-aliased, a linear gradient's ends
+lie at the content's real ends, a box shadow is cast by the whole rectangle inflated by its
+spread, an image is fitted into it; at 0 the layout fact starts the rectangle at 0, not at -0;
+a child that claims a narrower cross axis, and a `SliverMainAxisGroup` child covered as one),
+`harness_decorated_sliver_over_an_unbounded_list_is_finite` (endless content covered as far as
+the cache reaches; under a parent double that hands on an infinite cross axis the layout fact
+reads `decoration_rect=none`, no decoration is drawn and the child is painted),
+`harness_decorated_sliver_paints_nothing_when_its_child_is_invisible` (a child scrolled past,
+one after the viewport that the cache reaches, one of zero extent, no child),
 `harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice` (a rounded rectangle of
 radius 10 drawn over the whole content, partly scrolled off, and a border's outer edge, for
 flutter/flutter#107498), `harness_decorated_sliver_around_a_pinned_child_follows_it` (a
 child-sized `RenderPinnedHeaderSliver` and a stretching `RenderSliverPinnedPersistentHeader` at
 -20, 0, 60 and 250 pixels: the decoration covers the header box as painted, overscrolled
-included, and the header is hit, for flutter/flutter#179801), and
+included, and the header is hit, for flutter/flutter#179801),
 `harness_decorated_sliver_paints_where_its_position_says` (the paint order at each position, the
-setters' impacts on a mounted sliver, the colour replaced by an image, the getters, a point on
-the decoration over a child that takes no hit misses the sliver while one over a child that
-takes it hits, and the configuration lines of both
-positions). Widget tests (`crates/flui-widgets/tests/decorated_sliver.rs`, a module of
-`widgets_it`, on `flui_testing::scenario::Tester`):
+setters' impacts on a mounted sliver, the colour replaced by an image, a point on the decoration
+over a child that takes no hit misses the sliver while one over a child that takes it hits, and
+the configuration lines of both positions), and
+`harness_decorated_sliver_covers_what_a_failing_child_paints` (a box under the child fails at
+scroll offset 30 with a recoverable error, which ends the pass with the layout fact reading
+`decoration_rect=none` until a layout succeeds, and with an unrecoverable error and a panic,
+which draw no decoration in the pass that fails and the whole content once a later pass serves
+the poisoned box; and a `FailingSliver` child that lays out at 30, fails at 120 and is served at
+120, over which the decoration is drawn where the child paints its content, at 30). The clip's
+`harness_sliver_clip_rejects_a_hit_outside_the_clip` gained the served case: a point 90 along,
+past the end of a clip built at 120, hits the served child. `FailingBox`, `Failure`,
+`FailingSliver` and the served run (`served_from_another_offset`) are shared from
+`tests/harness/sliver_clip.rs`. Widget tests (`crates/flui-widgets/tests/decorated_sliver.rs`, a
+module of `widgets_it`, on `flui_testing::scenario::Tester`):
 `a_decorated_slivers_shadow_is_cut_by_the_viewport_clip` (content 1000 long scrolled to 100
 pushes one `ClipRect` at `Clip::HardEdge` and none at `Clip::None`, content 200 long pushes none
-at either, and the shadow is the whole content inflated by its spread in each case) and
+at either, and the shadow is the whole content inflated by its spread in each case),
 `a_decorated_sliver_widget_configures_its_render_object` (built, updated to a new decoration in
-front, moved back, with the paint order read each time). RC3's readback tables
+front, moved back, with the paint order read each time) and
+`a_decorated_sliver_without_a_child_takes_no_space` (the sliver after it starts at the top and
+no decoration is drawn; given the child, the decoration is drawn behind it). RC3's readback tables
 (`tests/sliver_clip_readback.rs`, the facade) gained a sixth case, two decorated slivers whose
 red decorations meet at the edge. On lavapipe with one test thread
 (`WGPU_BACKEND=vulkan cargo test --locked -p flui --no-default-features --test facade_it
@@ -2314,8 +2337,10 @@ name the decorated sliver, and `docs/platform-parity.md` was restated from it.
 Files outside the task's list: `crates/flui-objects/src/decoration_position.rs` (new),
 `src/lib.rs`, `proxy/decorated_box.rs` and `proxy/animated_decorated_box.rs` (the enum's move),
 `sliver/mod.rs`, the module documentation of `sliver/pass_through.rs` and of
-`sliver/max_paint_rect.rs` and its leading edge, `tests/harness/sliver_clip.rs` (its axis
-helpers and doubles made `pub(super)` for the new family), `tests/harness/configuration.rs`,
+`sliver/max_paint_rect.rs`, its leading edge and `ComputedUnder`, `sliver/sliver_clip.rs` (its
+shape over a served geometry), `tests/harness/sliver_clip.rs` (its axis
+helpers and doubles made `pub(super)` for the new family, the served run and its case in the
+clip's row), `tests/harness/configuration.rs`,
 `tests/harness/sliver_pass_through.rs`, `tests/render_object_harness.rs`, the crate's
 `ARCHITECTURE.md`; `crates/flui-widgets/src/scroll/mod.rs`, `src/lib.rs`, `tests/main.rs`,
 `tests/decorated_sliver.rs`; the gallery page and `examples/gallery/src/pages/widgets/scroll/mod.rs`;
