@@ -10,9 +10,10 @@
 //!
 //! # How much one layout asks
 //!
-//! - A known count of at most [`EAGER_EXTENT_LIMIT`](crate::EAGER_EXTENT_LIMIT): every item not yet answered, so all of
-//!   them in the first layout and after an invalidation. The scroll extent is exact from that
-//!   layout on, so a scrollbar's thumb stays put and a jump to an offset lands exactly.
+//! - A known count of at most [`EAGER_EXTENT_LIMIT`](crate::EAGER_EXTENT_LIMIT): every item not
+//!   yet answered, so all of them in the first layout and after an invalidation. The scroll
+//!   extent is exact from that layout on, so a scrollbar's thumb stays put and a jump to an
+//!   offset lands exactly.
 //! - A count above the limit, or an unknown or endless one (`usize::MAX`): the items its band
 //!   reaches. The rest are estimated at the mean of the band's answers, the scroll extent is
 //!   provisional until every item is asked, and an answer above the first visible item that

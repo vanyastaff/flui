@@ -1,0 +1,103 @@
+//! `ListView::varied_extent` and `SliverVariedExtentList` mounted as an application mounts them:
+//! each row is laid out at the extent its delegate answers, the scroll extent of a known count is
+//! exact from the first frame, and a jump lands on the row at the offset. The layout is pinned by
+//! the `harness_varied_extent_list_*` rows of `flui-objects`.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use flui_foundation::geometry::Size;
+use flui_objects::RenderSliverVariedExtentList;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{Tester, find};
+use flui_view::ViewExt;
+use flui_widgets::{
+    CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ListView, ScrollController,
+    ScrollView, SliverVariedExtentList, Text,
+};
+
+/// Rows 40 and 60 px high in turn, whatever the window; each index it is asked for is recorded.
+#[derive(Debug, Default)]
+struct Alternating {
+    asked: Rc<RefCell<Vec<usize>>>,
+}
+
+impl ItemExtentDelegate for Alternating {
+    fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        self.asked.borrow_mut().push(index);
+        if index % 2 == 0 { 40.0 } else { 60.0 }
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        false
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
+/// The view of row `index`.
+fn row(index: usize) -> Option<flui_view::BoxedView> {
+    Some(Text::new(format!("Row {index}")).boxed())
+}
+
+/// A list of 1,000 rows in a 200 × 400 window knows its scroll extent exactly from its first
+/// frame, every row asked once, and a jump to the offset of row 500 puts that row at the top and
+/// row 501 40 px below it; the jump asks nothing more.
+#[test]
+fn a_varied_extent_list_view_scrolls_to_an_exact_offset() {
+    let controller = ScrollController::new();
+    let delegate = Alternating::default();
+    let asked = Rc::clone(&delegate.asked);
+    let list = ListView::varied_extent(1_000, delegate, row).controller(controller.clone());
+    let mut t = Tester::mount(Constrain::tight(Size::new(200.0, 400.0)).child(list));
+    t.pump();
+    assert_eq!(
+        controller.max_scroll_extent(),
+        50_000.0 - 400.0,
+        "the scroll extent is the sum of every answer"
+    );
+    assert_eq!(asked.borrow().len(), 1_000, "every row is asked once");
+
+    controller.jump_to(25_000.0).expect("no build is running");
+    t.pump();
+    assert_eq!(t.rect(&find::text("Row 500")).y, 0.0);
+    assert_eq!(t.rect(&find::text("Row 501")).y, 40.0);
+    assert_eq!(t.rect(&find::text("Row 500")).height, 40.0);
+    assert_eq!(asked.borrow().len(), 1_000, "the jump asks nothing");
+    t.finish();
+}
+
+/// A `SliverVariedExtentList` in a custom scroll view lays each row out at its answer, and a
+/// rebuild with a new delegate whose `should_relayout` is false keeps the answers it has.
+#[test]
+fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
+    let view = |asked: &Rc<RefCell<Vec<usize>>>| {
+        let delegate = Alternating {
+            asked: Rc::clone(asked),
+        };
+        Constrain::tight(Size::new(200.0, 400.0)).child(CustomScrollView::new((
+            SliverVariedExtentList::builder(20, delegate, row).semantics_label("rows"),
+        )))
+    };
+    let mut t = Tester::mount(view(&asked));
+    t.pump();
+    assert_eq!(t.rect(&find::text("Row 1")).y, 40.0);
+    assert_eq!(t.rect(&find::text("Row 2")).y, 100.0);
+    assert_eq!(t.rect(&find::text("Row 1")).height, 60.0);
+    assert_eq!(asked.borrow().len(), 20, "every row is asked once");
+    let geometry = t
+        .frame()
+        .only::<RenderSliverVariedExtentList>()
+        .expect("one varied-extent list")
+        .sliver
+        .expect("laid out");
+    assert_eq!(geometry.scroll_extent, 1_000.0);
+
+    t.replace_root(view(&asked));
+    t.pump();
+    assert_eq!(asked.borrow().len(), 20, "the rebuild asks nothing again");
+    t.finish();
+}

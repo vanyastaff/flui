@@ -3,6 +3,7 @@
 use crate::page::{Family, Page};
 
 mod scroll_listener;
+mod sliver_varied_extent_list;
 
 /// The family's heading on the home and its pages, in the order the home lists them.
 pub(super) const FAMILY: Family = Family {
@@ -10,4 +11,4 @@ pub(super) const FAMILY: Family = Family {
     pages: PAGES,
 };
 
-const PAGES: &[&Page] = &[&scroll_listener::PAGE];
+const PAGES: &[&Page] = &[&scroll_listener::PAGE, &sliver_varied_extent_list::PAGE];

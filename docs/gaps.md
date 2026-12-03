@@ -806,6 +806,20 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A `RenderWrap` with `max_runs` (`crates/flui-objects/src/layout/wrap.rs`) commits what it shows from the same pass, so the hit and semantics walks reach the children of that pass's runs, and its indicator, before paint shows them. It refuses its split, its overflow answer and its room only from a stand-in among the children its runs read (laid out first, so a hidden child after them holds nothing back), and for the same reason as the sliver it cannot tell a failing pass's zero from a later pass's last committed size: while a child its runs read stays poisoned, what it shows follows each layout and the split keeps the last measured pass, so the indicator's count and the focus and ticker exclusion of `Wrap::overflow_indicator` follow the older split until the child recovers.
 - The entry closes when `flui-rendering` holds the rule at the seam (the hit and semantics walks skip a node that still needs layout, as paint does) or tells a layout context that a descendant failed in this pass, with a row in `flui-objects` where a child of each lazy sliver panics and one where a first-that-fits probe fails.
 
+### A varied-extent list's refusal does not name the index in its error
+
+> **Environments:** all · **Who it hurts:** Apps whose `ItemExtentDelegate` answers an extent that is not finite or is negative: the layout error the pipeline records says only that the list's delegate answered such an extent, and the index and the answer are in a `tracing` error event, so an app that reads the error without a subscriber cannot tell which item to fix · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderSliverVariedExtentList` refuses the answer with `RenderError::contract_violation` (`crates/flui-objects/src/sliver/item_extent.rs`), whose fields are `&'static str`, and `flui-rendering`, frozen, has no variant that carries an index. The pipeline poisons the list, so its own geometry is never published from the answer; `harness_varied_extent_list_refuses_a_non_finite_extent` holds that.
+- The entry closes when a layout error can carry the index it refuses, with the row asserting it.
+
+### The varied-extent list's eager limit is held by its calls, not by its time
+
+> **Environments:** all · **Who it hurts:** Nobody yet: the limit (`EAGER_EXTENT_LIMIT`, 10,000) is the number of delegate calls one layout makes after an invalidation, and the perf scenario `varied_extent_list_eager_layout` holds that number and the rows the frame builds, not what the frame costs in instructions or heap traffic, so a change that makes each call dearer passes it · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only CI's `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
+- The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf-gates` run on the branch.
+
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 
 > **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a first-that-fits layout that shows another alternative, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)

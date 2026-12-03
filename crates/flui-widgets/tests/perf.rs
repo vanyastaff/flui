@@ -1960,3 +1960,75 @@ fn a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap() {
         ],
     );
 }
+
+/// Answers of 40 and 60 px in turn, which ignore the dimensions, counting each answer into
+/// `calls`; `replacing` says the delegate replaces its predecessor's answers.
+#[derive(Debug)]
+struct CountedExtents {
+    calls: std::rc::Rc<std::cell::Cell<u64>>,
+    replacing: bool,
+}
+
+impl flui_widgets::ItemExtentDelegate for CountedExtents {
+    fn extent(&self, index: usize, _dimensions: &flui_widgets::ItemExtentDimensions) -> f64 {
+        self.calls.set(self.calls.get() + 1);
+        if index % 2 == 0 { 40.0 } else { 60.0 }
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        false
+    }
+
+    fn should_relayout(&self, _old: &dyn flui_widgets::ItemExtentDelegate) -> bool {
+        self.replacing
+    }
+}
+
+/// What a layout of a varied-extent list at the eager limit asks of its delegate after an
+/// invalidation, the budget `EAGER_EXTENT_LIMIT` exists to bound: one frame asks every answer
+/// once and builds only the rows of its window. The delegate calls and the rows built are held
+/// in the scenario's file.
+#[test]
+fn perf_a_varied_extent_list_asks_every_extent_in_one_layout() {
+    use flui_widgets::{EAGER_EXTENT_LIMIT, ListView};
+
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+    let built = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+    let view = |replacing: bool| {
+        let built = std::rc::Rc::clone(&built);
+        ListView::varied_extent(
+            EAGER_EXTENT_LIMIT,
+            CountedExtents {
+                calls: std::rc::Rc::clone(&calls),
+                replacing,
+            },
+            move |_index| {
+                built.set(built.get() + 1);
+                Some(ColoredBox::new(Color::rgb(30, 60, 90)).boxed())
+            },
+        )
+    };
+    let mut t = Tester::mount_unobserved(view(false), TestWindow::default());
+    t.pump();
+    let limit = u64::try_from(EAGER_EXTENT_LIMIT).expect("BUG: the limit fits u64");
+    assert_eq!(
+        calls.get(),
+        limit,
+        "precondition: the mount asked every answer"
+    );
+    calls.set(0);
+    built.set(0);
+    let _cost = t.measure(|t| t.replace_root(view(true)));
+    let (asked, rows_built) = (calls.get(), built.get());
+    t.finish();
+    let _baseline = baseline::baselines().hold(
+        "varied_extent_list_eager_layout",
+        &[("delegate_calls", asked), ("rows_built", rows_built)],
+    );
+    assert_eq!(asked, limit, "the invalidation asks every answer once");
+    let window_rows = (HEIGHT / 40.0) as u64 * 2;
+    assert!(
+        rows_built <= window_rows,
+        "the frame builds only its window: {rows_built} rows"
+    );
+}
