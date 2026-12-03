@@ -1,12 +1,58 @@
+//! `Image::file`, `Image::asset` and `Image::network` have no story: a path, an asset key and a
+//! URL are the host's to resolve, and the gallery has no file, asset bundle or network that
+//! every target and the headless test can count on. `Image::memory` decodes the same way.
+
 use flui::geometry::Rect;
-use flui::painting::BoxFit;
 use flui::painting::paint::{BlendMode, ImageRepeat};
+use flui::painting::{BoxFit, ImagePlacement};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
 shows!(Image);
+
+/// A PNG 4 by 2, as a file holds it.
+const WIDE: &[u8] = include_bytes!("../../../../assets/wide.png");
+
+/// A PNG 5 by 3, as a file holds it.
+const WIDER: &[u8] = include_bytes!("../../../../assets/wider.png");
+
+/// The label of the button that hands the gapless story's images their other bytes.
+const NEXT_IMAGE: &str = "Next image";
+
+/// An image whose bytes a press switches, showing or not the old frame while the new decodes.
+#[derive(Clone, StatefulView)]
+struct Switching {
+    gapless: bool,
+}
+
+struct Second(Signal<bool>);
+
+impl StatefulView for Switching {
+    type State = Second;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        Second(ctx.signal(false))
+    }
+}
+
+impl ViewState<Switching> for Second {
+    fn build(&self, view: &Switching, ctx: &dyn BuildContext) -> impl IntoView {
+        let second = self.0;
+        let bytes = if second.get(ctx) { WIDER } else { WIDE };
+        Column::new((
+            OutlinedButton::new(Text::new(NEXT_IMAGE))
+                .on_pressed(move |ctx| second.update(ctx, |second| *second = !*second)),
+            boxed(
+                Image::memory(bytes)
+                    .fit(BoxFit::Fill)
+                    .gapless_playback(view.gapless),
+            ),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+    }
+}
 
 /// The checkerboard, decoded already.
 fn checker() -> Image {
@@ -61,11 +107,7 @@ pub(super) const PAGE: Page = Page {
         },
         Story {
             name: "Every fit of the image in a box 96 by 64",
-            build: || {
-                stage::cases(176.0, &FITS, |fit| {
-                    boxed(Image::from_image(stage::checker()).fit(fit))
-                })
-            },
+            build: || stage::cases(176.0, &FITS, |fit| boxed(checker().fit(fit))),
         },
         Story {
             name: "Every alignment of the image at its own size",
@@ -117,6 +159,48 @@ pub(super) const PAGE: Page = Page {
                     checker()
                         .fit(BoxFit::Fill)
                         .center_slice(Rect::from_ltwh(1.0, 1.0, 2.0, 2.0)),
+                )
+            },
+        },
+        Story {
+            name: "Bytes of a PNG 4 by 2 and of one 5 by 3, decoded by Image::memory",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[("wide.png", WIDE), ("wider.png", WIDER)],
+                    |bytes| boxed(Image::memory(bytes).fit(BoxFit::Fill)),
+                )
+            },
+        },
+        Story {
+            name: "A placement set whole, fitted or sliced",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[
+                        (
+                            "ImagePlacement::fitted(Contain, BOTTOM_RIGHT)",
+                            ImagePlacement::fitted(BoxFit::Contain, Alignment::BOTTOM_RIGHT),
+                        ),
+                        (
+                            "ImagePlacement::sliced(..)",
+                            ImagePlacement::sliced(Rect::from_ltwh(1.0, 1.0, 2.0, 2.0)),
+                        ),
+                    ],
+                    |placement| boxed(checker().placement(placement)),
+                )
+            },
+        },
+        Story {
+            name: "New bytes at a press, with the old frame cleared and kept",
+            build: || {
+                stage::cases(
+                    176.0,
+                    &[
+                        (".gapless_playback(false)", false),
+                        (".gapless_playback(true)", true),
+                    ],
+                    |gapless| Switching { gapless }.boxed(),
                 )
             },
         },

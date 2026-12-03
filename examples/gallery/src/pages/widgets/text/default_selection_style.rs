@@ -1,4 +1,3 @@
-use flui::prelude::*;
 use flui::widgets::SelectionStyle;
 
 use crate::page::{Page, Story};
@@ -18,11 +17,8 @@ pub(super) const PAGE: Page = Page {
             stage::left(DefaultSelectionStyle::new(
                 SelectionStyle::new(swatch::OTHER, swatch::GROUND),
                 SelectingAll {
-                    build: |controller| {
-                        SelectionArea::new(two_texts())
-                            .controller(controller)
-                            .boxed()
-                    },
+                    content: two_texts,
+                    configure: |area| area,
                 },
             ))
         },

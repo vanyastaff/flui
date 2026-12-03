@@ -1,4 +1,5 @@
 use flui::prelude::*;
+use flui::widgets::ToolbarItemsController;
 
 use crate::page::{Page, Story};
 use crate::pages::stage;
@@ -13,6 +14,33 @@ fn commands() -> ToolbarItems {
             .map(|label| TextButton::new(Text::new(label)).on_pressed(|_| {}).boxed())
             .collect::<Vec<BoxedView>>(),
     )
+}
+
+/// A toolbar the story expands through a controller it holds, from a button outside it.
+#[derive(Clone, StatefulView)]
+struct Steered;
+
+struct Held(ToolbarItemsController);
+
+impl StatefulView for Steered {
+    type State = Held;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        Held(ToolbarItemsController::new())
+    }
+}
+
+impl ViewState<Steered> for Held {
+    fn build(&self, _view: &Steered, _ctx: &dyn BuildContext) -> impl IntoView {
+        let controller = self.0.clone();
+        Column::new((
+            FilledButton::new(Text::new("Expand or collapse from outside"))
+                .on_pressed(move |_| controller.toggle()),
+            SizedBox::width(240.0).child(commands().controller(self.0.clone())),
+        ))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .spacing(8.0)
+    }
 }
 
 pub(super) const PAGE: Page = Page {
@@ -48,6 +76,10 @@ pub(super) const PAGE: Page = Page {
                     },
                 )))
             },
+        },
+        Story {
+            name: "A controller of the app's, expanded from outside",
+            build: || stage::left(Steered),
         },
     ],
 };

@@ -1,5 +1,6 @@
+use flui::foundation::TextDirection;
 use flui::painting::TextSizing;
-use flui::painting::typography::{FontWeight, TextSpan, TextStyle};
+use flui::painting::typography::{FontWeight, TextAlign, TextSpan, TextStyle};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
@@ -58,6 +59,24 @@ pub(super) const PAGE: Page = Page {
                 stage::cases(240.0, &ALIGNS, |align| {
                     RichText::new(TextSpan::new(PARAGRAPH)).align(align).boxed()
                 })
+            },
+        },
+        Story {
+            name: "Right to left, where Start is the right edge",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextDirection::Ltr", TextDirection::Ltr),
+                        ("TextDirection::Rtl", TextDirection::Rtl),
+                    ],
+                    |direction| {
+                        RichText::new(TextSpan::new(PARAGRAPH))
+                            .direction(direction)
+                            .align(TextAlign::Start)
+                            .boxed()
+                    },
+                )
             },
         },
         Story {

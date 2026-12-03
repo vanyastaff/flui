@@ -1,15 +1,16 @@
 use std::time::Duration;
 
-use flui::painting::typography::{FontWeight, TextStyle};
+use flui::painting::typography::{FontWeight, TextAlign, TextStyle};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
+use crate::pages::widgets::text::text::PARAGRAPH;
 use crate::pages::{stage, swatch};
 
 shows!(AnimatedDefaultTextStyle);
 
 /// The label of the button that switches the style.
-pub const NEXT_STYLE: &str = "Next style";
+const NEXT_STYLE: &str = "Next style";
 
 /// Text under an animated style, and a button that switches between two styles.
 #[derive(Clone, StatefulView)]
@@ -55,8 +56,22 @@ pub(super) const PAGE: Page = Page {
     title: "AnimatedDefaultTextStyle",
     summary: "Gives the text below it a style, and animates to each new style it is given.",
     shows: SHOWS,
-    stories: &[Story {
-        name: "Size, weight and color animated at a press",
-        build: || stage::left(Switching),
-    }],
+    stories: &[
+        Story {
+            name: "Size, weight and color animated at a press",
+            build: || stage::left(Switching),
+        },
+        Story {
+            name: "An alignment and a line limit, applied at once",
+            build: || {
+                stage::left(
+                    SizedBox::width(240.0).child(
+                        AnimatedDefaultTextStyle::new(TextStyle::new(), Text::new(PARAGRAPH))
+                            .text_align(TextAlign::Center)
+                            .max_lines(2),
+                    ),
+                )
+            },
+        },
+    ],
 };

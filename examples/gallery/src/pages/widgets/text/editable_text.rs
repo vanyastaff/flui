@@ -1,73 +1,129 @@
 use std::rc::Rc;
 
 use flui::interaction::FocusNode;
+use flui::painting::typography::TextStyle;
+use flui::platform::text_store::{TextInputOptions, TextInputPurpose};
 use flui::prelude::*;
-use flui::widgets::TextEditingController;
+use flui::widgets::{SelectionStyle, TextEditingController};
 
 use crate::page::{Page, Story};
 use crate::pages::{stage, swatch};
 
 shows!(EditableText);
 
-/// A field `build` makes from a controller holding `text` and a focus node, both owned by
-/// the story's state so a rebuild keeps what was typed.
+/// What a story's state lends the field it builds: a controller holding the story's text, a
+/// focus node, and the lines the field's `on_changed` and `on_submitted` write.
+pub(in crate::pages::widgets) struct Wiring {
+    pub(in crate::pages::widgets) controller: TextEditingController,
+    pub(in crate::pages::widgets) focus: Rc<FocusNode>,
+    pub(in crate::pages::widgets) typed: Signal<String>,
+    pub(in crate::pages::widgets) submitted: Signal<String>,
+}
+
+/// A field as code builds it.
+pub(in crate::pages::widgets) type Build = fn(Wiring) -> BoxedView;
+
+/// A field `build` makes from the story's wiring, all of it owned by the story's state so a
+/// rebuild keeps what was typed; with `echoes`, the lines its callbacks write below it.
 #[derive(Clone, StatefulView)]
 pub(in crate::pages::widgets) struct Field {
     pub(in crate::pages::widgets) text: &'static str,
     pub(in crate::pages::widgets) build: Build,
+    pub(in crate::pages::widgets) echoes: bool,
 }
 
 pub(in crate::pages::widgets) struct Owned {
     controller: TextEditingController,
-    focus_node: Rc<FocusNode>,
+    focus: Rc<FocusNode>,
+    typed: Signal<String>,
+    submitted: Signal<String>,
 }
 
 impl StatefulView for Field {
     type State = Owned;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
         Owned {
             controller: TextEditingController::with_text(self.text),
-            focus_node: FocusNode::new(),
+            focus: FocusNode::new(),
+            typed: ctx.signal(String::new()),
+            submitted: ctx.signal(String::new()),
         }
     }
 }
 
 impl ViewState<Field> for Owned {
-    fn build(&self, view: &Field, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::width(240.0).child((view.build)(
-            self.controller.clone(),
-            Rc::clone(&self.focus_node),
+    fn build(&self, view: &Field, ctx: &dyn BuildContext) -> impl IntoView {
+        let field = SizedBox::width(240.0).child((view.build)(Wiring {
+            controller: self.controller.clone(),
+            focus: Rc::clone(&self.focus),
+            typed: self.typed,
+            submitted: self.submitted,
+        }));
+        if !view.echoes {
+            return field.boxed();
+        }
+        Column::new((
+            field,
+            Text::new(format!("on_changed heard: {}", self.typed.get(ctx))),
+            Text::new(format!("on_submitted heard: {}", self.submitted.get(ctx))),
         ))
+        .cross_axis_alignment(CrossAxisAlignment::Start)
+        .spacing(4.0)
+        .boxed()
     }
 }
 
-/// A field as code builds it.
-pub(in crate::pages::widgets) type Build = fn(TextEditingController, Rc<FocusNode>) -> BoxedView;
-
 /// One setting each, with the text its controller starts with.
-const SETTINGS: [(&str, (&str, Build)); 7] = [
+const SETTINGS: [(&str, (&str, Build)); 15] = [
     (
         "holding text",
-        ("Editable", |controller, focus| {
-            EditableText::new(controller, focus)
+        ("Editable", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("Note")
                 .boxed()
         }),
     ),
     (
         ".placeholder(..)",
-        ("", |controller, focus| {
-            EditableText::new(controller, focus)
+        ("", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("Search")
                 .placeholder("Search mail")
                 .boxed()
         }),
     ),
     (
+        ".semantic_hint(..)",
+        ("Hinted", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Subject")
+                .semantic_hint("A few words")
+                .boxed()
+        }),
+    ),
+    (
+        ".required(true)",
+        ("Required", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Recipient")
+                .required(true)
+                .boxed()
+        }),
+    ),
+    (
+        ".identifier(..)",
+        ("Identified", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Code")
+                .identifier("code-field")
+                .boxed()
+        }),
+    ),
+    (
         ".obscure_text(true)",
-        ("secret", |controller, focus| {
-            EditableText::new(controller, focus)
+        ("secret", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("Password")
                 .obscure_text(true)
                 .boxed()
@@ -75,8 +131,8 @@ const SETTINGS: [(&str, (&str, Build)); 7] = [
     ),
     (
         ".obscuring_character('*')",
-        ("secret", |controller, focus| {
-            EditableText::new(controller, focus)
+        ("secret", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("PIN")
                 .obscure_text(true)
                 .obscuring_character('*')
@@ -85,44 +141,126 @@ const SETTINGS: [(&str, (&str, Build)); 7] = [
     ),
     (
         ".caret_color(..)",
-        ("Caret", |controller, focus| {
-            EditableText::new(controller, focus)
+        ("Caret", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("Name")
                 .caret_color(swatch::SUBJECT)
                 .boxed()
         }),
     ),
     (
-        ".invalid(true)",
-        ("Not an address", |controller, focus| {
-            EditableText::new(controller, focus)
+        ".caret_height(28.0)",
+        ("Tall caret", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Title")
+                .caret_height(28.0)
+                .boxed()
+        }),
+    ),
+    (
+        ".selection_style(..)",
+        ("Highlight", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Tag")
+                .selection_style(SelectionStyle::new(swatch::SUBJECT, swatch::OTHER))
+                .boxed()
+        }),
+    ),
+    (
+        ".text_style(..)",
+        ("Large type", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Heading")
+                .text_style(
+                    TextStyle::new()
+                        .with_font_size(24.0)
+                        .with_color(swatch::SUBJECT),
+                )
+                .boxed()
+        }),
+    ),
+    (
+        ".text_input(Email)",
+        ("a@b.c", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("Email")
+                .text_input(TextInputOptions::new(TextInputPurpose::Email))
+                .boxed()
+        }),
+    ),
+    (
+        ".invalid(true)",
+        ("Not an address", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("Address")
                 .invalid(true)
                 .boxed()
         }),
     ),
     (
         ".enabled(false)",
-        ("Disabled", |controller, focus| {
-            EditableText::new(controller, focus)
+        ("Disabled", |field| {
+            EditableText::new(field.controller, field.focus)
                 .semantic_label("Disabled")
                 .enabled(false)
                 .boxed()
         }),
     ),
+    (
+        ".autofocus(true)",
+        ("Focused at mount", |field| {
+            EditableText::new(field.controller, field.focus)
+                .semantic_label("First field")
+                .autofocus(true)
+                .boxed()
+        }),
+    ),
 ];
+
+/// A field whose callbacks write what they heard into the lines below it.
+fn echoing(field: Wiring) -> BoxedView {
+    let Wiring {
+        controller,
+        focus,
+        typed,
+        submitted,
+    } = field;
+    EditableText::new(controller, focus)
+        .semantic_label("Echo")
+        .identifier("echo")
+        .on_changed(move |ctx, text: &str| typed.update(ctx, |line| text.clone_into(line)))
+        .on_submitted(move |ctx, text: &str| submitted.update(ctx, |line| text.clone_into(line)))
+        .boxed()
+}
 
 pub(super) const PAGE: Page = Page {
     slug: "editable-text",
     title: "EditableText",
     summary: "Edits one run of text with no decoration: the input session, caret and selection a field builds on.",
     shows: SHOWS,
-    stories: &[Story {
-        name: "One setting each",
-        build: || {
-            stage::cases(400.0, &SETTINGS, |(text, build)| {
-                Field { text, build }.boxed()
-            })
+    stories: &[
+        Story {
+            name: "One setting each",
+            build: || {
+                stage::cases(400.0, &SETTINGS, |(text, build)| {
+                    Field {
+                        text,
+                        build,
+                        echoes: false,
+                    }
+                    .boxed()
+                })
+            },
         },
-    }],
+        Story {
+            name: "What its change and submit callbacks hear",
+            build: || {
+                stage::left(Field {
+                    text: "",
+                    build: echoing,
+                    echoes: true,
+                })
+            },
+        },
+    ],
 };

@@ -448,20 +448,9 @@ fn the_link_story_counts_its_opens() {
     t.finish();
 }
 
-/// The `AnimatedDefaultTextStyle` page is still until its button is pressed, and animates to
-/// the other style once it is.
-#[test]
-fn the_text_style_story_animates_at_a_press() {
-    let mut t = at("animated-default-text-style");
-    assert!(!t.freeze_at(Duration::from_millis(300)).ticking());
-    t.tap(&find::button("Next style"));
-    assert!(t.freeze_at(Duration::from_millis(300)).ticking());
-    no_view_panicked(&mut t, "while the style animates").expect("the animated style builds");
-    t.finish();
-}
-
 /// `Select all` over an area selects every text in it and none that a
-/// `SelectionContainer::disabled` keeps out, nor one of an inner area of its own.
+/// `SelectionContainer::disabled` keeps out, nor one of an inner area of its own, and the
+/// area's `on_selection_changed` hears it.
 #[test]
 fn select_all_takes_every_text_but_those_kept_out() {
     let mut t = at("selection-container");
@@ -469,25 +458,121 @@ fn select_all_takes_every_text_but_those_kept_out() {
     t.tap(&select_all.clone().nth(0));
     t.pump();
     t.expect(
-        &find::text("Holds selected: Selected / Selected too"),
+        &find::text("on_selection_changed heard: Selected / Selected too"),
         exists(),
     );
     t.tap(&select_all.nth(1));
     t.pump();
-    t.expect(&find::text("Holds selected: In the outer area"), exists());
+    t.expect(
+        &find::text("on_selection_changed heard: In the outer area"),
+        exists(),
+    );
     t.finish();
 }
 
-/// On the `ToolbarItems` page an overflow button of the story's own expands the toolbar and
-/// takes it back.
+/// On the `ToolbarItems` page an overflow button of the story's own shows the commands the row
+/// left out and takes them back, and a controller the app holds does the same from outside.
 #[test]
-fn the_toolbar_story_expands_and_goes_back() {
+fn the_toolbar_stories_expand_and_go_back() {
     let mut t = at("toolbar-items");
+    let look_up = find::button("Look up").all();
+    let in_rows = t.find_all(&look_up).len();
     t.tap(&find::button("The rest"));
     t.pump();
     t.expect(&find::button("Back to the row"), exists());
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows + 1,
+        "the hidden command is shown"
+    );
     t.tap(&find::button("Back to the row"));
     t.pump();
     t.expect(&find::button("The rest"), exists());
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows,
+        "the command is hidden again"
+    );
+
+    t.tap(&find::button("Expand or collapse from outside"));
+    t.pump();
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows + 1,
+        "the controller expands its toolbar"
+    );
+    t.tap(&find::button("Expand or collapse from outside"));
+    t.pump();
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows,
+        "the controller takes it back"
+    );
     t.finish();
+}
+
+/// Each story a button plays (a one-shot effect, a transition, a switch of glyph or style) is
+/// still when its page opens and animates once its button is pressed, with no view panicked.
+#[test]
+fn each_story_a_press_plays_animates_at_the_press() {
+    for (slug, label) in [
+        ("icon", "Play the one-shot effects"),
+        ("icon", "Show or hide"),
+        ("icon", "Switch the glyph"),
+        ("icon-theme", "Bounce the themed icons"),
+        ("animated-icon", "Bounce the animated icon"),
+        ("animated-icon", "Draw off or on"),
+        ("animated-default-text-style", "Next style"),
+    ] {
+        let mut t = at(slug);
+        assert!(
+            !t.freeze_at(Duration::from_millis(100)).ticking(),
+            "`{slug}` animates before `{label}` is pressed"
+        );
+        t.tap(&find::button(label));
+        assert!(
+            t.freeze_at(Duration::from_millis(100)).ticking(),
+            "`{slug}`: `{label}` plays nothing"
+        );
+        no_view_panicked(&mut t, "while it plays").expect("the played story builds");
+        t.finish();
+    }
+}
+
+/// The `Image` page's gapless story decodes the other bytes at a press, kept and cleared,
+/// with no view panicked.
+#[test]
+fn the_gapless_image_story_switches_its_bytes_at_a_press() {
+    let mut t = at("image");
+    let next = find::button("Next image").all();
+    t.tap(&next.clone().nth(0));
+    t.tap(&next.nth(1));
+    t.pump();
+    no_view_panicked(&mut t, "after the switch").expect("the switched images build");
+    t.finish();
+}
+
+/// The `Texture` page registers its texture with the window's registry: the stand-in for a
+/// window with none is not shown.
+#[test]
+fn the_texture_story_registers_its_texture() {
+    let mut t = at("texture");
+    t.expect(&find::text("No texture registry in this window"), gone());
+    t.finish();
+}
+
+/// What a field's `on_changed` and `on_submitted` hear is written below it, for
+/// `EditableText` and for `RawTextField`.
+#[test]
+fn the_field_stories_echo_what_their_callbacks_hear() {
+    for (slug, id) in [("editable-text", "echo"), ("raw-text-field", "raw-echo")] {
+        let mut t = at(slug);
+        t.type_text(&find::id(id), "hi");
+        t.pump();
+        t.expect(&find::text("on_changed heard: hi"), exists());
+        t.press_keys(&["Enter"]);
+        t.pump();
+        t.expect(&find::text("on_submitted heard: hi"), exists());
+        t.finish();
+    }
 }

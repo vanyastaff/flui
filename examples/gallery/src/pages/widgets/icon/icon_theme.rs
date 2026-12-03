@@ -1,7 +1,7 @@
 use flui::geometry::Offset;
 use flui::painting::styling::Shadow;
 use flui::prelude::*;
-use flui::widgets::IconThemeData;
+use flui::widgets::{IconThemeData, SymbolEffect};
 
 use super::icon::heart;
 use crate::page::{Page, Story};
@@ -20,7 +20,8 @@ fn themed(theme: IconThemeData) -> BoxedView {
     ))
 }
 
-/// Each part of an icon theme by itself, over the fallback.
+/// Each part of an icon theme by itself, over the fallback, but its symbol effect, which plays
+/// at a press in a story of its own.
 const PARTS: [(&str, Theme); 10] = [
     ("IconThemeData::fallback()", IconThemeData::fallback),
     (".size(36.0)", || IconThemeData::fallback().size(36.0)),
@@ -67,6 +68,17 @@ pub(super) const PAGE: Page = Page {
                     ))
                     .spacing(8.0),
                 ))
+            },
+        },
+        Story {
+            name: "A symbol effect of the theme, which every icon under it plays",
+            build: || {
+                stage::on_press("Bounce the themed icons", |presses| {
+                    themed(
+                        IconThemeData::fallback()
+                            .symbol_effect(SymbolEffect::bounce().on_change(presses)),
+                    )
+                })
             },
         },
     ],
