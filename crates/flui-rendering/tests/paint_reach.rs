@@ -750,6 +750,13 @@ pub(crate) fn only_a_parent_of_several_children_leaves_one_out() {
     .child(strips.next());
     let mut two = Stage::of(root, strips);
     assert_eq!(two.frame(), vec![strip_at(0, 0.0)]);
+
+    // Left as the only child, the second strip is no longer the window's to leave out,
+    // though its reach among two children was kept and the clip hides it.
+    let second = two.strips[1];
+    assert!(two.owner.set_render_children(two.window, &[second]));
+    two.update_window(|window| window.scroll = 100.0);
+    assert_eq!(two.frame(), vec![strip_at(0, 100.0)]);
 }
 
 /// A reach kept while a parent had several children is not read after the child was painted
