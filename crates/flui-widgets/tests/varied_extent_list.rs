@@ -133,18 +133,25 @@ fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
     t.finish();
 }
 
-/// A count only the builder knows is found at mount: a builder that ends after 30 rows gives a
-/// list of 30, every row asked, and a scroll extent of exactly their sum.
+/// A count only the builder knows is probed to a finite count at mount: a builder that ends
+/// after 30 rows gives a list of 30 within the eager limit, so every row is asked once in the
+/// first frame and the scroll extent is exactly their sum.
 #[test]
 fn a_sliver_varied_extent_list_of_unknown_count_finds_its_end() {
+    let asked = Rc::new(RefCell::new(Vec::new()));
     let mut t = Tester::mount(Constrain::tight(Size::new(200.0, 400.0)).child(
         CustomScrollView::new((SliverVariedExtentList::builder(
             flui_view::element::ItemCount::Unknown,
-            Uniform(50.0),
+            Alternating {
+                asked: Rc::clone(&asked),
+            },
             |index| (index < 30).then(|| row(index)),
         ),)),
     ));
     t.pump();
+    let mut every = asked.borrow().clone();
+    every.sort_unstable();
+    assert_eq!(every, (0..30).collect::<Vec<usize>>(), "every row, once");
     let list = t
         .frame()
         .only::<RenderSliverVariedExtentList>()
@@ -153,11 +160,11 @@ fn a_sliver_varied_extent_list_of_unknown_count_finds_its_end() {
     t.finish();
 }
 
-/// A focusable varied-extent list reaches its last row with End: the list jumps to that row's
-/// offset at 50 px a row, which builds it, and focuses it.
+/// A focusable varied-extent list reaches its last row with End: the list jumps to the offset
+/// its sliver's index holds for that row, 60 px a row, which builds it, and focuses it.
 #[test]
 fn a_focusable_varied_extent_list_view_reaches_its_last_row() {
-    let list = ListView::varied_extent(1_000, Uniform(50.0), |index| {
+    let list = ListView::varied_extent(1_000, Uniform(60.0), |index| {
         Some(
             RawButton::new(Text::new(format!("Row {index}")))
                 .on_pressed(|_ctx| {})

@@ -29,6 +29,7 @@ use flui_interaction::focus::{
 };
 use flui_platform::input::keyboard::{Key, KeyEvent, KeyState, Modifiers, NamedKey};
 use flui_rendering::constraints::AxisDirection;
+use flui_rendering::pipeline::PipelineCell;
 use flui_rendering::view::{ScrollPosition, ViewportOffset as _};
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
@@ -40,7 +41,7 @@ use crate::anchored_box::AnchoredSliver;
 use crate::interaction::focus::Focus;
 use crate::interaction::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::semantics::{ExcludeSemantics, Semantics, SliverSemantics};
-use flui_objects::SubtreeAnchor;
+use flui_objects::{RenderSliverVariedExtentList, SubtreeAnchor};
 use flui_semantics::{SemanticsConfiguration, SemanticsRole};
 
 // ============================================================================
@@ -53,12 +54,14 @@ struct Row {
     refresh: Weak<dyn Fn()>,
 }
 
-/// How the list reaches a row that is not built: the shared scroll position
-/// and the extent estimate the virtualizer is seeded with.
+/// How the list reaches a row that is not built: the shared scroll position,
+/// the extent estimate the virtualizer is seeded with, and the varied-extent
+/// sliver whose offset index gives a row's offset, when the list has one.
 #[derive(Clone)]
 struct Reach {
     position: ScrollPosition,
     extent_estimate: f64,
+    row_offsets: Option<SubtreeAnchor>,
 }
 
 /// Reads a sliver's committed main axis and whether it runs against the
@@ -98,6 +101,9 @@ struct Inner {
     /// Whether the rows are tiles of a grid: the cross-axis arrows move
     /// along a row of tiles.
     grid: Cell<bool>,
+    /// The pipeline the list was mounted in, where a varied-extent sliver's
+    /// row offsets are read.
+    pipeline: Option<PipelineCell>,
 }
 
 /// The state one focusable list shares with its rows' markers.
@@ -116,7 +122,7 @@ impl std::fmt::Debug for ListFocusController {
 }
 
 impl ListFocusController {
-    fn new(node: Rc<FocusNode>) -> Self {
+    fn new(node: Rc<FocusNode>, pipeline: Option<PipelineCell>) -> Self {
         Self {
             inner: Rc::new(Inner {
                 node,
@@ -132,6 +138,7 @@ impl ListFocusController {
                 sliver_axis: RefCell::new(None),
                 reveal: RefCell::new(None),
                 grid: Cell::new(false),
+                pipeline,
             }),
         }
     }
@@ -265,6 +272,29 @@ impl ListFocusController {
             .then_some((reach, controller))
     }
 
+    /// The scroll offset that brings row `index` to the leading edge: the
+    /// row's offset in the varied-extent sliver's index past the slivers
+    /// before it, or `extent_estimate` a row when the list has no such sliver
+    /// or it is not laid out.
+    fn row_offset(&self, reach: &Reach, index: usize) -> f64 {
+        let indexed = reach.row_offsets.as_ref().and_then(|anchor| {
+            self.inner
+                .pipeline
+                .as_ref()?
+                .try_with_layout(|owner| {
+                    let anchor_id = anchor.get()?;
+                    let (constraints, _) = owner.sliver_layout(anchor_id)?;
+                    let list_id = *owner.render_tree().children(anchor_id).first()?;
+                    let offset = owner
+                        .render_object::<RenderSliverVariedExtentList>(list_id)?
+                        .item_offset(index)?;
+                    Some(constraints.preceding_scroll_extent + offset)
+                })
+                .flatten()
+        });
+        indexed.unwrap_or(reach.extent_estimate * index as f64)
+    }
+
     /// Scroll so an unbuilt row gets built, and record it as pending: to the
     /// row's estimated offset, by a jump of the enclosing scrollable, when
     /// the list scrolls with it, otherwise by revealing the row's estimated
@@ -286,7 +316,7 @@ impl ListFocusController {
                 };
                 reach.position.pixels() + distance
             } else {
-                reach.extent_estimate * index as f64
+                self.row_offset(&reach, index)
             };
             if !estimate.is_finite() {
                 return false;
@@ -615,6 +645,9 @@ pub(crate) struct ListFocusConfig {
     pub(crate) reversed: bool,
     pub(crate) position: Option<ScrollPosition>,
     pub(crate) extent_estimate: f64,
+    /// Publishes the varied-extent sliver whose offset index gives a row's
+    /// offset; `None` reaches a row at `extent_estimate` a row.
+    pub(crate) row_offsets: Option<SubtreeAnchor>,
     /// The name an empty list announces.
     pub(crate) empty_list_label: Option<std::sync::Arc<str>>,
     /// The rows are a sliver's children, not a box viewport's; read once,
@@ -669,9 +702,9 @@ pub(crate) struct FocusableListState {
 impl StatefulView for FocusableList {
     type State = FocusableListState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> FocusableListState {
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> FocusableListState {
         let node = FocusNode::new();
-        let controller = ListFocusController::new(Rc::clone(&node));
+        let controller = ListFocusController::new(Rc::clone(&node), ctx.pipeline_owner());
         apply_config(&controller, &self.config);
         let entry_controller = Rc::downgrade(&controller.inner);
         let entry = node.register_traversal_entry(Rc::new(move || {
@@ -699,6 +732,7 @@ fn apply_config(controller: &ListFocusController, config: &ListFocusConfig) {
     *inner.reach.borrow_mut() = config.position.clone().map(|position| Reach {
         position,
         extent_estimate: config.extent_estimate,
+        row_offsets: config.row_offsets.clone(),
     });
     if inner
         .pending

@@ -3,12 +3,14 @@
 use std::fmt;
 use std::rc::Rc;
 
+use flui_objects::SubtreeAnchor;
 use flui_rendering::view::ScrollPosition;
 use flui_view::ViewSeq;
 use flui_view::element::StaticChildren;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
+use crate::anchored_box::AnchoredSliver;
 use crate::localization::axis_direction_from_axis_reverse_and_directionality;
 use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
 use crate::scroll::sliver_varied_extent_list::ItemExtentDelegate;
@@ -17,9 +19,18 @@ use crate::scroll::{
     SliverFixedExtentList, SliverList, Viewport,
 };
 
-/// The per-row estimate a focusable varied-extent list reaches an unbuilt row with, in logical
-/// pixels.
+/// The per-row estimate a focusable varied-extent list reaches an unbuilt row with while its
+/// sliver is not laid out, in logical pixels.
 const VARIED_EXTENT_ESTIMATE: f64 = 50.0;
+
+/// A varied-extent list's delegate and the anchor that publishes its sliver.
+#[derive(Clone, Debug)]
+struct ItemExtents {
+    delegate: Rc<dyn ItemExtentDelegate>,
+    /// Publishes the list's sliver, whose offset index a focusable list reaches an unbuilt row
+    /// by.
+    sliver: SubtreeAnchor,
+}
 
 /// A scrollable list that lays out its children sequentially along its
 /// scroll axis.
@@ -82,8 +93,8 @@ pub struct ListView {
     /// Builder delegate for the lazy variant. `None` in the static variant.
     builder_source: Option<SliverChildBuilderDelegate>,
     /// The extents of a varied-extent list (`ListView::varied_extent`): each row is laid out
-    /// at the extent this delegate gives it. `None` measures each row.
-    item_extents: Option<Rc<dyn ItemExtentDelegate>>,
+    /// at the extent its delegate gives it. `None` measures each row.
+    item_extents: Option<ItemExtents>,
     /// Wrap each item in a `RepaintBoundary` (default `true`, because children in
     /// a scrolling container do not need to be repainted as the list scrolls).
     /// Set `false` when an item is cheaper to repaint than to composite.
@@ -169,13 +180,17 @@ impl ListView {
     /// between two invalidations (see [`ItemExtentDelegate`]). Use [`ListView::builder`] when
     /// an item's extent is known only by laying it out.
     ///
-    /// A focusable list reaches a row it has not built through an estimate of 50 px a row.
+    /// A focusable list reaches a row it has not built at the offset the list's index holds for
+    /// it: exact once a count of at most the eager limit is laid out.
     pub fn varied_extent<F>(item_count: usize, extents: impl ItemExtentDelegate, builder: F) -> Self
     where
         F: Fn(usize) -> Option<BoxedView> + 'static,
     {
         Self {
-            item_extents: Some(Rc::new(extents)),
+            item_extents: Some(ItemExtents {
+                delegate: Rc::new(extents),
+                sliver: SubtreeAnchor::new(),
+            }),
             ..Self::builder(item_count, VARIED_EXTENT_ESTIMATE, builder)
         }
     }
@@ -339,6 +354,10 @@ impl StatelessView for ListView {
             reversed: axis_direction.is_reversed(),
             position: None,
             extent_estimate: self.item_extent_estimate,
+            row_offsets: self
+                .item_extents
+                .as_ref()
+                .map(|extents| extents.sliver.clone()),
             empty_list_label: self.collection_label(),
             sliver: false,
             grid: false,
@@ -414,14 +433,23 @@ impl ListView {
                 }
             };
             match &self.item_extents {
-                Some(extents) => self.configured(
-                    flui_view::element::SliverVariedExtentList::new(
-                        delegate.item_count,
-                        Rc::clone(extents),
-                        builder,
-                    ),
-                    delegate,
-                ),
+                Some(extents) => {
+                    let sliver = self.configured(
+                        flui_view::element::SliverVariedExtentList::new(
+                            delegate.item_count,
+                            Rc::clone(&extents.delegate),
+                            builder,
+                        ),
+                        delegate,
+                    );
+                    if self.focusable {
+                        BoxedView::new(
+                            AnchoredSliver::new(extents.sliver.clone(), sliver).into_view(),
+                        )
+                    } else {
+                        sliver
+                    }
+                }
                 None => self.configured(
                     SliverList::new(delegate.item_count, self.item_extent_estimate, builder),
                     delegate,

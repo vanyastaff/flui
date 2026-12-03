@@ -173,6 +173,18 @@ impl RenderSliverVariedExtentList {
         self.item_count
     }
 
+    /// Where item `index` starts, in logical pixels from the list's start: the sum of the
+    /// extents stored before it. Once a count of at most
+    /// [`EAGER_EXTENT_LIMIT`](crate::EAGER_EXTENT_LIMIT) is laid out every one of them is an
+    /// answer, so the offset is exact; above it the items not yet asked count at their
+    /// estimate. `None` at or past the count the last layout held.
+    ///
+    /// Complexity: `O(log n)`.
+    #[must_use]
+    pub fn item_offset(&self, index: usize) -> Option<f64> {
+        (index < self.virtualizer.len()).then(|| self.virtualizer.offset_of(index))
+    }
+
     /// Replaces the delegate. Every answer is forgotten and asked again when the new delegate
     /// is of another type or its `should_relayout` answers true; otherwise the stored answers
     /// stand and nothing is laid out again. The delegate the list holds already, handed on

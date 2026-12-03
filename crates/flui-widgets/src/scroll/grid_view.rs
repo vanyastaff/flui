@@ -291,6 +291,7 @@ impl StatelessView for GridView {
             reversed: axis_direction.is_reversed(),
             position: None,
             extent_estimate: 0.0,
+            row_offsets: None,
             empty_list_label: self.empty_label.clone(),
             sliver: false,
             grid: true,

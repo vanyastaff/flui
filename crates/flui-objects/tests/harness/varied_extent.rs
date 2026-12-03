@@ -791,7 +791,8 @@ pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_wi
 }
 
 /// A list mounted at a deep offset asks only the window there, not every item above it; after
-/// an eager layout a jump asks nothing and lands exactly on the item at the offset.
+/// an eager layout a jump asks nothing and lands exactly on the item at the offset. A list mounted
+/// at an offset lands exactly there, its delegate replaced before its first layout or not.
 pub(super) fn harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero() {
     let asked = Asked::default();
     let _run = frame(scrolled(
@@ -825,6 +826,18 @@ pub(super) fn harness_varied_extent_list_restores_a_deep_offset_without_walking_
         "the jump lands on item 8000"
     );
     assert_eq!(run.offset(run.id("item1")).dy, 40.0);
+
+    let mut replaced = RenderSliverVariedExtentList::new(Rc::new(Extents::fixed(50.0)), 100);
+    let _impact = replaced.set_delegate(Rc::new(Extents::fixed(30.0).replacing()));
+    let run = frame(scrolled(
+        1_500.0,
+        with_seeds(sliver_node(replaced).label("list"), &[(50, 30.0)]),
+    ));
+    assert_eq!(
+        (list_scroll_offset(&run), run.offset(run.id("item0")).dy),
+        (1_500.0, 0.0),
+        "a list whose delegate was replaced before its first layout lands on item 50"
+    );
 }
 
 /// Items above the first visible one that are first asked when a jump reaches them move
@@ -890,7 +903,8 @@ pub(super) fn harness_varied_extent_list_keeps_the_visible_items_in_place_when_i
 /// The items no layout has asked are estimated at the mean of the answers in the band, and only
 /// a layout that asks something moves that estimate: a list of 100 items of 20 grown to 20,000
 /// estimates the items added at 20, and a list above the eager limit scrolled back to the rows
-/// it asked first keeps the scroll extent the deep window's answers gave it.
+/// it asked first keeps the scroll extent the deep window's answers gave it. A list of 100 whose
+/// new delegate answers 40 while it is scrolled, grown to 20,000, estimates the items added at 40.
 pub(super) fn harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers() {
     let mut run = frame(scrolled(0.0, list(Extents::fixed(20.0), 100, &[])));
     let list_id = run.id("list");
@@ -930,6 +944,30 @@ pub(super) fn harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_
         run.sliver_geometry(list_id).scroll_extent,
         deep,
         "a layout that asks nothing keeps the estimate"
+    );
+
+    // A layout that forgets the answers and returns its correction alone walks no band; the
+    // items a larger count adds are still estimated at the mean of the new answers.
+    let mut run = frame(scrolled(0.0, list(Extents::fixed(20.0), 100, &[])));
+    let list_id = run.id("list");
+    scroll_to(&mut run, 1_000.0);
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_delegate(Rc::new(Extents::fixed(40.0).replacing()));
+    });
+    run.pump();
+    assert_eq!(
+        list_scroll_offset(&run),
+        2_000.0,
+        "precondition: row 50 kept at the top"
+    );
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_item_count(20_000);
+    });
+    run.pump();
+    assert_eq!(
+        run.sliver_geometry(list_id).scroll_extent,
+        40.0 * 20_000.0,
+        "after an invalidation the items added are estimated at the mean of the new answers"
     );
 }
 
