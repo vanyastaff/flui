@@ -98,7 +98,7 @@ fn flat() -> Radius<f64> {
 }
 
 /// Every constructor of a border radius.
-pub(crate) const RADII: [(&str, Radii); 12] = [
+pub(crate) const RADII: [(&str, Radii); 13] = [
     ("BorderRadius::circular(24.0)", || {
         BorderRadius::circular(24.0)
     }),
@@ -145,6 +145,10 @@ pub(crate) const RADII: [(&str, Radii); 12] = [
     ("BorderRadius::bottom(circular(24.0))", || {
         BorderRadius::bottom(round())
     }),
+    (
+        "BorderRadius::pill(), clamped to the box",
+        BorderRadius::pill,
+    ),
 ];
 
 /// The nine alignments of a box's corners, edges and center.

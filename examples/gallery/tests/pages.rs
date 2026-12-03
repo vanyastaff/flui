@@ -398,7 +398,8 @@ fn an_on_demand_story_starts_and_stops() {
     t.finish();
 }
 
-/// the one under `ignoring(false)`, and the tester finds the one under the default not
+/// On the `IgnorePointer` page only the press under `ignoring(false)` is counted: the tester
+/// finds the button under the default `IgnorePointer::new()` not
 /// actionable.
 #[test]
 fn the_ignore_pointer_story_counts_only_the_presses_that_reach() {
@@ -424,7 +425,8 @@ fn the_ignore_pointer_story_counts_only_the_presses_that_reach() {
 }
 
 /// The `ClipPath` story that keeps its source token rebuilds at a press with no view
-/// panicked: the clip of the rebuild is made with the token of the first.
+/// panicked. That the token is the same one is not read here: a kept token and a fresh one
+/// draw the same frame.
 #[test]
 fn the_kept_clip_story_rebuilds_at_a_press() {
     let mut t = at("clip-path");

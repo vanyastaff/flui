@@ -26,15 +26,11 @@ fn ramp() -> Vec<Color> {
 
 /// `decoration` on a box 96 by 64, with room around it for a shadow.
 fn decorated(decoration: BoxDecoration) -> BoxedView {
-    Padding::all(16.0)
-        .child(stage::left(
-            SizedBox::new(96.0, 64.0).child(DecoratedBox::new(decoration)),
-        ))
-        .boxed()
+    stage::window(DecoratedBox::new(decoration))
 }
 
 /// Each part of a decoration by itself, but its gradient, which has a story of its own, and its
-/// image, which the image pages show.
+/// image, whose story this page gains with the image pages.
 const PARTS: [(&str, Decoration); 6] = [
     ("with_color(..)", || {
         BoxDecoration::with_color(swatch::SUBJECT)
