@@ -224,13 +224,15 @@ const AUTHORED_BAND_LIMIT: usize = UNBOUNDED_SENTINEL_WINDOW;
 impl BandExtents<'_> {
     /// Whether this pass re-hints the items not yet measured with the band's
     /// mean. A measured list does in every pass; an authored one only in a
-    /// pass that asked something and while some item is still unasked.
-    fn adapts_estimate(&self, virtualizer: &Virtualizer) -> bool {
+    /// pass that asked something, so a pass over answers it already holds
+    /// keeps the estimate the last asking pass left (a list scrolled back to
+    /// rows it asked does not move its scroll extent), and an eager pass,
+    /// which leaves nothing unasked, leaves its band's mean as the estimate of
+    /// the items a larger count adds.
+    fn adapts_estimate(&self) -> bool {
         match self {
             Self::Measured => true,
-            Self::Authored(authored) => {
-                authored.asked.get() > 0 && virtualizer.estimated_count() > 0
-            }
+            Self::Authored(authored) => authored.asked.get() > 0,
         }
     }
 
@@ -582,10 +584,10 @@ where
     // one. Re-hinting the items above the anchor moves the anchor's offset,
     // so the delta goes through the same correction accumulator a remeasure
     // does: the anchored content stays pixel-stationary.
-    // An authored list re-hints only in a pass that asked something and while
-    // items remain unasked: a re-hint rebuilds the index in O(runs), which a
-    // pass over answers it already holds does not pay.
-    if extents.adapts_estimate(virtualizer)
+    // An authored list re-hints only in a pass that asked something: the
+    // estimate then moves only when new answers arrive, and a pass over
+    // answers it already holds neither moves it nor rebuilds the index.
+    if extents.adapts_estimate()
         && let Some(mean) = virtualizer.measured_mean_in(cache_first..cache_last)
     {
         let current = virtualizer.default_estimate();
@@ -630,17 +632,15 @@ where
     let mut stop = false;
     while !stop {
         let widened = virtualizer.query(&window);
-        let next_first = widened
-            .cache_first
-            .min(covered_first)
-            .max(covered_last.saturating_sub(band_limit));
-        let next_last = widened
-            .cache_last
-            .max(covered_last)
-            .min(band_ceiling)
-            .min(next_first.saturating_add(band_limit))
-            .max(covered_last);
+        let next_first = widened.cache_first.min(covered_first);
+        let next_last = widened.cache_last.max(covered_last).min(band_ceiling);
         if next_first == covered_first && next_last == covered_last {
+            break;
+        }
+        // An authored band never spans more than its limit: the items a
+        // widening past it would cover stay unbuilt. Upward this is the bound
+        // that holds, since the band's ceiling caps only its far end.
+        if next_last - next_first > band_limit {
             break;
         }
         let newly_covered = (next_first..covered_first).chain(covered_last..next_last);

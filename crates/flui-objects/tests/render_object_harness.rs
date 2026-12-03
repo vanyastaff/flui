@@ -16732,6 +16732,14 @@ fn family_varied_extent() {
                 varied_extent::harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked,
             ),
             (
+                "varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers",
+                varied_extent::harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers,
+            ),
+            (
+                "varied_extent_list_placement_slides_moved_children_into_place",
+                varied_extent::harness_varied_extent_list_placement_slides_moved_children_into_place,
+            ),
+            (
                 "the_measured_list_lays_out_as_before_over_the_shared_walk",
                 varied_extent::harness_the_measured_list_lays_out_as_before_over_the_shared_walk,
             ),

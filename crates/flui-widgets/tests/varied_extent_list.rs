@@ -8,12 +8,13 @@ use std::rc::Rc;
 
 use flui_foundation::geometry::Size;
 use flui_objects::RenderSliverVariedExtentList;
+use flui_protocol::wire::Role;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{Tester, find};
+use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::ViewExt;
 use flui_widgets::{
-    CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ListView, ScrollController,
-    ScrollView, SliverVariedExtentList, Text,
+    CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ListView, RawButton,
+    ScrollController, ScrollView, SliverVariedExtentList, Text,
 };
 
 /// Rows 40 and 60 px high in turn, whatever the window; each index it is asked for is recorded.
@@ -30,6 +31,20 @@ impl ItemExtentDelegate for Alternating {
 
     fn depends_on_dimensions(&self) -> bool {
         false
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
+/// Every row the same extent, whatever the window.
+#[derive(Debug)]
+struct Uniform(f64);
+
+impl ItemExtentDelegate for Uniform {
+    fn extent(&self, _index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
+        self.0
     }
 
     fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
@@ -70,8 +85,9 @@ fn a_varied_extent_list_view_scrolls_to_an_exact_offset() {
     t.finish();
 }
 
-/// A `SliverVariedExtentList` in a custom scroll view lays each row out at its answer, and a
-/// rebuild with a new delegate whose `should_relayout` is false keeps the answers it has.
+/// A `SliverVariedExtentList` in a custom scroll view names its list node, lays each row out at
+/// its answer, and a rebuild with a new delegate whose `should_relayout` is false keeps the
+/// answers it has, while one of another type replaces them.
 #[test]
 fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
     let asked = Rc::new(RefCell::new(Vec::new()));
@@ -86,6 +102,7 @@ fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
     };
     let mut t = Tester::mount(view(&asked));
     t.pump();
+    t.expect(&find::role(Role::List), matcher::name("rows"));
     assert_eq!(t.rect(&find::text("Row 1")).y, 40.0);
     assert_eq!(t.rect(&find::text("Row 2")).y, 100.0);
     assert_eq!(t.rect(&find::text("Row 1")).height, 60.0);
@@ -101,5 +118,58 @@ fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
     t.replace_root(view(&asked));
     t.pump();
     assert_eq!(asked.borrow().len(), 20, "the rebuild asks nothing again");
+
+    t.replace_root(
+        Constrain::tight(Size::new(200.0, 400.0)).child(CustomScrollView::new((
+            SliverVariedExtentList::builder(20, Uniform(30.0), |index| Some(row(index))),
+        ))),
+    );
+    t.pump();
+    assert_eq!(
+        t.rect(&find::text("Row 1")).y,
+        30.0,
+        "a delegate of another type replaces the answers"
+    );
+    t.finish();
+}
+
+/// A count only the builder knows is found at mount: a builder that ends after 30 rows gives a
+/// list of 30, every row asked, and a scroll extent of exactly their sum.
+#[test]
+fn a_sliver_varied_extent_list_of_unknown_count_finds_its_end() {
+    let mut t = Tester::mount(Constrain::tight(Size::new(200.0, 400.0)).child(
+        CustomScrollView::new((SliverVariedExtentList::builder(
+            flui_view::element::ItemCount::Unknown,
+            Uniform(50.0),
+            |index| (index < 30).then(|| row(index)),
+        ),)),
+    ));
+    t.pump();
+    let list = t
+        .frame()
+        .only::<RenderSliverVariedExtentList>()
+        .expect("one varied-extent list");
+    assert_eq!(list.sliver.expect("laid out").scroll_extent, 1_500.0);
+    t.finish();
+}
+
+/// A focusable varied-extent list reaches its last row with End: the list jumps to that row's
+/// offset at 50 px a row, which builds it, and focuses it.
+#[test]
+fn a_focusable_varied_extent_list_view_reaches_its_last_row() {
+    let list = ListView::varied_extent(1_000, Uniform(50.0), |index| {
+        Some(
+            RawButton::new(Text::new(format!("Row {index}")))
+                .on_pressed(|_ctx| {})
+                .boxed(),
+        )
+    })
+    .focusable(true);
+    let mut t = Tester::mount(Constrain::tight(Size::new(200.0, 400.0)).child(list));
+    t.pump();
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Row 0"), matcher::focused());
+    t.press_keys(&["End"]);
+    t.expect(&find::button("Row 999"), matcher::focused());
     t.finish();
 }

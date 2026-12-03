@@ -14,11 +14,13 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::geometry::Size;
+use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderColoredBox,
-    RenderShrinkWrappingViewport, RenderSliverList, RenderSliverVariedExtentList, RenderViewport,
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, Placement, PlacementSlot,
+    RenderColoredBox, RenderShrinkWrappingViewport, RenderSliverList, RenderSliverVariedExtentList,
+    RenderViewport,
 };
+use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::{
@@ -96,6 +98,24 @@ impl ItemExtentDelegate for Extents {
 
     fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
         self.relayout
+    }
+}
+
+/// The answers of an [`Extents`] from a delegate of another type.
+#[derive(Debug)]
+struct Retyped(Extents);
+
+impl ItemExtentDelegate for Retyped {
+    fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64 {
+        self.0.extent(index, dimensions)
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        self.0.depends_on_dimensions()
+    }
+
+    fn should_relayout(&self, old: &dyn ItemExtentDelegate) -> bool {
+        self.0.should_relayout(old)
     }
 }
 
@@ -208,8 +228,8 @@ pub(super) fn harness_varied_extent_list_gives_a_child_its_extent_whatever_the_c
 
 /// A counting delegate over 100,000 items is asked for each index at most once while the list
 /// scrolls back and forth; an invalidation (a change of dimensions the delegate reads, a
-/// delegate that replaces its predecessor's answers) asks again, at most once more each; a new
-/// delegate that keeps its predecessor's answers asks nothing.
+/// delegate that replaces its predecessor's answers, one of another type) asks again, at most once
+/// more each; a new delegate that keeps its predecessor's answers asks nothing.
 pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations() {
     const COUNT: usize = 100_000;
     let asked = Asked::default();
@@ -263,6 +283,12 @@ pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between
     });
     run.pump();
     once(take(&asked), "after a delegate that replaces the answers");
+
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_delegate(Rc::new(Retyped(Extents::by(answer).recorded(&asked))));
+    });
+    run.pump();
+    once(take(&asked), "after a delegate of another type");
 }
 
 /// One layout asks at most the eager limit: a known count at the limit asks every item in its
@@ -347,7 +373,7 @@ pub(super) fn harness_varied_extent_list_with_fixed_answers_asks_nothing_again_o
 
 /// The delegate is never asked for an index at or past the count the list holds: not when the
 /// cache extent reaches past the last item of a short list, not at the end of a list above the
-/// eager limit, and not after the count shrinks.
+/// eager limit, and not after the count shrinks; the count it holds already is no change.
 pub(super) fn harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count() {
     let past = |asked: &Asked, count: usize, case: &str| {
         let past: Vec<usize> = take(asked)
@@ -392,10 +418,18 @@ pub(super) fn harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_
         vec![0, 1, 2, 3, 4],
         "a shrunk list asks its five items"
     );
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        assert_eq!(
+            list.set_item_count(5),
+            RenderUpdateImpact::NONE,
+            "the count it holds is no change"
+        );
+    });
 }
 
 /// An answer of 100.0 is the child's extent exactly, after items whose offsets do not subtract
-/// back to it: the extent is read as stored, never as the difference of two offsets.
+/// back to it: the extent is read as stored, never as the difference of two offsets. A pinned
+/// item outside the band is laid out at its answer too.
 pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent() {
     const AT: usize = 282;
     let extents = Extents::by(|index, _| if index == AT { 100.0 } else { 0.1 });
@@ -411,6 +445,25 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
         "precondition: the two offsets do not subtract back to the answer"
     );
     assert_eq!(run.box_geometry(item), Size::new(300.0, 100.0));
+
+    let mut run = frame(scrolled(
+        0.0,
+        list(
+            Extents::by(|index, _| if index == 900 { 70.0 } else { 50.0 }),
+            1_000,
+            &[(900, 30.0)],
+        ),
+    ));
+    let list_id = run.id("list");
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_pinned_indices(&std::collections::BTreeSet::from([900]));
+    });
+    run.pump();
+    assert_eq!(
+        run.box_geometry(run.id("item0")),
+        Size::new(300.0, 70.0),
+        "a pinned item outside the band is laid out at its answer"
+    );
 }
 
 /// An answer that is NaN, infinite or negative fails the list's layout, below the eager limit
@@ -464,7 +517,7 @@ pub(super) fn harness_varied_extent_list_refuses_a_non_finite_extent() {
     }
 }
 
-/// Every extent zero builds a bounded window: at most a thousand children are requested in a
+/// Every extent zero builds a bounded window: exactly a thousand children are requested in a
 /// viewport, for a count below the eager limit and one above it, and in a shrink-wrapping
 /// viewport, whose main axis is unbounded.
 pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window() {
@@ -473,7 +526,7 @@ pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window
         let mut run = frame(scrolled(0.0, list(Extents::fixed(0.0), count, &[])));
         let built = requested(&mut run);
         assert!(
-            !built.is_empty() && built.len() <= BOUND,
+            built.len() == BOUND,
             "{count} zero extents: {} children requested",
             built.len()
         );
@@ -488,14 +541,16 @@ pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window
     .run_frame();
     let built = requested(&mut run);
     assert!(
-        !built.is_empty() && built.len() <= BOUND,
+        built.len() == BOUND,
         "a shrink-wrapping viewport: {} children requested",
         built.len()
     );
 }
 
 /// An endless source (`usize::MAX`) asks only the items its window reaches, at the top and a
-/// million pixels down, where the window covers about twenty 50 px items.
+/// million pixels down, where the window covers about twenty 50 px items, and retains that
+/// band. Rows whose answers raise the estimate of the rows above the window reach back over
+/// them only as far as the band's limit.
 pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_window() {
     let asked = Asked::default();
     let mut run = frame(scrolled(
@@ -507,11 +562,41 @@ pub(super) fn harness_varied_extent_list_with_an_endless_source_asks_only_its_wi
         !top.is_empty() && top.iter().all(|&index| index < 20),
         "the top window: {top:?}"
     );
+    let _ = run.owner_mut().take_pending_retain_bands();
     scroll_to(&mut run, 1_000_000.0);
     let deep = take(&asked);
     assert!(
         !deep.is_empty() && deep.iter().all(|&index| (19_990..20_020).contains(&index)),
         "a window a million pixels down: {deep:?}"
+    );
+    let (Some(&first), Some(&last)) = (deep.iter().min(), deep.iter().max()) else {
+        unreachable!("the deep window asks something");
+    };
+    assert_eq!(
+        run.owner_mut().take_pending_retain_bands().last(),
+        Some(&(run.id("list"), first, last + 1)),
+        "the list retains the band it asked"
+    );
+
+    let asked = Asked::default();
+    let mut run = frame(scrolled(
+        0.0,
+        list(
+            Extents::by(|index, _| if index < 1_000 { 0.1 } else { 2.0 }).recorded(&asked),
+            usize::MAX,
+            &[],
+        ),
+    ));
+    let _ = take(&asked);
+    scroll_to(&mut run, 10_000.0);
+    let reached = take(&asked);
+    assert!(
+        reached.len() <= 2_000 && reached.iter().all(|&index| index >= 90_000),
+        "rows of 2 below rows of 0.1 raise the estimate above the deep window, which then \
+         reaches back over the rows above it only as far as the band's limit: {} answers, the \
+         lowest {:?}",
+        reached.len(),
+        reached.iter().min()
     );
 }
 
@@ -609,6 +694,129 @@ pub(super) fn harness_varied_extent_list_keeps_the_visible_items_in_place_when_i
         run.offset(run.id("item0")).dy,
         -20.0,
         "after the resize, item 49",
+    );
+}
+
+/// The items no layout has asked are estimated at the mean of the answers in the band, and only
+/// a layout that asks something moves that estimate: a list of 100 items of 20 grown to 20,000
+/// estimates the items added at 20, and a list above the eager limit scrolled back to the rows
+/// it asked first keeps the scroll extent the deep window's answers gave it.
+pub(super) fn harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers() {
+    let mut run = frame(scrolled(0.0, list(Extents::fixed(20.0), 100, &[])));
+    let list_id = run.id("list");
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_item_count(20_000);
+    });
+    run.pump();
+    assert_eq!(
+        run.sliver_geometry(list_id).scroll_extent,
+        20.0 * 20_000.0,
+        "the items added are estimated at the mean of the answers"
+    );
+
+    let asked = Asked::default();
+    let mut run = frame(scrolled(
+        0.0,
+        list(
+            Extents::by(|index, _| if index < 10_000 { 20.0 } else { 80.0 }).recorded(&asked),
+            20_000,
+            &[],
+        ),
+    ));
+    let list_id = run.id("list");
+    scroll_to(&mut run, 300_000.0);
+    assert!(
+        take(&asked).iter().any(|&index| index >= 10_000),
+        "precondition: the deep window asks rows of 80"
+    );
+    let deep = run.sliver_geometry(list_id).scroll_extent;
+    scroll_to(&mut run, 0.0);
+    assert_eq!(
+        take(&asked),
+        Vec::<usize>::new(),
+        "precondition: the top rows were asked by the first layout"
+    );
+    assert_eq!(
+        run.sliver_geometry(list_id).scroll_extent,
+        deep,
+        "a layout that asks nothing keeps the estimate"
+    );
+}
+
+/// The list's FLIP placement over authored extents: when the owner hands two items each other's
+/// slots, each is painted where its slot was and slides to where it is laid out. While the walk
+/// still requests a child the roster change is not applied, so a push the owner makes for the
+/// same generation afterwards still slides.
+pub(super) fn harness_varied_extent_list_placement_slides_moved_children_into_place() {
+    let (clock, driver, motion) = super::placement_clock();
+    let slots: Rc<[Rc<PlacementSlot>]> = super::placement_slots(4).into();
+    let mut sliver = RenderSliverVariedExtentList::new(Rc::new(Extents::fixed(48.0)), 3);
+    let _impact = sliver.set_placement(Some(&Placement::new(
+        clock.clone(),
+        motion.clone(),
+        Rc::clone(&slots),
+        0,
+    )));
+    let node = [(0, "a"), (1, "b")].into_iter().fold(
+        sliver_node(sliver).label("list"),
+        |node, (index, label)| {
+            node.child(super::seeded(
+                box_node(RenderColoredBox::red(300.0, 48.0)),
+                label,
+                index,
+            ))
+        },
+    );
+    let mut run = frame(scrolled(0.0, node));
+    let (a, b, list_id) = (run.id("a"), run.id("b"), run.id("list"));
+    assert_eq!((run.offset(a).dy, run.offset(b).dy), (0.0, 48.0));
+
+    let swapped = Placement::new(
+        clock,
+        motion,
+        vec![
+            Rc::clone(&slots[1]),
+            Rc::clone(&slots[0]),
+            Rc::clone(&slots[2]),
+            Rc::clone(&slots[3]),
+        ]
+        .into(),
+        1,
+    );
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_placement(Some(&swapped));
+    });
+    run.pump();
+    assert_eq!(
+        (run.offset(a).dy, run.offset(b).dy),
+        (48.0, 0.0),
+        "the slide starts where each slot was"
+    );
+    driver.tick_at(std::time::Duration::from_millis(50));
+    run.pump();
+    assert_eq!(
+        (run.offset(a).dy, run.offset(b).dy),
+        (24.0, 24.0),
+        "half way, both meet in the middle"
+    );
+    driver.tick_at(std::time::Duration::from_millis(100));
+    run.pump();
+    assert_eq!((run.offset(a).dy, run.offset(b).dy), (0.0, 48.0), "landed");
+
+    assert!(
+        !requested(&mut run).is_empty(),
+        "precondition: the walk requests the third item"
+    );
+    // Item 0 holds the second slot under the swapped roster.
+    slots[1].displace(Offset::new(0.0, 40.0), 1);
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        let _impact = list.set_item_count(4);
+    });
+    run.pump();
+    assert_eq!(
+        run.offset(a),
+        Offset::new(0.0, 40.0),
+        "a push for the generation a pass with a request left armed slides"
     );
 }
 

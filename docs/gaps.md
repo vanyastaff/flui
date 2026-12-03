@@ -820,6 +820,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only CI's `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
 - The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf-gates` run on the branch.
 
+### A focusable varied-extent list reaches an unbuilt row at 50 px a row
+
+> **Environments:** all · **Who it hurts:** Apps with a focusable `ListView::varied_extent` whose rows average far from 50 px: Home, End and the page keys reach a row that is not built by jumping to the row's index times 50, so on a list of 60 px rows End lands near row 830 of 1,000 and the last row is neither built nor focused, although its offset is the sum of the delegate's answers · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `ListFocusConfig` carries one `extent_estimate` (`crates/flui-widgets/src/scroll/list_focus.rs`), which `ListView::varied_extent` sets to 50 (`VARIED_EXTENT_ESTIMATE`, `crates/flui-widgets/src/scroll/list_view.rs`); `a_focusable_varied_extent_list_view_reaches_its_last_row` holds the rows of 50 it reaches. `ListView::builder` reaches a row through the estimate its caller passes, with the same limit for rows that differ from it.
+- The entry closes when a focusable list reaches a row through its sliver's offset index, with a row of another extent reached in that test.
+
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 
 > **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a first-that-fits layout that shows another alternative, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)

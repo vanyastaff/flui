@@ -31,7 +31,8 @@
 //!   the eager pass asks it), against the walk's anchor.
 //! - **The first visible item** is stored again each pass at its stored extent, which changes
 //!   no extent and hands the walk's anchor to the index.
-//! - **The adaptive estimate** re-hints only the items not yet asked.
+//! - **The adaptive estimate** re-hints only the items not yet asked, in a layout that asked
+//!   something.
 //! - **An invalidation** (a delegate whose `should_relayout` answers true, one of another type,
 //!   or new dimensions while the delegate reads them) forgets every answer. The change it makes
 //!   to the anchored item's offset is returned alone, as the correction of a pass that does
@@ -217,14 +218,13 @@ impl RenderSliverVariedExtentList {
         flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
-    /// Updates the known item count. The answers of the items that stay are kept; an item
-    /// added is asked when a layout reaches it.
+    /// Updates the known item count, which the next layout's walk hands the offset index. The
+    /// answers of the items that stay are kept; an item added is asked when a layout reaches it.
     pub fn set_item_count(&mut self, count: usize) -> flui_rendering::RenderUpdateImpact {
         if self.item_count == count {
             return flui_rendering::RenderUpdateImpact::NONE;
         }
         self.item_count = count;
-        self.virtualizer.set_count(count);
         flui_rendering::RenderUpdateImpact::LAYOUT | flui_rendering::RenderUpdateImpact::SEMANTICS
     }
 
