@@ -11,8 +11,10 @@
 //! ## Why a `StaticChild` wrapper is load-bearing here, not incidental
 //!
 //! FLUI's rebuild dispatch (`should_skip_rebuild`,
-//! `crates/flui-view/src/view/view.rs`) defaults to "always rebuild" for
-//! every view — by design, this is the *safe* default (see that method's
+//! `crates/flui-view/src/view/view.rs`) rebuilds a view whose type does not
+//! say an equal value may stand for the old one. The derives say it only for
+//! a `PartialEq` view type (ADR-0412), which the views of this file are not,
+//! so each of them is rebuilt (see that method's
 //! doc comment): a parent that re-`build()`s produces a fresh child-widget
 //! value, and without an explicit opt-out the framework cannot know that
 //! value is interchangeable with the old one. That default means a plain

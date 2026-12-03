@@ -16,6 +16,7 @@ use flui_testing::perf::Baselines;
 const SCENARIOS: &[&str] = &[
     "buttons_rebuilt",
     "caret_blink_in_10k_list",
+    "filter_3000_equal_rows",
     "filter_3000_keyed_rows",
     "filter_3000_memo_rows",
     "full_reassemble",
@@ -32,6 +33,7 @@ const SCENARIOS: &[&str] = &[
     "scroll_steps_heard_by_a_listener",
     "semantics_action_over_text",
     "slide_transition_tick",
+    "sort_3000_equal_rows",
     "spinner_over_1000_rows",
     "spinner_over_100_rows",
     "texture_frame",
