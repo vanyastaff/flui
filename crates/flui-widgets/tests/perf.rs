@@ -709,6 +709,8 @@ enum Edit {
     KeepEven,
     /// Reverses the order of the rows.
     Reverse,
+    /// Puts a row of another id in the second row's place.
+    ReplaceOne,
 }
 
 /// [`FILTER_ROWS`] keyed rows in a scrolled column; with `edited` set, as
@@ -743,7 +745,8 @@ impl ViewState<FilteredRows> for FilteredRowsState {
         match view.edit {
             Edit::KeepEven if edited => ids.retain(|id| id % 2 == 0),
             Edit::Reverse if edited => ids.reverse(),
-            Edit::KeepEven | Edit::Reverse => {}
+            Edit::ReplaceOne if edited => ids[1] = FILTER_ROWS,
+            Edit::KeepEven | Edit::Reverse | Edit::ReplaceOne => {}
         }
         let rows: Vec<BoxedView> = ids
             .into_iter()
@@ -860,6 +863,25 @@ fn perf_sorting_3000_equal_rows_builds_none_and_paints_the_ones_in_view() {
     assert!(
         (report.build.elements_built as u64) < rows / 100,
         "no row is built again: {report:#?}"
+    );
+    assert!(
+        report.pipeline.nodes_painted < rows / 10,
+        "the rows the clip hides are not painted: {report:#?}"
+    );
+}
+
+/// One row of 3 000 eager rows is replaced, as the row a hover or a selection changes is:
+/// the frame builds that row and paints the rows in view, not the 3 000.
+#[test]
+fn perf_replacing_one_of_3000_equal_rows_builds_it_and_paints_the_ones_in_view() {
+    let (report, cost) = edit_frame(Rows::Equal, Edit::ReplaceOne);
+    let _baseline = hold_report("replace_one_of_3000_equal_rows", &report, &cost);
+
+    let rows = u64::from(FILTER_ROWS);
+    assert_eq!(report.pipeline.frames_produced, 1, "{report:#?}");
+    assert!(
+        (report.build.elements_built as u64) < rows / 100,
+        "the rows that stay are not built again: {report:#?}"
     );
     assert!(
         report.pipeline.nodes_painted < rows / 10,
