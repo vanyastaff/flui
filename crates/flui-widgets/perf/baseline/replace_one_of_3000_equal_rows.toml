@@ -2,15 +2,15 @@
 # counts, not timings.
 
 [replace_one_of_3000_equal_rows]
-allocated_bytes = 5064541
-allocations = 3164
+allocated_bytes = 5069193
+allocations = 3171
 builds_run = 25
 damage_full = 0
 damage_rects = 1
 elements_rebuilt = 25
 frames_produced = 1
-layers_produced = 32
-layers_reused = 0
+layers_produced = 2
+layers_reused = 30
 layout_passes = 1
 layout_roots = 3
 nodes_laid_out = 5
