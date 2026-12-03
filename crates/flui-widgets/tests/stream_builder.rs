@@ -1,7 +1,7 @@
 //! Public-API tests for [`StreamBuilder`].
 //!
 //! Driven through the real `flui_widgets::prelude` surface and a real
-//! frame of a UI runtime (`lay_out`).
+//! frame of a UI runtime (`Tester::pump`).
 //!
 //! # Scenarios
 //!
@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
-use crate::common::{lay_out, loose};
+use flui_testing::scenario::Tester;
 use flui_widgets::ConnectionState;
 use flui_widgets::Stream;
 use parking_lot::Mutex;
@@ -149,22 +149,19 @@ pub(crate) fn stream_builder_data_error_data_then_done() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let sender = Sender::new();
 
-    let mut laid = lay_out(
-        StreamBuilder::keyed(
-            Some(1_u32),
-            sender.factory(),
-            recording_builder(Arc::clone(&log)),
-        ),
-        loose(400.0),
-    );
+    let mut t = Tester::mount(StreamBuilder::keyed(
+        Some(1_u32),
+        sender.factory(),
+        recording_builder(Arc::clone(&log)),
+    ));
     assert_eq!(last(&log), waiting(None, None));
 
     sender.data(1);
-    laid.tick();
+    t.pump();
     assert_eq!(last(&log), active(Some(1), None));
 
     sender.error("mid");
-    laid.tick();
+    t.pump();
     assert_eq!(
         last(&log),
         active(None, Some("mid")),
@@ -172,7 +169,7 @@ pub(crate) fn stream_builder_data_error_data_then_done() {
     );
 
     sender.data(2);
-    laid.tick();
+    t.pump();
     assert_eq!(
         last(&log),
         active(Some(2), None),
@@ -180,7 +177,7 @@ pub(crate) fn stream_builder_data_error_data_then_done() {
     );
 
     sender.end();
-    laid.tick();
+    t.pump();
     assert_eq!(
         last(&log),
         Seen {

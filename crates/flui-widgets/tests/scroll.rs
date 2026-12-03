@@ -5444,3 +5444,66 @@ pub(crate) fn sliver_fill_viewport_fraction_reaches_the_render_object() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// A scrolled column paints the rows its viewport shows, not the column (ADR-0411): a scroll
+/// frame walks the rows in view of the 200, and the scene with the hidden rows left out is
+/// the one a recomputation of the window gives, before the scroll, after it and back. A row
+/// that holds a viewport of its own, with a sliver scrolled out of it, is left out the same:
+/// a sliver that paints nothing pins nothing.
+pub(crate) fn a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation() {
+    use flui_testing::fixture::Constrain;
+    use flui_testing::scenario::Tester;
+    use flui_widgets::{ColoredBox, Column, CustomScrollView, SliverToBoxAdapter, Text};
+
+    const ROWS: usize = 200;
+    /// The rows a 200 px viewport over 20 px rows shows, one of them in part.
+    const IN_VIEW: u64 = 11;
+    /// The render objects between the window and the rows.
+    const ABOVE_THE_ROWS: u64 = 10;
+    let blue = || ColoredBox::new(flui_painting::styling::Color::rgb(0, 0, 255));
+    let text_row = |i: usize| blue().child(Text::new(format!("row {i}"))).boxed();
+    let viewport_row = |_: usize| {
+        CustomScrollView::new((
+            SliverToBoxAdapter::new().child(SizedBox::new(200.0, 100.0).child(blue())),
+            SliverToBoxAdapter::new().child(SizedBox::new(200.0, 100.0).child(blue())),
+        ))
+        .boxed()
+    };
+    /// A row of the column, by its index.
+    type Row<'a> = &'a dyn Fn(usize) -> flui_view::BoxedView;
+    // Each case: its name, a row, and the render objects one row paints.
+    let cases: [(&str, Row<'_>, u64); 2] = [
+        ("rows of text", &text_row, 4),
+        (
+            "rows over a viewport with a sliver out of view",
+            &viewport_row,
+            16,
+        ),
+    ];
+    for (name, row, nodes_a_row) in cases {
+        let controller = ScrollController::new();
+        let rows: Vec<flui_view::BoxedView> = (0..ROWS)
+            .map(|i| SizedBox::new(200.0, 20.0).child(row(i)).boxed())
+            .collect();
+        let mut t = Tester::mount(
+            Constrain::tight(flui_foundation::geometry::Size::new(200.0, 200.0)).child(
+                SingleChildScrollView::new()
+                    .controller(controller.clone())
+                    .child(Column::new(rows)),
+            ),
+        );
+        drop(t.recompute());
+
+        for offset in [1000.0, 1010.0, 0.0] {
+            controller.jump_to(offset).expect("no build is running");
+            t.pump();
+            let painted = t.frame().report().pipeline.nodes_painted;
+            assert!(
+                painted > 0 && painted <= IN_VIEW * nodes_a_row + ABOVE_THE_ROWS,
+                "{name}: a scroll to {offset} paints the rows in view of {ROWS}; painted {painted}"
+            );
+            drop(t.recompute());
+        }
+        t.finish();
+    }
+}

@@ -325,13 +325,55 @@ open run whenever the render object painting the next run changes, so a parent
 that paints before and after an inline child yields three pictures, and a render
 object that repaints changes only its own pictures
 (`a_picture_run_holds_one_render_objects_output`). Two runs of one render object
-still merge, when nothing between them paints (a child that draws nothing). The
+still merge, when nothing between them paints (a child that draws nothing), except under a
+fragment clip at a parent of several children: the mark taken before each child seals the
+parent's open run (ADR-0411 §3). The
 composer brackets each nonempty run with save/restore when merging them. Raw
 command concatenation is insufficient: a clip recorded without an explicit save
 remains active during replay and would incorrectly clip the parent's next run.
 The cost is two replay commands per nonempty run. The facade readback test
 `canvas_clip_stays_in_its_run_when_paint_child_splits_the_picture` checks the parent
 clip, an unclipped child, and the resumed parent run through a real frame and GPU.
+
+### A paint leaves out what a fragment clip hides
+
+The paint walk returns how far each subtree's ink reaches (`Reach`, `src/pipeline/owner/paint/reach.rs`)
+and carries down the rect the fragment clips open around a child leave visible (`Cull`). At a
+parent with several children, a child that is not a repaint boundary and whose reach misses that
+rect by more than a device pixel (and at least a logical one of the content) is not in the
+boundary's content
+([ADR-0411](../../docs/adr/ADR-0411-a-paint-leaves-out-the-subtrees-its-clips-hide.md)): a clean
+one with a kept reach is not walked, and any other is painted and then taken out through
+`Composer::leave_out`. The content therefore depends on the tree alone, not on which paints came
+before, which is what `Tester::recompute` compares.
+
+Three things keep a subtree in whatever the clips are. It is `Pinned` when the scene reads it
+besides its pixels: a repaint boundary, a leader, a follower, an annotated region, a shader mask
+or a backdrop filter, a paint that read its anchor. A transform scope or the node's own transform
+effect opens the cull below it, since the clip is not mapped through the transform. And a clip
+declared as an effect (`paint_effects`) narrows nothing, because a composited-layer update
+replaces it without a paint.
+
+The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
+root, wider under a transform scope that shrinks, and without a measure under a node's own
+transform effect, where a clip then hides only what drew nothing. An update of a node's effects
+that keeps their kinds patches the content and records nothing. One the content cannot be
+patched for (an effect comes or goes, the node was left out) is served by a paint, and that
+paint records the chunks below the node again, since a transform that comes or goes moves
+where a parent under a clip cuts its runs
+(`a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again`).
+
+A kept reach is a copy of what a paint of the subtree records, forgotten by whatever changes
+that recording without a paint mark on the child: a composited-layer update forgets the reaches
+over its node where it is admitted (`forget_reaches_over`), a change of the pixel ratio forgets
+every one with the scene, and a pass that fails or unwinds drops them with its scratch, since
+its retry has to walk to the flags and requests the pass took. A layout root that is poisoned
+commits the paint mark a finished layout commits, so a child over it owes paint work.
+
+A render object that wants its hidden children skipped clips in its fragment
+(`PaintContext::with_clip_rect`), as the viewports do.
+**Asserted by:** the `paint_reach` cases of `paint_matrix`, and
+`a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation` in `flui-widgets`.
 
 ### Set positions belong to members and totals belong to collection containers
 

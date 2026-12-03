@@ -102,16 +102,11 @@ fn move_through(t: &mut Tester, xs: &[f64], y: f64) {
 
 /// The left edge, in the window, of the rect painted in `color`.
 fn painted_x(t: &mut Tester, color: Color) -> f64 {
-    t.frame()
-        .draw_list()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Rect { rect, paint } if paint.color == color => {
-                Some(command.transform.transform_point(rect.left(), rect.top()).0)
-            }
-            _ => None,
-        })
+    let rects = t.frame().draw_list().rects_of(color);
+    rects
+        .first()
         .expect("the authored rectangle is painted")
+        .left()
 }
 
 /// The mounted drawer surfaces: a drawer's `Material` is the physical shape

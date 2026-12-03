@@ -296,6 +296,12 @@ impl PipelineOwner {
                             if let Some(node) = self.render_tree.get(dirty_node.id) {
                                 node.clear_needs_layout();
                             }
+                            // The failed layout may have laid out descendants
+                            // before it failed: their new geometry owes a paint
+                            // no later layout of this root will commit.
+                            *paint_queued |= self
+                                .scheduler
+                                .commit_needs_paint(&self.render_tree, dirty_node.id);
                             tracing::debug!(
                                 id = dirty_node.id.as_u64(),
                                 ?kind,
@@ -325,6 +331,11 @@ impl PipelineOwner {
                                 if let Some(node) = self.render_tree.get(dirty_node.id) {
                                     node.clear_needs_layout();
                                 }
+                                // As above: what it laid out before failing
+                                // owes a paint.
+                                *paint_queued |= self
+                                    .scheduler
+                                    .commit_needs_paint(&self.render_tree, dirty_node.id);
                                 tracing::error!(
                                     id = dirty_node.id.as_u64(),
                                     ?kind,

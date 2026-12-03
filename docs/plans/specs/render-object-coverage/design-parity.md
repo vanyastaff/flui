@@ -369,17 +369,34 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
 - **Offsets and layout.** The offset index of [design.md](design.md): a `Virtualizer` driven
   through `walk_virtualizer_band` with the authored extent source. For an index the walk
   reaches that the index has not been told, the source asks the delegate, validates the
-  answer (finite, not negative; otherwise a layout error naming the index) and stores it. The
-  child is laid out tight on the main axis at the stored extent, read back with `extent_of`,
-  never recovered from two offsets and never replaced by the child's own size.
+  answer (finite, not negative; otherwise the layout fails with a contract violation, which
+  names no index:
+  [gaps](../../../gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error))
+  and stores it. The child is laid out tight on the main axis at the stored extent, read back
+  with `extent_of`, never recovered from two offsets and never replaced by the child's own
+  size. An item whose answer is zero takes no room, so the walk neither builds it nor counts
+  it against the band's limit.
 - **Every writer of the index** ([design.md](design.md), "One owner, every writer"). A change
   of delegate (`should_relayout`), or of dimensions when `depends_on_dimensions` is true, is
-  `invalidate_from(0)`. The lazy element's `set_item_count` is the count's one source, and
-  the walk's `set_count` at the start of a pass repeats it. An index whose builder answers
-  `ChildLayout::NoChild` ends the list there, as it does for `SliverList`: the count the
-  element reports next is the truth. The adaptive default estimate applies only to items
-  not yet asked. The source re-stores the first visible item each pass, which hands the
-  walk's anchor to the index and changes no extent.
+  `invalidate_from(0)`, made by the next layout at its own scroll offset. The lazy element's
+  `set_item_count` is the count's one source, and the walk's `set_count` at the start of a
+  pass repeats it. An index whose builder answers `ChildLayout::NoChild` ends the list there,
+  as it does for `SliverList`: the count the element reports next is the truth. The adaptive
+  default estimate applies only to items not yet asked, and a pass that leaves every item
+  answered sets it to the mean of every answer, for the items a larger count adds. Each
+  answer the walk asks is charged to the item visible at the scroll offset of the layout that
+  asks. A change of answers (an invalidation, or the eager pass after a count change) is
+  owned by the list's answer settlement (`answer_settlement.rs`): before the first answer
+  moves it records the point the viewport shows (the first visible item's leading edge, the
+  list's end when the viewport is past it, nothing at the list's start or before a layout has
+  shown the list), and the correction is how far the answers moved that point, owed until a
+  layout at another offset shows it applied. A change that a refusal, a panic or a stopped
+  viewport pass interrupts keeps what it recorded, and a jump made in the frame of an
+  invalidation lands where it was aimed. The correction a walk's own answers make, returned or
+  left by a walk that did not return, is owed by the settlement at that walk's offset only.
+- **Pinned rows.** A pinned row outside the band whose answer the index does not hold is
+  asked once and laid out at that answer, kept beside the index since a pin moves no offset
+  (ADR-0265 §2); a band that reaches the row later stores the held answer without asking.
 - **Readers.** The list is born on `SliverParts`: its band children are parts and its
   ADR-0265 pinned slots are announced. It has no `is_pinned_slot` call to remove.
 - **The count, and how much one layout asks.** `LazyMultiBoxRender::create` takes a `usize`,
@@ -389,7 +406,7 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   |-------|---------------|---------------|
   | Known, at most `EAGER_EXTENT_LIMIT` | Every index not yet answered, so all of them in the first layout and after an invalidation | `Extent::Exact` from that layout on |
   | Known, above the limit | Its window; the rest are estimated at the mean of the answers | `Extent::Estimated` until all are asked; an anchor correction keeps the visible items in place |
-  | Unknown or endless | The same, and the window is bounded | Estimated |
+  | Endless (`usize::MAX`) | The same, and the window is bounded | Estimated |
 
   `EAGER_EXTENT_LIMIT` *(proposed, in `item_extent.rs`)* is a budget of delegate calls in one
   layout. It is a constant of this list, set by a perf scenario held by
@@ -411,8 +428,10 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   - *Alternative: keep the stale answers and refine the window.* Rows outside the window
     then sit at extents authored for other dimensions, and the "exact" extent is wrong.
     Rejected.
-- **An unbounded main axis** uses `bounded_unbounded_window` as the measured list does, which
-  is also the bound when every extent is zero.
+- **An unbounded main axis** uses `bounded_unbounded_window` as the measured list does. Its
+  extent reaches the delegate as `viewport_main_axis_extent`, infinite there, where a delegate
+  that reads it still answers a finite extent. Above the eager limit one walk asks at most
+  `AUTHORED_BAND_LIMIT` answers it did not hold, over a run of zero extents too.
 - **Why the eager case exists.** With every extent known, the scroll extent is exact, the
   scrollbar thumb does not move under the user, and a jump to an offset lands exactly. That is
   why a caller picks this list over `SliverList`. Above the limit the list says in its

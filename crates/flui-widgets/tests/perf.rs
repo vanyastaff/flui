@@ -663,83 +663,131 @@ fn perf_rebuilt_buttons_keep_their_hover_callbacks() {
     );
 }
 
-/// The rows a filter scenario mounts, all eager, so every one is an element,
-/// a render object and a paragraph before the filter runs.
+/// The rows a filter or sort scenario mounts, all eager, so every one is an
+/// element, a render object and a paragraph before the edit runs.
 const FILTER_ROWS: u32 = 3_000;
 
 /// A row keyed by its id: a parent that drops the rows around it keeps its
-/// element, its render object and its paragraph. Its fields are all data, so
-/// it may sit in a [`Memo`].
+/// element, its render object and its paragraph. Its fields are all data and
+/// it is `PartialEq`, so its derive skips the rebuild of an equal row
+/// (ADR-0412).
 #[derive(Clone, PartialEq, StatelessView)]
 struct FilterRow {
     #[view(key)]
     key: flui_foundation::ValueKey<u32>,
 }
+/// What a row of the filter and sort scenarios shows.
+fn row_content(id: u32) -> impl IntoView {
+    SizedBox::new(WIDTH, ROW_HEIGHT).child(Text::new(format!("Row {id}")))
+}
 
 impl StatelessView for FilterRow {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        SizedBox::new(WIDTH, ROW_HEIGHT).child(Text::new(format!("Row {}", self.key.value())))
+        row_content(*self.key.value())
     }
 }
 
-/// [`FILTER_ROWS`] keyed rows in a scrolled column, each in a [`Memo`] when
-/// `memo` is set; with the filter on, only the even ones.
+/// The same row as a type that does not compare, as a row holding a callback
+/// is: a parent that makes it again has it built again.
+#[derive(Clone, StatelessView)]
+struct UncomparedRow {
+    #[view(key)]
+    key: flui_foundation::ValueKey<u32>,
+}
+
+impl StatelessView for UncomparedRow {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        row_content(*self.key.value())
+    }
+}
+
+/// How a scenario's rows answer a parent that makes them again.
+#[derive(Clone, Copy, PartialEq)]
+enum Rows {
+    /// [`UncomparedRow`]: built again.
+    Uncompared,
+    /// [`FilterRow`]: skipped by its derive when equal.
+    Equal,
+    /// [`FilterRow`] in a [`Memo`].
+    Memo,
+}
+
+/// What the one measured frame does to the rows.
+#[derive(Clone, Copy, PartialEq)]
+enum Edit {
+    /// Keeps the rows with an even id.
+    KeepEven,
+    /// Reverses the order of the rows.
+    Reverse,
+    /// Puts a row of another id in the second row's place.
+    ReplaceOne,
+}
+
+/// [`FILTER_ROWS`] keyed rows in a scrolled column; with `edited` set, as
+/// `edit` leaves them.
 #[derive(Clone, StatefulView)]
 struct FilteredRows {
-    even_only: SharedSignal<bool>,
-    memo: bool,
+    edited: SharedSignal<bool>,
+    rows: Rows,
+    edit: Edit,
 }
 
 struct FilteredRowsState {
-    even_only: SharedSignal<bool>,
+    edited: SharedSignal<bool>,
 }
 
 impl StatefulView for FilteredRows {
     type State = FilteredRowsState;
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
         FilteredRowsState {
-            even_only: self.even_only.clone(),
+            edited: self.edited.clone(),
         }
     }
 }
 
 impl ViewState<FilteredRows> for FilteredRowsState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.even_only.bind(ctx);
+        self.edited.bind(ctx);
     }
     fn build(&self, view: &FilteredRows, ctx: &dyn BuildContext) -> impl IntoView {
-        let even_only = self.even_only.get(ctx);
-        let rows: Vec<_> = (0..FILTER_ROWS)
-            .filter(|id| !even_only || id % 2 == 0)
+        let edited = self.edited.get(ctx);
+        let mut ids: Vec<u32> = (0..FILTER_ROWS).collect();
+        match view.edit {
+            Edit::KeepEven if edited => ids.retain(|id| id % 2 == 0),
+            Edit::Reverse if edited => ids.reverse(),
+            Edit::ReplaceOne if edited => ids[1] = FILTER_ROWS,
+            Edit::KeepEven | Edit::Reverse | Edit::ReplaceOne => {}
+        }
+        let rows: Vec<BoxedView> = ids
+            .into_iter()
             .map(|id| {
-                let row = FilterRow {
-                    key: flui_foundation::ValueKey::new(id),
-                };
-                if view.memo {
-                    Memo::new(row).boxed()
-                } else {
-                    row.boxed()
+                let key = flui_foundation::ValueKey::new(id);
+                match view.rows {
+                    Rows::Uncompared => UncomparedRow { key }.boxed(),
+                    Rows::Equal => FilterRow { key }.boxed(),
+                    Rows::Memo => Memo::new(FilterRow { key }).boxed(),
                 }
             })
             .collect();
         SingleChildScrollView::new().child(Column::new(rows))
     }
 }
+
 /// Mounts [`FilteredRows`], settles it, and returns the report and the cost
-/// of the one frame that turns the filter on.
-/// counts of the one frame that turns the filter on.
-fn filter_frame(memo: bool) -> (FrameReport, Cost) {
-    let even_only = SharedSignal::new(false);
+/// of the one frame that makes the edit.
+fn edit_frame(rows: Rows, edit: Edit) -> (FrameReport, Cost) {
+    let edited = SharedSignal::new(false);
     let mut laid = lay_out(
         FilteredRows {
-            even_only: even_only.clone(),
-            memo,
+            edited: edited.clone(),
+            rows,
+            edit,
         },
         tight(WIDTH, HEIGHT),
     );
     laid.pump_for(FRAME);
     measure(|| {
-        even_only.set(true);
+        edited.set(true);
         laid.pump_report(FRAME)
     })
 }
@@ -747,12 +795,13 @@ fn filter_frame(memo: bool) -> (FrameReport, Cost) {
 /// Filtering 3 000 keyed rows down to their even half, the kind of edit a
 /// search field makes. The column drops the odd rows and keeps the even ones
 /// by key, and a kept row's size does not change, so layout stops at the
-/// column. Each kept row is still handed a new view by the rebuilt parent and
-/// rebuilds with everything below it, as a Flutter widget that is not `const`
-/// does; the file holds that work.
+/// column. The rows are of a type that does not compare, so each kept row is
+/// handed a new view by the rebuilt parent and rebuilds with everything below
+/// it, as a Flutter widget that is not `const` does; the file holds that
+/// work.
 #[test]
 fn perf_filtering_3000_keyed_rows_keeps_the_rows_that_stay() {
-    let (report, cost) = filter_frame(false);
+    let (report, cost) = edit_frame(Rows::Uncompared, Edit::KeepEven);
     let _baseline = hold_report("filter_3000_keyed_rows", &report, &cost);
 
     let kept = u64::from(FILTER_ROWS / 2);
@@ -761,19 +810,40 @@ fn perf_filtering_3000_keyed_rows_keeps_the_rows_that_stay() {
         report.pipeline.nodes_laid_out < kept,
         "a kept row keeps its size, so its layout is not redone: {report:#?}"
     );
+    assert!(
+        report.build.elements_built as u64 >= kept,
+        "a kept row that does not compare is built again: {report:#?}"
+    );
     assert_eq!(
         report.build.builds_run, report.build.elements_built,
         "no element builds twice in one frame: {report:#?}"
     );
 }
 
-/// The same filter over rows in a [`Memo`]: a kept row compares equal to the
-/// view it was built from and skips its rebuild, so the frame builds the
-/// filter's own element and nothing per row. The memo carries its row's key,
-/// so the column still matches each kept row by key and not by position.
+/// The same filter over rows whose type is `PartialEq`: a kept row compares
+/// equal to the view it was built from and its derive skips the rebuild
+/// (ADR-0412), so the frame builds the filter's own element and nothing per
+/// row.
+#[test]
+fn perf_filtering_3000_equal_rows_rebuilds_none_of_the_rows_that_stay() {
+    let (report, cost) = edit_frame(Rows::Equal, Edit::KeepEven);
+    let _baseline = hold_report("filter_3000_equal_rows", &report, &cost);
+
+    let kept = u64::from(FILTER_ROWS / 2);
+    assert_eq!(report.pipeline.frames_produced, 1, "{report:#?}");
+    assert!(
+        (report.build.elements_built as u64) < kept,
+        "a kept row that compares equal is not built again: {report:#?}"
+    );
+}
+
+/// The same filter over rows in a [`Memo`], the wrapper for a view type the
+/// caller does not own: it skips as the derive does. The memo carries its
+/// row's key, so the column still matches each kept row by key and not by
+/// position.
 #[test]
 fn perf_filtering_3000_memo_rows_rebuilds_none_of_the_rows_that_stay() {
-    let (report, cost) = filter_frame(true);
+    let (report, cost) = edit_frame(Rows::Memo, Edit::KeepEven);
     let _baseline = hold_report("filter_3000_memo_rows", &report, &cost);
 
     let kept = u64::from(FILTER_ROWS / 2);
@@ -785,6 +855,47 @@ fn perf_filtering_3000_memo_rows_rebuilds_none_of_the_rows_that_stay() {
     assert!(
         (report.build.elements_built as u64) < kept,
         "a kept row in a memo is not built again: {report:#?}"
+    );
+}
+
+/// Reversing 3 000 keyed rows that compare equal, the edit a click on a sort
+/// header makes. Every row keeps its element by key and is offered an equal
+/// view, so none is built again (ADR-0412); the column lays its rows out in
+/// their new order, and the paint walks the rows the viewport shows
+/// (ADR-0411).
+#[test]
+fn perf_sorting_3000_equal_rows_builds_none_and_paints_the_ones_in_view() {
+    let (report, cost) = edit_frame(Rows::Equal, Edit::Reverse);
+    let _baseline = hold_report("sort_3000_equal_rows", &report, &cost);
+
+    let rows = u64::from(FILTER_ROWS);
+    assert_eq!(report.pipeline.frames_produced, 1, "{report:#?}");
+    assert!(
+        (report.build.elements_built as u64) < rows / 100,
+        "no row is built again: {report:#?}"
+    );
+    assert!(
+        report.pipeline.nodes_painted < rows / 10,
+        "the rows the clip hides are not painted: {report:#?}"
+    );
+}
+
+/// One row of 3 000 eager rows is replaced, as the row a hover or a selection changes is:
+/// the frame builds that row and paints the rows in view, not the 3 000.
+#[test]
+fn perf_replacing_one_of_3000_equal_rows_builds_it_and_paints_the_ones_in_view() {
+    let (report, cost) = edit_frame(Rows::Equal, Edit::ReplaceOne);
+    let _baseline = hold_report("replace_one_of_3000_equal_rows", &report, &cost);
+
+    let rows = u64::from(FILTER_ROWS);
+    assert_eq!(report.pipeline.frames_produced, 1, "{report:#?}");
+    assert!(
+        (report.build.elements_built as u64) < rows / 100,
+        "the rows that stay are not built again: {report:#?}"
+    );
+    assert!(
+        report.pipeline.nodes_painted < rows / 10,
+        "the rows the clip hides are not painted: {report:#?}"
     );
 }
 
@@ -1968,5 +2079,77 @@ fn a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap() {
             ("notifications", heard as u64),
             ("reallocations", heap.reallocations),
         ],
+    );
+}
+
+/// Answers of 40 and 60 px in turn, which ignore the dimensions, counting each answer into
+/// `calls`; `replacing` says the delegate replaces its predecessor's answers.
+#[derive(Debug)]
+struct CountedExtents {
+    calls: std::rc::Rc<std::cell::Cell<u64>>,
+    replacing: bool,
+}
+
+impl flui_widgets::ItemExtentDelegate for CountedExtents {
+    fn extent(&self, index: usize, _dimensions: &flui_widgets::ItemExtentDimensions) -> f64 {
+        self.calls.set(self.calls.get() + 1);
+        if index.is_multiple_of(2) { 40.0 } else { 60.0 }
+    }
+
+    fn depends_on_dimensions(&self) -> bool {
+        false
+    }
+
+    fn should_relayout(&self, _old: &dyn flui_widgets::ItemExtentDelegate) -> bool {
+        self.replacing
+    }
+}
+
+/// What a layout of a varied-extent list at the eager limit asks of its delegate after an
+/// invalidation, the budget `EAGER_EXTENT_LIMIT` exists to bound: one frame asks every answer
+/// once and builds only the rows of its window. The delegate calls and the rows built are held
+/// in the scenario's file.
+#[test]
+fn perf_a_varied_extent_list_asks_every_extent_in_one_layout() {
+    use flui_widgets::{EAGER_EXTENT_LIMIT, ListView};
+
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+    let built = std::rc::Rc::new(std::cell::Cell::new(0_u64));
+    let view = |replacing: bool| {
+        let built = std::rc::Rc::clone(&built);
+        ListView::varied_extent(
+            EAGER_EXTENT_LIMIT,
+            CountedExtents {
+                calls: std::rc::Rc::clone(&calls),
+                replacing,
+            },
+            move |_index| {
+                built.set(built.get() + 1);
+                Some(ColoredBox::new(Color::rgb(30, 60, 90)).boxed())
+            },
+        )
+    };
+    let mut t = Tester::mount_unobserved(view(false), TestWindow::default());
+    t.pump();
+    let limit = u64::try_from(EAGER_EXTENT_LIMIT).expect("BUG: the limit fits u64");
+    assert_eq!(
+        calls.get(),
+        limit,
+        "precondition: the mount asked every answer"
+    );
+    calls.set(0);
+    built.set(0);
+    let _cost = t.measure(|t| t.replace_root(view(true)));
+    let (asked, rows_built) = (calls.get(), built.get());
+    t.finish();
+    let _baseline = baseline::baselines().hold(
+        "varied_extent_list_eager_layout",
+        &[("delegate_calls", asked), ("rows_built", rows_built)],
+    );
+    assert_eq!(asked, limit, "the invalidation asks every answer once");
+    let window_rows = (HEIGHT / 40.0) as u64 * 2;
+    assert!(
+        rows_built <= window_rows,
+        "the frame builds only its window: {rows_built} rows"
     );
 }

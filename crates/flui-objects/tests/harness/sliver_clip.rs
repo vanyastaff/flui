@@ -689,7 +689,7 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
 
 /// How a [`FailingBox`] lays out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(super) enum Failure {
     /// It takes its size.
     None,
     /// It returns an error the walk hands back as the pass's error.
@@ -702,9 +702,9 @@ enum Failure {
 
 /// A box of `size` that fails its layout as `failure` says.
 #[derive(Debug)]
-struct FailingBox {
-    size: Size,
-    failure: Rc<Cell<Failure>>,
+pub(super) struct FailingBox {
+    pub(super) size: Size,
+    pub(super) failure: Rc<Cell<Failure>>,
 }
 
 impl Inspect for FailingBox {

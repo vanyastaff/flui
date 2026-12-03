@@ -17,6 +17,7 @@
 //! - [`ErrorView`] - View displayed when build fails
 
 mod animated;
+pub mod equal;
 mod error;
 mod inherited;
 mod into_view;

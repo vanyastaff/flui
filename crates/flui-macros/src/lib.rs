@@ -117,6 +117,27 @@ use derive::view::ViewKind;
 /// }
 /// ```
 ///
+/// # Equal views
+///
+/// A view type that is also `PartialEq` is not built again when its parent
+/// offers a view equal to the one its element holds (`View::should_skip_rebuild`,
+/// ADR-0412), so a row built from data derives it:
+///
+/// ```rust,ignore
+/// #[derive(Clone, PartialEq, StatelessView)]
+/// struct OrderRow {
+///     #[view(key)]
+///     key: ValueKey<u32>,
+///     order: Rc<Order>,
+/// }
+/// ```
+///
+/// The comparison is the type's own: a `PartialEq` that leaves out a field
+/// `build` reads keeps a build that would have differed. A type that is not
+/// `PartialEq`, as one holding a callback or a child view, takes every view
+/// it is offered. What a `build` reads besides its view (a signal, an
+/// inherited value, state) rebuilds it either way.
+///
 /// # Refused attributes
 ///
 /// `#[view(...)]` is a compile error wherever the derive could not act on it,

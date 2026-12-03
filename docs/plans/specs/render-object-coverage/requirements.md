@@ -351,22 +351,28 @@ Flutter's record:
   of two offsets, and never the child's measured size.
 - The delegate is asked for an index only below the item count, and at most once per item
   between two invalidations. An invalidation is a change of delegate, or a change of
-  dimensions when the delegate says its answers depend on them.
+  dimensions when the delegate says its answers depend on them; an item a count change removes
+  and adds back is asked again.
 - What the scroll extent is depends on what is known about the count:
-  - a known count (`ItemCount::Exact`) up to the eager limit: every item not yet answered is
-    asked in one layout, and the scroll extent is exact from that layout on;
-  - a known count above the limit, or an unknown one (`ItemCount::Unknown`, an endless source
-    included): an item is asked when the window reaches it, the rest are estimated at the mean
-    of the answers so far, and the scroll extent is provisional until every item is asked. A
-    correction above the viewport keeps the visible items where they are.
+  - a finite count up to the eager limit: every item not yet answered is asked in one layout,
+    and the scroll extent is exact from that layout on. An unknown count
+    (`ItemCount::Unknown`) is probed to a finite one when the list mounts, so a builder that
+    ends is a finite count too;
+  - a finite count above the limit, or an endless source (`usize::MAX`): an item is asked
+    when the window reaches it, the rest are estimated at the mean of the answers so far, and
+    the scroll extent is provisional until every item is asked. A correction above the
+    viewport keeps the visible items where they are.
 - One layout asks the delegate for at most the eager limit or its window, whichever applies,
   after an invalidation too. The eager limit is a budget of this list, held by a perf
   scenario; it is not the bound on an unbounded window.
 - After an eager layout, or a layout of the window, a layout costs O(log n) in the item count
   plus the items in the window, not O(n). Restoring a scroll offset costs the same.
-- A non-finite or negative answer is a layout error naming the index, not a panic and not a
-  published geometry.
-- The number of children built in one layout is bounded even when every extent is zero.
+- A non-finite or negative answer fails the layout with a contract violation, not a panic and
+  not a published geometry; the error names no index
+  ([gaps](../../../gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error)),
+  and the index and the answer go to a `tracing` error event.
+- A row of zero extent takes no room, so it is never built, and the number of answers one
+  layout asks over a run of zero extents is bounded.
 - Extents that are known only by laying an item out are not this list's job: `SliverList`
   measures them, over the same offset index.
 - The list keeps the shown record from its first version (R2), and every operation that
@@ -383,7 +389,7 @@ delegate over 100,000 items, scrolled),
 `harness_varied_extent_list_asks_at_most_its_budget_in_one_layout` (the first layout and a
 resize, below and above the eager limit),
 `harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize`,
-`harness_the_measured_list_lays_out_as_before_over_the_shared_walk`,
+`harness_sliver_list_records_each_child_at_its_own_extent`,
 `harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count` (the delegate panics
 for such an index; the cache extent reaches past the last item),
 `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent` (an answer of 100.0 after
@@ -391,7 +397,12 @@ items whose extents do not sum exactly in binary),
 `harness_varied_extent_list_refuses_a_non_finite_extent`,
 `harness_varied_extent_list_of_zero_extents_builds_a_bounded_window`,
 `harness_varied_extent_list_with_an_endless_source_asks_only_its_window`,
-`harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero`.
+`harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero`,
+`harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers`,
+`harness_varied_extent_list_asks_only_the_items_a_count_change_adds`,
+`harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change`,
+`harness_varied_extent_list_recovers_from_a_delegate_that_panics`, widget test
+`a_sliver_varied_extent_list_of_unknown_count_finds_its_end`.
 
 Flutter's record:
 

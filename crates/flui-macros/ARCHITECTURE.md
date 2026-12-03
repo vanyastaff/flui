@@ -212,7 +212,21 @@ in `flui-view`), and a field type that names one of the view's parameters adds
 that make the field a key. A view with a key therefore derives like any other
 (`a_derived_view_reports_the_key_its_marked_field_holds`); an `impl View`
 written by hand is for a view that mounts its own element or overrides
-`can_update` or `should_skip_rebuild`.
+`can_update`, or writes a `should_skip_rebuild` of its own.
+
+### A derived view compares itself when its type is `PartialEq`
+
+Both view derives write `View::should_skip_rebuild` as a method lookup over
+`flui_view::__equal::Pair`: `ByPartialEq` answers for a type that is `PartialEq`,
+`Uncompared` answers `false` for any other, and the compiler picks at the derive's
+type, so `View` carries no `PartialEq` bound
+([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)).
+The import of the two traits carries `#[allow(unused_imports)]`, since each type uses one of
+them. A type with parameters compares only when its own bounds make it `PartialEq`.
+`#[view(always_rebuild)]` on the type writes no method, for a view whose `PartialEq` does not
+see everything its `build` reads
+(`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`,
+`a_view_marked_always_rebuild_is_taken_though_it_compares_equal` in `flui-view`).
 
 ### Inspect derive: the field type is the mapping
 
