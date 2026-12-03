@@ -2037,9 +2037,9 @@ rectangle of Flutter 3.50.1's `getMaxPaintRect`, and `RenderSliverClip<S>`
 `PreserveShape`) and the sealed `SliverClipGeometry`, implemented for `Rect` and `RRect`. The
 widgets `SliverClipRect` and `SliverClipRRect` (`crates/flui-widgets/src/scroll/sliver_clip.rs`)
 are exported with the enum in the prelude. The clip is a pass-through sliver
-(`pass_through::lay_out_child`, `hit_test_child`): its layout commits one record, the shape over
-the maximum paint rectangle moved by `getClipOriginForOverlap` and the `SliverFrame` its hit
-test reads, cleared when a layout starts. A layout that returns an error leaves the record
+(`pass_through::lay_out_child`, `hit_test_child`): its layout commits one record, `ShownClip`,
+the shape over the maximum paint rectangle moved by `getClipOriginForOverlap` and the
+`SliverFrame` its hit test reads, cleared when a layout starts. A layout that returns an error leaves the record
 empty, so nothing is painted, hit or published; a child the walk replaces with a stand-in (a
 panic, or an error the walk does not hand back) is clipped over the stand-in geometry, an empty
 shape in the pass that fails, and shown as the pipeline serves it once poisoned. At `Clip::None`
@@ -2055,16 +2055,26 @@ childless). The crate's `ARCHITECTURE.md` states the clip's record.
 
 Decisions the design left open, taken here:
 
-- `SliverClipGeometry` is a sealed trait of its own, where the design named the `ClipGeometry`
-  of `proxy/clip.rs`: a sliver clip needs the shape's bounds, a copy moved to new bounds and the
-  extent between its corners under each behaviour, and the box clips' trait has none of them.
+- `SliverClipGeometry` is a sealed trait of the sliver module, not built on the `ClipGeometry`
+  of `proxy/clip.rs` the design named: a sliver clip needs the shape's bounds, a copy moved to
+  new bounds and the extent between its corners under each behaviour, which the box clips' trait
+  has none of, and `proxy` imports `sliver`, so a sliver module that imported `proxy` would make
+  the crate's top-level modules a cycle (ADR-0081 §5). The trait gives the shape's containment
+  and its paint clip itself.
+- The record is a third shown record, `ShownClip`, beside the render object, not a
+  `SliverParts`: one child under one shape, which a part holds only as a rectangle. The keeper
+  guard (`every_keeper_of_a_shown_record_runs_the_shared_row`) names it beside `OverflowClip`
+  and `SliverParts`, and the rounded clip runs the shared row under a pinned header
+  (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`); the row's reader of
+  painted clips takes a rounded clip layer with square corners as its rectangle.
 - The object reports the moved shape's bounds to the walks, not Flutter's `getMaxPaintRect`
   alone; the viewport cuts the walks at the overlap whichever it reports, so the region and
   semantics rows hold for every behaviour.
 - `PreserveShape` measures what lies between the corners with the radii as drawn
   (`RRect::normalized`), where Flutter uses the authored radii: radii longer than the shape
   across keep their fitted length.
-- A shape with a radius that is not finite is refused: the record keeps the frame and no shape,
+- A shape that is not finite, from a corner radius or from a cross axis a parent hands on
+  unbounded (the constraints accept one), is refused: the record keeps the frame and no shape,
   no clip is reported, and while the behaviour clips the child is not painted, hit or
   published; at `Clip::None`, which reads no shape, the child is shown whole. A negative radius
   is a square corner, as Flutter's `BorderRadius.toRRect` makes it. A maximum paint extent that
@@ -2097,8 +2107,13 @@ past a clip's main-axis end, an error the walk hands back, an error it turns int
 a panic, at a hard edge and at `Clip::None`, over the failing pass and a later one,
 `Clip::None` painting and hitting the child and reporting nothing, the defaults and the impacts
 of a clip change), `harness_sliver_clip_of_an_unbounded_child_is_finite` (a non-finite radius
-at a clipping behaviour and at `Clip::None`),
-`harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent`. Widget tests
+at a clipping behaviour and at `Clip::None`, and either shape under a parent double that hands
+on an infinite cross axis, at a hard edge, an anti-aliased one and `Clip::None`),
+`harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent`, and in
+`tests/harness/shown.rs` the shared row
+`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints` (the rounded clip under
+a pinned header in a viewport that clips nothing, alone and under a scrollable, its early exit a
+radius that is not finite), which the keeper guard fails without. Widget tests
 (`crates/flui-widgets/tests/sliver_clip.rs`, on `flui_testing::scenario::Tester`):
 `a_pinned_header_keeps_a_following_clip_at_its_edge` (a pinned `SliverPersistentHeader` and the
 child-sized `PinnedHeaderSliver` of RC10 in one table, a rectangle and a rounded clip, at three
@@ -2108,31 +2123,38 @@ radii alone move the clip's edge, and a clip behaviour alone takes the clip laye
 readback rows (`tests/sliver_clip_readback.rs`, the facade, `#[ignore]`d for a GPU adapter) ran
 on lavapipe with one test thread, over both shapes at a hard and an anti-aliased edge and the
 boxes at `Clip::None`: `adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset` (the
-table `sliver_clip_readbacks`) passes and joins the filter of CI's readback steps, and both tables
-join the `gpu-readback` group of `.config/nextest.toml`;
+table `sliver_clip_readbacks`) passes and joins the readback filters of CI and of the nightly
+platforms (Direct3D 12 on WARP, Metal), and both tables join the `gpu-readback` group of
+`.config/nextest.toml`;
 `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset` (the table
 `sliver_clip_seam_readbacks`) shows a seam: the edge row at 7.75 device pixels reads
 `[221, 0, 34]` for the boxes, `[215, 0, 40]` under hard-edged clips and `[165, 0, 90]` under
 anti-aliased ones, each figure the same for a rectangle and a rounded rectangle, where
 `[255, 0, 0]` is asked. The object is unchanged; the seam is listed in `docs/gaps.md`
 ([gaps](../../../gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)) under
-ADR-0098 §6 with the row as its evidence, CI's readback filter leaves that table out until it
+ADR-0098 §6 with the row as its evidence, the readback filters leave that table out until it
 passes, and the runs owed on device GPUs are the row
 `adjacent-clipped-slivers-at-a-fractional-offset` of `crates/flui-native/platform-parity.toml`,
 restated into `docs/platform-parity.md`. R3's row cites flutter/flutter#166822 with a dagger;
 GitHub could not be reached from this session (403), so the thread was not read and the row is
 left as it was.
 
-Files outside the task's list: `crates/flui-objects/src/shown.rs` (`SliverFrame::new`), the
-module documentation of `sliver/pass_through.rs`, `tests/harness/sliver_pass_through.rs`,
-`tests/harness/configuration.rs`, `tests/render_object_harness.rs`, the crate's
-`ARCHITECTURE.md`, the facade's `tests/main.rs`, `docs/gaps.md`, the parity files, the
+Files outside the task's list: `crates/flui-objects/src/shown.rs` (`SliverFrame::new`, and the
+module documentation naming the third record), the module documentation of
+`sliver/pass_through.rs`, `tests/harness/sliver_pass_through.rs`,
+`tests/harness/configuration.rs`, `tests/harness/shown.rs` (the guard's record list, the shared
+row's reader of rounded clip layers, the clip's keeper), `tests/render_object_harness.rs`, the
+crate's `ARCHITECTURE.md`, the facade's `tests/main.rs`, `docs/gaps.md`, the parity files, the
 parity renderer (`crates/flui-native/src/testing/parity.rs`), the readback filters of
-`.github/workflows/ci.yml` and `.config/nextest.toml` and their copy in `docs/testing.md`, and
-the W4 record of [design-parity.md](design-parity.md), rewritten to the trait and the origin
-rule built, and the gallery page of both widgets
+`.github/workflows/ci.yml`, `.github/workflows/nightly-platforms.yml` and `.config/nextest.toml`
+and their copy in `docs/testing.md`; the W4 record of [design-parity.md](design-parity.md),
+rewritten to the trait and the origin rule built, the record of "The shown answer" in
+[design.md](design.md) and the guard it names, and R3's rectangle in
+[requirements.md](requirements.md), which named the scroll extent where the rule and the code
+take the maximum paint extent; and the gallery page of both widgets
 (`examples/gallery/src/pages/widgets/scroll/sliver_clip.rs`), which ADR-0409 §3 asks of a new
-view: `cargo clippy --locked -p flui-gallery --all-targets -- -D warnings` is clean and `cargo test
+view, each story opened at a scroll offset where its behaviour differs from the others':
+`cargo clippy --locked -p flui-gallery --all-targets -- -D warnings` is clean and `cargo test
 --locked -p flui-gallery` passed, its coverage test failing with the page taken out.
 
 `cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
@@ -2190,3 +2212,11 @@ overlap's impact, the rounded update dropping the radius's impact or the radius.
 negative-radius clamp taken at zero as well (`<=`), since a radius of 0 or -0.0 draws the same
 square corner. The GPU readback rows were not mutated: the whole-pixel row passes on lavapipe and
 the fractional row fails in every case, the control's included.
+
+The second review's fixes were mutated by hand in the same way, 8 mutants, each caught: the
+rectangle taken as finite always and the rounded one without its rectangle's finiteness (by the
+infinite cross axis cases); the rectangle containing every point, the rounded one containing by
+its bounds, either paint clip at a hard edge whatever the behaviour, the rounded one painted as
+its bounds, and a hit that skips containment (by the clip's rows, the last also by the shared
+row). The keeper guard was seen failing for `RenderSliverClip` with `ShownClip` in its list and
+no call of the shared row.

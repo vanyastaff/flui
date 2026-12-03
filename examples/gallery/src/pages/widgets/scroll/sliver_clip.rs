@@ -10,6 +10,20 @@ shows!(SliverClipRect, SliverClipRRect);
 /// The height of the pinned header above the clipped sliver.
 const HEADER: f64 = 40.0;
 
+/// The height of each of the clipped sliver's twelve rows.
+const ROW: f64 = 30.0;
+
+/// Where the rectangle's stories open: the clipped sliver's rows 3 and 4 lie under the header.
+const UNDER_THE_HEADER: f64 = HEADER + 2.0 * ROW;
+
+/// Where the rounded clip's stories open: the clipped sliver's last two rows are left, the first
+/// of them under the header, so a clip that follows the header's edge draws its corners there
+/// and one that keeps its shape slides them under the header.
+const AT_THE_END: f64 = HEADER + 10.0 * ROW;
+
+/// The corner radius of the rounded clip.
+const RADIUS: f64 = 16.0;
+
 /// A pinned header, half see-through so that what scrolls under it shows unless a clip cuts it.
 fn header() -> BoxedView {
     PinnedHeaderSliver::new(
@@ -28,8 +42,11 @@ fn rows() -> SliverToBoxAdapter {
         ColoredBox::new(swatch::SUBJECT).child(Column::new(
             (1..=12)
                 .map(|row| {
-                    Padding::symmetric(12.0, 6.0)
-                        .child(Text::new(format!("Clipped row {row}")))
+                    SizedBox::height(ROW)
+                        .child(
+                            Padding::symmetric(12.0, 6.0)
+                                .child(Text::new(format!("Clipped row {row}"))),
+                        )
                         .boxed()
                 })
                 .collect::<Vec<BoxedView>>(),
@@ -37,19 +54,19 @@ fn rows() -> SliverToBoxAdapter {
     )
 }
 
-/// A scroll view of a pinned header, `clipped` and room to scroll past both.
-fn scroll_view(clipped: BoxedView) -> BoxedView {
+/// A scroll view of a pinned header, `clipped` and room to scroll past both, opened at
+/// `offset`.
+fn scroll_view(clipped: BoxedView, offset: f64) -> BoxedView {
     let room = SliverToBoxAdapter::new()
         .child(SizedBox::height(400.0))
         .into_view()
         .boxed();
     SizedBox::height(200.0)
         .child(
-            ColoredBox::new(swatch::GROUND).child(CustomScrollView::new(vec![
-                header(),
-                clipped,
-                room,
-            ])),
+            ColoredBox::new(swatch::GROUND).child(
+                CustomScrollView::new(vec![header(), clipped, room])
+                    .controller(ScrollController::with_initial_scroll_offset(offset)),
+            ),
         )
         .boxed()
 }
@@ -62,7 +79,12 @@ pub(super) const PAGE: Page = Page {
     stories: &[
         Story {
             name: "SliverClipRect: scrolled under the header, the rows are cut at its edge",
-            build: || scroll_view(SliverClipRect::new(rows()).into_view().boxed()),
+            build: || {
+                scroll_view(
+                    SliverClipRect::new(rows()).into_view().boxed(),
+                    UNDER_THE_HEADER,
+                )
+            },
         },
         Story {
             name: "overlap_behavior(None): the rows show through the header",
@@ -72,6 +94,7 @@ pub(super) const PAGE: Page = Page {
                         .overlap_behavior(ClipOverlapBehavior::None)
                         .into_view()
                         .boxed(),
+                    UNDER_THE_HEADER,
                 )
             },
         },
@@ -79,9 +102,10 @@ pub(super) const PAGE: Page = Page {
             name: "SliverClipRRect: the rounded corners follow the header's edge",
             build: || {
                 scroll_view(
-                    SliverClipRRect::new(BorderRadius::circular(16.0), rows())
+                    SliverClipRRect::new(BorderRadius::circular(RADIUS), rows())
                         .into_view()
                         .boxed(),
+                    AT_THE_END,
                 )
             },
         },
@@ -89,10 +113,11 @@ pub(super) const PAGE: Page = Page {
             name: "overlap_behavior(PreserveShape): the corners slide under the header whole",
             build: || {
                 scroll_view(
-                    SliverClipRRect::new(BorderRadius::circular(16.0), rows())
+                    SliverClipRRect::new(BorderRadius::circular(RADIUS), rows())
                         .overlap_behavior(ClipOverlapBehavior::PreserveShape)
                         .into_view()
                         .boxed(),
+                    AT_THE_END,
                 )
             },
         },

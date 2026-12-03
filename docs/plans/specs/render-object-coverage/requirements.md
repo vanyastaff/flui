@@ -283,8 +283,8 @@ Flutter's record:
 `RenderSliverClipRect` and `RenderSliverClipRRect`, widgets `SliverClipRect` and
 `SliverClipRRect`.
 
-- The clip is the sliver's maximum paint rectangle: its scroll extent laid along the main axis
-  from its paint origin, across its cross-axis extent.
+- The clip is the sliver's maximum paint rectangle: its maximum paint extent laid along the main
+  axis from its leading edge, scrolled off or not, across its cross-axis extent.
 - `ClipOverlapBehavior` says what the clip does where a pinned sliver before it overlaps it:
   `None` keeps the full rectangle, `FollowEdge` moves the leading edge to the end of the
   overlap, `PreserveShape` (rounded clip) keeps the corner radii while the edge moves.

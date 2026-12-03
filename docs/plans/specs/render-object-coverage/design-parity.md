@@ -205,14 +205,16 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 - **Shape.** `RenderSliverClip<S: SliverClipGeometry>` (`sliver/sliver_clip.rs`), with aliases
   `RenderSliverClipRect = RenderSliverClip<Rect>` and `RenderSliverClipRRect =
   RenderSliverClip<RRect>`, the shape parameters `RenderClipRect` and `RenderClipRRect` use.
-  `SliverClipGeometry` is a sealed trait of its own over `ClipGeometry` of `proxy/clip.rs`: a
-  sliver clip needs the shape built over a rectangle from its corners, its bounds, a copy moved
-  to new bounds and the extent that may slide under an overlap, which the box clips' trait does
-  not have. `Arity = Single`, `ParentData = SliverPhysicalParentData`. `ClipOverlapBehavior {
+  `SliverClipGeometry` is a sealed trait of the sliver module, not built on `ClipGeometry` of
+  `proxy/clip.rs`, since `proxy` imports `sliver` and the modules import one way (ADR-0081 §5):
+  a sliver clip needs the shape built over a rectangle from its corners, its bounds, a copy moved
+  to new bounds, the extent that may slide under an overlap, its containment and its paint clip.
+  `Arity = Single`, `ParentData = SliverPhysicalParentData`. `ClipOverlapBehavior {
   None, FollowEdge, PreserveShape }` (`#[non_exhaustive]`) beside it; the default is
   `FollowEdge`, as in Flutter. The generic root joins the three the export guard already
   excludes.
-- **Layout.** Pass-through (W3), then the clip is committed as the object's shown answer: the
+- **Layout.** Pass-through (W3), then the clip is committed as the object's shown answer,
+  `ShownClip` ([design.md](design.md), "The shown answer"), whose keeper runs the shared row: the
   shape built over `MaxPaintRect`, with its leading edge moved to the overlap origin when the
   behaviour is not `None`. With `flexible = max(0, inside_extent - max_scroll_obstruction_extent)`,
   the origin is `flexible - scroll_offset` clamped to `-flexible ..= max(0, overlap)`; Flutter's
@@ -223,8 +225,9 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   rounded clip, the extent between its corners at the radii as drawn (`RRect::normalized`),
   which is what makes the corners slide instead of being sheared. A negative radius is a square
   corner. The moved shape keeps its radii under both. For a rectangle the two behave alike. A
-  shape that is not finite is kept as no shape: nothing is shown while the behaviour clips, and
-  the child is shown whole at `Clip::None`. The behaviour tests of R3 are the contract.
+  shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) is kept
+  as no shape: nothing is shown while the behaviour clips, and the child is shown whole at
+  `Clip::None`. The behaviour tests of R3 are the contract.
 - **Paint.** `ctx.with_clip` around `paint_child`, from the committed shape at the object's clip
   behaviour; nothing when the clip is empty, and the child unclipped at `Clip::None`.
 - **Hit test.** A point outside the committed shape is rejected before the child is asked (the
@@ -234,11 +237,12 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
   bounding rectangle, none at `Clip::None`, and the seam's rule for an authored clip follows
   ([design.md](design.md), "Which clip hook").
 - **Seams between neighbours.** R3's readback rows draw two clipped slivers of one colour and
-  sample the boundary row, at a whole-pixel scroll offset, which CI runs, and at a fractional
-  one. The object does not snap: ADR-0098 §6 puts snapping in `flui-engine`, in raster-target
-  coordinates, on edges and only under a translation and a positive axis-aligned scale, and a
-  render object knows none of that. The fractional row shows a seam on lavapipe, for the boxes
-  at `Clip::None` as for the clips, and is listed in `docs/gaps.md` with the failing row.
+  sample the boundary row, at a whole-pixel scroll offset, which CI and the nightly platforms
+  run, and at a fractional one. The object does not snap: ADR-0098 §6 puts snapping in
+  `flui-engine`, in raster-target coordinates, on edges and only under a translation and a
+  positive axis-aligned scale, and a render object knows none of that. The fractional row shows
+  a seam on lavapipe, for the boxes at `Clip::None` as for the clips, and is listed in
+  `docs/gaps.md` with the failing row.
 - **Widgets.** `SliverClipRect::new(sliver)` and `SliverClipRRect::new(border_radius, sliver)`
   with `.clip_behavior(..)` and `.overlap_behavior(..)`
   (`crates/flui-widgets/src/scroll/`). Flutter's custom `clipper` is not offered for slivers in
