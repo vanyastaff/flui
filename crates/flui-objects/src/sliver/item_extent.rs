@@ -1,0 +1,113 @@
+//! The extent a varied-extent list gives each item: the delegate that answers it, the
+//! dimensions it may read, and how many answers one layout may ask for.
+//!
+//! [`RenderSliverVariedExtentList`](super::RenderSliverVariedExtentList) asks its
+//! [`ItemExtentDelegate`] for the main-axis extent of an item, stores the answer in its offset
+//! index and lays the item out at exactly that extent. An answer is asked once per item
+//! between two invalidations (a change of delegate, or of dimensions the delegate reads), so a
+//! delegate may be as costly as a text layout.
+
+use std::any::Any;
+use std::fmt;
+
+use flui_rendering::constraints::SliverConstraints;
+
+/// The most delegate calls one layout of a varied-extent list makes to learn every extent.
+///
+/// A list whose item count is known and at most this asks every item not yet answered in one
+/// layout, so its scroll extent is exact from that layout on. A list above it, or one whose
+/// count is unknown or endless, asks only the items its window reaches and estimates the rest,
+/// so its scroll extent is provisional until every item is asked.
+///
+/// The limit bounds what one layout costs after an invalidation too, a resize included: a
+/// delegate whose answers depend on the dimensions is asked again for every item on each
+/// change of them. The perf scenario `varied_extent_list_eager_layout` of `flui-widgets` holds
+/// the work of a layout at the limit. It is a budget of this list, not the bound on a window
+/// whose end is unbounded.
+pub const EAGER_EXTENT_LIMIT: usize = 10_000;
+
+/// What an item's extent may depend on: the viewport's main-axis extent and the sliver's
+/// cross-axis extent, in logical pixels.
+///
+/// The scroll offset and the extent of the slivers before this one are deliberately not here:
+/// an answer that read them would change on every scroll and could not be kept, so the list
+/// would ask its delegate again on each frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ItemExtentDimensions {
+    /// The viewport's extent along the scroll axis.
+    pub viewport_main_axis_extent: f64,
+    /// The sliver's extent across the scroll axis.
+    pub cross_axis_extent: f64,
+}
+
+impl ItemExtentDimensions {
+    /// Dimensions of a viewport `viewport_main_axis_extent` long and a sliver
+    /// `cross_axis_extent` across.
+    #[must_use]
+    pub const fn new(viewport_main_axis_extent: f64, cross_axis_extent: f64) -> Self {
+        Self {
+            viewport_main_axis_extent,
+            cross_axis_extent,
+        }
+    }
+
+    /// The dimensions a layout under `constraints` hands the delegate.
+    #[must_use]
+    pub(crate) fn of(constraints: &SliverConstraints) -> Self {
+        Self::new(
+            constraints.viewport_main_axis_extent,
+            constraints.cross_axis_extent,
+        )
+    }
+}
+
+/// The main-axis extent of each item of a varied-extent list.
+///
+/// The list asks [`extent`](Self::extent) for an index below its item count only, and at most
+/// once per item between two invalidations: a new delegate for which
+/// [`should_relayout`](Self::should_relayout) answers true (or one of another type), or new
+/// dimensions while [`depends_on_dimensions`](Self::depends_on_dimensions) answers true.
+///
+/// An answer must be finite and not negative. Any other answer fails the layout with a
+/// contract violation, and the index and the answer go to a `tracing` error event.
+pub trait ItemExtentDelegate: Any + fmt::Debug {
+    /// The main-axis extent of the item at `index`, in logical pixels.
+    fn extent(&self, index: usize, dimensions: &ItemExtentDimensions) -> f64;
+
+    /// Whether [`extent`](Self::extent) reads its dimensions. False when it ignores them (a
+    /// table of fixed heights), so a resize asks nothing again.
+    fn depends_on_dimensions(&self) -> bool {
+        true
+    }
+
+    /// Whether this delegate answers otherwise than `old`, which it replaces: true asks every
+    /// item again. A delegate of another type replaces `old` with every answer asked again,
+    /// whatever this returns.
+    fn should_relayout(&self, old: &dyn ItemExtentDelegate) -> bool;
+}
+
+/// Why an answer of the delegate was refused: it was not finite, or it was negative.
+pub(crate) const REFUSED_EXTENT: &str =
+    "its item extent delegate answered an extent that is not finite or is negative";
+
+/// The delegate's answer for `index`, or the refusal of one that is not finite or is negative.
+pub(crate) fn asked_extent(
+    delegate: &dyn ItemExtentDelegate,
+    index: usize,
+    dimensions: &ItemExtentDimensions,
+) -> flui_rendering::RenderResult<f64> {
+    let extent = delegate.extent(index, dimensions);
+    if extent.is_finite() && extent >= 0.0 {
+        return Ok(extent);
+    }
+    tracing::error!(
+        index,
+        extent,
+        "a varied-extent list's delegate answered an extent that is not finite or is negative"
+    );
+    Err(flui_rendering::RenderError::contract_violation(
+        "RenderSliverVariedExtentList",
+        REFUSED_EXTENT,
+    ))
+}

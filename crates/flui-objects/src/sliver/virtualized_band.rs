@@ -1,5 +1,6 @@
-//! Shared virtualizer band-walk for the request-strategy lazily-virtualized
-//! sliver list ([`super::sliver_list::RenderSliverList`]).
+//! Shared virtualizer band-walk for the request-strategy lazy lists
+//! ([`super::sliver_list::RenderSliverList`] and
+//! [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`]).
 //!
 //! ## Sharing contract
 //!
@@ -11,14 +12,20 @@
 //! render side never disposes a child itself, which is what avoids an ABA
 //! double-remove between the render and element sides.
 //!
-//! The one piece still delegated to the caller is what to do with an
-//! in-band index that has **no** currently-attached child:
+//! Where an item's extent comes from is the caller's [`BandExtents`]: a
+//! resident's own size ([`BandExtents::Measured`]) or a delegate's answer
+//! ([`BandExtents::Authored`]). The one piece still delegated to the caller is
+//! what to do with an in-band index that has **no** currently-attached child:
 //!
 //! - `on_absent(logical_i, dense_count, box_constraints, ctx)`: decides what
 //!   to do with a missing in-band item (request it, etc.).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
+use super::item_extent::{
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, asked_extent,
+};
 use super::placement::Placed;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
@@ -138,18 +145,188 @@ fn resident_extent(
     })
 }
 
-/// Returns `offset_of(logical_i + 1) - offset_of(logical_i)`, i.e. the
-/// item's current extent in the virtualizer (measured or estimated).
+/// The extent the virtualizer stores for the item at `logical_i`, measured or
+/// estimated, read back as written: never recovered as the difference of two
+/// offsets, whose rounding turns a stored `100.0` into `99.99999999999999`.
 ///
-/// Returns `0.0` when `logical_i` is the last item (no successor).
+/// Returns `0.0` past the last item.
 ///
-/// Complexity: `O(log n)` — two tree prefix-sum queries.
+/// Complexity: `O(log n)`.
 #[inline]
-pub(super) fn item_extent_from_virtualizer(v: &Virtualizer, logical_i: usize) -> f64 {
-    if logical_i < v.len() {
-        v.offset_of(logical_i + 1) - v.offset_of(logical_i)
-    } else {
-        0.0
+pub(super) fn stored_extent(v: &Virtualizer, logical_i: usize) -> f64 {
+    v.extent_of(logical_i).map_or(0.0, |extent| extent.extent())
+}
+
+/// Where the walk takes the extent of an item in its band.
+pub(super) enum BandExtents<'a> {
+    /// A resident is laid out with an unbounded main axis and the full
+    /// cross-axis extent, and its own main-axis size is stored, unless the
+    /// walk substituted it (a stand-in keeps the item's last extent or its
+    /// estimate, ADR-0054). An absent item keeps its estimate.
+    Measured,
+    /// Each item is asked of a delegate once, stored, and its resident laid
+    /// out tight on the main axis at the stored extent; the child's size is
+    /// never written back.
+    Authored(AuthoredExtents<'a>),
+}
+
+/// A delegate and the dimensions its answers are asked under, for one
+/// layout.
+pub(super) struct AuthoredExtents<'a> {
+    delegate: &'a dyn ItemExtentDelegate,
+    dimensions: ItemExtentDimensions,
+    /// How many answers this layout asked.
+    asked: Cell<usize>,
+}
+
+impl<'a> AuthoredExtents<'a> {
+    /// Answers asked of `delegate` under `dimensions`.
+    pub(super) fn new(
+        delegate: &'a dyn ItemExtentDelegate,
+        dimensions: ItemExtentDimensions,
+    ) -> Self {
+        Self {
+            delegate,
+            dimensions,
+            asked: Cell::new(0),
+        }
+    }
+
+    /// Asks the delegate for `index` when the index holds no answer yet,
+    /// refuses an answer that is not finite or is negative, and stores it.
+    fn ask(
+        &self,
+        virtualizer: &mut Virtualizer,
+        index: usize,
+        anchor: (usize, f64),
+        pending_correction: &mut f64,
+    ) -> flui_rendering::RenderResult<()> {
+        if virtualizer.is_measured(index) {
+            return Ok(());
+        }
+        self.asked.set(self.asked.get() + 1);
+        let extent = asked_extent(self.delegate, index, &self.dimensions)?;
+        let correction = virtualizer.set_measured(index, extent, anchor);
+        accumulate_anchor_correction(pending_correction, correction);
+        Ok(())
+    }
+}
+
+/// The most items an authored band spans, the thousand
+/// [`UNBOUNDED_SENTINEL_WINDOW`] serves an unbounded window. An authored
+/// extent is known before its child is built, so the walk's re-query asks
+/// what each widening covers within one layout; over a run of zero extents
+/// that never covers the viewport, and with an endless source it would never
+/// end. Rows so thin that a thousand do not cover the cache window leave the
+/// rest of it unbuilt.
+const AUTHORED_BAND_LIMIT: usize = UNBOUNDED_SENTINEL_WINDOW;
+
+impl BandExtents<'_> {
+    /// Whether this pass re-hints the items not yet measured with the band's
+    /// mean. A measured list does in every pass; an authored one only in a
+    /// pass that asked something and while some item is still unasked.
+    fn adapts_estimate(&self, virtualizer: &Virtualizer) -> bool {
+        match self {
+            Self::Measured => true,
+            Self::Authored(authored) => {
+                authored.asked.get() > 0 && virtualizer.estimated_count() > 0
+            }
+        }
+    }
+
+    /// The most items the band spans.
+    fn band_limit(&self) -> usize {
+        match self {
+            Self::Measured => usize::MAX,
+            Self::Authored(_) => AUTHORED_BAND_LIMIT,
+        }
+    }
+
+    /// Before the band is queried: an authored list whose count is at most
+    /// [`EAGER_EXTENT_LIMIT`] asks every item it holds no answer for, so its
+    /// scroll extent is exact from this layout on. The index's own anchor (the
+    /// first visible item the last layout handed over) keeps its content still
+    /// across the answers above it. Once every item is answered this costs one
+    /// comparison.
+    fn ask_every_item(
+        &self,
+        virtualizer: &mut Virtualizer,
+        pending_correction: &mut f64,
+    ) -> flui_rendering::RenderResult<()> {
+        let Self::Authored(authored) = self else {
+            return Ok(());
+        };
+        let count = virtualizer.len();
+        if count > EAGER_EXTENT_LIMIT || virtualizer.measured_count() == count {
+            return Ok(());
+        }
+        let anchor = virtualizer.anchor_item();
+        for index in 0..count {
+            authored.ask(virtualizer, index, anchor, pending_correction)?;
+        }
+        Ok(())
+    }
+
+    /// Settles the extent of the in-band item `logical_i`, laying out its
+    /// resident in `slot` when it has one. Returns whether it had one.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a distinct borrow of the walk's state; the walk calls this from two loops"
+    )]
+    fn settle(
+        &self,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        virtualizer: &mut Virtualizer,
+        logical_i: usize,
+        slot: Option<usize>,
+        constraints: &SliverConstraints,
+        anchor: (usize, f64),
+        pending_correction: &mut f64,
+    ) -> flui_rendering::RenderResult<bool> {
+        match self {
+            Self::Measured => {
+                let Some(slot) = slot else {
+                    return Ok(false);
+                };
+                let loose = constraints.as_box_constraints(0.0, f64::INFINITY, None);
+                if let Some(extent) = resident_extent(ctx, slot, loose, constraints.axis_direction)?
+                {
+                    let correction = virtualizer.set_measured(logical_i, extent, anchor);
+                    accumulate_anchor_correction(pending_correction, correction);
+                }
+                Ok(true)
+            }
+            Self::Authored(authored) => {
+                authored.ask(virtualizer, logical_i, anchor, pending_correction)?;
+                let Some(slot) = slot else {
+                    return Ok(false);
+                };
+                let extent = stored_extent(virtualizer, logical_i);
+                let tight = constraints.as_box_constraints(extent, extent, None);
+                let _size = ctx.layout_box_child(slot, tight)?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// After the band: an authored list stores only what its index has not
+    /// been told, so it re-stores the first visible item at its stored extent,
+    /// which changes no extent and hands the walk's anchor to the index. A
+    /// measured list stores every resident each pass, so its anchor is
+    /// current already.
+    fn hand_over_anchor(&self, virtualizer: &mut Virtualizer, anchor: (usize, f64)) {
+        let Self::Authored(_) = self else {
+            return;
+        };
+        if let Some(extent) = virtualizer.extent_of(anchor.0)
+            && extent.is_measured()
+        {
+            let correction = virtualizer.set_measured(anchor.0, extent.extent(), anchor);
+            debug_assert!(
+                correction.is_none(),
+                "BUG: re-storing an item at its stored extent moved the anchor"
+            );
+        }
     }
 }
 
@@ -215,8 +392,10 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 /// Drives the full virtualized-band layout pass for one sliver scroll frame.
 ///
 /// This is the request strategy's shared geometry engine, used by
-/// [`super::sliver_list::RenderSliverList`]. The absent-in-band action is the
-/// only point delegated to the caller.
+/// [`super::sliver_list::RenderSliverList`] and
+/// [`super::sliver_varied_extent_list::RenderSliverVariedExtentList`]. The
+/// extent source and the absent-in-band action are the points delegated to
+/// the caller.
 ///
 /// ## Parameters
 ///
@@ -229,6 +408,7 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 ///   [`super::sliver_list`] module doc).
 /// - `constraints`: sliver constraints for this layout pass.
 /// - `ctx`: live sliver layout context wired to the pipeline.
+/// - `extents`: where an item's extent comes from ([`BandExtents`]).
 /// - `on_absent(logical_i, dense_count, box_constraints, ctx)`: strategy for
 ///   each in-band index that has **no** attached child.  `dense_count` is the
 ///   pre-loop child count; the request strategy ignores it — the element
@@ -246,6 +426,11 @@ fn calc_cache_offset(c: &SliverConstraints, from: f64, to: f64) -> f64 {
 ///   by any mid-pass `item_count` shrink via `NoChild`).  The caller forwards
 ///   these to `ctx.emit_retain_band(cache_first, cache_last)` so the element
 ///   tree can evict everything outside the band.
+///
+/// # Errors
+///
+/// A child's layout error, and an authored extent that is not finite or is
+/// negative.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a distinct borrow of the caller's layout state or its context; bundling them would add a struct that exists only for this one call"
@@ -261,6 +446,7 @@ pub(super) fn walk_virtualizer_band<'ctx, G>(
     warned_unbounded: &mut Option<usize>,
     constraints: &SliverConstraints,
     ctx: &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdaptorParentData>,
+    extents: &BandExtents<'_>,
     on_absent: &mut G,
     placed: &mut Vec<Placed>,
 ) -> flui_rendering::RenderResult<(SliverGeometry, usize, usize)>
@@ -274,6 +460,7 @@ where
 {
     // ── 1. Sync virtualizer count ──────────────────────────────────────────
     virtualizer.set_count(*item_count);
+    extents.ask_every_item(virtualizer, pending_correction)?;
 
     // ── 2. Query visible/cache band ────────────────────────────────────────
     let window = constraints_to_scroll_window(constraints);
@@ -290,14 +477,17 @@ where
     // cache extent it is the item count, exactly as before. With an unbounded
     // one — a shrink-wrapping viewport — the queried band covers every declared
     // item, which is fine for a real count and fatal for ADR-0053's `usize::MAX`
-    // sentinel. It is applied to the re-query below as well as here: the loop's
-    // own comment claims "bounded by the item count, so the loop terminates",
-    // which is true for every count except the one that means "unknown".
+    // sentinel. It is applied to the re-query below as well as here, as is the
+    // band's own limit (an authored band spans at most `AUTHORED_BAND_LIMIT`
+    // items), so the loop terminates for every count, the one that means
+    // "unknown" included.
+    let band_limit = extents.band_limit();
     let band_ceiling = if constraints.remaining_cache_extent.is_finite() {
         *item_count
     } else {
         bounded_unbounded_window(*item_count, cache_first, range.cache_last, warned_unbounded)
-    };
+    }
+    .min(cache_first.saturating_add(band_limit));
     let cache_last = range.cache_last.min(band_ceiling);
 
     // ── 3. Build logical → dense-slot map from current parent data ─────────
@@ -323,7 +513,8 @@ where
     }
 
     // ── 4. Lay out in-band children + dispatch the absent strategy ─────────
-    // Box constraints: cross axis tight, main axis unbounded (child sizes itself).
+    // The constraints an absent item's request carries: cross axis tight,
+    // main axis unbounded. The request strategy ignores them.
     let box_constraints = constraints.as_box_constraints(0.0, f64::INFINITY, None);
     // Anchor = first visible item this pass.  Feeds `set_measured` so that
     // re-measuring an item above the viewport emits an `AnchorCorrection`
@@ -335,15 +526,17 @@ where
             break;
         }
 
-        if let Some(&slot) = logical_to_slot.get(&logical_i) {
-            // Present: lay out and record the real extent.
-            if let Some(extent) =
-                resident_extent(ctx, slot, box_constraints, constraints.axis_direction)?
-            {
-                let correction = virtualizer.set_measured(logical_i, extent, anchor);
-                accumulate_anchor_correction(pending_correction, correction);
-            }
-        } else {
+        let slot = logical_to_slot.get(&logical_i).copied();
+        let resident = extents.settle(
+            ctx,
+            virtualizer,
+            logical_i,
+            slot,
+            constraints,
+            anchor,
+            pending_correction,
+        )?;
+        if !resident {
             // Absent: strategy owns the complete decision.
             // match_same_arms: `Scheduled`'s empty body is kept separate from
             // the `#[non_exhaustive]` forward-compat wildcard on purpose — the
@@ -357,8 +550,8 @@ where
                 ChildLayout::Scheduled => {
                     // Parked for the element tree to service between layout
                     // passes of this frame's fixpoint. Use the virtualizer
-                    // estimate this pass; the real extent arrives once the
-                    // request is serviced and a later pass lays it out.
+                    // extent this pass; a measured list learns the real one
+                    // once the request is serviced and a later pass lays it out.
                 }
                 ChildLayout::NoChild => {
                     // Strategy declined — end of data.  Clamp count to actual.
@@ -389,7 +582,12 @@ where
     // one. Re-hinting the items above the anchor moves the anchor's offset,
     // so the delta goes through the same correction accumulator a remeasure
     // does: the anchored content stays pixel-stationary.
-    if let Some(mean) = virtualizer.measured_mean_in(cache_first..cache_last) {
+    // An authored list re-hints only in a pass that asked something and while
+    // items remain unasked: a re-hint rebuilds the index in O(runs), which a
+    // pass over answers it already holds does not pay.
+    if extents.adapts_estimate(virtualizer)
+        && let Some(mean) = virtualizer.measured_mean_in(cache_first..cache_last)
+    {
         let current = virtualizer.default_estimate();
         let tolerance = (current * ADAPTIVE_ESTIMATE_RELATIVE_TOLERANCE).max(1.0);
         if (mean - current).abs() > tolerance {
@@ -422,27 +620,42 @@ where
     // the covered range stops growing: a band whose newly covered indices
     // were all attached and all measured smaller than their hints builds
     // and evicts nothing, so nothing else would schedule the pass that
-    // requests what the last widening exposed. The covered range only ever
-    // grows and is bounded by the item count, so the loop terminates.
+    // requests what the last widening exposed. An authored band asks each
+    // newly covered item, so it would widen again on every answer smaller
+    // than its hint; the covered range never spans more than the band's
+    // limit. The covered range only ever grows, is bounded by the item count
+    // and by that limit, so the loop terminates.
     let mut covered_first = cache_first;
     let mut covered_last = cache_last;
     let mut stop = false;
     while !stop {
         let widened = virtualizer.query(&window);
-        let next_first = widened.cache_first.min(covered_first);
-        let next_last = widened.cache_last.max(covered_last).min(band_ceiling);
+        let next_first = widened
+            .cache_first
+            .min(covered_first)
+            .max(covered_last.saturating_sub(band_limit));
+        let next_last = widened
+            .cache_last
+            .max(covered_last)
+            .min(band_ceiling)
+            .min(next_first.saturating_add(band_limit))
+            .max(covered_last);
         if next_first == covered_first && next_last == covered_last {
             break;
         }
         let newly_covered = (next_first..covered_first).chain(covered_last..next_last);
         for logical_i in newly_covered {
-            if let Some(&slot) = logical_to_slot.get(&logical_i) {
-                if let Some(extent) =
-                    resident_extent(ctx, slot, box_constraints, constraints.axis_direction)?
-                {
-                    let correction = virtualizer.set_measured(logical_i, extent, anchor);
-                    accumulate_anchor_correction(pending_correction, correction);
-                }
+            let slot = logical_to_slot.get(&logical_i).copied();
+            let resident = extents.settle(
+                ctx,
+                virtualizer,
+                logical_i,
+                slot,
+                constraints,
+                anchor,
+                pending_correction,
+            )?;
+            if resident {
                 continue;
             }
             match on_absent(logical_i, dense_count, box_constraints, ctx) {
@@ -464,6 +677,7 @@ where
     }
     let cache_first = covered_first;
     let cache_last = covered_last;
+    extents.hand_over_anchor(virtualizer, anchor);
 
     // ── 4b. Clamp cache_last after possible mid-pass item_count shrink ──────
     // The NoChild branch above may call `virtualizer.set_count(logical_i)`,
@@ -517,7 +731,7 @@ where
     // ── 9. Position in-band children ───────────────────────────────────────
     placed.clear();
     // Run after geometry is known so `child_paint_offset` clips correctly.
-    // O(K · log n): K slots, each offset_of + item_extent_from_virtualizer O(log n).
+    // O(K · log n): K slots, each offset_of + stored_extent O(log n).
     for (slot, maybe_logical) in slot_to_logical.iter().enumerate() {
         let Some(&logical_i) = maybe_logical.as_ref() else {
             continue;
@@ -527,7 +741,7 @@ where
             continue;
         }
         let layout_offset = virtualizer.offset_of(logical_i);
-        let item_extent = item_extent_from_virtualizer(virtualizer, logical_i);
+        let item_extent = stored_extent(virtualizer, logical_i);
         let paint_offset = child_paint_offset(constraints, &geometry, layout_offset, item_extent);
         ctx.position_child(slot, paint_offset);
         placed.push(Placed {
@@ -549,7 +763,3 @@ where
     // to `ctx.emit_retain_band`.
     Ok((geometry, cache_first, cache_last))
 }
-
-// ============================================================================
-// TESTS
-// ============================================================================

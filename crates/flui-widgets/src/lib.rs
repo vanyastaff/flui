@@ -296,6 +296,9 @@ pub use scroll::{
     CarouselState, KeylineSnap, MIN_AUTOPLAY_PERIOD,
 };
 pub use scroll::{
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+};
+pub use scroll::{
     HeaderFrame, HeaderFrameState, HeaderLayout, PinnedHeaderSliver, SliverResizingHeader,
 };
 pub use scroll::{

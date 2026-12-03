@@ -22,6 +22,7 @@ pub(crate) mod root;
 pub(crate) mod sliver_adaptor;
 pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
+mod sliver_varied_extent_list;
 pub(crate) mod sparse_children;
 mod stateful_render;
 pub(crate) mod stream_builder;
@@ -71,8 +72,8 @@ pub(crate) use render_object_element::RenderTreeRootElement;
 // The lazy multi-box adaptor and its extension point: a render object that
 // implements `LazyMultiBoxRender` gets the element-owned child lifecycle by
 // constructing `SliverMultiBoxAdaptor::with_config` (ADR-0053). `SliverList`,
-// `SliverGrid`, `SliverFixedExtentList` and `SliverCarousel` are the in-tree
-// instantiations.
+// `SliverGrid`, `SliverFixedExtentList`, `SliverCarousel` and
+// `SliverVariedExtentList` are the in-tree instantiations.
 pub use sliver_adaptor::{
     CarouselSliverConfig, FixedExtentConfig, ItemCount, LazyMultiBoxRender, ListConfig,
     SemanticSetMapping, SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList,
@@ -84,6 +85,7 @@ pub use sliver_persistent_header::{
     PinnedPersistentHeaderView, ScrollingPersistentHeaderView, SharedHeaderDelegate,
     SliverPersistentHeaderDelegate,
 };
+pub use sliver_varied_extent_list::SliverVariedExtentList;
 pub use stateful_render::StatefulRenderBehavior;
 pub use stream_builder::{BoxedResultStream, StreamBuilder, StreamBuilderState, StreamFactory};
 pub use unified::Element;

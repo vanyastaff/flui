@@ -64,6 +64,7 @@ mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_resizing_header;
 mod sliver_to_box_adapter;
+mod sliver_varied_extent_list;
 mod sliver_visibility;
 mod viewport;
 
@@ -138,5 +139,8 @@ pub use sliver_padding::SliverPadding;
 pub use sliver_persistent_header::SliverPersistentHeader;
 pub use sliver_resizing_header::SliverResizingHeader;
 pub use sliver_to_box_adapter::SliverToBoxAdapter;
+pub use sliver_varied_extent_list::{
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, SliverVariedExtentList,
+};
 pub use sliver_visibility::SliverVisibility;
 pub use viewport::{ShrinkWrappingViewport, Viewport};
