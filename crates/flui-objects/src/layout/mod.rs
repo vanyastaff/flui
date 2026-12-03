@@ -16,11 +16,13 @@ mod flex;
 mod flow;
 mod fractional_translation;
 mod fractionally_sized_box;
+mod gap;
 mod header_shrink_cell;
 mod intrinsic_height;
 mod intrinsic_width;
 mod layout_builder;
 mod layout_constraints_cell;
+mod leading_run;
 mod limited_box;
 mod list_body;
 mod main_axis_size;
@@ -41,6 +43,7 @@ mod transform;
 mod vertical_direction;
 mod wrap;
 mod wrap_alignment;
+mod wrap_split;
 
 // Public items are re-exported through lib.rs; pub use here so that
 // `pub use layout::X` in lib.rs has a pub path to resolve.
@@ -87,3 +90,4 @@ pub use toolbar_items::{RenderToolbarItems, ToolbarItemsSplit};
 pub use transform::*;
 pub use vertical_direction::VerticalDirection;
 pub use wrap::*;
+pub use wrap_split::WrapSplit;

@@ -26,11 +26,14 @@ recorded so far.
 ### A toolbar row hides by the outcome of its layout
 
 `RenderToolbarItems` measures every item and its overflow button each layout,
-then shows the leading items that fit, with the button when some are left over.
-Its expanded column holds the button and the left-over items. Children it
-leaves out are laid out but not painted, not hit-tested and not visited for
-semantics (`visits_child_for_semantics`). An offstage child, a `RenderWrap` or
-a layout delegate cannot hide a child by what layout decides. The row keeps its
+then shows the leading items that fit, with the button when some are left over:
+the row's length is `leading_run`'s (`src/layout/leading_run.rs`), the rule a
+`RenderWrap` with an indicator splits its last run by. Its expanded column holds
+the button and the left-over items. Children it leaves out are laid out but not
+painted, not hit-tested and not visited for semantics
+(`visits_child_for_semantics`). An offstage child or a layout delegate cannot
+hide a child by what layout decides; a `RenderWrap` with `max_runs` hides the
+children after its last run the same way (next section). The row keeps its
 first item even when that item and the button do not fit, laying it out again in
 what the button leaves. A short room spreads the expanded column into more
 columns, or into runs across the room when those are too wide, and the expanded
@@ -41,6 +44,67 @@ another way after the frame. Harness row
 `harness_toolbar_items_hide_what_does_not_fit_behind_the_button` checks the
 split, both layouts, dry layout, intrinsics, paint, hits and semantics, and
 `harness_toolbar_items_keep_every_command_reachable` the three cases above.
+
+### A wrap stops after a number of runs
+
+`RenderWrap` with `max_runs` lays every child out and keeps at most that many
+runs. The children after the last run are hidden: not painted, not hit-tested,
+not visited for semantics, and they keep the offset they had. With an indicator
+(`with_indicator`, its last child) the last run kept is split again by
+`leading_run`: the longest leading run that leaves room for the indicator and
+the spacing before it, which may be empty. The indicator ends that run; with
+nothing left over it is hidden and takes no part in the runs, and the main-axis
+intrinsic sizes leave it out. A negative or non-finite spacing or run spacing is
+taken as 0 (`layout/gap.rs`, the rule `RenderOverflowBar` follows for its gaps), so
+no child overlaps another out of the extent its run is measured by and no offset
+is non-finite.
+
+The room held for the indicator is a reserve kept with its key: the
+constraints, the direction, the spacing, `max_runs`, the number of children and
+the main-axis sizes of the children the runs read, up to the first one past the
+runs kept. The indicator's own size is not in the key, and a layout whose runs
+leave nothing out keeps no reserve. Under one key the reserve is the wider of
+the indicator now and the reserve kept. The widget tells the wrap the hidden
+count it built the indicator with (`set_indicator_count`, which lays the wrap
+out again when the count changes), and the wrap keeps instead the indicator's
+size last measured for each count and holds the widest of the indicator now and
+the other counts' sizes, so a replaced indicator gives up the old one's room as
+each count is measured again; zero, the count before the first layout, keeps no
+size. Either way an indicator whose size depends only on its count settles: the
+room held widens from the first relabel on, so the hidden count steps back at most
+once, then only grows, and at most to the number of children. An indicator that
+resizes at one count (an animated label) moves only that count's size, and the
+size a count held when the split moved past it keeps the split there, so the
+split settles once the indicator does. A change of the key starts the reserve
+again from the indicator's size.
+
+What a layout shows is cleared when it starts and written once the walk accepts
+its size, so a layout that fails or whose size is refused shows nothing. The
+overflow answer, the reserve and the split (`WrapSplit`: the shown and the
+hidden count) are written only by a layout whose runs read no stand-in. The
+runs read the children up to the first one past the last run kept, and the
+indicator, which the layout lays out right after that child; the hidden
+children after it come last, and the stand-in report is read after each
+child, so one of them that stays poisoned holds nothing back. A child the runs
+read that stays poisoned keeps the split and the reserve of the last measured
+layout and leaves the wrap clipping, while what the wrap shows follows each
+layout, until the child recovers and the wrap lays out again. The split is
+written first and runs its wake when either count changed, with no borrow of
+the split held, before the wrap writes what it shows, the overflow answer and
+the reserve, so a wake that panics fails the layout with the wrap showing
+nothing and clipping, the split holding the new counts and the reserve of the
+last measured layout; a change written while no wake is installed, or whose
+wake panicked, is delivered by the next measured layout, which a wrap poisoned
+by the panic gets once it or a node below it is marked. `Wrap::overflow_indicator` makes the widget stateful: its state installs
+the wake in `create_state`, the wake schedules a post-frame callback that
+rebuilds the wrap, and the rebuild labels the indicator with the new count, one
+frame after the layout, and builds the hidden children under `ExcludeFocus` and
+a disabled `TickerMode`. A dry layout and a dry baseline read the reserve kept,
+so they make the layout's choice, except in a pass where a child of the layout
+reads a stand-in, which no dry query sees. The rows of
+`tests/harness/wrap_overflow.rs`, the shared row
+`harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints` and
+the widget tests of `crates/flui-widgets/tests/wrap_overflow.rs` hold this.
 
 ### Cross-axis sliver tracks preserve the scrolling protocol
 
@@ -421,12 +485,19 @@ checks initial clipping and transitions through the mounted pipeline.
 `RenderStack`, `RenderIndexedStack`, `RenderWrap`, `RenderFittedBox`,
 `RenderAnimatedSize`, `RenderConstraintsTransformBox` and `RenderAnimatedInset`
 keep whether they must clip to their size in one `OverflowClip`
-(`src/shown.rs`), and nothing else writes it. `perform_layout` is three statements: `begin`, the object's own
-`lay_out`, which returns its size with the answer, and `commit`. An early
+(`src/shown.rs`), and nothing else writes it. `perform_layout` begins with
+`begin`, runs the object's own `lay_out`, which returns its size with the
+answer, and ends with `commit`. An early
 return (no child, a hidden index, an empty wrap) therefore answers like the last
 line. A layout that returns `Err`, or panics and is caught by the pipeline,
 leaves what `begin` wrote: the box clips to the size it keeps, because the
-failed pass already moved children. `paint` pushes the clip, and
+failed pass already moved children. A box that keeps more records of the pass
+clears beside `begin` the ones paint, hit testing and the semantics visit read,
+and its own decision says what a failure leaves in the others: a `RenderWrap`
+shows nothing, and
+[A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
+says what its split and its room keep.
+`paint` pushes the clip, and
 `describe_approximate_paint_clip` returns the same rectangle, so the semantics
 walk and the input-region walk cut a child where paint does, as they do under a
 `RenderClipRect`. No object overrides the semantics clip: a child wholly outside
@@ -448,7 +519,10 @@ indexed stack refuses only a stand-in its displayed child read
 does not wait on and reads the report right after it, so a hidden child that
 stays poisoned does not keep the shown one clipped. A positioned displayed
 child waits on the non-positioned children that size the stack, so a stand-in
-among them counts for it. A descendant that recovers below a relayout boundary does not lay the box out
+among them counts for it. A wrap that stops refuses only a stand-in among the
+children its runs read, laid out first, as
+[A wrap stops after a number of runs](#a-wrap-stops-after-a-number-of-runs)
+says. A descendant that recovers below a relayout boundary does not lay the box out
 again, so the clip can outlast the failure
 ([gaps](../../docs/gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded)).
 A size the walk refuses once `perform_layout` returns fails the pass as well, and

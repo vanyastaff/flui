@@ -32,6 +32,7 @@ use flui_rendering::{
 };
 
 use super::flex::MainAxisAlignment;
+use super::gap::gap;
 use crate::VerticalDirection;
 
 /// Where a child of an overflow bar's column sits across the bar's width.
@@ -387,17 +388,6 @@ fn higher(highest: Option<f64>, child: Option<f64>, dy: f64) -> Option<f64> {
     {
         Some(placed) => Some(highest.map_or(placed, |highest| highest.min(placed))),
         None => highest,
-    }
-}
-
-/// `spacing` as a gap between two children: itself when it is finite and not negative, else 0.
-/// A non-finite gap would publish non-finite geometry and a negative one would lay children
-/// over each other: with 0 no two children of either form overlap.
-fn gap(spacing: f64) -> f64 {
-    if spacing.is_finite() && spacing > 0.0 {
-        spacing
-    } else {
-        0.0
     }
 }
 

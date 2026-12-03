@@ -30,6 +30,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -244,6 +245,33 @@ fn wrap(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(box_node(RenderWrap::new().with_clip_behavior(clip)).child(child))
 }
 
+/// A wrap that stops after two runs and has an indicator, over `child`,
+/// which fills the first run, then a 60×20 leaf `spare` it shows beside its
+/// indicator in the second run, a 60×20 leaf `second` it hides, and the
+/// 30×20 indicator `more`.
+fn wrap_that_stops(clip: Clip, child: TreeNode) -> TreeNode {
+    tight_box(
+        box_node(
+            RenderWrap::new()
+                .with_clip_behavior(clip)
+                .with_max_runs(NonZeroUsize::new(2))
+                .with_indicator(true),
+        )
+        .child(child)
+        .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label("spare"))
+        .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label("second"))
+        .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 30.0, 20.0)).label("more")),
+    )
+}
+
+/// Takes away every child of a [`wrap_that_stops`].
+fn remove_every_child(run: &mut FrameRun) {
+    for label in ["content", "spare", "second", "more"] {
+        let child = run.id(label);
+        assert!(run.owner_mut().remove_render_object(child) > 0);
+    }
+}
+
 fn fitted_box(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
         box_node(RenderFittedBox::new(
@@ -335,6 +363,14 @@ const INDEXED_STACK: OverflowBox = overflow_box!(
     hide_the_index
 );
 const WRAP: OverflowBox = overflow_box!("wrap", RenderWrap, wrap, remove_the_child);
+/// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
+/// of the overflow boxes are the plain wrap's.
+const WRAP_THAT_STOPS: OverflowBox = overflow_box!(
+    "wrap_that_stops",
+    RenderWrap,
+    wrap_that_stops,
+    remove_every_child
+);
 const FITTED_BOX: OverflowBox =
     overflow_box!("fitted_box", RenderFittedBox, fitted_box, remove_the_child);
 const ANIMATED_SIZE: OverflowBox = overflow_box!(
@@ -669,6 +705,14 @@ pub(super) fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_pai
 pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP, || {
         wrap(Clip::HardEdge, content(leaf_of(TARGET)))
+    });
+}
+
+/// The wrap that stops shows `target` in its first run, and the early exit
+/// takes every child away, its indicator too.
+pub(super) fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP_THAT_STOPS, || {
+        wrap_that_stops(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 

@@ -2,6 +2,7 @@
 
 use crate::page::{Family, Page};
 
+mod directional_positioned;
 mod indexed_stack;
 mod positioned;
 mod stack;
@@ -12,4 +13,9 @@ pub(super) const FAMILY: Family = Family {
     pages: PAGES,
 };
 
-const PAGES: &[&Page] = &[&indexed_stack::PAGE, &positioned::PAGE, &stack::PAGE];
+const PAGES: &[&Page] = &[
+    &directional_positioned::PAGE,
+    &indexed_stack::PAGE,
+    &positioned::PAGE,
+    &stack::PAGE,
+];

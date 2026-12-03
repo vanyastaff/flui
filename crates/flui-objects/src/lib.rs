@@ -69,7 +69,7 @@ pub use layout::{
     RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar, RenderPadding,
     RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
     RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle,
-    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit,
+    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit, WrapSplit,
 };
 
 // --- flat re-exports (proxy) ---

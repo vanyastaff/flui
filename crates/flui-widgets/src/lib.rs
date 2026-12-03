@@ -339,7 +339,7 @@ pub use widget_state::{
 // An activation's hold on `Pressed`, for the official catalogs (ADR-0322 §3).
 #[doc(hidden)]
 pub use widget_state::PressHold;
-pub use wrap::Wrap;
+pub use wrap::{OverflowIndicator, Wrap, WrapSplitState};
 
 // ============================================================================
 // Prelude

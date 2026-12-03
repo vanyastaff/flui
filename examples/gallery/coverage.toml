@@ -198,6 +198,7 @@ support = [
     "NetworkImage",
     "NextFocusAction",
     "NextFocusIntent",
+    "OverflowIndicator",
     "OverlayEntry",
     "OverlayEntryId",
     "OverlayHandle",
@@ -343,6 +344,7 @@ support = [
     "WidgetsAppState",
     "WidgetsLocalizations",
     "WindowChromeState",
+    "WrapSplitState",
     "ZoomIntent",
     "app_root",
     "basic_locale_list_resolution",
@@ -373,8 +375,6 @@ clip = ["ClipOval", "ClipPath", "ClipRRect", "ClipRSuperellipse", "ClipRect"]
 context_menu = ["ContextMenuArea"]
 
 controls = ["ActivityIndicator", "Disclosure", "Slider"]
-
-flex = ["Flex"]
 
 form = ["Form", "FormField", "RawTextFormField"]
 
@@ -416,23 +416,6 @@ interaction = [
     "WindowMovePassThrough",
     "WindowResizeArea",
     "WindowTitleBar",
-]
-
-layout = [
-    "Baseline",
-    "CustomMultiChildLayout",
-    "CustomSingleChildLayout",
-    "Flow",
-    "IgnoreBaseline",
-    "LayoutBuilder",
-    "LayoutId",
-    "ListBody",
-    "OverflowBar",
-    "OverflowBox",
-    "PreferredSize",
-    "SizedOverflowBox",
-    "Table",
-    "TableCell",
 ]
 
 localization = ["Directionality", "Localizations"]
@@ -520,8 +503,6 @@ semantics = [
     "Semantics",
     "SliverSemantics",
 ]
-
-stack = ["DirectionalPositioned"]
 
 swipe = ["Dismissible", "SwipeActions"]
 
