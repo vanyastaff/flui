@@ -161,7 +161,8 @@ fn a_frame_that_paints_nothing_has_an_empty_draw_list() {
 /// fill of the canvas has a colour as a rectangle's paint has.
 ///
 /// Fails if `clips`, `count` or `position` answers otherwise than by the commands, or `colors` leaves out a command that names its
-/// colour in the command and not in a paint.
+/// colour in the command and not in a paint, or `rects_of` answers with a rectangle of another
+/// colour or leaves out the one painted so.
 #[test]
 fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
     use flui_foundation::generation::Generation;
@@ -201,4 +202,10 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
         Some(3)
     );
     assert_eq!(list.colors(), [Color::RED, Color::BLUE]);
+    assert_eq!(list.rects_of(Color::RED), [frame]);
+    assert_eq!(
+        list.rects_of(Color::BLUE),
+        [],
+        "a fill of the canvas is no rectangle, and no rectangle is blue"
+    );
 }

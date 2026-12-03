@@ -111,12 +111,11 @@ fn mount(view: impl IntoView) -> Tester {
 
 /// The left edge of the first rectangle the window's last frame painted `color`.
 fn painted(t: &mut Tester, color: Color) -> f64 {
-    t.frame()
-        .draw_list()
-        .rects()
-        .into_iter()
-        .find_map(|(rect, painted)| (painted == color).then(|| rect.left()))
+    let rects = t.frame().draw_list().rects_of(color);
+    rects
+        .first()
         .expect("the frame paints the row's content")
+        .left()
 }
 
 /// Where the row's content is painted: its left edge.

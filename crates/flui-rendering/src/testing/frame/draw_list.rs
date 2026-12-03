@@ -97,6 +97,16 @@ impl DrawList {
             .collect()
     }
 
+    /// Where each rectangle painted exactly `color` stands in the window, in paint order: how a
+    /// test finds a box it coloured for the purpose.
+    #[must_use]
+    pub fn rects_of(&self, color: Color) -> Vec<Rect> {
+        self.rects()
+            .into_iter()
+            .filter_map(|(rect, painted)| (painted == color).then_some(rect))
+            .collect()
+    }
+
     /// The text of every paragraph drawn, in paint order; a paragraph's shadow is not one.
     #[must_use]
     pub fn texts(&self) -> Vec<&str> {
