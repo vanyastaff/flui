@@ -178,12 +178,6 @@ fn chip_color(index: usize) -> [f32; 4] {
 /// The color the indicator paints.
 const INDICATOR_COLOR: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
 
-/// How a display command names `color`.
-fn color_code(color: [f32; 4]) -> String {
-    let [r, g, b, a] = color.map(|channel| (channel * 255.0).round() as u8);
-    format!("#{r:02X}{g:02X}{b:02X}{a:02X}")
-}
-
 // ============================================================================
 // The wrap and its hosts
 // ============================================================================
@@ -372,15 +366,8 @@ fn clips(run: &FrameRun) -> bool {
 /// The labels of the children whose color the frame paints, in child order, the indicator
 /// last.
 fn painted(run: &FrameRun, chips: &Chips) -> Vec<&'static str> {
-    let lines = run
-        .display_commands()
-        .into_iter()
-        .map(|command| command.line)
-        .collect::<Vec<String>>();
-    let paints = |color: [f32; 4]| {
-        let code = color_code(color);
-        lines.iter().any(|line| line.contains(&code))
-    };
+    let drawn = run.draw_list().colors();
+    let paints = |color: [f32; 4]| drawn.contains(&Color::from_rgba_f32_array(color));
     let mut labels = (0..chips.sizes.len())
         .filter(|&index| paints(chip_color(index)))
         .map(|index| LABELS[index])
