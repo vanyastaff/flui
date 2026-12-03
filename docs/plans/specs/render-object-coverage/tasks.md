@@ -2218,3 +2218,137 @@ the key (`a_wrap_whose_children_change_in_number_starts_its_room_again`, which t
 build, since it does not change a node's children). Equivalent: the leading-run rule handed every
 child to the end, since with the spacing and the room not negative it breaks at or before the
 first child past the runs; a gap that keeps 0 as itself, which returns the same 0.
+
+### RC8
+
+Built: `walk_virtualizer_band` (`crates/flui-objects/src/sliver/virtualized_band.rs`) takes a
+`BandExtents`. `Measured`, which `RenderSliverList` passes, is the rule it had; `Authored` asks
+the delegate for an index the offset index holds no answer for, refuses an answer that is not
+finite or is negative, stores it with `set_measured`, lays the resident out tight on the main
+axis at the stored extent and, after the band, stores the first visible item again at its stored
+extent so the index holds the walk's anchor. Both lists read an item's extent back with
+`Virtualizer::extent_of` (`stored_extent`, which replaces `item_extent_from_virtualizer` and its
+difference of two offsets). A known count up to `EAGER_EXTENT_LIMIT` (10,000) asks every item
+not yet answered before the band is queried, against the index's anchor. An authored band spans
+at most `UNBOUNDED_SENTINEL_WINDOW` (1,000) items: its ceiling caps its far end, and the re-query
+stops widening when the covered range would pass the limit. An authored pass re-hints the
+unasked items with the band's mean only when it asked something.
+`crates/flui-objects/src/sliver/item_extent.rs` holds `ItemExtentDelegate` (`extent`,
+`depends_on_dimensions`, `should_relayout`), `ItemExtentDimensions` (the viewport's main-axis
+extent and the cross-axis extent, no scroll offset) and `EAGER_EXTENT_LIMIT`.
+`RenderSliverVariedExtentList` (`sliver_varied_extent_list.rs`) keeps `SliverParts` with its
+pinned children announced and `set_placement`, and forgets every answer when a delegate of
+another type, or one whose `should_relayout` answers true, replaces its delegate, or when the
+dimensions change while the delegate reads them; the move that makes to the anchored item's
+offset is returned alone, as the correction of the next layout, before its walk asks again.
+`crates/flui-view/src/element/sliver_varied_extent_list.rs` holds its `LazyMultiBoxRender`
+block, whose configuration is the shared delegate, and the alias `SliverVariedExtentList` with
+`new`; `crates/flui-widgets/src/scroll/sliver_varied_extent_list.rs` holds the view
+`SliverVariedExtentList` (`builder`, `semantics_label`); `ListView::varied_extent(item_count,
+extents, builder)` builds the alias through `configured`, the helper the measured builder now
+shares. The perf scenario `varied_extent_list_eager_layout`
+(`perf_a_varied_extent_list_asks_every_extent_in_one_layout`, `crates/flui-widgets/tests/perf.rs`)
+holds the frame after an invalidation of a 10,000-row list to 10,000 delegate calls and 18 rows
+built. The gallery page `sliver-varied-extent-list`
+(`examples/gallery/src/pages/widgets/scroll/sliver_varied_extent_list.rs`) shows
+`SliverVariedExtentList`, and `EAGER_EXTENT_LIMIT`, `ItemExtentDelegate` and
+`ItemExtentDimensions` are under `[widgets] support` in `examples/gallery/coverage.toml`. The
+mapping decision "A lazy list records only measured extents" in
+`crates/flui-objects/ARCHITECTURE.md` is rewritten as "A lazy list takes its extents from the
+child or from a delegate" (the two sources, the dimensions without the scroll offset, the three
+count cases, the eager limit and the band limit, the rule for each writer of the index), and the
+pinned-children decision names the five slivers that share `PinnedChildren`.
+`MAX_UNBOUNDED_WINDOW_CHILDREN` stays in `sliver_grid.rs` untouched.
+
+No frozen crate changed. Recorded in `docs/gaps.md`: the refusal is a
+`RenderError::contract_violation`, whose fields are static strings, so the error does not name
+the index; the index and the answer go to a `tracing` error event
+([gaps](../../../gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error));
+the scenario holds work counts with `Baselines::hold`, not a measured window, so the limit is held
+by its calls and not by what they cost
+([gaps](../../../gaps.md#the-varied-extent-lists-eager-limit-is-held-by-its-calls-not-by-its-time));
+a focusable `ListView::varied_extent` reaches an unbuilt row at 50 px a row, since the list's
+focus carries one estimate
+([gaps](../../../gaps.md#a-focusable-varied-extent-list-reaches-an-unbuilt-row-at-50-px-a-row)).
+
+Decisions the spec left open: `BandExtents` is a private enum of the two sources rather than a
+`MeasuredExtents` and an `AuthoredExtents` behind a trait, since the walk is its one caller and
+the measured source holds no state; `RenderSliverVariedExtentList::new(delegate, item_count)`,
+with the delegate as an `Rc<dyn ItemExtentDelegate>`, is the one constructor, since the lazy
+element hands the shared delegate on; the authored band is bounded by the thousand items an
+unbounded window takes, so rows so thin that a thousand do not cover the cache window leave the
+rest of it unbuilt; an invalidation's correction is returned in a pass of its own, before the
+walk asks again against the same anchor; a pinned item outside the band is not asked and is laid
+out at its stored extent, or its estimate when no layout asked it; an authored pass re-hints only
+when it asked, so a list scrolled back to rows it asked keeps its scroll extent, and an eager pass
+leaves its band's mean as the estimate of the items a larger count adds; an answer of -0.0 is
+accepted; a refused answer is the contract violation the pipeline poisons the list with, not an
+error the frame returns, since the pipeline classifies it as structural, serves the last
+committed geometry and keeps the frame; `ListView::varied_extent` reaches an unbuilt row in a
+focusable list at 50 px a row; the never-asks row records each index the delegate is asked for and
+asserts none at or past the count, where R5 names a delegate that panics there, whose panic the
+pipeline would contain as a poisoned list. Flutter's record is pinned as R5 lists it: #138912 by
+the never-asks and zero-extents rows, #144390 by the counting-delegate and budget rows, PR #192384
+by the exact-extent row, PR #131393 by the once-per-item contract the counting-delegate row holds.
+
+Tests. Harness (`crates/flui-objects/tests/harness/varied_extent.rs`, the family
+`family_varied_extent`): `harness_varied_extent_list_places_items_at_the_sum_of_their_extents`,
+`harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants`,
+`harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations` (a resize, a
+delegate that keeps the answers, one that replaces them, one of another type),
+`harness_varied_extent_list_asks_at_most_its_budget_in_one_layout`,
+`harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize`,
+`harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count` (and the count it holds
+is no change), `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent` (and a pinned
+item at its answer), `harness_varied_extent_list_refuses_a_non_finite_extent` (NaN, both
+infinities and -1, mounted and replacing a delegate, then lifted),
+`harness_varied_extent_list_of_zero_extents_builds_a_bounded_window` (exactly a thousand, in a
+viewport below and above the limit and in a shrink-wrapping one),
+`harness_varied_extent_list_with_an_endless_source_asks_only_its_window` (the band it retains,
+and answers that raise the estimate above the window),
+`harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero`,
+`harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked`,
+`harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers`,
+`harness_varied_extent_list_placement_slides_moved_children_into_place`,
+`harness_the_measured_list_lays_out_as_before_over_the_shared_walk`. In `shown.rs` the shared row
+`harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints` and
+`harness_varied_extent_list_publishes_its_pinned_child_without_painting_it`; a row of
+`configuration.rs` with its `shown`, `exact` and `pending_correction` layout facts; the list,
+grid and fixed-extent rows unchanged. Widget tests (`crates/flui-widgets/tests/varied_extent_list.rs`,
+over the scenario tester): `a_varied_extent_list_view_scrolls_to_an_exact_offset`,
+`a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild` (its list node's name, and a
+delegate of another type on a rebuild), `a_sliver_varied_extent_list_of_unknown_count_finds_its_end`,
+`a_focusable_varied_extent_list_view_reaches_its_last_row`; the perf scenario above.
+
+`cargo fmt --all`, `cargo clippy --locked -p flui-objects -p flui-view -p flui-widgets -p
+flui-gallery --all-targets -- -D warnings` and `cargo clippy --locked -p flui
+--no-default-features --test facade_it -- -D warnings`: clean. `cargo test --locked
+--no-fail-fast -p flui-objects -p flui-view -p flui-widgets -p flui-gallery`, one crate at a time:
+`flui-objects` 16 unit, 58 harness (1 ignored), 20 and 2 doc tests passed; `flui-view` 39 unit,
+1 `error_view_recovery`, 8 perf, 109 `view_it` and 25 and 16 doc tests passed; `flui-widgets` 35
+unit, 2 `image`, 1 nested-scroll, 27 perf, 1 routable, 280 `widgets_it` and 73 and 3 doc tests
+passed; `flui-gallery` 14 `gallery_it` passed. `FLUI_PERF_BASELINE=check` passes the new
+scenario. `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and cargo-gamma were
+not installed, so plain cargo ran and the changed lines were mutated by hand.
+
+Each changed line that carries behaviour was mutated by hand, one at a time, and the tests rerun.
+Caught: `stored_extent` recovering the extent as a difference of two offsets; the ask's skip of
+an answered index dropped; the eager pass dropped, never run, run from `>=` the limit (also by the
+perf scenario's check) or asked against a zero anchor; the resident laid out loose; the in-band
+item not asked; the anchor not handed over; the band's ceiling dropped and the band limit
+unbounded; the finiteness or the sign check dropped and a zero answer refused; the invalidation's
+correction dropped or its sign reversed and its pass of its own dropped; new dimensions always or
+never forgetting the answers, and not recorded; a delegate that replaces ignored and every
+delegate replacing; the `exact` layout fact inverted; a first estimate of 5; the band's children
+not shown. Survivors of the first run, pinned by the rows named above and caught on the rerun:
+the re-hint always, never, without its check of an asking pass, and without its check of an
+unasked item (the rule is now the asking pass alone); the re-query's two span clamps and its
+floor (replaced by one stop at the limit, whose `>=` the zero-extents row catches); a delegate of
+another type ignored; the count it holds answered as a change; the pinned item laid out loose;
+placement dropped, and a pass with a pending request taken as settled; the retained band not
+emitted. In the widgets: `ListView::varied_extent` building the measured list; the wrapper's
+`semantics_label` not forwarded; the adaptor's `update` not handing the delegate on; the count
+the adaptor is created with halved (caught by the unknown-count test; an exact count is pushed
+again by `update_render_object`); the focus estimate at 5 (caught by the focus test). Removed on
+reading: `set_item_count`'s own `set_count` on the index, a second writer of the count, since the
+walk's `set_count` repeats the count before anything reads the index.

@@ -42,23 +42,13 @@ pub struct ItemExtentDimensions {
 }
 
 impl ItemExtentDimensions {
-    /// Dimensions of a viewport `viewport_main_axis_extent` long and a sliver
-    /// `cross_axis_extent` across.
-    #[must_use]
-    pub const fn new(viewport_main_axis_extent: f64, cross_axis_extent: f64) -> Self {
-        Self {
-            viewport_main_axis_extent,
-            cross_axis_extent,
-        }
-    }
-
     /// The dimensions a layout under `constraints` hands the delegate.
     #[must_use]
     pub(crate) fn of(constraints: &SliverConstraints) -> Self {
-        Self::new(
-            constraints.viewport_main_axis_extent,
-            constraints.cross_axis_extent,
-        )
+        Self {
+            viewport_main_axis_extent: constraints.viewport_main_axis_extent,
+            cross_axis_extent: constraints.cross_axis_extent,
+        }
     }
 }
 
