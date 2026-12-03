@@ -86,13 +86,19 @@ fn checker() -> DecorationImage {
 }
 
 /// A decoration's image at its default placement, and moved by each of its settings.
-const IMAGES: [(&str, Decoration); 5] = [
+const IMAGES: [(&str, Decoration); 7] = [
     ("with_image(..)", || BoxDecoration::with_image(checker())),
     (".with_fit(BoxFit::Fill)", || {
         BoxDecoration::with_image(checker().with_fit(BoxFit::Fill))
     }),
     (".with_alignment(Alignment::BOTTOM_RIGHT)", || {
         BoxDecoration::with_image(checker().with_alignment(Alignment::BOTTOM_RIGHT))
+    }),
+    (".with_repeat(ImageRepeat::RepeatX)", || {
+        BoxDecoration::with_image(checker().with_repeat(ImageRepeat::RepeatX))
+    }),
+    (".with_repeat(ImageRepeat::RepeatY)", || {
+        BoxDecoration::with_image(checker().with_repeat(ImageRepeat::RepeatY))
     }),
     (".with_repeat(ImageRepeat::Repeat)", || {
         BoxDecoration::with_image(checker().with_repeat(ImageRepeat::Repeat))

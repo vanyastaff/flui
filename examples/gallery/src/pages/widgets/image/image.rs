@@ -4,7 +4,7 @@
 //! `Image::new` decode bytes the gallery holds.
 
 use flui::geometry::Rect;
-use flui::painting::paint::{BlendMode, ImageRepeat};
+use flui::painting::paint::ImageRepeat;
 use flui::painting::{BoxFit, ImagePlacement};
 use flui::prelude::*;
 use flui::widgets::MemoryImage;
@@ -90,14 +90,6 @@ const REPEATS: [(&str, ImageRepeat); 4] = [
     ("ImageRepeat::RepeatY", ImageRepeat::RepeatY),
 ];
 
-/// Blend modes of a color over the image, one of each kind.
-const BLENDS: [(&str, BlendMode); 4] = [
-    ("BlendMode::SrcIn", BlendMode::SrcIn),
-    ("BlendMode::Modulate", BlendMode::Modulate),
-    ("BlendMode::Multiply", BlendMode::Multiply),
-    ("BlendMode::Color", BlendMode::Color),
-];
-
 pub(super) const PAGE: Page = Page {
     slug: "image",
     title: "Image",
@@ -133,9 +125,9 @@ pub(super) const PAGE: Page = Page {
             },
         },
         Story {
-            name: "A color blended over the image in each kind of mode",
+            name: "A color blended over the image in every mode",
             build: || {
-                stage::cases(176.0, &BLENDS, |mode| {
+                stage::cases(176.0, &stage::BLEND_MODES, |mode| {
                     boxed(
                         checker()
                             .fit(BoxFit::Fill)

@@ -2,7 +2,7 @@
 //! known size ends up inside an area of a known size.
 
 use flui::geometry::{Point, Radius, Size};
-use flui::painting::paint::Path;
+use flui::painting::paint::{BlendMode, Path};
 use flui::painting::styling::{BorderRadius, BorderRadiusExt};
 use flui::prelude::*;
 
@@ -243,3 +243,36 @@ pub(crate) fn cases<T: Copy>(
     .cross_axis_alignment(WrapCrossAlignment::End)
     .boxed()
 }
+
+/// Every blend mode.
+pub(crate) const BLEND_MODES: [(&str, BlendMode); 29] = [
+    ("BlendMode::Clear", BlendMode::Clear),
+    ("BlendMode::Src", BlendMode::Src),
+    ("BlendMode::Dst", BlendMode::Dst),
+    ("BlendMode::SrcOver", BlendMode::SrcOver),
+    ("BlendMode::DstOver", BlendMode::DstOver),
+    ("BlendMode::SrcIn", BlendMode::SrcIn),
+    ("BlendMode::DstIn", BlendMode::DstIn),
+    ("BlendMode::SrcOut", BlendMode::SrcOut),
+    ("BlendMode::DstOut", BlendMode::DstOut),
+    ("BlendMode::SrcATop", BlendMode::SrcATop),
+    ("BlendMode::DstATop", BlendMode::DstATop),
+    ("BlendMode::Xor", BlendMode::Xor),
+    ("BlendMode::Plus", BlendMode::Plus),
+    ("BlendMode::Modulate", BlendMode::Modulate),
+    ("BlendMode::Screen", BlendMode::Screen),
+    ("BlendMode::Overlay", BlendMode::Overlay),
+    ("BlendMode::Darken", BlendMode::Darken),
+    ("BlendMode::Lighten", BlendMode::Lighten),
+    ("BlendMode::ColorDodge", BlendMode::ColorDodge),
+    ("BlendMode::ColorBurn", BlendMode::ColorBurn),
+    ("BlendMode::HardLight", BlendMode::HardLight),
+    ("BlendMode::SoftLight", BlendMode::SoftLight),
+    ("BlendMode::Difference", BlendMode::Difference),
+    ("BlendMode::Exclusion", BlendMode::Exclusion),
+    ("BlendMode::Multiply", BlendMode::Multiply),
+    ("BlendMode::Hue", BlendMode::Hue),
+    ("BlendMode::Saturation", BlendMode::Saturation),
+    ("BlendMode::Color", BlendMode::Color),
+    ("BlendMode::Luminosity", BlendMode::Luminosity),
+];

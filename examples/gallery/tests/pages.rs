@@ -81,7 +81,8 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         if !plays {
             return Err(format!("story {index} under `{PLAY}` plays nothing"));
         }
-        if t.freeze_at(Duration::from_secs(5)).ticking() {
+        // The clock stands 100 ms after the press, so 4.9 s more is 5 s after it.
+        if t.freeze_at(Duration::from_millis(4900)).ticking() {
             return Err(format!(
                 "story {index} under `{PLAY}` still animates 5 s after its press"
             ));
