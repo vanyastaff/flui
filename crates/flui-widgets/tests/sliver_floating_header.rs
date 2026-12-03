@@ -448,5 +448,23 @@ fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
     t.settle();
     assert_eq!(header_state(&mut t).0, HEADER, "the lift snaps it open");
     assert_eq!(controller.pixels(), 70.0, "a snap moves no content");
+
+    // With both at their start the outer view takes none of the remainder,
+    // and hears no scroll.
+    controller.jump_to(0.0).expect("no build is running");
+    t.pump();
+    finger.press(&mut t, at(150.0));
+    drag_to(&mut t, &finger, 190.0);
+    drag_to(&mut t, &finger, 220.0);
+    assert_eq!(
+        (inner.pixels(), controller.pixels()),
+        (0.0, 0.0),
+        "premise: neither moves"
+    );
+    assert!(
+        !controller.position().is_scrolling(),
+        "a remainder the outer view cannot take is no scroll of it"
+    );
+    release_at_rest(&mut t, &finger);
     t.finish();
 }
