@@ -27,3 +27,6 @@
   layout left.
 - `RenderWrap` lays its children out in child order, except that the overflow indicator, its
   last child, is laid out right after the first child past the last run kept.
+- `RenderWrap` and `Wrap` take a negative or non-finite spacing or run spacing as 0, as
+  `RenderOverflowBar` does for its gaps: a non-finite one published non-finite offsets, and a
+  negative one laid children outside the extent the wrap measures its overflow by.

@@ -16,6 +16,7 @@ mod flex;
 mod flow;
 mod fractional_translation;
 mod fractionally_sized_box;
+mod gap;
 mod header_shrink_cell;
 mod intrinsic_height;
 mod intrinsic_width;

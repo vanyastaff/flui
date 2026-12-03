@@ -476,7 +476,8 @@ fn assert_shows(run: &FrameRun, chips: &Chips, shown: &[&str], case: &str) {
 
 /// A wrap lays out at most `max_runs` runs and hides the children after the last: the runs it
 /// keeps are where a wrap without a maximum puts them, and its size holds them alone. A
-/// maximum the children do not reach hides nothing.
+/// maximum the children do not reach hides nothing. A negative or non-finite spacing or run
+/// spacing lays out as 0.
 pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
     let chips = Chips::uniform(8, None);
     let mut run = mount(
@@ -546,6 +547,48 @@ pub(super) fn harness_wrap_stops_after_its_maximum_runs() {
     assert_eq!(run.offset(run.id("c5")), Offset::new(30.0, 40.0));
     assert_shows(&run, &chips, &LABELS[..6], "vertical");
     assert_predicts(&mut run, "vertical");
+
+    // A negative or non-finite spacing or run spacing lays out as 0, set by the builders or by
+    // `update_configuration` over a wrap built with 5: three chips of 40 under 100, in two runs
+    // without a maximum and in one run, beside an indicator 10 wide, with one.
+    for maximum in [None, max_runs(1)] {
+        let layout_of = |wrap: RenderWrap, update: Option<f64>| {
+            let chips = Chips::new(&[Size::new(40.0, 20.0); 3], Some(Size::new(10.0, 20.0)));
+            let mut run = mount(up_to(100.0), chips.tree(wrap.with_max_runs(maximum)));
+            if let Some(spacing) = update {
+                edit_wrap(&mut run, |wrap| {
+                    wrap.update_configuration(
+                        Axis::Horizontal,
+                        WrapAlignment::Start,
+                        spacing,
+                        WrapAlignment::Start,
+                        spacing,
+                        flui_objects::WrapCrossAlignment::Start,
+                    )
+                });
+            }
+            (
+                offsets(&run, 3),
+                run.offset(run.id(INDICATOR)),
+                run.box_geometry(run.id("wrap")),
+                facts(&run),
+                clips(&run),
+            )
+        };
+        let zero = layout_of(RenderWrap::new(), None);
+        for spacing in [-10.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let built = RenderWrap::new()
+                .with_spacing(spacing)
+                .with_run_spacing(spacing);
+            assert_eq!(layout_of(built, None), zero, "{spacing} built, {maximum:?}");
+            let five = RenderWrap::new().with_spacing(5.0).with_run_spacing(5.0);
+            assert_eq!(
+                layout_of(five, Some(spacing)),
+                zero,
+                "{spacing} updated, {maximum:?}"
+            );
+        }
+    }
 }
 
 /// With children left over the indicator ends the last run kept, which gives up the children
@@ -946,30 +989,33 @@ pub(super) fn harness_wrap_split_is_stable_when_the_indicator_changes_width() {
         "an animated label"
     );
 
-    // Built with zero, the count before the first layout, the indicator keeps no width for it, and
-    // the room it held stays until a count keeps one: relabelled for the five it hides and
-    // narrower, it still leaves room for seven chips, not eight.
-    let split = WrapSplit::new();
-    let chips = Chips::new(&[Size::new(10.0, 20.0); 12], Some(Size::new(30.0, 20.0)));
+    // Built with zero, the count before the first layout, the indicator keeps no width for it:
+    // four chips of 40 under 100 leave one beside an indicator 50 wide, and told the three it
+    // hides and measured 10 wide, it holds its own width, so two fit, and the layout after it
+    // and a dry layout hold the same room.
+    let chips = Chips::new(&[Size::new(40.0, 20.0); 4], Some(Size::new(50.0, 20.0)));
     let mut run = mount(
         up_to(100.0),
         chips.tree(
             RenderWrap::new()
                 .with_max_runs(max_runs(1))
-                .with_indicator_count(0)
-                .with_split(split.clone()),
+                .with_indicator_count(0),
         ),
     );
-    assert_eq!(split.hidden(), Some(5), "premise: seven chips beside 30");
+    assert_eq!(facts(&run).shown, 1, "premise: one chip beside 50");
     let id = run.id("wrap");
-    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(5));
-    chips.resize_indicator(&mut run, Size::new(20.0, 20.0));
+    update_render_object::<RenderWrap>(run.owner_mut(), id, |wrap| wrap.set_indicator_count(3));
+    chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
     run.pump();
-    assert_eq!(
-        (split.hidden(), facts(&run).reserve),
-        (Some(5), Some(30.0)),
-        "the first count after zero"
-    );
+    let first = Facts {
+        shown: 2,
+        indicator_shown: Some(true),
+        reserve: Some(10.0),
+    };
+    assert_eq!(facts(&run), first, "the first count after zero");
+    assert_predicts(&mut run, "the first count after zero");
+    relayout(&mut run);
+    assert_eq!(facts(&run), first, "the layout after it");
 }
 
 /// A hidden child keeps the offset it had and stays mounted, and is neither painted, hit nor
@@ -1363,7 +1409,7 @@ pub(super) fn harness_wrap_drops_its_reserve_when_a_child_changes_size() {
 /// A layout in which a child the runs read reads a stand-in for its size keeps the last measured
 /// split and room and runs no wake, though it writes what it shows; the measured layout after it
 /// writes again, and wakes only for a change. A stand-in among the hidden children the runs do
-/// not read holds nothing back, whatever the spacing, and so does an indicator hidden because
+/// not read holds nothing back, and so does an indicator hidden because
 /// everything fits.
 pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     let split = WrapSplit::new();
@@ -1495,7 +1541,9 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
 
     // A room of 50 kept for an indicator now 10 wide leaves one chip of ten beside it. The runs
     // read the chips up to the fourth and the indicator, so a stand-in for the sixth, hidden,
-    // changes neither the room nor the split, in the failing pass or the poisoned one.
+    // holds back nothing: the failing pass keeps the room and the split and writes its overflow
+    // answer, and the poisoned pass after it writes the room and the split the first chip's
+    // narrowing to 10 makes, from the indicator's width since the key changed.
     let split = WrapSplit::new();
     let chips = Chips::uniform(10, Some(Size::new(50.0, 20.0)));
     let mut run = mount(
@@ -1508,10 +1556,9 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     );
     chips.resize_indicator(&mut run, Size::new(10.0, 20.0));
     run.pump();
-    let kept = (Some(1), Some(9), Some(50.0));
     assert_eq!(
         (split.shown(), split.hidden(), facts(&run).reserve),
-        kept,
+        (Some(1), Some(9), Some(50.0)),
         "premise: the room is kept"
     );
     chips.armed[5].set(Some(Failure::Panics));
@@ -1519,14 +1566,24 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     run.owner_mut().mark_needs_layout(leaf);
     run.pump();
     assert!(run.owner().is_layout_poisoned(leaf), "premise: poisoned");
-    for case in ["the failing pass", "the poisoned pass"] {
-        assert_eq!(
-            (split.shown(), split.hidden(), facts(&run).reserve),
-            kept,
-            "a hidden chip's stand-in, {case}"
-        );
-        relayout(&mut run);
-    }
+    assert_eq!(
+        (split.shown(), split.hidden(), facts(&run).reserve),
+        (Some(1), Some(9), Some(50.0)),
+        "a hidden chip's stand-in, the failing pass"
+    );
+    assert!(!clips(&run), "the failing pass writes its overflow answer");
+    chips.resize(&mut run, 0, Size::new(10.0, 20.0));
+    run.pump();
+    assert!(
+        run.owner().is_layout_poisoned(leaf),
+        "premise: still poisoned"
+    );
+    assert_eq!(
+        (split.shown(), split.hidden(), facts(&run).reserve),
+        (Some(3), Some(7), Some(10.0)),
+        "a hidden chip's stand-in, the poisoned pass"
+    );
+    assert!(!clips(&run), "the poisoned pass writes its overflow answer");
 
     // When everything fits the runs read no indicator and the layout keeps no room, so an
     // indicator that reads a stand-in writes none and holds back no answer.
@@ -1548,35 +1605,6 @@ pub(super) fn harness_wrap_keeps_its_split_over_a_stand_in() {
     assert!(run.owner().is_layout_poisoned(leaf), "premise: poisoned");
     assert_eq!(facts(&run), fits, "a hidden indicator's stand-in");
     assert!(!clips(&run), "a hidden indicator's stand-in");
-
-    // A negative spacing overlaps chips of 40 by 10: under 128 the run holds three and breaks
-    // before the fourth, which fits beside an indicator 5 wide. The fifth chip is hidden and
-    // laid out after the indicator; the split reads none of the chips past the fourth, so its
-    // stand-in of zero does not pull it into the run.
-    let split = WrapSplit::new();
-    let chips = Chips::new(&[Size::new(40.0, 20.0); 6], Some(Size::new(5.0, 20.0)));
-    let mut run = mount(
-        up_to(128.0),
-        chips.tree(
-            RenderWrap::new()
-                .with_spacing(-10.0)
-                .with_max_runs(max_runs(1))
-                .with_split(split.clone()),
-        ),
-    );
-    let shown = ["c0", "c1", "c2", "c3", INDICATOR];
-    assert_shows(&run, &chips, &shown, "a negative spacing: premise");
-    chips.armed[4].set(Some(Failure::Panics));
-    let leaf = run.id(LEAVES[4]);
-    run.owner_mut().mark_needs_layout(leaf);
-    run.pump();
-    assert!(run.owner().is_layout_poisoned(leaf), "premise: poisoned");
-    assert_eq!(
-        (split.shown(), split.hidden()),
-        (Some(4), Some(2)),
-        "a negative spacing"
-    );
-    assert_shows(&run, &chips, &shown, "a negative spacing");
 }
 
 /// A layout that fails, by an error, by a size the walk refuses or by a wake that panics, shows

@@ -320,8 +320,11 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   count, so the widget tells the wrap the count it built the indicator with, and the wrap keeps
   the indicator's size last measured for each count and holds the widest of the indicator now
   and the other counts' sizes: a replaced indicator gives up the old one's room as each count
-  is measured again. An indicator that resizes at one count (an animated label) moves only that
-  count's size, and the size a count held when the split moved past it keeps the split there,
+  is measured again. Zero, the count the indicator is built with before the first layout,
+  keeps no size, so a label that narrows as more is hidden ("99+") may step back once to the
+  count before it; the wrap then keeps that count's wider size, and the count returns and
+  settles. An indicator that resizes at one count (an animated label) moves only that count's
+  size, and the size a count held when the split moved past it keeps the split there,
   so the split settles once the indicator does.
 - **Documents.** The module documentation of `toolbar_items.rs` ("That is what a `RenderWrap`,
   an offstage child or a layout delegate cannot do") and the mapping decision "A toolbar row

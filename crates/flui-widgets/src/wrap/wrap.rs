@@ -199,7 +199,8 @@ impl<C, I> Wrap<C, I> {
         self
     }
 
-    /// Sets the minimum gap between adjacent children within a run.
+    /// Sets the minimum gap between adjacent children within a run. A
+    /// negative or non-finite gap is taken as 0.
     #[must_use]
     pub fn spacing(mut self, spacing: f64) -> Self {
         self.layout.spacing = spacing;
@@ -213,7 +214,8 @@ impl<C, I> Wrap<C, I> {
         self
     }
 
-    /// Sets the minimum gap between adjacent runs.
+    /// Sets the minimum gap between adjacent runs. A negative or non-finite
+    /// gap is taken as 0.
     #[must_use]
     pub fn run_spacing(mut self, run_spacing: f64) -> Self {
         self.layout.run_spacing = run_spacing;

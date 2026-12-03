@@ -108,7 +108,7 @@
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | in review |
+| RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | not started |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
@@ -2100,10 +2100,18 @@ measures another size: an indicator that resizes at one count (an animated label
 that count's entry, and the entry a count left when the split moved past it holds the split
 there, where a restart followed the resizing indicator back across the split for as long as it
 resized. The price is that a replaced indicator gives up the old one's room only as each count
-is measured again. The split, the overflow answer and the room read the same measures: the key
-holds the sizes the runs read and no others, a layout whose runs leave nothing out keeps no room,
-and the leading-run rule is handed the last run and the first child past it, so a negative
-spacing cannot carry the run past what the layout measured first.
+is measured again. Zero, the count the widget builds the indicator with before the first layout,
+keeps no size, since no layout that hides a child measures it again, and the room holds no floor
+from it: a layout and the next under the same inputs then hold the same room, and a label that
+narrows as more is hidden steps back once to the count before it, whose wider size the wrap then
+keeps, and returns to settle. The split,
+the overflow answer and the room read the same measures: the key holds the sizes the runs read
+and no others, a layout whose runs leave nothing out keeps no room, and the leading-run rule is
+handed the last run and the first child past it. A negative or non-finite spacing or run spacing
+is taken as 0, the rule `RenderOverflowBar` already follows for its gaps (`layout/gap.rs`, moved
+out of `overflow_bar.rs`), not a typed refusal: the crate takes a gap it cannot use as 0 and has
+no refusing setter for one, and a wrap given a NaN or negative spacing published non-finite
+offsets or children outside the extent its overflow is measured by before this task too.
 
 Tests. `flui-objects` unit: `a_run_holds_what_fits_beside_the_reserve` (`leading_run.rs`); the
 toolbar's `the_row_holds_what_fits_beside_the_button` and its harness rows are unchanged and
@@ -2189,20 +2197,24 @@ the count left out of `create_render_object`, which
 `update_render_object` sets on the first build too. The read of the walk's report before the
 first child was removed: the probe counts from the node's own pass, so it is always false there.
 
-The lines that hold the room and the split to the measures the runs read, and keep a width for
-each count, were mutated the same way, and each of the three fixes was taken out whole. Caught in
-the harness: the key reading every child before the indicator (the hidden chip's stand-in and the
-hidden chip after the one the runs read); a room recorded when nothing is left over (the
-indicator's stand-in when everything fits); the leading-run rule handed every child to the end
-(the negative spacing) or only the last run's first child; the room started again whenever a count
-measures another width, the rule this one replaced (the animated label then swings between five
-and six hidden without end); a count's width not replaced; zero or a count above the children
-keeping a width; the room taken as the narrowest width or from the count's own width; the room
-kept without a count dropped; the indicator or the first child past the runs left out of the
-measures the runs read. Caught in the widgets: zero keeping a width
-(`a_wrap_whose_indicator_is_replaced_holds_the_room_of_the_new_one`); the room kept before any
-count's width dropped once a count is told
-(`a_wrap_whose_label_narrows_when_more_is_hidden_settles`, and the harness's count of zero); the
-number of children left out of the key
-(`a_wrap_whose_children_change_in_number_starts_its_room_again`, which the harness cannot build,
-since it does not change a node's children).
+The lines that hold the room and the split to the measures the runs read, keep a width for each
+count and take a spacing as a gap were mutated the same way, and each fix was taken out whole.
+Caught in the harness: the key reading every child before the indicator (the hidden chip's
+stand-in and the hidden chip after the one the runs read); a room recorded when nothing is left
+over (the indicator's stand-in when everything fits); the leading-run rule handed only the last
+run's first child; the room started again whenever a count measures another width, the rule this
+one replaced (the animated label then swings between five and six hidden without end); a count's
+width not replaced; zero or a count above the children keeping a width; a floor kept from the
+room held before any count's width (the first count after zero then holds 50 where the layout
+after it holds 10, and the dry layout disagrees); the room taken as the narrowest width or from
+the count's own width; the room kept without a count dropped; the indicator or the first child
+past the runs left out of the measures the runs read; the spacing or the run spacing stored
+unchecked by the builders or by `update_configuration`, and a gap that keeps a non-finite or a
+negative value; the split, the room or the overflow answer not written while a hidden chip reads
+its stand-in. Caught in the widgets: zero keeping a width
+(`a_wrap_whose_indicator_is_replaced_holds_the_room_of_the_new_one`); the floor
+(`a_wrap_whose_label_narrows_when_more_is_hidden_settles`); the number of children left out of
+the key (`a_wrap_whose_children_change_in_number_starts_its_room_again`, which the harness cannot
+build, since it does not change a node's children). Equivalent: the leading-run rule handed every
+child to the end, since with the spacing and the room not negative it breaks at or before the
+first child past the runs; a gap that keeps 0 as itself, which returns the same 0.

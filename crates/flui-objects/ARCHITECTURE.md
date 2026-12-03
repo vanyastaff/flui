@@ -54,7 +54,10 @@ not visited for semantics, and they keep the offset they had. With an indicator
 `leading_run`: the longest leading run that leaves room for the indicator and
 the spacing before it, which may be empty. The indicator ends that run; with
 nothing left over it is hidden and takes no part in the runs, and the main-axis
-intrinsic sizes leave it out.
+intrinsic sizes leave it out. A negative or non-finite spacing or run spacing is
+taken as 0 (`layout/gap.rs`, the rule `RenderOverflowBar` follows for its gaps), so
+no child overlaps another out of the extent its run is measured by and no offset
+is non-finite.
 
 The room held for the indicator is a reserve kept with its key: the
 constraints, the direction, the spacing, `max_runs`, the number of children and
@@ -66,12 +69,14 @@ count it built the indicator with (`set_indicator_count`, which lays the wrap
 out again when the count changes), and the wrap keeps instead the indicator's
 size last measured for each count and holds the widest of the indicator now and
 the other counts' sizes, so a replaced indicator gives up the old one's room as
-each count is measured again. Either way an indicator whose size depends only on
-its count settles: the hidden count only grows, and at most to the number of
-children. An indicator that resizes at one count (an animated label) moves only
-that count's size, and the size a count held when the split moved past it keeps
-the split there, so the split settles once the indicator does. A change of the
-key starts the reserve again from the indicator's size.
+each count is measured again; zero, the count before the first layout, keeps no
+size. Either way an indicator whose size depends only on its count settles: the
+room held widens from the first relabel on, so the hidden count steps back at most
+once, then only grows, and at most to the number of children. An indicator that
+resizes at one count (an animated label) moves only that count's size, and the
+size a count held when the split moved past it keeps the split there, so the
+split settles once the indicator does. A change of the key starts the reserve
+again from the indicator's size.
 
 What a layout shows is cleared when it starts and written once the walk accepts
 its size, so a layout that fails or whose size is refused shows nothing. The

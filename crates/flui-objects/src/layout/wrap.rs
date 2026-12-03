@@ -39,10 +39,11 @@
 //! indicator was built with (`set_indicator_count`) keeps instead the extent
 //! last measured for each count and holds the widest of the indicator now and
 //! the other counts' extents, so a replaced indicator gives up the old one's
-//! room as each count is measured again. Either way an indicator whose extent
-//! depends only on its count can only widen the reserve: the hidden count
-//! only grows, and the relabelling ends within as many rebuilds as there are
-//! children. An indicator that resizes at one count (an animated label) moves
+//! room as each count is measured again; zero, the count before the first
+//! layout, keeps no extent. Either way an indicator whose extent depends only
+//! on its count widens the reserve from the first relabel on: the hidden count
+//! steps back at most once, then only grows, and the relabelling ends within
+//! as many rebuilds as there are children. An indicator that resizes at one count (an animated label) moves
 //! only that count's extent, and the extent a count held when the split moved
 //! past it keeps the split there, so the split settles once the indicator
 //! does. A key that changes starts the reserve again from the indicator's
@@ -90,6 +91,7 @@ use flui_rendering::{
     traits::{RenderBox, TextBaseline},
 };
 
+use super::gap::gap;
 use super::leading_run::leading_run;
 use super::wrap_split::WrapSplit;
 
@@ -381,7 +383,8 @@ impl RenderWrap {
     }
 
     /// Updates widget-owned layout configuration while preserving what layout
-    /// committed.
+    /// committed. A negative or non-finite spacing or run spacing is taken as
+    /// 0.
     pub fn update_configuration(
         &mut self,
         direction: Axis,
@@ -391,6 +394,8 @@ impl RenderWrap {
         run_spacing: f64,
         cross_axis_alignment: WrapCrossAlignment,
     ) -> flui_rendering::RenderUpdateImpact {
+        let spacing = gap(spacing);
+        let run_spacing = gap(run_spacing);
         let changed = self.direction != direction
             || self.alignment != alignment
             || self.spacing != spacing
@@ -424,10 +429,11 @@ impl RenderWrap {
         self
     }
 
-    /// Builder: sets the minimum gap between children within a run.
+    /// Builder: sets the minimum gap between children within a run. A
+    /// negative or non-finite gap is taken as 0.
     #[must_use]
     pub fn with_spacing(mut self, spacing: f64) -> Self {
-        self.spacing = spacing;
+        self.spacing = gap(spacing);
         self
     }
 
@@ -438,10 +444,11 @@ impl RenderWrap {
         self
     }
 
-    /// Builder: sets the minimum gap between adjacent runs.
+    /// Builder: sets the minimum gap between adjacent runs. A negative or
+    /// non-finite gap is taken as 0.
     #[must_use]
     pub fn with_run_spacing(mut self, run_spacing: f64) -> Self {
-        self.run_spacing = run_spacing;
+        self.run_spacing = gap(run_spacing);
         self
     }
 
@@ -530,9 +537,9 @@ impl RenderWrap {
     /// Sets the hidden count the indicator was built with. The wrap keeps the
     /// indicator's extent last measured for each count from one to the
     /// number of children before the indicator; zero, the count before the
-    /// first layout, and a larger count keep none, and until one is kept the
-    /// room widens as it does without a count. Then the room held is the
-    /// widest of the indicator now and the extents of the other counts: a
+    /// first layout, and a larger count keep none. The room held is the
+    /// widest of the indicator now and the extents of the other counts, so a
+    /// layout and the next one under the same inputs hold the same room: a
     /// relabel to a new count can only widen it, and a replaced indicator
     /// gives up the old one's room as each count is measured again. A new
     /// count lays the wrap out again, so the extent of an indicator whose
@@ -688,7 +695,7 @@ impl RenderWrap {
     /// is split again by the leading-run rule with `reserve` held for the
     /// indicator, which ends that run. `reserve` is read only then. The rule
     /// reads the children of that run and the first child past it, the ones
-    /// `compute_runs` measures before the indicator, whatever the spacing.
+    /// `compute_runs` measures before the indicator.
     fn arrange_runs(
         &self,
         extents: &[(f64, f64)],
@@ -798,9 +805,8 @@ impl RenderWrap {
     /// leave out the children from `past_runs` on. With no reserve kept
     /// ([`Self::kept_reserve`]) it is the indicator's main extent. With one,
     /// it is the wider of the indicator's extent and the room kept, or, for
-    /// a wrap told the count its indicator was built with and a reserve that
-    /// holds an extent for a count, the widest of the indicator's extent and
-    /// the extents kept for the other counts.
+    /// a wrap told the count its indicator was built with, the widest of the
+    /// indicator's extent and the extents kept for the other counts.
     fn reserve_for(
         &self,
         constraints: &BoxConstraints,
@@ -814,12 +820,12 @@ impl RenderWrap {
             return Some(indicator);
         };
         Some(match self.indicator_count {
-            Some(count) if !kept.labels.is_empty() => kept
+            Some(count) => kept
                 .labels
                 .iter()
                 .filter(|&&(labelled, _)| labelled != count)
                 .fold(indicator, |room, &(_, extent)| room.max(extent)),
-            _ => kept.extent.max(indicator),
+            None => kept.extent.max(indicator),
         })
     }
 

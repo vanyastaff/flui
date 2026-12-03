@@ -184,9 +184,10 @@ fn a_wrap_whose_label_widens_settles() {
 }
 
 /// A label that narrows when more is hidden ("99+" for more than 99)
-/// settles: shown narrower, it would leave room for one more chip, which
-/// would bring the count back to 99 and the wide label with it. The wrap
-/// keeps the room of the wide label, so the count stays at 100.
+/// settles. The label built before the first layout keeps no width, so the
+/// narrow label for 100 leaves room for one more chip and brings the count
+/// back to 99 and the wide label with it; the wrap keeps the room of the
+/// wide label for 99, so the count returns to 100 and stays there.
 #[test]
 fn a_wrap_whose_label_narrows_when_more_is_hidden_settles() {
     fn label(hidden: usize) -> f64 {
@@ -200,10 +201,17 @@ fn a_wrap_whose_label_narrows_when_more_is_hidden_settles() {
         label,
         &built,
     ));
-    assert_eq!(*built.borrow(), [0, 100], "the count settles at 100");
+    t.pump();
+    t.pump();
+    t.pump();
+    assert_eq!(
+        *built.borrow(),
+        [0, 100, 99, 100],
+        "the count settles at 100"
+    );
     t.pump();
     assert_eq!(elements_built(&mut t), 0, "and asks for nothing more");
-    assert_eq!(built.borrow().len(), 2);
+    assert_eq!(built.borrow().len(), 4);
     t.finish();
 }
 
