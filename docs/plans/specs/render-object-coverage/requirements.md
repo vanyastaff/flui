@@ -283,8 +283,8 @@ Flutter's record:
 `RenderSliverClipRect` and `RenderSliverClipRRect`, widgets `SliverClipRect` and
 `SliverClipRRect`.
 
-- The clip is the sliver's maximum paint rectangle: its scroll extent laid along the main axis
-  from its paint origin, across its cross-axis extent.
+- The clip is the sliver's maximum paint rectangle: its maximum paint extent laid along the main
+  axis from its leading edge, scrolled off or not, across its cross-axis extent.
 - `ClipOverlapBehavior` says what the clip does where a pinned sliver before it overlaps it:
   `None` keeps the full rectangle, `FollowEdge` moves the leading edge to the end of the
   overlap, `PreserveShape` (rounded clip) keeps the corner radii while the edge moves.
@@ -1226,10 +1226,14 @@ width stretching every column.
   widget rebuilds it in the frame after a layout changed the count, with nothing else
   triggering the rebuild, and a layout that leaves the count as it was rebuilds nothing.
   Relabelling ends: room held for a wider indicator is kept while the constraints, the
-  wrap's configuration and the sizes of the children before the indicator are the same, so
-  the hidden count can only grow while a label settles, and it is bounded by the number of
-  children. The indicator's own size is not part of that key; a change of any part of it
-  starts the room again from the indicator's size.
+  direction, the spacing, `max_runs`, the number of children and the sizes of the children the
+  runs read are the same, so while a label's size follows the count the room held widens from
+  the first relabel on, the hidden count steps back at most once and then only grows, and it is
+  bounded by the number of children. The indicator's own size is not part of that key, and a
+  change of any part of it starts the room again from the indicator's size. Told the count it
+  built the indicator with, the wrap holds the widest of the indicator now and the sizes last
+  measured for the other counts, so a replaced indicator gives up the old one's room as each
+  count is measured again, and one that resizes at one count settles once it stops resizing.
 - A hidden child is not painted, not hit and not published (R2). With nothing left over the
   indicator is hidden.
 - The rule that splits a run and holds room for an indicator is the one `RenderToolbarItems`
@@ -1251,8 +1255,9 @@ changed), `a_wrap_whose_label_widens_settles` (9 hidden becoming 10),
 `a_wrap_whose_count_did_not_change_rebuilds_nothing`,
 `a_wrap_without_an_indicator_schedules_nothing`; the rows of `RenderToolbarItems` unchanged.
 
-Pitfalls elsewhere (recollection): the indicator's label depends on the hidden count and the
-count depends on the indicator's width, which oscillates unless one side is fixed first.
+Pitfalls elsewhere: the indicator's label depends on the hidden count and the count depends on
+the indicator's width, which oscillates unless one side is fixed first. Compose's `FlowRowOverflow`
+fixes the room first, from its indicators' maximum intrinsic size before layout (W22).
 
 ### R23. One policy places a floating child against its anchor
 

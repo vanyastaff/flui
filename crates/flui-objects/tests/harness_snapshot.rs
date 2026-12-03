@@ -2,7 +2,7 @@
 
 use flui_foundation::geometry::Size;
 use flui_objects::RenderColoredBox;
-use flui_rendering::testing::{DrawKind, RenderTester, box_node};
+use flui_rendering::testing::{RenderTester, box_node};
 
 /// Structural paint snapshots: a plain fill, and the shadow, fill, border
 /// ordering of a decorated box.
@@ -17,7 +17,7 @@ fn colored_box_snapshot() {
         .with_size(Size::new(40.0, 40.0))
         .run_frame();
     insta::assert_snapshot!("colored_box", run.snapshot());
-    run.assert_paints_any(|c| c.kind == DrawKind::Rect);
+    assert_eq!(run.draw_list().rects().len(), 1);
 }
 
 // ============================================================================

@@ -394,9 +394,65 @@ impl HeadlessHost {
     ) -> Result<(), flui_foundation::geometry::InvalidMetrics> {
         // The runner's path: a metrics observation of the window, which a
         // recording sees as the `Metrics` row it is.
-        let size = self.window_of(window).size;
+        let size = self.window_of(window).size.get();
         let metrics =
             flui_foundation::geometry::WindowMetrics::from_logical(size.get(), scale_factor)?;
+        self.observe(
+            window.0,
+            flui_runtime::owner::WindowObservation::Metrics(metrics),
+        );
+        self.size_sink_to_primary();
+        Ok(())
+    }
+
+    /// Resize `window` to `size` logical pixels at its current scale, as a
+    /// runner delivers the platform's resize: the window publishes a state of
+    /// the new size and reports its metrics, in the order a runner follows a
+    /// window's snapshot (the state notification, then the metrics), the
+    /// primary window's surface takes the new device size, and the window's
+    /// presentation lays out at it from the next [`pump`](Self::pump).
+    ///
+    /// # Panics
+    ///
+    /// If `window` was not opened by this host, or `size` at the window's
+    /// scale is no drawable area (an empty side, or past `i32` device
+    /// pixels); [`try_set_logical_size`](Self::try_set_logical_size) answers
+    /// that instead.
+    pub fn set_logical_size(
+        &mut self,
+        window: HeadlessWindowId,
+        size: flui_platform::WindowExtent,
+    ) {
+        self.try_set_logical_size(window, size).expect(
+            "a size with metrics at the window's scale; try_set_logical_size answers one without",
+        );
+    }
+
+    /// [`set_logical_size`](Self::set_logical_size) for a size that may make
+    /// no metrics: the window changes only when it does.
+    ///
+    /// # Errors
+    ///
+    /// The [`InvalidMetrics`](flui_foundation::geometry::InvalidMetrics)
+    /// `size` makes at the window's scale: `EmptyExtent` for a side below one
+    /// device pixel, `Overflow` for one past `i32`. Nothing changes.
+    ///
+    /// # Panics
+    ///
+    /// If `window` was not opened by this host.
+    pub fn try_set_logical_size(
+        &mut self,
+        window: HeadlessWindowId,
+        size: flui_platform::WindowExtent,
+    ) -> Result<(), flui_foundation::geometry::InvalidMetrics> {
+        let native = self.window_of(window);
+        let metrics = flui_foundation::geometry::WindowMetrics::from_logical(
+            size.get(),
+            native.scale_factor.get(),
+        )?;
+        native.size.set(size);
+        native.advance_revision();
+        self.observe(window.0, flui_runtime::owner::WindowObservation::State);
         self.observe(
             window.0,
             flui_runtime::owner::WindowObservation::Metrics(metrics),

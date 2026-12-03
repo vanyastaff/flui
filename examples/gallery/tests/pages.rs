@@ -79,12 +79,26 @@ impl Drop for Opening {
     }
 }
 
+/// The window a page is checked in: tall enough to hold every story of a page at once. A
+/// scroll view leaves what is far outside its viewport out of the semantics tree, so in a
+/// window a page outgrows the stories below it would be neither found nor started; such a
+/// page fails at the heading of its first story that is left out.
+const WHOLE_PAGE: WindowSpec = WindowSpec::new(800, 16_000);
+
+/// Open the page `slug` in the window the pages are checked in.
+fn at(slug: &str) -> Tester {
+    Tester::mount_in(
+        Gallery::at(GalleryRoute::Page {
+            slug: slug.to_owned(),
+        }),
+        TestWindow::new(WHOLE_PAGE),
+    )
+}
+
 /// Open `page` at its route and check it as `every_page_opens_at_its_route_and_settles` says.
 fn open(page: &'static Page) -> Result<(), String> {
     let _opening = Opening(page.slug);
-    let mut t = Tester::mount(Gallery::at(GalleryRoute::Page {
-        slug: page.slug.to_owned(),
-    }));
+    let mut t = at(page.slug);
     let checked = (|| {
         t.try_expect(&find::text(page.title), exists())
             .map_err(text)?;
@@ -381,5 +395,44 @@ fn an_on_demand_story_starts_and_stops() {
     assert!(t.freeze_at(Duration::from_millis(500)).ticking());
     t.tap(&find::button(STOP));
     t.expect(&find::button(RUN), exists());
+    t.finish();
+}
+
+/// On the `IgnorePointer` page only the press under `ignoring(false)` is counted: the tester
+/// finds the button under the default `IgnorePointer::new()` not
+/// actionable.
+#[test]
+fn the_ignore_pointer_story_counts_only_the_presses_that_reach() {
+    let mut t = at("ignore-pointer");
+    let unpressed = find::button("Pressed 0 times").all();
+    assert_eq!(t.find_all(&unpressed).len(), 2);
+
+    assert!(
+        matches!(
+            t.try_tap(&unpressed.clone().nth(0)),
+            Err(TestError::NotActionable { .. })
+        ),
+        "the button under the default IgnorePointer takes a tap"
+    );
+    t.pump();
+    assert_eq!(t.find_all(&unpressed).len(), 2);
+
+    t.tap(&unpressed.clone().nth(1));
+    t.pump();
+    t.expect(&find::button("Pressed 1 times"), exists());
+    assert_eq!(t.find_all(&unpressed).len(), 1);
+    t.finish();
+}
+
+/// The `ClipPath` story that keeps its source token rebuilds at a press with no view
+/// panicked. That the token is the same one is not read here: a kept token and a fresh one
+/// draw the same frame.
+#[test]
+fn the_kept_clip_story_rebuilds_at_a_press() {
+    let mut t = at("clip-path");
+    t.tap(&find::button("Rebuilt 0 times"));
+    t.pump();
+    t.expect(&find::button("Rebuilt 1 times"), exists());
+    no_view_panicked(&mut t, "after the rebuild").expect("the rebuilt clip builds");
     t.finish();
 }

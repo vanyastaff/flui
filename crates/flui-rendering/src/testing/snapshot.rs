@@ -1,15 +1,11 @@
-//! Stable, normalized projection of one [`DrawCommand`] to a single text line,
-//! plus [`serialize_layer_tree`] / [`serialize_layer_subtree`] /
-//! [`collect_commands`] that walk a [`flui_layer::LayerTree`] to stable text.
+//! The stable text of a painted layer tree: [`serialize_layer_tree`] and
+//! [`serialize_layer_subtree`] walk a [`flui_layer::LayerTree`] and print each layer and, under a
+//! picture, one normalized line for each [`DrawCommand`].
 //!
-//! This is the leaf of the snapshot serializer and the unit a predicate sees.
 //! Stability contract: once the line format is chosen (floats 2-dec, color
-//! `#RRGGBBAA`, transform omitted unless non-identity) it must not drift.
-//!
-//! # Task context
-//!
-//! Task 4 will expose `serialize_layer_tree` on `FrameRun::snapshot()`.
-//! Keep this file focused: summary helpers + the tree walk.
+//! `#RRGGBBAA`, transform omitted unless non-identity) it must not drift. A test that asks what
+//! a frame drew reads the typed [`DrawList`](super::DrawList); this text is for a snapshot of
+//! the whole tree.
 
 use std::fmt::Write as _;
 
@@ -21,52 +17,9 @@ use flui_painting::paint::{ClipOp, Paint};
 use flui_painting::{DisplayList, DrawCommand, DrawOp};
 use flui_painting::{paint::Clip, styling::Color};
 
-/// Coarse category of a drawing command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum DrawKind {
-    /// Rectangle (filled or stroked).
-    Rect,
-    /// Rounded rectangle.
-    RRect,
-    /// Circle.
-    Circle,
-    /// Oval / ellipse.
-    Oval,
-    /// Arbitrary path.
-    Path,
-    /// Line segment.
-    Line,
-    /// Arc segment.
-    Arc,
-    /// Difference between two rounded rectangles.
-    DRRect,
-    /// Clip operation (any geometry).
-    Clip,
-    /// Text (plain or rich spans).
-    Text,
-    /// Image (any image variant, atlas, or texture).
-    Image,
-    /// Drop shadow.
-    Shadow,
-    /// Offscreen layer command (SaveLayer / RestoreLayer).
-    Layer,
-    /// Save or restore the current transform and clip state.
-    State,
-    /// Any variant not covered by the above (fills, vertices, …).
-    Other,
-}
-
-/// Stable, normalized projection of one [`DrawCommand`].
-///
-/// The `line` field is what tests assert on; the `kind` field lets predicates
-/// filter by category without parsing strings.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DrawCommandSummary {
-    /// Coarse category of the command.
-    pub kind: DrawKind,
-    /// Stable single-line text representation of the command.
-    pub line: String,
+/// The stable single-line text of one [`DrawCommand`].
+struct DrawCommandSummary {
+    line: String,
 }
 
 // ── private helpers ──────────────────────────────────────────────────────────
@@ -189,16 +142,16 @@ fn maybe_transform(transform: &Matrix4) -> String {
 
 // ── public API ───────────────────────────────────────────────────────────────
 
-/// Produce a stable, normalized single-line summary of one [`DrawCommand`].
+/// The stable, normalized single line of one [`DrawCommand`]: its op, then its transform unless
+/// that is the identity.
 ///
 /// Every named variant gets its own match arm so that adding a new variant
 /// to `DrawCommand` (a coordinated breaking change) immediately produces a
 /// compile error here rather than silently falling through.
-#[must_use]
-pub fn summarize_command(cmd: DrawCommand<'_>) -> DrawCommandSummary {
-    let DrawCommandSummary { kind, mut line } = summarize_op(cmd);
+fn summarize_command(cmd: DrawCommand<'_>) -> String {
+    let DrawCommandSummary { mut line } = summarize_op(cmd);
     line.push_str(&maybe_transform(cmd.transform));
-    DrawCommandSummary { kind, line }
+    line
 }
 
 /// The op half of [`summarize_command`]: the variant and its geometry,
@@ -206,11 +159,9 @@ pub fn summarize_command(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
     match cmd.op {
         DrawOp::Save => DrawCommandSummary {
-            kind: DrawKind::State,
             line: "Save".to_owned(),
         },
         DrawOp::Restore => DrawCommandSummary {
-            kind: DrawKind::State,
             line: "Restore".to_owned(),
         },
         // ── Clips ────────────────────────────────────────────────────────────
@@ -220,7 +171,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             clip_behavior,
             ..
         } => DrawCommandSummary {
-            kind: DrawKind::Clip,
             line: format!(
                 "ClipRect rect={} op={} clip={}",
                 fmt_rect(*rect),
@@ -235,7 +185,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             clip_behavior,
             ..
         } => DrawCommandSummary {
-            kind: DrawKind::Clip,
             line: format!(
                 "ClipRRect rrect={} op={} clip={}",
                 fmt_rrect(rrect),
@@ -250,7 +199,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             clip_behavior,
             ..
         } => DrawCommandSummary {
-            kind: DrawKind::Clip,
             line: format!(
                 "ClipRSuperellipse rect={} op={} clip={}",
                 fmt_rect(rsuperellipse.outer_rect()),
@@ -265,7 +213,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             clip_behavior,
             ..
         } => DrawCommandSummary {
-            kind: DrawKind::Clip,
             line: format!(
                 "ClipPath bounds={} pts={} op={} clip={}",
                 fmt_rect(cmd.payload(*path).compute_bounds()),
@@ -277,7 +224,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 
         // ── Primitive shapes ─────────────────────────────────────────────────
         DrawOp::Line { p1, p2, paint } => DrawCommandSummary {
-            kind: DrawKind::Line,
             line: format!(
                 "DrawLine {}->{} {}",
                 fmt_point(*p1),
@@ -287,7 +233,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         },
 
         DrawOp::Rect { rect, paint } => DrawCommandSummary {
-            kind: DrawKind::Rect,
             line: format!(
                 "DrawRect rect={} {}",
                 fmt_rect(*rect),
@@ -296,7 +241,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         },
 
         DrawOp::RRect { rrect, paint } => DrawCommandSummary {
-            kind: DrawKind::RRect,
             line: format!(
                 "DrawRRect rrect={} {}",
                 fmt_rrect(rrect),
@@ -309,7 +253,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             radius,
             paint,
         } => DrawCommandSummary {
-            kind: DrawKind::Circle,
             line: format!(
                 "DrawCircle center={} r={} {}",
                 fmt_point(*center),
@@ -319,7 +262,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         },
 
         DrawOp::Oval { rect, paint } => DrawCommandSummary {
-            kind: DrawKind::Oval,
             line: format!(
                 "DrawOval rect={} {}",
                 fmt_rect(*rect),
@@ -331,7 +273,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             // Do NOT dump raw path verbs — too verbose and unstable.
             // Use bounds + command count as the stable fingerprint.
             DrawCommandSummary {
-                kind: DrawKind::Path,
                 line: format!(
                     "DrawPath bounds={} pts={} {}",
                     fmt_rect(cmd.payload(*path).compute_bounds()),
@@ -348,7 +289,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             use_center,
             paint,
         } => DrawCommandSummary {
-            kind: DrawKind::Arc,
             line: format!(
                 "DrawArc rect={} start={} sweep={} center={} {}",
                 fmt_rect(*rect),
@@ -360,7 +300,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         },
 
         DrawOp::DRRect { rrects, paint } => DrawCommandSummary {
-            kind: DrawKind::DRRect,
             line: format!(
                 "DrawDRRect outer={} inner={} {}",
                 fmt_rrect(&cmd.payload(*rrects).outer),
@@ -374,7 +313,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             points,
             paint,
         } => DrawCommandSummary {
-            kind: DrawKind::Path,
             line: format!(
                 "DrawPoints mode={mode:?} pts={} {}",
                 points.len(),
@@ -385,7 +323,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         DrawOp::Vertices {
             vertices, paint, ..
         } => DrawCommandSummary {
-            kind: DrawKind::Other,
             line: format!(
                 "DrawVertices verts={} {}",
                 vertices.len(),
@@ -406,7 +343,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             // omitting them makes such a change invisible to every snapshot.
             let runs = paragraph.describe_spans();
             DrawCommandSummary {
-                kind: DrawKind::Text,
                 line: format!(
                     "Paragraph offset=({},{}) {:?} {} lines={} runs=[{}]",
                     f(offset.dx),
@@ -425,7 +361,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             color,
             sigma,
         } => DrawCommandSummary {
-            kind: DrawKind::Text,
             line: format!(
                 "ParagraphShadow offset=({},{}) {:?} {} sigma={}",
                 f(offset.dx),
@@ -438,7 +373,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 
         // ── Images ───────────────────────────────────────────────────────────
         DrawOp::ImageRegion { region, .. } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!(
                 "DrawImageRegion src={} dst={}",
                 fmt_rect(cmd.payload(*region).src),
@@ -446,34 +380,28 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
         DrawOp::Image { dst, .. } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!("DrawImage dst={}", fmt_rect(*dst)),
         },
 
         DrawOp::ImageRepeat { dst, .. } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!("DrawImageRepeat dst={}", fmt_rect(*dst)),
         },
 
         DrawOp::ImageNineSlice { dst, .. } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!("DrawImageNineSlice dst={}", fmt_rect(*dst)),
         },
 
         DrawOp::ImageFiltered { dst, .. } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!("DrawImageFiltered dst={}", fmt_rect(*dst)),
         },
 
         DrawOp::Texture { dst, .. } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!("DrawTexture dst={}", fmt_rect(*dst)),
         },
 
         DrawOp::Atlas {
             image: _, sprites, ..
         } => DrawCommandSummary {
-            kind: DrawKind::Image,
             line: format!("DrawAtlas sprites={}", sprites.len()),
         },
 
@@ -483,7 +411,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             color,
             elevation,
         } => DrawCommandSummary {
-            kind: DrawKind::Shadow,
             line: format!(
                 "DrawShadow path_bounds={} color={} elev={}",
                 fmt_rect(cmd.payload(*path).compute_bounds()),
@@ -494,18 +421,15 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 
         // ── Fills ────────────────────────────────────────────────────────────
         DrawOp::Color { color, blend_mode } => DrawCommandSummary {
-            kind: DrawKind::Other,
             line: format!("DrawColor {} mode={blend_mode:?}", hex_color(*color)),
         },
 
         DrawOp::Paint { paint, .. } => DrawCommandSummary {
-            kind: DrawKind::Other,
             line: format!("DrawPaint {}", summarize_paint(paint)),
         },
 
         // ── Layer commands ───────────────────────────────────────────────────
         DrawOp::SaveLayer { bounds, paint } => DrawCommandSummary {
-            kind: DrawKind::Layer,
             line: format!(
                 "SaveLayer bounds={} {}",
                 match bounds {
@@ -517,7 +441,6 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         },
 
         DrawOp::RestoreLayer => DrawCommandSummary {
-            kind: DrawKind::Layer,
             line: "RestoreLayer".to_owned(),
         },
     }
@@ -529,16 +452,11 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
 fn write_display_list(out: &mut String, dl: &DisplayList, depth: usize) {
     let indent = "  ".repeat(depth);
     for cmd in dl {
-        let summary = summarize_command(cmd);
+        let line = summarize_command(cmd);
         out.push_str(&indent);
-        out.push_str(&summary.line);
+        out.push_str(&line);
         out.push('\n');
     }
-}
-
-/// Collect all `DrawCommandSummary` values from a `DisplayList`.
-fn collect_from_display_list(dl: &DisplayList, out: &mut Vec<DrawCommandSummary>) {
-    out.extend(dl.iter().map(summarize_command));
 }
 
 /// Write one layer node (and all its descendants) into `out`.
@@ -739,30 +657,6 @@ pub fn serialize_layer_subtree(tree: &LayerTree, _node: RenderId) -> String {
     serialize_layer_tree(tree)
 }
 
-/// Collect every [`DrawCommandSummary`] reachable from all `Picture` layers in
-/// the tree, in pre-order.
-///
-/// `ShaderMask` and `BackdropFilter` commands that embed a child `DisplayList`
-/// are recursed so masked content is included.
-#[must_use]
-pub fn collect_commands(tree: &LayerTree) -> Vec<DrawCommandSummary> {
-    fn walk(tree: &LayerTree, id: LayerId, out: &mut Vec<DrawCommandSummary>) {
-        let Some(node) = tree.get(id) else {
-            return;
-        };
-        if let flui_layer::Layer::Picture(p) = node.layer() {
-            collect_from_display_list(p.picture(), out);
-        }
-        for &child_id in node.children() {
-            walk(tree, child_id, out);
-        }
-    }
-
-    let mut out = Vec::new();
-    walk(tree, tree.root(), &mut out);
-    out
-}
-
 // ── Option<&LayerTree> helpers (shared by FrameRun and PaintRun) ─────────────
 
 /// Serialize a `LayerTree` to stable indented text, or return `"<no layer
@@ -785,28 +679,4 @@ pub fn snapshot_subtree(tree: Option<&LayerTree>, node: RenderId) -> String {
         || "<no layer tree>".to_owned(),
         |t| serialize_layer_subtree(t, node),
     )
-}
-
-/// Collect every [`DrawCommandSummary`] reachable from `tree`, or return an
-/// empty `Vec` when `tree` is `None`.
-///
-/// Delegates to [`collect_commands`].
-#[must_use]
-pub fn commands_of(tree: Option<&LayerTree>) -> Vec<DrawCommandSummary> {
-    tree.map_or_default(collect_commands)
-}
-
-/// Panics unless at least one command in `tree` satisfies `pred`.
-///
-/// On failure the panic message includes the full snapshot so the developer
-/// can see what was actually painted.
-///
-/// This assertion is **strict**:
-/// if `pred` never matches it is always a test failure, never a silent pass.
-pub fn assert_any(tree: Option<&LayerTree>, pred: impl Fn(&DrawCommandSummary) -> bool) {
-    assert!(
-        commands_of(tree).iter().any(pred),
-        "no painted command matched the predicate:\n{}",
-        snapshot_tree(tree),
-    );
 }

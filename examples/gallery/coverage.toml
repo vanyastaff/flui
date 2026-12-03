@@ -198,6 +198,7 @@ support = [
     "NetworkImage",
     "NextFocusAction",
     "NextFocusIntent",
+    "OverflowIndicator",
     "OverlayEntry",
     "OverlayEntryId",
     "OverlayHandle",
@@ -343,6 +344,7 @@ support = [
     "WidgetsAppState",
     "WidgetsLocalizations",
     "WindowChromeState",
+    "WrapSplitState",
     "ZoomIntent",
     "app_root",
     "basic_locale_list_resolution",
@@ -368,13 +370,9 @@ app = ["SafeArea", "WidgetsApp"]
 
 async_builders = ["FutureBuilder", "StreamBuilder"]
 
-clip = ["ClipOval", "ClipPath", "ClipRRect", "ClipRSuperellipse", "ClipRect"]
-
 context_menu = ["ContextMenuArea"]
 
 controls = ["ActivityIndicator", "Disclosure", "Slider"]
-
-flex = ["Flex"]
 
 form = ["Form", "FormField", "RawTextFormField"]
 
@@ -418,23 +416,6 @@ interaction = [
     "WindowTitleBar",
 ]
 
-layout = [
-    "Baseline",
-    "CustomMultiChildLayout",
-    "CustomSingleChildLayout",
-    "Flow",
-    "IgnoreBaseline",
-    "LayoutBuilder",
-    "LayoutId",
-    "ListBody",
-    "OverflowBar",
-    "OverflowBox",
-    "PreferredSize",
-    "SizedOverflowBox",
-    "Table",
-    "TableCell",
-]
-
 localization = ["Directionality", "Localizations"]
 
 magnifier = ["RawMagnifier"]
@@ -444,20 +425,6 @@ motion = ["Animate", "AnimatedSwitcher", "Shimmer", "Skeleton", "particles"]
 navigator = ["Hero", "HeroControllerScope", "HeroMode", "PageTransitions", "PopScope"]
 
 overlay = ["Overlay"]
-
-paint = [
-    "AnnotatedRegion",
-    "BackdropFilter",
-    "BackdropGroup",
-    "ColoredBox",
-    "CustomPaint",
-    "DecoratedBox",
-    "IgnorePointer",
-    "Opacity",
-    "RepaintBoundary",
-]
-
-physical_model = ["PhysicalModel", "PhysicalShape"]
 
 reorderable = ["ReorderableGrid", "ReorderableList"]
 
@@ -520,8 +487,6 @@ semantics = [
     "Semantics",
     "SliverSemantics",
 ]
-
-stack = ["DirectionalPositioned"]
 
 swipe = ["Dismissible", "SwipeActions"]
 

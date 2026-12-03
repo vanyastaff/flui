@@ -1484,6 +1484,9 @@ Input regions place a follower's subtree by the same side table and skip a hidde
 (`harness_input_regions_follow_a_follower_to_its_resolved_position`), and the runtime collects
 them after it reports the applied version (`stage_input_regions` after `scene_applied` in
 `crates/flui-runtime/src/ui_runtime/frame.rs`).
+`PipelineOwner::transform_to` composes the same transform after its step into a follower, so a
+rectangle read through it (a menu's anchor, a focus rectangle, a test's tap) stands where the
+subtree is drawn and hit (`a_box_under_a_follower_maps_into_the_root_where_it_is_presented`).
 
 ### A follower's build hears its leader's geometry after paint
 

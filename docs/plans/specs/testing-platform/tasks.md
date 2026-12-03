@@ -766,6 +766,38 @@
   `try_pump`, оставляющий дерево прошлого кадра, роняет
   `effect_descriptor_poison::a_failed_frame_reads_as_a_frame_that_painted_nothing`.
 
+### TP5a. Чтения кадра на уровне рендера и контракты каждого типа
+
+- **Цели.** Тест объекта рендера и сценарий виджета над ним пишутся одним словарём: `only`,
+  `render_all`, `read_all`, `geometry`, `read`, `draw_list`, `draw_commands` на прогоне
+  `RenderTester` с теми же именами и тем же отбором по `TypeId`, что у `Frame`, реализация
+  отбора одна. Команда рисования сверяется по `DrawOp`, а не по её печатной строке. Свойство,
+  которое есть у каждого типа, держит один тест над таблицей `ROWS`, а не строка на тип: новый
+  тип получает его строкой таблицы. Сравнение: `flutter_test` даёт `paints` (язык образцов над
+  `MockCanvas`) и `tester.renderObject<T>()` только на уровне виджета, Compose читает геометрию
+  через семантику; общих контрактов на каждый `RenderObject` нет ни там, ни там.
+- **Что.** `flui_rendering::testing::frame`: `RenderReads` (на каждом `Probe`),
+  `RenderGeometry`, `DrawList` с `count`, `position`, `clips`, `rects`, `texts`, `colors`;
+  `FrameRun::draw_list()` и `draw_commands(at)`. `flui_testing::Frame` читает через тот же
+  модуль. Строковый API (`display_commands`, `assert_paints_any`, `DrawKind`,
+  `DrawCommandSummary`, `collect_commands`, `commands_of`, `assert_any`) удалён, его 47 мест
+  переведены. `harness/frame_contracts.rs`: три контракта над `ROWS` под двумя ограничениями.
+- **Проверка:** `rg 'display_commands|DrawKind|collect_commands' --glob '*.rs'` пусто;
+  `cargo nextest run -p flui-objects -E 'test(/frame_contracts::/)'`.
+- **Состояние:** сделано. Контракт попадания нашёл дефект: `PipelineOwner::transform_to` ставил
+  поддерево `RenderFollowerLayer` туда, где оно разложено, а проверка попадания и
+  `presented_placement` туда, куда его ставит лидер. Исправлено в `transform_to`, держит
+  `presented_placement::a_box_under_a_follower_maps_into_the_root_where_it_is_presented` (без
+  правки падает: «mapped to (40, 0), presented at (30, 10)»). Исключение одно, с причиной в
+  файле: `RenderHitSlop` отвечает за пределами своего бокса. Контракт раскладки не сравнивает
+  узлы, которые первая раскладка не раскладывала: ленивый сливер держит геометрию ребёнка,
+  разложенного под другими ограничениями, пока не разложит его снова (`RenderSliverGrid`).
+  Чтения снимка по имени вида (`find_by_kind("RenderX")` с `get::<T>("поле")`, 25 мест в
+  harness) оставлены: они проверяют сам `inspect`, а не геометрию.
+- **Не сделано.** Строки harness остаются `fn harness_*` в семействах с текстовым сторожем:
+  это дизайн W1 спеки `render-object-coverage`, файл правят её открытые PR. Перестройка в
+  обычные `#[test]` ждёт решения владельца.
+
 ### TP6–TP8. `flui-material`
 
 - **Что:** 42 файла `tests/` тремя PR по областям; счётчик из правил по крейту до переноса —
@@ -1123,7 +1155,7 @@
   `crates/flui-widgets`: 1896 в 101 файле → 1734 в 101 («до» снято на базе ветки, `c18189e`: пересчёт
   на коммите прошлой записи даёт 1892 в 100, и `ScrollListener` добавил четыре места на старой
   форме в новом файле). Дальше: остальные файлы прокрутки и
-  жестов на старой форме (`dismissible.rs`, `reorderable.rs`, `interactive_viewer.rs`).
+  жестов на старой форме. `dismissible.rs`, `reorderable.rs` и `interactive_viewer.rs` перенесены на `scenario::Tester`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 

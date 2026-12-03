@@ -365,6 +365,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             .child(adapter()),
         )
     }),
+    ("RenderSliverClipRect", || {
+        in_viewport(sliver_node(RenderSliverClipRect::new()).child(adapter()))
+    }),
+    ("RenderSliverClipRRect", || {
+        in_viewport(sliver_node(RenderSliverClipRRect::new()).child(adapter()))
+    }),
     ("RenderIndexedSemantics", || {
         box_node(RenderIndexedSemantics::new(11)).child(leaf())
     }),
@@ -715,6 +721,8 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderToolbarItems", "row_len", "2"),
     ("RenderFirstThatFits", "shown", "1"),
     ("RenderListener", "has_child", "true"),
+    ("RenderSliverClipRect", "clip", "0,0 400x40"),
+    ("RenderSliverClipRRect", "clip", "0,0 400x40"),
     ("RenderSliverCarousel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),
     ("RenderSliverGrid", "shown", "6"),
@@ -730,6 +738,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderWrap", "has_visual_overflow", "false"),
+    ("RenderWrap", "shown", "3"),
     ("RenderAnimatedSize", "state", "Stable"),
     (
         "RenderSliverFloatingPersistentHeader",

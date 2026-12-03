@@ -6,7 +6,7 @@
 //! axis, a published identity) stays in its own file beside one copy of the
 //! childless rule. `RenderSliverSemanticsAnnotations`,
 //! `RenderSliverIgnorePointer`, `RenderSliverOpacity`,
-//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`,
+//! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClip`,
 //! `RenderSliverLayoutBuilder` and
 //! `RenderSliverSubtreeAnchor` (in `proxy/`, so the rules are crate-visible)
 //! call both from their `perform_layout` and `hit_test`.

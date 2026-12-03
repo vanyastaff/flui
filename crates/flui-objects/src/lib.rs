@@ -69,7 +69,7 @@ pub use layout::{
     RenderLayoutBuilder, RenderLimitedBox, RenderListBody, RenderOverflowBar, RenderPadding,
     RenderRotatedBox, RenderSizedBox, RenderSizedOverflowBox, RenderStack, RenderTable,
     RenderTheater, RenderToolbarItems, RenderTransform, RenderWrap, SizeMotion, SizeMotionHandle,
-    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit,
+    SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit, WrapSplit,
 };
 
 // --- flat re-exports (proxy) ---
@@ -113,6 +113,10 @@ pub use image::{RenderImage, RenderTexture};
 pub use sliver::{
     CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselItemPlacement, CarouselLayout,
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
+};
+pub use sliver::{
+    ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
+    SliverClipGeometry,
 };
 pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingHeaderBase,

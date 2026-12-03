@@ -8,17 +8,22 @@
 //! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
 //! children it lays out, whole or each under a clip of its own (`RenderSliverList`,
 //! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`,
-//! `RenderSliverResizingHeader`).
+//! `RenderSliverResizingHeader`). The sliver clips keep a third shown record, `ShownClip`, beside
+//! their render object (`sliver/sliver_clip.rs`): one child under one shape, read in a
+//! [`SliverFrame`].
 //!
 //! # The overflow clip
 //!
-//! - **One writer, on every exit.** `perform_layout` is three statements: [`OverflowClip::begin`],
+//! - **One writer, on every exit.** `perform_layout` begins with [`OverflowClip::begin`], runs
 //!   the object's own `lay_out`, which returns its size together with whether a child lies
-//!   outside it, and [`OverflowClip::commit`] (or [`OverflowClip::commit_shown`]) of that result. An early `return Ok(..)` inside
-//!   `lay_out` (no children, a hidden index) gives an answer as the last line does. A layout that
-//!   returns `Err`, or panics and is caught by the pipeline, leaves what `begin` wrote: the box
-//!   clips to the size it keeps, because the failed pass may already have moved children and no
-//!   earlier answer is true of them.
+//!   outside it, and ends with [`OverflowClip::commit`] (or [`OverflowClip::commit_shown`]) of
+//!   that result. An early `return Ok(..)` inside `lay_out` (no children, a hidden index) gives
+//!   an answer as the last line does. A layout that returns `Err`, or panics and is caught by the
+//!   pipeline, leaves what `begin` wrote: the box clips to the size it keeps, because the failed
+//!   pass may already have moved children and no earlier answer is true of them. A box that keeps
+//!   more records of the pass clears beside `begin` the ones paint, hit testing and the semantics
+//!   visit read, and states in its own documentation what a failure leaves in the others
+//!   (`RenderWrap` shows nothing, and its documentation says what its split and its room keep).
 //! - **No answer from a stand-in.** A descendant whose layout failed hands the box a stand-in
 //!   size, a size this pass did not compute: zero in the pass where its layout fails, its last
 //!   committed size in a later pass that skips it as poisoned. A pass that the walk reports as
@@ -28,9 +33,10 @@
 //!   (`docs/gaps.md`, "A layout that recovers below a relayout boundary leaves the nodes above it
 //!   degraded"). A pass whose size the walk refuses once `perform_layout` returns commits no
 //!   answer either, since the box keeps its old geometry. A box that lays out children it does
-//!   not show (an indexed stack) refuses only a stand-in its shown child read
-//!   ([`OverflowClip::commit_shown`]), so a hidden child that stays poisoned does not keep the
-//!   shown one clipped.
+//!   not show refuses only a stand-in among the children its answer reads
+//!   ([`OverflowClip::commit_shown`]): an indexed stack, its shown child; a wrap that stops, the
+//!   children its runs read. A hidden child that stays poisoned does not keep the shown ones
+//!   clipped.
 //! - **The answer is the geometry.** A box that places children by offset answers whether a
 //!   child's rectangle leaves its own ([`OverflowClip::leaves`]), every child it shows, not a
 //!   proxy such as a target size or whether the child is positioned, which disagree with where
@@ -160,10 +166,11 @@ impl OverflowClip {
     }
 
     /// Ends a layout like [`Self::commit`], for a box that lays out children it does not show
-    /// (an indexed stack). `Ok((size, Some(overflows)))` is an answer read from the shown child;
-    /// `Ok((size, None))` is a pass whose shown child read a stand-in, which stores nothing. A
-    /// stand-in among the children the box does not show holds the answer back no more than
-    /// where they lie does: they are neither painted, hit nor published.
+    /// (an indexed stack, a wrap that stops). `Ok((size, Some(overflows)))` is an answer read
+    /// from the children that decide it (the stack's shown child, the children the wrap's runs
+    /// read); `Ok((size, None))` is a pass in which one of them read a stand-in, which stores
+    /// nothing. A stand-in among the other children holds the answer back no more than where
+    /// they lie does: they are neither painted, hit nor published.
     pub(crate) fn commit_shown<'ctx, A, PD>(
         &mut self,
         ctx: &BoxLayoutContext<'ctx, A, PD>,
@@ -249,12 +256,22 @@ pub(crate) struct SliverFrame {
 }
 
 impl SliverFrame {
+    /// The frame of a sliver laid out under `constraints` that committed `geometry`. A sliver
+    /// keeps it only with a geometry the walk accepts, which the walk then stores unchanged.
+    pub(crate) fn new(constraints: &SliverConstraints, geometry: &SliverGeometry) -> Self {
+        Self {
+            axis_direction: constraints.axis_direction,
+            growth_direction: constraints.growth_direction,
+            paint_extent: geometry.paint_extent,
+        }
+    }
+
     /// The point in the sliver's paint coordinates that a hit `main` along the scroll axis and
     /// `cross` across it lands on. It inverts the rule `child_paint_offset` places a child by:
     /// where the axis and the growth direction do not point the same way up (`right_way_up`), the
     /// main axis runs back from the far edge of the paint extent. The cross position is a paint
     /// coordinate already.
-    fn paint_position(self, main: f64, cross: f64) -> Point {
+    pub(crate) fn paint_position(self, main: f64, cross: f64) -> Point {
         let horizontal = self.axis_direction.axis() == Axis::Horizontal;
         let along = if right_way_up(self.axis_direction, self.growth_direction) {
             main

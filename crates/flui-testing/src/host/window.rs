@@ -34,14 +34,15 @@ use super::text_input::RecordingTextInput;
 /// [`with_scale_factor`](HeadlessWindow::with_scale_factor) (a
 /// window [opened](HeadlessHost::open_window) beside it takes the next
 /// identity, and [`HeadlessHost::set_scale_factor`] moves it), focused and
-/// visible, with the logical size the UI runtime was built at.
+/// visible, with the logical size the UI runtime was built at until
+/// [`HeadlessHost::set_logical_size`] resizes it.
 ///
 /// It records what the UI runtime asks of a window that a test asserts on: the
 /// cursor a hovered region sets, and, when built with a text input, every
 /// IME enable and cursor-area call.
 pub struct HeadlessWindow {
     pub(super) id: WindowId,
-    pub(super) size: flui_platform::WindowExtent,
+    pub(super) size: Cell<flui_platform::WindowExtent>,
     pub(super) scale_factor: Cell<DevicePixelRatio>,
     cursor: RefCell<Cursor>,
     text_input: Option<Arc<RecordingTextInput>>,
@@ -98,7 +99,7 @@ pub struct HeadlessWindow {
 impl std::fmt::Debug for HeadlessWindow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HeadlessWindow")
-            .field("size", &self.size)
+            .field("size", &self.size.get())
             .field("text_input", &self.text_input.is_some())
             .finish_non_exhaustive()
     }
@@ -281,11 +282,13 @@ impl HeadlessWindow {
             id: WindowIdMint::new()
                 .next()
                 .expect("BUG: a fresh mint issues its first id"),
-            size: flui_platform::WindowExtent::try_new(Size::new(
-                f64::from(width),
-                f64::from(height),
-            ))
-            .expect("BUG: a side in whole pixels is finite and not negative"),
+            size: Cell::new(
+                flui_platform::WindowExtent::try_new(Size::new(
+                    f64::from(width),
+                    f64::from(height),
+                ))
+                .expect("BUG: a side in whole pixels is finite and not negative"),
+            ),
             scale_factor: Cell::new(DevicePixelRatio::ONE),
             cursor: RefCell::new(Cursor::Icon(CursorIcon::Default)),
             text_input: None,
@@ -579,14 +582,14 @@ impl HeadlessWindow {
     /// window moved to another monitor keeps its logical size.
     pub(super) fn physical_size_i32(&self) -> Size<i32> {
         let scale = self.scale_factor.get().get();
+        let size = self.size.get();
         #[expect(
             clippy::cast_possible_truncation,
-            reason = "built from u32 pixel counts at a test's small scale factor, far below \
-                      i32::MAX"
+            reason = "a size and scale the host made metrics of, so each device side fits i32"
         )]
         Size::new(
-            (self.size.width() * scale).round() as i32,
-            (self.size.height() * scale).round() as i32,
+            (size.width() * scale).round() as i32,
+            (size.height() * scale).round() as i32,
         )
     }
 }
@@ -715,7 +718,7 @@ impl PlatformWindow for HeadlessWindow {
     /// shown: there is no window
     /// manager to raise it, and it honours no other command.
     fn state(&self) -> flui_platform::WindowState {
-        let extent = self.size;
+        let extent = self.size.get();
         let mut state = flui_platform::WindowState::new(
             flui_platform::WindowGeometry::unplaced(extent),
             extent,

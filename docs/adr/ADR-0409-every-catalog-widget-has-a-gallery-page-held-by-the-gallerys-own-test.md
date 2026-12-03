@@ -191,7 +191,10 @@ second later and stops it, so the running state is mounted, runs frames and is d
 test. `the_page_checks_refuse_each_broken_story` runs the same checks over stories made to
 break each one.
 
-A page is mounted under the gallery's shell in the test's default window. A view that needs
+A page is mounted under the gallery's shell in a window 800 wide and tall enough to hold every
+story at once: a scroll view leaves what is far outside its viewport out of the semantics tree,
+so a story below the window would be neither found nor started, and a page that outgrows the
+window fails at the heading of the first story left out. A view that needs
 its own application root, a window without the system's frame or a capability the test has
 to script is shown by a story form the change that adds its page brings to this record; the
 names of such views stay in `pending` until then.
