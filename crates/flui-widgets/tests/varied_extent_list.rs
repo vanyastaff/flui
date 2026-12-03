@@ -13,7 +13,7 @@ use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find, matcher};
 use flui_view::ViewExt;
 use flui_widgets::{
-    CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ListView, RawButton,
+    CustomScrollView, ItemExtentDelegate, ItemExtentDimensions, ListView, RawButton, Row,
     ScrollController, ScrollView, SliverVariedExtentList, Text,
 };
 
@@ -176,6 +176,45 @@ fn a_focusable_varied_extent_list_view_reaches_its_last_row() {
     t.pump();
     t.press_keys(&["Tab"]);
     t.expect(&find::button("Row 0"), matcher::focused());
+    t.press_keys(&["End"]);
+    t.expect(&find::button("Row 999"), matcher::focused());
+    t.finish();
+}
+
+/// Rows a quarter of the list's width high.
+#[derive(Debug)]
+struct QuarterOfWidth;
+
+impl ItemExtentDelegate for QuarterOfWidth {
+    fn extent(&self, _index: usize, dimensions: &ItemExtentDimensions) -> f64 {
+        dimensions.cross_axis_extent / 4.0
+    }
+
+    fn should_relayout(&self, _old: &dyn ItemExtentDelegate) -> bool {
+        false
+    }
+}
+
+/// One focusable varied-extent list value mounted twice, 400 and 200 px wide, so its rows are
+/// 100 and 50 px high: the wider mount reaches its last row with End at the offset its own
+/// sliver's index holds, not the narrower mount's 49,950 px, where row 999 is not built.
+#[test]
+fn a_focusable_varied_extent_list_mounted_twice_reaches_a_row_by_its_own_index() {
+    let list = ListView::varied_extent(1_000, QuarterOfWidth, |index| {
+        Some(
+            RawButton::new(Text::new(format!("Row {index}")))
+                .on_pressed(|_ctx| {})
+                .boxed(),
+        )
+    })
+    .focusable(true);
+    let mut t = Tester::mount(Row::new((
+        Constrain::tight(Size::new(400.0, 400.0)).child(list.clone()),
+        Constrain::tight(Size::new(200.0, 400.0)).child(list),
+    )));
+    t.pump();
+    t.press_keys(&["Tab"]);
+    t.expect(&find::button("Row 0").all().first(), matcher::focused());
     t.press_keys(&["End"]);
     t.expect(&find::button("Row 999"), matcher::focused());
     t.finish();

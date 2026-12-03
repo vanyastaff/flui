@@ -2445,7 +2445,8 @@ block, whose configuration is the shared delegate, and the alias `SliverVariedEx
 `new`; `crates/flui-widgets/src/scroll/sliver_varied_extent_list.rs` holds the view
 `SliverVariedExtentList` (`builder`, `semantics_label`); `ListView::varied_extent(item_count,
 extents, builder)` builds the alias through `configured`, the helper the measured builder now
-shares; a focusable one wraps its sliver in an `AnchoredSliver` and reaches an unbuilt row at the
+shares; a focusable one anchors its sliver with the anchor its `FocusableList` creates when it
+mounts (`RowOffsetsSliver`, so two mounts of one value never share it) and reaches an unbuilt row at the
 offset `item_offset` gives, past the slivers before it, falling back to 50 px a row only while the
 sliver is not laid out. The perf scenario `varied_extent_list_eager_layout`
 (`perf_a_varied_extent_list_asks_every_extent_in_one_layout`, `crates/flui-widgets/tests/perf.rs`)
@@ -2583,3 +2584,11 @@ the whole covered range; the resident laid out at a vertical-only tight size; th
 short-circuit dropped; a replaced delegate or new dimensions not marking the answers stale;
 `item_offset` halved. `preceding_scroll_extent` in the focus's row offset is 0 for the one sliver
 a `ListView` viewport holds, so dropping it changes nothing a `ListView` can show.
+
+`perf_the_application_starts_to_its_home_screen` (`tests/perf.rs`, baseline
+`perf/baseline/app_start.toml`): the acceptance application's focusable `ListView::builder`
+costs nothing for the varied-extent form. The focus state keeps one `AnchoredLayout` (the
+anchor and the pipeline it reads through) in place of the closure that read a sliver's axis,
+and `ListView` holds the delegate alone, so the start allocates 8 bytes fewer than on `main`
+at 8eaf500a (1,485,957 against 1,485,965 bytes, 5,439 allocations each, measured with the
+bless command's features at `opt-level` 0). The baseline is not raised.

@@ -3,16 +3,14 @@
 use std::fmt;
 use std::rc::Rc;
 
-use flui_objects::SubtreeAnchor;
 use flui_rendering::view::ScrollPosition;
 use flui_view::ViewSeq;
 use flui_view::element::StaticChildren;
 use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
-use crate::anchored_box::AnchoredSliver;
 use crate::localization::axis_direction_from_axis_reverse_and_directionality;
-use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
+use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus, RowOffsetsSliver};
 use crate::scroll::sliver_varied_extent_list::ItemExtentDelegate;
 use crate::scroll::{
     ScrollView, ScrollViewConfig, Scrollable, ShrinkWrappingViewport, SliverChildBuilderDelegate,
@@ -22,15 +20,6 @@ use crate::scroll::{
 /// The per-row estimate a focusable varied-extent list reaches an unbuilt row with while its
 /// sliver is not laid out, in logical pixels.
 const VARIED_EXTENT_ESTIMATE: f64 = 50.0;
-
-/// A varied-extent list's delegate and the anchor that publishes its sliver.
-#[derive(Clone, Debug)]
-struct ItemExtents {
-    delegate: Rc<dyn ItemExtentDelegate>,
-    /// Publishes the list's sliver, whose offset index a focusable list reaches an unbuilt row
-    /// by.
-    sliver: SubtreeAnchor,
-}
 
 /// A scrollable list that lays out its children sequentially along its
 /// scroll axis.
@@ -94,7 +83,7 @@ pub struct ListView {
     builder_source: Option<SliverChildBuilderDelegate>,
     /// The extents of a varied-extent list (`ListView::varied_extent`): each row is laid out
     /// at the extent its delegate gives it. `None` measures each row.
-    item_extents: Option<ItemExtents>,
+    item_extents: Option<Rc<dyn ItemExtentDelegate>>,
     /// Wrap each item in a `RepaintBoundary` (default `true`, because children in
     /// a scrolling container do not need to be repainted as the list scrolls).
     /// Set `false` when an item is cheaper to repaint than to composite.
@@ -187,10 +176,7 @@ impl ListView {
         F: Fn(usize) -> Option<BoxedView> + 'static,
     {
         Self {
-            item_extents: Some(ItemExtents {
-                delegate: Rc::new(extents),
-                sliver: SubtreeAnchor::new(),
-            }),
+            item_extents: Some(Rc::new(extents)),
             ..Self::builder(item_count, VARIED_EXTENT_ESTIMATE, builder)
         }
     }
@@ -354,10 +340,6 @@ impl StatelessView for ListView {
             reversed: axis_direction.is_reversed(),
             position: None,
             extent_estimate: self.item_extent_estimate,
-            row_offsets: self
-                .item_extents
-                .as_ref()
-                .map(|extents| extents.sliver.clone()),
             empty_list_label: self.collection_label(),
             sliver: false,
             grid: false,
@@ -437,15 +419,13 @@ impl ListView {
                     let sliver = self.configured(
                         flui_view::element::SliverVariedExtentList::new(
                             delegate.item_count,
-                            Rc::clone(&extents.delegate),
+                            Rc::clone(extents),
                             builder,
                         ),
                         delegate,
                     );
                     if self.focusable {
-                        BoxedView::new(
-                            AnchoredSliver::new(extents.sliver.clone(), sliver).into_view(),
-                        )
+                        RowOffsetsSliver::new(sliver).boxed()
                     } else {
                         sliver
                     }

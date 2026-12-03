@@ -80,7 +80,6 @@ impl StatelessView for FocusableSliver {
             reversed: false,
             position: None,
             extent_estimate: 0.0,
-            row_offsets: None,
             empty_list_label: self.empty_label.clone(),
             sliver: true,
             grid: self.grid,
