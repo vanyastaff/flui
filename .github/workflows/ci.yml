@@ -828,9 +828,11 @@ jobs:
       # fallback runs on main only: pull requests take the Vulkan pass.
       # `FLUI_REQUIRE_GPU` turns a missing adapter into a failure. The
       # engine's readbacks and path-recording allocations, then the facade's
-      # composited-layer and image-paint readbacks, which need the render
-      # pipeline and the headless renderer together and are `#[ignore]`d in
-      # runs without an adapter. One test at a time: each builds its own `wgpu::Device`, and a
+      # composited-layer, image-paint and whole-pixel sliver-clip readbacks,
+      # which need the render pipeline and the headless renderer together and
+      # are `#[ignore]`d in runs without an adapter; the fractional sliver-clip
+      # seam (`sliver_clip_seam_readbacks`) stays out until the engine snaps
+      # edges (docs/gaps.md). One test at a time: each builds its own `wgpu::Device`, and a
       # software rasterizer serializes submission.
       - name: GPU readbacks on Vulkan
         env:
@@ -840,7 +842,7 @@ jobs:
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback|image_paint_readback)::/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
       - name: GPU readbacks on GL
         if: needs.plan.outputs.lane == 'full'
@@ -851,7 +853,7 @@ jobs:
           cargo nextest run -p flui-engine --features testing --lib --test painter_warm_path_allocation \
             --locked --no-fail-fast --test-threads 1
           cargo nextest run -p flui --no-default-features --run-ignored all \
-            --test facade_it -E 'test(/^(composited_layer_update_readback|image_paint_readback)::/)' --locked --no-fail-fast --test-threads 1
+            --test facade_it -E 'test(/^(composited_layer_update_readback::|image_paint_readback::|sliver_clip_readback::sliver_clip_readbacks$)/)' --locked --no-fail-fast --test-threads 1
 
       - name: cargo build --all-targets (links the examples and benches)
         if: needs.plan.outputs.lane == 'full'
