@@ -936,8 +936,14 @@ answer by value at all four quadrants.
 **Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
 published before at the same owner and ordinal when the paint that sealed it
-is clean; otherwise `seal_picture` mints a new version
-(`pipeline/owner/paint/kept_chunks.rs`). A paint is clean when:
+is clean, or when the run it sealed draws as that chunk does
+(`DisplayList::draws_as`); otherwise `seal_picture` mints a new version
+(`pipeline/owner/paint/kept_chunks.rs`). The comparison is what keeps the
+chunk of an ancestor a descendant's mark walked through: each carries
+`NEEDS_PAINT`, so none is clean, and without it a change at any depth would
+damage every background above it
+(`a_render_object_above_a_change_keeps_the_chunk_it_records_again`). A paint
+is clean, and keeps its chunks unread, when:
 
 - its render object owes no paint work: no `NEEDS_PAINT`,
   `NEEDS_COMPOSITED_LAYER_UPDATE`, `PAINT_CHANGED` or `LAID_OUT_SINCE_PAINT`.
@@ -1868,7 +1874,7 @@ control, checking published extents and the cached items' committed geometry.
 | `nodes_laid_out` | `SubtreeArena`'s box and sliver record sites, drained in `layout_dirty_root` | nodes past the clean-child short-circuit; a cache hit and an intrinsic query do not count |
 | `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
 | `layers_produced` | `FragmentComposer::seal_picture`, `push_layer_node`, and `refresh_boundary`'s patched effects | layers created fresh this pass, including a layer a composited-layer update patches into a kept boundary's content |
-| `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept for the render objects that owed no paint, and entries a composited-layer update shares unchanged with the content it replaces |
+| `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept, for the render objects that owed no paint and for those whose paint recorded the same commands again, and entries a composited-layer update shares unchanged with the content it replaces |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
 | `frames_produced` | `run_frame` | frames that committed a layer tree |
 

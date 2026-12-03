@@ -218,12 +218,12 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
         .expect("a known counter name")
 }
 
-/// A full reassemble — every element rebuilt and every render object
-/// re-laid-out and repainted, with semantics on — touches every phase, so
-/// every counter moves but three: the retained-layer one, the full-damage
-/// one, which only a frame with no base on screen moves, and the depth one,
-/// which only a reparented boundary moves. Removing any other increment
-/// site fails here.
+/// A full reassemble (every element rebuilt and every render object laid
+/// out and repainted, with semantics on) touches every phase, so every
+/// counter moves but three: the damage ones, since the repaint records what
+/// was on screen and its chunks are kept (the full one moves only on a frame
+/// with no base on screen), and the depth one, which only a reparented
+/// boundary moves. Removing any other increment site fails here.
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
@@ -233,10 +233,7 @@ fn perf_counters_are_live_on_a_full_reassemble() {
     let _baseline = hold_report("full_reassemble", &report, &cost);
 
     for (name, value) in report.counters() {
-        if matches!(
-            name,
-            "layers_reused" | "damage_full" | "scene_depth_updates"
-        ) {
+        if matches!(name, "damage_rects" | "damage_full" | "scene_depth_updates") {
             continue;
         }
         assert!(

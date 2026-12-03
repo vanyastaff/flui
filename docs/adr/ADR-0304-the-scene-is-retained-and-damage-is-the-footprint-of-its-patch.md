@@ -180,18 +180,26 @@ of the parents' content, which their paint already produces. Bounds that are not
 
 A chunk of a repainted boundary keeps its `ContentVersion` when the paint that seals it records
 what the boundary's previous paint recorded there; otherwise it gets the next one. The paint walk
-decides that from flags, and nothing beside the published content is stored for it. The paint
-keeps its chunks when its render object owes no paint work (`NEEDS_PAINT`,
+decides that from flags where they answer, and from the commands where they do not; nothing beside
+the published content is stored for it. The flags answer for a paint whose render object owes no
+paint work (`NEEDS_PAINT`,
 `NEEDS_COMPOSITED_LAYER_UPDATE`, `PAINT_CHANGED`, or `LAID_OUT_SINCE_PAINT`, since layout marks
-paint only on a dirty root and on a boundary), when it reads no paint anchor, and when the render
-object is painted where it was: no ancestor in the boundary laid out or was marked for its own
+paint only on a dirty root and on a boundary), reads no paint anchor, and is painted where it
+was: no ancestor in the boundary laid out or was marked for its own
 paint since (`PAINT_CHANGED` is set on the node a mark names, not on the ancestors the mark walks
-through), and this is its first paint in the content. A run of another paint seals the open
+through), and this is its first paint in the content. Such a paint keeps its chunks unread. Any
+other paint keeps a chunk when the run it sealed draws as the previous chunk at that owner and
+ordinal does (`DisplayList::draws_as`: the same commands under the same transforms, value for
+value). That is every ancestor a descendant's mark walked through: `NEEDS_PAINT` is set on each of
+them up to the boundary, and by the flags alone a change at any depth would record every
+background above it again and damage their union, in a window without boundaries the whole
+surface. The comparison costs the values of the runs that are not clean, up to the first that
+differs. A run of another paint seals the open
 chunk, so a chunk is matched to the previous one by owner and ordinal. A change of the device
 pixel ratio drops every record first, and no chunk keeps its version in the pass after one that
 failed or unwound, which cleared marks without committing what it painted. A render object that
 changes what it paints without marking itself keeps its old recording when its boundary repaints
-for another reason, so a missing mark shows on screen. A composited-layer update republishes the
+for another reason and no mark walked through it, so a missing mark shows on screen. A composited-layer update republishes the
 boundary's content with the new effect and the same chunks. `seq` comes from the scene owner's
 `IdMint<NonZeroU64>` (`crates/flui-foundation/src/sequence.rs:118-186`), which never wraps, and
 `SceneVersionId` draws from the same mint. `Lineage(NonZeroU64)` comes from a non-`pub`

@@ -82,9 +82,10 @@ pub(super) struct PaintVisit {
     /// Which paint of the pass it is.
     id: u64,
     owner: RenderId,
-    /// Whether its chunks may keep their recordings (ADR-0304 §2): the
+    /// Whether its chunks keep their recordings unread (ADR-0304 §2): the
     /// render object owes no paint work, is painted where it was, and read
-    /// no paint anchor.
+    /// no paint anchor. A chunk of any other paint is kept when its run
+    /// draws as the previous one does.
     clean: bool,
 }
 
@@ -373,12 +374,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             .or_default()
             .1;
         let lineage = self.writer.current().id().lineage();
+        // A clean paint records its previous commands by the flags that say
+        // so; any other keeps its chunk when it is seen to have recorded them
+        // again, as an ancestor a descendant's mark walked through does.
         let kept = match &mut build.previous {
-            Some(previous) if open.clean => self
-                .work
-                .chunk_index
-                .kept(previous, open.owner, *ordinal, lineage),
-            _ => None,
+            Some(previous) => {
+                let values = &mut self.work.command_values;
+                self.work
+                    .chunk_index
+                    .kept(previous, open.owner, *ordinal, lineage)
+                    .filter(|chunk| open.clean || chunk.commands().draws_as(&list, values))
+            }
+            None => None,
         };
         let chunk = if let Some(chunk) = kept {
             // The run just recorded is the kept chunk's commands again: its

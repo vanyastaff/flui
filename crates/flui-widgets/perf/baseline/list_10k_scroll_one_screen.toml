@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [list_10k_scroll_one_screen]
-allocated_bytes = 561088
+allocated_bytes = 560640
 allocations = 1233
 builds_run = 126
 damage_full = 0
@@ -11,8 +11,8 @@ damage_rects = 1
 elements_rebuilt = 126
 frames_produced = 1
 instructions = 3748480
-layers_produced = 44
-layers_reused = 0
+layers_produced = 43
+layers_reused = 1
 layout_passes = 2
 layout_roots = 128
 nodes_laid_out = 132
