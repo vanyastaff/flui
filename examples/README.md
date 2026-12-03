@@ -27,16 +27,6 @@ or WASM targets with their own build step.
 | **acceptance_app** — the notes application the headless acceptance rows run (`tests/fixtures/acceptance_app/`, through `tests/facade_consumer.rs`), in a window for native runs | `cargo run --example acceptance_app --features material` |
 | **acceptance_app_faults** — the same application with one injected panic, named by its argument (a `Fault` name, listed when the argument is missing) | `cargo run --example acceptance_app_faults --features material -- <fault>` |
 
-## Benchmarks
-
-| Example | Run |
-|---|---|
-| **gui_bench**: the analytics workbench of [gui-bench](https://github.com/zortax/gui-bench) (a sidebar, metric cards, a chart, filters and an orders table of `--rows` real rows, a messages page), drawn to its shared spec so that its runner times FLUI under the [fakeland](https://github.com/zortax/fakeland) compositor beside the other frameworks; `GUI_BENCH_TUNED=1` puts each order row and nav item under a `RepaintBoundary` | `cargo run --release --example gui_bench -- --rows 3000` |
-| **gui_bench_profile**: the same app mounted headless with no window system or GPU: the median time of each step the runner's probes take (a hover, a sort, a filter, a page switch) through FLUI's frame pipeline alone, for a profiler such as callgrind | `cargo run --release --example gui_bench_profile --features testing -- 3000` |
-
-To run it in the suite, link the binary as `apps/flui/target/release/flui-bench` of a gui-bench
-checkout and add a `flui` entry to its runner's `frameworks.rs`.
-
 ## Rendering / engine internals
 
 | Example | Run |

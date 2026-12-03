@@ -1059,13 +1059,6 @@ name = "two_windows"
 path = "examples/two_windows.rs"
 required-features = ["unstable-windows"]
 
-# The gui-bench app mounted headless: times the steps of the suite's probes through the
-# frame pipeline alone (`examples/gui_bench_profile.rs`).
-[[example]]
-name = "gui_bench_profile"
-path = "examples/gui_bench_profile.rs"
-required-features = ["testing"]
-
 # ═══════════════════════════════════════════════════════════════════════════════
 # Build Profiles
 # ═══════════════════════════════════════════════════════════════════════════════
