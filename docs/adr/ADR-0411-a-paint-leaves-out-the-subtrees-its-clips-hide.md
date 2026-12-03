@@ -178,8 +178,17 @@ Tests of `flui-rendering` (`tests/paint_reach.rs`, run by `paint_matrix`):
 first paint under that scroll),
 `a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip`,
 `a_hidden_repaint_boundary_keeps_its_layer`,
-`a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view` and
-`a_clip_that_does_not_bound_the_children_hides_none_of_them`; the unit tests of `reach.rs`; and
+`a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view`,
+`a_clip_that_does_not_bound_the_children_hides_none_of_them`,
+`a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing`,
+`a_clip_hides_only_what_is_painted_inside_it`, `a_clipped_subtree_reaches_as_far_as_its_clip`,
+`a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped`,
+`a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out`,
+`only_a_parent_of_several_children_leaves_one_out` (§4),
+`a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child`,
+`a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it` and
+`a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`; the unit tests of
+`reach.rs`; and
 `a_content_truncated_to_a_mark_drops_what_followed_it` in `flui-layer`.
 `flui-widgets` holds the widget scenario: `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation`
 counts the nodes a scroll frame paints and compares each scene with its recomputation (ADR-0406).

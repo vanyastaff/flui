@@ -313,14 +313,10 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             build.followers.len() == mark.followers && build.children.len() == mark.children,
             "BUG: a subtree left out pinned nothing in its content"
         );
-        // Its open run draws nothing that stays: the buffer goes back to the
-        // canvas unsealed.
+        // Its open run draws nothing that stays: the run is emptied unsealed
+        // and its buffer serves the next one.
         build.open_run = None;
-        if !build.open.is_empty() {
-            let mut list = std::mem::take(&mut build.open);
-            list.clear();
-            self.work.recorder.0.record_into(list);
-        }
+        build.open.clear();
         build.builder.truncate(mark.content);
         for (owner, _) in build.effect_slots.drain(mark.effect_slots..) {
             self.work.effect_owner.remove(&(build.serial, owner));

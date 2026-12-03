@@ -391,4 +391,73 @@ mod tests {
         );
         assert!(cache.hidden(child, Offset::ZERO, cull).is_some());
     }
+
+    #[test]
+    fn a_reach_is_hidden_by_a_clip_only_when_it_is_bounded_and_clear_of_it() {
+        let ink = Reach::Within(rect(0.0, 0.0, 10.0, 10.0));
+        let far = Cull::Open.clipped_to(rect(0.0, 11.5, 10.0, 20.0));
+        let touching = Cull::Open.clipped_to(rect(0.0, 10.5, 10.0, 20.0));
+        for (reach, cull, hidden) in [
+            (ink, Cull::Open, false),
+            (ink, far, true),
+            (ink, touching, false),
+            (ink, Cull::Shut, true),
+            (Reach::Nothing, Cull::Open, false),
+            (Reach::Nothing, far, true),
+            (Reach::Unbounded, far, false),
+            (Reach::Unbounded, Cull::Shut, false),
+            (Reach::Pinned, far, false),
+            (Reach::Pinned, Cull::Shut, false),
+        ] {
+            assert_eq!(reach.hidden_by(cull), hidden, "{reach:?} under {cull:?}");
+        }
+    }
+
+    #[test]
+    fn ink_or_a_clip_that_is_not_finite_bounds_nothing() {
+        let endless = Rect::from_min_max(Point::new(0.0, 0.0), Point::new(f64::INFINITY, 10.0));
+        assert_eq!(
+            Reach::of_run(Some(DamageExtent::Bounded {
+                rect: endless,
+                spread: 0.0,
+            })),
+            Reach::Unbounded,
+        );
+        assert_eq!(
+            Reach::of_run(Some(DamageExtent::Bounded {
+                rect: rect(0.0, 0.0, 10.0, 10.0),
+                spread: 2.0,
+            })),
+            Reach::Within(rect(-2.0, -2.0, 12.0, 12.0)),
+        );
+        assert_eq!(Reach::of_run(None), Reach::Nothing);
+        let clip = |rect: Rect<f64>| {
+            ScopeReach::of(
+                &FragmentScope::Clip(PaintClip::Rect {
+                    rect,
+                    behavior: Clip::HardEdge,
+                }),
+                Offset::new(0.0, 5.0),
+            )
+        };
+        assert_eq!(clip(endless), ScopeReach::Through);
+        assert_eq!(
+            clip(rect(0.0, 0.0, 10.0, 10.0)),
+            ScopeReach::Clipped(rect(0.0, 5.0, 10.0, 15.0)),
+        );
+    }
+
+    #[test]
+    fn a_reach_is_kept_up_to_the_limit_and_nothing_is_kept_as_nothing() {
+        let child = RenderId::new_gen(1, Generation::FIRST);
+        let far = Cull::Open.clipped_to(rect(-10.0, -10.0, -5.0, -5.0));
+        let mut cache = ReachCache::default();
+        let at_limit = Reach::Within(rect(0.0, 0.0, 10.0, KEPT_LIMIT));
+        cache.keep(child, Offset::ZERO, at_limit);
+        assert!(cache.hidden(child, Offset::ZERO, far).is_some());
+        assert_eq!(
+            cache.keep(child, Offset::new(3.0, 4.0), Reach::Nothing),
+            Reach::Nothing
+        );
+    }
 }

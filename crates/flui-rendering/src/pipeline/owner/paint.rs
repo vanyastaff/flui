@@ -1087,16 +1087,18 @@ impl PipelineOwner {
                         // node's open run on both paths, so its chunks do
                         // not depend on which one was taken.
                         let mark = (leaves_out && cull != Cull::Open).then(|| composer.mark());
-                        if leaves_out {
-                            let hidden = (mark.is_some() && !child_node.owes_paint_work())
-                                .then(|| composer.work.reach.hidden(child_id, child_origin, cull))
-                                .flatten();
-                            if let Some(hidden) = hidden {
-                                reach.add(hidden);
-                                continue;
-                            }
-                            composer.work.reach.forget(child_id);
+                        if mark.is_some()
+                            && !child_node.owes_paint_work()
+                            && let Some(hidden) =
+                                composer.work.reach.hidden(child_id, child_origin, cull)
+                        {
+                            reach.add(hidden);
+                            continue;
                         }
+                        // Forgotten under every parent: a reach kept while the
+                        // parent had several children is not the reach of a
+                        // paint made while the child was its only one.
+                        composer.work.reach.forget(child_id);
                         // Inline children paint in the parent's layer space,
                         // origin baked in, into pictures of their own.
                         let painted = self.paint_subtree(

@@ -127,6 +127,15 @@ fn paint_matrix() {
         ("paint_reach::a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip", crate::paint_reach::a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip),
         ("paint_reach::a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides", crate::paint_reach::a_scroll_brings_in_what_was_left_out_and_leaves_out_what_it_hides),
         ("paint_reach::a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint", crate::paint_reach::a_child_a_clip_hides_is_left_out_of_the_scene_and_of_the_next_paint),
+        ("paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another", crate::paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another),
+        ("paint_reach::a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it", crate::paint_reach::a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it),
+        ("paint_reach::a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child", crate::paint_reach::a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child),
+        ("paint_reach::only_a_parent_of_several_children_leaves_one_out", crate::paint_reach::only_a_parent_of_several_children_leaves_one_out),
+        ("paint_reach::a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out", crate::paint_reach::a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out),
+        ("paint_reach::a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped", crate::paint_reach::a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped),
+        ("paint_reach::a_clipped_subtree_reaches_as_far_as_its_clip", crate::paint_reach::a_clipped_subtree_reaches_as_far_as_its_clip),
+        ("paint_reach::a_clip_hides_only_what_is_painted_inside_it", crate::paint_reach::a_clip_hides_only_what_is_painted_inside_it),
+        ("paint_reach::a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing", crate::paint_reach::a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing),
     ];
     for &(name, case) in cases {
         if let Err(payload) = std::panic::catch_unwind(case) {
