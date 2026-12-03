@@ -2455,11 +2455,13 @@ remainder of a nested scrollable's user scroll marks its position as scrolling, 
 direction (`take_remainder` in `scroll_owner.rs`); the settle the sequence owes it leaves an idle
 fling controller alone, so the activity runs on into the settle's run, and ends it when no run
 follows (`end_activity_at_rest`, which a drag's and a hold's end call too, before they resume a
-panic). A key's or a move's step that starts no run ends its activity after the frame in the
-owner (`end_pulse_at_rest`), before it resumes a panic. Every activity write and every stop of
-the fling controller runs contained, and the start of a release's run contains the snap policy,
-the physics, the simulation's first sample and the `Drop` of a simulation a takeover left
-unused, so a panic in one comes to rest (or, for a listener, leaves the run going) and is resumed
+panic). A key's, a wheel pulse's or a move's step that starts no run ends its activity after the
+frame in the owner (`end_pulse_at_rest`, `ScrollActivity::end_after_frame`), unless a run of the
+fling controller started before that end, and the owner reads the scrollable's post-frame
+capability from `OwnerEnv`, its one copy; it schedules the end before it resumes a panic. Every
+activity write and every stop of the fling controller runs contained, and the start of a
+release's run contains the snap policy, the physics, the simulation's first sample and the
+`Drop` of a simulation a takeover left unused, so a panic in one comes to rest (or, for a listener, leaves the run going) and is resumed
 after the activity ends. So a floating header above a nested list returns and snaps on a scroll
 the list hands on at its start. The gallery page is
 `examples/gallery/src/pages/widgets/scroll/sliver_floating_header.rs`
@@ -2506,7 +2508,9 @@ outer view a run, a snap policy that takes it over with a jump, a trackpad's mom
 `a_spring_after_a_lift_at_rest_keeps_the_users_direction` (the view's own drag, the run rebuilt
 for new extents, a nested remainder),
 `a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction` (the catch and lift, a
-listener that panics on the spring's rising edge, an owner replaced under the spring) and
+listener that panics on the spring's rising edge, an owner replaced under the spring),
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows` (a key and a
+wheel pulse, each alone and with a run started from a post-frame callback ahead of its end) and
 `a_floating_header_follows_only_the_scroll_view_it_is_in` (a keyed header moved to a viewport no
 scrollable drives and back); the retirement cases of `a_release_taken_over_by_reentrant_code_still_ends_its_sequence`
 in `nested_scroll.rs` (a physics, a rising-edge listener and a direction listener that take the
@@ -2516,16 +2520,14 @@ release over, with a simulation whose `Drop` panics), and the harness row
 floating persistent headers); the unit test
 `exhausted_snap_epochs_never_reissue_a_command` moved to `snap_trigger.rs`.
 
-Checks, plain cargo with `--locked`, one at a time: `cargo fmt --all`; `cargo clippy --locked
---all-targets -- -D warnings` for `-p flui-objects`, `-p flui-widgets` and `-p flui-gallery`, and
-`cargo clippy --locked -p flui --no-default-features --test facade_it -- -D warnings`, all clean;
-`cargo test --locked --no-fail-fast -p flui-objects`: lib 16, `render_object_harness` 58 (1
-ignored, as on `main`), doc 19 and 2 compile-fail, all passed; `cargo test --locked --no-fail-fast -p
-flui-widgets`: lib 35, `image` 2, `nested_scroll_ui` 1, `perf` 26, `routable_ui` 1, `widgets_it`
-290, doc 73 (27 ignored) and 3 compile-fail (1 ignored), all passed, at the head that fixes the
-second review read; `cargo test --locked -p flui-gallery`: `gallery_it` 16 passed, at the head
-that fixes the first review read; `bash tools/prose-check.sh` against the merge base with
-`origin/main` prints nothing.
+Checks, plain cargo with `--locked`, one at a time, after `origin/main` at `84ecb23e` was merged:
+`cargo fmt --all`; `cargo clippy --locked --all-targets -- -D warnings` for `-p flui-objects`,
+`-p flui-widgets` and `-p flui-gallery`, all clean; `cargo test --locked --no-fail-fast -p
+flui-objects`: lib 16, `render_object_harness` 62 (1 ignored, as on `main`), doc 20 and 2
+compile-fail, all passed; `cargo test --locked --no-fail-fast -p flui-widgets`: lib 35, `image`
+2, `nested_scroll_ui` 1, `perf` 30, `routable_ui` 1, `widgets_it` 299, doc 73 (27 ignored) and 3
+compile-fail (1 ignored), all passed; `cargo test --locked --no-fail-fast -p flui-gallery`:
+`gallery_it` 16 passed; `bash tools/prose-check.sh origin/main` prints nothing.
 
 Mutation, by hand (cargo-gamma is not installed here), each mutant built and run alone. In
 `flui-objects`, 48 mutants of the changed lines of `child_sized_header.rs` (the floating header's
@@ -2590,6 +2592,15 @@ edges, and the trigger keeping its listener or its position when the header leav
 scrollable. A scroll view that gets another owner under a spring keeps the recorded direction:
 an owner that starts with a direction of its own (tried by recording one in `ScrollOwner::new`)
 fails `a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`.
+
+One deferred end and one post-frame capability, by hand against `widgets_it`: the run check
+taken out of `ScrollActivity::end_after_frame` fails
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`, and so does the
+key's end of the earlier form, which had no run check; the capability left unset in
+`did_change_dependencies` fails `an_activity_listener_that_panics_leaves_the_step_taken`,
+`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends` and
+`a_scroll_view_whose_controller_is_replaced_mid_scroll_is_heard_to_end`, since every reader of it
+reads `OwnerEnv`.
 
 Gaps: the RC10 entry "A sliver under a pinned header in a main-axis group publishes the part
 the header covers" gained the floating header, which paints past its layout extent the same way
