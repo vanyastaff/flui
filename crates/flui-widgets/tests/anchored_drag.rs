@@ -965,7 +965,11 @@ pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
 
 /// The offset's listenable hears every move as it happens: each step of a
 /// drag before any frame, and a programmatic move of a drag no longer shown.
+///
+/// Stays on the host: a step of the scenario tester runs a frame, so it cannot show that a move
+/// is heard before one.
 pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
+    let vsync = Vsync::new();
     let anchors = controller(three());
     let heard = Rc::new(Cell::new(0_u32));
     let _listening = {
@@ -974,17 +978,15 @@ pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
             .offset_listenable()
             .listen(Rc::new(move || heard.set(heard.get() + 1)))
     };
-    let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
-    let finger = HeldPointer::touch();
-    finger.press(&mut t, LogicalPoint::new(100.0, 150.0));
-    t.pump_for(Duration::from_millis(16));
-    finger.move_to(&mut t, LogicalPoint::new(130.0, 150.0));
+    let mut laid = mount(drag_view(&anchors, Axis::Horizontal), &vsync);
+    laid.dispatch_pointer_down(100.0, 150.0);
+    laid.dispatch_pointer_move_after(130.0, 150.0, Duration::from_millis(16));
     let claimed = heard.get();
     for step in 1..=5 {
-        t.pump_for(Duration::from_millis(16));
-        finger.move_to(
-            &mut t,
-            LogicalPoint::new(130.0 + f64::from(step) * 10.0, 150.0),
+        laid.dispatch_pointer_move_after(
+            130.0 + f64::from(step) * 10.0,
+            150.0,
+            Duration::from_millis(16),
         );
         assert_eq!(
             heard.get(),
@@ -992,13 +994,9 @@ pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
             "each step of the drag is heard as it moves, before a frame"
         );
     }
-    finger.release(&mut t);
-    t.settle();
-    t.replace_root(framed(
-        SIDE + controls_width(),
-        SIDE,
-        SizedBox::new(300.0, 300.0),
-    ));
+    laid.dispatch_pointer_up(180.0, 150.0);
+    settle(&mut laid);
+    laid.pump_widget(VsyncScope::new(vsync, SizedBox::new(300.0, 300.0)));
     let before = heard.get();
     anchors.jump_to(Stop::Far).expect("an anchor");
     assert_eq!(
