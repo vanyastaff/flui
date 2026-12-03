@@ -18,9 +18,11 @@
 //!   reaches. The rest are estimated at the mean of the band's answers, the scroll extent is
 //!   provisional until every item is asked, and an answer above the first visible item that
 //!   differs from its estimate is returned as a scroll-offset correction, so the visible items
-//!   keep their place. The band spans at most a thousand items from the first visible item
-//!   with an extent, so a run of zero extents builds a bounded window and the rows after it
-//!   are still built.
+//!   keep their place. The band spans at most a thousand items that take room, counted from
+//!   the first visible item, and one walk asks at most a thousand answers it did not hold.
+//!
+//! An item whose answer is zero takes no room, so it is never built: a run of zero extents of
+//! any length, wherever it lies, leaves the visible rows past it built.
 //!
 //! # Every writer of the offset index
 //!
@@ -28,17 +30,22 @@
 //!   last told [`set_item_count`](RenderSliverVariedExtentList::set_item_count), the count's
 //!   one source. An index whose builder answers no child truncates the count there, and the
 //!   count the element reports next is the truth.
-//! - **An answer** is stored with `set_measured` the first time the walk reaches its index (or
-//!   the eager pass asks it), against the first item visible at that layout's scroll offset.
+//! - **An answer the walk asks** is stored with `set_measured` the first time the walk reaches
+//!   its index, against the first item visible at that layout's scroll offset.
 //! - **The adaptive estimate** re-hints only the items not yet asked, in a layout that asked
-//!   something; an invalidation that asks every item again sets it to the mean of the answers,
+//!   something; a layout that leaves every item answered sets it to the mean of every answer,
 //!   for the items a larger count adds.
-//! - **An invalidation** (a delegate whose `should_relayout` answers true, one of another type,
-//!   or new dimensions while the delegate reads them) marks the answers stale. The next layout
-//!   forgets them, asks every item again when the count is at most the eager limit, and
-//!   returns the change that made to the offset of the item visible at its scroll offset alone,
-//!   as the correction of a pass that does nothing else, so that item keeps its place across a
-//!   resize; a layout whose scroll offset is the list's start owes none.
+//! - **A change of answers** is the [`AnswerSettlement`]'s: an invalidation (a delegate whose
+//!   `should_relayout` answers true, one of another type, or new dimensions while the delegate
+//!   reads them) marks the answers stale, and the next layout forgets them at its own scroll
+//!   offset; that and the eager pass record the point the viewport shows before the first
+//!   answer moves and return how far the answers moved it, alone, as the correction of a pass
+//!   that does nothing else. Its module documentation states the rules for a refusal, a panic,
+//!   a list not yet shown and a viewport that has not applied the correction.
+//!
+//! A pinned row outside the band adds no stored answer: one the index holds none for is asked
+//! once and its answer kept by the settlement beside the index, since a pin moves no offset
+//! (ADR-0265 §2), and a band that reaches it later stores that answer without asking again.
 //!
 //! Extents known only by laying an item out are `RenderSliverList`'s.
 
@@ -60,18 +67,18 @@ use flui_rendering::{
     virtualization::Virtualizer,
 };
 
+use super::answer_settlement::{AnswerSettlement, Settled};
 use super::item_extent::{ItemExtentDelegate, ItemExtentDimensions};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::virtualized_band::{
-    AuthoredExtents, BandExtents, constraints_to_scroll_window, stored_extent,
-    walk_virtualizer_band,
+    AuthoredExtents, BandExtents, constraints_to_scroll_window, walk_virtualizer_band,
 };
 use crate::shown::{PartsBuilder, SliverParts};
 
 /// The extent an item not yet asked is estimated at before the band has an answer to adapt
-/// to, in logical pixels. The walk replaces it with the mean of the band's answers in the
-/// first layout, so it decides only how many items that layout's first query covers.
+/// to, in logical pixels. The first layout replaces it with the mean of its answers, so it
+/// decides only how many items that layout's first query covers.
 const FIRST_ESTIMATE: f64 = 50.0;
 
 /// A request-strategy lazy list whose items take the extent a delegate gives each of them
@@ -126,9 +133,9 @@ pub struct RenderSliverVariedExtentList {
     logical_to_slot: BTreeMap<usize, usize>,
     /// The walk's anchor correction not yet returned to the viewport.
     pending_correction: f64,
-    /// Whether the stored answers belong to a delegate or dimensions since replaced. The next
-    /// layout forgets them at its own scroll offset.
-    answers_stale: bool,
+    /// What a change of answers owes the viewport: stale answers, whether a layout has shown
+    /// the list, and a correction not yet seen applied.
+    settlement: AnswerSettlement,
 
     /// The children the last layout positioned in the band, shown, and the pinned residents it
     /// laid out outside it, announced. Paint, hit testing and the semantics visit read it.
@@ -158,7 +165,7 @@ impl RenderSliverVariedExtentList {
             virtualizer: Virtualizer::new(item_count, FIRST_ESTIMATE),
             logical_to_slot: BTreeMap::new(),
             pending_correction: 0.0,
-            answers_stale: false,
+            settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
             placement: PlacementTrack::default(),
@@ -201,7 +208,7 @@ impl RenderSliverVariedExtentList {
         // The old delegate's `Drop` is user code: it runs once the list's state is committed.
         let old = std::mem::replace(&mut self.delegate, delegate);
         let impact = if replaced {
-            self.answers_stale = true;
+            self.settlement.invalidate();
             flui_rendering::RenderUpdateImpact::LAYOUT
         } else {
             flui_rendering::RenderUpdateImpact::NONE
@@ -239,7 +246,9 @@ impl RenderSliverVariedExtentList {
     }
 
     /// Updates the known item count, which the next layout's walk hands the offset index. The
-    /// answers of the items that stay are kept; an item added is asked when a layout reaches it.
+    /// answers of the items that stay are kept; an item added is asked in the next layout when
+    /// the count is at most the eager limit, and when a layout reaches it otherwise. An item a
+    /// smaller count removed is asked again when a larger one adds it back.
     pub fn set_item_count(&mut self, count: usize) -> flui_rendering::RenderUpdateImpact {
         if self.item_count == count {
             return flui_rendering::RenderUpdateImpact::NONE;
@@ -258,8 +267,8 @@ impl RenderSliverVariedExtentList {
     }
 
     /// The logical indices of pinned residents outside the band. Each is laid out after the
-    /// band at its stored extent and offset (its estimate when it was never asked, since a
-    /// pinned item is not asked for), adds nothing to the geometry or the anchor, and is
+    /// band at its offset and its answer (one the index holds, or one asked once and kept
+    /// beside the index), adds nothing to the geometry or the anchor, and is
     /// announced: semantics keeps it, and paint and hit testing do not reach it.
     pub fn set_pinned_indices(
         &mut self,
@@ -277,15 +286,15 @@ impl RenderSliverVariedExtentList {
         };
         if previous != dimensions {
             if self.delegate.depends_on_dimensions() {
-                self.answers_stale = true;
+                self.settlement.invalidate();
             }
             self.dimensions = Some(dimensions);
         }
     }
 
-    /// Forgets stale answers at this layout's scroll offset and returns the change that made
-    /// to the offset of the first item visible there alone, or walks the band, shows every
-    /// child it positions and announces the pinned residents it lays out outside the band.
+    /// Readies the answers through the settlement and returns the correction it owes alone, or
+    /// walks the band, shows every child it positions and announces the pinned residents it
+    /// lays out outside the band.
     fn lay_out(
         &mut self,
         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
@@ -295,18 +304,25 @@ impl RenderSliverVariedExtentList {
         let dimensions = ItemExtentDimensions::of(&constraints);
         self.adopt_dimensions(dimensions);
         let delegate = Rc::clone(&self.delegate);
-        let authored = AuthoredExtents::new(&*delegate, dimensions);
-        if std::mem::take(&mut self.answers_stale) {
-            self.virtualizer.set_count(self.item_count);
-            let window = constraints_to_scroll_window(&constraints);
-            let correction = authored.ask_again(&mut self.virtualizer, &window)?;
-            if correction != 0.0 {
-                return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
-            }
-        }
+        self.virtualizer.set_count(self.item_count);
+        let window = constraints_to_scroll_window(&constraints);
+        let owed =
+            match self
+                .settlement
+                .prepare(&mut self.virtualizer, &*delegate, dimensions, &window)?
+            {
+                Settled::Alone(correction) => {
+                    return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
+                }
+                Settled::Walk { owed } => owed,
+            };
 
         let mut requested = false;
-        let extents = BandExtents::Authored(authored);
+        let extents = BandExtents::Authored(AuthoredExtents::new(
+            &*delegate,
+            dimensions,
+            self.settlement.held(),
+        ));
         let (geometry, cache_first, cache_last) = walk_virtualizer_band(
             &mut self.virtualizer,
             &mut self.logical_to_slot,
@@ -325,6 +341,12 @@ impl RenderSliverVariedExtentList {
             },
             &mut self.placed,
         )?;
+        let geometry = if owed == 0.0 {
+            geometry
+        } else {
+            let walked = geometry.scroll_offset_correction.unwrap_or(0.0);
+            geometry.with_scroll_offset_correction(walked + owed)
+        };
         if self.placement.is_active() {
             let settled = !requested && geometry.scroll_offset_correction.is_none();
             self.placement
@@ -338,13 +360,22 @@ impl RenderSliverVariedExtentList {
         for child in &self.placed {
             pass.show(child.slot, None);
         }
+        let outside_band = self
+            .pinned
+            .indices()
+            .iter()
+            .copied()
+            .filter(|index| !(cache_first..cache_last).contains(index));
+        self.settlement
+            .ask_pinned(&self.virtualizer, &*delegate, &dimensions, outside_band)?;
         let item_count = self.item_count;
         let virtualizer = &self.virtualizer;
+        let settlement = &self.settlement;
         self.pinned
             .lay_out(cache_first..cache_last, ctx, &mut pass, |index| {
                 (index < item_count).then(|| {
                     let layout_offset = virtualizer.offset_of(index);
-                    let extent = stored_extent(virtualizer, index);
+                    let extent = settlement.pinned_extent(virtualizer, index);
                     PinnedPlace {
                         constraints: constraints.as_box_constraints(extent, extent, None),
                         layout_offset,
@@ -358,6 +389,7 @@ impl RenderSliverVariedExtentList {
                 })
             })?;
         ctx.emit_retain_band(cache_first, cache_last);
+        self.settlement.walked();
         Ok((geometry, pass))
     }
 }

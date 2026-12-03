@@ -907,13 +907,15 @@ take, and only a builder the probe finds endless hands over `usize::MAX`.
 
 `EAGER_EXTENT_LIMIT` is a budget of delegate calls in one layout, held by the
 `flui-widgets` perf scenario `varied_extent_list_eager_layout`; it is not
-`MAX_UNBOUNDED_WINDOW_CHILDREN`, which bounds a window whose end is unbounded. An
-authored band spans at most `UNBOUNDED_SENTINEL_WINDOW` items: an authored
-extent is known before its child is built, so a run of zero extents would
-otherwise cover every item without covering the viewport. The band keeps the
-first visible item with an extent and the thousand from it, so a run of zero
-extents longer than the limit never takes the band from the visible rows after
-it; what the limit cuts is the rest of the cache window.
+`MAX_UNBOUNDED_WINDOW_CHILDREN`, which bounds a window whose end is unbounded.
+An item whose answer is zero takes no room, so the walk never builds it. An
+authored band spans at most `AUTHORED_BAND_LIMIT` items that take room, counted
+from the first visible item, and one walk asks at most that many answers it did
+not hold: an authored extent is known before its child is built, so a run of
+zero extents would otherwise cover every item without covering the viewport.
+The walk steps over a run of answered zero extents with one query, so a run of
+any length below or above visible rows never takes the band from them; what the
+limit cuts is the rest of the cache window.
 
 The list owns its `Virtualizer`, and each writer of it has one rule:
 
@@ -921,22 +923,26 @@ The list owns its `Virtualizer`, and each writer of it has one rule:
   element last told `set_item_count`, the count's one source; an index whose
   builder answers `ChildLayout::NoChild` truncates the count there, and the
   count the element reports next is the truth;
-- an answer is stored the first time the walk or the eager pass reaches its
-  index, against the first item visible at that layout's scroll offset; an
-  index that holds no answer yet has shown nothing at its estimates, so its
-  first eager pass keeps the scroll offset instead;
+- an answer the walk asks is stored the first time the walk reaches its index,
+  against the first item visible at that layout's scroll offset;
 - the adaptive estimate re-hints only the items not yet asked, in a pass that
-  asked something, and an invalidation that asks every item again sets it to
-  the mean of the answers;
-- an invalidation (a delegate of another type or whose `should_relayout`
-  answers true, or new dimensions while `depends_on_dimensions` answers true)
-  marks the answers stale. The next layout finds the item visible at its own
-  scroll offset, calls `invalidate_from(0)`, asks every item again when the
-  count is within the eager limit, and returns the move this made to that
-  item's offset alone, as the correction of a pass that does nothing else. The
-  item the viewport shows keeps its place across a resize, and a jump made in
-  the same frame is charged to the item at the jump's offset, never to one an
-  earlier layout showed.
+  asked something, and a pass that leaves every item answered sets it to the
+  mean of every answer, for the items a larger count adds;
+- a change of answers is owned by the list's `AnswerSettlement`
+  (`sliver/answer_settlement.rs`): an invalidation (a delegate of another type
+  or whose `should_relayout` answers true, or new dimensions while
+  `depends_on_dimensions` answers true) marks the answers stale, and the next
+  layout calls `invalidate_from(0)` at its own scroll offset; that and the
+  eager pass, which asks every item not yet answered when the count is within
+  the eager limit, record before the first answer moves the point the viewport
+  shows (the first visible item's leading edge, the list's end when the
+  viewport is past it, nothing at the list's start or before a layout has shown
+  the list). The correction is how far the answers moved that point, returned
+  alone as the geometry of a pass that does nothing else, and owed until a
+  layout at another offset shows it applied. A change that a refused answer, a
+  panicking delegate or a stopped viewport pass interrupts keeps what it
+  recorded and is finished by the next layout at the same offset, and a jump
+  made in the frame of a change shows what the jump's offset holds.
 
 A delegate the list holds already, handed on through the shared `Rc`, is no
 change and is not asked `should_relayout`.
@@ -953,9 +959,10 @@ they keep `layout_box_child`.
 indices of its pinned residents outside the retained band
 (`set_pinned_indices`); after the band, the sliver lays every such attached
 child out under the band's child constraints, at the place the band would give
-it: the virtualizer's offset (at its stored extent, or its estimate when a
-pinned item of the varied-extent list was never asked, since a pinned item is
-not asked for), `index × item_extent`, the tile layout's cell, or
+it: the virtualizer's offset (`RenderSliverList` at the extent its index
+holds; the varied-extent list at its answer, asked once for a row the index
+holds none for and kept beside it, since a pin moves no offset),
+`index × item_extent`, the tile layout's cell, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.
 

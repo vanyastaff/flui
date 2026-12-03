@@ -16796,6 +16796,10 @@ fn family_varied_extent() {
                 varied_extent::harness_varied_extent_list_asks_only_the_items_a_count_change_adds,
             ),
             (
+                "varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change",
+                varied_extent::harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change,
+            ),
+            (
                 "sliver_list_records_each_child_at_its_own_extent",
                 varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
             ),

@@ -36,7 +36,9 @@ pub const EAGER_EXTENT_LIMIT: usize = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ItemExtentDimensions {
-    /// The viewport's extent along the scroll axis.
+    /// The viewport's extent along the scroll axis. Infinite in a shrink-wrapping viewport
+    /// whose main axis is unbounded, where a delegate that reads it still answers a finite
+    /// extent: an infinite answer fails the layout.
     pub viewport_main_axis_extent: f64,
     /// The sliver's extent across the scroll axis.
     pub cross_axis_extent: f64,
@@ -58,7 +60,8 @@ impl ItemExtentDimensions {
 /// The list asks [`extent`](Self::extent) for an index below its item count only, and at most
 /// once per item between two invalidations: a new delegate for which
 /// [`should_relayout`](Self::should_relayout) answers true (or one of another type), or new
-/// dimensions while [`depends_on_dimensions`](Self::depends_on_dimensions) answers true.
+/// dimensions while [`depends_on_dimensions`](Self::depends_on_dimensions) answers true. An
+/// item a smaller count removes is asked again when a larger count adds it back.
 ///
 /// An answer must be finite and not negative. Any other answer fails the layout with a
 /// contract violation, and the index and the answer go to a `tracing` error event.

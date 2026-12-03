@@ -2420,14 +2420,15 @@ the delegate for an index the offset index holds no answer for, refuses an answe
 finite or is negative, stores it with `set_measured` and lays the resident out tight on the main
 axis at the stored extent. Both lists read an item's extent back with
 `Virtualizer::extent_of` (`stored_extent`, which replaces `item_extent_from_virtualizer` and its
-difference of two offsets). A count up to `EAGER_EXTENT_LIMIT` (10,000) asks every item not yet
-answered before the band is queried, against the first item visible at that layout's scroll
-offset, or with no anchor while the index holds no answer, so a list mounted at an offset lands
-there. An authored band spans at most `UNBOUNDED_SENTINEL_WINDOW` (1,000) items: `BandCut` keeps
-the first visible item with an extent and the thousand from it, in the first query and in each
-re-query, so a run of zero extents longer than the limit never takes the band from the visible
-rows after it. An authored pass re-hints the unasked items with the band's mean only when it
-asked something.
+difference of two offsets). An item whose answer is zero takes no room, so the walk never
+builds it and steps over a run of answered zero extents with one query; an authored band spans at
+most `AUTHORED_BAND_LIMIT` (`UNBOUNDED_SENTINEL_WINDOW`) items that take room, counted by
+`BandCut` from the first visible item in the first query and in each re-query, and one walk asks
+at most that many answers it did not hold, so a run of zero extents of any length, at the top,
+below visible rows or above the window, never takes the band from the visible rows past it. An
+authored pass re-hints the unasked items with the band's mean only when it asked something, and
+a pass that leaves every item answered sets the estimate to the mean of every answer
+(`estimate_at_the_mean_of_every_answer`).
 `crates/flui-objects/src/sliver/item_extent.rs` holds `ItemExtentDelegate` (`extent`,
 `depends_on_dimensions`, `should_relayout`), `ItemExtentDimensions` (the viewport's main-axis
 extent and the cross-axis extent, no scroll offset) and `EAGER_EXTENT_LIMIT`.
@@ -2435,11 +2436,19 @@ extent and the cross-axis extent, no scroll offset) and `EAGER_EXTENT_LIMIT`.
 pinned children announced and `set_placement`, and marks its answers stale when a delegate of
 another type, or one whose `should_relayout` answers true, replaces its delegate, or when the
 dimensions change while the delegate reads them; `set_delegate` returns at once for the delegate
-it holds. The next layout finds the item visible at its own scroll offset, forgets the answers,
-asks every item again within the eager limit (`AuthoredExtents::ask_again`) and returns the move
-that made to that item's offset alone, as the correction of a pass that does nothing else, so a
-jump made in the same frame lands where it was aimed. `item_offset` gives a row's offset from the
-index.
+it holds. One `AnswerSettlement` (`answer_settlement.rs`) owns what a change of answers leaves
+between layouts: the stale mark, whether a layout has shown the list, the point the viewport
+showed when a change began (the first visible item's leading edge, the list's end past it,
+nothing at the start), and a correction returned and not yet seen applied. The next layout
+forgets stale answers at its own scroll offset, asks every item not yet answered within the eager
+limit, and returns how far that moved the recorded point, alone, as the correction of a pass that
+does nothing else; a layout at the same offset returns it again on its walked geometry until the
+viewport moves, and a change a refusal, a panic or a stopped viewport pass interrupts keeps its
+point for the next layout at that offset. Before a layout has shown the list nothing is owed, so
+a list mounted at an offset lands there after a failed first layout too. A pinned row outside
+the band whose answer the index does not hold is asked once and its answer kept by the
+settlement beside the index; a band that reaches it stores that answer. `item_offset` gives a
+row's offset from the index.
 `crates/flui-view/src/element/sliver_varied_extent_list.rs` holds its `LazyMultiBoxRender`
 block, whose configuration is the shared delegate, and the alias `SliverVariedExtentList` with
 `new`; `crates/flui-widgets/src/scroll/sliver_varied_extent_list.rs` holds the view
@@ -2477,16 +2486,21 @@ Decisions the spec left open: `BandExtents` is a private enum of the two sources
 `MeasuredExtents` and an `AuthoredExtents` behind a trait, since the walk is its one caller and
 the measured source holds no state; `RenderSliverVariedExtentList::new(delegate, item_count)`,
 with the delegate as an `Rc<dyn ItemExtentDelegate>`, is the one constructor, since the lazy
-element hands the shared delegate on; the authored band is bounded by the thousand items an
-unbounded window takes from the first visible item with an extent, so rows so thin that a
-thousand do not cover the cache window leave the rest of it unbuilt; an invalidation's
-correction is computed at the scroll offset of the layout that forgets the answers and returned
-in a pass of its own, and every answer is charged to the item visible at the asking layout's
-scroll offset, so the walk no longer hands its anchor to the index (RC9's splice, which reads the
-stored anchor, adds that writer); a pinned item outside the band is not asked and is laid
-out at its stored extent, or its estimate when no layout asked it; an authored pass re-hints only
-when it asked, so a list scrolled back to rows it asked keeps its scroll extent, and an eager pass
-leaves its band's mean as the estimate of the items a larger count adds; an answer of -0.0 is
+element hands the shared delegate on; the authored band is bounded by the thousand items that
+take room an unbounded window takes, counted from the first visible item, so rows so thin that a
+thousand do not cover the cache window leave the rest of it unbuilt, and a zero-extent row is not
+built, since it takes no room (the zero-extents row asserted a thousand built rows before and
+asserts none now); a change of answers has one owner, `AnswerSettlement`, in place of a stale
+flag, an anchor chosen from the count of answers and a correction returned once, whose rules
+disagreed for a refusal, a panic, a first failed layout, an offset past the list's end and a
+stopped viewport pass; every answer the walk asks is charged to the item visible at the asking
+layout's scroll offset and the eager pass to no anchor, so the index's stored anchor is whatever
+the last asking `set_measured` passed, and RC9's splice takes its anchor from the layout (design.md,
+"The anchor a splice uses comes from the layout, not the index"); a pinned row outside the band
+is asked once and laid out at its answer, kept beside the index since a pin moves no offset; an
+authored pass re-hints only when it asked, so a list scrolled back to rows it asked keeps its
+scroll extent, and a pass that leaves every item answered sets the mean of every answer as the
+estimate of the items a larger count adds, whether or not it owed a correction; an answer of -0.0 is
 accepted; a refused answer is the contract violation the pipeline poisons the list with, not an
 error the frame returns, since the pipeline classifies it as structural, serves the last
 committed geometry and keeps the frame; the never-asks row records each index the delegate is
@@ -2498,7 +2512,8 @@ by the exact-extent row, PR #131393 by the once-per-item contract the counting-d
 
 Tests. Harness (`crates/flui-objects/tests/harness/varied_extent.rs`, the family
 `family_varied_extent`): `harness_varied_extent_list_places_items_at_the_sum_of_their_extents`
-(the four axis directions, and an answer read from the viewport's main-axis extent),
+(the four axis directions, an answer read from the viewport's main-axis extent, and the infinite
+extent a shrink-wrapping viewport hands over),
 `harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants`,
 `harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations` (a resize, a
 delegate that keeps the answers, one that replaces them, one of another type, the delegate the
@@ -2508,24 +2523,31 @@ list holds handed on again),
 `harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count` (and the count it holds
 is no change), `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent` (and a pinned
 item of this list and of `RenderSliverList` laid out and painted at its stored extent outside the
-band, as in it), `harness_varied_extent_list_refuses_a_non_finite_extent` (NaN, both
+band, as in it, and a pinned row of a list above the eager limit asked once after an invalidation
+and its answer stored when the band reaches it), `harness_varied_extent_list_refuses_a_non_finite_extent` (NaN, both
 infinities and -1, mounted and replacing a delegate, then lifted),
-`harness_varied_extent_list_of_zero_extents_builds_a_bounded_window` (exactly a thousand, in a
-viewport below and above the limit and in a shrink-wrapping one, and the visible rows after a run
-of 1,500 zero extents at the top and below such a run),
+`harness_varied_extent_list_of_zero_extents_builds_a_bounded_window` (no row built and a bounded
+number of answers asked, in a viewport below and above the limit and in a shrink-wrapping one,
+and the visible rows past runs of zero extents at the top, below visible rows, above the window
+and above the eager limit, none of the run built),
 `harness_varied_extent_list_with_an_endless_source_asks_only_its_window` (the band it retains,
 and answers that raise the estimate above the window),
 `harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero` (and a list whose
 delegate was replaced before its first layout),
 `harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked`,
 `harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers` (and after an
-invalidation that returned its correction alone),
+invalidation that returned its correction alone, non-uniform answers replaced at offset 0, and
+a list above the eager limit whose walk asks its last unanswered item),
 `harness_varied_extent_list_placement_slides_moved_children_into_place`,
 `harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation` (a new delegate
 and a shrink below the eager limit, each in the frame of a jump to the top),
 `harness_varied_extent_list_recovers_from_a_delegate_that_panics`,
 `harness_varied_extent_list_asks_only_the_items_a_count_change_adds` (20 grown to 30, 20,000
-shrunk to 100 from the top and from 4000 px, its first visible row kept in place), `harness_sliver_list_records_each_child_at_its_own_extent`. In `shown.rs` the shared row
+shrunk to 100 from the top and from 4000 px, its first visible row kept in place),
+`harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change` (a refused
+answer and a panicking delegate part-way through a change, a change past the list's end with a
+sliver after it, a correction owed across a viewport pass a failing sibling stopped, and a list
+mounted at an offset whose first layout panics), `harness_sliver_list_records_each_child_at_its_own_extent`. In `shown.rs` the shared row
 `harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints` and
 `harness_varied_extent_list_publishes_its_pinned_child_without_painting_it`; a row of
 `configuration.rs` with its `shown`, `exact` and `pending_correction` layout facts; the list,
@@ -2534,16 +2556,17 @@ over the scenario tester): `a_varied_extent_list_view_scrolls_to_an_exact_offset
 `a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild` (its list node's name, and a
 delegate of another type on a rebuild), `a_sliver_varied_extent_list_of_unknown_count_finds_its_end`
 (every one of the 30 probed rows asked once), `a_focusable_varied_extent_list_view_reaches_its_last_row`
-(rows of 60 px); the perf scenario above.
+(rows of 60 px), `a_focusable_varied_extent_list_mounted_twice_reaches_a_row_by_its_own_index`
+(one `ListView` value mounted in two viewports of different widths); the perf scenario above.
 
 `cargo fmt --all`, `cargo clippy --locked -p flui-objects -p flui-view -p flui-widgets -p
 flui-gallery --all-targets -- -D warnings` and `cargo clippy --locked -p flui
 --no-default-features --test facade_it -- -D warnings`: clean. `cargo test --locked
 --no-fail-fast -p flui-objects -p flui-view -p flui-widgets -p flui-gallery`, one crate at a time:
-`flui-objects` 16 unit, 58 harness (1 ignored), 20 and 2 doc tests passed; `flui-view` 39 unit,
+`flui-objects` 16 unit, 59 harness (1 ignored), 20 and 2 doc tests passed; `flui-view` 39 unit,
 1 `error_view_recovery`, 8 perf, 109 `view_it` and 25 and 16 doc tests passed; `flui-widgets` 35
-unit, 2 `image`, 1 nested-scroll, 27 perf, 1 routable, 280 `widgets_it` and 73 and 3 doc tests
-passed; `flui-gallery` 14 `gallery_it` passed. `FLUI_PERF_BASELINE=check` passes the new
+unit, 2 `image`, 1 nested-scroll, 27 perf, 1 routable, 284 `widgets_it` and 73 and 3 doc tests
+passed; `flui-gallery` 16 `gallery_it` passed. `FLUI_PERF_BASELINE=check` passes the new
 scenario. `tools/prose-check.sh` over the merge base prints nothing. Heli, nextest and cargo-gamma were
 not installed, so plain cargo ran and the changed lines were mutated by hand.
 
@@ -2569,21 +2592,43 @@ again by `update_render_object`). Removed on
 reading: `set_item_count`'s own `set_count` on the index, a second writer of the count, since the
 walk's `set_count` repeats the count before anything reads the index.
 
-The review's fixes were seen to fail with the fix reverted: the new rows ran against the reviewed
-head in a worktree of their own, where `…_lands_a_jump_made_in_the_frame_of_an_invalidation`
-(both cases, at 160,000 and 1,480 px), both new cases of `…_of_zero_extents_builds_a_bounded_window`
-and the same-`Rc` case of `…_asks_the_delegate_once_per_item_between_invalidations` fail; the
-focus test fails with the row offset put back to 50 px a row. Mutated and caught on the fixed
-code: `viewport_main_axis_extent` read from the cross axis; the pinned closure of either list
-taking the difference of two offsets (the `RenderSliverList` case first survived, since its
-reversed frame was mounted at 500 and corrected; it is now mounted at 0 and scrolled); the eager
-pass run only before the first answer; `ask_again` leaving the estimate, ignoring an index with no
-answer or returning no correction; the walk's eager pass anchored on the window with no answer
-held, or at item 0 when one is (caught by the shrink from 4000 px); the lead taken as the query's first item; the cut counted from the first item or keeping
-the whole covered range; the resident laid out at a vertical-only tight size; the `Rc::ptr_eq`
-short-circuit dropped; a replaced delegate or new dimensions not marking the answers stale;
-`item_offset` halved. `preceding_scroll_extent` in the focus's row offset is 0 for the one sliver
-a `ListView` viewport holds, so dropping it changes nothing a `ListView` can show.
+The review's fixes were seen to fail with the fix reverted: the new rows and cases ran against
+the head each review read, in a worktree of its own. At the first review's head
+`…_lands_a_jump_made_in_the_frame_of_an_invalidation` (both cases, at 160,000 and 1,480 px), the
+zero-extents cases and the same-`Rc` case of `…_asks_the_delegate_once_per_item_between_invalidations`
+fail, and the focus test fails with the row offset put back to 50 px a row. At the second
+review's head (35ee89eb), with each assertion made to report and go on so that every case is
+seen: every case of `…_keeps_the_point_it_shows_across_an_interrupted_change` but the scroll to
+3,000 (a refusal and a panic part-way land at 2,000 for 4,000, the shrunk count at 2,000 for
+2,800, past the end at 8,960 for 9,000 with the sliver after it moved 40 px, the stopped pass at
+2,000 for 6,000, the list mounted at 2,500 at 4,000); every zero-extents case (a thousand rows
+built, the visible rows past each run missing); the non-uniform answers at offset 0 and the
+windowed list's last answer in `…_estimates_unasked_items_at_the_mean_of_its_answers`; the
+pinned row after an invalidation above the eager limit (50 px for 150 and 170) and asked again
+when the band reaches it; the infinite band mean (the offset moved to 0); and
+`a_focusable_varied_extent_list_mounted_twice_reaches_a_row_by_its_own_index`. The shrink-wrap
+case of `…_places_items_at_the_sum_of_their_extents` pins a documented fact and passes there.
+
+Mutated by hand and caught on the fixed code: `viewport_main_axis_extent` read from the cross
+axis; the pinned closure of either list taking the difference of two offsets; the resident laid
+out at a vertical-only tight size; the `Rc::ptr_eq` short-circuit dropped; a replaced delegate or
+new dimensions not marking the answers stale; `item_offset` halved; in `AnswerSettlement`, an
+owed correction not offered again at its offset, a change begun while one is owed measured at
+the viewport's offset, the list's end not recorded past it, a count that shrank below the
+recorded item read as no move, a change at another offset charged, a list not yet shown charged,
+the shown mark never set, the held pinned answers not forgotten with the index's or asked again
+for a row the index holds, and the owed correction not added to a walked geometry; in the walk, a
+zero row counted as taking room, built, or its resident skipped, the band's asks unbounded, the
+band's mean not checked for a finite value, the cut counted from the cache's first item, and the
+mean of every answer set while items are unanswered. Survivors, each shown to change nothing a
+test can see: `moves` without its rounding check (a correction smaller than half an ulp of the
+offset, which no layout at test-scale offsets produces); the held pinned answers kept for rows no
+longer pinned (they bound the cache; each held answer is the current delegate's, so the walk
+stores the same value it would ask); the jumps over a run of answered zero extents in
+`next_taking_room` and `previous_taking_room` replaced by steps of one (the same items, at a cost
+in the run's length); `offset <= 0.0` and `start <= 0.0` made strict (item 0 lies at offset 0, so
+both branches give the same answer). `preceding_scroll_extent` in the focus's row offset is 0 for
+the one sliver a `ListView` viewport holds, so dropping it changes nothing a `ListView` can show.
 
 `perf_the_application_starts_to_its_home_screen` (`tests/perf.rs`, baseline
 `perf/baseline/app_start.toml`): the acceptance application's focusable `ListView::builder`

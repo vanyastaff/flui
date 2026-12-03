@@ -23,9 +23,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use super::item_extent::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, asked_extent,
-};
+use super::item_extent::{ItemExtentDelegate, ItemExtentDimensions, asked_extent};
 use super::placement::Placed;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
@@ -175,25 +173,33 @@ pub(super) enum BandExtents<'a> {
 pub(super) struct AuthoredExtents<'a> {
     delegate: &'a dyn ItemExtentDelegate,
     dimensions: ItemExtentDimensions,
-    /// How many answers this layout asked.
+    /// Answers asked earlier under the same delegate and dimensions that the
+    /// index does not hold (a pinned row's outside the band), by index: one
+    /// the layout needs is taken from here, not asked again.
+    held: &'a [(usize, f64)],
+    /// How many answers this layout stored.
     asked: Cell<usize>,
 }
 
 impl<'a> AuthoredExtents<'a> {
-    /// Answers asked of `delegate` under `dimensions`.
+    /// Answers asked of `delegate` under `dimensions`, beside the answers
+    /// `held` already holds for them.
     pub(super) fn new(
         delegate: &'a dyn ItemExtentDelegate,
         dimensions: ItemExtentDimensions,
+        held: &'a [(usize, f64)],
     ) -> Self {
         Self {
             delegate,
             dimensions,
+            held,
             asked: Cell::new(0),
         }
     }
 
-    /// Asks the delegate for `index` when the index holds no answer yet,
-    /// refuses an answer that is not finite or is negative, and stores it.
+    /// Stores the answer for `index` when the index holds none yet: the one
+    /// `held` keeps, or the delegate's, refusing one that is not finite or is
+    /// negative.
     fn ask(
         &self,
         virtualizer: &mut Virtualizer,
@@ -205,84 +211,133 @@ impl<'a> AuthoredExtents<'a> {
             return Ok(());
         }
         self.asked.set(self.asked.get() + 1);
-        let extent = asked_extent(self.delegate, index, &self.dimensions)?;
+        let extent = match self.held.iter().find(|&&(held, _)| held == index) {
+            Some(&(_, answer)) => answer,
+            None => asked_extent(self.delegate, index, &self.dimensions)?,
+        };
         let correction = virtualizer.set_measured(index, extent, anchor);
         accumulate_anchor_correction(pending_correction, correction);
         Ok(())
     }
 
-    /// Asks every item the index holds no answer for, against `anchor`, when the count is at
-    /// most [`EAGER_EXTENT_LIMIT`]; otherwise asks nothing. Once every item is answered this
-    /// costs one comparison.
-    fn ask_every_item(
+    /// Stores the answer for `index` when the index holds none for it, moving
+    /// no anchor: the eager pass of an [`AnswerSettlement`], which measures
+    /// the whole change against what the viewport showed when it began.
+    ///
+    /// [`AnswerSettlement`]: super::answer_settlement::AnswerSettlement
+    pub(super) fn answer(
         &self,
         virtualizer: &mut Virtualizer,
-        anchor: impl FnOnce(&Virtualizer) -> usize,
-        pending_correction: &mut f64,
+        index: usize,
     ) -> flui_rendering::RenderResult<()> {
-        let count = virtualizer.len();
-        if count > EAGER_EXTENT_LIMIT || virtualizer.measured_count() == count {
-            return Ok(());
-        }
-        let anchor = (anchor(virtualizer), 0.0);
-        for index in 0..count {
-            self.ask(virtualizer, index, anchor, pending_correction)?;
-        }
-        Ok(())
-    }
-
-    /// Forgets every stored answer and asks every item again when the count is at most
-    /// [`EAGER_EXTENT_LIMIT`]. Returns how far that moved the first item visible in `window`
-    /// under the answers it forgot: the correction that keeps that item where the viewport
-    /// shows it now, whatever layout last stored an anchor.
-    ///
-    /// # Errors
-    ///
-    /// An answer that is not finite or is negative. The answers asked before it stay stored.
-    pub(super) fn ask_again(
-        &self,
-        virtualizer: &mut Virtualizer,
-        window: &ScrollWindow,
-    ) -> flui_rendering::RenderResult<f64> {
-        // An index that holds no answer has shown nothing at its estimates, so there is
-        // nothing to forget and no item to keep in place; the walk asks what it reaches.
-        if virtualizer.measured_count() == 0 {
-            return Ok(0.0);
-        }
-        let first = virtualizer.query(window).first;
-        let before = (first < virtualizer.len()).then(|| virtualizer.offset_of(first));
-        virtualizer.invalidate_from(0);
-        // The correction is read from the anchor's offset below, which these answers move.
-        let mut answered = 0.0;
-        self.ask_every_item(virtualizer, |_| first, &mut answered)?;
-        // A layout that returns this correction alone walks no band, so the estimate of the
-        // items a larger count adds is the mean of every answer, which moves no offset while
-        // every item is answered.
-        let count = virtualizer.len();
-        if count > 0
-            && virtualizer.measured_count() == count
-            && let Some(mean) = virtualizer.measured_mean_in(0..count)
-            && mean.is_finite()
-        {
-            let _changed = virtualizer.set_default_estimate(mean);
-        }
-        Ok(before.map_or(0.0, |before| virtualizer.offset_of(first) - before))
+        // Nothing lies above item 0, so no answer returns a correction against it.
+        let mut unanchored = 0.0;
+        self.ask(virtualizer, index, (0, 0.0), &mut unanchored)
     }
 }
 
-/// The most items an authored band spans, the thousand
+/// The mean of the answers `virtualizer` stores over `range`, when it is finite: a sum of
+/// finite answers can overflow, and an infinite estimate would be stored for every item not
+/// yet asked. Every writer of the estimate from answers reads it here.
+///
+/// Complexity: `O(log n)`.
+pub(super) fn finite_mean_in(
+    virtualizer: &Virtualizer,
+    range: std::ops::Range<usize>,
+) -> Option<f64> {
+    virtualizer
+        .measured_mean_in(range)
+        .filter(|mean| mean.is_finite())
+}
+
+/// Sets the estimate of a list whose every item is answered to the mean of every answer, for
+/// the items a larger count adds; with every item answered it moves no offset.
+pub(super) fn estimate_at_the_mean_of_every_answer(virtualizer: &mut Virtualizer) {
+    let count = virtualizer.len();
+    if virtualizer.measured_count() == count
+        && let Some(mean) = finite_mean_in(virtualizer, 0..count)
+    {
+        let _changed = virtualizer.set_default_estimate(mean);
+    }
+}
+
+/// The most items that take room an authored band spans, and the most items
+/// one walk of an authored band asks for the first time: the thousand
 /// [`UNBOUNDED_SENTINEL_WINDOW`] serves an unbounded window. An authored
 /// extent is known before its child is built, so the walk's re-query asks
-/// what each widening covers within one layout; over a run of zero extents
-/// that never covers the viewport, and with an endless source it would never
-/// end. [`BandCut`] keeps the first visible item with an extent and the
-/// thousand from it, so rows so thin that a thousand do not cover the cache
-/// window leave the rest of that window unbuilt, never the visible rows after
-/// a run of zero extents.
+/// what each widening covers within one layout; over a run of zero extents,
+/// which covers no pixel, and with an endless source it would never end. An
+/// item whose answer is zero takes no room in the window, so the band neither
+/// builds it nor counts it ([`BandCut`]): rows so thin that a thousand do not
+/// cover the cache window leave the rest of that window unbuilt, never the
+/// visible rows past a run of zero extents, wherever the run lies.
 const AUTHORED_BAND_LIMIT: usize = UNBOUNDED_SENTINEL_WINDOW;
 
-/// Holds a band to at most `limit` items, keeping `lead`, the first visible
-/// item with an extent.
+/// Whether item `index` takes room in the window: an answer above zero, or no
+/// answer yet, since an estimate is the mean of answers above zero.
+fn takes_room(v: &Virtualizer, index: usize) -> bool {
+    !v.is_measured(index) || stored_extent(v, index) > 0.0
+}
+
+/// A window of no extent at `offset`, for asking the index which item covers
+/// a point.
+fn point(offset: f64) -> ScrollWindow {
+    ScrollWindow {
+        offset,
+        main_extent: 0.0,
+        cache_before: 0.0,
+        cache_after: 0.0,
+    }
+}
+
+/// The first item at or after `index` and before `last` that takes room, or
+/// `last`. Every item of a run of answered zero extents starts where the run
+/// ends, so one query crosses the run.
+///
+/// Complexity: `O(log n)` per run crossed.
+fn next_taking_room(v: &Virtualizer, mut index: usize, last: usize) -> usize {
+    while index < last {
+        if takes_room(v, index) {
+            return index;
+        }
+        let past_run = v.query(&point(v.offset_of(index).next_up())).first;
+        index = if past_run > index {
+            past_run
+        } else {
+            index + 1
+        };
+    }
+    last
+}
+
+/// The last item before `index` and at or after `first` that takes room. The
+/// item before a run of answered zero extents is the one that covers the
+/// point just before the run starts.
+///
+/// Complexity: `O(log n)` per run crossed.
+fn previous_taking_room(v: &Virtualizer, mut index: usize, first: usize) -> Option<usize> {
+    while index > first {
+        let before = index - 1;
+        if takes_room(v, before) {
+            return Some(before);
+        }
+        let start = v.offset_of(before);
+        if start <= 0.0 {
+            return None;
+        }
+        let covering = v.query(&point(start.next_down())).first;
+        index = if covering < before {
+            covering + 1
+        } else {
+            before
+        };
+    }
+    None
+}
+
+/// Holds a band to at most `limit` items that take room, keeping `lead`, the
+/// first visible item that does. Items of zero extent inside the band are
+/// neither counted nor built.
 #[derive(Clone, Copy, Debug)]
 struct BandCut {
     lead: usize,
@@ -290,60 +345,72 @@ struct BandCut {
 }
 
 impl BandCut {
-    /// `[first, last)` when it spans at most the limit; otherwise the limit's
-    /// worth of items from the lead on, and before the lead what the limit
-    /// leaves once the band reaches `last`.
-    fn cut(self, first: usize, last: usize) -> (usize, usize) {
+    /// `[first, last)` when at most the limit of its items take room;
+    /// otherwise the span of the limit's worth of them from the lead on, and
+    /// before the lead what the limit leaves once the band reaches `last`.
+    fn cut(self, v: &Virtualizer, first: usize, last: usize) -> (usize, usize) {
         if last.saturating_sub(first) <= self.limit {
             return (first, last);
         }
-        let lead = self.lead.clamp(first, last - 1);
-        let end = last.min(lead.saturating_add(self.limit));
-        (end.saturating_sub(self.limit).max(first), end)
-    }
-}
-
-/// The first item visible in `window` whose extent is more than zero:
-/// `first`, the query's first visible item, unless the window starts at or
-/// above the list's start, where the query answers item 0 whatever its
-/// extent. There the first item past a leading run of zero extents is sought;
-/// `first` again when every item is zero.
-///
-/// Complexity: `O(log n)`.
-fn first_visible_with_extent(v: &Virtualizer, window: &ScrollWindow, first: usize) -> usize {
-    if window.offset > 0.0 || stored_extent(v, first) > 0.0 {
-        return first;
-    }
-    let past_zero_run = ScrollWindow {
-        offset: f64::MIN_POSITIVE,
-        main_extent: 0.0,
-        cache_before: 0.0,
-        cache_after: 0.0,
-    };
-    let lead = v.query(&past_zero_run).first;
-    if stored_extent(v, lead) > 0.0 {
-        lead
-    } else {
-        first
+        let start = next_taking_room(v, self.lead.clamp(first, last - 1), last);
+        let mut counted = 0;
+        let mut end = start;
+        let mut at = start;
+        while at < last && counted < self.limit {
+            counted += 1;
+            end = at + 1;
+            at = next_taking_room(v, end, last);
+        }
+        if at >= last {
+            end = last;
+        }
+        let mut begin = start.min(end);
+        while counted < self.limit {
+            let Some(before) = previous_taking_room(v, begin, first) else {
+                begin = first;
+                break;
+            };
+            counted += 1;
+            begin = before;
+        }
+        (begin, end)
     }
 }
 
 impl BandExtents<'_> {
-    /// Whether this pass re-hints the items not yet measured with the band's
-    /// mean. A measured list does in every pass; an authored one only in a
-    /// pass that asked something, so a pass over answers it already holds
-    /// keeps the estimate the last asking pass left (a list scrolled back to
-    /// rows it asked does not move its scroll extent), and an eager pass,
-    /// which leaves nothing unasked, leaves its band's mean as the estimate of
-    /// the items a larger count adds.
-    fn adapts_estimate(&self) -> bool {
+    /// How many answers this layout stored from an authored source so far,
+    /// held or asked; zero for a measured one.
+    fn asked(&self) -> usize {
         match self {
-            Self::Measured => true,
-            Self::Authored(authored) => authored.asked.get() > 0,
+            Self::Measured => 0,
+            Self::Authored(authored) => authored.asked.get(),
         }
     }
 
-    /// The most items the band spans.
+    /// Whether this pass re-hints the items not yet measured with the band's
+    /// mean. A measured list does in every pass. An authored one does only in
+    /// a walk that asked something: a walk over answers it already holds keeps
+    /// the estimate the last asking walk left (a list scrolled back to rows it
+    /// asked does not move its scroll extent). A walk that leaves every item
+    /// answered then sets the mean of every answer instead
+    /// ([`estimate_at_the_mean_of_every_answer`]).
+    fn adapts_estimate(&self, asked_before_walk: usize) -> bool {
+        match self {
+            Self::Measured => true,
+            Self::Authored(_) => self.asked() > asked_before_walk,
+        }
+    }
+
+    /// Whether the walk may widen the band once more: an authored walk stops
+    /// once it has asked [`AUTHORED_BAND_LIMIT`] answers.
+    fn may_widen(&self, asked_before_walk: usize) -> bool {
+        match self {
+            Self::Measured => true,
+            Self::Authored(_) => self.asked() - asked_before_walk < AUTHORED_BAND_LIMIT,
+        }
+    }
+
+    /// The most items that take room the band spans.
     fn band_limit(&self) -> usize {
         match self {
             Self::Measured => usize::MAX,
@@ -351,36 +418,38 @@ impl BandExtents<'_> {
         }
     }
 
-    /// Before the band is queried: an authored list whose count is at most
-    /// [`EAGER_EXTENT_LIMIT`] asks every item it holds no answer for, so its
-    /// scroll extent is exact from this layout on. The first item visible in
-    /// `window` under the extents the index holds now keeps its place across
-    /// the answers above it: the item the viewport shows at this layout's
-    /// scroll offset, not the one an earlier layout saw. An index that holds
-    /// no answer yet has shown nothing at its estimates, so its scroll offset
-    /// is kept instead: a list mounted at an offset lands exactly there.
-    fn ask_every_item(
+    /// The next item at or after `index` and before `last` the band settles:
+    /// every item for a measured source; for an authored one the next item
+    /// that takes room or holds a resident, so a run of answered zero extents
+    /// costs one query and its residents are still laid out, at zero.
+    fn next_in_band(
         &self,
-        virtualizer: &mut Virtualizer,
-        window: &ScrollWindow,
-        pending_correction: &mut f64,
-    ) -> flui_rendering::RenderResult<()> {
-        let Self::Authored(authored) = self else {
-            return Ok(());
-        };
-        authored.ask_every_item(
-            virtualizer,
-            |virtualizer| {
-                if virtualizer.measured_count() == 0 {
-                    0
-                } else {
-                    virtualizer.query(window).first
-                }
-            },
-            pending_correction,
-        )
+        virtualizer: &Virtualizer,
+        index: usize,
+        last: usize,
+        logical_to_slot: &BTreeMap<usize, usize>,
+    ) -> usize {
+        match self {
+            Self::Measured => index,
+            Self::Authored(_) => {
+                let resident = logical_to_slot
+                    .range(index..last)
+                    .next()
+                    .map_or(last, |(&logical, _)| logical);
+                next_taking_room(virtualizer, index, last).min(resident)
+            }
+        }
     }
 
+    /// Whether an absent in-band item is requested: always for a measured
+    /// source, whose extent is known only once its child is laid out; for an
+    /// authored one only when the item takes room.
+    fn builds_absent(&self, virtualizer: &Virtualizer, logical_i: usize) -> bool {
+        match self {
+            Self::Measured => true,
+            Self::Authored(_) => takes_room(virtualizer, logical_i),
+        }
+    }
     /// Settles the extent of the in-band item `logical_i`, laying out its
     /// resident in `slot` when it has one. Returns whether it had one.
     #[expect(
@@ -555,7 +624,9 @@ where
     // ── 1. Sync virtualizer count ──────────────────────────────────────────
     virtualizer.set_count(*item_count);
     let window = constraints_to_scroll_window(constraints);
-    extents.ask_every_item(virtualizer, &window, pending_correction)?;
+    // The answers this walk stores count from here: an eager pass before it
+    // asks with a source of its own, and the band is bounded by what it adds.
+    let asked_before_walk = extents.asked();
 
     // ── 2. Query visible/cache band ────────────────────────────────────────
     let range = virtualizer.query(&window);
@@ -572,7 +643,7 @@ where
     // item, which is fine for a real count and fatal for ADR-0053's `usize::MAX`
     // sentinel. It is applied to the re-query below as well as here, as is the
     // band's own limit (an authored band spans at most `AUTHORED_BAND_LIMIT`
-    // items, cut by `BandCut` so that it keeps the visible items), so the loop
+    // items that take room, counted by `BandCut` from the first visible one), so the loop
     // terminates for every count, the one that means "unknown" included.
     let band_ceiling = if constraints.remaining_cache_extent.is_finite() {
         *item_count
@@ -585,11 +656,14 @@ where
         )
     };
     let band_cut = BandCut {
-        lead: first_visible_with_extent(virtualizer, &window, range.first),
+        lead: range.first,
         limit: extents.band_limit(),
     };
-    let (cache_first, cache_last) =
-        band_cut.cut(range.cache_first, range.cache_last.min(band_ceiling));
+    let (cache_first, cache_last) = band_cut.cut(
+        virtualizer,
+        range.cache_first,
+        range.cache_last.min(band_ceiling),
+    );
 
     // ── 3. Build logical → dense-slot map from current parent data ─────────
     // O(K) where K = currently attached child count (bounded by viewport).
@@ -622,7 +696,9 @@ where
     // that keeps the viewport pixel-stationary.
     let anchor = (range.first, 0.0_f64);
 
-    for logical_i in cache_first..cache_last {
+    let mut next = extents.next_in_band(virtualizer, cache_first, cache_last, logical_to_slot);
+    while next < cache_last {
+        let logical_i = next;
         if logical_i >= *item_count {
             break;
         }
@@ -637,7 +713,8 @@ where
             anchor,
             pending_correction,
         )?;
-        if !resident {
+        next = extents.next_in_band(virtualizer, logical_i + 1, cache_last, logical_to_slot);
+        if !resident && extents.builds_absent(virtualizer, logical_i) {
             // Absent: strategy owns the complete decision.
             // match_same_arms: `Scheduled`'s empty body is kept separate from
             // the `#[non_exhaustive]` forward-compat wildcard on purpose — the
@@ -686,8 +763,8 @@ where
     // An authored list re-hints only in a pass that asked something: the
     // estimate then moves only when new answers arrive, and a pass over
     // answers it already holds neither moves it nor rebuilds the index.
-    if extents.adapts_estimate()
-        && let Some(mean) = virtualizer.measured_mean_in(cache_first..cache_last)
+    if extents.adapts_estimate(asked_before_walk)
+        && let Some(mean) = finite_mean_in(virtualizer, cache_first..cache_last)
     {
         let current = virtualizer.default_estimate();
         let tolerance = (current * ADAPTIVE_ESTIMATE_RELATIVE_TOLERANCE).max(1.0);
@@ -723,50 +800,53 @@ where
     // and evicts nothing, so nothing else would schedule the pass that
     // requests what the last widening exposed. An authored band asks each
     // newly covered item, so it would widen again on every answer smaller
-    // than its hint; `band_cut` holds the covered range to the band's limit,
-    // keeping the visible items. The covered range's end only ever grows and is
-    // bounded by the item count and by that limit, and while it stands still
-    // its start only moves down, to at most the limit below it, so the loop
-    // terminates.
+    // than its hint; `band_cut` holds the covered range to the band's limit
+    // of items that take room, counted from the first visible one, and the
+    // loop stops once the walk has asked that many answers (`may_widen`).
+    // The covered range's end only ever grows and is bounded by the item
+    // count, and while it stands still its start only moves down, so the
+    // loop terminates.
     let mut covered_first = cache_first;
     let mut covered_last = cache_last;
     let mut stop = false;
-    while !stop {
+    while !stop && extents.may_widen(asked_before_walk) {
         let widened = virtualizer.query(&window);
         let (next_first, next_last) = band_cut.cut(
+            virtualizer,
             widened.cache_first.min(covered_first),
             widened.cache_last.max(covered_last).min(band_ceiling),
         );
         if next_first == covered_first && next_last == covered_last {
             break;
         }
-        let newly_covered = (next_first..covered_first).chain(covered_last..next_last);
-        for logical_i in newly_covered {
-            let slot = logical_to_slot.get(&logical_i).copied();
-            let resident = extents.settle(
-                ctx,
-                virtualizer,
-                logical_i,
-                slot,
-                constraints,
-                anchor,
-                pending_correction,
-            )?;
-            if resident {
-                continue;
-            }
-            match on_absent(logical_i, dense_count, box_constraints, ctx) {
-                ChildLayout::NoChild => {
-                    *item_count = logical_i;
-                    virtualizer.set_count(logical_i);
-                    stop = true;
-                    break;
+        for (span_first, span_last) in [(next_first, covered_first), (covered_last, next_last)] {
+            let mut next =
+                extents.next_in_band(virtualizer, span_first, span_last, logical_to_slot);
+            while !stop && next < span_last {
+                let logical_i = next;
+                let slot = logical_to_slot.get(&logical_i).copied();
+                let resident = extents.settle(
+                    ctx,
+                    virtualizer,
+                    logical_i,
+                    slot,
+                    constraints,
+                    anchor,
+                    pending_correction,
+                )?;
+                next = extents.next_in_band(virtualizer, logical_i + 1, span_last, logical_to_slot);
+                if resident || !extents.builds_absent(virtualizer, logical_i) {
+                    continue;
                 }
-                ChildLayout::Unwired => {
-                    stop = true;
-                    break;
+                match on_absent(logical_i, dense_count, box_constraints, ctx) {
+                    ChildLayout::NoChild => {
+                        *item_count = logical_i;
+                        virtualizer.set_count(logical_i);
+                        stop = true;
+                    }
+                    ChildLayout::Unwired => stop = true,
+                    _ => {}
                 }
-                _ => {}
             }
         }
         covered_first = next_first;
@@ -774,6 +854,11 @@ where
     }
     let cache_first = covered_first;
     let cache_last = covered_last;
+    // A walk that asked the last items an authored list held no answer for
+    // leaves every item answered, and the estimate the mean of every answer.
+    if extents.asked() > asked_before_walk {
+        estimate_at_the_mean_of_every_answer(virtualizer);
+    }
 
     // ── 4b. Clamp cache_last after possible mid-pass item_count shrink ──────
     // The NoChild branch above may call `virtualizer.set_count(logical_i)`,

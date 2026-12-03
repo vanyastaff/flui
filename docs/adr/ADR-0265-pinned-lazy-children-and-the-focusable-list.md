@@ -72,12 +72,12 @@ Each lazy sliver keeps a `PinnedChildren` (`crates/flui-objects/src/sliver/pinne
 band, it lays out every attached child whose index is pinned and outside the band, under the
 band's child constraints, at the place the band would give it: the virtualizer's offset for that
 index in `RenderSliverList` and `RenderSliverVariedExtentList` (the varied-extent list lays it out
-at its stored extent, or at its estimate when it was never asked, since a pinned item is not asked
-for), `index × item_extent` in `RenderSliverFixedExtentList`, the tile
-layout's cell in `RenderSliverGrid`, and in `RenderSliverCarousel` the place where it rests on
-the large keyline (the keylines at the current offset park every item outside them at an edge,
-which is no place to reveal it from). The child gets a fresh placed-generation stamp, so semantics
-and focus see it at a current rect.
+at its answer: the index's, or one asked once for a row the index holds none for and kept beside
+the index, since a pin moves no offset), `index × item_extent` in `RenderSliverFixedExtentList`,
+the tile layout's cell in `RenderSliverGrid`, and in `RenderSliverCarousel` the place where it
+rests on the large keyline (the keylines at the current offset park every item outside them at an
+edge, which is no place to reveal it from). The child gets a fresh placed-generation stamp, so
+semantics and focus see it at a current rect.
 
 Its extent goes into none of `scroll_extent`, `paint_extent`, `cache_extent`, the anchor
 correction or `Virtualizer::set_measured`. The sliver announces its slot on the record of what
@@ -130,7 +130,9 @@ The focus state lives in the row markers and a controller the list provides; it 
 - `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent`
   (`crates/flui-objects/tests/harness/varied_extent.rs`): a pinned item of
   `RenderSliverVariedExtentList` and of `RenderSliverList` outside the band is laid out and painted
-  at its stored extent, exactly as in the band, after offsets that do not subtract back to it.
+  at its stored extent, exactly as in the band, after offsets that do not subtract back to it,
+  and a varied-extent list above its eager limit lays it out at its answer after an invalidation
+  forgets every answer the index held.
 - `a_pinned_row_stays_announced_until_its_pin_is_released` (`crates/flui-widgets/tests/lazy_list.rs`):
   a pinned `ListView` row keeps its state and its node while scrolled away, and is evicted on the
   frame after the pin drops, with no scroll; it fails without the watcher notification or without
