@@ -14,7 +14,9 @@
   `DioxusLabs/dioxus@ee25fcb5` (v0.7.0) `packages/core/src/properties.rs:9` and `:57`
   (props are `PartialEq`, and `Properties::memoize` skips a component whose props compare
   equal); `zortax/gui-bench@09e4a1f2` `IDIOMS.md:17-18` (an app of the suite adds no
-  memoization of its own)
+  memoization of its own); `flutter/flutter@ae9b586f` (3.50.1)
+  `packages/flutter/lib/src/widgets/framework.dart:3592-3607` (`Widget.operator ==` is
+  `@nonVirtual`: an equality that walks a widget's children is paid again at each level)
 
 ## Context and problem statement
 
@@ -53,6 +55,7 @@ without a `PartialEq` bound on `View`?
 3. `Memo::new(view)` at each use, as before.
 4. A `PartialEq` bound on every view, as Dioxus puts on props.
 5. Option 1 with fields compared by identity where they are shared pointers.
+6. Option 1 with a derive that refuses a field it cannot compare soundly.
 
 ### Option 1: from the type's `PartialEq`, with a way to decline
 
@@ -94,12 +97,39 @@ without a `PartialEq` bound on `View`?
 - Bad, because it does not help the shared cell: the cell is the same pointer before and after
   the write.
 
+### Option 6: a derive that refuses a shared cell
+
+The derive would not compile a view with a field whose type names `RefCell`, `Cell`, a lock
+or an atomic unless the type is marked `#[view(always_rebuild)]`.
+
+- Good, because the commonest unsound comparison would be a compile error where the view is
+  written, a rung above prose.
+- Bad, because a derive sees tokens, not types: an alias or a struct that holds the cell passes,
+  so the rule would hold for the spelling and not for the fact.
+- Bad, because a derive does not see the other derives on its type, so it cannot tell a view
+  that is `PartialEq` from one that is not, and would refuse the cell in views that never
+  compare.
+- Bad, because it does nothing for a `PartialEq` written by hand that leaves a field out.
+
 ## Decision
 
 Chosen option: 1, because equality belongs to the type and Rust already has the trait that
 states it. A `PartialEq` that disagrees with `build` is a defect of that `PartialEq`, as it is
 for a key of a map, and the attribute is the way out for a type that keeps such a `PartialEq`
 for another use.
+
+Option 2 is the same mechanism asked for by name, and the safer of the two: a type that is
+`PartialEq` for a test or a map key changes nothing until it asks. It is not chosen because the
+drivers ask that a list of rows skips without a mark on each row type, and an application of
+the suite this was measured on writes none. Compose reaches the same default with a compiler
+that proves which parameters are stable and compares the rest by instance; FLUI has no such
+analysis, so the rule that a view's `PartialEq` sees everything its `build` reads is one a
+reader holds (AGENTS.md, "Rules a reader holds"), and option 6 is why no derive holds it.
+
+Flutter refuses equality on widgets because a widget holds its children, so an equality that
+walks them is paid at every level of the tree. A FLUI view that holds a child as a `BoxedView`
+or a callback is not `PartialEq` and compares nothing. A view that holds another view by its
+type, with both deriving `PartialEq`, does pay it: Consequences.
 
 ### §1 The derives resolve the comparison at the type
 
@@ -126,17 +156,19 @@ default: the offered view is taken each time.
 
 ### §2 What a skip leaves alone
 
-A skipped element keeps the view it holds and is not marked dirty; its behavior still hears
-the update (`ViewUpdate::Equal`). A signal it read, an inherited value it depends on and its
-own state rebuild it as before. The identity check of ADR-0245 runs first and costs no
-comparison.
+A skipped element is not marked dirty; its behavior still hears the update
+(`ViewUpdate::Equal`). A signal it read, an inherited value it depends on and its own state
+rebuild it as before. The identity check of ADR-0245 runs first and costs no comparison.
 
-The element keeps the view it holds and does not take the equal one it was offered. Taking it
-would let ADR-0245's identity check answer the next time the parent offers that same value, at
-the price of a write to every skipped element on every update. A parent that keeps one value
-to offer hands back the `BoxedView` it holds, which the identity check already serves, and a
-parent that builds its rows from data offers a new value each time, which no identity check
-serves.
+The element takes the equal view it was offered when that came in a shared allocation, which
+is how a parent offers every child, and drops the one it held. One of the two is dropped either
+way, so the skip costs the same, and two things follow. The same value offered again is
+answered by ADR-0245's identity check, without a comparison. And when the element next builds
+for a reason of its own, it builds from the view it was last offered, so what the comparison
+does not see (a field a hand-written `PartialEq` leaves out) is the latest value and not the
+one from the element's first build. Dioxus overwrites memoized props for the same reason
+(`properties.rs:57`). A view offered by reference alone is not copied for this: the element
+keeps the one it has.
 
 ### §3 `Memo` and a hand-written view
 
@@ -156,6 +188,11 @@ writes `should_skip_rebuild` itself.
   `T: Eq`, so a row holding a large value pays a deep comparison when it is offered an equal
   copy. Float fields compare as `PartialEq` does: `0.0` equals `-0.0`, and a `NaN` field never
   skips.
+- Bad, because a view that holds another view by its type, both `PartialEq`, compares the
+  inner one twice when the outer differs: once inside the outer comparison, which fails, and
+  once when the rebuilt outer offers it. The cost is the size of the data times the depth of
+  such nesting, on each update that is not equal, beside the rebuild it accompanies. A child
+  held as a `BoxedView` ends the nesting.
 - Neutral, because a view with a callback field is not `PartialEq` and rebuilds as before; a
   parent that hands it back as the same `BoxedView` is covered by ADR-0245.
 
@@ -165,8 +202,10 @@ writes `should_skip_rebuild` itself.
 (the stateless and stateful derives, a type without `PartialEq`, a bounded and an unbounded
 parameter), `a_view_marked_always_rebuild_is_taken_though_it_compares_equal` beside it,
 `a_pair_compares_by_partial_eq_only_where_the_type_has_it` beside the lookup, and
-`a_parent_that_rebuilds_builds_again_only_the_rows_that_changed_or_cannot_compare` in
-`flui-widgets`, which counts builds under a replaced root. The perf baselines of `flui-widgets`
+`a_parent_that_rebuilds_builds_again_only_the_rows_that_changed_or_cannot_compare`,
+`a_row_marked_always_rebuild_is_built_again_though_it_compares_equal` and
+`a_skipped_row_builds_next_from_the_view_it_was_last_offered` (§2) in `flui-widgets`, which
+count builds under a replaced root. The perf baselines of `flui-widgets`
 (`crates/flui-widgets/perf/baseline/`) hold the counts at 3 000 rows: `sort_3000_equal_rows`
 (a reversed list builds no row), `filter_3000_equal_rows` (a filter builds no kept row) and
 `filter_3000_keyed_rows` (rows that do not compare are each built again).

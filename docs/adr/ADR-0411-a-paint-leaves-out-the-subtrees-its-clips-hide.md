@@ -115,17 +115,28 @@ section of ADR-0304 and closes none of its bullets in `docs/gaps.md`.
 ### Option 7: reuse a clean child's chunks
 
 - Good, because it saves the walk of every clean child, hidden or in view, under a clip or not.
-- Bad, because the content still holds every row's chunks, so each frame's patch, the damage
-  sort and the engine's walk stay proportional to the page.
-- Neutral, because ADR-0304 §2 already plans it (a chunk kept by its version), and this option
-  leaves that plan less to carry: a chunk that is not in the content needs no version.
+- Good, because a child that stays in the content cannot be missing from it: a reuse that is
+  wrong shows a stale picture, where a cull that is wrong shows none.
+- Bad, because the hidden rows stay in the content. The composer copies their entries into each
+  new content, and the patch and the engine's walk over them grow with the page. The port's
+  37 ms is the walk and that composition together and was not split, so how much of it this
+  option leaves is not known.
+- Bad, because no record decides it. ADR-0304 §2 keeps a chunk's recording when the paint that
+  seals it records what it recorded before, and that paint still runs
+  (`paint/kept_chunks.rs`). Reuse without the walk needs the rule this record writes for a
+  hidden child (which flags say a subtree is clean, and what it pins in the content) and one
+  more: where a subtree's entries, effect slots and child slots lie in the previous content.
+- Neutral, because it does not exclude option 1: it would serve the clean rows in view and a
+  page under no clip, which option 1 does not.
 
 ## Decision
 
 Chosen option: 1, because it meets the paint budget with no declaration from a render object and
 keeps the scene a function of the tree. Option 2 is the stronger design for a page scrolled far
 past a first paint of every row, and it stays open as a later step: it needs the mapped rect the
-transform case of this option lacks. Option 7 stays ADR-0304's.
+transform case of this option lacks. Option 7 is not rejected: it is the step for the clean
+children this option still walks, no record decides it yet, and it is listed in
+[gaps](../gaps.md#a-repaint-walks-every-clean-render-object-that-is-in-view-or-under-no-clip).
 
 ### §1 A painted subtree returns its reach
 
@@ -157,12 +168,27 @@ transform scope, under a node's own transform effect and inside a pinned scope i
 again. A clip a render object declares as an effect does not narrow it: a composited-layer
 update replaces such a clip without a paint, so no paint may depend on it.
 
+The same rule holds for where a parent cuts its runs into chunks, which §3's mark makes depend
+on the cull. An update of a node's own effects can bring or take a transform and so open or
+close the cull below it, so the paint that serves the update records the chunks below that node
+again and keeps none by their place in the previous content.
+
 ### §3 A hidden child is never in the content
 
 At a parent with more than one child and a cull that is not `Open`, a child that is not a
 repaint boundary is left out when its reach, grown by an `Edge`, shares no point with the cull.
-The edge is the pixel the renderer's antialiasing covers around ink: one device pixel at the
-pipeline's pixel ratio, and never under one logical pixel.
+The edge is the pixel the renderer's antialiasing covers around ink: one device pixel, and never
+under one logical pixel of the content. The walk carries it down with the cull:
+
+- at a content's root it is a device pixel at the pipeline's pixel ratio;
+- inside a transform scope a fragment records it is as much wider as the transform shrinks
+  (`Edge::under`: the smaller singular value of the matrix's plane part), and without a measure
+  when the matrix is not affine in the plane or flattens it;
+- under a node's own transform effect it is without a measure, since a composited-layer update
+  replaces that transform without a paint.
+
+Without a measure a clip hides only a subtree that drew nothing. A scale the scene applies above
+the content is the one case the walk cannot see (Consequences).
 
 - A child that owes no paint work (`RenderNode::owes_paint_work`: a layout of the node, a mark
   for paint on it or below it, an update of its own layers) and has a kept reach is not walked
@@ -222,9 +248,18 @@ vector is not pruned.
   the child was in the content: an opacity animating out of view costs its row's paint a tick.
 - Bad, because under a clip a parent's runs around a child that draws nothing are two pictures
   where they were one: the mark taken before each child seals the parent's open run.
-- Bad, because a scale below 1 that the scene applies above the content is not known to a
-  paint, and under one the edge is narrower than a device pixel
+- Bad, because a scale below 1 that the scene applies above the content (a transform of a
+  boundary above this one, a window whose ratio transform sits above every boundary) is not
+  known to a paint. Under one the edge is narrower than a device pixel, a child up to `1/scale`
+  units past a clip is left out, and the pixel the clip's antialiased edge shares with it lacks
+  the child's part in every frame
   ([gaps](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)).
+- Bad, because nothing with ink is left out under a transform that is a node's effect
+  (`RenderTransform` and the transitions built on it), while the transform is there.
+- Bad, because a child that holds anything pinned is walked on every repaint of its boundary: a
+  repaint boundary of its own (a spinner, a texture), a child at opacity 0, a leader or a
+  follower (a text field's handles), an annotated region, a shader mask, a backdrop filter or
+  a paint that reads its anchor. The figures above are of rows that hold none.
 - Neutral, because a clip that is an effect (`RenderClipRect`) hides nothing from the walk. The
   viewports clip in their fragment, which is where a long list sits.
 - Neutral, because hit testing and semantics do not read the scene's pictures and see hidden
@@ -255,11 +290,14 @@ first paint under that scroll),
 `a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`,
 `a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings`,
 `ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
-`a_layout_that_fails_below_a_hidden_child_still_owes_its_paint` and
-`a_paint_that_fails_forgets_every_reach`; the unit tests of `reach.rs`; and
-`a_content_truncated_to_a_mark_drops_what_followed_it` in `flui-layer`.
+`a_layout_that_fails_below_a_hidden_child_still_owes_its_paint`,
+`a_paint_that_fails_forgets_every_reach`,
+`a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again` (§2's rule for the cut),
+`a_clip_that_is_an_effect_leaves_no_child_out` (§2's effect clip) and
+`a_clip_under_a_transform_hides_by_the_device_pixel_there` (§3's edge); the unit tests of
+`reach.rs`; and `a_content_truncated_to_a_mark_drops_what_followed_it` in `flui-layer`.
 `flui-widgets` holds the widget scenarios: `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation`
 counts the nodes a scroll frame paints and compares each scene with its recomputation
-(ADR-0406), and the perf baselines `hover_3000_rows` and `sort_3000_equal_rows`
-(`crates/flui-widgets/perf/baseline/`) hold the nodes a hover and a re-sort paint among 3 000
-rows.
+(ADR-0406), and the perf baselines `replace_one_of_3000_equal_rows` and `sort_3000_equal_rows`
+(`crates/flui-widgets/perf/baseline/`) hold `nodes_painted` for one replaced row and for a
+re-sort among 3 000 eager rows.
