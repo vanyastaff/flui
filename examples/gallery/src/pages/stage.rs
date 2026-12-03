@@ -151,6 +151,25 @@ pub(crate) const RADII: [(&str, Radii); 13] = [
     ),
 ];
 
+/// An image 4 by 4 pixels of the subject's and the other swatch color in a checkerboard, with
+/// its top-left pixel the ground's color, so that a stretch, a tile or a mirror of it shows.
+pub(crate) fn checker() -> flui::painting::paint::Image {
+    let pixels = (0..16)
+        .flat_map(|index| {
+            let (x, y) = (index % 4, index / 4);
+            let color = if index == 0 {
+                swatch::GROUND
+            } else if (x + y) % 2 == 0 {
+                swatch::SUBJECT
+            } else {
+                swatch::OTHER
+            };
+            color.to_rgba8()
+        })
+        .collect::<Vec<u8>>();
+    flui::painting::paint::Image::from_rgba8(4, 4, pixels)
+}
+
 /// The nine alignments of a box's corners, edges and center.
 pub(crate) const ALIGNMENTS: [(&str, Alignment); 9] = [
     ("Alignment::TOP_LEFT", Alignment::TOP_LEFT),

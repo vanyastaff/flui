@@ -436,3 +436,58 @@ fn the_kept_clip_story_rebuilds_at_a_press() {
     no_view_panicked(&mut t, "after the rebuild").expect("the rebuilt clip builds");
     t.finish();
 }
+
+/// On the `Text` page a tap on the link span reaches the text's `on_link`, which counts it.
+#[test]
+fn the_link_story_counts_its_opens() {
+    let mut t = at("text");
+    t.expect(&find::text("Opened 0 times"), exists());
+    t.tap(&find::text("the FLUI repository"));
+    t.pump();
+    t.expect(&find::text("Opened 1 times"), exists());
+    t.finish();
+}
+
+/// The `AnimatedDefaultTextStyle` page is still until its button is pressed, and animates to
+/// the other style once it is.
+#[test]
+fn the_text_style_story_animates_at_a_press() {
+    let mut t = at("animated-default-text-style");
+    assert!(!t.freeze_at(Duration::from_millis(300)).ticking());
+    t.tap(&find::button("Next style"));
+    assert!(t.freeze_at(Duration::from_millis(300)).ticking());
+    no_view_panicked(&mut t, "while the style animates").expect("the animated style builds");
+    t.finish();
+}
+
+/// `Select all` over an area selects every text in it and none that a
+/// `SelectionContainer::disabled` keeps out, nor one of an inner area of its own.
+#[test]
+fn select_all_takes_every_text_but_those_kept_out() {
+    let mut t = at("selection-container");
+    let select_all = find::button("Select all").all();
+    t.tap(&select_all.clone().nth(0));
+    t.pump();
+    t.expect(
+        &find::text("Holds selected: Selected / Selected too"),
+        exists(),
+    );
+    t.tap(&select_all.nth(1));
+    t.pump();
+    t.expect(&find::text("Holds selected: In the outer area"), exists());
+    t.finish();
+}
+
+/// On the `ToolbarItems` page an overflow button of the story's own expands the toolbar and
+/// takes it back.
+#[test]
+fn the_toolbar_story_expands_and_goes_back() {
+    let mut t = at("toolbar-items");
+    t.tap(&find::button("The rest"));
+    t.pump();
+    t.expect(&find::button("Back to the row"), exists());
+    t.tap(&find::button("Back to the row"));
+    t.pump();
+    t.expect(&find::button("The rest"), exists());
+    t.finish();
+}
