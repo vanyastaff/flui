@@ -2579,10 +2579,9 @@ rebuild; neither a borrow nor a lock spans that request. Command epochs refuse
 permanently at exhaustion and retain the last admitted command, verified by
 `exhausted_snap_epochs_never_reissue_a_command` with a private counter seed.
 
-Each state owns its snap controller and rebinds it through lifecycle dependency
-changes; `SliverFloatingHeader`'s state builds its controller on the subtree's
-frame registry in `create_state`, and the render object holds it for the
-state's whole life. `a_floating_header_snaps_open_when_a_scroll_ends_past_half`
+Each state builds its snap controller on the subtree's frame registry in
+`create_state` and rebinds it in `did_change_dependencies` (a no-op on the
+same registry); the render object holds it for the state's whole life. `a_floating_header_snaps_open_when_a_scroll_ends_past_half`
 runs its snap on the window's frames. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
 pinned-floating headers through real pointer release, checks continuous reveal
 across a registry replacement, advances the unfinished snap from the new registry,

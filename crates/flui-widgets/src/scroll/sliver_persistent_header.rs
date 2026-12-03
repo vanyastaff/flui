@@ -133,14 +133,14 @@ impl std::fmt::Debug for FloatingHeaderHost {
 }
 
 struct FloatingHeaderHostState {
-    snap_controller: Option<DrivenController>,
+    snap: DrivenController,
     trigger: SnapTrigger,
 }
 
 impl std::fmt::Debug for FloatingHeaderHostState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FloatingHeaderHostState")
-            .field("has_controller", &self.snap_controller.is_some())
+            .field("snap_bound", &self.snap.is_bound())
             .finish_non_exhaustive()
     }
 }
@@ -148,30 +148,24 @@ impl std::fmt::Debug for FloatingHeaderHostState {
 impl StatefulView for FloatingHeaderHost {
     type State = FloatingHeaderHostState;
 
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        FloatingHeaderHostState {
-            snap_controller: None,
-            trigger: SnapTrigger::new(),
-        }
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        // The controller is built where the vsync lives. Its duration is a
+        // placeholder: `maybe_start_snap_animation` applies the snap
+        // configuration's own duration on every start.
+        let snap = AnimationController::builder(std::time::Duration::from_millis(200))
+            .debug_label("SliverPersistentHeader.snap")
+            .build_on(VsyncScope::maybe_of(ctx).as_ref());
+        let mut trigger = SnapTrigger::new();
+        trigger.follow(ctx);
+        FloatingHeaderHostState { snap, trigger }
     }
 }
 
 impl ViewState<FloatingHeaderHost> for FloatingHeaderHostState {
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        // The controller is built where the vsync lives. Its duration is a
-        // placeholder: `maybe_start_snap_animation` applies the snap
-        // configuration's own duration on every start.
-        let controller = AnimationController::builder(std::time::Duration::from_millis(200))
-            .debug_label("SliverPersistentHeader.snap")
-            .build_on(VsyncScope::maybe_of(ctx).as_ref());
-        self.snap_controller = Some(controller);
-        self.trigger.follow(ctx);
-    }
-
+    /// Moves the controller to the subtree's frame registry (a no-op on the
+    /// same one) and the trigger to the enclosing scrollable's position.
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        if let Some(controller) = self.snap_controller.as_mut()
-            && let Err(error) = controller.rebind(VsyncScope::maybe_of(ctx).as_ref())
-        {
+        if let Err(error) = self.snap.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
             tracing::error!(%error, "FloatingHeader lost its frame registry");
         }
         self.trigger.follow(ctx);
@@ -179,10 +173,7 @@ impl ViewState<FloatingHeaderHost> for FloatingHeaderHostState {
 
     fn build(&self, view: &FloatingHeaderHost, _ctx: &dyn BuildContext) -> impl IntoView {
         let command = self.trigger.pending();
-        let controller = self
-            .snap_controller
-            .as_ref()
-            .map(|owner| owner.controller().clone());
+        let controller = Some(self.snap.controller().clone());
         if view.pinned {
             FloatingPinnedPersistentHeaderView::new(Rc::clone(&view.delegate))
                 .snap_controller(controller)
@@ -198,7 +189,7 @@ impl ViewState<FloatingHeaderHost> for FloatingHeaderHostState {
 
     fn dispose(&mut self) {
         self.trigger.dispose();
-        self.snap_controller.take();
+        self.snap.dispose();
     }
 }
 
@@ -228,7 +219,7 @@ mod tests {
         let observer = owner.controller().clone();
         let mut run = observer.forward_from(0.0).expect("snap starts");
         let mut state = super::FloatingHeaderHostState {
-            snap_controller: Some(owner),
+            snap: owner,
             trigger: SnapTrigger::new(),
         };
         let mut clock = MotionClock::new();

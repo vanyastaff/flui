@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use flui_animation::{AnimationController, DrivenController, Vsync};
+use flui_animation::{AnimationController, DrivenController};
 pub use flui_objects::FloatingHeaderSnapMode;
 use flui_objects::{HeaderFrameRecord, RenderSliverFloatingHeader, SnapCommand};
 use flui_rendering::RenderUpdateImpact;
@@ -89,7 +89,6 @@ impl View for SliverFloatingHeader {
 pub struct SliverFloatingHeaderState {
     frame: HeaderFrameState,
     snap: DrivenController,
-    vsync: Option<Vsync>,
     trigger: SnapTrigger,
 }
 
@@ -107,18 +106,16 @@ impl StatefulView for SliverFloatingHeader {
     type State = SliverFloatingHeaderState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        let vsync = VsyncScope::maybe_of(ctx);
         // The snap configuration sets the duration of each snap; this one is
         // never run.
         let snap = AnimationController::builder(Duration::from_millis(300))
             .debug_label("SliverFloatingHeader.snap")
-            .build_on(vsync.as_ref());
+            .build_on(VsyncScope::maybe_of(ctx).as_ref());
         let mut trigger = SnapTrigger::new();
         trigger.follow(ctx);
         SliverFloatingHeaderState {
             frame: HeaderFrameState::new(ctx),
             snap,
-            vsync,
             trigger,
         }
     }
@@ -126,12 +123,9 @@ impl StatefulView for SliverFloatingHeader {
 
 impl ViewState<SliverFloatingHeader> for SliverFloatingHeaderState {
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        let incoming = VsyncScope::maybe_of(ctx);
-        if !VsyncScope::same_registry(self.vsync.as_ref(), incoming.as_ref()) {
-            self.vsync = incoming;
-            if let Err(error) = self.snap.rebind(self.vsync.as_ref()) {
-                tracing::error!(%error, "SliverFloatingHeader lost its frame registry");
-            }
+        // A rebind to the registry the controller is on is a no-op.
+        if let Err(error) = self.snap.rebind(VsyncScope::maybe_of(ctx).as_ref()) {
+            tracing::error!(%error, "SliverFloatingHeader lost its frame registry");
         }
         self.trigger.follow(ctx);
     }

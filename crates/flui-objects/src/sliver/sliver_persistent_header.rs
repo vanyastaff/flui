@@ -716,11 +716,9 @@ mod sealed {
 /// Per-variant `update_geometry` formula for the floating pair.
 ///
 /// Sealed: [`FloatingMode`] (scrolls off) and [`FloatingPinnedMode`] (stays
-/// pinned) are the only implementors. This trait exists purely to
-/// deduplicate the ~40-line re-reveal state machine in
-/// [`RenderSliverFloatingHeaderBase::perform_layout`], which is
-/// verbatim-identical between the two variants — everything else about the
-/// two types is shared.
+/// pinned) are the only implementors. The two variants share one
+/// [`RenderSliverFloatingHeaderBase`], its layout and its floating state, and
+/// differ in this formula alone.
 pub trait FloatingHeaderMode: sealed::Sealed + 'static {
     /// The inspect kind.
     const DIAGNOSTIC_NAME: &'static str;
@@ -954,7 +952,7 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
     }
 
     /// The scroll offset currently driving the header's shrink/reveal state
-    /// (post-clamp, as tracked by the re-reveal state machine). `None` before
+    /// (post-clamp, as the floating state tracks it). `None` before
     /// the first layout.
     #[must_use]
     pub fn effective_scroll_offset(&self) -> Option<f64> {
