@@ -47,3 +47,8 @@
   `Forward`, and a run rebuilt for new content extents reported its spring's direction,
   whichever way the user had scrolled. Such runs now report the direction the user last
   scrolled in.
+- A key or an assistive action that moved a scroll view without a run of its own ended the
+  scroll after its frame even when a run had started before that frame (a wheel notch's easing,
+  a programmatic animation), so the run moved the view while its position reported no scroll.
+  Such a step now ends the scroll after its frame only when no run carries it on, as a wheel
+  pulse's step did.

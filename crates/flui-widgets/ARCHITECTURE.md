@@ -2291,9 +2291,8 @@ of its own refuses the settle and is settled by that contact's release. Rows: th
 A scrollable's owners report the activity of its position through one `ScrollActivity`
 (`scroll/scroll_activity.rs`), held by the scrollable's state so that an owner replacing another
 keeps it; no owner writes `is_scrolling` or the user direction elsewhere. The state itself ends the
-activity when the fling controller settles, when it retires an owner for a swapped controller, at
-dispose, and after the frame of a wheel pulse. The activity records the direction
-the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+activity when the fling controller settles, when it retires an owner for a swapped controller and
+at dispose. The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
 reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
 that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
 or after a key, and a run rebuilt for new extents, whose velocity is its spring's
@@ -2302,9 +2301,11 @@ scrolling, in the user's direction, as its own drag does, so the activity listen
 position (a floating header's return and snap, a scroll listener's `Started`) hear a nested scroll
 that reaches it. The settle the sequence owes it leaves an idle fling controller alone, so the
 activity runs on into the settle's run, and ends it when no run follows
-(`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's or a move's step that
-starts no run ends the activity after the frame that lays it out, in the owner, before the panic
-it holds resumes. Each activity write runs its listeners contained in the entry point's
+(`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's, a wheel pulse's or a
+move's step that starts no run ends the activity after the frame that lays it out, unless a run of
+the fling controller started before then (`ScrollActivity::end_after_frame`); the owner schedules
+that end before the panic it holds resumes, through the scrollable's post-frame capability, of
+which `OwnerEnv` holds the one copy. Each activity write runs its listeners contained in the entry point's
 `FirstPanic`, and so does every stop of the fling controller, whose settled status ends the
 activity: a listener that panics leaves the step taken, its direction recorded and the scroll's
 end to run. The start of a release's run contains its user code too (the snap policy, the

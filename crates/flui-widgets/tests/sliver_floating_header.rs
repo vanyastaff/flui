@@ -13,6 +13,7 @@ use flui_objects::{RenderParagraph, RenderSliverFloatingHeader};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ScrollPhase;
 use flui_rendering::view::{ScrollDirection, ScrollPosition};
+use flui_scheduler::PostFrameHandle;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, Tester, find};
@@ -958,6 +959,109 @@ fn an_activity_listener_that_panics_leaves_the_step_taken() {
     assert!(!position.is_scrolling(), "reveal: the scroll ends");
     listener.detach();
     t.finish_unchecked("an input step unwound with the panic the test raises");
+}
+
+/// Lends a test the post-frame capability of the window `child` is in.
+#[derive(Clone, StatefulView)]
+struct FrameCapability {
+    handle: Rc<std::cell::RefCell<Option<PostFrameHandle>>>,
+    child: BoxedView,
+}
+
+struct FrameCapabilityState;
+
+impl StatefulView for FrameCapability {
+    type State = FrameCapabilityState;
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        *self.handle.borrow_mut() = ctx.post_frame_handle();
+        FrameCapabilityState
+    }
+}
+
+impl ViewState<FrameCapability> for FrameCapabilityState {
+    fn build(&self, view: &FrameCapability, _ctx: &dyn BuildContext) -> impl IntoView {
+        view.child.clone()
+    }
+}
+
+/// A key's or a wheel pulse's step that starts no run ends its scroll after
+/// the frame that lays it out, unless a run starts before that end: the
+/// run's settle ends the scroll then. The run here starts in a post-frame
+/// callback the step's rising edge queued ahead of the step's end.
+#[test]
+fn a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows() {
+    for step in ["key", "wheel"] {
+        let controller = ScrollController::new();
+        let handle = Rc::new(std::cell::RefCell::new(None));
+        let slivers = (0..20)
+            .map(|index| item(&format!("Item {index}")))
+            .collect::<Vec<BoxedView>>();
+        let mut t = Tester::mount(FrameCapability {
+            handle: Rc::clone(&handle),
+            child: Constrain::tight(WINDOW)
+                .child(
+                    CustomScrollView::new(slivers)
+                        .controller(controller.clone())
+                        .autofocus(true),
+                )
+                .boxed(),
+        });
+        let position = controller.position();
+        let take_step = |t: &mut Tester| {
+            if step == "key" {
+                t.press_keys(&["ArrowDown"]);
+            } else {
+                let pulse = Wheel::at(at(150.0)).precise().scroll(0.0, 30.0);
+                t.perform(&Gesture::new().wheel(pulse).build());
+            }
+        };
+
+        take_step(&mut t);
+        assert!(controller.pixels() > 0.0, "{step}: premise: the step moves");
+        assert!(
+            !position.is_scrolling(),
+            "{step}: the step's frame ends its scroll"
+        );
+
+        let target = controller.pixels() + 200.0;
+        let armed = Rc::new(Cell::new(true));
+        let (watched, animated, arm) = (controller.clone(), controller.clone(), Rc::clone(&armed));
+        let frame = handle.borrow().clone().expect("premise: a window's frames");
+        let listener = position.add_activity_listener(Rc::new(move || {
+            if !watched.position().is_scrolling() || !arm.replace(false) {
+                return;
+            }
+            let animated = animated.clone();
+            frame
+                .schedule(move |_| {
+                    animated
+                        .animate_to(
+                            target,
+                            Duration::from_millis(300),
+                            SharedCurve::new(curves::LINEAR),
+                        )
+                        .expect("no build is running");
+                })
+                .expect("the window takes post-frame callbacks");
+        }));
+        take_step(&mut t);
+        assert!(
+            !armed.get(),
+            "{step}: premise: the step raised the activity"
+        );
+        assert!(
+            position.is_scrolling(),
+            "{step}: the run started before the step's end carries the scroll on"
+        );
+        t.settle();
+        assert!(
+            controller.pixels() == target && !position.is_scrolling(),
+            "{step}: the run's settle ends the scroll, at {}",
+            controller.pixels()
+        );
+        listener.detach();
+        t.finish();
+    }
 }
 
 /// A nested list's remainder keeps the outer scroll view scrolling for as

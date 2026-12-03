@@ -4,7 +4,7 @@
 //! edges): whether a scroll is under way and the direction the user scrolls
 //! in. The owners make every one of those writes here; the scrollable's
 //! state ends the activity itself when its fling controller settles, when it
-//! retires an owner, at dispose and after the frame of a wheel pulse.
+//! retires an owner and at dispose.
 //!
 //! The position resets its direction to idle when a scroll ends, and a run's
 //! velocity is its spring's, not the user's. So the activity keeps the
@@ -22,6 +22,7 @@
 
 use std::cell::Cell;
 
+use flui_animation::{Animation, AnimationController};
 use flui_foundation::panic::FirstPanic;
 use flui_rendering::view::ScrollDirection;
 use flui_scheduler::PostFrameHandle;
@@ -109,12 +110,16 @@ impl ScrollActivity {
         let _: Option<()> = failure.contain(|| controller.writer().set_is_scrolling(false));
     }
 
-    /// A move ended where no run carries it on: the activity ends after the
-    /// frame that lays the moved offset out, and at once without a frame to
-    /// wait for.
+    /// A move (a key, a wheel pulse, an assistive action or a reveal) ended
+    /// where no run carries it on: the activity ends after the frame that
+    /// lays the moved offset out, and at once without a frame to wait for.
+    /// A run of `fling` started before that frame (a wheel notch's easing,
+    /// a programmatic animation) carries the scroll on, and its settle ends
+    /// it instead.
     pub(crate) fn end_after_frame(
         &self,
         controller: &ScrollController,
+        fling: &AnimationController,
         post_frame: Option<&PostFrameHandle>,
         failure: &mut FirstPanic,
     ) {
@@ -122,8 +127,12 @@ impl ScrollActivity {
             self.end(controller, failure);
             return;
         };
-        let ending = controller.clone();
-        let scheduled = post_frame.schedule(move |_| ending.writer().set_is_scrolling(false));
+        let (ending, run) = (controller.clone(), fling.clone());
+        let scheduled = post_frame.schedule(move |_| {
+            if !run.status().is_directional() {
+                ending.writer().set_is_scrolling(false);
+            }
+        });
         if scheduled.is_err() {
             self.end(controller, failure);
         }

@@ -115,7 +115,6 @@ use flui_platform::{
     input::keyboard::Modifiers,
     input::pointer::{ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit},
 };
-use flui_scheduler::PostFrameHandle;
 use flui_semantics::{Reveal, ScrollUnit as SemanticsScrollUnit};
 use flui_view::environment::GestureArenaScope;
 use flui_view::environment::VsyncScope;
@@ -408,13 +407,6 @@ pub struct ScrollableState {
     /// run, so a removal that read the field would detach from the incoming
     /// controller and leave the outgoing one holding the listener forever.
     command_listener: Option<flui_foundation::Subscription>,
-    /// Post-frame capability for the wheel-scroll activity pulse — acquired
-    /// in `init_state`/`did_change_dependencies` (never from `build`), per
-    /// the frame-capability scope rule. A wheel tick raises the scroll
-    /// activity synchronously and this ends it AFTER the frame that
-    /// consumed the pixel write, so the viewport's layout still observes
-    /// the user direction.
-    post_frame: Option<PostFrameHandle>,
     /// The presentation's pipeline, acquired in `init_state`/
     /// `did_change_dependencies`; a release reads its device pixel ratio so
     /// the ballistic run rests within half a device pixel.
@@ -527,7 +519,6 @@ impl StatefulView for Scrollable {
             hold: None,
             fling_listener_id: None,
             fling_status_subscription: None,
-            post_frame: None,
             command_listener: None,
             pipeline: None,
             applied: None,
@@ -791,7 +782,6 @@ impl ScrollableState {
 
 impl ViewState<Scrollable> for ScrollableState {
     fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.post_frame = ctx.post_frame_handle();
         self.pipeline = ctx.pipeline_owner().map(|cell| cell.downgrade());
         self.install_flush_handle(ctx);
         self.build_phase = ctx.build_phase();
@@ -804,11 +794,7 @@ impl ViewState<Scrollable> for ScrollableState {
     }
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
-        self.post_frame = ctx.post_frame_handle();
-        self.env
-            .post_frame
-            .borrow_mut()
-            .clone_from(&self.post_frame);
+        *self.env.post_frame.borrow_mut() = ctx.post_frame_handle();
         self.pipeline = ctx.pipeline_owner().map(|cell| cell.downgrade());
         self.env.plane.set_pipeline(self.pipeline.clone());
         self.install_flush_handle(ctx);
@@ -1048,10 +1034,9 @@ impl ViewState<Scrollable> for ScrollableState {
         self.scroll_controller = incoming;
         // The incoming position reports the extents its first layout gives
         // it, as the one this state was mounted with does.
-        if let Some(handle) = &self.post_frame {
-            self.scroll_controller
-                .position()
-                .set_flush_handle(handle.clone());
+        let post_frame = self.env.post_frame.borrow().clone();
+        if let Some(handle) = post_frame {
+            self.scroll_controller.position().set_flush_handle(handle);
         }
         self.recognizer_owner = Rc::new(());
         self.install_fling_listener();
@@ -1300,7 +1285,6 @@ impl ScrollableState {
         let anchored = view.anchored.is_some();
         let axis_direction = applied.axis_direction;
         let ctrl_wheel = self.scroll_controller.clone();
-        let post_frame_wheel = self.post_frame.clone();
         let fling_wheel = self.fling_controller.controller().clone();
         let wheel_motion = Rc::clone(&self.wheel_motion);
         let owner_wheel = Rc::clone(&applied.owner);
@@ -1448,31 +1432,7 @@ impl ScrollableState {
                     return EventPropagation::Stop;
                 }
                 wheel_motion.borrow_mut().take();
-                match &post_frame_wheel {
-                    Some(post_frame) => {
-                        let pulse_end = ctrl_wheel.clone();
-                        let motion_end = fling_wheel.clone();
-                        if post_frame
-                            .schedule(move |_timing| {
-                                // A subsequent notch may have started after
-                                // this immediate tick but before the frame.
-                                if !motion_end.status().is_directional() {
-                                    pulse_end.writer().set_is_scrolling(false);
-                                }
-                            })
-                            .is_err()
-                        {
-                            ctrl_wheel.writer().set_is_scrolling(false);
-                        }
-                    }
-                    // No post-frame capability (a bare harness without
-                    // the binding wiring): end the pulse synchronously
-                    // rather than leaving the activity stuck live. The
-                    // layout that consumes the pixels then sees an Idle
-                    // direction — degraded, not wrong: it matches a
-                    // plain programmatic jump.
-                    None => ctrl_wheel.writer().set_is_scrolling(false),
-                }
+                owner_wheel.end_wheel_pulse();
                 EventPropagation::Stop
             })();
             // Moved or not, the packet tells the sequence this leaf

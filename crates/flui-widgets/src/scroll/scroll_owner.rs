@@ -67,8 +67,11 @@ pub(crate) struct OwnerEnv {
     /// The scrollable's own plane: the presentation, whose device pixel
     /// ratio a settle the channel starts on this owner reads, and its box.
     pub(crate) plane: PlaneSource,
-    /// The frame a move that starts no run waits for before its activity
-    /// ends; none outside a binding, where it ends at once.
+    /// The scrollable's post-frame capability, the one copy of it, which
+    /// its state sets in `did_change_dependencies`: the frame a key, a wheel
+    /// pulse or a move that starts no run waits for before its activity
+    /// ends, and the flush a swapped-in position reports its extents with.
+    /// None outside a binding, where such an activity ends at once.
     pub(crate) post_frame: RefCell<Option<PostFrameHandle>>,
     /// What the owners report of the scroll on the scrollable's position,
     /// and the direction the user last scrolled it in: an owner that
@@ -1113,19 +1116,31 @@ impl ScrollOwner {
         }
     }
 
-    /// A key or a move stepped the offset and started no run of its own:
-    /// its activity ends after the frame that lays the offset out, unless
-    /// code that took the owner over drives a run now. Called before the
-    /// caller resumes `failure`, so a listener that panicked on the step
-    /// still sees the scroll end.
+    /// A key, a wheel pulse or a move stepped the offset and started no run
+    /// of its own: its activity ends after the frame that lays the offset
+    /// out, unless code that took the owner over drives a run now or a run
+    /// starts before that frame. Called before the caller resumes
+    /// `failure`, so a listener that panicked on the step still sees the
+    /// scroll end.
     fn end_pulse_at_rest(&self, failure: &mut FirstPanic) {
         if self.runs_motion() {
             return;
         }
         let post_frame = self.env.post_frame.borrow().clone();
-        self.env
-            .activity
-            .end_after_frame(&self.controller, post_frame.as_ref(), failure);
+        self.env.activity.end_after_frame(
+            &self.controller,
+            &self.fling,
+            post_frame.as_ref(),
+            failure,
+        );
+    }
+
+    /// A wheel or trackpad packet stepped the offset with no easing: its
+    /// pulse ends as a key's does.
+    pub(crate) fn end_wheel_pulse(&self) {
+        let mut failure = FirstPanic::new();
+        self.end_pulse_at_rest(&mut failure);
+        failure.resume();
     }
 
     /// Whether the owner drives a run of its own now.
