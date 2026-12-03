@@ -124,3 +124,64 @@ fn a_view_marked_always_rebuild_is_taken_though_it_compares_equal() {
     assert!(shared == offered, "both hold the one cell");
     assert!(!offered.should_skip_rebuild(&shared));
 }
+
+/// What the state of a [`Logged`] saw. It compares equal to every other log, so two views
+/// differ only by their `config`.
+#[derive(Clone, Default)]
+struct Log(std::rc::Rc<std::cell::RefCell<Vec<String>>>);
+
+impl PartialEq for Log {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+#[derive(Clone, PartialEq, StatefulView)]
+struct Logged {
+    config: &'static str,
+    log: Log,
+}
+
+struct LoggedState(Log);
+
+impl StatefulView for Logged {
+    type State = LoggedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        LoggedState(self.log.clone())
+    }
+}
+
+impl ViewState<Logged> for LoggedState {
+    fn build(&self, _view: &Logged, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+
+    fn did_update_view(&mut self, old_view: &Logged, new_view: &Logged) {
+        self.0
+            .0
+            .borrow_mut()
+            .push(format!("update {} -> {}", old_view.config, new_view.config));
+    }
+}
+
+/// An element offered a view equal to the one it holds takes it without a rebuild, and its
+/// state is told, with the view it held before (ADR-0412 §2).
+#[test]
+fn an_equal_view_offered_reaches_the_state_with_the_view_held_before() {
+    use flui_view::__runtime::{BuildOwner, ElementTree};
+
+    let log = Log::default();
+    let view = |config| Logged {
+        config,
+        log: log.clone(),
+    };
+    let mut tree = ElementTree::new();
+    let mut owner = BuildOwner::new();
+    let root = tree.mount_root(&view("a").boxed(), &mut owner.element_owner_mut());
+    owner.schedule_build_for(root, 0, flui_view::RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+
+    tree.update(root, &view("a"), &mut owner.element_owner_mut());
+    assert_eq!(*log.0.borrow(), ["update a -> a"]);
+}
