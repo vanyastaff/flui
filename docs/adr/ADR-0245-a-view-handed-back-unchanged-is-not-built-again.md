@@ -51,8 +51,10 @@ a signal).
 `Child` and `Children` lend their `BoxedView`s as views, not the views inside
 them, so the reconciler sees the identity.
 
-The check runs ahead of `should_skip_rebuild`, which is unchanged and still
-the opt-in for views that compare equal without being the same value.
+The check runs ahead of `should_skip_rebuild`, which answers for views that
+compare equal without being the same value: a view's own override, `Memo`, and
+the comparison the derives write for a `PartialEq` view
+([ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)).
 
 ## Consequences
 

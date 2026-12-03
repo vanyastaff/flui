@@ -8,35 +8,48 @@
   (a retained result equals its recomputation),
   [ADR-0253](ADR-0253-retained-paint-captures-hold-slots-for-nested-boundaries.md) (a repaint
   boundary keeps its slot)
-- **Sources:** Chromium `third_party/blink/renderer/core/paint/README.md`, "Cull rects"; Flutter
-  3.50.1 `flow/layers/layer.h` (`Layer::needs_painting`) and `rendering/viewport.dart`
-  (`RenderViewportBase.paint`); zortax/gui-bench (the workbench app and its hover probe)
+- **Sources:** `chromium/chromium@d3196b84`
+  `third_party/blink/renderer/platform/graphics/paint/cull_rect.cc:49-70` (a cull rect is kept
+  until a scroll moves it far enough, and is expanded by twice that distance) and
+  `third_party/blink/common/features.cc:612-620` (the expansion: 4 000 px, 2 000 on Android);
+  `flutter/flutter@ae9b586f` (3.50.1) `engine/src/flutter/flow/layers/layer.h:218`
+  (`Layer::needs_painting`, the cull at raster) and
+  `packages/flutter/lib/src/rendering/viewport.dart:993-999` (a viewport paints the slivers
+  that are visible); `zortax/gui-bench@09e4a1f2` (the workbench app and its hover probe)
 
 ## Context and problem statement
 
 A repaint boundary that owes a paint walks every render object under it: each one records its
 fragment and the composer appends its pictures and effects to the boundary's content. A scrolled
 column of 3 000 rows is one boundary, so a hover over one row walked and composed all of them
-although the viewport's clip shows about thirty. On the gui-bench workbench app
-(`examples/gui_bench`, 3 000 rows, the headless profile `examples/gui_bench_profile.rs` on a
-4-core VM) the frame after a hover took 37 ms, of which the walk and the composition of hidden
-rows were all but 1 ms. The engine already skips what the damage cannot reach (ADR-0304), so the
-hidden rows cost nothing at raster; they cost at paint.
+although the viewport's clip shows about thirty. On a port of the gui-bench workbench app to
+FLUI (3 000 eager rows, mounted headless on a 4-core VM; the port is not in this repository)
+the frame after a hover took 37 ms, of which the walk and the composition of hidden rows were
+all but 1 ms. The engine already skips what the damage cannot reach (ADR-0304), so the hidden
+rows cost nothing at raster; they cost at paint.
 
 Which subtrees may a paint leave out, and how does it know without asking every render object
 for its bounds?
 
+ADR-0304 decides what the engine does with a scene. Which subtrees a paint may leave out of
+one is not decided there, and the walk cannot leave any out without a rule for what stays, by
+which value it is decided and what forgets that value, so this record states it. It builds no
+section of ADR-0304 and closes none of its bullets in `docs/gaps.md`.
+
 ## Decision drivers
 
 - A hover or a caret blink in a long scrolled page costs the visible rows, not the page: under
-  1 ms of paint for one changed row among 3 000 on the profile above.
+  1 ms of paint for one changed row among 3 000 on the port above, with one lookup for each
+  hidden row. A page of tens of thousands of rows is a lazy list's (`ListView::builder`), which
+  bounds build and layout as well.
 - The scene is a function of the render tree. ADR-0406 compares a retained scene with its
   recomputation, so what is left out cannot depend on which paints happened before.
 - No render object declares ink bounds: a declaration that is too small loses pixels, and the
   recorded display list already knows the extent of what it drew.
 - What the scene reads besides pixels (a repaint boundary's slot, a leader, a follower, an
   annotation) stays in the scene whatever the clips are.
-- No new per-node cost on a paint that has no clip above it.
+- A paint with no fragment clip above it keeps no reach and seals no run it did not seal
+  before: what it pays is one cleared slot for each inline child.
 
 ## Considered options
 
@@ -48,6 +61,9 @@ for its bounds?
 4. Ink bounds computed at layout (Blink's visual overflow, Flutter's `paintBounds`) and tested
    against the clip at paint.
 5. The engine's cull alone, as before.
+6. A lazy list in place of the column.
+7. Every child's chunks stay in the content, and a clean child's chunks are reused without a
+   walk of it.
 
 ### Option 1: the reach of a painted subtree
 
@@ -71,8 +87,8 @@ for its bounds?
 
 ### Option 3: a repaint boundary per row
 
-- Good, because a hover then repaints one row. The tuned edition of the workbench app does it by
-  hand: 13 ms a hover in the suite's run against 89 ms.
+- Good, because a hover then repaints one row. With a boundary written by hand around each row
+  of the port, a hover took 13 ms in the suite's run against 89 ms.
 - Bad, because every row becomes a scene node with its own content, 3 000 of them, and a change
   that does repaint the page (a theme, a filter) still walks every row.
 - Bad, because the framework would guess where boundaries belong.
@@ -88,12 +104,28 @@ for its bounds?
 - Good, because it is already built.
 - Bad, because it is the measured 37 ms.
 
+### Option 6: a lazy list
+
+- Good, because rows out of view are not built, laid out or painted: `list_10k_scroll_warm`
+  holds a scroll of 10 000 rows at the cost of the rows in view.
+- Bad, because it is the application's choice, and a column of eager rows is a valid tree whose
+  paint should not cost the rows a clip hides. A scrolled form, a settings page and a table an
+  application did not make lazy are such trees.
+
+### Option 7: reuse a clean child's chunks
+
+- Good, because it saves the walk of every clean child, hidden or in view, under a clip or not.
+- Bad, because the content still holds every row's chunks, so each frame's patch, the damage
+  sort and the engine's walk stay proportional to the page.
+- Neutral, because ADR-0304 §2 already plans it (a chunk kept by its version), and this option
+  leaves that plan less to carry: a chunk that is not in the content needs no version.
+
 ## Decision
 
 Chosen option: 1, because it meets the paint budget with no declaration from a render object and
 keeps the scene a function of the tree. Option 2 is the stronger design for a page scrolled far
 past a first paint of every row, and it stays open as a later step: it needs the mapped rect the
-transform case of this option lacks.
+transform case of this option lacks. Option 7 stays ADR-0304's.
 
 ### §1 A painted subtree returns its reach
 
@@ -114,7 +146,8 @@ it: a rect or rounded-rect clip whose behaviour is not `Clip::None` intersects i
 scope or the node's own transform effect makes a bounded reach `Unbounded`, and a shader mask, a
 backdrop filter, an annotated region, a leader and a follower make it `Pinned`. A repaint
 boundary child, a child skipped by `skip_paint` or still owing layout, and a paint that read its
-anchor are `Pinned`.
+anchor are `Pinned`. A sliver with no paint extent is `Nothing`: it becomes visible only through
+a layout.
 
 ### §2 Only a fragment clip narrows what shows
 
@@ -126,12 +159,15 @@ update replaces such a clip without a paint, so no paint may depend on it.
 
 ### §3 A hidden child is never in the content
 
-At a parent with more than one child, a child that is not a repaint boundary is left out when
-its reach, grown by one logical pixel for the antialiased edge, shares no point with the cull:
+At a parent with more than one child and a cull that is not `Open`, a child that is not a
+repaint boundary is left out when its reach, grown by an `Edge`, shares no point with the cull.
+The edge is the pixel the renderer's antialiasing covers around ink: one device pixel at the
+pipeline's pixel ratio, and never under one logical pixel.
 
-- a child that owes no paint work (`RenderNode::owes_paint_work`) and has a kept reach is not
-  walked at all;
-- any other child is painted, its reach is kept, and when that reach is hidden the composer
+- A child that owes no paint work (`RenderNode::owes_paint_work`: a layout of the node, a mark
+  for paint on it or below it, an update of its own layers) and has a kept reach is not walked
+  at all.
+- Any other child is painted, its reach is kept, and when that reach is hidden the composer
   returns to the mark taken before the child (`Composer::mark`, `Composer::leave_out`,
   `ContentBuilder::truncate` in `flui-layer`), which drops the pictures and effect entries the
   child added.
@@ -139,24 +175,40 @@ its reach, grown by one logical pixel for the antialiased edge, shares no point 
 Both paths decide by the kept value, so a scene holds a subtree exactly when its reach meets the
 clips, whichever paints came before. A reach is kept relative to the child's paint origin as
 four `f32` rounded outward, which lets a scroll move it without a paint; a reach past 4 000 000
-logical pixels from the origin is not kept. It is forgotten before the child is painted, so a
-paint that fails or unwinds leaves none.
+logical pixels from the origin is not kept.
 
-A composited-layer update of a node below a child that is left out has no layer in the content
-to patch. The boundary repaints, the child is still left out, and the node's request stays on
-the node until a paint reaches it, which reads the effects it has then. No such update can bring
-the child into the clip: a transform makes the reach `Unbounded`, a zero alpha makes it
-`Pinned`, and an effect clip never narrowed it.
+A kept reach is a copy of what a paint of the subtree records, and each thing that changes the
+recording without a paint mark on the child forgets it:
+
+| What changes | What forgets the reach |
+|---|---|
+| The child is painted | the walk, before the paint, so a paint that fails leaves none |
+| A composited-layer update of a node | `forget_reaches_over`: the node's and every ancestor's, where the update is admitted, on both ways into the scheduler |
+| A layout that fails after it laid out descendants | nothing forgets; the poisoned root commits the paint mark a finished layout commits, and the child owes paint work |
+| The pixel ratio | `forget_scene`, with every recording |
+| A paint pass that fails or unwinds | the pass's scratch is dropped, and every reach with it |
+
+A composited-layer update of a node under a child that is left out has no layer in the content
+to patch, and a repaint discards the list of nodes that asked. With the reaches over the node
+forgotten, the boundary's repaint walks down to it, the request is spent, and the child is left
+out again by the reach that paint returns.
+
+A failed pass drops every reach, not only those of the children it painted: the walk cleared
+paint flags and recorded layer requests the commit never applied, and the retry reaches them
+only by walking the children again.
 
 ### §4 A parent with one child keeps nothing
 
 A single child is either all of what its parent shows or hidden with it, and the decision is
-made at the nearest ancestor with several children. The cache holds one entry per child of such
-parents, in the pipeline's paint scratch.
+made at the nearest ancestor with several children. The cache
+(`ReachCache`, in the pipeline's paint scratch) is a vector indexed by the render tree's slot,
+about 30 bytes a slot up to the highest slot a reach was kept for. An entry names its node's
+id, so the slot of a node that left the tree answers nothing for the node that took it; the
+vector is not pruned.
 
 ### Consequences
 
-- Good, because the frame after a hover over one of 3 000 rows takes 0.9 ms on the profile
+- Good, because the frame after a hover over one of 3 000 rows takes 0.9 ms on the port
   (37 ms before), and the frame after a filter change that leaves the layout alone takes 1 ms
   (45 ms before).
 - Good, because a scene holds fewer chunks: the engine's walk, the damage sort and the recording
@@ -165,6 +217,14 @@ parents, in the pipeline's paint scratch.
   row once.
 - Bad, because nothing is left out under a transform between the clip and the children, as in a
   scaled or rotated scroll view.
+- Bad, because a composited-layer update of a node under a child that is left out is served by
+  a repaint of the boundary and a paint of that child, each time, where a patch served it while
+  the child was in the content: an opacity animating out of view costs its row's paint a tick.
+- Bad, because under a clip a parent's runs around a child that draws nothing are two pictures
+  where they were one: the mark taken before each child seals the parent's open run.
+- Bad, because a scale below 1 that the scene applies above the content is not known to a
+  paint, and under one the edge is narrower than a device pixel
+  ([gaps](../gaps.md#a-clip-in-a-nodes-own-content-under-an-ancestors-scale-below-1)).
 - Neutral, because a clip that is an effect (`RenderClipRect`) hides nothing from the walk. The
   viewports clip in their fragment, which is where a long list sits.
 - Neutral, because hit testing and semantics do not read the scene's pictures and see hidden
@@ -179,16 +239,27 @@ first paint under that scroll),
 `a_hidden_child_that_changes_is_painted_and_shown_only_if_it_reaches_the_clip`,
 `a_hidden_repaint_boundary_keeps_its_layer`,
 `a_layer_update_under_a_hidden_child_shows_once_the_child_is_in_view`,
+`a_layer_update_below_a_hidden_child_of_a_boundary_is_served_by_a_paint`,
 `a_clip_that_does_not_bound_the_children_hides_none_of_them`,
 `a_rounded_clip_hides_what_is_outside_it_unless_it_clips_nothing`,
 `a_clip_hides_only_what_is_painted_inside_it`, `a_clipped_subtree_reaches_as_far_as_its_clip`,
 `a_clip_hides_through_a_group_that_keeps_the_reach_of_what_it_skipped`,
 `a_child_under_its_own_transform_is_not_hidden_by_where_it_was_laid_out`,
+`a_hidden_child_stays_under_a_scope_that_pins_or_moves_it` (§1's scopes),
+`a_hidden_group_stays_while_a_child_of_it_is_transparent_or_not_laid_out`,
+`a_hidden_child_a_layout_grew_is_painted_again`,
 `only_a_parent_of_several_children_leaves_one_out` (§4),
+`a_parent_under_no_clip_seals_no_run_for_a_child` (the last driver),
 `a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child`,
-`a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it` and
-`a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`; the unit tests of
-`reach.rs`; and
+`a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it`,
+`a_child_left_out_at_one_place_is_painted_with_its_effect_at_another`,
+`a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings`,
+`ink_within_a_device_pixel_of_a_clip_is_not_left_out`,
+`a_layout_that_fails_below_a_hidden_child_still_owes_its_paint` and
+`a_paint_that_fails_forgets_every_reach`; the unit tests of `reach.rs`; and
 `a_content_truncated_to_a_mark_drops_what_followed_it` in `flui-layer`.
-`flui-widgets` holds the widget scenario: `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation`
-counts the nodes a scroll frame paints and compares each scene with its recomputation (ADR-0406).
+`flui-widgets` holds the widget scenarios: `a_scrolled_column_paints_its_visible_rows_and_matches_its_recomputation`
+counts the nodes a scroll frame paints and compares each scene with its recomputation
+(ADR-0406), and the perf baselines `hover_3000_rows` and `sort_3000_equal_rows`
+(`crates/flui-widgets/perf/baseline/`) hold the nodes a hover and a re-sort paint among 3 000
+rows.
