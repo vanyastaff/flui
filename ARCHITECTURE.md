@@ -91,8 +91,8 @@ The `testing` feature publishes `flui::testing`. It activates the optional
   `HostClock` for tests of ownership, storage and time.
 - `testing::rendering`: `RenderTester` and its runs, `box_node` and
   `sliver_node`, for a render object tested without a widget tree, and
-  `collect_commands` with `DrawKind`, which inspects the picture commands
-  reachable from a committed layer tree. That projection walks nested display
+  `RenderReads` and `FrameRun::draw_list`, the typed reads of a frame and of the draw
+  commands reachable from its committed scene. That projection walks nested display
   lists. It does not evaluate clipping or opacity and does not replace GPU
   readback; its use is telling a page's painted text from retained offstage
   elements that have no commands in that tree.

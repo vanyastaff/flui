@@ -12,8 +12,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use crate::common::{lay_out, tight};
+use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_widgets::{ColoredBox, GestureDetector};
 
 /// A hit-testable child so the detector's `DeferToChild` listener registers.
@@ -29,17 +33,18 @@ pub(crate) fn long_press_fires_when_held_past_the_deadline() {
     let presses = Arc::new(AtomicUsize::new(0));
     let in_cb = Arc::clone(&presses);
 
-    let mut scoped = lay_out(
-        GestureDetector::new()
-            .on_long_press(move |_ctx| {
-                in_cb.fetch_add(1, Ordering::SeqCst);
-            })
-            .child(target()),
-        tight(100.0, 100.0),
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(100.0, 100.0)).child(
+            GestureDetector::new()
+                .on_long_press(move |_ctx| {
+                    in_cb.fetch_add(1, Ordering::SeqCst);
+                })
+                .child(target()),
+        ),
     );
 
     // Contact down, then hold. Nothing fires before the 500ms deadline.
-    scoped.dispatch_pointer_down(50.0, 50.0);
+    HeldPointer::touch().press(&mut t, LogicalPoint::new(50.0, 50.0));
     assert_eq!(
         presses.load(Ordering::SeqCst),
         0,
@@ -47,7 +52,7 @@ pub(crate) fn long_press_fires_when_held_past_the_deadline() {
     );
 
     // 300ms of virtual time — short of the 500ms hold deadline.
-    scoped.pump_for(Duration::from_millis(300));
+    t.pump_for(Duration::from_millis(300));
     assert_eq!(
         presses.load(Ordering::SeqCst),
         0,
@@ -55,7 +60,7 @@ pub(crate) fn long_press_fires_when_held_past_the_deadline() {
     );
 
     // Crossing 500ms (total 600ms) fires the deadline inside the frame.
-    scoped.pump_for(Duration::from_millis(300));
+    t.pump_for(Duration::from_millis(300));
     assert_eq!(
         presses.load(Ordering::SeqCst),
         1,
@@ -84,16 +89,17 @@ pub(crate) fn double_tap_combined_with_tap_fires_double_tap_once_and_tap_never()
     let double_taps = Arc::new(AtomicUsize::new(0));
     let (tap_cb, double_cb) = (Arc::clone(&taps), Arc::clone(&double_taps));
 
-    let mut scoped = lay_out(
-        GestureDetector::new()
-            .on_tap(move |_ctx| {
-                tap_cb.fetch_add(1, Ordering::SeqCst);
-            })
-            .on_double_tap(move |_ctx| {
-                double_cb.fetch_add(1, Ordering::SeqCst);
-            })
-            .child(target()),
-        tight(100.0, 100.0),
+    let mut t = Tester::mount(
+        Constrain::tight(Size::new(100.0, 100.0)).child(
+            GestureDetector::new()
+                .on_tap(move |_ctx| {
+                    tap_cb.fetch_add(1, Ordering::SeqCst);
+                })
+                .on_double_tap(move |_ctx| {
+                    double_cb.fetch_add(1, Ordering::SeqCst);
+                })
+                .child(target()),
+        ),
     );
 
     // Two quick taps within the window. The double-tap recognizer holds the
@@ -101,11 +107,9 @@ pub(crate) fn double_tap_combined_with_tap_fires_double_tap_once_and_tap_never()
     // deferred and the tap cannot win early; the second tap completes the
     // double-tap, which rejects BOTH taps. Without the binding-driven lifecycle
     // this fires on_tap TWICE and on_double_tap zero times.
-    scoped.dispatch_pointer_down(50.0, 50.0);
-    scoped.dispatch_pointer_up(50.0, 50.0);
-    scoped.pump_for(Duration::from_millis(50));
-    scoped.dispatch_pointer_down(50.0, 50.0);
-    scoped.dispatch_pointer_up(50.0, 50.0);
+    t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
+    t.pump_for(Duration::from_millis(50));
+    t.perform(&tap_at(LogicalPoint::new(50.0, 50.0)));
 
     assert_eq!(
         double_taps.load(Ordering::SeqCst),

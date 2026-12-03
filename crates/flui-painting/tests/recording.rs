@@ -1365,3 +1365,34 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
         "a seam numbers a texture id as a field reads it"
     );
 }
+
+/// A canvas reports that its transform was set outright or read, or its bounds read, which
+/// composing a transform and drawing are not, and reports it until the recording that saw
+/// it ends.
+pub(crate) fn a_canvas_reports_that_its_placement_was_used_until_its_recording_ends() {
+    use flui_painting::Canvas;
+
+    let mut canvas = Canvas::new();
+    canvas.translate(5.0, 0.0);
+    canvas.scale(2.0, 2.0);
+    canvas.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
+        &Paint::fill(Color::RED),
+    );
+    assert!(!canvas.placement_used());
+    canvas.set_transform(Matrix4::identity());
+    canvas.translate(1.0, 0.0);
+    assert!(canvas.placement_used());
+    let _ = canvas.take_recording();
+    assert!(!canvas.placement_used());
+
+    let _ = canvas.transform_matrix();
+    assert!(canvas.placement_used());
+    canvas.reset();
+    assert!(!canvas.placement_used());
+
+    let _ = canvas.bounds();
+    assert!(canvas.placement_used());
+    let _ = canvas.take_recording();
+    assert!(!canvas.placement_used());
+}

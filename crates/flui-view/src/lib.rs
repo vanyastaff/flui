@@ -178,6 +178,8 @@ pub use reactive::{
 pub use seq::ViewSeq;
 // The keyed reconciler's trace stream
 pub use tree::{RECONCILE_TARGET, ReconcileEvent, ReconcileEventKind};
+#[doc(hidden)]
+pub use view::equal as __equal;
 pub use view::{
     AnimatedView, BoxedElement, BoxedView, ChildViews, ElementBase, ElementDepth, ErrorView,
     ErrorViewBuilder, FieldMask, FieldSet, FrameworkError, InheritedData, InheritedView,

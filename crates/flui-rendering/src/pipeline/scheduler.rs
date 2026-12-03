@@ -546,13 +546,8 @@ impl DirtyTracker {
     /// boundary that owns the retained output and enqueues THAT, unflagged, so
     /// `run_paint` reaches it and can tell an update-only entry from a repaint
     /// by asking each queued node whether it needs paint.
-    pub(super) fn mark_needs_composited_layer_update(&mut self, tree: &RenderTree, id: RenderId) {
-        if self.commit_needs_composited_layer_update(tree, id) {
-            self.notify_visual_update();
-        }
-    }
-
-    /// Admit a layer update or its paint fallback without entering user code.
+    ///
+    /// Enters no user code and wakes nobody: `true` asks the caller for the wake.
     pub(super) fn commit_needs_composited_layer_update(
         &mut self,
         tree: &RenderTree,

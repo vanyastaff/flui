@@ -6,34 +6,44 @@
 //!
 //! One fixture, a shelf, holds them: an overlay for the drag's feedback over
 //! a list of named rows the app moves in its model.
+//!
+//! The drags, their previews and the rows' motion are played through the scenario tester.
+//! These stay on the frame loop of the old harness, each for what it asks that the tester's
+//! protocol does not name:
+//!
+//! - `the_move_commands_move_a_row_and_announce_it` and
+//!   `moving_a_row_to_the_end_of_a_long_list_keeps_its_focus` invoke a custom action of a row
+//!   by its label and read the polite announcement of the move;
+//! - `reorderable_list` runs `assert_gesture_alternatives`, which mounts its subject itself.
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_foundation::RenderId;
 use flui_foundation::geometry::{Axis, Offset, Size};
-use flui_interaction::events::{
-    PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
+use flui_objects::{
+    FocusRingStyle, RenderConstrainedBox, RenderDecoratedBox, RenderParagraph, RenderPhysicalModel,
 };
-use flui_objects::FocusRingStyle;
 use flui_painting::styling::Color;
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, KeyEvent, KeyPress, KeyState, NamedKey};
+use flui_protocol::geometry::LogicalPoint;
 use flui_semantics::Urgency;
 use flui_testing::a11y::{A11yTree, Action, ActionData, ActionRequest, NodeId, TreeId};
 use flui_testing::gesture_alternatives::{
     AlternativesSubject, GestureAlternativesCheck, assert_gesture_alternatives,
 };
 use flui_testing::replay::{MouseScript, PointerScript};
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec};
 use flui_testing::widgets::SharedSignal;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_widgets::__test_access::{Navigator, NavigatorHandle};
 use flui_widgets::{
-    Alternative, DecoratedBox, DefaultFocusRingStyle, GestureAlternatives, GestureCommand,
-    MenuSpec, PageRoute, ReorderCause, ReorderIntent, ReorderPreview, ReorderableList,
-    SelectionArea, SingleActivator, SizedBox, Text,
+    Alternative, DefaultFocusRingStyle, GestureAlternatives, GestureCommand, MenuSpec, PageRoute,
+    ReorderCause, ReorderIntent, ReorderPreview, ReorderableList, SelectionArea, SingleActivator,
+    SizedBox, Text,
 };
 
 use crate::common::{LaidOut, lay_out, tight};
@@ -127,7 +137,16 @@ impl Shelf {
         self.log.moves.borrow().clone()
     }
 
-    fn mount(&self) -> LaidOut {
+    /// The shelf as the root of a window the list fills, 400 by 200.
+    fn show(&self) -> Tester {
+        Tester::mount_in(
+            Desk(self.clone()),
+            TestWindow::new(WindowSpec::new(400, 200)),
+        )
+    }
+
+    /// The shelf laid out by the old harness, for the tests the module names.
+    fn laid_out(&self) -> LaidOut {
         let mut laid = lay_out(Desk(self.clone()), tight(400.0, 200.0));
         laid.pump();
         laid
@@ -310,30 +329,40 @@ impl ViewState<ShelfList> for ShelfListState {
     }
 }
 
-/// Pump past every motion a move starts: the rows' 250 ms slides.
+/// The point `(x, y)` of the window.
+fn point((x, y): (f64, f64)) -> LogicalPoint {
+    LogicalPoint::new(x, y)
+}
+
+/// The mouse pressed at `from`, moved past the slop and then to `to`, and held there.
+fn mouse_drag(t: &mut Tester, from: (f64, f64), to: (f64, f64)) -> HeldPointer {
+    let mouse = HeldPointer::mouse();
+    mouse.press(t, point(from));
+    mouse.sweep(t, &[point((from.0, from.1 + 15.0)), point(to)]);
+    mouse
+}
+
+/// Where the frame lays out each paragraph that shows `name`, in tree order.
+fn texts_at(t: &mut Tester, name: &str) -> Vec<Offset> {
+    t.frame()
+        .read_all::<RenderParagraph, String>(|paragraph| {
+            paragraph
+                .painter()
+                .text()
+                .map_or_default(flui_painting::typography::InlineSpan::to_plain_text)
+        })
+        .into_iter()
+        .filter(|(_, shown)| shown == name)
+        .filter_map(|(geometry, _)| geometry.rect())
+        .map(|bounds| Offset::new(bounds.left(), bounds.top()))
+        .collect::<Vec<Offset>>()
+}
+
+/// Pump the old harness past every motion a move starts: the rows' 250 ms slides.
 fn settle(laid: &mut LaidOut) {
     for _ in 0..24 {
         laid.pump_for(Duration::from_millis(16));
     }
-}
-
-/// Press with the mouse at `from`, move past the slop, then to `to`.
-fn mouse_drag(laid: &LaidOut, from: (f64, f64), to: (f64, f64)) {
-    laid.dispatch_pointer_down_with_kind(from.0, from.1, PointerKind::Mouse);
-    laid.dispatch_pointer_move(from.0, from.1 + 15.0);
-    laid.dispatch_pointer_move(to.0, to.1);
-}
-
-fn touch(laid: &LaidOut, id: u64, (x, y): (f64, f64), phase: u8) {
-    let pointer = flui_interaction::ids::PointerId::try_from(id).expect("nonzero contact");
-    let position = Offset::new(x, y);
-    let event = match phase {
-        0 => make_down_event_for_id(pointer, position, PointerKind::Touch),
-        1 => make_move_event_for_id(pointer, position, PointerKind::Touch),
-        _ => make_up_event_for_id(pointer, position, PointerKind::Touch),
-    }
-    .expect("finite contact");
-    laid.dispatch_pointer_event(&event);
 }
 
 fn press(laid: &LaidOut, activator: &SingleActivator) {
@@ -430,95 +459,84 @@ fn strings(names: &[&str]) -> Vec<String> {
 /// back onto its own row moves nothing.
 pub(crate) fn a_handle_drag_reports_one_move_counted_after_removal() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(3, HANDLE_X));
-    laid.pump();
-    laid.dispatch_pointer_up(row_at(3, HANDLE_X).0, row_at(3, HANDLE_X).1);
-    settle(&mut laid);
+    let mut t = shelf.show();
+    mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(3, HANDLE_X)).release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [(0, 3, ReorderCause::Drag)]);
     assert_eq!(shelf.items(), strings(&["b", "c", "d", "a"]));
 
-    mouse_drag(&laid, row_at(1, HANDLE_X), row_at(1, HANDLE_X));
-    laid.dispatch_pointer_up(row_at(1, HANDLE_X).0, row_at(1, HANDLE_X).1);
-    settle(&mut laid);
+    mouse_drag(&mut t, row_at(1, HANDLE_X), row_at(1, HANDLE_X)).release(&mut t);
+    t.settle();
     assert_eq!(
         shelf.moves().len(),
         1,
         "a row dropped on itself does not move"
     );
+    t.finish();
 }
 
 /// The mouse drags a row only by its handle; a touch drags it by a long
 /// press anywhere on the row, and a quick touch move does not.
 pub(crate) fn a_touch_long_press_drags_a_row_and_a_mouse_needs_the_handle() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, CONTENT_X), row_at(2, CONTENT_X));
-    laid.dispatch_pointer_up(row_at(2, CONTENT_X).0, row_at(2, CONTENT_X).1);
-    settle(&mut laid);
+    let mut t = shelf.show();
+    mouse_drag(&mut t, row_at(0, CONTENT_X), row_at(2, CONTENT_X)).release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [], "the mouse drags only the handle");
 
-    touch(&laid, 41, row_at(0, CONTENT_X), 0);
-    touch(&laid, 41, row_at(2, CONTENT_X), 1);
-    touch(&laid, 41, row_at(2, CONTENT_X), 2);
-    settle(&mut laid);
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, point(row_at(0, CONTENT_X)));
+    finger.move_to(&mut t, point(row_at(2, CONTENT_X)));
+    finger.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [], "a quick touch move drags nothing");
 
-    touch(&laid, 42, row_at(0, CONTENT_X), 0);
-    laid.pump_for(Duration::from_secs(1));
-    touch(&laid, 42, (CONTENT_X, 40.0), 1);
-    touch(&laid, 42, row_at(2, CONTENT_X), 1);
-    laid.pump();
-    touch(&laid, 42, row_at(2, CONTENT_X), 2);
-    settle(&mut laid);
+    finger.press(&mut t, point(row_at(0, CONTENT_X)));
+    t.pump_for(Duration::from_secs(1));
+    finger.sweep(
+        &mut t,
+        &[point((CONTENT_X, 40.0)), point(row_at(2, CONTENT_X))],
+    );
+    finger.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [(0, 2, ReorderCause::Drag)]);
     assert_eq!(shelf.items(), strings(&["b", "c", "a", "d"]));
+    t.finish();
 }
 
 /// A drag that does not drop moves nothing: Escape, the contact cancelled,
 /// and the list unmounted under it.
 pub(crate) fn a_drag_that_does_not_drop_moves_nothing() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
-    press(&laid, &SingleActivator::named(NamedKey::Escape));
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    t.press_keys(&["Escape"]);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [], "Escape cancels the drag");
 
-    let pointer = flui_interaction::ids::PointerId::try_from(9).expect("nonzero contact");
-    let at = |index: usize| {
-        let (x, y) = row_at(index, HANDLE_X);
-        Offset::new(x, y)
-    };
-    let down = make_down_event_for_id(pointer, at(0), PointerKind::Mouse).expect("finite");
-    laid.dispatch_pointer_event(&down);
-    for index in [1, 2] {
-        let moved = make_move_event_for_id(pointer, at(index), PointerKind::Mouse).expect("finite");
-        laid.dispatch_pointer_event(&moved);
-    }
-    laid.pump();
-    laid.dispatch_pointer_event(&flui_interaction::events::make_cancel_event_for_id(
-        pointer,
-        PointerKind::Mouse,
-    ));
-    settle(&mut laid);
+    mouse.press(&mut t, point(row_at(0, HANDLE_X)));
+    mouse.sweep(
+        &mut t,
+        &[point(row_at(1, HANDLE_X)), point(row_at(2, HANDLE_X))],
+    );
+    mouse.cancel(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [], "a cancelled contact drops nothing");
 
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
-    assert_eq!(laid.find_all_text("a").len(), 2, "the row and its proxy");
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    assert_eq!(texts_at(&mut t, "a").len(), 2, "the row and its proxy");
     shelf.shown.update(|shown| *shown = false);
-    laid.pump();
+    t.pump();
     assert!(
-        laid.find_all_text("a").is_empty(),
+        texts_at(&mut t, "a").is_empty(),
         "the proxy leaves with the list, in the same frame"
     );
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [], "an unmounted list drops nothing");
     assert_eq!(shelf.items(), strings(&["a", "b", "c", "d"]));
+    t.finish();
 }
 
 /// While a drag runs, the preview reports where a drop would put the row,
@@ -537,25 +555,26 @@ pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
             .map(|preview| (preview.from, preview.over))
             .collect::<Vec<_>>()
     };
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
-    laid.pump();
-    laid.dispatch_pointer_move(row_at(1, HANDLE_X).0, row_at(1, HANDLE_X).1 + 2.0);
-    laid.dispatch_pointer_move(row_at(3, HANDLE_X).0, row_at(3, HANDLE_X).1);
-    laid.pump();
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
+    mouse.sweep(
+        &mut t,
+        &[
+            point((HANDLE_X, row_at(1, HANDLE_X).1 + 2.0)),
+            point(row_at(3, HANDLE_X)),
+        ],
+    );
     assert_eq!(seen(), [(0, Some(0)), (0, Some(1)), (0, Some(3))]);
-    laid.dispatch_pointer_move(450.0, row_at(1, HANDLE_X).1);
-    laid.pump();
+    mouse.move_to(&mut t, point((450.0, row_at(1, HANDLE_X).1)));
     assert_eq!(
         seen(),
         [(0, Some(0)), (0, Some(1)), (0, Some(3)), (0, None)],
         "a drag that left the list is over no row"
     );
-    laid.dispatch_pointer_move(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    laid.pump();
-    press(&laid, &SingleActivator::named(NamedKey::Escape));
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
+    mouse.move_to(&mut t, point(row_at(2, HANDLE_X)));
+    t.press_keys(&["Escape"]);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(
         seen(),
         [
@@ -569,15 +588,14 @@ pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
         "a cancelled drag ends over no row"
     );
     assert_eq!(shelf.moves(), []);
+    t.finish();
 
     // Two rows fill half the list: the space after them keeps the gap where
     // the drag last was, and a drop there lands in it.
     let short = Shelf::new(&["a", "b"]);
-    let mut laid = short.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
-    laid.pump();
-    laid.dispatch_pointer_move(HANDLE_X, 3.0 * ROW);
-    laid.pump();
+    let mut t = short.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(1, HANDLE_X));
+    mouse.move_to(&mut t, point((HANDLE_X, 3.0 * ROW)));
     let previews = short
         .log
         .previews
@@ -590,116 +608,110 @@ pub(crate) fn the_preview_follows_the_drag_over_the_rows() {
         [Some(0), Some(1)],
         "the list below its last row keeps the gap"
     );
-    laid.dispatch_pointer_up(HANDLE_X, 3.0 * ROW);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(short.moves(), [(0, 1, ReorderCause::Drag)]);
+    t.finish();
 }
 
 /// A drag shows the list's feedback under the pointer, the row's label by
 /// default, and never a second copy of the row's content: what a row owns
 /// alone (a field's focus node, a controller) is never mounted twice.
 pub(crate) fn a_drag_shows_the_feedback_and_never_a_second_copy_of_the_row() {
-    fn content_boxes(laid: &LaidOut, id: RenderId, found: &mut usize) {
-        // The content beside the 44-wide default handle.
-        if laid.try_size(id) == Some(Size::new(356.0, ROW)) {
-            *found += 1;
-        }
-        for child in laid.children(id) {
-            content_boxes(laid, child, found);
-        }
+    /// How many boxes the frame lays out at the size of a row's content, beside its 44-wide handle.
+    fn contents(t: &mut Tester) -> usize {
+        t.frame()
+            .render_all::<RenderConstrainedBox>()
+            .iter()
+            .filter(|content| content.size == Some(Size::new(356.0, ROW)))
+            .count()
     }
-    let copies = |laid: &mut LaidOut| {
-        let mut found = 0;
-        content_boxes(laid, laid.current_root(), &mut found);
-        found
-    };
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
-    let before = copies(&mut laid);
-    assert!(before > 0, "the rows' content is laid out");
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
+    let mut t = shelf.show();
+    assert_eq!(contents(&mut t), 4, "the rows' content is laid out");
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    assert_eq!(contents(&mut t), 4, "the drag mounts no copy of the row");
     assert_eq!(
-        copies(&mut laid),
-        before,
-        "the drag mounts no copy of the row"
+        texts_at(&mut t, "a").len(),
+        2,
+        "the feedback shows the row's label"
     );
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
+    t.finish();
 
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(1, HANDLE_X), row_at(3, HANDLE_X));
-    laid.pump();
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(1, HANDLE_X), row_at(3, HANDLE_X));
     assert!(
         shelf.log.fed.borrow().contains(&1),
         "the dragged row's feedback comes from the list's builder"
     );
-    laid.dispatch_pointer_up(row_at(3, HANDLE_X).0, row_at(3, HANDLE_X).1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [(1, 3, ReorderCause::Drag)]);
+    t.finish();
 }
 
 /// A drag of a row without a label shows a plate the row's size, so the drag
 /// is seen, and keeps that size when the row is rebuilt during the drag; the
 /// plate is gone when the drag ends.
 pub(crate) fn a_drag_of_an_unlabelled_row_shows_a_plate_of_its_size() {
-    fn row_sized(laid: &LaidOut, id: RenderId, found: &mut usize) {
-        if laid.try_size(id) == Some(Size::new(400.0, ROW)) {
-            *found += 1;
-        }
-        for child in laid.children(id) {
-            row_sized(laid, child, found);
-        }
+    /// The decorated boxes of the frame, and how many of them are the size of a row.
+    fn plates(t: &mut Tester) -> (usize, usize) {
+        let plates = t.frame().render_all::<RenderDecoratedBox>();
+        let sized = plates
+            .iter()
+            .filter(|plate| plate.size == Some(Size::new(400.0, ROW)))
+            .count();
+        (plates.len(), sized)
     }
-    let count = |laid: &mut LaidOut| {
-        let mut found = 0;
-        row_sized(laid, laid.current_root(), &mut found);
-        (laid.count_elements_by_view_type::<DecoratedBox>(), found)
-    };
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.unlabelled.set(true);
-    let mut laid = shelf.mount();
-    let (plates, sized) = count(&mut laid);
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
-    let (dragging_plates, dragging_sized) = count(&mut laid);
-    assert_eq!(dragging_plates, plates + 1, "the drag shows one plate");
-    assert!(dragging_sized > sized, "the plate is the row's size");
+    let mut t = shelf.show();
+    let (resting, sized) = plates(&mut t);
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    let dragging = plates(&mut t);
+    assert_eq!(
+        dragging,
+        (resting + 1, sized + 1),
+        "the drag shows one plate, the size of the row"
+    );
     // The app rebuilds the list during the drag: the plate keeps its size.
     shelf.items.update(|items| "z".clone_into(&mut items[3]));
-    laid.pump();
+    t.pump();
     shelf.ring.update(|ring| *ring = true);
-    laid.dispatch_pointer_move(row_at(1, HANDLE_X).0, row_at(1, HANDLE_X).1);
-    settle(&mut laid);
-    assert_eq!(
-        count(&mut laid),
-        (dragging_plates, dragging_sized),
-        "a rebuild keeps the plate"
-    );
-    press(&laid, &SingleActivator::named(NamedKey::Escape));
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
-    assert_eq!(count(&mut laid).0, plates, "the plate leaves with the drag");
+    mouse.move_to(&mut t, point(row_at(1, HANDLE_X)));
+    t.settle();
+    assert_eq!(plates(&mut t), dragging, "a rebuild keeps the plate");
+    t.press_keys(&["Escape"]);
+    mouse.release(&mut t);
+    t.settle();
+    assert_eq!(plates(&mut t).0, resting, "the plate leaves with the drag");
+    t.finish();
 }
 
 /// A list turned horizontal after it mounted drags its rows by a handle
 /// moved along the new axis: the handles' recognizers follow the list's axis.
 pub(crate) fn a_list_that_turns_horizontal_drags_along_its_new_axis() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
+    let mut t = shelf.show();
     shelf.horizontal.update(|horizontal| *horizontal = true);
-    settle(&mut laid);
+    t.pump();
+    t.settle();
     // A horizontal row is a column `ROW` wide, its handle band on top.
     let handle = |index: f64| (index * ROW + ROW / 2.0, HANDLE_X);
-    laid.dispatch_pointer_down(handle(0.0).0, handle(0.0).1);
-    laid.dispatch_pointer_move(handle(0.0).0 + 15.0, handle(0.0).1);
-    laid.dispatch_pointer_move(handle(3.0).0, handle(3.0).1);
-    laid.pump();
-    laid.dispatch_pointer_up(handle(3.0).0, handle(3.0).1);
-    settle(&mut laid);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, point(handle(0.0)));
+    mouse.sweep(
+        &mut t,
+        &[point((handle(0.0).0 + 15.0, HANDLE_X)), point(handle(3.0))],
+    );
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [(0, 3, ReorderCause::Drag)]);
+    t.finish();
 }
 
 /// The move commands: Alt+Down with focus in a row and assistive
@@ -709,7 +721,7 @@ pub(crate) fn a_list_that_turns_horizontal_drags_along_its_new_axis() {
 /// row now.
 pub(crate) fn the_move_commands_move_a_row_and_announce_it() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
+    let mut laid = shelf.laid_out();
     laid.enable_semantics();
     laid.pump();
     assert!(
@@ -748,7 +760,7 @@ pub(crate) fn the_move_commands_move_a_row_and_announce_it() {
 
     // The first row binds Alt+Up too: after Alt+Down it is no longer first.
     let shelf = Shelf::new(&["a", "b", "c"]);
-    let mut laid = shelf.mount();
+    let mut laid = shelf.laid_out();
     laid.enable_semantics();
     laid.pump();
     focus_row(&mut laid, "a", "Move down");
@@ -767,20 +779,18 @@ pub(crate) fn the_move_commands_move_a_row_and_announce_it() {
 /// there.
 pub(crate) fn a_dragged_row_scrolled_out_of_the_band_still_drops() {
     let shelf = Shelf::numbered(200);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), (HANDLE_X, 196.0));
-    for _ in 0..240 {
-        laid.pump_for(Duration::from_millis(16));
-    }
-    laid.dispatch_pointer_move(HANDLE_X, 100.0);
-    laid.pump();
-    laid.dispatch_pointer_up(HANDLE_X, 100.0);
-    settle(&mut laid);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), (HANDLE_X, 196.0));
+    t.pump_for(Duration::from_secs(4));
+    mouse.move_to(&mut t, point((HANDLE_X, 100.0)));
+    mouse.release(&mut t);
+    t.settle();
     let moves = shelf.moves();
     assert_eq!(moves.len(), 1, "the drag outlived its row: {moves:?}");
     let (from, to, cause) = moves[0];
     assert_eq!((from, cause), (0, ReorderCause::Drag));
     assert!(to > 20, "the row dropped far down the list, at {to}");
+    t.finish();
 }
 
 /// A row and the selectable text inside it both want a touch long press: the
@@ -789,13 +799,19 @@ pub(crate) fn a_dragged_row_scrolled_out_of_the_band_still_drops() {
 pub(crate) fn a_long_press_on_selectable_text_selects_and_the_handle_still_drags() {
     let shelf = Shelf::new(&["alpha beta", "b", "c"]);
     shelf.log.selectable.set(true);
-    let mut laid = shelf.mount();
+    let mut t = shelf.show();
     let (_, y) = row_at(0, 0.0);
-    laid.replay(&PointerScript::long_press(
-        Offset::new(HANDLE_X + 30.0, y),
-        Duration::from_millis(800),
-    ));
-    settle(&mut laid);
+    t.perform(
+        &Gesture::new()
+            .pointer(
+                Pointer::touch(LogicalPoint::new(HANDLE_X + 30.0, y))
+                    .down()
+                    .hold(Duration::from_millis(800))
+                    .up(),
+            )
+            .build(),
+    );
+    t.settle();
     assert_eq!(shelf.moves(), [], "the long press moved the row");
     assert!(
         shelf
@@ -809,18 +825,17 @@ pub(crate) fn a_long_press_on_selectable_text_selects_and_the_handle_still_drags
         shelf.log.selected.borrow()
     );
 
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
+    mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X)).release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), [(0, 2, ReorderCause::Drag)]);
+    t.finish();
 }
 
 /// "Move to the end" in a long lazy list keeps focus on the moved row: the
 /// list brings it into view at its new place and focus follows its key.
 pub(crate) fn moving_a_row_to_the_end_of_a_long_list_keeps_its_focus() {
     let shelf = Shelf::numbered(10_000);
-    let mut laid = shelf.mount();
+    let mut laid = shelf.laid_out();
     laid.enable_semantics();
     laid.pump();
     focus_row(&mut laid, "0", "Move to the end");
@@ -884,38 +899,39 @@ pub(crate) fn reorderable_list() {
     ));
 }
 
-/// Where row `name`'s text is painted; with a feedback builder only the rows
+/// Where row `name`'s text is laid out; with a feedback builder only the rows
 /// show text.
-fn text_at(laid: &LaidOut, name: &str) -> Offset {
-    laid.absolute_offset(laid.find_text(name).expect("the row is laid out"))
+fn text_at(t: &mut Tester, name: &str) -> Offset {
+    let shown = texts_at(t, name);
+    let [at] = shown[..] else {
+        panic!("one paragraph shows {name:?}, found {}", shown.len());
+    };
+    at
 }
 
-/// Where the proxy the shelf's feedback builder makes is painted, while a
-/// drag shows it.
-fn proxy_at(laid: &mut LaidOut) -> Option<Offset> {
-    fn find(laid: &LaidOut, id: RenderId) -> Option<RenderId> {
-        if laid.try_size(id) == Some(Size::new(120.0, ROW)) {
-            return Some(id);
-        }
-        laid.children(id)
-            .into_iter()
-            .find_map(|child| find(laid, child))
-    }
-    let root = laid.current_root();
-    find(laid, root).map(|id| laid.absolute_offset(id))
+/// Where the proxy the shelf's feedback builder makes rests while a drag shows it: the corner
+/// its box has around its centre, which the scale of the lift keeps in place.
+fn proxy_at(t: &mut Tester) -> Option<Offset> {
+    t.frame()
+        .render_all::<RenderConstrainedBox>()
+        .into_iter()
+        .find(|proxy| proxy.size == Some(Size::new(120.0, ROW)))
+        .and_then(|proxy| proxy.rect())
+        .map(|bounds| {
+            let centre = bounds.center();
+            Offset::new(centre.x - 60.0, centre.y - ROW / 2.0)
+        })
 }
 
 /// The elevation of the default proxy decorator's physical model.
-fn lift_elevation(laid: &LaidOut) -> f64 {
-    let ids = laid.find_all_by_render_type("RenderPhysicalModel");
-    let [id] = ids[..] else {
-        panic!("one lifted proxy, found {}", ids.len());
+fn lift_elevation(t: &mut Tester) -> f64 {
+    let lifted = t
+        .frame()
+        .read_all::<RenderPhysicalModel, f64>(RenderPhysicalModel::elevation);
+    let [(_, elevation)] = lifted[..] else {
+        panic!("one lifted proxy, found {}", lifted.len());
     };
-    let node = laid.render_node(id);
-    match node.field("elevation").map(|field| &field.value) {
-        Some(flui_foundation::inspect::OwnedValue::Float(elevation)) => *elevation,
-        other => panic!("the proxy's elevation, not {other:?}"),
-    }
+    elevation
 }
 
 /// Whether `value` lies strictly between `a` and `b`.
@@ -923,7 +939,7 @@ fn strictly_between(value: f64, a: f64, b: f64) -> bool {
     value > a.min(b) && value < a.max(b)
 }
 
-/// Whether two painted points match to a tenth of a pixel.
+/// Whether two points match to a tenth of a pixel.
 fn near(a: Offset, b: Offset) -> bool {
     (a.dx - b.dx).abs() < 0.1 && (a.dy - b.dy).abs() < 0.1
 }
@@ -938,13 +954,12 @@ const TEXT_X: f64 = 44.0;
 pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
-    let mut laid = shelf.mount();
+    let mut t = shelf.show();
     let pointer = row_at(2, HANDLE_X);
-    mouse_drag(&laid, row_at(0, HANDLE_X), pointer);
-    laid.pump();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), pointer);
     // The row was at (0, 0) when its handle was pressed at (24, 25): the
     // proxy keeps that offset from the pointer.
-    let proxy = proxy_at(&mut laid).expect("the drag shows its proxy");
+    let proxy = proxy_at(&mut t).expect("the drag shows its proxy");
     assert!(
         near(
             proxy,
@@ -952,71 +967,71 @@ pub(crate) fn a_dragged_row_lifts_and_the_rows_make_room() {
         ),
         "the proxy lifts from the row's place: {proxy:?}"
     );
-    laid.pump_for(Duration::from_millis(75));
-    let mid = lift_elevation(&laid);
+    t.pump_for(Duration::from_millis(75));
+    let mid = lift_elevation(&mut t);
     assert!(strictly_between(mid, 0.0, 6.0), "halfway lifted: {mid}");
-    laid.pump_for(Duration::from_millis(50));
-    let (b, c) = (text_at(&laid, "b").dy, text_at(&laid, "c").dy);
+    t.pump_for(Duration::from_millis(50));
+    let (b, c) = (text_at(&mut t, "b").dy, text_at(&mut t, "c").dy);
     assert!(strictly_between(b, ROW, 0.0), "b makes room: {b}");
     assert!(strictly_between(c, 2.0 * ROW, ROW), "c makes room: {c}");
-    settle(&mut laid);
-    assert_eq!(lift_elevation(&laid), 6.0, "lifted");
-    assert_eq!(text_at(&laid, "b"), Offset::new(TEXT_X, 0.0));
-    assert_eq!(text_at(&laid, "c"), Offset::new(TEXT_X, ROW));
+    t.settle();
+    assert_eq!(lift_elevation(&mut t), 6.0, "lifted");
+    assert_eq!(text_at(&mut t, "b"), Offset::new(TEXT_X, 0.0));
+    assert_eq!(text_at(&mut t, "c"), Offset::new(TEXT_X, ROW));
     assert_eq!(
-        text_at(&laid, "a"),
+        text_at(&mut t, "a"),
         Offset::new(TEXT_X, 2.0 * ROW),
         "the gap"
     );
-    assert_eq!(text_at(&laid, "d"), Offset::new(TEXT_X, 3.0 * ROW));
+    assert_eq!(text_at(&mut t, "d"), Offset::new(TEXT_X, 3.0 * ROW));
     assert_eq!(shelf.moves(), [], "nothing moves before the drop");
-    laid.dispatch_pointer_up(pointer.0, pointer.1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
+    t.finish();
 }
 
-/// A drop reports the move once, at once, with `to` counted after removal,
-/// and the row lands in its new place from where the proxy was let go, over
-/// 250 ms; the app's model, moved in `on_reorder`, keeps the same row.
+/// A drop reports the move once, with `to` counted after removal, and the
+/// row lands in its new place from where the proxy was let go, over 250 ms;
+/// the app's model, moved in `on_reorder`, keeps the same row.
 pub(crate) fn a_dropped_row_lands_from_where_it_was_let_go() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
-    let (x, y) = (HANDLE_X + 30.0, row_at(2, HANDLE_X).1 + 10.0);
-    laid.dispatch_pointer_move(x, y);
-    settle(&mut laid);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    mouse.move_to(
+        &mut t,
+        LogicalPoint::new(HANDLE_X + 30.0, row_at(2, HANDLE_X).1 + 10.0),
+    );
+    t.settle();
     // The proxy shows the row, whose text sits beside the handle.
-    let proxy = proxy_at(&mut laid).expect("the drag shows its proxy") + Offset::new(TEXT_X, 0.0);
-    laid.dispatch_pointer_up(x, y);
+    let proxy = proxy_at(&mut t).expect("the drag shows its proxy") + Offset::new(TEXT_X, 0.0);
+    mouse.release(&mut t);
     assert_eq!(
         shelf.moves(),
         [(0, 2, ReorderCause::Drag)],
-        "reported at once"
+        "reported by the release"
     );
-    laid.pump();
-    assert!(proxy_at(&mut laid).is_none(), "the proxy is gone");
-    let start = text_at(&laid, "a");
+    assert!(proxy_at(&mut t).is_none(), "the proxy is gone");
+    let start = text_at(&mut t, "a");
     assert!(near(start, proxy), "{start:?} lands from {proxy:?}");
-    halfway(&mut laid);
-    let mid = text_at(&laid, "a");
+    halfway(&mut t);
+    let mid = text_at(&mut t, "a");
     assert!(
         strictly_between(mid.dx, proxy.dx, TEXT_X) && strictly_between(mid.dy, proxy.dy, 2.0 * ROW),
         "on its way: {mid:?}"
     );
-    settle(&mut laid);
-    assert_eq!(text_at(&laid, "a"), Offset::new(TEXT_X, 2.0 * ROW));
+    t.settle();
+    assert_eq!(text_at(&mut t, "a"), Offset::new(TEXT_X, 2.0 * ROW));
     assert_eq!(shelf.items(), strings(&["b", "c", "a", "d"]));
     assert_eq!(shelf.moves().len(), 1, "once");
 
     // Down the other way: `to` is where the row lands.
-    mouse_drag(&laid, row_at(3, HANDLE_X), row_at(1, HANDLE_X));
-    laid.pump();
-    laid.dispatch_pointer_up(row_at(1, HANDLE_X).0, row_at(1, HANDLE_X).1);
-    settle(&mut laid);
+    mouse_drag(&mut t, row_at(3, HANDLE_X), row_at(1, HANDLE_X)).release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves()[1], (3, 1, ReorderCause::Drag));
     assert_eq!(shelf.items(), strings(&["b", "d", "c", "a"]));
-    assert_eq!(text_at(&laid, "d"), Offset::new(TEXT_X, ROW));
+    assert_eq!(text_at(&mut t, "d"), Offset::new(TEXT_X, ROW));
+    t.finish();
 }
 
 /// Escape cancels a drag: nothing is reported, the row returns to its place
@@ -1025,56 +1040,64 @@ pub(crate) fn a_dropped_row_lands_from_where_it_was_let_go() {
 pub(crate) fn a_cancelled_drag_returns_the_row_to_its_place() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    settle(&mut laid);
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    t.settle();
     // The proxy shows the row, whose text sits beside the handle.
-    let proxy = proxy_at(&mut laid).expect("the drag shows its proxy") + Offset::new(TEXT_X, 0.0);
-    press(&laid, &SingleActivator::named(NamedKey::Escape));
-    laid.pump();
+    let proxy = proxy_at(&mut t).expect("the drag shows its proxy") + Offset::new(TEXT_X, 0.0);
+    t.press_keys(&["Escape"]);
     assert!(
-        near(text_at(&laid, "a"), proxy),
+        near(text_at(&mut t, "a"), proxy),
         "it returns from the proxy"
     );
-    halfway(&mut laid);
-    let (a, b) = (text_at(&laid, "a").dy, text_at(&laid, "b").dy);
+    halfway(&mut t);
+    let (a, b) = (text_at(&mut t, "a").dy, text_at(&mut t, "b").dy);
     assert!(strictly_between(a, proxy.dy, 0.0), "a on its way back: {a}");
     assert!(strictly_between(b, 0.0, ROW), "b on its way back: {b}");
-    laid.dispatch_pointer_up(row_at(2, HANDLE_X).0, row_at(2, HANDLE_X).1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(shelf.moves(), []);
     for (index, name) in ["a", "b", "c", "d"].into_iter().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "four rows")]
         let top = index as f64 * ROW;
-        assert_eq!(text_at(&laid, name), Offset::new(TEXT_X, top), "{name}");
+        assert_eq!(text_at(&mut t, name), Offset::new(TEXT_X, top), "{name}");
     }
+    t.finish();
 }
 
 /// A move command slides the row and its neighbour to their new places with
 /// the motion a drag's rows use.
 pub(crate) fn a_move_command_slides_the_rows() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
-    let mut laid = shelf.mount();
-    laid.enable_semantics();
-    laid.pump();
-    focus_row(&mut laid, "b", "Move down");
-    settle(&mut laid);
-    press(&laid, &SingleActivator::named(NamedKey::ArrowDown).alt());
-    assert_eq!(shelf.moves(), [(1, 2, ReorderCause::Command)]);
-    laid.pump();
-    let b_text = |laid: &LaidOut| {
-        laid.find_all_text("b")
+    let mut t = shelf.show();
+    // Tab stops at the list's first row, and the arrow walks to the second.
+    t.press_keys(&["Tab", "ArrowDown"]);
+    t.settle();
+    t.press_keys(&["Alt+ArrowDown"]);
+    assert_eq!(
+        shelf.moves(),
+        [(1, 2, ReorderCause::Command)],
+        "the row with focus moves"
+    );
+    let b_text = |t: &mut Tester| {
+        texts_at(t, "b")
             .into_iter()
-            .map(|id| laid.absolute_offset(id).dy)
+            .map(|at| at.dy)
             .find(|y| *y < 4.0 * ROW)
             .expect("row b is laid out")
     };
-    assert_eq!(b_text(&laid), ROW, "b starts where it was");
-    halfway(&mut laid);
-    let b = b_text(&laid);
+    // The chord's releases are frames of their own, so the slide has taken its first step.
+    let b = b_text(&mut t);
+    assert!(
+        (ROW..ROW + 1.0).contains(&b),
+        "b sets off from where it was: {b}"
+    );
+    halfway(&mut t);
+    let b = b_text(&mut t);
     assert!(strictly_between(b, ROW, 2.0 * ROW), "b on its way: {b}");
-    settle(&mut laid);
-    assert_eq!(b_text(&laid), 2.0 * ROW);
+    t.settle();
+    assert_eq!(b_text(&mut t), 2.0 * ROW);
+    t.finish();
 }
 
 /// Under reduced motion the proxy shows lifted and the rows make room, land
@@ -1083,54 +1106,55 @@ pub(crate) fn a_move_command_slides_the_rows() {
 pub(crate) fn reduced_motion_moves_the_rows_at_once() {
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
-    let mut laid = shelf.mount();
-    laid.set_motion_override(flui_animation::MotionOverride::Reduce);
-    laid.pump();
-    mouse_drag(&laid, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
-    laid.pump();
-    laid.pump_for(Duration::from_millis(16));
-    assert_eq!(lift_elevation(&laid), 6.0, "lifted at once");
+    let mut t = shelf.show();
+    t.platform()
+        .set_motion(flui_animation::MotionOverride::Reduce);
+    t.pump();
+    let mouse = mouse_drag(&mut t, row_at(0, HANDLE_X), row_at(2, HANDLE_X));
+    t.pump();
+    assert_eq!(lift_elevation(&mut t), 6.0, "lifted at once");
     assert_eq!(
-        text_at(&laid, "b"),
+        text_at(&mut t, "b"),
         Offset::new(TEXT_X, 0.0),
         "room at once"
     );
-    laid.dispatch_pointer_move(HANDLE_X + 30.0, row_at(2, HANDLE_X).1);
-    laid.pump();
-    laid.dispatch_pointer_up(HANDLE_X + 30.0, row_at(2, HANDLE_X).1);
-    laid.pump();
-    laid.pump_for(Duration::from_millis(16));
+    mouse.move_to(
+        &mut t,
+        LogicalPoint::new(HANDLE_X + 30.0, row_at(2, HANDLE_X).1),
+    );
+    mouse.release(&mut t);
+    t.pump();
     assert_eq!(
-        text_at(&laid, "a"),
+        text_at(&mut t, "a"),
         Offset::new(TEXT_X, 2.0 * ROW),
         "landed at once"
     );
+    t.finish();
 
     let shelf = Shelf::new(&["a", "b", "c", "d"]);
     shelf.log.with_feedback.set(true);
     shelf.log.decorated.set(true);
-    let mut laid = shelf.mount();
-    mouse_drag(&laid, row_at(1, HANDLE_X), row_at(3, HANDLE_X));
-    laid.pump();
+    let mut t = shelf.show();
+    let mouse = mouse_drag(&mut t, row_at(1, HANDLE_X), row_at(3, HANDLE_X));
     let (index, lift) = shelf.log.lifts.borrow().last().cloned().expect("decorated");
     assert_eq!(index, 1);
     assert!(lift.value() < 1.0, "the lift starts");
-    laid.pump_for(Duration::from_millis(75));
+    t.pump_for(Duration::from_millis(75));
     assert!(strictly_between(lift.value(), 0.0, 1.0), "halfway");
-    settle(&mut laid);
+    t.settle();
     assert_eq!(lift.value(), 1.0);
     assert!(
-        laid.find_all_by_render_type("RenderPhysicalModel")
-            .is_empty(),
+        t.frame().render_all::<RenderPhysicalModel>().is_empty(),
         "the app's decorator replaces the default"
     );
-    laid.dispatch_pointer_up(row_at(3, HANDLE_X).0, row_at(3, HANDLE_X).1);
-    settle(&mut laid);
+    mouse.release(&mut t);
+    t.settle();
+    t.finish();
 }
 
 /// Run a slide that started on the last frame to its middle: its clock takes
 /// its first tick on the next frame, then 125 ms of its 250.
-fn halfway(laid: &mut LaidOut) {
-    laid.pump_for(Duration::from_millis(16));
-    laid.pump_for(Duration::from_millis(125));
+fn halfway(t: &mut Tester) {
+    t.pump_for(Duration::from_millis(16));
+    t.pump_for(Duration::from_millis(125));
 }

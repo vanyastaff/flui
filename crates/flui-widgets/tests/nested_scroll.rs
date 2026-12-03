@@ -490,6 +490,24 @@ pub(crate) mod seq {
         contact.release(t);
     }
 
+    /// [`slow`] played a point at a time: `each` runs once the contact has reached each point.
+    pub(crate) fn slow_stepped(
+        t: &mut Tester,
+        device: Device,
+        from: Offset<f64>,
+        to: Offset<f64>,
+        mut each: impl FnMut(),
+    ) {
+        drag_stepped(
+            t,
+            device,
+            &line(from, to, 10),
+            SAMPLE,
+            Duration::from_millis(300),
+            |_| each(),
+        );
+    }
+
     /// Wheel notches with the pointer at `at`: each of `lines` lines (positive scrolls down),
     /// followed by a pause of the given length.
     pub(crate) fn notches(at: Offset<f64>, notches: &[(f64, Duration)]) -> ActionSequence {

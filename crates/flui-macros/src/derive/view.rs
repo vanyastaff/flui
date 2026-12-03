@@ -18,7 +18,8 @@
 //! `#[view(...)]` fills the rest of `View` from the type itself: `inspect` on
 //! the type forwards `View::inspect` to its `Inspect`, `key` on a field makes
 //! that field the view's `View::key`, and `site` on a field returns that field
-//! from `View::creation_site`.
+//! from `View::creation_site`. A `PartialEq` type skips the rebuild of an equal
+//! view, and `always_rebuild` on the type declines that (ADR-0412).
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -75,6 +76,9 @@ struct Marked<'a> {
 struct ViewAttrs<'a> {
     /// `#[view(inspect)]` on the type.
     inspect: bool,
+    /// `#[view(always_rebuild)]` on the type: the derive leaves
+    /// `should_skip_rebuild` at the trait's default.
+    always_rebuild: bool,
     /// The field marked `#[view(key)]`.
     key: Option<Marked<'a>>,
     /// The field marked `#[view(site)]`.
@@ -88,20 +92,32 @@ impl<'a> ViewAttrs<'a> {
         Refusals::collect(|refusals| {
             let mut attrs = Self {
                 inspect: false,
+                always_rebuild: false,
                 key: None,
                 site: None,
             };
             refuse_unread(input, &["view"], refusals);
             for attr in view_attributes(&input.attrs) {
-                parse_entries(attr, "`inspect`", refusals, |meta, _| {
-                    if !is_named(&meta.path, "inspect") {
-                        return Err(meta.error("expected `inspect`; `key` and `site` mark a field"));
-                    }
-                    if std::mem::replace(&mut attrs.inspect, true) {
-                        return Err(meta.error("`inspect` is given twice"));
-                    }
-                    Ok(())
-                });
+                parse_entries(
+                    attr,
+                    "`inspect` or `always_rebuild`",
+                    refusals,
+                    |meta, _| {
+                        let (flag, name) = if is_named(&meta.path, "inspect") {
+                            (&mut attrs.inspect, "inspect")
+                        } else if is_named(&meta.path, "always_rebuild") {
+                            (&mut attrs.always_rebuild, "always_rebuild")
+                        } else {
+                            return Err(meta.error(
+                            "expected `inspect` or `always_rebuild`; `key` and `site` mark a field",
+                        ));
+                        };
+                        if std::mem::replace(flag, true) {
+                            return Err(meta.error(format!("`{name}` is given twice")));
+                        }
+                        Ok(())
+                    },
+                );
             }
             match &input.data {
                 Data::Struct(data) => {
@@ -114,7 +130,7 @@ impl<'a> ViewAttrs<'a> {
                                     (&mut attrs.site, "site")
                                 } else {
                                     return Err(meta.error(
-                                        "expected `key` or `site`; `inspect` goes on the type",
+                                        "expected `key` or `site`; `inspect` and `always_rebuild` go on the type",
                                     ));
                                 };
                                 let marked = Marked {
@@ -267,6 +283,26 @@ pub(crate) fn expand(input: &DeriveInput, kind: ViewKind) -> syn::Result<TokenSt
         }
     }
 
+    // A view type with `PartialEq` skips the rebuild of an equal view (ADR-0412). The lookup
+    // below resolves at the derive's type: `ByPartialEq` where it is `PartialEq`,
+    // `Uncompared` (never equal) where it is not. A type with parameters is `PartialEq` here
+    // only when its own bounds say so, since the impl is written for every parameter those
+    // bounds admit. `#[view(always_rebuild)]` leaves the method at the trait's default.
+    if !attrs.always_rebuild {
+        let this = receiver();
+        let prev = local("prev");
+        methods.extend(quote! {
+            fn should_skip_rebuild(&self, #prev: &Self) -> bool {
+                #[allow(
+                    unused_imports,
+                    reason = "the lookup uses one of the two traits, by whether the view is `PartialEq`"
+                )]
+                use #runtime::__equal::{ByPartialEq as _, Uncompared as _};
+                (&#runtime::__equal::Pair(#this, #prev)).equal()
+            }
+        });
+    }
+
     // The image's table names each concrete view type (ADR-0394 §2); a generic one has no single
     // instance to name, and its elements are adopted by the view their parent hands them.
     let adopter_entry = input.generics.params.is_empty().then(|| {
@@ -302,21 +338,21 @@ mod tests {
 
     #[test]
     fn a_misplaced_view_attribute_is_refused_with_its_place() {
-        let cases: [(&str, DeriveInput, &str); 15] = [
+        let cases: [(&str, DeriveInput, &str); 17] = [
             (
                 "site on the type",
                 parse_quote! { #[view(site)] struct V { site: CreationSite } },
-                "expected `inspect`; `key` and `site` mark a field",
+                "expected `inspect` or `always_rebuild`; `key` and `site` mark a field",
             ),
             (
                 "key on the type",
                 parse_quote! { #[view(key)] struct V { key: UniqueKey } },
-                "expected `inspect`; `key` and `site` mark a field",
+                "expected `inspect` or `always_rebuild`; `key` and `site` mark a field",
             ),
             (
                 "inspect on a field",
                 parse_quote! { struct V { #[view(inspect)] site: CreationSite } },
-                "expected `key` or `site`; `inspect` goes on the type",
+                "expected `key` or `site`; `inspect` and `always_rebuild` go on the type",
             ),
             (
                 "two sites",
@@ -342,6 +378,16 @@ mod tests {
                 "inspect twice",
                 parse_quote! { #[view(inspect)] #[view(inspect)] struct V; },
                 "`inspect` is given twice",
+            ),
+            (
+                "always_rebuild twice",
+                parse_quote! { #[view(always_rebuild, always_rebuild)] struct V; },
+                "`always_rebuild` is given twice",
+            ),
+            (
+                "always_rebuild on a field",
+                parse_quote! { struct V { #[view(always_rebuild)] site: CreationSite } },
+                "expected `key` or `site`; `inspect` and `always_rebuild` go on the type",
             ),
             (
                 "a variant's field",
@@ -371,7 +417,7 @@ mod tests {
             (
                 "an empty list on the type",
                 parse_quote! { #[view()] struct V; },
-                "the list is empty; expected `inspect`",
+                "the list is empty; expected `inspect` or `always_rebuild`",
             ),
             (
                 "an empty list on a field",
@@ -393,7 +439,7 @@ mod tests {
     #[test]
     fn an_entry_reads_the_same_spelled_raw() {
         let input: DeriveInput = parse_quote! {
-            #[view(r#inspect)]
+            #[view(r#inspect, r#always_rebuild)]
             struct V {
                 #[view(r#key)]
                 a: UniqueKey,
@@ -403,6 +449,7 @@ mod tests {
         };
         let attrs = ViewAttrs::parse(&input).expect("BUG: the view's attributes read");
         assert!(attrs.inspect);
+        assert!(attrs.always_rebuild);
         let a: Member = parse_quote!(a);
         let b: Member = parse_quote!(b);
         assert!(attrs.key.is_some_and(|marked| marked.member == a));
@@ -436,7 +483,7 @@ mod tests {
                 "`key` is given twice for the field",
                 "only one field can be marked `#[view(site)]`",
                 "the list is empty; expected `key` or `site`",
-                "expected `key` or `site`; `inspect` goes on the type",
+                "expected `key` or `site`; `inspect` and `always_rebuild` go on the type",
                 "only one field can be marked `#[view(key)]`",
             ],
         );

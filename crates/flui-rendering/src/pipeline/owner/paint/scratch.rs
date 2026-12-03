@@ -15,6 +15,7 @@ use super::{
     ChildPaintOrder,
     composer::BoundaryBuild,
     kept_chunks::ChunkIndex,
+    reach::ReachCache,
     records::{Placed, Refreshed},
 };
 
@@ -24,7 +25,8 @@ use super::{
 /// A pass takes them out of the owner and puts them back once it committed;
 /// one that fails or unwinds leaves empty ones behind, which serve the next
 /// pass the same. Each is cleared when it is taken, so what a failed pass
-/// left in one is never read.
+/// left in one is never read; the kept reaches are the one that lasts from
+/// pass to pass, and a failed pass drops them with the rest.
 #[derive(Debug, Default)]
 pub(in crate::pipeline::owner) struct PaintScratch {
     /// The queued nodes, as a set.
@@ -52,6 +54,7 @@ impl PaintScratch {
         recycle_set(&mut composer.visited);
         recycle_map(&mut composer.ordinals);
         recycle_map(&mut composer.effect_owner);
+        recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
         recycle_set(&mut composer.republished);
         recycle_vec(&mut composer.retired);
@@ -196,6 +199,11 @@ pub(super) struct ComposerScratch {
     pub(super) visited: FxHashSet<RenderId>,
     pub(super) ordinals: FxHashMap<(u64, RenderId), (u32, u32)>,
     pub(super) effect_owner: FxHashMap<(u64, RenderId), usize>,
+    /// The records of the innermost content's effect slots that took one more
+    /// index after they were made, in the order they took them: what a
+    /// subtree left out gives back of a render object painted before it.
+    /// Empty between passes.
+    pub(super) regrown: Vec<usize>,
     pub(super) layer_patches: Vec<(EntryIndex, Effect)>,
     pub(super) republished: FxHashSet<SceneNodeId>,
     pub(super) retired: Vec<SceneNodeId>,
@@ -229,6 +237,12 @@ pub(super) struct ComposerScratch {
     /// The previous chunks of the open contents that were looked up out of
     /// order.
     pub(super) chunk_index: ChunkIndex,
+    /// What each child of a clipped parent with several drew when it was last painted,
+    /// kept from pass to pass. A reach is forgotten before its child is painted and kept
+    /// after. A pass that fails or unwinds leaves none at all: its walk cleared paint flags
+    /// and recorded layer requests no commit applied, and the retry reaches them only by
+    /// walking every child again.
+    pub(super) reach: ReachCache,
 }
 
 /// The recorder a pass reuses from node to node, in place: moving it per node
@@ -259,6 +273,7 @@ impl ComposerScratch {
         self.visited.clear();
         self.ordinals.clear();
         self.effect_owner.clear();
+        self.regrown.clear();
         self.layer_patches.clear();
         self.republished.clear();
         self.retired.clear();

@@ -1,6 +1,8 @@
+mod answer_settlement;
 mod carousel;
 mod child_sized_header;
 mod floating_header_state;
+mod item_extent;
 mod max_paint_rect;
 pub(crate) mod pass_through;
 mod pinned;
@@ -24,6 +26,7 @@ mod sliver_padding;
 mod sliver_persistent_header;
 mod sliver_semantics;
 mod sliver_to_box_adapter;
+mod sliver_varied_extent_list;
 mod viewport;
 mod virtualized_band;
 
@@ -36,6 +39,7 @@ pub use child_sized_header::{
     RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
 pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
+pub use item_extent::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions};
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;
 pub use sliver_clip::{
@@ -66,4 +70,5 @@ pub use sliver_persistent_header::{
 };
 pub use sliver_semantics::RenderSliverSemanticsAnnotations;
 pub use sliver_to_box_adapter::*;
+pub use sliver_varied_extent_list::RenderSliverVariedExtentList;
 pub use viewport::*;

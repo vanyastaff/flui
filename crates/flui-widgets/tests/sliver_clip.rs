@@ -5,15 +5,15 @@
 use flui_foundation::geometry::{Radius, Rect, Size};
 use flui_objects::{ClipOverlapBehavior, RenderSliverClipRRect, RenderSliverClipRect};
 use flui_painting::paint::Clip;
-use flui_painting::styling::BorderRadius;
+use flui_painting::styling::{BorderRadius, Color};
 use flui_rendering::traits::RenderSliver;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Tester, find};
 use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
-    CustomScrollView, PinnedHeaderSliver, ScrollController, ScrollView, SizedBox, SliverClipRRect,
-    SliverClipRect, SliverPersistentHeader, SliverToBoxAdapter, Text,
+    ColoredBox, CustomScrollView, PinnedHeaderSliver, ScrollController, ScrollView, SizedBox,
+    SliverClipRRect, SliverClipRect, SliverPersistentHeader, SliverToBoxAdapter, Text,
 };
 
 /// The window the scroll view fills.
@@ -74,10 +74,14 @@ impl Header {
     }
 }
 
-/// The clipped sliver: a box [`CONTENT`] long labelled `Clipped`.
+/// The clipped sliver: a box [`CONTENT`] long labelled `Clipped`, filled, so that whatever part
+/// of it a clip shows is drawn: a paint leaves out a clip that shows nothing (ADR-0411).
 fn content() -> BoxedView {
     SliverToBoxAdapter::new()
-        .child(SizedBox::new(WINDOW.width, CONTENT).child(Text::new("Clipped")))
+        .child(
+            SizedBox::new(WINDOW.width, CONTENT)
+                .child(ColoredBox::new(Color::rgb(0, 0, 255)).child(Text::new("Clipped"))),
+        )
         .into_view()
         .boxed()
 }

@@ -11,6 +11,7 @@
 //! - `drawing`   — the `draw_*` methods, one per `DrawOp` variant.
 //! - `scoped`    — `with_*` helpers that pair a `save` with its `restore`.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
@@ -66,6 +67,10 @@ pub struct Canvas {
     /// [`Canvas::take_recording`] keeps up to [`KEPT_PAINTS`] of its
     /// shader-free paints for the next recording.
     pub(crate) paint_pool: SmallVec<[InternedPaint; 4]>,
+
+    /// Whether the recording being made set the canvas transform outright or
+    /// read where the canvas is: see [`Canvas::placement_used`].
+    pub(crate) placement_used: Cell<bool>,
 }
 
 /// How many interned paints [`Canvas::take_recording`] keeps for the next
@@ -93,6 +98,7 @@ impl Canvas {
             transform: Matrix4::identity(),
             save_stack: Vec::new(),
             paint_pool: SmallVec::new(),
+            placement_used: Cell::new(false),
         }
     }
 
@@ -169,6 +175,7 @@ impl Canvas {
         self.report_finished();
         let recording = std::mem::take(&mut self.display_list);
         self.transform = Matrix4::identity();
+        self.placement_used.set(false);
         self.save_stack.clear();
         self.paint_pool
             .retain(|interned| interned.paint.shader.is_none());
@@ -248,6 +255,7 @@ impl Canvas {
         let commands = std::mem::take(&mut self.display_list);
         let paints = std::mem::take(&mut self.paint_pool);
         self.transform = Matrix4::identity();
+        self.placement_used.set(false);
         self.save_stack.clear();
         drop(paints);
         drop(commands);
@@ -279,10 +287,12 @@ impl Canvas {
     }
 
     /// The union of every recorded command that contributes bounds, or
-    /// `None` when none has yet.
+    /// `None` when none has yet. They lie where the canvas is, so reading them
+    /// counts as [`Self::placement_used`].
     #[inline]
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
+        self.placement_used.set(true);
         self.display_list.bounds()
     }
 }

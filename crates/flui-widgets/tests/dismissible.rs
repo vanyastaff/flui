@@ -1,10 +1,28 @@
 //! Dismissible release: cancellation restores a dragged card, a fling keeps
 //! the finger's speed.
+//!
+//! The drags and their releases are played through the scenario tester. These stay on the
+//! frame loop of the old harness, each for what it reads that no step of the tester gives:
+//!
+//! - `dismissal_updates_follow_owner_lifetime` and
+//!   `resize_delivery_keeps_accepted_ticks_before_completion` catch the panic of a callback
+//!   between two frames and run the next frame, where a step of the tester raises it and ends
+//!   the test, and the second ticks the window's `Vsync` with no frame of the owner between;
+//! - `dismissible_slides_without_rebuilding_per_frame` reads the build report of the frame a
+//!   pointer move runs, and a step that plays input leaves `Frame::report` as it was;
+//! - `a_returning_dismissible_migrates_between_registries` and the two collapse migrations
+//!   replace the window's `Vsync` and read whether each registry still holds a seat.
 use crate::common::{LaidOut, lay_out_animated, tight};
 use flui_animation::__runtime::VsyncDriver;
 use flui_animation::Vsync;
-use flui_foundation::geometry::Offset;
+use flui_foundation::geometry::{Rect, Size};
+use flui_painting::DrawOp;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec};
+use flui_view::IntoView;
 use flui_view::environment::VsyncScope;
 use flui_widgets::{
     ColoredBox, DismissDirection, DismissSide, DismissThreshold, Dismissible, GestureDetector,
@@ -12,6 +30,25 @@ use flui_widgets::{
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
+
+/// The colour of the card every test here slides.
+const CARD: Color = Color::rgb(10, 20, 30);
+
+/// `view` as the root of a window of `width` by `height`.
+fn show(view: impl IntoView, width: u32, height: u32) -> Tester {
+    Tester::mount_in(view, TestWindow::new(WindowSpec::new(width, height)))
+}
+
+/// Where the window's last frame painted the first rectangle of `color`, or `None` when it
+/// painted none.
+fn painted(t: &mut Tester, color: Color) -> Option<Rect> {
+    t.frame().draw_list().rects_of(color).first().copied()
+}
+
+/// The card's painted leading edge along its axis, or `None` when the frame painted no card.
+fn card_edge(t: &mut Tester, vertical: bool) -> Option<f64> {
+    painted(t, CARD).map(|card| if vertical { card.top() } else { card.left() })
+}
 
 #[derive(Clone, Copy)]
 enum UpdateDelivery {
@@ -76,23 +113,20 @@ pub(crate) fn dismissal_updates_follow_owner_lifetime() {
                 let capture = (generation == 1).then(|| reach.upgrade()).flatten();
                 let delivered = Rc::clone(&delivered);
                 let first = Rc::clone(&first);
-                Dismissible::new(
-                    crate::common::dismiss_alternatives(),
-                    ColoredBox::new(Color::rgb(10, 20, 30)),
-                )
-                .direction(DismissDirection::Horizontal)
-                .on_update(move |ctx, details| {
-                    let _keep_alive = &capture;
-                    assert!(
-                        !first.replace(false) || !matches!(delivery, UpdateDelivery::Panicking),
-                        "intentional dismissal update panic"
-                    );
-                    delivered.borrow_mut().push((generation, details.progress));
-                    count
-                        .update(ctx, |value| *value += 1)
-                        .expect("update callback has a live writable signal");
-                })
-                .boxed()
+                Dismissible::new(crate::common::dismiss_alternatives(), ColoredBox::new(CARD))
+                    .direction(DismissDirection::Horizontal)
+                    .on_update(move |ctx, details| {
+                        let _keep_alive = &capture;
+                        assert!(
+                            !first.replace(false) || !matches!(delivery, UpdateDelivery::Panicking),
+                            "intentional dismissal update panic"
+                        );
+                        delivered.borrow_mut().push((generation, details.progress));
+                        count
+                            .update(ctx, |value| *value += 1)
+                            .expect("update callback has a live writable signal");
+                    })
+                    .boxed()
             })
         };
         let vsync = Vsync::new();
@@ -306,7 +340,7 @@ pub(crate) fn dismissible_slides_without_rebuilding_per_frame() {
         let update_sides = Rc::clone(&sides);
         let mut card = Dismissible::new(
             crate::common::dismiss_alternatives(),
-            SizedBox::new(200.0, 200.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
+            SizedBox::new(200.0, 200.0).child(ColoredBox::new(CARD)),
         )
         .direction(if vertical {
             DismissDirection::Vertical
@@ -454,54 +488,43 @@ fn dismissal_release_uses_profile(direction: DismissDirection) {
         let source = flui_interaction::gesture::GestureSettingsSource::new(profile(min, max));
         let dismissed = Rc::new(Cell::new(0));
         let recorder = Rc::clone(&dismissed);
-        let card = Dismissible::new(
-            crate::common::dismiss_alternatives(),
-            ColoredBox::new(Color::rgb(10, 20, 30)),
-        )
-        .direction(direction)
-        .resize_duration(None)
-        .on_dismissed(move |_, _| recorder.set(recorder.get() + 1));
-        let vsync = Vsync::new();
-        let mut laid = lay_out_animated(
-            VsyncScope::new(
-                vsync.clone(),
-                crate::scroll::FlingProfile {
-                    provider: source.provider(),
-                    child: flui_view::ViewExt::boxed(card),
-                },
-            ),
-            tight(300.0, 300.0),
-            vsync,
+        let card = Dismissible::new(crate::common::dismiss_alternatives(), ColoredBox::new(CARD))
+            .direction(direction)
+            .resize_duration(None)
+            .on_dismissed(move |_, _| recorder.set(recorder.get() + 1));
+        let mut t = show(
+            crate::scroll::FlingProfile {
+                provider: source.provider(),
+                child: flui_view::ViewExt::boxed(card),
+            },
+            300,
+            300,
         );
-        let horizontal = direction == DismissDirection::Horizontal;
-        for attempt in 0..2 {
-            laid.dispatch_pointer_down(20.0, 20.0);
-            for value in [35.0, 50.0, 65.0, 80.0, 95.0] {
-                let (x, y) = if horizontal {
-                    (value, 20.0)
-                } else {
-                    (20.0, value)
-                };
-                laid.dispatch_pointer_move_after(x, y, Duration::from_millis(10));
+        let along = |value: f64| {
+            if direction == DismissDirection::Horizontal {
+                LogicalPoint::new(value, 20.0)
+            } else {
+                LogicalPoint::new(20.0, value)
             }
+        };
+        let mouse = HeldPointer::mouse();
+        for attempt in 0..2 {
+            // 24 px a frame, 1500 px/s, over 96 px: short of the threshold of 0.4 of the 300 px
+            // extent, so only a fling takes the card out.
+            mouse.press(&mut t, along(20.0));
+            mouse.sweep(&mut t, &[along(44.0), along(68.0)]);
             if attempt == 0 {
                 source.replace(profile(50.0, 2000.0));
             }
-            let (x, y) = if horizontal {
-                (95.0, 20.0)
-            } else {
-                (20.0, 95.0)
-            };
-            laid.dispatch_pointer_up(x, y);
-            for _ in 0..60 {
-                laid.pump_for(Duration::from_millis(16));
-            }
+            mouse.flick(&mut t, &[along(92.0), along(116.0)]);
+            t.settle();
             assert_eq!(
                 dismissed.get(),
                 attempt,
                 "{direction:?}: admitted range {min}..{max} suppresses the old release; a fresh profile recovers"
             );
         }
+        t.finish();
     }
 }
 
@@ -510,93 +533,72 @@ fn cancelled_card(direction: DismissDirection, end: f64) {
     let taps = Rc::new(Cell::new(0));
     let on_dismiss = Rc::clone(&dismissed);
     let on_tap = Rc::clone(&taps);
-    let vsync = Vsync::new();
     let child = GestureDetector::new()
         .on_tap(move |_| on_tap.set(on_tap.get() + 1))
-        .child(ColoredBox::new(Color::rgb(10, 20, 30)));
+        .child(ColoredBox::new(CARD));
     let card = Dismissible::new(crate::common::dismiss_alternatives(), child)
         .direction(direction)
         .resize_duration(None)
         .on_dismissed(move |_, _| on_dismiss.set(on_dismiss.get() + 1));
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), card),
-        tight(200.0, 200.0),
-        vsync,
-    );
-    let horizontal = direction == DismissDirection::Horizontal;
-    let (x, y) = if horizontal { (end, 20.0) } else { (20.0, end) };
-    // The card is the first decorated box; the alternatives' control follows it.
-    let card_target = laid.find_all_by_render_type("RenderDecoratedBox")[0];
-    assert!(
-        laid.hit_test_pointer(
-            Offset::new(20.0, 20.0),
-            flui_interaction::events::PointerKind::Touch
-        )
-        .path()
-        .iter()
-        .any(|entry| entry.target == card_target)
-    );
-    let (slop_x, slop_y) = if horizontal {
-        (40.0, 20.0)
-    } else {
-        (20.0, 40.0)
+    let mut t = show(card, 200, 200);
+    let vertical = direction == DismissDirection::Vertical;
+    let along = |value: f64| {
+        if vertical {
+            LogicalPoint::new(20.0, value)
+        } else {
+            LogicalPoint::new(value, 20.0)
+        }
     };
-    laid.dispatch_pointer_down(20.0, 20.0);
+    assert_eq!(
+        card_edge(&mut t, vertical),
+        Some(0.0),
+        "the card is at rest"
+    );
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, along(20.0));
     // The child's tap competes with the drag. The first move wins the arena;
     // Start behavior reanchors there, so a second move must update the card.
-    laid.dispatch_pointer_move(slop_x, slop_y);
-    laid.dispatch_pointer_move(x, y);
-    laid.pump();
+    mouse.move_to(&mut t, along(40.0));
+    mouse.move_to(&mut t, along(end));
+    let slid = card_edge(&mut t, vertical);
     assert!(
-        !laid
-            .hit_test_pointer(
-                Offset::new(20.0, 20.0),
-                flui_interaction::events::PointerKind::Touch
-            )
-            .path()
-            .iter()
-            .any(|entry| entry.target == card_target),
-        "the admitted drag visibly moved the card before cancellation"
+        slid.is_none_or(|edge| edge > 20.0),
+        "the admitted drag visibly moved the card before cancellation: {slid:?}"
     );
     if end > 200.0 {
         assert!(
-            !laid
-                .hit_test_pointer(
-                    Offset::new(199.0, 20.0),
-                    flui_interaction::events::PointerKind::Touch
-                )
-                .path()
-                .iter()
-                .any(|entry| entry.target == card_target),
-            "the fully slid horizontal card is outside the viewport"
+            slid.is_none_or(|edge| edge >= 200.0),
+            "the fully slid horizontal card is outside the viewport: {slid:?}"
         );
     }
-    laid.dispatch_pointer_cancel();
-    for _ in 0..60 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    mouse.cancel(&mut t);
+    t.settle();
     assert_eq!(
         dismissed.get(),
         0,
         "cancel beyond threshold never dismisses"
     );
-    // The original hit location becomes reachable again only after the slide
-    // returns to zero; suppressing callbacks without restoring motion fails.
-    laid.dispatch_pointer_down(20.0, 20.0);
-    laid.dispatch_pointer_up(20.0, 20.0);
+    assert_eq!(
+        card_edge(&mut t, vertical),
+        Some(0.0),
+        "the cancelled card is back at rest"
+    );
+    // A press where the card was is the card's again only once the slide is
+    // back at zero; suppressing callbacks without restoring motion fails.
+    mouse.press(&mut t, along(20.0));
+    mouse.release(&mut t);
     assert_eq!(
         taps.get(),
         1,
         "cancelled card returned to its original hit location"
     );
-    laid.dispatch_pointer_down(20.0, 20.0);
-    laid.dispatch_pointer_move(slop_x, slop_y);
-    laid.dispatch_pointer_move(x, y);
-    laid.dispatch_pointer_up(x, y);
-    for _ in 0..60 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    mouse.press(&mut t, along(20.0));
+    mouse.move_to(&mut t, along(40.0));
+    mouse.move_to(&mut t, along(end));
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(dismissed.get(), 1, "next completed gesture still dismisses");
+    t.finish();
 }
 
 /// A vertical card's drag runs on its axis: a horizontal drag across it
@@ -605,32 +607,35 @@ pub(crate) fn a_vertical_dismissible_leaves_a_horizontal_drag_to_its_ancestor() 
     use flui_widgets::{DragSlot, SizedBox};
     let outer_starts = Rc::new(Cell::new(0));
     let started = Rc::clone(&outer_starts);
-    let vsync = Vsync::new();
     let card = Dismissible::new(
         crate::common::dismiss_alternatives(),
-        SizedBox::new(200.0, 200.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
+        SizedBox::new(200.0, 200.0).child(ColoredBox::new(CARD)),
     )
     .direction(DismissDirection::Vertical)
     .resize_duration(None);
-    let laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            GestureDetector::new()
-                .drag(DragSlot::pan().on_start(move |_, _| started.set(started.get() + 1)))
-                .child(card),
-        ),
-        tight(200.0, 200.0),
-        vsync,
+    let mut t = show(
+        GestureDetector::new()
+            .drag(DragSlot::pan().on_start(move |_, _| started.set(started.get() + 1)))
+            .child(card),
+        200,
+        200,
     );
-    laid.dispatch_pointer_down(20.0, 100.0);
-    laid.dispatch_pointer_move(60.0, 100.0);
-    laid.dispatch_pointer_move(120.0, 100.0);
-    laid.dispatch_pointer_up(120.0, 100.0);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, LogicalPoint::new(20.0, 100.0));
+    mouse.move_to(&mut t, LogicalPoint::new(60.0, 100.0));
+    mouse.move_to(&mut t, LogicalPoint::new(120.0, 100.0));
+    mouse.release(&mut t);
     assert_eq!(
         outer_starts.get(),
         1,
         "the horizontal motion belongs to the enclosing pan"
     );
+    assert_eq!(
+        card_edge(&mut t, true),
+        Some(0.0),
+        "and the card stayed where it was"
+    );
+    t.finish();
 }
 
 pub(crate) fn a_cancelled_horizontal_dismiss_restores_the_card() {
@@ -681,8 +686,7 @@ pub(crate) fn a_returning_dismissible_migrates_between_registries() {
         let next = Vsync::new();
         let card = Dismissible::new(
             crate::common::dismiss_alternatives(),
-            flui_widgets::SizedBox::new(200.0, 200.0)
-                .child(ColoredBox::new(Color::rgb(10, 20, 30))),
+            flui_widgets::SizedBox::new(200.0, 200.0).child(ColoredBox::new(CARD)),
         )
         .direction(if vertical {
             DismissDirection::Vertical
@@ -735,17 +739,14 @@ pub(crate) fn a_returning_dismissible_migrates_between_registries() {
 /// The card's speed, in px/s, just after a release on a card `width` px
 /// wide: 1500 px/s outward, or 1000 px/s back toward rest.
 fn release_speed(width: f64, reverse: bool, maximum: Option<f64>, vertical: bool) -> f64 {
-    let painted_x = |laid: &crate::common::LaidOut| painted_card_axis(laid, vertical);
-    let vsync = Vsync::new();
     let size = if vertical {
-        flui_foundation::geometry::Size::new(100.0, width)
+        Size::new(100.0, width)
     } else {
-        flui_foundation::geometry::Size::new(width, 100.0)
+        Size::new(width, 100.0)
     };
     let card = Dismissible::new(
         crate::common::dismiss_alternatives(),
-        flui_widgets::SizedBox::new(size.width, size.height)
-            .child(ColoredBox::new(Color::rgb(10, 20, 30))),
+        flui_widgets::SizedBox::new(size.width, size.height).child(ColoredBox::new(CARD)),
     )
     .direction(if vertical {
         DismissDirection::Vertical
@@ -753,71 +754,59 @@ fn release_speed(width: f64, reverse: bool, maximum: Option<f64>, vertical: bool
         DismissDirection::Horizontal
     })
     .resize_duration(None);
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), card),
-        if let Some(maximum) = maximum {
-            flui_rendering::constraints::BoxConstraints::loose(
-                flui_foundation::geometry::Size::new(
-                    if vertical { 100.0 } else { maximum },
-                    if vertical { maximum } else { 100.0 },
-                ),
-            )
-        } else {
-            tight(size.width, size.height)
-        },
-        vsync,
-    );
-    let point = |primary| {
+    // The card's box is the one the row names, whatever the window's: a card wider than the
+    // window, and one free to take any width up to `maximum`.
+    let space = match maximum {
+        Some(maximum) if vertical => Constrain::loose(Size::new(100.0, maximum)),
+        Some(maximum) => Constrain::loose(Size::new(maximum, 100.0)),
+        None => Constrain::tight(size),
+    };
+    let mut t = Tester::mount(space.child(card));
+    let point = |primary: f64| {
         if vertical {
-            (50.0, primary)
+            LogicalPoint::new(50.0, primary)
         } else {
-            (primary, 50.0)
+            LogicalPoint::new(primary, 50.0)
         }
     };
-    let (start_x, start_y) = point(30.0);
-    laid.dispatch_pointer_down(start_x, start_y);
-    // 15 px every 10 ms: 1500 px/s to the right.
-    let mut x = 30.0;
-    // A reverse release goes 240 px out and comes back 120 px at 1000 px/s.
-    // The drag stops at the card's extent, so the narrowest card comes back
-    // from its 150 px edge and stays on that side.
-    for _ in 0..if reverse { 12 } else { 5 } {
-        x += if reverse { 20.0 } else { 15.0 };
-        let (px, py) = point(x);
-        laid.dispatch_pointer_move_after(px, py, Duration::from_millis(10));
-    }
+    let edge = |t: &mut Tester| card_edge(t, vertical).expect("the card paints a rectangle");
+    // A report a frame: 24 px is 1500 px/s outward. A reverse release goes 240 px out and
+    // comes back 128 px at 1000 px/s, 16 px a frame. The drag stops at the card's extent, so
+    // the narrowest card comes back from its 150 px edge and stays on that side.
+    let (out, step) = if reverse { (12, 20.0) } else { (5, 24.0) };
+    let mut stroke: Vec<LogicalPoint> = (1..=out)
+        .map(|sample| point(30.0 + step * f64::from(sample)))
+        .collect::<Vec<LogicalPoint>>();
     if reverse {
-        for _ in 0..12 {
-            x -= 10.0;
-            let (px, py) = point(x);
-            laid.dispatch_pointer_move_after(px, py, Duration::from_millis(10));
-        }
+        stroke.extend((1..=8).map(|sample| point(270.0 - 16.0 * f64::from(sample))));
     }
-    laid.pump();
-    let before_release = painted_x(&laid);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, point(30.0));
+    mouse.sweep(&mut t, &stroke);
+    let before_release = edge(&mut t);
     assert!(before_release > 0.0);
-    let (px, py) = point(x);
-    laid.dispatch_pointer_up(px, py);
-    laid.pump();
-    let after_release = painted_x(&laid);
+    mouse.release(&mut t);
+    let after_release = edge(&mut t);
     assert!(
         (after_release - before_release).abs() < 1e-9,
         "release on width {width}, reverse {reverse} moved the painted card from {before_release} to {after_release}"
     );
-    // A frame anchors the fling, then a 0.1 ms step samples its start: the
+    // The release's frame anchors the fling, then a 0.1 ms step samples its start: the
     // settle spring's acceleration changes the speed by under 5 % that soon.
     let step = Duration::from_micros(100);
     let mut samples = Vec::new();
     for _ in 0..3 {
-        laid.pump_for(step);
-        samples.push(painted_x(&laid));
+        t.pump_for(step);
+        samples.push(edge(&mut t));
     }
     let moving: Vec<_> = samples
         .windows(2)
         .filter(|pair| pair[1] != pair[0])
         .collect();
     let pair = moving.first().expect("the released card moves");
-    (pair[1] - pair[0]) / step.as_secs_f64()
+    let speed = (pair[1] - pair[0]) / step.as_secs_f64();
+    t.finish();
+    speed
 }
 
 /// A fling hands the finger's speed to the settle animation whatever the
@@ -845,34 +834,72 @@ pub(crate) fn a_dismissible_release_keeps_finger_speed_on_any_width() {
     }
 }
 
+/// A fast drag as one stroke of the mouse: down at (30, 50), twelve moves of 20 px to the right
+/// a frame apart, and a release while it moves.
+fn fling_out() -> flui_protocol::input::ActionSequence {
+    let stroke = (1..=12).fold(
+        Pointer::mouse(LogicalPoint::new(30.0, 50.0)).down(),
+        |stroke, step| {
+            stroke.move_to(
+                LogicalPoint::new(30.0 + f64::from(step) * 20.0, 50.0),
+                FRAME,
+            )
+        },
+    );
+    Gesture::new().pointer(stroke.up()).build()
+}
+
+/// A card free to take up to 2400 px keeps its own 150 px: the background its collapse
+/// uncovers is painted at the card's laid-out size, and the collapse ends in the dismissal.
 pub(crate) fn a_dismissible_collapses_its_laid_out_size() {
-    exercise_collapse_registry(false, false);
+    let color = Color::rgb(131, 43, 71);
+    let dismissed = Rc::new(Cell::new(0));
+    let output = dismissed.clone();
+    let card = Dismissible::new(
+        crate::common::dismiss_alternatives(),
+        flui_widgets::SizedBox::new(150.0, 100.0).child(ColoredBox::new(CARD)),
+    )
+    .background(ColoredBox::new(color))
+    .on_dismissed(move |_, _| output.set(output.get() + 1));
+    let mut t = Tester::mount(Constrain::loose(Size::new(2400.0, 100.0)).child(card));
+    t.perform(&fling_out());
+    let background = painted(&mut t, color).expect("the collapsing background paints");
+    assert_eq!((background.width(), background.height()), (150.0, 100.0));
+    assert_eq!(dismissed.get(), 0);
+    t.settle();
+    assert_eq!(dismissed.get(), 1);
+    assert_eq!(
+        painted(&mut t, color),
+        None,
+        "the collapsed row paints nothing"
+    );
+    t.finish();
 }
 
 pub(crate) fn a_collapsing_dismissible_migrates_between_registries() {
-    exercise_collapse_registry(true, false);
+    exercise_collapse_registry(false);
 }
 
 pub(crate) fn a_collapsing_dismissible_survives_a_migration_wake_failure() {
-    exercise_collapse_registry(true, true);
+    exercise_collapse_registry(true);
 }
 
-fn exercise_collapse_registry(migrate: bool, fail_wake: bool) {
+/// A collapse in flight moves to the `Vsync` a new scope names; with `fail_wake` the new
+/// registry's wake panics first, and the collapse is then run again with a wake that works.
+fn exercise_collapse_registry(fail_wake: bool) {
     let color = Color::rgb(131, 43, 71);
     let dismissed = Rc::new(Cell::new(0));
     let output = dismissed.clone();
     let vsync = Vsync::new();
     let card = Dismissible::new(
         crate::common::dismiss_alternatives(),
-        flui_widgets::SizedBox::new(150.0, 100.0).child(ColoredBox::new(Color::rgb(10, 20, 30))),
+        flui_widgets::SizedBox::new(150.0, 100.0).child(ColoredBox::new(CARD)),
     )
     .background(ColoredBox::new(color))
     .on_dismissed(move |_, _| output.set(output.get() + 1));
     let mut laid = lay_out_animated(
         VsyncScope::new(vsync.clone(), card.clone()),
-        flui_rendering::constraints::BoxConstraints::loose(flui_foundation::geometry::Size::new(
-            2400.0, 100.0,
-        )),
+        flui_rendering::constraints::BoxConstraints::loose(Size::new(2400.0, 100.0)),
         vsync.clone(),
     );
     laid.dispatch_pointer_down(30.0, 50.0);
@@ -885,113 +912,93 @@ fn exercise_collapse_registry(migrate: bool, fail_wake: bool) {
     }
     laid.dispatch_pointer_up(250.0, 50.0);
     laid.pump();
-    let rect = laid
-        .draw_ops()
-        .into_iter()
-        .find_map(|command| {
-            if let flui_painting::DrawOp::Rect { rect, paint } = command.op
-                && paint.color == color
-            {
-                Some(rect)
-            } else {
-                None
-            }
-        })
-        .expect("the collapsing background paints");
-    assert_eq!((rect.width(), rect.height()), (150.0, 100.0));
     assert_eq!(dismissed.get(), 0);
-    if migrate {
-        let height = |laid: &crate::common::LaidOut| {
-            laid.draw_ops()
-                .into_iter()
-                .find_map(|command| {
-                    if let flui_painting::DrawOp::Rect { rect, paint } = command.op
-                        && paint.color == color
-                    {
-                        Some(rect.height())
-                    } else {
-                        None
-                    }
-                })
-                .expect("the collapsing background remains painted")
-        };
-        for _ in 0..32 {
-            laid.pump_for(Duration::from_millis(16));
-            if height(&laid) < 100.0 {
-                break;
-            }
-        }
-        let before = height(&laid);
-        assert!(
-            before > 0.0 && before < 100.0,
-            "the collapse is genuinely in flight: {before}"
-        );
-        assert!(vsync.has_running());
-        let driver = VsyncDriver::new();
-        let next = driver.vsync().clone();
-        let woke = Rc::new(Cell::new(false));
-        if fail_wake {
-            driver.set_frame_requester(Some(Rc::new({
-                let woke = woke.clone();
-                move || {
-                    woke.set(true);
-                    panic!("collapse migration wake failed");
+    let height = |laid: &LaidOut| {
+        laid.draw_ops()
+            .into_iter()
+            .find_map(|command| {
+                if let DrawOp::Rect { rect, paint } = command.op
+                    && paint.color == color
+                {
+                    Some(rect.height())
+                } else {
+                    None
                 }
-            })));
-        }
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            laid.pump_widget(VsyncScope::new(next.clone(), card));
-        }));
-        if let Err(payload) = outcome {
-            assert!(fail_wake);
-            assert_eq!(
-                flui_foundation::panic::payload_text(payload.as_ref()),
-                Some("collapse migration wake failed")
-            );
-        }
-        driver.set_frame_requester(None);
-        if fail_wake {
-            assert!(woke.get(), "migration reaches the failing hook");
-            assert!(
-                next.is_empty(),
-                "the failed lifecycle actor retires both owners"
-            );
-            laid.pump_widget(flui_widgets::SizedBox::shrink());
-            exercise_collapse_registry(true, false);
-            return;
-        }
-        assert!(
-            vsync.is_empty(),
-            "both movement and collapse owners migrate"
-        );
-        laid.adopt_vsync(next.clone())
-            .expect("replacement clock admission");
-        assert!(
-            next.has_running(),
-            "failure retains the accepted collapse owner"
-        );
-        laid.pump_for(Duration::ZERO);
-        assert!((height(&laid) - before).abs() < 1e-8);
+            })
+            .expect("the collapsing background remains painted")
+    };
+    for _ in 0..32 {
         laid.pump_for(Duration::from_millis(16));
-        assert!(
-            height(&laid) < before,
-            "new clock continues the painted collapse"
-        );
-        assert_eq!(dismissed.get(), 0);
-        laid.pump_for(Duration::from_secs(1));
-        laid.pump_for(Duration::from_secs(1));
+        if height(&laid) < 100.0 {
+            break;
+        }
+    }
+    let before = height(&laid);
+    assert!(
+        before > 0.0 && before < 100.0,
+        "the collapse is genuinely in flight: {before}"
+    );
+    assert!(vsync.has_running());
+    let driver = VsyncDriver::new();
+    let next = driver.vsync().clone();
+    let woke = Rc::new(Cell::new(false));
+    if fail_wake {
+        driver.set_frame_requester(Some(Rc::new({
+            let woke = woke.clone();
+            move || {
+                woke.set(true);
+                panic!("collapse migration wake failed");
+            }
+        })));
+    }
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        laid.pump_widget(VsyncScope::new(next.clone(), card));
+    }));
+    if let Err(payload) = outcome {
+        assert!(fail_wake);
         assert_eq!(
-            dismissed.get(),
-            1,
-            "migrated collapse delivers completion once"
+            flui_foundation::panic::payload_text(payload.as_ref()),
+            Some("collapse migration wake failed")
+        );
+    }
+    driver.set_frame_requester(None);
+    if fail_wake {
+        assert!(woke.get(), "migration reaches the failing hook");
+        assert!(
+            next.is_empty(),
+            "the failed lifecycle actor retires both owners"
         );
         laid.pump_widget(flui_widgets::SizedBox::shrink());
-        assert!(next.is_empty());
+        exercise_collapse_registry(false);
         return;
     }
+    assert!(
+        vsync.is_empty(),
+        "both movement and collapse owners migrate"
+    );
+    laid.adopt_vsync(next.clone())
+        .expect("replacement clock admission");
+    assert!(
+        next.has_running(),
+        "failure retains the accepted collapse owner"
+    );
+    laid.pump_for(Duration::ZERO);
+    assert!((height(&laid) - before).abs() < 1e-8);
+    laid.pump_for(Duration::from_millis(16));
+    assert!(
+        height(&laid) < before,
+        "new clock continues the painted collapse"
+    );
+    assert_eq!(dismissed.get(), 0);
     laid.pump_for(Duration::from_secs(1));
     laid.pump_for(Duration::from_secs(1));
-    assert_eq!(dismissed.get(), 1);
+    assert_eq!(
+        dismissed.get(),
+        1,
+        "migrated collapse delivers completion once"
+    );
+    laid.pump_widget(flui_widgets::SizedBox::shrink());
+    assert!(next.is_empty());
 }
 
 pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
@@ -1026,8 +1033,7 @@ pub(crate) fn resize_delivery_keeps_accepted_ticks_before_completion() {
                 let panic_on_resize = Rc::clone(&panic_pending);
                 Dismissible::new(
                     crate::common::dismiss_alternatives(),
-                    flui_widgets::SizedBox::new(150.0, 100.0)
-                        .child(ColoredBox::new(Color::rgb(10, 20, 30))),
+                    flui_widgets::SizedBox::new(150.0, 100.0).child(ColoredBox::new(CARD)),
                 )
                 .on_resize(move |_| {
                     resize_output.borrow_mut().push((generation, "resize"));
@@ -1127,54 +1133,45 @@ pub(crate) fn a_dismissible_goes_out_only_where_its_direction_and_threshold_allo
     use flui_widgets::Directionality;
     let card = |dismissed: &Rc<std::cell::RefCell<Vec<DismissSide>>>| {
         let dismissed = Rc::clone(dismissed);
-        Dismissible::new(
-            crate::common::dismiss_alternatives(),
-            ColoredBox::new(Color::rgb(10, 20, 30)),
-        )
-        .resize_duration(None)
-        .on_dismissed(move |_, direction| dismissed.borrow_mut().push(direction))
+        Dismissible::new(crate::common::dismiss_alternatives(), ColoredBox::new(CARD))
+            .resize_duration(None)
+            .on_dismissed(move |_, direction| dismissed.borrow_mut().push(direction))
     };
-    let settle = |laid: &mut crate::common::LaidOut| {
-        for _ in 0..90 {
-            laid.pump_for(Duration::from_millis(16));
-        }
+    // A whole stroke along the row's middle: down at the first of `xs`, a report a `sample`
+    // through the rest, held still for `rest` and lifted.
+    let stroke = |start: Pointer, xs: &[f64], sample: Duration, rest: Duration| {
+        let path = xs.iter().fold(start.down(), |path, &x| {
+            path.move_to(LogicalPoint::new(x, 100.0), sample)
+        });
+        let path = if rest.is_zero() {
+            path
+        } else {
+            path.hold(rest)
+        };
+        Gesture::new().pointer(path.up()).build()
     };
+    let middle = |x: f64| LogicalPoint::new(x, 100.0);
 
     let dismissed = Rc::default();
-    let vsync = Vsync::new();
     let held = card(&dismissed)
         .dismiss_threshold(DismissDirection::StartToEnd, DismissThreshold::NEVER)
         .dismiss_threshold(DismissDirection::EndToStart, DismissThreshold::NEVER);
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), held),
-        tight(200.0, 200.0),
-        vsync,
-    );
+    let mut t = show(held, 200, 200);
     // Right, then swung hard back across rest: the release flings the card
     // on toward the reading start, where its threshold keeps it in.
-    let fling = [116.0, 132.0, 148.0, 164.0, 180.0, 20.0, 4.0]
-        .into_iter()
-        .fold(
-            flui_testing::replay::TouchScript::new("swing").down(1, Offset::new(100.0, 100.0)),
-            |script, x| {
-                script
-                    .wait(Duration::from_millis(10))
-                    .move_to(1, Offset::new(x, 100.0))
-            },
-        )
-        .up(1)
-        .build()
-        .expect("one whole contact");
-    laid.replay(&fling);
-    settle(&mut laid);
+    t.perform(&stroke(
+        Pointer::touch(middle(100.0)),
+        &[116.0, 132.0, 148.0, 164.0, 180.0, 20.0, 4.0],
+        FRAME,
+        Duration::ZERO,
+    ));
+    t.settle();
     assert!(
         dismissed.borrow().is_empty(),
         "a threshold of 1.0 keeps the flung card in"
     );
-    assert!(
-        painted_card_axis(&laid, false).abs() < 0.5,
-        "and it settled back"
-    );
+    assert_eq!(card_edge(&mut t, false), Some(0.0), "and it settled back");
+    t.finish();
 
     // A threshold is a fraction of the extent: anything else is refused
     // where it is made, never stored and then ignored.
@@ -1187,115 +1184,93 @@ pub(crate) fn a_dismissible_goes_out_only_where_its_direction_and_threshold_allo
     // returns on either side.
     for sign in [1.0, -1.0] {
         let dismissed = Rc::default();
-        let vsync = Vsync::new();
         let held = card(&dismissed).dismiss_threshold(
             DismissDirection::Horizontal,
             DismissThreshold::try_new(0.9).expect("0.9 is a fraction of the extent"),
         );
-        let mut laid = lay_out_animated(
-            VsyncScope::new(vsync.clone(), held),
-            tight(200.0, 200.0),
-            vsync,
-        );
-        laid.dispatch_pointer_down(100.0, 100.0);
-        for step in 1..=18 {
-            laid.dispatch_pointer_move_after(
-                100.0 + sign * f64::from(step) * 5.0,
-                100.0,
-                Duration::from_millis(32),
-            );
-        }
-        laid.pump_for(Duration::from_millis(200));
-        laid.dispatch_pointer_up(100.0 + sign * 90.0, 100.0);
-        settle(&mut laid);
+        let mut t = show(held, 200, 200);
+        let slow: Vec<f64> = (1..=18)
+            .map(|step| 100.0 + sign * f64::from(step) * 5.0)
+            .collect::<Vec<f64>>();
+        t.perform(&stroke(
+            Pointer::mouse(middle(100.0)),
+            &slow,
+            Duration::from_millis(32),
+            Duration::from_millis(200),
+        ));
+        t.settle();
         assert!(
             dismissed.borrow().is_empty(),
             "side {sign}: a 45 % release under an axis threshold of 0.9 keeps the card in"
         );
+        assert_eq!(card_edge(&mut t, false), Some(0.0), "side {sign}");
+        t.finish();
     }
 
     let dismissed = Rc::default();
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            vsync.clone(),
-            Directionality::new(
-                TextDirection::Rtl,
-                card(&dismissed).direction(DismissDirection::StartToEnd),
-            ),
+    let mut t = show(
+        Directionality::new(
+            TextDirection::Rtl,
+            card(&dismissed).direction(DismissDirection::StartToEnd),
         ),
-        tight(200.0, 200.0),
-        vsync,
+        200,
+        200,
     );
-    laid.dispatch_pointer_down(150.0, 100.0);
-    for step in 1..=8 {
-        laid.dispatch_pointer_move_after(
-            150.0 + f64::from(step) * 5.0,
-            100.0,
-            Duration::from_millis(16),
-        );
-    }
-    laid.dispatch_pointer_up(190.0, 100.0);
-    settle(&mut laid);
+    let toward_start: Vec<f64> = (1..=8)
+        .map(|step| 150.0 + f64::from(step) * 5.0)
+        .collect::<Vec<f64>>();
+    t.perform(&stroke(
+        Pointer::mouse(middle(150.0)),
+        &toward_start,
+        FRAME,
+        Duration::ZERO,
+    ));
+    t.settle();
     assert!(
-        painted_card_axis(&laid, false).abs() < 0.5 && dismissed.borrow().is_empty(),
+        card_edge(&mut t, false) == Some(0.0) && dismissed.borrow().is_empty(),
         "toward the reading start the card does not move"
     );
-    laid.dispatch_pointer_down(150.0, 100.0);
-    for step in 1..=12 {
-        laid.dispatch_pointer_move_after(
-            150.0 - f64::from(step) * 12.0,
-            100.0,
-            Duration::from_millis(16),
-        );
-    }
-    laid.dispatch_pointer_up(6.0, 100.0);
-    settle(&mut laid);
+    let toward_end: Vec<f64> = (1..=12)
+        .map(|step| 150.0 - f64::from(step) * 12.0)
+        .collect::<Vec<f64>>();
+    t.perform(&stroke(
+        Pointer::mouse(middle(150.0)),
+        &toward_end,
+        FRAME,
+        Duration::ZERO,
+    ));
+    t.settle();
     assert_eq!(
         *dismissed.borrow(),
         [DismissSide::StartToEnd],
         "toward the reading end, to the left, it goes out"
     );
+    t.finish();
 
     for (touch, moved) in [(true, false), (false, true)] {
         let farthest = Rc::new(Cell::new(0.0_f64));
-        let vsync = Vsync::new();
         let tracked = Rc::clone(&farthest);
         let view = card(&Rc::default()).on_update(move |_, details| {
             tracked.set(tracked.get().max(details.progress));
         });
-        let mut laid = lay_out_animated(
-            VsyncScope::new(vsync.clone(), view),
-            tight(200.0, 200.0),
-            vsync,
-        );
-        let path = (1..=6).map(|step| Offset::new(6.0 + f64::from(step) * 10.0, 100.0));
-        let script = if touch {
-            path.fold(
-                flui_testing::replay::TouchScript::new("edge").down(1, Offset::new(6.0, 100.0)),
-                |script, point| script.wait(Duration::from_millis(16)).move_to(1, point),
-            )
-            .wait(Duration::from_millis(16))
-            .up(1)
-            .build()
+        let mut t = show(view, 200, 200);
+        let from_edge = if touch {
+            Pointer::touch(middle(6.0))
         } else {
-            path.fold(
-                flui_testing::replay::MouseScript::new("edge").press(Offset::new(6.0, 100.0)),
-                |script, point| script.wait(Duration::from_millis(16)).move_to(point),
-            )
-            .wait(Duration::from_millis(16))
-            .release()
-            .build()
-        }
-        .expect("one whole contact");
-        laid.replay(&script);
-        settle(&mut laid);
+            Pointer::mouse(middle(6.0))
+        };
+        let path: Vec<f64> = (1..=6)
+            .map(|step| 6.0 + f64::from(step) * 10.0)
+            .collect::<Vec<f64>>();
+        t.perform(&stroke(from_edge, &path, FRAME, FRAME));
+        t.settle();
         assert_eq!(
             farthest.get() > 0.1,
             moved,
             "touch {touch}: a contact from the window's edge strip moved the card {}",
             farthest.get()
         );
+        t.finish();
     }
 }
 
@@ -1303,14 +1278,14 @@ pub(crate) fn a_dismissible_goes_out_only_where_its_direction_and_threshold_allo
 /// out of the list's cache band and back mid-slide, it keeps the contact
 /// sliding it, and the release dismisses it.
 pub(crate) fn a_row_scrolled_out_of_a_lazy_list_mid_slide_keeps_its_slide() {
-    use flui_view::{IntoView, ViewExt};
+    use flui_view::ViewExt;
     use flui_widgets::{ListView, ScrollController, ScrollView, SizedBox};
 
     let dismissed = Rc::new(Cell::new(0));
     let on_dismissed = Rc::clone(&dismissed);
     let row = Rc::new(move |index: usize| {
         (index < 200).then(|| {
-            let cell = SizedBox::new(400.0, 50.0).child(ColoredBox::new(Color::rgb(10, 20, 30)));
+            let cell = SizedBox::new(400.0, 50.0).child(ColoredBox::new(CARD));
             if index == 0 {
                 let on_dismissed = Rc::clone(&on_dismissed);
                 Dismissible::new(crate::common::dismiss_alternatives(), cell)
@@ -1325,35 +1300,24 @@ pub(crate) fn a_row_scrolled_out_of_a_lazy_list_mid_slide_keeps_its_slide() {
     });
     let scroll = ScrollController::new();
     let list = ListView::builder(200, 50.0, move |index| row(index)).controller(scroll.clone());
-    let vsync = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(vsync.clone(), list),
-        tight(400.0, 200.0),
-        vsync,
-    );
-    laid.pump();
-    laid.dispatch_pointer_down(20.0, 25.0);
-    laid.dispatch_pointer_move(60.0, 25.0);
-    laid.dispatch_pointer_move(300.0, 25.0);
-    laid.pump();
+    let mut t = show(list, 400, 200);
+    let mouse = HeldPointer::mouse();
+    mouse.press(&mut t, LogicalPoint::new(20.0, 25.0));
+    mouse.move_to(&mut t, LogicalPoint::new(60.0, 25.0));
+    mouse.move_to(&mut t, LogicalPoint::new(300.0, 25.0));
 
     scroll.jump_to(4000.0).expect("no build is running");
-    for _ in 0..4 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(4 * FRAME);
     scroll.jump_to(0.0).expect("no build is running");
-    for _ in 0..4 {
-        laid.pump_for(Duration::from_millis(16));
-    }
-    laid.dispatch_pointer_up(300.0, 25.0);
-    for _ in 0..60 {
-        laid.pump_for(Duration::from_millis(16));
-    }
+    t.pump_for(4 * FRAME);
+    mouse.release(&mut t);
+    t.settle();
     assert_eq!(
         dismissed.get(),
         1,
         "the release past the threshold dismisses the row it slid"
     );
+    t.finish();
 }
 
 pub(crate) fn a_direction_contains_the_sides_it_allows() {

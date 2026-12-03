@@ -1,4 +1,4 @@
-//! [`ListView`] — a scrollable list of fixed-height items (static or lazy-built).
+//! [`ListView`]: a scrollable list of fixed-height, measured or authored-extent items.
 
 use std::fmt;
 use std::rc::Rc;
@@ -10,11 +10,16 @@ use flui_view::prelude::StatelessView;
 use flui_view::{BoxedView, BuildContext, IntoView, ViewExt};
 
 use crate::localization::axis_direction_from_axis_reverse_and_directionality;
-use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus};
+use crate::scroll::list_focus::{FocusableList, ListFocusConfig, ListItemFocus, RowOffsetsSliver};
+use crate::scroll::sliver_varied_extent_list::ItemExtentDelegate;
 use crate::scroll::{
     ScrollView, ScrollViewConfig, Scrollable, ShrinkWrappingViewport, SliverChildBuilderDelegate,
     SliverFixedExtentList, SliverList, Viewport,
 };
+
+/// The per-row estimate a focusable varied-extent list reaches an unbuilt row with while its
+/// sliver is not laid out, in logical pixels.
+const VARIED_EXTENT_ESTIMATE: f64 = 50.0;
 
 /// A scrollable list that lays out its children sequentially along its
 /// scroll axis.
@@ -23,7 +28,7 @@ use crate::scroll::{
 /// actions move it, through the [`Scrollable`] it composes. Its controller,
 /// axis, `reverse` and gesture policy are the [`ScrollView`] builders.
 ///
-/// Two construction modes:
+/// Three construction modes:
 ///
 /// - **Static** ([`ListView::new`]): all children provided up front as a
 ///   `ViewSeq`, each at a fixed `item_extent`. Backed by
@@ -41,7 +46,12 @@ use crate::scroll::{
 ///   settling frame is automatically scheduled because layout marks the sliver
 ///   dirty. See [`SliverChildBuilderDelegate`] for the full rationale.
 ///
-/// Both modes compose a [`Viewport`] over their respective sliver, or a
+/// - **Lazy at authored extents** ([`ListView::varied_extent`]): built on demand as
+///   [`ListView::builder`] is, each item laid out at the extent an
+///   [`ItemExtentDelegate`] gives it. Backed by
+///   [`SliverVariedExtentList`](crate::SliverVariedExtentList).
+///
+/// Each mode composes a [`Viewport`] over its sliver, or a
 /// [`ShrinkWrappingViewport`] when [`ListView::shrink_wrap`] is enabled. A
 /// [`ScrollController`](crate::ScrollController) reads and moves the offset;
 /// [`ScrollController::with_initial_scroll_offset`](crate::ScrollController::with_initial_scroll_offset)
@@ -71,6 +81,9 @@ pub struct ListView {
     children_in_boundaries: std::cell::OnceCell<Rc<StaticChildren>>,
     /// Builder delegate for the lazy variant. `None` in the static variant.
     builder_source: Option<SliverChildBuilderDelegate>,
+    /// The extents of a varied-extent list (`ListView::varied_extent`): each row is laid out
+    /// at the extent its delegate gives it. `None` measures each row.
+    item_extents: Option<Rc<dyn ItemExtentDelegate>>,
     /// Wrap each item in a `RepaintBoundary` (default `true`, because children in
     /// a scrolling container do not need to be repainted as the list scrolls).
     /// Set `false` when an item is cheaper to repaint than to composite.
@@ -102,6 +115,7 @@ impl ListView {
             children: StaticChildren::new(children.into_boxed_vec()),
             children_in_boundaries: std::cell::OnceCell::new(),
             builder_source: None,
+            item_extents: None,
             add_repaint_boundaries: true,
             focusable: false,
             semantics_label: None,
@@ -136,11 +150,34 @@ impl ListView {
             children: StaticChildren::new(Vec::new()),
             children_in_boundaries: std::cell::OnceCell::new(),
             builder_source: Some(SliverChildBuilderDelegate::new(item_count, builder)),
+            item_extents: None,
             add_repaint_boundaries: true,
             focusable: false,
             semantics_label: None,
             empty_label: None,
             placement: None,
+        }
+    }
+
+    /// A vertical list that lazily builds its items from `builder`, each laid out at exactly
+    /// the extent `extents` gives its index, whatever size the item would take.
+    ///
+    /// The extents are known without building an item, so a list of up to
+    /// [`EAGER_EXTENT_LIMIT`](crate::EAGER_EXTENT_LIMIT) items knows its scroll extent exactly
+    /// from its first layout, and a jump to an offset lands exactly; above it the extent is
+    /// provisional until every item has been asked. The delegate is asked at most once per item
+    /// between two invalidations (see [`ItemExtentDelegate`]). Use [`ListView::builder`] when
+    /// an item's extent is known only by laying it out.
+    ///
+    /// A focusable list reaches a row it has not built at the offset the list's index holds for
+    /// it: exact once a count of at most the eager limit is laid out.
+    pub fn varied_extent<F>(item_count: usize, extents: impl ItemExtentDelegate, builder: F) -> Self
+    where
+        F: Fn(usize) -> Option<BoxedView> + 'static,
+    {
+        Self {
+            item_extents: Some(Rc::new(extents)),
+            ..Self::builder(item_count, VARIED_EXTENT_ESTIMATE, builder)
         }
     }
 
@@ -268,6 +305,7 @@ impl fmt::Debug for ListView {
         if self.builder_source.is_some() {
             s.field("item_extent_estimate", &self.item_extent_estimate);
             s.field("builder_source", &self.builder_source);
+            s.field("item_extents", &self.item_extents);
         } else {
             s.field("item_extent", &self.item_extent)
                 .field("children", &self.children.len())
@@ -334,6 +372,30 @@ impl StatelessView for ListView {
 }
 
 impl ListView {
+    /// `sliver` with the list's accessible name, placement and key lookup.
+    fn configured<R: flui_view::element::LazyMultiBoxRender>(
+        &self,
+        sliver: flui_view::element::SliverMultiBoxAdaptor<R>,
+        delegate: &SliverChildBuilderDelegate,
+    ) -> BoxedView {
+        let sliver = match self.collection_label() {
+            Some(label) => sliver.semantics_label(label),
+            None => sliver,
+        };
+        let sliver = match &self.placement {
+            Some(placement) => sliver.placement(placement.clone()),
+            None => sliver,
+        };
+        match &delegate.find_index_by_key {
+            Some(find) => {
+                let find = Rc::clone(find);
+                sliver.find_index_by_key(move |key| find(key))
+            }
+            None => sliver,
+        }
+        .boxed()
+    }
+
     /// The list's sliver: its rows, each in its focus marker and repaint
     /// boundary as configured. Built once per list value, so the static rows
     /// keep their identity across builds (ADR-0053).
@@ -352,26 +414,27 @@ impl ListView {
                     wrapped
                 }
             };
-            {
-                let sliver =
-                    SliverList::new(delegate.item_count, self.item_extent_estimate, builder);
-                let sliver = match self.collection_label() {
-                    Some(label) => sliver.semantics_label(label),
-                    None => sliver,
-                };
-                let sliver = match &self.placement {
-                    Some(placement) => sliver.placement(placement.clone()),
-                    None => sliver,
-                };
-                match &delegate.find_index_by_key {
-                    Some(find) => {
-                        let find = Rc::clone(find);
-                        sliver.find_index_by_key(move |key| find(key))
+            match &self.item_extents {
+                Some(extents) => {
+                    let sliver = self.configured(
+                        flui_view::element::SliverVariedExtentList::new(
+                            delegate.item_count,
+                            Rc::clone(extents),
+                            builder,
+                        ),
+                        delegate,
+                    );
+                    if self.focusable {
+                        RowOffsetsSliver::new(sliver).boxed()
+                    } else {
+                        sliver
                     }
-                    None => sliver,
                 }
+                None => self.configured(
+                    SliverList::new(delegate.item_count, self.item_extent_estimate, builder),
+                    delegate,
+                ),
             }
-            .boxed()
         } else {
             // Static children go through the same lazy path as a builder:
             // only the window is built, keyed children are found by the

@@ -16,10 +16,10 @@
 //! The hosts put the box at the root's origin, alone or as the first sliver
 //! of an unscrolled viewport, so the box's coordinates are the root's.
 //!
-//! The lazy slivers (`RenderSliverList`, `RenderSliverFixedExtentList`,
-//! `RenderSliverGrid`, `RenderSliverCarousel`) are each a
-//! [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport whose
-//! item at index 0 is such a child. The resizing header
+//! The lazy slivers (`RenderSliverList`, `RenderSliverVariedExtentList`,
+//! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`) are
+//! each a [`LazySliverKeeper`], mounted by the same hosts in a 300×300 viewport
+//! whose item at index 0 is such a child. The resizing header
 //! (`RenderSliverResizingHeader`) is a [`ResizingHeaderKeeper`] whose one
 //! child is such a child, in the same viewport.
 //!
@@ -48,10 +48,11 @@ use flui_objects::{
     RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
     RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
-    RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
+    RenderSliverVariedExtentList, RenderStack, RenderViewport, RenderWrap, SizeMotion,
+    SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
-use flui_painting::styling::{BorderRadius, BorderRadiusExt};
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
@@ -64,8 +65,7 @@ use flui_rendering::parent_data::{
 };
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
-    DrawKind, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect,
-    sliver_node,
+    FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect, sliver_node,
 };
 use flui_rendering::traits::{RenderBox, RenderSliver, TextBaseline};
 use flui_rendering::view::ScrollPosition;
@@ -74,7 +74,7 @@ use flui_semantics::{SemanticsAction, SemanticsConfiguration};
 
 use super::{
     LazySliver, announced_labels, code_of, labelled, names_whole_identifier, records_a_clip,
-    viewport_with_scroll,
+    varied_extent, viewport_with_scroll,
 };
 
 // ============================================================================
@@ -494,9 +494,7 @@ fn published_as(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
 /// root's coordinates.
 fn painted_part(run: &FrameRun, rect: Rect) -> Option<Rect> {
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| matches!(command.kind, DrawKind::Clip)),
+        run.draw_list().clips() == 0,
         "the boxes clip by a layer, whose rectangle this reads"
     );
     let rounded = run.layer_tree().map_or_default(inspect::clip_rrects);
@@ -873,6 +871,15 @@ fn sliver_list(count: usize) -> TreeNode {
     sliver_node(RenderSliverList::new(count, 50.0)).label("sliver")
 }
 
+/// Every item 50 px, as the delegate answers.
+fn varied_extent_list(count: usize) -> TreeNode {
+    sliver_node(RenderSliverVariedExtentList::new(
+        Rc::new(varied_extent::Extents::fixed(50.0)),
+        count,
+    ))
+    .label("sliver")
+}
+
 fn sliver_fixed_extent_list(count: usize) -> TreeNode {
     sliver_node(RenderSliverFixedExtentList::new(50.0, count)).label("sliver")
 }
@@ -905,6 +912,13 @@ fn sliver_carousel(count: usize) -> TreeNode {
 
 const SLIVER_LIST: LazySliverKeeper =
     lazy_sliver!("sliver_list", RenderSliverList, sliver_list, 1, false);
+const VARIED_EXTENT_LIST: LazySliverKeeper = lazy_sliver!(
+    "varied_extent_list",
+    RenderSliverVariedExtentList,
+    varied_extent_list,
+    1,
+    false
+);
 const SLIVER_FIXED_EXTENT_LIST: LazySliverKeeper = lazy_sliver!(
     "sliver_fixed_extent_list",
     RenderSliverFixedExtentList,
@@ -923,8 +937,9 @@ const SLIVER_CAROUSEL: LazySliverKeeper = lazy_sliver!(
 );
 
 /// The lazy slivers.
-const LAZY_SLIVERS: [LazySliverKeeper; 4] = [
+const LAZY_SLIVERS: [LazySliverKeeper; 5] = [
     SLIVER_LIST,
+    VARIED_EXTENT_LIST,
     SLIVER_FIXED_EXTENT_LIST,
     SLIVER_GRID,
     SLIVER_CAROUSEL,
@@ -1034,6 +1049,13 @@ pub(super) fn harness_sliver_list_hits_and_publishes_a_child_only_where_it_paint
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverList>(SLIVER_LIST, || {
         SLIVER_LIST.shows()
     });
+}
+
+pub(super) fn harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverVariedExtentList>(
+        VARIED_EXTENT_LIST,
+        || VARIED_EXTENT_LIST.shows(),
+    );
 }
 
 pub(super) fn harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints() {
@@ -1694,9 +1716,7 @@ pub(super) fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
 /// Whether the last frame painted `target`'s red leaf: no other leaf of these
 /// rows is red.
 fn paints_target(run: &FrameRun) -> bool {
-    run.display_commands()
-        .iter()
-        .any(|command| command.line.contains("#FF0000FF"))
+    run.draw_list().colors().contains(&Color::RED)
 }
 
 /// Two tiles of a grid that overlap: each 100×100, their columns 50 apart.
@@ -1727,8 +1747,6 @@ impl SliverGridDelegate for OverlappingTiles {
 /// whose items do not overlap, are attached out of order to show their paint
 /// order alone.
 pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
-    const RED: &str = "#FF0000FF";
-    const BLUE: &str = "#0000FFFF";
     for attached in [[0_usize, 1], [1, 0]] {
         let tile = |index: usize| {
             let leaf = if index == 0 {
@@ -1748,12 +1766,13 @@ pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
         );
         let label = |index: usize| if index == 0 { "tile0" } else { "tile1" };
         let painted: Vec<&str> = run
-            .display_commands()
-            .iter()
-            .filter_map(|command| {
-                if command.line.contains(RED) {
+            .draw_list()
+            .colors()
+            .into_iter()
+            .filter_map(|color| {
+                if color == Color::RED {
                     Some("tile0")
-                } else if command.line.contains(BLUE) {
+                } else if color == Color::BLUE {
                     Some("tile1")
                 } else {
                     None
@@ -1809,12 +1828,13 @@ pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
             in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [list]),
         );
         let painted: Vec<&str> = run
-            .display_commands()
-            .iter()
-            .filter_map(|command| {
-                [(RED, "item0"), (BLUE, "item1")]
+            .draw_list()
+            .colors()
+            .into_iter()
+            .filter_map(|color| {
+                [(Color::RED, "item0"), (Color::BLUE, "item1")]
                     .into_iter()
-                    .find(|(color, _)| command.line.contains(color))
+                    .find(|(painted, _)| *painted == color)
                     .map(|(_, item)| item)
             })
             .collect();
@@ -1833,6 +1853,7 @@ fn keeper_of(sliver: LazySliver) -> LazySliverKeeper {
         LazySliver::FixedExtentList => SLIVER_FIXED_EXTENT_LIST,
         LazySliver::Grid => SLIVER_GRID,
         LazySliver::Carousel => SLIVER_CAROUSEL,
+        LazySliver::VariedExtentList => VARIED_EXTENT_LIST,
     }
 }
 
@@ -1907,9 +1928,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         "{name}: the pinned row is drawn under no clip"
     );
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("#0000FFFF")),
+        !run.draw_list().colors().contains(&Color::BLUE),
         "{name}: the pinned row is not painted"
     );
     assert_eq!(
@@ -1981,9 +2000,7 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
         "precondition: the hit reaches the rows the band shows"
     );
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("#0000FFFF")),
+        !run.draw_list().colors().contains(&Color::BLUE),
         "the pinned row is not painted"
     );
     assert!(
@@ -1994,6 +2011,10 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
 
 pub(super) fn harness_sliver_list_publishes_its_pinned_child_without_painting_it() {
     publishes_its_pinned_child_without_painting_it(LazySliver::List);
+}
+
+pub(super) fn harness_varied_extent_list_publishes_its_pinned_child_without_painting_it() {
+    publishes_its_pinned_child_without_painting_it(LazySliver::VariedExtentList);
 }
 
 pub(super) fn harness_sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it() {

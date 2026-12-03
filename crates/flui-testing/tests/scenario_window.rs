@@ -4,7 +4,9 @@
 //! names.
 
 use std::cell::RefCell;
+use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets, Size};
 use flui_objects::RenderConstrainedBox;
@@ -16,10 +18,11 @@ use flui_protocol::session::{Platform, WindowParams};
 use flui_rendering::constraints::BoxConstraints;
 use flui_semantics::SemanticsRole;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
 use flui_view::environment::{MediaQuery, MediaQueryData, PlatformConvention};
 use flui_view::prelude::*;
-use flui_widgets::{Semantics, SizedBox};
+use flui_widgets::{LayoutBuilder, Semantics, SizedBox};
+use parking_lot::Mutex;
 
 /// What the first build of a [`Reader`] read.
 type Read = (MediaQueryData, TargetPlatform);
@@ -212,4 +215,63 @@ fn a_safe_area_that_no_platform_reports_is_refused() {
         WindowSpec::default().try_safe_area(SAFE_AREA),
         Ok(WindowSpec::default().safe_area(SAFE_AREA))
     );
+}
+
+/// The largest size each layout of a [`LayoutBuilder`] was offered, in layout order.
+type Offered = Arc<Mutex<Vec<Size>>>;
+
+/// A view whose child depends on the width it is offered: it reads that width from its
+/// constraints alone, never from a value the test writes.
+fn width_reader(offered: &Offered) -> LayoutBuilder {
+    let offered = Arc::clone(offered);
+    LayoutBuilder::new(move |_ctx, constraints: BoxConstraints| {
+        offered
+            .lock()
+            .push(Size::new(constraints.max_width, constraints.max_height));
+        SizedBox::new(constraints.max_width / 2.0, 10.0)
+    })
+}
+
+/// A resize over four frames lays the view out on each of them, at each size on the line from
+/// the old size to the new one, the last at the new size; a size with no drawable area is
+/// refused and lays nothing out.
+///
+/// Fails if the resize jumps to the new size, skips a frame, or never reaches the runtime's
+/// layout (the window's size changed and its metrics not delivered).
+#[test]
+fn a_resize_offers_the_view_each_size_on_the_way() {
+    let offered = Offered::default();
+    let mut t = Tester::mount_in(
+        width_reader(&offered),
+        TestWindow::new(WindowSpec::new(640, 480)),
+    );
+    assert_eq!(offered.lock().as_slice(), [Size::new(640.0, 480.0)]);
+    offered.lock().clear();
+
+    t.resize(1200, 800, NonZeroU32::new(4).expect("four frames"));
+    assert_eq!(
+        offered.lock().as_slice(),
+        [
+            Size::new(780.0, 560.0),
+            Size::new(920.0, 640.0),
+            Size::new(1060.0, 720.0),
+            Size::new(1200.0, 800.0),
+        ],
+        "one layout per frame, at each step of the resize"
+    );
+    offered.lock().clear();
+
+    assert!(
+        matches!(
+            t.try_resize(0, 800, NonZeroU32::MIN),
+            Err(TestError::Agent { .. })
+        ),
+        "a window with no width is refused"
+    );
+    t.pump();
+    assert!(
+        offered.lock().is_empty(),
+        "no size on the way to a refused one reached a layout"
+    );
+    t.finish();
 }

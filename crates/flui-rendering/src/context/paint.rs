@@ -79,6 +79,12 @@ pub enum FragmentOp {
     /// (node origin already baked into each command's transform).
     Run(DisplayList),
 
+    /// The run before it was recorded by a painter that set the canvas
+    /// transform outright or read where the canvas is
+    /// (`Canvas::placement_used`): its ink may not follow the node's origin,
+    /// so no reach is kept for it (ADR-0411 §1).
+    Unplaced,
+
     /// Splice point for child `index`'s subtree.
     ///
     /// `offset_override` replaces the child's `RenderState.offset`
@@ -390,13 +396,10 @@ impl FragmentRecorder {
         if !self.open {
             self.open = true;
             // A sealed run left the canvas at the identity, so the translation
-            // is the whole transform: set, not multiplied in.
+            // is the whole transform. It is composed, not set: setting it is how
+            // a painter is seen to place its ink itself (`FragmentOp::Unplaced`).
             if self.origin != Offset::ZERO {
-                self.canvas.set_transform(Matrix4::translation(
-                    self.origin.dx,
-                    self.origin.dy,
-                    0.0,
-                ));
+                self.canvas.translate(self.origin.dx, self.origin.dy);
             }
         }
         &mut self.canvas
@@ -405,9 +408,13 @@ impl FragmentRecorder {
     /// Seals the open canvas into a `Run` op (dropped when empty).
     fn seal(&mut self) {
         if std::mem::take(&mut self.open) {
+            let unplaced = self.canvas.placement_used();
             let list = self.canvas.take_recording();
             if !list.is_empty() {
                 self.ops.push(FragmentOp::Run(list));
+                if unplaced {
+                    self.ops.push(FragmentOp::Unplaced);
+                }
             }
         }
     }
@@ -891,6 +898,7 @@ mod tests {
             .iter()
             .map(|op| match op {
                 FragmentOp::Run(_) => "run",
+                FragmentOp::Unplaced => "unplaced",
                 FragmentOp::Child { .. } => "child",
                 FragmentOp::Push(_) => "push",
                 FragmentOp::PushTransform(_) => "push_transform",

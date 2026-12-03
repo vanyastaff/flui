@@ -832,11 +832,11 @@ constrained-parent producer and recovery after a finite parent update.
 
 ### Lazy slivers slide a moved child only across a roster change
 
-`RenderSliverList` and `RenderSliverGrid` take an optional `Placement`: one
-`PlacementSlot` per logical index, a clock the owning state binds and disposes
-(ADR-0013: the render object only restarts it and listens), its motion, and the
-owner's roster generation. After positioning, each pass compares every child's
-content position (main-axis layout offset, cross-axis offset) with the one its
+`RenderSliverList`, `RenderSliverVariedExtentList` and `RenderSliverGrid` take an
+optional `Placement`: one `PlacementSlot` per logical index, a clock the owning state
+binds and disposes (ADR-0013: the render object only restarts it and listens), its
+motion, and the owner's roster generation. After positioning, each pass compares every
+child's content position (main-axis layout offset, cross-axis offset) with the one its
 slot recorded in the previous pass, and on a move rebases every visible child's
 remaining displacement onto a restarted run. Content positions make the scroll
 offset cancel out; the displaced position goes through the sliver's own
@@ -851,8 +851,10 @@ an estimate correction under an unchanged generation places children at once.
 Displacements of the passes in between add up, so a child built mid-frame still
 shifts its followers once. `harness_sliver_list_placement_slides_moved_children_into_place`
 and `harness_sliver_grid_placement_slides_tiles_between_cells` pin both axes, the
-unchanged-placement no-op and the unarmed resize; the widgets row
-`an_item_entering_the_band_takes_its_place_without_sliding` pins the band rule
+unchanged-placement no-op and the unarmed resize;
+`harness_varied_extent_list_placement_slides_moved_children_into_place` pins the
+varied-extent list's slide and a push for a generation a pass with a request left armed;
+the widgets row `an_item_entering_the_band_takes_its_place_without_sliding` pins the band rule
 through a mounted list.
 
 An owner can push one item without a reorder: `PlacementSlot::displace` records a
@@ -865,26 +867,110 @@ because the item was not laid out or the change was already applied, lands at on
 list applies the cross-axis displacement too, so a landing moves on both axes.
 `harness_sliver_list_placement_displace_slides_an_item_home` pins it.
 
-### A lazy list records only measured extents
+### A lazy list takes its extents from the child or from a delegate
 
-`RenderSliverList`'s band walk (`sliver/virtualized_band.rs`) lays residents out
-through `measure_box_child` and writes `Virtualizer::set_measured` only for a
-`BoxChildSize::Measured` answer. A `StandIn` (the child failed, is poisoned, or
-the slot is empty) leaves the item's previous extent or its estimate in place,
-so the first visible item neither jumps when a child above it fails nor jumps
-back when it recovers (ADR-0054). The fixed-extent list, the grid and the
-carousel record no extents, so they keep `layout_box_child`. Pinned by the
-three `harness_sliver_list_*` rows in `family_recovery`.
+The band walk of the request-strategy lists (`sliver/virtualized_band.rs`) takes
+where an item's extent comes from as a `BandExtents`, and nothing else about the
+walk differs between the two sources.
+
+- **Measured** (`RenderSliverList`): a resident is laid out through
+  `measure_box_child` with an unbounded main axis, and `Virtualizer::set_measured`
+  is written only for a `BoxChildSize::Measured` answer. A `StandIn` (the child
+  failed, is poisoned, or the slot is empty) leaves the item's previous extent or
+  its estimate in place, so the first visible item neither jumps when a child
+  above it fails nor jumps back when it recovers (ADR-0054). Pinned by the three
+  `harness_sliver_list_*` rows in `family_recovery` and
+  `harness_sliver_list_records_each_child_at_its_own_extent`.
+- **Authored** (`RenderSliverVariedExtentList`): an index the offset index holds
+  no answer for is asked of the list's `ItemExtentDelegate` (`sliver/item_extent.rs`),
+  the answer is refused unless it is finite and not negative, and it is stored
+  with `set_measured`. The resident is laid out tight on the main axis at the
+  stored extent, read back with `Virtualizer::extent_of`, never recovered as the
+  difference of two offsets and never replaced by the child's size, so a stand-in
+  changes no extent either. A refused answer is a contract violation: the layout
+  pipeline poisons the list and serves its last committed geometry, and the
+  index and the answer go to a `tracing` error event
+  ([gaps](../../docs/gaps.md#a-varied-extent-lists-refusal-does-not-name-the-index-in-its-error)).
+
+The delegate reads `ItemExtentDimensions`, the viewport's main-axis extent and
+the cross-axis extent. The scroll offset and the extent of the slivers before
+this one are left out on purpose: an answer that read them would change on every
+scroll and could not be kept, which is why Flutter's `SliverVariedExtentList`
+walks its offsets from item 0 on every scroll (flutter/flutter#144390).
+
+How much one layout asks depends on what the count is:
+
+| Count | A layout asks | Scroll extent |
+|-------|---------------|---------------|
+| At most `EAGER_EXTENT_LIMIT` (10,000) | every index not yet answered, so all of them in the first layout and after an invalidation | exact from that layout on |
+| Above the limit | its window; the rest stay at the mean of the answers | estimated until every item is asked; a correction above the first visible item keeps it in place |
+| Endless (`usize::MAX`) | the same | estimated |
+
+The render object holds a count, never an unknown one: the lazy element probes an
+`ItemCount::Unknown` builder to a finite count at mount, which the first two rows
+take, and only a builder the probe finds endless hands over `usize::MAX`.
+
+`EAGER_EXTENT_LIMIT` is a budget of delegate calls in one layout, held by the
+`flui-widgets` perf scenario `varied_extent_list_eager_layout`; it is not
+`MAX_UNBOUNDED_WINDOW_CHILDREN`, which bounds a window whose end is unbounded.
+An item whose answer is zero takes no room, so the walk never builds it. An
+authored band spans at most `AUTHORED_BAND_LIMIT` items that take room, counted
+from the first visible item, and one walk asks at most that many answers it did
+not hold: an authored extent is known before its child is built, so a run of
+zero extents would otherwise cover every item without covering the viewport.
+The walk steps over a run of answered zero extents with one query, so a run of
+any length below or above visible rows never takes the band from them; what the
+limit cuts is the rest of the cache window.
+
+The list owns its `Virtualizer`, and each writer of it has one rule:
+
+- the walk's `set_count` at the start of a pass repeats the count the lazy
+  element last told `set_item_count`, the count's one source; an index whose
+  builder answers `ChildLayout::NoChild` truncates the count there, and the
+  count the element reports next is the truth;
+- an answer the walk asks is stored the first time the walk reaches its index,
+  against the first item visible at that layout's scroll offset;
+- the adaptive estimate re-hints only the items not yet asked, in a pass that
+  asked something, and a pass that leaves every item answered sets it to the
+  mean of every answer, for the items a larger count adds;
+- a change of answers is owned by the list's `AnswerSettlement`
+  (`sliver/answer_settlement.rs`): an invalidation (a delegate of another type
+  or whose `should_relayout` answers true, or new dimensions while
+  `depends_on_dimensions` answers true) marks the answers stale, and the next
+  layout calls `invalidate_from(0)` at its own scroll offset; that and the
+  eager pass, which asks every item not yet answered when the count is within
+  the eager limit, record before the first answer moves the point the viewport
+  shows (the first visible item's leading edge, the list's end when the
+  viewport is past it, nothing at the list's start or before a layout has shown
+  the list). The correction is how far the answers moved that point, returned
+  alone as the geometry of a pass that does nothing else, and owed until a
+  layout at another offset shows it applied. A change that a refused answer, a
+  panicking delegate or a stopped viewport pass interrupts keeps what it
+  recorded and is finished by the next layout at the same offset, and a jump
+  made in the frame of a change shows what the jump's offset holds. The
+  correction a walk's own answers make is owed in the same way at that walk's
+  offset, whether the walk returned it or did not return (a refused answer, a
+  panic, a pinned row that refuses after it), and dropped at any other.
+
+A delegate the list holds already, handed on through the shared `Rc`, is no
+change and is not asked `should_relayout`.
+
+The rows of `tests/harness/varied_extent.rs` (`family_varied_extent`) pin both
+tables. The fixed-extent list, the grid and the carousel record no extents, so
+they keep `layout_box_child`.
 
 ### Lazy slivers lay out a pinned child outside the band
 
-`RenderSliverList`, `RenderSliverFixedExtentList`, `RenderSliverGrid` and
-`RenderSliverCarousel` share `PinnedChildren` (`sliver/pinned.rs`). The element
-side hands each the logical
+`RenderSliverList`, `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`,
+`RenderSliverGrid` and `RenderSliverCarousel` share `PinnedChildren`
+(`sliver/pinned.rs`). The element side hands each the logical
 indices of its pinned residents outside the retained band
 (`set_pinned_indices`); after the band, the sliver lays every such attached
 child out under the band's child constraints, at the place the band would give
-it: the virtualizer's offset, `index × item_extent`, the tile layout's cell, or
+it: the virtualizer's offset (`RenderSliverList` at the extent its index
+holds; the varied-extent list at its answer, asked once for a row the index
+holds none for and kept beside it, since a pin moves no offset),
+`index × item_extent`, the tile layout's cell, or
 the carousel item's rest place on the large keyline. `PinnedChildren::lay_out`
 announces the slots it lays out on the sliver's pass and keeps none.
 
@@ -910,7 +996,7 @@ committed layout, so a child is hit where it is painted in every axis and growth
 direction. The pinned child's extent feeds none of the geometry, the anchor
 correction or the measured extents, so the sliver reports the same result pinned
 or not (ADR-0265). `harness_lazy_slivers_keep_a_pinned_child_out_of_band` pins
-all four slivers under both clips; in `tests/harness/shown.rs` the four
+all five slivers under both clips; in `tests/harness/shown.rs` the five
 `harness_<sliver>_publishes_its_pinned_child_without_painting_it` rows, the
 shared row `harness_<sliver>_hits_and_publishes_a_child_only_where_it_paints`,
 `harness_a_lazy_sliver_shows_nothing_after_a_layout_that_fails`,

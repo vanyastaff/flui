@@ -66,12 +66,24 @@ impl PipelineOwner {
     /// Ports `RenderObject.markNeedsCompositedLayerUpdate`. Degrades to
     /// [`Self::mark_needs_paint`] when no ancestor boundary owns retained
     /// output to patch, and refuses itself when the node already needs paint —
-    /// see `Scheduler::mark_needs_composited_layer_update` for both rules.
+    /// see `Scheduler::commit_needs_composited_layer_update` for both rules.
     ///
     /// A stale ID is a no-op.
     pub fn mark_needs_composited_layer_update(&mut self, id: RenderId) {
+        if self.commit_needs_composited_layer_update(id) {
+            self.scheduler.notify_visual_update();
+        }
+    }
+
+    /// Admits a composited-layer update of `id`: `true` when it queued work the caller
+    /// has to wake a frame for.
+    ///
+    /// The reaches kept over `id` are forgotten first, so the paint that serves the
+    /// update walks down to it (`forget_reaches_over`).
+    pub(super) fn commit_needs_composited_layer_update(&mut self, id: RenderId) -> bool {
+        self.forget_reaches_over(id);
         self.scheduler
-            .mark_needs_composited_layer_update(&self.render_tree, id);
+            .commit_needs_composited_layer_update(&self.render_tree, id)
     }
 
     /// Marks compositing bits dirty using the repaint-boundary walk.

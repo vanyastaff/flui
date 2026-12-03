@@ -2,6 +2,9 @@
 
 - **Status:** Accepted (2026-10-19)
 - **Date:** 2026-10-18
+- **Revised:** 2026-12-02: the Decision's sentence on `should_skip_rebuild` names the view
+  derives, which write it from the type's `PartialEq`
+  ([ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md))
 - **Related:** [ADR-0041](ADR-0041-workspace-topology-contract.md),
   [ADR-0074](ADR-0074-realm-scoped-signals.md),
   [FOUNDATIONS](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/FOUNDATIONS.md) Part II item 4
@@ -51,8 +54,10 @@ a signal).
 `Child` and `Children` lend their `BoxedView`s as views, not the views inside
 them, so the reconciler sees the identity.
 
-The check runs ahead of `should_skip_rebuild`, which is unchanged and still
-the opt-in for views that compare equal without being the same value.
+The check runs ahead of `should_skip_rebuild`, which answers for views that
+compare equal without being the same value: a view's own override, `Memo`, and
+the comparison the derives write for a `PartialEq` view
+([ADR-0412](ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md)).
 
 ## Consequences
 

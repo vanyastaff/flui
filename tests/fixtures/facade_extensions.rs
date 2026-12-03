@@ -360,7 +360,7 @@ impl RenderBox for CaptionLeaf {
 
 #[test]
 fn custom_render_object_shapes_and_paints_text_through_the_facade() {
-    use flui::testing::rendering::{BoxQueryRun, DrawKind, Probe, RenderTester, box_node};
+    use flui::testing::rendering::{BoxQueryRun, Probe, RenderTester, box_node};
     let mut run = RenderTester::mount(box_node(CaptionLeaf::new("Revenue")))
         .with_constraints(BoxConstraints::loose(Size::new(200.0, 100.0)))
         .run_frame();
@@ -372,7 +372,7 @@ fn custom_render_object_shapes_and_paints_text_through_the_facade() {
         size,
         "dry and live layout measure the caption alike"
     );
-    run.assert_paints_any(|command| command.kind == DrawKind::Text);
+    assert!(!run.draw_list().texts().is_empty(), "{:?}", run.draw_list());
 }
 
 /// A chart label a custom painter shapes through its context's text loan,
@@ -400,7 +400,7 @@ impl CustomPainter for ChartLabelPainter {
 
 #[test]
 fn custom_painter_draws_text_through_the_facade() {
-    use flui::testing::rendering::{DrawKind, RenderTester, box_node};
+    use flui::testing::rendering::{RenderTester, box_node};
     let run = RenderTester::mount(box_node(flui::rendering::objects::RenderCustomPaint::new(
         Some(Rc::new(ChartLabelPainter)),
         None,
@@ -408,7 +408,7 @@ fn custom_painter_draws_text_through_the_facade() {
     )))
     .with_constraints(BoxConstraints::loose(Size::new(200.0, 100.0)))
     .run_frame();
-    run.assert_paints_any(|command| command.kind == DrawKind::Text);
+    assert!(!run.draw_list().texts().is_empty(), "{:?}", run.draw_list());
 }
 
 #[test]

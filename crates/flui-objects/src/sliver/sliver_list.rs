@@ -44,7 +44,7 @@ use flui_rendering::{
 
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
-use super::virtualized_band::{item_extent_from_virtualizer, walk_virtualizer_band};
+use super::virtualized_band::{BandExtents, stored_extent, walk_virtualizer_band};
 use crate::shown::{PartsBuilder, SliverParts};
 
 // ============================================================================
@@ -300,6 +300,7 @@ impl RenderSliverList {
             &mut self.warned_unbounded,
             &constraints,
             ctx,
+            &BandExtents::Measured,
             // Absent strategy: emit a request via the request-strategy seam.
             // The element tree services it between layout passes of this
             // frame's fixpoint.  `dense_count` is ignored — the element tree
@@ -331,7 +332,7 @@ impl RenderSliverList {
             .lay_out(cache_first..cache_last, ctx, &mut pass, |index| {
                 (index < item_count).then(|| {
                     let layout_offset = virtualizer.offset_of(index);
-                    let extent = item_extent_from_virtualizer(virtualizer, index);
+                    let extent = stored_extent(virtualizer, index);
                     PinnedPlace {
                         constraints: pinned_constraints,
                         layout_offset,

@@ -2,16 +2,18 @@
 
 use std::any::Any;
 
+use crate::constraints::SliverGeometry;
+use crate::pipeline::PipelineOwner;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, Offset, Point, Rect, Size};
-use flui_rendering::constraints::SliverGeometry;
-use flui_rendering::pipeline::PipelineOwner;
 use rustc_hash::FxHashSet;
 
 /// Where one render object was laid out in the frame, copied out of it: what
-/// [`Frame::only`](super::Frame::only), [`Frame::render_all`](super::Frame::render_all) and
-/// [`Frame::geometry`](super::Frame::geometry) read (`getRect`, `getSize` and
-/// `renderObject.localToGlobal` in Flutter 3.50.1's `flutter_test`).
+/// [`RenderReads::only`](super::RenderReads::only),
+/// [`RenderReads::render_all`](super::RenderReads::render_all) and
+/// [`RenderReads::geometry`](super::RenderReads::geometry) read, and `flui_testing`'s `Frame` by
+/// the same names (`getRect`, `getSize` and `renderObject.localToGlobal` in Flutter 3.50.1's
+/// `flutter_test`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub struct RenderGeometry {
@@ -34,7 +36,7 @@ impl RenderGeometry {
     /// # Panics
     ///
     /// When `id` is no node of the tree: callers select it from the tree first.
-    pub(super) fn of(owner: &PipelineOwner, id: RenderId) -> Self {
+    pub fn of(owner: &PipelineOwner, id: RenderId) -> Self {
         let node = owner
             .render_tree()
             .get(id)
@@ -81,7 +83,7 @@ fn walk(owner: &PipelineOwner, start: Option<RenderId>) -> Vec<RenderId> {
 
 /// Every render object of type `R` at or under `start` (the whole tree when `None`), in tree
 /// order.
-pub(super) fn ids_of_type<R: Any>(owner: &PipelineOwner, start: Option<RenderId>) -> Vec<RenderId> {
+pub fn ids_of_type<R: Any>(owner: &PipelineOwner, start: Option<RenderId>) -> Vec<RenderId> {
     let tree = owner.render_tree();
     walk(owner, start)
         .into_iter()
@@ -93,18 +95,15 @@ pub(super) fn ids_of_type<R: Any>(owner: &PipelineOwner, start: Option<RenderId>
         .collect()
 }
 
-/// The geometry of every render object of type `R` at or under `start`, in tree order.
-pub(super) fn of_type<R: Any>(
-    owner: &PipelineOwner,
-    start: Option<RenderId>,
-) -> Vec<RenderGeometry> {
-    ids_of_type::<R>(owner, start)
+/// The geometry of every render object of type `R` in the tree, in tree order.
+pub fn of_type<R: Any>(owner: &PipelineOwner) -> Vec<RenderGeometry> {
+    ids_of_type::<R>(owner, None)
         .into_iter()
         .map(|id| RenderGeometry::of(owner, id))
         .collect()
 }
 
 /// `start` and every render object below it.
-pub(super) fn subtree(owner: &PipelineOwner, start: RenderId) -> FxHashSet<RenderId> {
+pub fn subtree(owner: &PipelineOwner, start: RenderId) -> FxHashSet<RenderId> {
     walk(owner, Some(start)).into_iter().collect()
 }
