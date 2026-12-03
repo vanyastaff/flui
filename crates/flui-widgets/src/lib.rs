@@ -284,12 +284,13 @@ pub use scroll::{
     ScrollView, ScrollViewConfig, Scrollable, ScrollableDetails, Scrollbar, ScrollbarOrientation,
     ScrollbarState, SharedScrollPhysics, SharedSnapPolicy, ShrinkWrappingViewport,
     SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate,
-    SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem, SliverFillRemaining,
-    SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
-    SliverFixedExtentList, SliverFractionalPadding, SliverGrid, SliverIgnorePointer,
-    SliverLayoutBuilder, SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage,
-    SliverOpacity, SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SliverVisibility,
-    SnapPolicy, Viewport, ViewportFraction, WheelScrollDistances,
+    SliverClipRRect, SliverClipRect, SliverConstrainedCrossAxis, SliverCrossAxisGroup,
+    SliverCrossAxisItem, SliverFillRemaining, SliverFillRemainingAndOverscroll,
+    SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList,
+    SliverFractionalPadding, SliverGrid, SliverIgnorePointer, SliverLayoutBuilder,
+    SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
+    SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SliverVisibility, SnapPolicy,
+    Viewport, ViewportFraction, WheelScrollDistances,
 };
 pub use scroll::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,
@@ -379,15 +380,15 @@ pub mod prelude {
         ScrollListener, ScrollView, Scrollable, Scrollbar, SelectAllTextIntent, SelectionArea,
         SelectionContainer, SelectionController, SelectionHandles, SelectionStyle, Semantics,
         Shortcuts, ShrinkWrappingViewport, SingleActivator, SingleChildScrollView, SizedBox,
-        SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate, SliverFadeTransition,
-        SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
-        SliverFillViewport, SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList,
-        SliverOffstage, SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer,
-        Stack, StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text,
-        TextEditingController, TickerMode, Transform, UnconstrainedBox, ValueListenableBuilder,
-        Viewport, Visibility, VisibilityGate, WidgetState, WidgetStateConstraint,
-        WidgetStateProperty, WidgetStates, WidgetStatesController, WidgetsApp,
-        WidgetsLocalizations, Wrap,
+        SizedOverflowBox, Slider, SliderState, SliverChildBuilderDelegate, SliverClipRRect,
+        SliverClipRect, SliverFadeTransition, SliverFillRemaining,
+        SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable, SliverFillViewport,
+        SliverFixedExtentList, SliverGrid, SliverIgnorePointer, SliverList, SliverOffstage,
+        SliverOpacity, SliverPadding, SliverToBoxAdapter, SliverVisibility, Spacer, Stack,
+        StreamBuilder, SubmitCallback, Table, TableCell, TableRow, Text, TextEditingController,
+        TickerMode, Transform, UnconstrainedBox, ValueListenableBuilder, Viewport, Visibility,
+        VisibilityGate, WidgetState, WidgetStateConstraint, WidgetStateProperty, WidgetStates,
+        WidgetStatesController, WidgetsApp, WidgetsLocalizations, Wrap,
     };
 
     // The implicit widgets' duration/curve/spring builders.
@@ -416,9 +417,9 @@ pub mod prelude {
         pointer::{EventPropagation, HitTestBehavior, PointerDispatch},
     };
     pub use flui_objects::{
-        CrossAxisAlignment, FitAxes, HitShape, MainAxisAlignment, MainAxisSize,
-        OverflowBarAlignment, OverflowBoxFit, StackFit, TableColumnWidth, VerticalDirection,
-        WrapAlignment, WrapCrossAlignment,
+        ClipOverlapBehavior, CrossAxisAlignment, FitAxes, HitShape, MainAxisAlignment,
+        MainAxisSize, OverflowBarAlignment, OverflowBoxFit, StackFit, TableColumnWidth,
+        VerticalDirection, WrapAlignment, WrapCrossAlignment,
     };
     pub use flui_painting::paint::{Clip, ImageRepeat};
     pub use flui_painting::styling::{Color, TableBorder};

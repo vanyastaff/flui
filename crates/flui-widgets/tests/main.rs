@@ -279,6 +279,8 @@ mod signals;
 mod signals_legal_shapes;
 #[path = "single_child_layout.rs"]
 mod single_child_layout;
+#[path = "sliver_clip.rs"]
+mod sliver_clip;
 #[path = "sliver_floating_header.rs"]
 mod sliver_floating_header;
 #[path = "sliver_fractional_padding.rs"]

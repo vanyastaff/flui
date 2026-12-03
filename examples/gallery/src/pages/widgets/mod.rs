@@ -16,8 +16,10 @@ macro_rules! shows {
     };
 }
 
+mod clip;
 mod flex;
 mod layout;
+mod paint;
 mod scroll;
 mod stack;
 mod wrap;
@@ -28,8 +30,10 @@ mod wrap;
 pub(super) const SECTION: Section = Section {
     catalog: Catalog::Widgets,
     families: &[
+        clip::FAMILY,
         flex::FAMILY,
         layout::FAMILY,
+        paint::FAMILY,
         scroll::FAMILY,
         stack::FAMILY,
         wrap::FAMILY,

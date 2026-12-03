@@ -47,6 +47,7 @@ mod scroll_position_scope;
 mod scrollable;
 mod scrollbar;
 mod single_child_scroll_view;
+mod sliver_clip;
 mod sliver_constrained_cross_axis;
 mod sliver_cross_axis_group;
 mod sliver_fill_remaining;
@@ -121,6 +122,7 @@ use scrollable::wheel_axis_delta;
 pub use scrollable::{InvalidWheelScrollDistance, Scrollable, WheelScrollDistances};
 pub use scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 pub use single_child_scroll_view::SingleChildScrollView;
+pub use sliver_clip::{SliverClipRRect, SliverClipRect};
 pub use sliver_constrained_cross_axis::SliverConstrainedCrossAxis;
 pub use sliver_cross_axis_group::{SliverCrossAxisGroup, SliverCrossAxisItem};
 pub use sliver_fill_remaining::{
