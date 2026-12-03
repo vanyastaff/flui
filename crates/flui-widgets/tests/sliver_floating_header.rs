@@ -731,9 +731,10 @@ fn an_activity_listener_that_panics_leaves_the_step_taken() {
         .position()
         .add_activity_listener(Rc::new(move || {
             let scrolling = watched.position().is_scrolling();
-            if was_scrolling.replace(scrolling) != scrolling && arm.get() {
-                panic!("activity listener failure");
-            }
+            assert!(
+                was_scrolling.replace(scrolling) == scrolling || !arm.get(),
+                "activity listener failure"
+            );
         }));
 
     assert_eq!(
@@ -800,9 +801,10 @@ fn an_activity_listener_that_panics_leaves_the_step_taken() {
             let position = watched.position();
             log.borrow_mut()
                 .push((position.is_scrolling(), position.user_scroll_direction()));
-            if position.is_scrolling() && armed.replace(false) {
-                panic!("activity listener failure");
-            }
+            assert!(
+                !(position.is_scrolling() && armed.replace(false)),
+                "activity listener failure"
+            );
         }));
     assert_eq!(
         raised(|| t.press_keys(&["ArrowDown"])).as_deref(),

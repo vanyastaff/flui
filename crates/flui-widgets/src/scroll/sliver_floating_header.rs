@@ -177,16 +177,13 @@ impl RenderView for FloatingHeaderRenderView {
     type RenderObject = RenderSliverFloatingHeader;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut header =
-            RenderSliverFloatingHeader::new(self.record.clone(), Some(self.controller.clone()));
-        let _: RenderUpdateImpact = header.set_snap_mode(self.snap_mode);
-        header.set_snap_configuration(self.snap.clone());
-        header
+        RenderSliverFloatingHeader::new(self.record.clone(), Some(self.controller.clone()))
     }
 
     /// The record and the controller are the state's for its whole life, so
-    /// a rebuild carries the snap mode, the snap configuration and the latest
-    /// command, which the render object applies once per epoch.
+    /// each build, the first included, carries the snap mode, the snap
+    /// configuration and the latest command, which the render object applies
+    /// once per epoch.
     fn update_render_object(
         &self,
         _ctx: &RenderObjectContext<'_>,

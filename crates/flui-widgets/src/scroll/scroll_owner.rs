@@ -1314,25 +1314,21 @@ impl ScrollOwner {
                 RunStart::TakenOver
             }
         };
-        let mode = match mode {
-            Some(mode) => mode,
-            None => {
-                let chosen = failure.contain(|| match self.snap() {
-                    Some(snap) => {
-                        let origin = self
-                            .contact_origin
-                            .get()
-                            .filter(|&(id, _)| id == sequence.id())
-                            .map_or(metrics.pixels, |(_, origin)| origin);
-                        ReleaseMode::Snap(snap_target(&*snap, &metrics, velocity, origin))
-                    }
-                    None => ReleaseMode::Physics(self.physics()),
-                });
-                let Some(mode) = chosen else {
-                    return stopped();
-                };
-                mode
-            }
+        let chosen = mode.or_else(|| {
+            failure.contain(|| match self.snap() {
+                Some(snap) => {
+                    let origin = self
+                        .contact_origin
+                        .get()
+                        .filter(|&(id, _)| id == sequence.id())
+                        .map_or(metrics.pixels, |(_, origin)| origin);
+                    ReleaseMode::Snap(snap_target(&*snap, &metrics, velocity, origin))
+                }
+                None => ReleaseMode::Physics(self.physics()),
+            })
+        });
+        let Some(mode) = chosen else {
+            return stopped();
         };
         // Determine transfer policy before owning a returned simulation. A
         // failing custom callback must not unwind through its arbitrary Drop.

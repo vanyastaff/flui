@@ -2097,7 +2097,7 @@ pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
         for (pixels, direction, effective, paint, layout, child_at, after_at, why) in steps {
             user_scroll_to(&mut run, pixels, direction);
             let case = format!("{axis:?} at {pixels} {direction:?}: {why}");
-            assert_eq!(effective_of(&mut run), effective, "{case}");
+            assert_eq!(effective_of(&run), effective, "{case}");
             let geometry = run.sliver_geometry(run.id("header"));
             assert_eq!(geometry.validation_error(), None, "{case}");
             assert_eq!(geometry.scroll_extent, 50.0, "{case}");
@@ -2354,35 +2354,31 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     let mut run = mount(Some(snap.controller().clone()));
     user_scroll_to(&mut run, 300.0, Reverse);
     user_scroll_to(&mut run, 270.0, Forward);
-    assert_eq!(effective_of(&mut run), 20.0, "premise: 30 shows");
+    assert_eq!(effective_of(&run), 20.0, "premise: 30 shows");
     settle(&mut run, 1, SnapAction::Settle(Forward));
     tick(&mut run, 0);
     tick(&mut run, 50);
-    assert_eq!(effective_of(&mut run), 10.0, "half way through the snap");
+    assert_eq!(effective_of(&run), 10.0, "half way through the snap");
     assert_eq!(run.sliver_geometry(run.id("header")).paint_extent, 40.0);
     tick(&mut run, 50);
     tick(&mut run, 16);
-    assert_eq!(effective_of(&mut run), 0.0, "the header snapped open");
+    assert_eq!(effective_of(&run), 0.0, "the header snapped open");
     assert_eq!(run.sliver_geometry(run.id("header")).paint_extent, 50.0);
     // The same epoch again starts nothing; a real scroll moves the header
     // from where the snap left it.
     settle(&mut run, 1, SnapAction::Settle(Reverse));
     tick(&mut run, 50);
-    assert_eq!(effective_of(&mut run), 0.0, "an applied epoch is refused");
+    assert_eq!(effective_of(&run), 0.0, "an applied epoch is refused");
     user_scroll_to(&mut run, 280.0, Reverse);
-    assert_eq!(
-        effective_of(&mut run),
-        10.0,
-        "the scroll is not pulled back"
-    );
+    assert_eq!(effective_of(&run), 10.0, "the scroll is not pulled back");
     user_scroll_to(&mut run, 290.0, Reverse);
-    assert_eq!(effective_of(&mut run), 20.0, "nor is the next one");
+    assert_eq!(effective_of(&run), 20.0, "nor is the next one");
     // 30 of 50 shows again, and the applied epoch still starts nothing.
     settle(&mut run, 1, SnapAction::Settle(Forward));
     tick(&mut run, 0);
     tick(&mut run, 116);
     assert_eq!(
-        effective_of(&mut run),
+        effective_of(&run),
         20.0,
         "an applied epoch is refused while the header is partly shown"
     );
@@ -2395,22 +2391,22 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     settle(&mut run, 1, SnapAction::Settle(Forward));
     tick(&mut run, 0);
     tick(&mut run, 50);
-    assert_eq!(effective_of(&mut run), 40.0, "half way to hidden");
+    assert_eq!(effective_of(&run), 40.0, "half way to hidden");
     // A stop halts it where it is.
     settle(&mut run, 2, SnapAction::Stop);
     tick(&mut run, 50);
-    assert_eq!(effective_of(&mut run), 40.0, "stopped");
+    assert_eq!(effective_of(&run), 40.0, "stopped");
     settle(&mut run, 3, SnapAction::Settle(Idle));
     tick(&mut run, 0);
     assert_eq!(
-        effective_of(&mut run),
+        effective_of(&run),
         40.0,
         "the next snap starts where the stop left the header"
     );
     tick(&mut run, 100);
     tick(&mut run, 16);
     assert_eq!(
-        effective_of(&mut run),
+        effective_of(&run),
         280.0,
         "the header snapped hidden, where the real offset takes over"
     );
@@ -2456,12 +2452,12 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         for &(pixels, direction) in scrolls {
             user_scroll_to(&mut run, pixels, direction);
         }
-        let before = effective_of(&mut run);
+        let before = effective_of(&run);
         settle(&mut run, 1, SnapAction::Settle(Forward));
         tick(&mut run, 0);
         assert!(!snap.controller().is_animating(), "{case}: no snap starts");
         tick(&mut run, 116);
-        assert_eq!(effective_of(&mut run), before, "{case}: no snap");
+        assert_eq!(effective_of(&run), before, "{case}: no snap");
     }
 
     // A settle keeps the direction of the scroll that ended, so a wheel
@@ -2471,7 +2467,7 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     settle(&mut run, 1, SnapAction::Settle(Forward));
     user_scroll_to(&mut run, 280.0, Idle);
     assert_eq!(
-        effective_of(&mut run),
+        effective_of(&run),
         30.0,
         "the header returns by 20 after a settle of a startward scroll"
     );
