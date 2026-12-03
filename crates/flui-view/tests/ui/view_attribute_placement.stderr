@@ -4,13 +4,13 @@ error: `#[view(...)]` marks a field of a struct; an enum's variants and a union'
 11 |         #[view(site)]
    |         ^^^^^^^^^^^^^
 
-error: expected `inspect`; `key` and `site` mark a field
+error: expected `inspect` or `always_rebuild`; `key` and `site` mark a field
   --> tests/ui/view_attribute_placement.rs:17:8
    |
 17 | #[view(site)]
    |        ^^^^
 
-error: expected `key` or `site`; `inspect` goes on the type
+error: expected `key` or `site`; `inspect` and `always_rebuild` go on the type
   --> tests/ui/view_attribute_placement.rs:24:12
    |
 24 |     #[view(inspect)]
@@ -34,7 +34,7 @@ error: `inspect` is given twice
 44 | #[view(inspect)]
    |        ^^^^^^^
 
-error: the list is empty; expected `inspect`
+error: the list is empty; expected `inspect` or `always_rebuild`
   --> tests/ui/view_attribute_placement.rs:48:1
    |
 48 | #[view()]

@@ -795,3 +795,60 @@ pub(crate) fn wrapping_a_subtree_rewrites_its_depths() {
         );
     }
 }
+
+/// A content truncated to a mark is the content built without what followed the mark: the
+/// entries and the effect layers added since are gone, and what is added next sits under the
+/// effect that was open at the mark.
+pub(crate) fn a_content_truncated_to_a_mark_drops_what_followed_it() {
+    let (_owner, leaves) = owner_with_leaves(3);
+    let leader = || Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0)));
+    let mut content = BoundaryContent::builder();
+    let outer = content.push_effect(leader(), owner_id(), 0);
+    content.slot(leaves[0]);
+    let (mark, there) = (content.mark(), content.mark());
+    content.push_effect(leader(), owner_id(), 1);
+    content.slot(leaves[1]);
+    content.pop_effect();
+    content.truncate(mark);
+    assert_eq!(content.mark(), there);
+    let last = content.slot(leaves[2]);
+    content.pop_effect();
+    let content = content.finish();
+    assert_eq!(
+        content.slots().collect::<Vec<SceneNodeId>>(),
+        vec![leaves[0], leaves[2]],
+    );
+    assert_eq!(content.entries().len(), 3);
+    assert_eq!(content.effect_layers().len(), 1);
+    assert_eq!(content.entries()[last.get()].parent(), Some(outer));
+}
+
+/// A mark cannot be returned to while an effect opened after it is open: the entries added
+/// next would name a parent that is gone.
+pub(crate) fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
+    let mut content = BoundaryContent::builder();
+    let mark = content.mark();
+    content.push_effect(
+        Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0))),
+        owner_id(),
+        0,
+    );
+    content.truncate(mark);
+}
+
+/// A mark of another content is refused where it is not a place of this one: this content
+/// holds an effect before the place the mark names, and the mark holds no layer for it.
+pub(crate) fn a_content_is_not_truncated_to_a_mark_of_another_content() {
+    let (_owner, leaves) = owner_with_leaves(1);
+    let mut other = BoundaryContent::builder();
+    other.slot(leaves[0]);
+    let mark = other.mark();
+    let mut content = BoundaryContent::builder();
+    content.push_effect(
+        Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0))),
+        owner_id(),
+        0,
+    );
+    content.pop_effect();
+    content.truncate(mark);
+}

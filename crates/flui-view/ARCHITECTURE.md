@@ -145,8 +145,13 @@ as it is visited. A parent that rebuilds for its own reasons (a focus edge, a
 route change) therefore rebuilds what it builds and hands the child it was given back
 as it is. Anything the child reads reaches it by its own schedule (state, an inherited
 value, a signal); a `build` reading something else no longer refreshes when an ancestor
-rebuilds. The identity check runs ahead of `should_skip_rebuild`, which stays the opt-in for
-equal-but-distinct views. Pinned by
+rebuilds. The identity check runs ahead of `should_skip_rebuild`, which compares
+equal-but-distinct views: the view derives write it from the type's `PartialEq` when it has one
+([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md),
+`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`) unless the type is
+marked `#[view(always_rebuild)]`, and an element that skips takes the equal view it was offered
+(`a_skipped_row_builds_next_from_the_view_it_was_last_offered`); a hand-written
+`View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by
 `flui-widgets` `a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes`
 (unchanged, rebuilt anew, unchanged but dependent) and
 `the_first_focus_gain_does_not_rebuild_the_app_under_a_drag`.

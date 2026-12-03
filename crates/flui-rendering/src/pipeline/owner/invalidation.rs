@@ -182,9 +182,7 @@ impl PipelineOwner {
                                 .commit_node_needing_semantics_geometry(id, node.depth() as usize)
                         })
                 }
-                DirtyKind::CompositedLayerUpdate => self
-                    .scheduler
-                    .commit_needs_composited_layer_update(&self.render_tree, id),
+                DirtyKind::CompositedLayerUpdate => self.commit_needs_composited_layer_update(id),
             };
         });
         if needs_wake {
