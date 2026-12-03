@@ -942,7 +942,10 @@ The list owns its `Virtualizer`, and each writer of it has one rule:
   layout at another offset shows it applied. A change that a refused answer, a
   panicking delegate or a stopped viewport pass interrupts keeps what it
   recorded and is finished by the next layout at the same offset, and a jump
-  made in the frame of a change shows what the jump's offset holds.
+  made in the frame of a change shows what the jump's offset holds. The
+  correction a walk's own answers make is owed in the same way at that walk's
+  offset, whether the walk returned it or did not return (a refused answer, a
+  panic, a pinned row that refuses after it), and dropped at any other.
 
 A delegate the list holds already, handed on through the shared `Rc`, is no
 change and is not asked `should_relayout`.

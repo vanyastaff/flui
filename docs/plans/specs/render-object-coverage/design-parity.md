@@ -392,7 +392,8 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   shown the list), and the correction is how far the answers moved that point, owed until a
   layout at another offset shows it applied. A change that a refusal, a panic or a stopped
   viewport pass interrupts keeps what it recorded, and a jump made in the frame of an
-  invalidation lands where it was aimed.
+  invalidation lands where it was aimed. The correction a walk's own answers make, returned or
+  left by a walk that did not return, is owed by the settlement at that walk's offset only.
 - **Pinned rows.** A pinned row outside the band whose answer the index does not hold is
   asked once and laid out at that answer, kept beside the index since a pin moves no offset
   (ADR-0265 §2); a band that reaches the row later stores the held answer without asking.

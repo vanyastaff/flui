@@ -828,6 +828,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), implemented for `SliverList`, `SliverGrid` and `SliverFixedExtentList`; `SliverCarousel` is not in the set either. `RenderSliverVariedExtentList` already takes the pinned indices a focused row needs.
 - The entry closes when `IntoFocusableSliver` is implemented for `SliverVariedExtentList`, with a test that tabs into it in a `CustomScrollView` and reaches its last row.
 
+### A viewport keeps no row in place when a sliver above a list changes its extent
+
+> **Environments:** all · **Who it hurts:** Apps with a sliver above a list (a header, an adapter) whose extent changes while the list shows a row far down: the viewport keeps its scroll offset, so the list shows what that offset holds and the row the user was reading moves by the change · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A varied-extent list owes a correction only at the scroll offset where it computed it (`crates/flui-objects/src/sliver/answer_settlement.rs`). A jump made while the viewport stops its pass over a failed sliver above the list, which takes no room until it recovers, is laid out again at another offset once that sliver takes its room back, and the correction is dropped: a row other than the one the jump showed lands on top. Holding that row is scroll anchoring across slivers, which belongs to `RenderViewport` in `flui-rendering`, frozen.
+- The entry closes when the viewport keeps a row in place across a change of extent of the slivers above it, with a row in `flui-rendering`'s harness for a sliver above a list that changes its extent.
+
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 
 > **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a first-that-fits layout that shows another alternative, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)

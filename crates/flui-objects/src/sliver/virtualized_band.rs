@@ -803,9 +803,13 @@ where
     // than its hint; `band_cut` holds the covered range to the band's limit
     // of items that take room, counted from the first visible one, and the
     // loop stops once the walk has asked that many answers (`may_widen`).
-    // The covered range's end only ever grows and is bounded by the item
-    // count, and while it stands still its start only moves down, so the
-    // loop terminates.
+    // A measured band's covered range only ever grows, bounded by the item
+    // count, so the loop terminates. An authored band's cut can raise the
+    // start above the range it covered (the limit reached from the first
+    // visible item before the cache above it is filled), so a span the cut
+    // leaves inverted is empty and is skipped; the loop terminates because
+    // a widening that asks nothing leaves the index as it was, and the same
+    // query then gives the same cut.
     let mut covered_first = cache_first;
     let mut covered_last = cache_last;
     let mut stop = false;
@@ -820,6 +824,9 @@ where
             break;
         }
         for (span_first, span_last) in [(next_first, covered_first), (covered_last, next_last)] {
+            if span_first >= span_last {
+                continue;
+            }
             let mut next =
                 extents.next_in_band(virtualizer, span_first, span_last, logical_to_slot);
             while !stop && next < span_last {

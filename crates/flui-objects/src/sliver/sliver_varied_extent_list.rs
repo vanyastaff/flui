@@ -131,8 +131,6 @@ pub struct RenderSliverVariedExtentList {
     /// Logical → dense-slot map rebuilt from parent data on every pass; a field to reuse the
     /// allocation.
     logical_to_slot: BTreeMap<usize, usize>,
-    /// The walk's anchor correction not yet returned to the viewport.
-    pending_correction: f64,
     /// What a change of answers owes the viewport: stale answers, whether a layout has shown
     /// the list, and a correction not yet seen applied.
     settlement: AnswerSettlement,
@@ -164,7 +162,6 @@ impl RenderSliverVariedExtentList {
             dimensions: None,
             virtualizer: Virtualizer::new(item_count, FIRST_ESTIMATE),
             logical_to_slot: BTreeMap::new(),
-            pending_correction: 0.0,
             settlement: AnswerSettlement::new(),
             shown: SliverParts::new(),
             warned_unbounded: None,
@@ -323,11 +320,14 @@ impl RenderSliverVariedExtentList {
             dimensions,
             self.settlement.held(),
         ));
-        let (geometry, cache_first, cache_last) = walk_virtualizer_band(
+        // How far the walk's answers move the first visible item, until the walk returns it on
+        // its geometry.
+        let mut moved = 0.0;
+        let walk = walk_virtualizer_band(
             &mut self.virtualizer,
             &mut self.logical_to_slot,
             &mut self.item_count,
-            &mut self.pending_correction,
+            &mut moved,
             &mut self.warned_unbounded,
             &constraints,
             ctx,
@@ -340,7 +340,15 @@ impl RenderSliverVariedExtentList {
                 outcome
             },
             &mut self.placed,
-        )?;
+        );
+        // The settlement owes what the walk moved at this offset until a layout at another one:
+        // the walk's own failure, a failure below or a viewport that stops its pass leaves it
+        // unapplied.
+        let walked = walk.as_ref().map_or(moved, |(geometry, ..)| {
+            geometry.scroll_offset_correction.unwrap_or(0.0)
+        });
+        self.settlement.owe_walk(window.offset, walked);
+        let (geometry, cache_first, cache_last) = walk?;
         let geometry = if owed == 0.0 {
             geometry
         } else {
@@ -400,7 +408,6 @@ impl fmt::Debug for RenderSliverVariedExtentList {
             .field("item_count", &self.item_count)
             .field("delegate", &self.delegate)
             .field("shown", &self.shown.shown_count())
-            .field("pending_correction", &self.pending_correction)
             .finish_non_exhaustive()
     }
 }
@@ -420,14 +427,14 @@ impl RenderSliver for RenderSliverVariedExtentList {
     type ParentData = SliverMultiBoxAdaptorParentData;
 
     /// What the last layout shows, the number of children it shows, whether its scroll extent
-    /// is exact (every item answered), and the anchor correction it holds for the next pass.
+    /// is exact (every item answered), and the correction it owes the viewport.
     fn inspect_layout(&self, out: &mut Fields<'_>) {
         out.field("shown", &self.shown.shown_count());
         out.field(
             "exact",
             &(self.virtualizer.measured_count() == self.virtualizer.len()),
         );
-        out.field("pending_correction", &self.pending_correction)
+        out.field("pending_correction", &self.settlement.owed())
             .unit(Unit::LogicalPx);
     }
 

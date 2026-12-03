@@ -27,7 +27,10 @@
 //!   any offset but the one that returned it, settles it. A layout at the same offset is one the
 //!   viewport ran without applying it (a pass it stopped over a failed descendant), so that
 //!   layout walks the band and returns the correction again on its geometry, and so does every
-//!   later one at that offset until the viewport moves.
+//!   later one at that offset until the viewport moves. The correction a walk's own answers
+//!   move the first visible item by is owed in the same way, at that walk's offset, whether
+//!   the walk returned it on its geometry or did not return (a refused answer, a panic, a
+//!   failure after it): a layout at another offset drops it.
 //! - **The estimate of an answered list is the mean of its answers.** A pass that leaves every
 //!   item answered sets the estimate, which then moves no offset, to the mean of every answer, for
 //!   the items a larger count adds.
@@ -239,6 +242,33 @@ impl AnswerSettlement {
             return Ok(Settled::Walk { owed: 0.0 });
         }
         Ok(Settled::Walk { owed: carried })
+    }
+
+    /// Owes `correction`, how far the answers a walk at scroll offset `at` stored moved the
+    /// first visible item, beside what is owed at `at` already: called once the walk returned
+    /// or failed, since no viewport is seen to apply it until a layout at another offset. A
+    /// list no layout has shown owes nothing.
+    pub(super) fn owe_walk(&mut self, at: f64, correction: f64) {
+        let owed = match self.phase {
+            // A walk runs only once its layout settled any change, so none is open here.
+            Phase::Unshown | Phase::Changing { .. } => return,
+            Phase::Owing { at: owing_at, owed } if owing_at == at => owed + correction,
+            Phase::Settled | Phase::Owing { .. } => correction,
+        };
+        self.phase = if moves(at, owed) {
+            Phase::Owing { at, owed }
+        } else {
+            Phase::Settled
+        };
+    }
+
+    /// The correction returned at the last offset a layout ran at and not yet seen applied.
+    pub(super) fn owed(&self) -> f64 {
+        match self.phase {
+            Phase::Owing { owed, .. } => owed,
+            Phase::Changing { carried, .. } => carried,
+            Phase::Unshown | Phase::Settled => 0.0,
+        }
     }
 
     /// Records that a layout walked the band and returned: the list is shown from now on.
