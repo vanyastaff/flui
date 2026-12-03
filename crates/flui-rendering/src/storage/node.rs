@@ -379,7 +379,7 @@ impl RenderNode {
     /// flag-only, no propagation and no paint mark.
     ///
     /// The enclosing repaint boundary is enqueued separately by
-    /// `Scheduler::mark_needs_composited_layer_update`, which is the only
+    /// `Scheduler::commit_needs_composited_layer_update`, which is the only
     /// caller: the whole point of this flag is that the node is NOT dirty for
     /// paint, so nothing here may touch `NEEDS_PAINT`.
     #[inline]

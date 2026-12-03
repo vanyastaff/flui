@@ -613,3 +613,11 @@ fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
 fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
     scene_damage::a_cull_skips_a_run_of_chunks_only_where_it_skips_each();
 }
+
+/// `ContentBuilder::truncate` refuses a mark while an effect opened after it is open
+/// (ADR-0411 §3).
+#[test]
+#[should_panic(expected = "BUG: a content is truncated to a mark with an effect opened after it")]
+fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
+    scene::a_content_is_not_truncated_under_an_effect_opened_after_the_mark();
+}

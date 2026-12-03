@@ -1012,8 +1012,10 @@ impl Default for BoundaryContent {
     }
 }
 
-/// A place in a content being built, taken by [`ContentBuilder::mark`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A place in a content being built, taken by [`ContentBuilder::mark`] and spent by
+/// [`ContentBuilder::truncate`]: it is not `Copy`, so a content is not returned twice to one
+/// place.
+#[derive(Debug, PartialEq, Eq)]
 pub struct ContentMark {
     entries: usize,
     layers: usize,

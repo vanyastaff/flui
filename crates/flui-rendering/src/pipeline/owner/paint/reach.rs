@@ -15,16 +15,29 @@
 //! from the walk.
 
 use flui_foundation::RenderId;
-use flui_foundation::geometry::{Offset, Point, Rect};
+use flui_foundation::geometry::{DevicePixelRatio, Offset, Point, Rect};
 use flui_painting::DamageExtent;
 use flui_painting::paint::Clip;
 
 use crate::context::FragmentScope;
 use crate::traits::PaintClip;
 
-/// What a clip must leave of the content's space for a subtree to show: its ink and one
-/// logical pixel around it, for the antialiased edge the renderer adds.
-const EDGE: f64 = 1.0;
+/// What a clip must leave of the content's space for a subtree to show: its ink and the
+/// pixel around it that the renderer's antialiased edge covers. That pixel is a device
+/// pixel, and never less than a logical one.
+///
+/// A scale the scene applies above the content is not known to a paint: under one below 1
+/// a device pixel is wider than this edge (`docs/gaps.md`, "A clip in a node's own content
+/// under an ancestor's scale below 1").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Edge(f64);
+
+impl Edge {
+    /// The edge of content painted at `ratio` device pixels to a logical pixel.
+    pub(super) fn at(ratio: DevicePixelRatio) -> Self {
+        Self((1.0 / ratio.get()).max(1.0))
+    }
+}
 
 /// The largest coordinate a kept reach holds. Past it the `f32`s that hold it step by more than
 /// a quarter of a pixel, and the subtree is painted each time instead.
@@ -93,12 +106,12 @@ impl Reach {
     }
 
     /// Whether none of the reach can show through `cull`.
-    pub(super) fn hidden_by(self, cull: Cull) -> bool {
+    pub(super) fn hidden_by(self, cull: Cull, edge: Edge) -> bool {
         match self {
             Self::Nothing => cull != Cull::Open,
             Self::Within(rect) => match cull {
                 Cull::Open => false,
-                Cull::To(open) => !rect.expand(EDGE).overlaps(&open),
+                Cull::To(open) => !rect.expand(edge.0).overlaps(&open),
                 Cull::Shut => true,
             },
             Self::Unbounded | Self::Pinned => false,
@@ -219,6 +232,11 @@ pub(super) struct ReachCache {
 }
 
 impl ReachCache {
+    /// Forgets every reach: the recordings they were read from are no longer the scene's.
+    pub(in crate::pipeline::owner) fn clear(&mut self) {
+        self.kept.clear();
+    }
+
     /// Forgets `child`'s reach: it is about to be painted, and a paint that fails leaves none.
     pub(super) fn forget(&mut self, child: RenderId) {
         if let Some(slot) = self.kept.get_mut(child.index() as usize) {
@@ -264,7 +282,13 @@ impl ReachCache {
 
     /// The reach `child` would have painted at `origin`, when it is kept and `cull` hides all
     /// of it.
-    pub(super) fn hidden(&self, child: RenderId, origin: Offset, cull: Cull) -> Option<Reach> {
+    pub(super) fn hidden(
+        &self,
+        child: RenderId,
+        origin: Offset,
+        cull: Cull,
+        edge: Edge,
+    ) -> Option<Reach> {
         if cull == Cull::Open {
             return None;
         }
@@ -273,7 +297,7 @@ impl ReachCache {
             return None;
         }
         let reach = kept.at(origin);
-        reach.hidden_by(cull).then_some(reach)
+        reach.hidden_by(cull, edge).then_some(reach)
     }
 }
 
@@ -297,6 +321,24 @@ mod tests {
     use flui_foundation::generation::Generation;
 
     use super::*;
+
+    /// The edge at one device pixel to a logical pixel.
+    const EDGE: Edge = Edge(1.0);
+
+    #[test]
+    fn the_edge_is_a_device_pixel_and_at_least_a_logical_one() {
+        let ratio =
+            |ratio: f64| Edge::at(DevicePixelRatio::try_new(ratio).expect("the ratio is in range"));
+        assert_eq!(ratio(1.0), EDGE);
+        assert_eq!(ratio(3.0), EDGE);
+        assert_eq!(ratio(0.5), Edge(2.0));
+        // Ink 1.4 logical pixels past a clip's edge shares a device pixel with it at half a
+        // device pixel to a logical one, and none at one to one.
+        let ink = Reach::Within(rect(0.0, 101.5, 10.0, 120.0));
+        let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 100.1));
+        assert!(ink.hidden_by(clip, ratio(1.0)));
+        assert!(!ink.hidden_by(clip, ratio(0.5)));
+    }
 
     fn rect(left: f64, top: f64, right: f64, bottom: f64) -> Rect<f64> {
         Rect::from_min_max(Point::new(left, top), Point::new(right, bottom))
@@ -346,17 +388,17 @@ mod tests {
         cache.keep(child, origin, Reach::Within(rect(0.0, 100.0, 50.0, 120.0)));
         let above = Cull::Open.clipped_to(rect(0.0, 0.0, 50.0, 90.0));
         let near = Cull::Open.clipped_to(rect(0.0, 0.0, 50.0, 99.5));
-        assert!(cache.hidden(child, origin, above).is_some());
-        assert!(cache.hidden(child, origin, near).is_none());
-        assert!(cache.hidden(child, origin, Cull::Open).is_none());
+        assert!(cache.hidden(child, origin, above, EDGE).is_some());
+        assert!(cache.hidden(child, origin, near, EDGE).is_none());
+        assert!(cache.hidden(child, origin, Cull::Open, EDGE).is_none());
         // Painted elsewhere, the kept reach moves with the child.
         let moved = Offset::new(0.0, 0.0);
-        assert!(cache.hidden(child, moved, above).is_none());
+        assert!(cache.hidden(child, moved, above, EDGE).is_none());
         // The node that took the slot of a removed one has no reach yet.
         let successor = RenderId::new_gen(3, Generation::LAST);
-        assert!(cache.hidden(successor, origin, above).is_none());
+        assert!(cache.hidden(successor, origin, above, EDGE).is_none());
         cache.forget(child);
-        assert!(cache.hidden(child, origin, above).is_none());
+        assert!(cache.hidden(child, origin, above, EDGE).is_none());
     }
 
     #[test]
@@ -370,11 +412,14 @@ mod tests {
         ] {
             let mut cache = ReachCache::default();
             cache.keep(child, Offset::ZERO, reach);
-            assert!(cache.hidden(child, Offset::ZERO, far).is_none());
+            assert!(cache.hidden(child, Offset::ZERO, far, EDGE).is_none());
         }
         let mut cache = ReachCache::default();
         cache.keep(child, Offset::ZERO, Reach::Nothing);
-        assert_eq!(cache.hidden(child, Offset::ZERO, far), Some(Reach::Nothing));
+        assert_eq!(
+            cache.hidden(child, Offset::ZERO, far, EDGE),
+            Some(Reach::Nothing)
+        );
     }
 
     #[test]
@@ -389,7 +434,7 @@ mod tests {
             Offset::ZERO,
             Reach::Within(rect(0.0, 0.0, 10.0, 10.0)),
         );
-        assert!(cache.hidden(child, Offset::ZERO, cull).is_some());
+        assert!(cache.hidden(child, Offset::ZERO, cull, EDGE).is_some());
     }
 
     #[test]
@@ -409,7 +454,11 @@ mod tests {
             (Reach::Pinned, far, false),
             (Reach::Pinned, Cull::Shut, false),
         ] {
-            assert_eq!(reach.hidden_by(cull), hidden, "{reach:?} under {cull:?}");
+            assert_eq!(
+                reach.hidden_by(cull, EDGE),
+                hidden,
+                "{reach:?} under {cull:?}"
+            );
         }
     }
 
@@ -454,7 +503,7 @@ mod tests {
         let mut cache = ReachCache::default();
         let at_limit = Reach::Within(rect(0.0, 0.0, 10.0, KEPT_LIMIT));
         cache.keep(child, Offset::ZERO, at_limit);
-        assert!(cache.hidden(child, Offset::ZERO, far).is_some());
+        assert!(cache.hidden(child, Offset::ZERO, far, EDGE).is_some());
         assert_eq!(
             cache.keep(child, Offset::new(3.0, 4.0), Reach::Nothing),
             Reach::Nothing

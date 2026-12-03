@@ -29,7 +29,7 @@ use child_order::{PaintedChild, PaintedChildren};
 use composer::{FragmentComposer, PaintOutcome};
 use effect_layers::{conjugate, own_effect_layers, scope_layer};
 use kept_chunks::PaintedSlots;
-use reach::{Cull, Reach, ScopeReach};
+use reach::{Cull, Edge, Reach, ScopeReach};
 pub(super) use records::{BoundaryRecord, FrameRecord, StagedScene};
 use records::{Placed, Refreshed};
 pub(super) use scratch::PaintScratch;
@@ -1087,10 +1087,14 @@ impl PipelineOwner {
                         // node's open run on both paths, so its chunks do
                         // not depend on which one was taken.
                         let mark = (leaves_out && cull != Cull::Open).then(|| composer.mark());
+                        let edge = Edge::at(self.device_pixel_ratio);
                         if mark.is_some()
                             && !child_node.owes_paint_work()
                             && let Some(hidden) =
-                                composer.work.reach.hidden(child_id, child_origin, cull)
+                                composer
+                                    .work
+                                    .reach
+                                    .hidden(child_id, child_origin, cull, edge)
                         {
                             reach.add(hidden);
                             continue;
@@ -1112,13 +1116,13 @@ impl PipelineOwner {
                             },
                             inputs,
                         )?;
-                        let painted = if leaves_out {
+                        let painted = if mark.is_some() {
                             composer.work.reach.keep(child_id, child_origin, painted)
                         } else {
                             painted
                         };
                         if let Some(mark) = mark
-                            && painted.hidden_by(cull)
+                            && painted.hidden_by(cull, edge)
                         {
                             composer.leave_out(mark);
                         }

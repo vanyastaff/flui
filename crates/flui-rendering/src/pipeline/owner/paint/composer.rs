@@ -88,8 +88,9 @@ pub(super) struct PaintVisit {
     clean: bool,
 }
 
-/// Where the innermost content stood before a subtree was replayed into it.
-#[derive(Clone, Copy, Debug)]
+/// Where the innermost content stood before a subtree was replayed into it, spent by
+/// `Composer::leave_out`.
+#[derive(Debug)]
 pub(super) struct ComposerMark {
     content: ContentMark,
     effect_slots: usize,
