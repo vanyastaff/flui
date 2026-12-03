@@ -148,7 +148,8 @@ value, a signal); a `build` reading something else no longer refreshes when an a
 rebuilds. The identity check runs ahead of `should_skip_rebuild`, which compares
 equal-but-distinct views: the view derives write it from the type's `PartialEq` when it has one
 ([ADR-0412](../../docs/adr/ADR-0412-a-derived-view-that-is-partialeq-skips-the-rebuild-of-an-equal-view.md),
-`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`), a hand-written
+`a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq`) unless the type is
+marked `#[view(always_rebuild)]`, a hand-written
 `View` overrides it, and `Memo<V>` wraps a view of a type the caller does not own. Pinned by
 `flui-widgets` `a_child_handed_back_unchanged_is_built_only_when_something_it_reads_changes`
 (unchanged, rebuilt anew, unchanged but dependent) and

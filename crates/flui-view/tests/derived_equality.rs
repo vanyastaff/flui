@@ -99,3 +99,28 @@ fn a_derived_view_skips_an_equal_rebuild_only_where_its_type_is_partial_eq() {
     assert!(counter.should_skip_rebuild(&Counter { start: 1 }));
     assert!(!counter.should_skip_rebuild(&Counter { start: 2 }));
 }
+
+/// A view that is `PartialEq` and reads a cell it shares: a write to the cell leaves two of
+/// its values equal, so it declines the comparison.
+#[derive(Clone, PartialEq, StatelessView)]
+#[view(always_rebuild)]
+struct Shared {
+    items: std::rc::Rc<std::cell::RefCell<Vec<u8>>>,
+}
+
+impl StatelessView for Shared {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        leaf()
+    }
+}
+
+#[test]
+fn a_view_marked_always_rebuild_is_taken_though_it_compares_equal() {
+    let shared = Shared {
+        items: std::rc::Rc::default(),
+    };
+    let offered = shared.clone();
+    offered.items.borrow_mut().push(1);
+    assert!(shared == offered, "both hold the one cell");
+    assert!(!offered.should_skip_rebuild(&shared));
+}

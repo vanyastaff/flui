@@ -31,8 +31,9 @@
 //!
 //! **Rule of thumb:** only use `Memo<V>` on purely data-driven views
 //! whose `PartialEq` covers every field that affects output. If in doubt,
-//! do not use `Memo<V>` — the default `should_skip_rebuild = false` is
-//! always safe.
+//! do not use `Memo<V>`, and do not derive `PartialEq` on the view (the derives skip an
+//! equal `PartialEq` view the same way, ADR-0412): a view that is not compared is built
+//! again whenever its parent hands it a new one, which is always safe.
 
 use std::rc::Rc;
 
