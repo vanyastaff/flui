@@ -8,10 +8,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_animation::Vsync;
 use flui_foundation::TextDirection;
 use flui_painting::styling::Color;
-use flui_view::environment::VsyncScope;
+use flui_protocol::input::ActionSequence;
+use flui_testing::scenario::gesture::{Gesture, Pointer};
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::{BoxedView, IntoView, ViewExt};
 use flui_widgets::{
     Actions, CallbackAction, ColoredBox, Column, Directionality, GestureCommand, Intent,
@@ -19,9 +20,7 @@ use flui_widgets::{
     SwipeActionsError, SwipeAlternative, SwipeEdge, Text,
 };
 
-use crate::anchored_drag::painted_at;
-use crate::common::LaidOut;
-use crate::nested_scroll::{DEVICES, Device, at, fling, mounted, press, settle, slow};
+use crate::nested_scroll::{DEVICES, Device, at, framed, line, seq, show};
 
 /// The row's content.
 const CONTENT: Color = Color::rgb(20, 120, 200);
@@ -106,15 +105,48 @@ fn scene(options: Options, log: &Log) -> BoxedView {
     Directionality::new(direction, Column::new(vec![row(CONTENT, options, log)])).boxed()
 }
 
-fn mount(view: impl IntoView, vsync: &Vsync) -> LaidOut {
-    let mut laid = mounted(VsyncScope::new(vsync.clone(), view).boxed(), vsync.clone());
-    laid.tick();
-    laid
+fn mount(view: impl IntoView) -> Tester {
+    show(300.0, 300.0, view)
+}
+
+/// The left edge of the first rectangle the window's last frame painted `color`.
+fn painted(t: &mut Tester, color: Color) -> f64 {
+    t.frame()
+        .draw_list()
+        .rects()
+        .into_iter()
+        .find_map(|(rect, painted)| (painted == color).then(|| rect.left()))
+        .expect("the frame paints the row's content")
 }
 
 /// Where the row's content is painted: its left edge.
-fn content(laid: &LaidOut) -> f64 {
-    painted_at(laid, CONTENT).0
+fn content(t: &mut Tester) -> f64 {
+    painted(t, CONTENT)
+}
+
+/// The same scene on a host of the test's own, for the rows that read what the scenario
+/// tester has no name for: the input regions a window reports, and a panic of a frame.
+mod host {
+    use flui_animation::Vsync;
+    use flui_view::environment::VsyncScope;
+    use flui_view::{IntoView, ViewExt};
+
+    use crate::anchored_drag::painted_at;
+    use crate::common::LaidOut;
+    use crate::nested_scroll::mounted;
+    pub(super) use crate::nested_scroll::{press, settle, slow};
+
+    pub(super) fn mount(view: impl IntoView) -> LaidOut {
+        let vsync = Vsync::new();
+        let mut laid = mounted(VsyncScope::new(vsync.clone(), view).boxed(), vsync);
+        laid.tick();
+        laid
+    }
+
+    /// Where the row's content is painted: its left edge.
+    pub(super) fn content(laid: &LaidOut) -> f64 {
+        painted_at(laid, super::CONTENT).0
+    }
 }
 
 fn near(value: f64, target: f64) -> bool {
@@ -127,50 +159,50 @@ fn near(value: f64, target: f64) -> bool {
 /// revealed action closes the row and performs its command.
 pub(crate) fn swipe_actions_reveal_settle_and_perform_a_tapped_action() {
     for device in DEVICES {
-        let (vsync, log) = (Vsync::new(), Log::default());
-        let mut laid = mount(scene(Options::default(), &log), &vsync);
-        let play = |laid: &mut LaidOut, script| {
-            laid.replay(&script);
-            settle(laid);
-            content(laid)
+        let log = Log::default();
+        let mut t = mount(scene(Options::default(), &log));
+        let play = |t: &mut Tester, sequence: ActionSequence| {
+            t.perform(&sequence);
+            t.settle();
+            content(t)
         };
         assert!(
             near(
-                play(&mut laid, slow(device, at(250.0, 30.0), at(220.0, 30.0))),
+                play(&mut t, seq::slow(device, at(250.0, 30.0), at(220.0, 30.0))),
                 0.0
             ),
             "{device:?}: short of halfway the row closes again"
         );
-        let opened = play(&mut laid, slow(device, at(250.0, 30.0), at(120.0, 30.0)));
+        let opened = play(&mut t, seq::slow(device, at(250.0, 30.0), at(120.0, 30.0)));
         assert!(
             near(opened, -160.0),
             "{device:?}: past halfway Delete and Archive stay shown, at {opened}"
         );
         // Delete is the trailing edge's first action: at the row's edge.
-        assert!(near(play(&mut laid, press(device, at(260.0, 30.0))), 0.0));
+        assert!(near(play(&mut t, seq::press(device, at(260.0, 30.0))), 0.0));
         assert_eq!(*log.borrow(), ["Delete"], "{device:?}: the tap deleted");
         assert!(
             near(
-                play(&mut laid, fling(device, at(250.0, 30.0), at(220.0, 30.0))),
+                play(&mut t, seq::fling(device, at(250.0, 30.0), at(220.0, 30.0))),
                 -160.0
             ),
             "{device:?}: a fling opens the row"
         );
         assert!(
             near(
-                play(&mut laid, fling(device, at(100.0, 30.0), at(130.0, 30.0))),
+                play(&mut t, seq::fling(device, at(100.0, 30.0), at(130.0, 30.0))),
                 0.0
             ),
             "{device:?}: a fling back closes it"
         );
         assert!(
             near(
-                play(&mut laid, slow(device, at(50.0, 30.0), at(150.0, 30.0))),
+                play(&mut t, seq::slow(device, at(50.0, 30.0), at(150.0, 30.0))),
                 80.0
             ),
             "{device:?}: a swipe toward the reading end shows Pin"
         );
-        assert!(near(play(&mut laid, press(device, at(40.0, 30.0))), 0.0));
+        assert!(near(play(&mut t, seq::press(device, at(40.0, 30.0))), 0.0));
         assert_eq!(
             *log.borrow(),
             ["Delete", "Pin"],
@@ -185,14 +217,14 @@ pub(crate) fn swipe_actions_reveal_settle_and_perform_a_tapped_action() {
 pub(crate) fn swipe_actions_full_swipe_performs_the_first_action_on_release() {
     for device in DEVICES {
         for full_swipe in [true, false] {
-            let (vsync, log) = (Vsync::new(), Log::default());
+            let log = Log::default();
             let options = Options {
                 full_swipe,
                 ..Options::default()
             };
-            let mut laid = mount(scene(options, &log), &vsync);
-            laid.replay(&slow(device, at(270.0, 30.0), at(5.0, 30.0)));
-            settle(&mut laid);
+            let mut t = mount(scene(options, &log));
+            t.perform(&seq::slow(device, at(270.0, 30.0), at(5.0, 30.0)));
+            t.settle();
             let (expected_log, expected_at): (&[&str], f64) = if full_swipe {
                 (&["Delete"], 0.0)
             } else {
@@ -203,7 +235,7 @@ pub(crate) fn swipe_actions_full_swipe_performs_the_first_action_on_release() {
                 expected_log,
                 "{device:?}, full swipe {full_swipe}: what the release performed"
             );
-            let at_rest = content(&laid);
+            let at_rest = content(&mut t);
             assert!(
                 near(at_rest, expected_at),
                 "{device:?}, full swipe {full_swipe}: the row rests at {at_rest}"
@@ -216,27 +248,27 @@ pub(crate) fn swipe_actions_full_swipe_performs_the_first_action_on_release() {
 /// the right reveals them, Delete outermost at the row's left edge.
 pub(crate) fn swipe_actions_mirror_right_to_left() {
     for device in DEVICES {
-        let (vsync, log) = (Vsync::new(), Log::default());
+        let log = Log::default();
         let options = Options {
             rtl: true,
             ..Options::default()
         };
-        let mut laid = mount(scene(options, &log), &vsync);
-        laid.replay(&slow(device, at(50.0, 30.0), at(180.0, 30.0)));
-        settle(&mut laid);
+        let mut t = mount(scene(options, &log));
+        t.perform(&seq::slow(device, at(50.0, 30.0), at(180.0, 30.0)));
+        t.settle();
         assert!(
-            near(content(&laid), 160.0),
+            near(content(&mut t), 160.0),
             "{device:?}: the content moved right, at {}",
-            content(&laid)
+            content(&mut t)
         );
-        laid.replay(&press(device, at(40.0, 30.0)));
-        settle(&mut laid);
+        t.perform(&seq::press(device, at(40.0, 30.0)));
+        t.settle();
         assert_eq!(
             *log.borrow(),
             ["Delete"],
             "{device:?}: Delete is at the left"
         );
-        assert!(near(content(&laid), 0.0), "{device:?}: and the row closed");
+        assert!(near(content(&mut t), 0.0), "{device:?}: and the row closed");
     }
 }
 
@@ -245,34 +277,33 @@ pub(crate) fn swipe_actions_mirror_right_to_left() {
 /// scrolls the list and leaves the rows closed.
 pub(crate) fn swipe_rows_in_a_vertical_list_share_contacts_by_axis() {
     for device in DEVICES {
-        let (vsync, log, list) = (Vsync::new(), Log::default(), ScrollController::new());
+        let (log, list) = (Log::default(), ScrollController::new());
         let rows = Column::new(vec![
             row(CONTENT, Options::default(), &log),
             row(SECOND, Options::default(), &log),
             SizedBox::new(300.0, 1000.0).boxed(),
         ]);
-        let mut laid = mount(
+        let mut t = mount(
             SingleChildScrollView::new()
                 .controller(list.clone())
                 .child(rows),
-            &vsync,
         );
-        laid.replay(&slow(device, at(250.0, 90.0), at(120.0, 90.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(250.0, 90.0), at(120.0, 90.0)));
+        t.settle();
         assert!(
-            near(painted_at(&laid, SECOND).0, -160.0) && near(content(&laid), 0.0),
+            near(painted(&mut t, SECOND), -160.0) && near(content(&mut t), 0.0),
             "{device:?}: the horizontal swipe opened the second row only"
         );
         assert_eq!(list.pixels(), 0.0, "{device:?}: the list did not move");
-        laid.replay(&slow(device, at(150.0, 55.0), at(150.0, 0.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 55.0), at(150.0, 0.0)));
+        t.settle();
         assert!(
             list.pixels() > 20.0,
             "{device:?}: a vertical drag on a row scrolls the list, at {}",
             list.pixels()
         );
         assert!(
-            near(content(&laid), 0.0),
+            near(content(&mut t), 0.0),
             "{device:?}: and the row it went down on stays closed"
         );
         assert!(log.borrow().is_empty());
@@ -311,14 +342,14 @@ pub(crate) fn swipe_actions_leave_the_system_edges_to_the_os() {
         ),
     ];
     for (name, device, from, to, rest) in rows {
-        let (vsync, log) = (Vsync::new(), Log::default());
-        let mut laid = mount(scene(Options::default(), &log), &vsync);
-        laid.replay(&slow(device, at(from, 30.0), at(to, 30.0)));
-        settle(&mut laid);
+        let log = Log::default();
+        let mut laid = host::mount(scene(Options::default(), &log));
+        laid.replay(&host::slow(device, at(from, 30.0), at(to, 30.0)));
+        host::settle(&mut laid);
         assert!(
-            near(content(&laid), rest),
+            near(host::content(&laid), rest),
             "{name}: the row rests at {}, not {rest}",
-            content(&laid)
+            host::content(&laid)
         );
         let excluded = laid.window().input_region_updates().iter().any(|update| {
             update
@@ -332,38 +363,36 @@ pub(crate) fn swipe_actions_leave_the_system_edges_to_the_os() {
 /// Unmounting a row in the middle of a full swipe performs nothing; the row
 /// mounted again rests closed and swipes on.
 pub(crate) fn swipe_actions_unmounted_mid_swipe_perform_nothing() {
-    let (vsync, log) = (Vsync::new(), Log::default());
+    let log = Log::default();
     let options = Options {
         full_swipe: true,
         ..Options::default()
     };
-    let mut laid = mount(scene(options, &log), &vsync);
-    laid.dispatch_pointer_down(270.0, 30.0);
+    let mut t = mount(scene(options, &log));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, seq::point(at(270.0, 30.0)));
     for step in 1..=10 {
-        laid.dispatch_pointer_move_after(
-            270.0 - f64::from(step) * 25.0,
-            30.0,
-            Duration::from_millis(16),
-        );
+        t.pump_for(Duration::from_millis(16));
+        finger.move_to(&mut t, seq::point(at(270.0 - f64::from(step) * 25.0, 30.0)));
     }
-    laid.pump();
+    t.pump();
     assert!(
-        content(&laid) < -200.0,
+        content(&mut t) < -200.0,
         "the swipe is past its actions: {}",
-        content(&laid)
+        content(&mut t)
     );
-    laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::new(300.0, 60.0)));
-    laid.dispatch_pointer_up(40.0, 30.0);
-    settle(&mut laid);
+    t.replace_root(framed(300.0, 300.0, SizedBox::new(300.0, 60.0)));
+    finger.release(&mut t);
+    t.settle();
     assert!(
         log.borrow().is_empty(),
         "the unmounted row performed nothing"
     );
-    laid.pump_widget(VsyncScope::new(vsync, scene(options, &log)));
-    settle(&mut laid);
-    assert!(near(content(&laid), 0.0), "the row mounts closed");
-    laid.replay(&slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
-    settle(&mut laid);
+    t.replace_root(framed(300.0, 300.0, scene(options, &log)));
+    t.settle();
+    assert!(near(content(&mut t), 0.0), "the row mounts closed");
+    t.perform(&seq::slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
+    t.settle();
     assert_eq!(*log.borrow(), ["Delete"], "and its full swipe works");
 }
 
@@ -372,46 +401,49 @@ pub(crate) fn swipe_actions_unmounted_mid_swipe_perform_nothing() {
 /// the next swipe works.
 pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    let (vsync, log) = (Vsync::new(), Log::default());
+    let log = Log::default();
     let options = Options {
         full_swipe: true,
         delete_panics: true,
         ..Options::default()
     };
-    let mut laid = mount(scene(options, &log), &vsync);
-    laid.replay(&slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
-    settle(&mut laid);
-    assert!(near(content(&laid), -160.0), "open");
+    let mut laid = host::mount(scene(options, &log));
+    laid.replay(&host::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
+    host::settle(&mut laid);
+    assert!(near(host::content(&laid), -160.0), "open");
     let tapped = catch_unwind(AssertUnwindSafe(|| {
-        laid.replay(&press(Device::Touch, at(260.0, 30.0)));
+        laid.replay(&host::press(Device::Touch, at(260.0, 30.0)));
     }));
     let payload = tapped.expect_err("the tapped action's panic reaches the caller");
     assert_eq!(
         payload.downcast_ref::<&str>().copied(),
         Some("intentional Delete action panic")
     );
-    settle(&mut laid);
-    assert!(near(content(&laid), 0.0), "the tap closed the row first");
+    host::settle(&mut laid);
+    assert!(
+        near(host::content(&laid), 0.0),
+        "the tap closed the row first"
+    );
 
     let swiped = catch_unwind(AssertUnwindSafe(|| {
-        laid.replay(&slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
-        settle(&mut laid);
+        laid.replay(&host::slow(Device::Touch, at(270.0, 30.0), at(5.0, 30.0)));
+        host::settle(&mut laid);
     }));
     let payload = swiped.expect_err("the full swipe's panic reaches the frame");
     assert_eq!(
         payload.downcast_ref::<&str>().copied(),
         Some("intentional Delete action panic")
     );
-    settle(&mut laid);
+    host::settle(&mut laid);
     assert!(
-        near(content(&laid), 0.0),
+        near(host::content(&laid), 0.0),
         "the full swipe closed the row first"
     );
 
-    laid.replay(&slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
-    settle(&mut laid);
-    laid.replay(&press(Device::Touch, at(180.0, 30.0)));
-    settle(&mut laid);
+    laid.replay(&host::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
+    host::settle(&mut laid);
+    laid.replay(&host::press(Device::Touch, at(180.0, 30.0)));
+    host::settle(&mut laid);
     assert_eq!(*log.borrow(), ["Archive"], "the row works on");
 }
 
@@ -419,34 +451,35 @@ pub(crate) fn a_panicking_swipe_action_leaves_the_row_closed() {
 /// nothing and the row returns closed; from an open row it returns open.
 pub(crate) fn a_cancelled_swipe_returns_where_it_began() {
     let cancelled = |from: f64, to: f64| {
-        let mut script =
-            flui_testing::replay::TouchScript::new("cancelled").down(1, at(from, 30.0));
-        for point in crate::nested_scroll::line(at(from, 30.0), at(to, 30.0), 8) {
-            script = script.wait(Duration::from_millis(16)).move_to(1, point);
-        }
-        script.cancel(1).build().expect("one whole contact")
+        let (first, rest) = (at(from, 30.0), line(at(from, 30.0), at(to, 30.0), 8));
+        let moved = rest
+            .iter()
+            .fold(Pointer::touch(seq::point(first)).down(), |contact, next| {
+                contact.move_to(seq::point(*next), Duration::from_millis(16))
+            });
+        Gesture::new().pointer(moved.cancel()).build()
     };
-    let (vsync, log) = (Vsync::new(), Log::default());
+    let log = Log::default();
     let options = Options {
         full_swipe: true,
         ..Options::default()
     };
-    let mut laid = mount(scene(options, &log), &vsync);
-    laid.replay(&cancelled(270.0, 5.0));
-    settle(&mut laid);
+    let mut t = mount(scene(options, &log));
+    t.perform(&cancelled(270.0, 5.0));
+    t.settle();
     assert!(
         log.borrow().is_empty(),
         "a cancelled full swipe performs nothing"
     );
-    assert!(near(content(&laid), 0.0), "and returns the row closed");
-    laid.replay(&slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
-    settle(&mut laid);
-    laid.replay(&cancelled(100.0, 20.0));
-    settle(&mut laid);
+    assert!(near(content(&mut t), 0.0), "and returns the row closed");
+    t.perform(&seq::slow(Device::Touch, at(250.0, 30.0), at(120.0, 30.0)));
+    t.settle();
+    t.perform(&cancelled(100.0, 20.0));
+    t.settle();
     assert!(
-        near(content(&laid), -160.0),
+        near(content(&mut t), -160.0),
         "a cancelled drag of an open row leaves it open, at {}",
-        content(&laid)
+        content(&mut t)
     );
 }
 
