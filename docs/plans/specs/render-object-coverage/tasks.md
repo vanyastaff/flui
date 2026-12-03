@@ -2352,36 +2352,34 @@ the facade's `tests/sliver_clip_readback.rs`; `docs/gaps.md`, the parity files; 
 --all-targets -- -D warnings` and `cargo clippy --locked -p flui --no-default-features --test
 facade_it -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
 flui-widgets -p flui-gallery`: `flui-objects` 16 unit, 62 harness (1 ignored), 19 and 2 doc
-tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 281
+tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 282
 `widgets_it` and 73 and 3 doc tests passed; `flui-gallery` 16 `gallery_it` passed.
-`cargo test --locked -p flui-native parity` passed after
-the parity document was restated (`FLUI_OVERWRITE=1`). `tools/prose-check.sh origin/main` prints
-nothing. Heli, nextest and cargo-gamma were not installed, so plain cargo ran and the mutation
-run below was done by hand.
+`cargo test --locked -p flui-native parity` passed after the parity document was restated
+(`FLUI_OVERWRITE=1`). `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and
+cargo-gamma were not installed, so plain cargo ran and the mutation run below was done by hand.
 
-The changed lines of Rust that carry behaviour were mutated by hand, one at a time, 28 mutants
-(20 in the render object and `MaxPaintRect`, 8 in the widget), and the harness or the widget
-tests rerun; the enum's move and the re-exports are held by the compiler. Caught in
-the render object: `set_decoration` and `set_position` each reporting an impact for an unchanged
-value, keeping the old value or asking for nothing on a change; `with_position` ignored; the
-decoration never painted; its fill not anti-aliased; the configuration dropping the decoration
-or the position; the layout fact dropped; a rectangle kept without its finiteness check; either
-position painting in the other's order; a hit that never or always passes; the rectangle taken
-from the paint extent instead of `MaxPaintRect`; and `MaxPaintRect`'s leading edge written
-`-leading`. Caught in the widget: the update dropping the decoration or the position,
-`.foreground()` doing nothing, the child view never visited and `has_children` false. Not
-compiled: the update's impacts joined with `&`. Survived, with no paint that differs: emptying
-the rectangle when a layout starts. The layout returns early only on an error the walk hands
-back from the child (a recoverable one), which stops the layout batch with the node still
-queued, and `FramePass::run_paint` refuses while layout work is queued (`PaintBeforeLayout`), so
-the next paint follows a layout that writes the rectangle again; a child the walk replaces
-returns `Ok` and the rectangle is written over its stand-in geometry. What the mutant changes is
-the layout line of a node whose last layout failed, which would print the old rectangle; no test
-reads that line. Equivalent: the configuration `create_render_object` passes (the position and the
-decoration), since the element pushes it with `update_render_object` on the first build too
-(`push_config` in `crates/flui-view/src/element/behavior.rs`). The GPU readback case was not
-mutated: the whole-pixel table passes and the fractional one fails in every case, the boxes'
-included.
+The changed lines of Rust that carry behaviour were mutated by hand, one at a time, 33 mutants
+(26 in the render objects, `MaxPaintRect` and `ComputedUnder`, 7 in the widget), and the harness
+or the widget tests rerun; the enum's move and the re-exports are held by the compiler. Caught
+in the render object: `set_decoration` and `set_position` each reporting an impact for an
+unchanged value, keeping the old value or asking for nothing on a change; `with_position`
+ignored; the decoration never painted; its fill not anti-aliased; the configuration dropping the
+decoration or the position; the layout fact dropped; a rectangle kept without its finiteness
+check; either position painting in the other's order; a hit that never or always passes; the
+rectangle taken from the paint extent instead of `MaxPaintRect`; `MaxPaintRect`'s leading edge
+written `-leading` (by the layout fact at rest on the left-to-right axis); the rectangle not
+emptied when a layout starts (by the recoverable case of
+`harness_decorated_sliver_covers_what_a_failing_child_paints`). Caught in the served placement:
+the decorated sliver or the clip placed by the serving pass's constraints, the degraded flag
+read as false, `ComputedUnder` never matching the kept geometry, keeping the record over a zero
+stand-in and never keeping a record (the served cases of the decorated row and of
+`harness_sliver_clip_rejects_a_hit_outside_the_clip`). Caught in the widget: the update dropping
+the decoration or the position, `.foreground()` doing nothing and `.child(..)` dropping its
+child. Not compiled: the update's impacts joined with `&`. Equivalent: the configuration
+`create_render_object` passes (the position and the decoration), since the element pushes it
+with `update_render_object` on the first build too (`push_config` in
+`crates/flui-view/src/element/behavior.rs`). The GPU readback case was not mutated: the
+whole-pixel table passes and the fractional one fails in every case, the boxes' included.
 
 ### RC35
 
