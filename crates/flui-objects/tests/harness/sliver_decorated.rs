@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use flui_foundation::Leaf;
-use flui_foundation::geometry::{Axis, Offset, RRect, Radius, Rect};
+use flui_foundation::geometry::{Axis, Offset, Point, RRect, Radius, Rect};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_objects::{
     DecorationPosition, HeaderFrameRecord, RenderColoredBox, RenderDecoratedBox,
@@ -134,15 +134,19 @@ fn images(list: &DrawList) -> Vec<Rect> {
 }
 
 /// The ends of each linear gradient a rectangle is filled with, in the root's coordinates.
-fn gradients(list: &DrawList) -> Vec<(Rect, (f64, f64), (f64, f64))> {
+fn gradients(list: &DrawList) -> Vec<(Rect, Point, Point)> {
     list.iter()
         .filter_map(|command| match &command.op {
             DrawOp::Rect { rect, paint } => match &paint.shader {
-                Some(Shader::LinearGradient { from, to, .. }) => Some((
-                    command.transform.transform_rect(rect),
-                    command.transform.transform_point(from.dx, from.dy),
-                    command.transform.transform_point(to.dx, to.dy),
-                )),
+                Some(Shader::LinearGradient { from, to, .. }) => {
+                    let (from_x, from_y) = command.transform.transform_point(from.dx, from.dy);
+                    let (to_x, to_y) = command.transform.transform_point(to.dx, to.dy);
+                    Some((
+                        command.transform.transform_rect(rect),
+                        Point::new(from_x, from_y),
+                        Point::new(to_x, to_y),
+                    ))
+                }
                 _ => None,
             },
             _ => None,
@@ -204,7 +208,7 @@ pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
             let trailing = at(axis, CONTENT - pixels, CROSS / 2.0);
             assert_eq!(
                 gradients(&drawn(&run)),
-                vec![(whole, (leading.x, leading.y), (trailing.x, trailing.y))],
+                vec![(whole, leading, trailing)],
                 "{case}: the gradient runs from the content's start to its end"
             );
 

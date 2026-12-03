@@ -15,10 +15,12 @@
 //! endless content is covered as far as the cache reaches, so the rectangle is finite.
 //!
 //! - **One writer, on every exit.** A layout empties the rectangle before it lays the child out.
-//!   An error the walk hands back from the child returns before the rectangle is written; a
-//!   child the walk replaces with its stand-in reports zero geometry, which the pipeline does not
-//!   paint. A rectangle that is not finite (a cross axis a parent hands on unbounded) is not kept:
-//!   the child is painted without its decoration.
+//!   An error the walk hands back from the child returns before the rectangle is written, and
+//!   the node keeps needing layout, so no paint runs until a layout writes it again. A child the
+//!   walk replaces with its stand-in reports zero geometry in the pass that fails, which the
+//!   pipeline does not paint, and its last committed geometry once poisoned, which the
+//!   rectangle covers. A rectangle that is not finite (a cross axis a parent hands on unbounded)
+//!   is not kept: the child is painted without its decoration.
 //! - **Paint follows the child's visibility.** The geometry is the child's, and the pipeline
 //!   paints no sliver whose geometry is not visible (`pipeline/owner/paint.rs`), so a child
 //!   scrolled out of the viewport, an empty child and no child paint no decoration.
