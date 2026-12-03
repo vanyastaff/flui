@@ -17,12 +17,18 @@ fn at(x: f64, y: f64, child: impl IntoView) -> Positioned {
 /// The four metric cards, which show the live values while live is on.
 #[derive(Clone, PartialEq, StatelessView)]
 pub struct Kpis {
+    pub live: Signal<bool>,
     pub tick: Signal<u64>,
 }
 
 impl StatelessView for Kpis {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let tick = self.tick.get(ctx);
+        // The startup values show again once live is off, whatever the timer reached.
+        let tick = if self.live.get(ctx) {
+            self.tick.get(ctx)
+        } else {
+            0
+        };
         let mut cards: Vec<BoxedView> = Vec::with_capacity(2 * spec::KPI_COUNT);
         for (k, kpi) in spec::KPIS.iter().enumerate() {
             if k > 0 {

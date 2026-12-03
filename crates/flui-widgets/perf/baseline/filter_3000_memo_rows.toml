@@ -3,21 +3,21 @@
 # counts, not timings.
 
 [filter_3000_memo_rows]
-allocated_bytes = 3404673
-allocations = 3183
+allocated_bytes = 2774873
+allocations = 3130
 builds_run = 21
 damage_full = 0
 damage_rects = 1
 elements_rebuilt = 21
 frames_produced = 1
 instructions = 48504270
-layers_produced = 1501
+layers_produced = 32
 layers_reused = 0
 layout_passes = 1
 layout_roots = 1
 nodes_laid_out = 3
-nodes_painted = 3015
-reallocations = 66
+nodes_painted = 77
+reallocations = 30
 scene_depth_updates = 0
 scene_nodes_visited = 1
 scene_ops = 1

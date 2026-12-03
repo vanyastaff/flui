@@ -43,7 +43,8 @@ pub(crate) use crate::app::{AppData, AppSignals};
 fn repeats() -> usize {
     std::env::var("GUI_BENCH_REPEATS")
         .ok()
-        .and_then(|v| v.parse().ok())
+        .and_then(|v| v.parse::<usize>().ok())
+        .filter(|repeats| *repeats > 0)
         .unwrap_or(15)
 }
 

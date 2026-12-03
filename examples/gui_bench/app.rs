@@ -120,6 +120,7 @@ impl StatelessView for Content {
         let page: BoxedView = match spec::page(self.signals.nav.get(ctx)) {
             Page::Overview => Column::new((
                 overview::Kpis {
+                    live: self.signals.live,
                     tick: self.signals.tick,
                 },
                 SizedBox::height(f64::from(spec::GAP)),
