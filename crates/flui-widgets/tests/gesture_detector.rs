@@ -294,16 +294,16 @@ pub(crate) fn pan_claim_region_keeps_the_pan_from_an_enclosing_drag() {
             Some(claim) => BoxedView::new(PanClaimRegion::new(claim, map).into_view()),
             None => BoxedView::new(map.into_view()),
         };
-        let scoped = lay_out(
+        let mut t = mount(
             GestureDetector::new()
                 .drag(DragSlot::horizontal().on_start(move |_, _| pager.borrow_mut().push("pager")))
                 .child(inner),
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
-        scoped.dispatch_pointer_down(10.0, 50.0);
-        scoped.dispatch_pointer_move(50.0, 50.0);
-        scoped.dispatch_pointer_move(60.0, 50.0);
-        scoped.dispatch_pointer_up(60.0, 50.0);
+        finger().press(&mut t, LogicalPoint::new(10.0, 50.0));
+        finger().move_to(&mut t, LogicalPoint::new(50.0, 50.0));
+        finger().move_to(&mut t, LogicalPoint::new(60.0, 50.0));
+        finger().release(&mut t);
         let expected = if claim.is_some() { "pan" } else { "pager" };
         assert_eq!(calls.borrow().as_slice(), [expected], "{claim:?}");
     }
@@ -881,7 +881,7 @@ pub(crate) fn a_detector_in_a_composed_scope_preserves_double_tap_timing() {
         let taps = Arc::new(AtomicUsize::new(0));
         let doubles = Arc::new(AtomicUsize::new(0));
         let (tap, double_tap) = (Arc::clone(&taps), Arc::clone(&doubles));
-        let mut scoped = lay_out(
+        let mut t = mount(
             ComposedDetector {
                 detector: GestureDetector::new()
                     .on_tap(move |_| {
@@ -892,17 +892,17 @@ pub(crate) fn a_detector_in_a_composed_scope_preserves_double_tap_timing() {
                     })
                     .child(ColoredBox::new(Color::rgb(10, 20, 30))),
             },
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
-        scoped.dispatch_pointer_down(50.0, 50.0);
-        scoped.dispatch_pointer_up(50.0, 50.0);
-        scoped.pump_for(Duration::from_millis(50));
+        finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+        finger().release(&mut t);
+        t.pump_for(Duration::from_millis(50));
         assert_eq!(taps.load(Ordering::SeqCst), 0);
         if double {
-            scoped.dispatch_pointer_down(50.0, 50.0);
-            scoped.dispatch_pointer_up(50.0, 50.0);
+            finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+            finger().release(&mut t);
         }
-        scoped.pump_for(Duration::from_millis(400));
+        t.pump_for(Duration::from_millis(400));
         assert_eq!(taps.load(Ordering::SeqCst), usize::from(!double));
         assert_eq!(doubles.load(Ordering::SeqCst), usize::from(double));
     }
@@ -1040,11 +1040,7 @@ pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
 pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
     use std::{cell::Cell, rc::Rc};
 
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
-    };
-    use flui_interaction::{gesture::GestureSettings, ids::PointerId};
+    use flui_interaction::gesture::GestureSettings;
 
     for family in ["tap", "pan", "horizontal drag"] {
         for configured in [false, true] {
@@ -1080,20 +1076,14 @@ pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
             } else {
                 GestureSettings::default()
             };
-            let laid = lay_out(
+            let mut t = mount(
                 ConfiguredGesture { settings, detector },
-                tight(150.0, 100.0),
+                Size::new(150.0, 100.0),
             );
-            let pointer = PointerId::try_from(1_u64).expect("authored touch contact");
-            let start = Offset::new(40.0, 40.0);
-            let end = Offset::new(if family == "tap" { 70.0 } else { 52.0 }, 40.0);
-            for event in [
-                make_down_event_for_id(pointer, start, PointerKind::Touch).expect("finite Down"),
-                make_move_event_for_id(pointer, end, PointerKind::Touch).expect("finite Move"),
-                make_up_event_for_id(pointer, end, PointerKind::Touch).expect("finite Up"),
-            ] {
-                laid.dispatch_pointer_event(&event);
-            }
+            let end_x = if family == "tap" { 70.0 } else { 52.0 };
+            finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+            finger().move_to(&mut t, LogicalPoint::new(end_x, 40.0));
+            finger().release(&mut t);
             assert_eq!(
                 callbacks.get(),
                 usize::from(configured),
