@@ -6,11 +6,13 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use flui_animation::Vsync;
 use flui_foundation::geometry::Size;
 use flui_objects::{RenderParagraph, RenderSliverFloatingHeader};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{HeldPointer, Tester, find};
+use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
@@ -215,6 +217,7 @@ fn a_floating_header_snaps_open_when_a_scroll_ends_past_half() {
         .flatten()
         .expect("the child read its frame");
     assert_eq!((read.min_extent(), read.max_extent()), (0.0, HEADER));
+    let item = top_of(&mut t, "Item 5");
     release_at_rest(&mut t, &finger);
     t.pump_for(Duration::from_millis(150));
     let (paint, _) = header_state(&mut t);
@@ -229,6 +232,11 @@ fn a_floating_header_snaps_open_when_a_scroll_ends_past_half() {
         "the snap opened the header"
     );
     assert_eq!(controller.pixels(), 270.0, "a snap moves no content");
+    assert_eq!(
+        top_of(&mut t, "Item 5"),
+        item,
+        "the content keeps its place under the snap"
+    );
     t.finish();
 
     // A new drag stops a snap in flight where it is.
@@ -286,6 +294,35 @@ impl StatelessView for FrameReader {
         self.seen.borrow_mut().push(HeaderFrame::of(ctx));
         header_child()
     }
+}
+
+/// A header whose scroll view takes another controller, under another frame
+/// registry, follows both: a drag on the new position that lifts with most of
+/// the header shown starts its snap on the new registry.
+#[test]
+fn a_floating_header_follows_a_replaced_controller_and_frame_registry() {
+    let (first, second) = (Vsync::new(), Vsync::new());
+    let mounted = ScrollController::new();
+    let mut t = Tester::mount(VsyncScope::new(
+        first.clone(),
+        scroll_view(&mounted, SliverFloatingHeader::new(header_child())),
+    ));
+    let controller = ScrollController::new();
+    t.replace_root(VsyncScope::new(
+        second.clone(),
+        scroll_view(&controller, SliverFloatingHeader::new(header_child())),
+    ));
+    let finger = HeldPointer::touch();
+    hide_and_press(&mut t, &controller, &finger, 200.0);
+    drag_to(&mut t, &finger, 230.0);
+    assert_eq!(header_state(&mut t).0, 30.0, "premise: 30 of 50 shows");
+    release_at_rest(&mut t, &finger);
+    t.pump();
+    assert!(
+        second.has_running(),
+        "the snap runs on the registry the header is under now"
+    );
+    assert!(first.is_empty(), "the first registry holds nothing of it");
 }
 
 /// A bouncing scroll view pulled past its start moves a header at its own
@@ -377,6 +414,10 @@ fn a_floating_header_returns_on_a_scroll_of_its_nested_body() {
         "premise: the outer view does not move"
     );
     assert_eq!(header_state(&mut t).0, 0.0, "the header stays hidden");
+    assert!(
+        !controller.position().is_scrolling(),
+        "the outer view hears no scroll that left it nothing"
+    );
     release_at_rest(&mut t, &finger);
     t.settle();
 
