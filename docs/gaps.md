@@ -820,12 +820,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only CI's `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
 - The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf-gates` run on the branch.
 
-### A focusable varied-extent list reaches an unbuilt row at 50 px a row
+### A varied-extent sliver has no focusable form in a custom scroll view
 
-> **Environments:** all · **Who it hurts:** Apps with a focusable `ListView::varied_extent` whose rows average far from 50 px: Home, End and the page keys reach a row that is not built by jumping to the row's index times 50, so on a list of 60 px rows End lands near row 830 of 1,000 and the last row is neither built nor focused, although its offset is the sum of the delegate's answers · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+> **Environments:** all · **Who it hurts:** Apps that put a `SliverVariedExtentList` in a `CustomScrollView` and want it to be one Tab stop whose arrow keys move between rows: `FocusableSliver::new` does not take it, so its rows are separate Tab stops; a focusable `ListView::varied_extent` is the form that has them · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `ListFocusConfig` carries one `extent_estimate` (`crates/flui-widgets/src/scroll/list_focus.rs`), which `ListView::varied_extent` sets to 50 (`VARIED_EXTENT_ESTIMATE`, `crates/flui-widgets/src/scroll/list_view.rs`); `a_focusable_varied_extent_list_view_reaches_its_last_row` holds the rows of 50 it reaches. `ListView::builder` reaches a row through the estimate its caller passes, with the same limit for rows that differ from it.
-- The entry closes when a focusable list reaches a row through its sliver's offset index, with a row of another extent reached in that test.
+- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), implemented for `SliverList`, `SliverGrid` and `SliverFixedExtentList`; `SliverCarousel` is not in the set either. `RenderSliverVariedExtentList` already takes the pinned indices a focused row needs.
+- The entry closes when `IntoFocusableSliver` is implemented for `SliverVariedExtentList`, with a test that tabs into it in a `CustomScrollView` and reaches its last row.
 
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 

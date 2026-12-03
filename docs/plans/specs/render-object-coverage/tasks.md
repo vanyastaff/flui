@@ -449,8 +449,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **What:** W8 and the walk's half of "The offset index". `walk_virtualizer_band` takes a
   `BandExtents`; `MeasuredExtents` is today's rule and `RenderSliverList` passes it;
   `AuthoredExtents` asks, validates, stores and lays the child out tight at the stored
-  extent, and re-stores the first visible item each pass so the index holds the walk's
-  anchor. The list keeps `SliverParts` from its first version, with its pinned slots
+  extent, each answer charged to the item visible at the asking layout's scroll offset. The
+  list keeps `SliverParts` from its first version, with its pinned slots
   announced. `ItemExtentDelegate`, `ItemExtentDimensions`, `EAGER_EXTENT_LIMIT` with its perf
   scenario, `RenderSliverVariedExtentList` with `set_placement`; its `LazyMultiBoxRender`
   block, configuration and alias in a new file of `flui-view`; `SliverVariedExtentList` and
@@ -478,7 +478,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `…_restores_a_deep_offset_without_walking_from_zero`,
   `…_publishes_its_pinned_child_without_painting_it`,
   `…_keeps_the_visible_items_in_place_when_items_above_are_first_asked`), the shared row,
-  `harness_the_measured_list_lays_out_as_before_over_the_shared_walk`; the existing list,
+  `harness_sliver_list_records_each_child_at_its_own_extent`; the existing list,
   grid and fixed-extent rows unchanged; a widget test
   `a_varied_extent_list_view_scrolls_to_an_exact_offset`; the perf scenario held by
   `flui_testing::perf::Baselines`.
@@ -2224,29 +2224,37 @@ first child past the runs; a gap that keeps 0 as itself, which returns the same 
 Built: `walk_virtualizer_band` (`crates/flui-objects/src/sliver/virtualized_band.rs`) takes a
 `BandExtents`. `Measured`, which `RenderSliverList` passes, is the rule it had; `Authored` asks
 the delegate for an index the offset index holds no answer for, refuses an answer that is not
-finite or is negative, stores it with `set_measured`, lays the resident out tight on the main
-axis at the stored extent and, after the band, stores the first visible item again at its stored
-extent so the index holds the walk's anchor. Both lists read an item's extent back with
+finite or is negative, stores it with `set_measured` and lays the resident out tight on the main
+axis at the stored extent. Both lists read an item's extent back with
 `Virtualizer::extent_of` (`stored_extent`, which replaces `item_extent_from_virtualizer` and its
-difference of two offsets). A known count up to `EAGER_EXTENT_LIMIT` (10,000) asks every item
-not yet answered before the band is queried, against the index's anchor. An authored band spans
-at most `UNBOUNDED_SENTINEL_WINDOW` (1,000) items: its ceiling caps its far end, and the re-query
-stops widening when the covered range would pass the limit. An authored pass re-hints the
-unasked items with the band's mean only when it asked something.
+difference of two offsets). A count up to `EAGER_EXTENT_LIMIT` (10,000) asks every item not yet
+answered before the band is queried, against the first item visible at that layout's scroll
+offset, or with no anchor while the index holds no answer, so a list mounted at an offset lands
+there. An authored band spans at most `UNBOUNDED_SENTINEL_WINDOW` (1,000) items: `BandCut` keeps
+the first visible item with an extent and the thousand from it, in the first query and in each
+re-query, so a run of zero extents longer than the limit never takes the band from the visible
+rows after it. An authored pass re-hints the unasked items with the band's mean only when it
+asked something.
 `crates/flui-objects/src/sliver/item_extent.rs` holds `ItemExtentDelegate` (`extent`,
 `depends_on_dimensions`, `should_relayout`), `ItemExtentDimensions` (the viewport's main-axis
 extent and the cross-axis extent, no scroll offset) and `EAGER_EXTENT_LIMIT`.
 `RenderSliverVariedExtentList` (`sliver_varied_extent_list.rs`) keeps `SliverParts` with its
-pinned children announced and `set_placement`, and forgets every answer when a delegate of
+pinned children announced and `set_placement`, and marks its answers stale when a delegate of
 another type, or one whose `should_relayout` answers true, replaces its delegate, or when the
-dimensions change while the delegate reads them; the move that makes to the anchored item's
-offset is returned alone, as the correction of the next layout, before its walk asks again.
+dimensions change while the delegate reads them; `set_delegate` returns at once for the delegate
+it holds. The next layout finds the item visible at its own scroll offset, forgets the answers,
+asks every item again within the eager limit (`AuthoredExtents::ask_again`) and returns the move
+that made to that item's offset alone, as the correction of a pass that does nothing else, so a
+jump made in the same frame lands where it was aimed. `item_offset` gives a row's offset from the
+index.
 `crates/flui-view/src/element/sliver_varied_extent_list.rs` holds its `LazyMultiBoxRender`
 block, whose configuration is the shared delegate, and the alias `SliverVariedExtentList` with
 `new`; `crates/flui-widgets/src/scroll/sliver_varied_extent_list.rs` holds the view
 `SliverVariedExtentList` (`builder`, `semantics_label`); `ListView::varied_extent(item_count,
 extents, builder)` builds the alias through `configured`, the helper the measured builder now
-shares. The perf scenario `varied_extent_list_eager_layout`
+shares; a focusable one wraps its sliver in an `AnchoredSliver` and reaches an unbuilt row at the
+offset `item_offset` gives, past the slivers before it, falling back to 50 px a row only while the
+sliver is not laid out. The perf scenario `varied_extent_list_eager_layout`
 (`perf_a_varied_extent_list_asks_every_extent_in_one_layout`, `crates/flui-widgets/tests/perf.rs`)
 holds the frame after an invalidation of a 10,000-row list to 10,000 delegate calls and 18 rows
 built. The gallery page `sliver-varied-extent-list`
@@ -2267,58 +2275,72 @@ the index; the index and the answer go to a `tracing` error event
 the scenario holds work counts with `Baselines::hold`, not a measured window, so the limit is held
 by its calls and not by what they cost
 ([gaps](../../../gaps.md#the-varied-extent-lists-eager-limit-is-held-by-its-calls-not-by-its-time));
-a focusable `ListView::varied_extent` reaches an unbuilt row at 50 px a row, since the list's
-focus carries one estimate
-([gaps](../../../gaps.md#a-focusable-varied-extent-list-reaches-an-unbuilt-row-at-50-px-a-row)).
+`FocusableSliver` does not take a `SliverVariedExtentList`, so the sliver has no focusable form in
+a `CustomScrollView`
+([gaps](../../../gaps.md#a-varied-extent-sliver-has-no-focusable-form-in-a-custom-scroll-view)).
 
 Decisions the spec left open: `BandExtents` is a private enum of the two sources rather than a
 `MeasuredExtents` and an `AuthoredExtents` behind a trait, since the walk is its one caller and
 the measured source holds no state; `RenderSliverVariedExtentList::new(delegate, item_count)`,
 with the delegate as an `Rc<dyn ItemExtentDelegate>`, is the one constructor, since the lazy
 element hands the shared delegate on; the authored band is bounded by the thousand items an
-unbounded window takes, so rows so thin that a thousand do not cover the cache window leave the
-rest of it unbuilt; an invalidation's correction is returned in a pass of its own, before the
-walk asks again against the same anchor; a pinned item outside the band is not asked and is laid
+unbounded window takes from the first visible item with an extent, so rows so thin that a
+thousand do not cover the cache window leave the rest of it unbuilt; an invalidation's
+correction is computed at the scroll offset of the layout that forgets the answers and returned
+in a pass of its own, and every answer is charged to the item visible at the asking layout's
+scroll offset, so the walk no longer hands its anchor to the index (RC9's splice, which reads the
+stored anchor, adds that writer); a pinned item outside the band is not asked and is laid
 out at its stored extent, or its estimate when no layout asked it; an authored pass re-hints only
 when it asked, so a list scrolled back to rows it asked keeps its scroll extent, and an eager pass
 leaves its band's mean as the estimate of the items a larger count adds; an answer of -0.0 is
 accepted; a refused answer is the contract violation the pipeline poisons the list with, not an
 error the frame returns, since the pipeline classifies it as structural, serves the last
-committed geometry and keeps the frame; `ListView::varied_extent` reaches an unbuilt row in a
-focusable list at 50 px a row; the never-asks row records each index the delegate is asked for and
-asserts none at or past the count, where R5 names a delegate that panics there, whose panic the
-pipeline would contain as a poisoned list. Flutter's record is pinned as R5 lists it: #138912 by
+committed geometry and keeps the frame; the never-asks row records each index the delegate is
+asked for and asserts none at or past the count, where R5 names a delegate that panics there, and
+the panic row holds what the pipeline does with a panicking delegate: the list is poisoned, the
+answers before the panic are kept and the list recovers. Flutter's record is pinned as R5 lists it: #138912 by
 the never-asks and zero-extents rows, #144390 by the counting-delegate and budget rows, PR #192384
 by the exact-extent row, PR #131393 by the once-per-item contract the counting-delegate row holds.
 
 Tests. Harness (`crates/flui-objects/tests/harness/varied_extent.rs`, the family
-`family_varied_extent`): `harness_varied_extent_list_places_items_at_the_sum_of_their_extents`,
+`family_varied_extent`): `harness_varied_extent_list_places_items_at_the_sum_of_their_extents`
+(the four axis directions, and an answer read from the viewport's main-axis extent),
 `harness_varied_extent_list_gives_a_child_its_extent_whatever_the_child_wants`,
 `harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations` (a resize, a
-delegate that keeps the answers, one that replaces them, one of another type),
+delegate that keeps the answers, one that replaces them, one of another type, the delegate the
+list holds handed on again),
 `harness_varied_extent_list_asks_at_most_its_budget_in_one_layout`,
 `harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize`,
 `harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count` (and the count it holds
 is no change), `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent` (and a pinned
-item at its answer), `harness_varied_extent_list_refuses_a_non_finite_extent` (NaN, both
+item of this list and of `RenderSliverList` laid out and painted at its stored extent outside the
+band, as in it), `harness_varied_extent_list_refuses_a_non_finite_extent` (NaN, both
 infinities and -1, mounted and replacing a delegate, then lifted),
 `harness_varied_extent_list_of_zero_extents_builds_a_bounded_window` (exactly a thousand, in a
-viewport below and above the limit and in a shrink-wrapping one),
+viewport below and above the limit and in a shrink-wrapping one, and the visible rows after a run
+of 1,500 zero extents at the top and below such a run),
 `harness_varied_extent_list_with_an_endless_source_asks_only_its_window` (the band it retains,
 and answers that raise the estimate above the window),
-`harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero`,
+`harness_varied_extent_list_restores_a_deep_offset_without_walking_from_zero` (and a list whose
+delegate was replaced before its first layout),
 `harness_varied_extent_list_keeps_the_visible_items_in_place_when_items_above_are_first_asked`,
-`harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers`,
+`harness_varied_extent_list_estimates_unasked_items_at_the_mean_of_its_answers` (and after an
+invalidation that returned its correction alone),
 `harness_varied_extent_list_placement_slides_moved_children_into_place`,
-`harness_the_measured_list_lays_out_as_before_over_the_shared_walk`. In `shown.rs` the shared row
+`harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation` (a new delegate
+and a shrink below the eager limit, each in the frame of a jump to the top),
+`harness_varied_extent_list_recovers_from_a_delegate_that_panics`,
+`harness_varied_extent_list_asks_only_the_items_a_count_change_adds` (20 grown to 30, 20,000
+shrunk to 100), `harness_sliver_list_records_each_child_at_its_own_extent`. In `shown.rs` the shared row
 `harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints` and
 `harness_varied_extent_list_publishes_its_pinned_child_without_painting_it`; a row of
 `configuration.rs` with its `shown`, `exact` and `pending_correction` layout facts; the list,
 grid and fixed-extent rows unchanged. Widget tests (`crates/flui-widgets/tests/varied_extent_list.rs`,
 over the scenario tester): `a_varied_extent_list_view_scrolls_to_an_exact_offset`,
 `a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild` (its list node's name, and a
-delegate of another type on a rebuild), `a_sliver_varied_extent_list_of_unknown_count_finds_its_end`,
-`a_focusable_varied_extent_list_view_reaches_its_last_row`; the perf scenario above.
+delegate of another type on a rebuild), `a_sliver_varied_extent_list_of_unknown_count_finds_its_end`
+(every one of the 30 probed rows asked once), `a_focusable_varied_extent_list_view_reaches_its_last_row`
+(rows of 60 px); the perf scenario above.
 
 `cargo fmt --all`, `cargo clippy --locked -p flui-objects -p flui-view -p flui-widgets -p
 flui-gallery --all-targets -- -D warnings` and `cargo clippy --locked -p flui

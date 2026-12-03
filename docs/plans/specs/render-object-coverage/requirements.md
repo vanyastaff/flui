@@ -383,7 +383,7 @@ delegate over 100,000 items, scrolled),
 `harness_varied_extent_list_asks_at_most_its_budget_in_one_layout` (the first layout and a
 resize, below and above the eager limit),
 `harness_varied_extent_list_with_fixed_answers_asks_nothing_again_on_a_resize`,
-`harness_the_measured_list_lays_out_as_before_over_the_shared_walk`,
+`harness_sliver_list_records_each_child_at_its_own_extent`,
 `harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_count` (the delegate panics
 for such an index; the cache extent reaches past the last item),
 `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent` (an answer of 100.0 after

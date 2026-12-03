@@ -17,8 +17,9 @@ the held child attached but not laid out (ADR-0056). Its placed-generation stamp
 paint, hit testing and semantics all skip it. That is right for a half-typed row the user scrolled
 away from, and wrong for the row that has keyboard focus: a screen reader loses the focused node,
 focus geometry reads a rect from a pass that no longer holds, and the next arrow key has nothing to
-move from. The lazy multi-box slivers are `RenderSliverList`, `RenderSliverFixedExtentList`,
-`RenderSliverGrid` and `RenderSliverCarousel`, driven by `SliverAdaptorManager` in `flui-view`.
+move from. The lazy multi-box slivers are `RenderSliverList`, `RenderSliverVariedExtentList`,
+`RenderSliverFixedExtentList`, `RenderSliverGrid` and `RenderSliverCarousel`, driven by
+`SliverAdaptorManager` in `flui-view`.
 How does a lazy child stay measurable and announced outside the band without changing what the
 sliver paints, hits or reports as its extent?
 
@@ -70,7 +71,9 @@ same way.
 Each lazy sliver keeps a `PinnedChildren` (`crates/flui-objects/src/sliver/pinned.rs`). After the
 band, it lays out every attached child whose index is pinned and outside the band, under the
 band's child constraints, at the place the band would give it: the virtualizer's offset for that
-index in `RenderSliverList`, `index × item_extent` in `RenderSliverFixedExtentList`, the tile
+index in `RenderSliverList` and `RenderSliverVariedExtentList` (the varied-extent list lays it out
+at its stored extent, or at its estimate when it was never asked, since a pinned item is not asked
+for), `index × item_extent` in `RenderSliverFixedExtentList`, the tile
 layout's cell in `RenderSliverGrid`, and in `RenderSliverCarousel` the place where it rests on
 the large keyline (the keylines at the current offset park every item outside them at an edge,
 which is no place to reveal it from). The child gets a fresh placed-generation stamp, so semantics
@@ -111,17 +114,23 @@ The focus state lives in the row markers and a controller the list provides; it 
 - Bad, because a pinned row costs a layout per frame while it is pinned; one row per focusable
   list bounds it.
 - Bad, because the pinned child's offset in `RenderSliverList` is the virtualizer's estimate, not a
-  measurement; it is exact in the fixed-extent list and the grid.
+  measurement; in `RenderSliverVariedExtentList` it is exact once every item before it is asked,
+  which a count within its eager limit does in one layout, and an estimate otherwise; it is exact
+  in the fixed-extent list and the grid.
 - Neutral, because a pinned child outside the cache stays in the semantics tree only below a reveal
   ancestor (a scrollable answering `ScrollIntoView`), as any laid-out child past the cache does.
 
 ### Confirmation
 
 - `harness_lazy_slivers_keep_a_pinned_child_out_of_band` (`crates/flui-objects/tests/render_object_harness.rs`):
-  on all four slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
+  on all five slivers, under `Clip::HardEdge` and `Clip::None`, the pinned row is laid out at its
   place, announced, not painted, adds nothing to the sliver geometry, and leaves the tree when
   unpinned; it fails with the pinned slots shown instead of announced, or the pinned layout
   removed.
+- `harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent`
+  (`crates/flui-objects/tests/harness/varied_extent.rs`): a pinned item of
+  `RenderSliverVariedExtentList` and of `RenderSliverList` outside the band is laid out and painted
+  at its stored extent, exactly as in the band, after offsets that do not subtract back to it.
 - `a_pinned_row_stays_announced_until_its_pin_is_released` (`crates/flui-widgets/tests/lazy_list.rs`):
   a pinned `ListView` row keeps its state and its node while scrolled away, and is evicted on the
   frame after the pin drops, with no scroll; it fails without the watcher notification or without

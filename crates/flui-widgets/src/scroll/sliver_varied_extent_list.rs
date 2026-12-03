@@ -16,11 +16,12 @@ pub use flui_objects::{EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensi
 /// Every extent is known without building a child, so a list of up to
 /// [`EAGER_EXTENT_LIMIT`] items knows its scroll extent exactly from its first layout: a
 /// scrollbar's thumb does not move under the user and a jump to an offset lands where it was
-/// asked. Above the limit, or with a count only the builder knows, the list asks the items its
-/// window reaches and estimates the rest, and its scroll extent is provisional until every
-/// item has been asked. The delegate is asked at most once per item between two invalidations
-/// (see [`ItemExtentDelegate`]). Extents known only by laying a child out are
-/// [`SliverList`](crate::SliverList)'s.
+/// asked. A count only the builder knows ([`ItemCount::Unknown`]) is probed to a finite count
+/// when the list mounts, and that count follows the same rule. Above the limit, or for an
+/// endless builder, the list asks the items its window reaches and estimates the rest, and its
+/// scroll extent is provisional until every item has been asked. The delegate is asked at most
+/// once per item between two invalidations (see [`ItemExtentDelegate`]). Extents known only by
+/// laying a child out are [`SliverList`](crate::SliverList)'s.
 ///
 /// Backed by `RenderSliverVariedExtentList`. Lives inside a [`Viewport`](crate::Viewport).
 #[derive(Clone, StatelessView)]
@@ -35,7 +36,8 @@ pub struct SliverVariedExtentList {
 impl SliverVariedExtentList {
     /// A list of `item_count` children built on demand by `builder`, which answers `None` at
     /// the end of the data, each laid out at the extent `delegate` gives it. An
-    /// [`ItemCount::Unknown`] (or `usize::MAX`) is a count only the builder knows.
+    /// [`ItemCount::Unknown`] (or `usize::MAX`) is a count only the builder knows, probed when
+    /// the list mounts.
     pub fn builder<F>(
         item_count: impl Into<ItemCount>,
         delegate: impl ItemExtentDelegate,

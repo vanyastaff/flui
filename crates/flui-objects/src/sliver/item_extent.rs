@@ -14,10 +14,11 @@ use flui_rendering::constraints::SliverConstraints;
 
 /// The most delegate calls one layout of a varied-extent list makes to learn every extent.
 ///
-/// A list whose item count is known and at most this asks every item not yet answered in one
-/// layout, so its scroll extent is exact from that layout on. A list above it, or one whose
-/// count is unknown or endless, asks only the items its window reaches and estimates the rest,
-/// so its scroll extent is provisional until every item is asked.
+/// A list whose count is at most this asks every item not yet answered in one layout, so its
+/// scroll extent is exact from that layout on. A list above it, or one whose count is endless
+/// (`usize::MAX`, what a lazy element hands over for a builder its probe finds endless), asks
+/// only the items its window reaches and estimates the rest, so its scroll extent is provisional
+/// until every item is asked.
 ///
 /// The limit bounds what one layout costs after an invalidation too, a resize included: a
 /// delegate whose answers depend on the dimensions is asked again for every item on each

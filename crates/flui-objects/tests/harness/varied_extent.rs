@@ -582,18 +582,28 @@ fn pinned_at_its_stored_extent<T: PinnedIndices + 'static>(
     sliver: impl Fn() -> TreeNode,
 ) {
     let run = frame(cached(AxisDirection::TopToBottom, 0.0, 2_000.0, sliver()));
+    assert_eq!(
+        run.offset(run.id("item1")).dy,
+        1_000.1,
+        "{case}: precondition: item 1 placed in the band"
+    );
     let between = run.offset(run.id("item2")).dy - run.offset(run.id("item1")).dy;
     assert_ne!(
         between, 100.0,
         "{case}: precondition: item 1's offsets do not subtract back to its extent"
     );
 
-    let mut run = frame(cached(AxisDirection::BottomToTop, 500.0, 2_000.0, sliver()));
+    let mut run = frame(cached(AxisDirection::BottomToTop, 0.0, 2_000.0, sliver()));
     let list_id = run.id("list");
     run.update::<T>(list_id, |list| {
         let _impact = list.pin(&std::collections::BTreeSet::from([1]));
     });
-    run.pump();
+    scroll_to(&mut run, 500.0);
+    assert_eq!(
+        list_scroll_offset(&run),
+        500.0,
+        "{case}: precondition: scrolled to 500"
+    );
     let item = run.id("item1");
     let in_band = (run.offset(item), run.box_geometry(item));
     assert_eq!(in_band.1, Size::new(300.0, 100.0), "{case}: in the band");

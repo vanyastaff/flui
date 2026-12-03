@@ -7,8 +7,8 @@
 //! `RenderFittedBox`, `RenderAnimatedSize`, `RenderConstraintsTransformBox`,
 //! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
 //! children it lays out, whole or each under a clip of its own (`RenderSliverList`,
-//! `RenderSliverFixedExtentList`, `RenderSliverGrid`, `RenderSliverCarousel`,
-//! `RenderSliverResizingHeader`).
+//! `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`, `RenderSliverGrid`,
+//! `RenderSliverCarousel`, `RenderSliverResizingHeader`).
 //!
 //! # The overflow clip
 //!

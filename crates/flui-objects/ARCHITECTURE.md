@@ -827,11 +827,11 @@ constrained-parent producer and recovery after a finite parent update.
 
 ### Lazy slivers slide a moved child only across a roster change
 
-`RenderSliverList` and `RenderSliverGrid` take an optional `Placement`: one
-`PlacementSlot` per logical index, a clock the owning state binds and disposes
-(ADR-0013: the render object only restarts it and listens), its motion, and the
-owner's roster generation. After positioning, each pass compares every child's
-content position (main-axis layout offset, cross-axis offset) with the one its
+`RenderSliverList`, `RenderSliverVariedExtentList` and `RenderSliverGrid` take an
+optional `Placement`: one `PlacementSlot` per logical index, a clock the owning state
+binds and disposes (ADR-0013: the render object only restarts it and listens), its
+motion, and the owner's roster generation. After positioning, each pass compares every
+child's content position (main-axis layout offset, cross-axis offset) with the one its
 slot recorded in the previous pass, and on a move rebases every visible child's
 remaining displacement onto a restarted run. Content positions make the scroll
 offset cancel out; the displaced position goes through the sliver's own
@@ -846,8 +846,10 @@ an estimate correction under an unchanged generation places children at once.
 Displacements of the passes in between add up, so a child built mid-frame still
 shifts its followers once. `harness_sliver_list_placement_slides_moved_children_into_place`
 and `harness_sliver_grid_placement_slides_tiles_between_cells` pin both axes, the
-unchanged-placement no-op and the unarmed resize; the widgets row
-`an_item_entering_the_band_takes_its_place_without_sliding` pins the band rule
+unchanged-placement no-op and the unarmed resize;
+`harness_varied_extent_list_placement_slides_moved_children_into_place` pins the
+varied-extent list's slide and a push for a generation a pass with a request left armed;
+the widgets row `an_item_entering_the_band_takes_its_place_without_sliding` pins the band rule
 through a mounted list.
 
 An owner can push one item without a reorder: `PlacementSlot::displace` records a
@@ -873,7 +875,7 @@ walk differs between the two sources.
   its estimate in place, so the first visible item neither jumps when a child
   above it fails nor jumps back when it recovers (ADR-0054). Pinned by the three
   `harness_sliver_list_*` rows in `family_recovery` and
-  `harness_the_measured_list_lays_out_as_before_over_the_shared_walk`.
+  `harness_sliver_list_records_each_child_at_its_own_extent`.
 - **Authored** (`RenderSliverVariedExtentList`): an index the offset index holds
   no answer for is asked of the list's `ItemExtentDelegate` (`sliver/item_extent.rs`),
   the answer is refused unless it is finite and not negative, and it is stored
@@ -895,16 +897,23 @@ How much one layout asks depends on what the count is:
 
 | Count | A layout asks | Scroll extent |
 |-------|---------------|---------------|
-| Known, at most `EAGER_EXTENT_LIMIT` (10,000) | every index not yet answered, so all of them in the first layout and after an invalidation | exact from that layout on |
-| Known, above the limit | its window; the rest stay at the mean of the answers | estimated until every item is asked; a correction above the first visible item keeps it in place |
-| Unknown or endless (`usize::MAX`) | the same, in a window that spans at most a thousand items | estimated |
+| At most `EAGER_EXTENT_LIMIT` (10,000) | every index not yet answered, so all of them in the first layout and after an invalidation | exact from that layout on |
+| Above the limit | its window; the rest stay at the mean of the answers | estimated until every item is asked; a correction above the first visible item keeps it in place |
+| Endless (`usize::MAX`) | the same | estimated |
+
+The render object holds a count, never an unknown one: the lazy element probes an
+`ItemCount::Unknown` builder to a finite count at mount, which the first two rows
+take, and only a builder the probe finds endless hands over `usize::MAX`.
 
 `EAGER_EXTENT_LIMIT` is a budget of delegate calls in one layout, held by the
 `flui-widgets` perf scenario `varied_extent_list_eager_layout`; it is not
 `MAX_UNBOUNDED_WINDOW_CHILDREN`, which bounds a window whose end is unbounded. An
 authored band spans at most `UNBOUNDED_SENTINEL_WINDOW` items: an authored
 extent is known before its child is built, so a run of zero extents would
-otherwise cover every item without covering the viewport.
+otherwise cover every item without covering the viewport. The band keeps the
+first visible item with an extent and the thousand from it, so a run of zero
+extents longer than the limit never takes the band from the visible rows after
+it; what the limit cuts is the rest of the cache window.
 
 The list owns its `Virtualizer`, and each writer of it has one rule:
 
@@ -913,16 +922,24 @@ The list owns its `Virtualizer`, and each writer of it has one rule:
   builder answers `ChildLayout::NoChild` truncates the count there, and the
   count the element reports next is the truth;
 - an answer is stored the first time the walk or the eager pass reaches its
-  index, against the walk's anchor;
-- the first visible item is stored again each pass at its stored extent, which
-  changes no extent and hands the walk's anchor to the index;
+  index, against the first item visible at that layout's scroll offset; an
+  index that holds no answer yet has shown nothing at its estimates, so its
+  first eager pass keeps the scroll offset instead;
 - the adaptive estimate re-hints only the items not yet asked, in a pass that
-  asked something;
+  asked something, and an invalidation that asks every item again sets it to
+  the mean of the answers;
 - an invalidation (a delegate of another type or whose `should_relayout`
   answers true, or new dimensions while `depends_on_dimensions` answers true)
-  is `invalidate_from(0)`; the move it makes to the anchored item's offset is
-  returned alone as the correction of a pass that does nothing else, before the
-  next walk queries, so the first visible item keeps its place across a resize.
+  marks the answers stale. The next layout finds the item visible at its own
+  scroll offset, calls `invalidate_from(0)`, asks every item again when the
+  count is within the eager limit, and returns the move this made to that
+  item's offset alone, as the correction of a pass that does nothing else. The
+  item the viewport shows keeps its place across a resize, and a jump made in
+  the same frame is charged to the item at the jump's offset, never to one an
+  earlier layout showed.
+
+A delegate the list holds already, handed on through the shared `Rc`, is no
+change and is not asked `should_relayout`.
 
 The rows of `tests/harness/varied_extent.rs` (`family_varied_extent`) pin both
 tables. The fixed-extent list, the grid and the carousel record no extents, so

@@ -372,8 +372,9 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   the walk's `set_count` at the start of a pass repeats it. An index whose builder answers
   `ChildLayout::NoChild` ends the list there, as it does for `SliverList`: the count the
   element reports next is the truth. The adaptive default estimate applies only to items
-  not yet asked. The source re-stores the first visible item each pass, which hands the
-  walk's anchor to the index and changes no extent.
+  not yet asked. Each answer and each invalidation's correction is charged to the item
+  visible at the scroll offset of the layout that asks, never to an anchor an earlier layout
+  stored, so a jump made in the frame of an invalidation lands where it was aimed.
 - **Readers.** The list is born on `SliverParts`: its band children are parts and its
   ADR-0265 pinned slots are announced. It has no `is_pinned_slot` call to remove.
 - **The count, and how much one layout asks.** `LazyMultiBoxRender::create` takes a `usize`,
@@ -383,7 +384,7 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
   |-------|---------------|---------------|
   | Known, at most `EAGER_EXTENT_LIMIT` | Every index not yet answered, so all of them in the first layout and after an invalidation | `Extent::Exact` from that layout on |
   | Known, above the limit | Its window; the rest are estimated at the mean of the answers | `Extent::Estimated` until all are asked; an anchor correction keeps the visible items in place |
-  | Unknown or endless | The same, and the window is bounded | Estimated |
+  | Endless (`usize::MAX`) | The same, and the window is bounded | Estimated |
 
   `EAGER_EXTENT_LIMIT` *(proposed, in `item_extent.rs`)* is a budget of delegate calls in one
   layout. It is a constant of this list, set by a perf scenario held by
