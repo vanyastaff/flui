@@ -2482,11 +2482,11 @@ start, and both at their start, where the outer view hears no scroll); the unit 
 Checks, plain cargo with `--locked`, one at a time: `cargo fmt --all`; `cargo clippy --locked
 --all-targets -- -D warnings` for `-p flui-objects`, `-p flui-widgets` and `-p flui-gallery`, and
 `cargo clippy --locked -p flui --no-default-features --test facade_it -- -D warnings`, all clean;
-`cargo test --locked --no-fail-fast -p flui-objects`: lib 16, `render_object_harness` 57 (1
+`cargo test --locked --no-fail-fast -p flui-objects`: lib 16, `render_object_harness` 58 (1
 ignored, as on `main`), doc 19 and 2 compile-fail, all passed; `cargo test --locked --no-fail-fast -p
 flui-widgets`: lib 35, `image` 2, `nested_scroll_ui` 1, `perf` 26, `routable_ui` 1, `widgets_it`
-281, doc 73 (27 ignored) and 3 compile-fail (1 ignored), all passed; `cargo test --locked -p flui-gallery`:
-`gallery_it` 14 passed; `bash tools/prose-check.sh` against the merge base with `main` (a52a33dd)
+284, doc 73 (27 ignored) and 3 compile-fail (1 ignored), all passed; `cargo test --locked -p flui-gallery`:
+`gallery_it` 16 passed, after the merge of `main` at 8eaf500a; `bash tools/prose-check.sh origin/main`
 prints nothing.
 
 Mutation, by hand (cargo-gamma is not installed here), each mutant built and run alone. In
