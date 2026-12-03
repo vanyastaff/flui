@@ -1991,6 +1991,26 @@ pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
         let steps = [
             (0.0, Idle, 0.0, 50.0, 50.0, 0.0, 50.0, "at rest"),
             (
+                30.0,
+                Reverse,
+                30.0,
+                20.0,
+                20.0,
+                -30.0,
+                20.0,
+                "leaves with the content",
+            ),
+            (
+                20.0,
+                Idle,
+                20.0,
+                30.0,
+                30.0,
+                -20.0,
+                30.0,
+                "at its place, not a reveal: the real offset holds it",
+            ),
+            (
                 20.0,
                 Reverse,
                 20.0,
@@ -2052,6 +2072,12 @@ pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
             if paint > 0.0 {
                 assert_eq!(leading_edge(&run, axis, child, 50.0), child_at, "{case}");
                 assert!(hits(&run, "child", at(axis, paint - 1.0, 10.0)), "{case}");
+            } else {
+                assert_eq!(
+                    leading_edge(&run, axis, child, 50.0),
+                    -50.0,
+                    "{case}: a hidden child ends at the paint origin"
+                );
             }
             assert!(!hits(&run, "child", at(axis, paint + 1.0, 10.0)), "{case}");
             assert!(hits(&run, "after", at(axis, paint + 1.0, 10.0)), "{case}");
@@ -2081,6 +2107,14 @@ pub(super) fn harness_floating_header_returns_by_the_distance_scrolled_back() {
             assert_eq!(unchanged, RenderUpdateImpact::NONE, "{axis:?}");
         });
         run.pump();
+        let configured = seam::configuration(run.owner());
+        assert!(
+            configured.lines().map(str::trim_start).any(|line| {
+                line.starts_with("RenderSliverFloatingHeader ")
+                    && line.contains(r#"snap_mode="scroll""#)
+            }),
+            "{axis:?}: {configured}"
+        );
         let geometry = run.sliver_geometry(run.id("header"));
         assert_eq!(
             (geometry.paint_extent, geometry.layout_extent),
@@ -2199,6 +2233,22 @@ pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() 
                     assert!(!hits(&run, "after", at(axis, MAIN - 1.0, 10.0)), "{case}");
                 }
             }
+            // At its place, under no overlap, a child longer than the room
+            // takes only the room of the layout too.
+            user_scroll_to(&mut run, 0.0, Forward);
+            let case = format!("{axis:?} over {child_main} at rest");
+            let geometry = run.sliver_geometry(run.id("header"));
+            assert_eq!(geometry.validation_error(), None, "{case}");
+            let paint = child_main.min(room);
+            assert_eq!(
+                (
+                    geometry.paint_origin,
+                    geometry.paint_extent,
+                    geometry.layout_extent
+                ),
+                (0.0, paint, paint),
+                "{case}"
+            );
         }
     }
 }
@@ -2209,8 +2259,9 @@ pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() 
 /// does not snap; a stop halts a snap in flight; a command is applied once
 /// per epoch; a real scroll after a snap moves the header from where the
 /// snap left it. A header with no controller or no snap configuration does
-/// not snap. The layout subscription follows a replaced, withdrawn or
-/// detached controller.
+/// not snap. The layout subscription follows a replaced or withdrawn
+/// controller, and a removed header hears none. A settle keeps the direction
+/// of the scroll that ended, so a wheel scroll back after it reveals.
 pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     use ScrollDirection::{Forward, Idle, Reverse};
     use flui_animation::__runtime::VsyncDriver;
@@ -2284,6 +2335,17 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         10.0,
         "the scroll is not pulled back"
     );
+    user_scroll_to(&mut run, 290.0, Reverse);
+    assert_eq!(effective_of(&mut run), 20.0, "nor is the next one");
+    // 30 of 50 shows again, and the applied epoch still starts nothing.
+    settle(&mut run, 1, SnapAction::Settle(Forward));
+    tick(&mut run, 0);
+    tick(&mut run, 116);
+    assert_eq!(
+        effective_of(&mut run),
+        20.0,
+        "an applied epoch is refused while the header is partly shown"
+    );
 
     // 20 of 50 shows: the header snaps hidden, whatever the direction.
     let snap = controller();
@@ -2300,6 +2362,11 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     assert_eq!(effective_of(&mut run), 40.0, "stopped");
     settle(&mut run, 3, SnapAction::Settle(Idle));
     tick(&mut run, 0);
+    assert_eq!(
+        effective_of(&mut run),
+        40.0,
+        "the next snap starts where the stop left the header"
+    );
     tick(&mut run, 100);
     tick(&mut run, 16);
     assert_eq!(
@@ -2326,7 +2393,7 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     // No snap: shown whole, hidden, at its own place, without a
     // configuration, without a controller.
     let returned: &[(f64, ScrollDirection)] = &[(300.0, Reverse), (270.0, Forward)];
-    let unsnapped: [(&str, &[(f64, ScrollDirection)], bool, bool); 5] = [
+    let unsnapped: [(&str, &[(f64, ScrollDirection)], bool, bool); 6] = [
         (
             "shown whole",
             &[(300.0, Reverse), (150.0, Forward)],
@@ -2334,7 +2401,18 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
             true,
         ),
         ("hidden", &[(300.0, Reverse)], true, true),
-        ("at its place", &[(30.0, Reverse)], true, true),
+        (
+            "at its place, more than half shown",
+            &[(10.0, Reverse)],
+            true,
+            true,
+        ),
+        (
+            "at its place, less than half shown",
+            &[(30.0, Reverse)],
+            true,
+            true,
+        ),
         ("no configuration", returned, false, true),
         ("no controller", returned, true, false),
     ];
@@ -2353,14 +2431,26 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         let before = effective_of(&mut run);
         settle(&mut run, 1, SnapAction::Settle(Forward));
         tick(&mut run, 0);
+        assert!(!snap.controller().is_animating(), "{case}: no snap starts");
         tick(&mut run, 116);
         assert_eq!(effective_of(&mut run), before, "{case}: no snap");
-        assert!(!snap.controller().is_animating(), "{case}");
     }
+
+    // A settle keeps the direction of the scroll that ended, so a wheel
+    // scroll toward the start, which names no direction, still reveals.
+    let mut run = mount(None);
+    user_scroll_to(&mut run, 300.0, Reverse);
+    settle(&mut run, 1, SnapAction::Settle(Forward));
+    user_scroll_to(&mut run, 280.0, Idle);
+    assert_eq!(
+        effective_of(&mut run),
+        30.0,
+        "the header returns by 20 after a settle of a startward scroll"
+    );
 
     // The layout subscription follows the controller: a replaced one asks
     // for no layout, the replacement does, a withdrawn one stops, and a
-    // detached header hears none.
+    // removed header hears none.
     let old = controller();
     let new = controller();
     let mut run = mount(Some(old.controller().clone()));
@@ -2411,6 +2501,6 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     assert_eq!(
         run.owner_mut().drain_pending_dirty(),
         0,
-        "detach closes the subscription"
+        "a removed header asks for no layout"
     );
 }

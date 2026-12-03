@@ -3,6 +3,7 @@
 //! its state binds to the window's frames when it is created, and hears a
 //! scroll a nested scrollable hands to its scroll view.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use flui_foundation::geometry::Size;
@@ -13,8 +14,9 @@ use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::prelude::*;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
-    CustomScrollView, FloatingHeaderSnapMode, HeaderFrame, HeaderLayout, ListView,
-    ScrollController, ScrollView, SizedBox, SliverFloatingHeader, SliverToBoxAdapter, Text,
+    BouncingScrollPhysics, CustomScrollView, FloatingHeaderSnapMode, HeaderFrame, HeaderLayout,
+    ListView, ScrollController, ScrollView, SizedBox, SliverFloatingHeader, SliverToBoxAdapter,
+    Text,
 };
 
 /// The window the scroll views fill.
@@ -284,6 +286,35 @@ impl StatelessView for FrameReader {
         self.seen.borrow_mut().push(HeaderFrame::of(ctx));
         header_child()
     }
+}
+
+/// A bouncing scroll view pulled past its start moves a header at its own
+/// place down with the content, as the items after it move.
+#[test]
+fn a_floating_header_moves_with_the_content_pulled_past_the_start() {
+    let controller = ScrollController::new();
+    let mut slivers = vec![
+        SliverFloatingHeader::new(header_child())
+            .into_view()
+            .boxed(),
+    ];
+    slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
+    let mut t = Tester::mount(
+        Constrain::tight(WINDOW).child(
+            CustomScrollView::new(slivers)
+                .controller(controller.clone())
+                .physics(Rc::new(BouncingScrollPhysics::new())),
+        ),
+    );
+    controller.place_for_test(-30.0);
+    t.pump();
+    assert_eq!(controller.pixels(), -30.0, "premise: past the start");
+    assert_eq!(
+        top_of(&mut t, "Header"),
+        30.0,
+        "the header moves down by 30"
+    );
+    assert_eq!(top_of(&mut t, "Item 0"), 30.0 + HEADER);
 }
 
 /// A header over a box that holds a scrollable list: deep in the content,
