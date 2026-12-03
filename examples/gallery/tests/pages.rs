@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
 use flui::prelude::*;
-use flui::widgets::AnimatedOpacity;
 use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
 use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
+use flui::widgets::AnimatedOpacity;
 use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
 
