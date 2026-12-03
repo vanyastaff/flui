@@ -1,5 +1,6 @@
 mod carousel;
 mod child_sized_header;
+mod floating_header_state;
 mod max_paint_rect;
 pub(crate) mod pass_through;
 mod pinned;
@@ -31,9 +32,10 @@ pub use carousel::{
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
 };
 pub use child_sized_header::{
-    HeaderFrameRecord, HeaderLayout, HeaderPrototypes, RenderPinnedHeaderSliver,
-    RenderSliverResizingHeader,
+    FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
+    RenderPinnedHeaderSliver, RenderSliverFloatingHeader, RenderSliverResizingHeader,
 };
+pub use floating_header_state::{FloatingHeaderSnapConfiguration, SnapAction, SnapCommand};
 pub use placement::{Placement, PlacementSlot};
 pub use sliver_animated_opacity::*;
 pub use sliver_clip::{
@@ -57,11 +59,10 @@ pub use sliver_offstage::*;
 pub use sliver_opacity::*;
 pub use sliver_padding::*;
 pub use sliver_persistent_header::{
-    FloatingHeaderMode, FloatingHeaderSnapConfiguration, FloatingMode, FloatingPinnedMode,
-    OverScrollHeaderStretchConfiguration, RenderSliverFloatingHeaderBase,
-    RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
-    RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader, SnapAction,
-    SnapCommand, StretchTrigger,
+    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, OverScrollHeaderStretchConfiguration,
+    RenderSliverFloatingHeaderBase, RenderSliverFloatingPersistentHeader,
+    RenderSliverFloatingPinnedPersistentHeader, RenderSliverPinnedPersistentHeader,
+    RenderSliverScrollingPersistentHeader, StretchTrigger,
 };
 pub use sliver_semantics::RenderSliverSemanticsAnnotations;
 pub use sliver_to_box_adapter::*;

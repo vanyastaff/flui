@@ -18,8 +18,9 @@ use flui_view::prelude::*;
 use flui_view::{InheritedView, impl_inherited_view};
 
 /// What the nearest enclosing child-sized header ([`PinnedHeaderSliver`],
-/// [`SliverResizingHeader`]) decided at its last layout: its minimum and
-/// maximum extent and whether content is scrolled under it.
+/// [`SliverResizingHeader`], [`SliverFloatingHeader`]) decided at its last
+/// layout: its minimum and maximum extent and whether content is scrolled
+/// under it.
 ///
 /// The current extent is not here: it is the child's own constraint, which
 /// a `LayoutBuilder` reads in the same frame. This value reaches the child
@@ -27,6 +28,7 @@ use flui_view::{InheritedView, impl_inherited_view};
 ///
 /// [`PinnedHeaderSliver`]: crate::PinnedHeaderSliver
 /// [`SliverResizingHeader`]: crate::SliverResizingHeader
+/// [`SliverFloatingHeader`]: crate::SliverFloatingHeader
 #[derive(Clone)]
 pub struct HeaderFrame {
     layout: Option<HeaderLayout>,

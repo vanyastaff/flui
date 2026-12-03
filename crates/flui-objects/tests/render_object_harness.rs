@@ -120,6 +120,7 @@
 //! | `RenderSliverFloatingPinnedPersistentHeader` | `harness_sliver_persistent_header_floating_pinned_*` | yes | — | — | — | state machine |
 //! | `RenderPinnedHeaderSliver` | `harness_pinned_header_*`, `harness_child_sized_header_*`, `harness_a_header_frame_*`, group rows | yes | yes | yes | no | header frame, groups |
 //! | `RenderSliverResizingHeader` | `harness_resizing_header_*`, `harness_child_sized_header_*`, `harness_pinned_header_taller_than_the_viewport_stays_finite`, group rows | yes | yes | yes | yes | prototypes, header frame, shown record, groups |
+//! | `RenderSliverFloatingHeader` | `harness_floating_header_*`, `harness_child_sized_header_*` | yes | yes | no | yes | floating state, snap, header frame |
 //!
 //! [`catalog_covers_every_render_object_name`] guards the catalog: every type
 //! of `RENDER_OBJECT_TYPES` must appear, as a whole identifier in code (not in
@@ -361,6 +362,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverFloatingPinnedPersistentHeader",
     "RenderPinnedHeaderSliver",
     "RenderSliverResizingHeader",
+    "RenderSliverFloatingHeader",
 ];
 
 fn loose(max: f64) -> BoxConstraints {
@@ -16372,6 +16374,18 @@ fn family_child_sized_header() {
             (
                 "a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver",
                 child_sized_header::harness_a_pinned_header_in_a_cross_axis_group_sits_below_a_preceding_pinned_sliver,
+            ),
+            (
+                "floating_header_returns_by_the_distance_scrolled_back",
+                child_sized_header::harness_floating_header_returns_by_the_distance_scrolled_back,
+            ),
+            (
+                "floating_header_returns_under_a_preceding_pinned_sliver",
+                child_sized_header::harness_floating_header_returns_under_a_preceding_pinned_sliver,
+            ),
+            (
+                "floating_header_snaps_open_when_released_past_half",
+                child_sized_header::harness_floating_header_snaps_open_when_released_past_half,
             ),
         ],
     );
