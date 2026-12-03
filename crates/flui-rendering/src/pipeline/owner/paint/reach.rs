@@ -413,9 +413,22 @@ mod tests {
             EDGE.under(&Matrix4::scaling(1.0, 0.5_f64.cos(), 1.0)),
             "a turn out of the plane without perspective shrinks one axis",
         );
-        let mut perspective = Matrix4::scaling(1.0, 1.0, 1.0);
-        perspective.m[3] = 0.001;
-        assert_eq!(EDGE.under(&perspective), Edge::UNMEASURED);
+        for (cell, value) in [(3, 0.001), (7, 0.001), (15, 2.0)] {
+            let mut perspective = Matrix4::scaling(1.0, 1.0, 1.0);
+            perspective.m[cell] = value;
+            assert_eq!(
+                EDGE.under(&perspective),
+                Edge::UNMEASURED,
+                "cell {cell} is not an affine map's"
+            );
+        }
+        for scale in [f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                EDGE.under(&Matrix4::scaling(scale, scale, 1.0)),
+                Edge::UNMEASURED,
+                "a scale of {scale}"
+            );
+        }
         // Nothing with ink is hidden where no measure holds.
         let far = Reach::Within(rect(0.0, 1e6, 10.0, 1e6 + 10.0));
         let clip = Cull::Open.clipped_to(rect(0.0, 0.0, 10.0, 10.0));
@@ -542,6 +555,24 @@ mod tests {
             .clipped_to(rect(0.0, 11.5, 10.0, 20.0));
         assert_eq!(near, Cull::Shut(1.5));
         assert!(cache.hidden(child, Offset::ZERO, near, EDGE).is_none());
+        // The distance is the one along the axis the clips are farthest apart on,
+        // whichever of the two is nearer the origin.
+        let left = rect(0.0, 0.0, 10.0, 10.0);
+        for (other, apart) in [
+            (rect(13.0, 0.0, 20.0, 10.0), 3.0),
+            (rect(0.0, 14.0, 10.0, 20.0), 4.0),
+            (rect(13.0, 15.0, 20.0, 20.0), 5.0),
+        ] {
+            for (first, second) in [(left, other), (other, left)] {
+                assert_eq!(
+                    Cull::Open.clipped_to(first).clipped_to(second),
+                    Cull::Shut(apart),
+                    "{first:?} then {second:?}"
+                );
+            }
+        }
+        // A third clip leaves clips that are apart as far apart.
+        assert_eq!(cull.clipped_to(left), cull);
     }
 
     #[test]
