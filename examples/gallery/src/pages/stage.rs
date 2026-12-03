@@ -1,6 +1,9 @@
 //! The boxes the stories lay out: a story about layout shows where a box of a
 //! known size ends up inside an area of a known size.
 
+use flui::geometry::{Point, Radius, Size};
+use flui::painting::paint::Path;
+use flui::painting::styling::{BorderRadius, BorderRadiusExt};
 use flui::prelude::*;
 
 use super::swatch;
@@ -37,6 +40,116 @@ pub(crate) fn marked(width: f64, height: f64) -> BoxedView {
     ))
     .boxed()
 }
+
+/// A box 96 by 64 at the left of the page with `child` filling it, and room around it for
+/// what `child` paints outside.
+pub(crate) fn window(child: impl IntoView) -> BoxedView {
+    Padding::all(24.0)
+        .child(left(SizedBox::new(96.0, 64.0).child(child)))
+        .boxed()
+}
+
+/// A box 144 by 96 of the subject's color around one 72 by 40 of the other color, centered
+/// on whatever box it is put in: in a [`window`] 24 of it lies outside on the left and on the
+/// right, and 16 above and below.
+pub(crate) fn spilling() -> BoxedView {
+    OverflowBox::new()
+        .max_width(144.0)
+        .max_height(96.0)
+        .child(
+            ColoredBox::new(swatch::SUBJECT).child(Center::new().child(tile(
+                swatch::OTHER,
+                72.0,
+                40.0,
+            ))),
+        )
+        .boxed()
+}
+
+/// Every clip behavior.
+pub(crate) const CLIPS: [(&str, Clip); 4] = [
+    ("Clip::None", Clip::None),
+    ("Clip::HardEdge", Clip::HardEdge),
+    ("Clip::AntiAlias", Clip::AntiAlias),
+    ("Clip::AntiAliasWithSaveLayer", Clip::AntiAliasWithSaveLayer),
+];
+
+/// A triangle with its base on the bottom edge of a box of `size` and its apex at the middle
+/// of the top edge.
+pub(crate) fn triangle(size: Size) -> Path {
+    Path::polygon(&[
+        Point::new(size.width / 2.0, 0.0),
+        Point::new(size.width, size.height),
+        Point::new(0.0, size.height),
+    ])
+}
+
+/// Radii as code writes them.
+pub(crate) type Radii = fn() -> BorderRadius;
+
+/// A circular corner of 24.
+fn round() -> Radius<f64> {
+    Radius::circular(24.0)
+}
+
+/// A corner 40 wide and 12 tall.
+fn flat() -> Radius<f64> {
+    Radius::elliptical(40.0, 12.0)
+}
+
+/// Every constructor of a border radius.
+pub(crate) const RADII: [(&str, Radii); 13] = [
+    ("BorderRadius::circular(24.0)", || {
+        BorderRadius::circular(24.0)
+    }),
+    ("BorderRadius::elliptical(40.0, 12.0)", || {
+        BorderRadius::elliptical(40.0, 12.0)
+    }),
+    ("BorderRadius::all(elliptical(40.0, 12.0))", || {
+        BorderRadius::all(flat())
+    }),
+    (
+        "BorderRadius::only(24, 0, 40 by 12, 0), clockwise from the top left",
+        || {
+            BorderRadius::only(
+                round(),
+                Radius::circular(0.0),
+                flat(),
+                Radius::circular(0.0),
+            )
+        },
+    ),
+    ("BorderRadius::top_left_only(circular(24.0))", || {
+        BorderRadius::top_left_only(round())
+    }),
+    ("BorderRadius::top_right_only(circular(24.0))", || {
+        BorderRadius::top_right_only(round())
+    }),
+    ("BorderRadius::bottom_left_only(circular(24.0))", || {
+        BorderRadius::bottom_left_only(round())
+    }),
+    ("BorderRadius::bottom_right_only(circular(24.0))", || {
+        BorderRadius::bottom_right_only(round())
+    }),
+    (
+        "BorderRadius::vertical(circular(24.0), elliptical(40.0, 12.0))",
+        || BorderRadius::vertical(round(), flat()),
+    ),
+    (
+        "BorderRadius::horizontal(circular(24.0), elliptical(40.0, 12.0))",
+        || BorderRadius::horizontal(round(), flat()),
+    ),
+    ("BorderRadius::top(circular(24.0))", || {
+        BorderRadius::top(round())
+    }),
+    ("BorderRadius::bottom(circular(24.0))", || {
+        BorderRadius::bottom(round())
+    }),
+    (
+        "BorderRadius::pill(), clamped to the box",
+        BorderRadius::pill,
+    ),
+];
 
 /// The nine alignments of a box's corners, edges and center.
 pub(crate) const ALIGNMENTS: [(&str, Alignment); 9] = [
