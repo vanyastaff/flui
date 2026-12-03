@@ -273,29 +273,39 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   children from paint, hits and semantics, and writes the count to a `ToolbarItemsSplit` the
   widget reads after the frame. Its documentation says a `RenderWrap` cannot do this.
 - **Shape.**
-  - The run rule moves to `layout/leading_run.rs` *(proposed, private)*: given the children's
+  - The run rule moves to `layout/leading_run.rs` *(private)*: given the children's
     main-axis sizes, the spacing, the available extent and a reserve, the number that fit.
     `RenderToolbarItems` calls it and its rows stay green.
   - `RenderWrap` gains `max_runs: Option<NonZeroUsize>` and `indicator: bool` (the last child
     is the indicator, the toolbar's convention). With both set and children left over, the
-    last allowed run is split by the rule with the indicator's main-axis size as the reserve,
-    and the indicator is placed after it.
-  - The hidden children and, when everything fits, the indicator have no part in the wrap's
-    `SliverParts`.
-  - Each layout writes a `WrapSplit` *(proposed: shown, hidden)*, the form of
-    `ToolbarItemsSplit`.
+    last allowed run is split by the rule with the reserve held for the indicator, and the
+    indicator is placed after it.
+  - What a layout shows (the leading children and the indicator) is the wrap's own record,
+    cleared when a layout starts and written once the walk accepts its size, which paint, hit
+    testing and the semantics visit read; `SliverParts` is a sliver's record. The hidden
+    children and, when everything fits, the indicator are not in it.
+  - Each layout whose runs read no stand-in writes a `WrapSplit` (the shown count and the
+    hidden count), the form of `ToolbarItemsSplit`, before it writes any other record, so a
+    wake that panics leaves the wrap as the layout began it. The runs read the children up to
+    the first one past the last run kept and the indicator, laid out right after that child,
+    so a hidden child after them that stays poisoned holds nothing back.
 - **Who relabels the indicator.** A value written in layout wakes nobody:
   `ToolbarItemsSplit` is an `Rc<Cell<..>>` with no notifier, and the toolbar's widget
   rebuilds only when its controller does. `Wrap` with an indicator is therefore stateful. Its
-  state owns the `WrapSplit` and installs a wake on it; the wrap calls the wake when the
-  hidden count a layout commits differs from the last
+  state owns the `WrapSplit` and installs a wake on it; the split runs the wake when either
+  count a layout commits differs from the last
   ([design.md](design.md), "A value a frame decided reaches a widget on a change"), and the
-  next frame builds the indicator with the new count. A layout that changes nothing wakes
-  nobody, and a `Wrap` without an indicator stays stateless and has no wake.
+  next frame builds the indicator with the new count. The shown count is in the change because
+  the rebuild also keeps each hidden child out of focus and stops its tickers, which follows
+  the shown count where the hidden count stays (a child removed among the shown ones). A
+  layout that changes nothing wakes nobody, and a `Wrap` without an indicator stays stateless
+  and has no wake.
 - **The loop, and the rule that ends it.** The indicator's label depends on the hidden count,
   and the count depends on the indicator's size. `RenderWrap` holds a reserve and the key it
-  was taken under: the constraints, the wrap's configuration, and the main-axis sizes of the
-  children before the indicator, in order. The indicator's own size is not in the key. While
+  was taken under: the constraints, the direction, the spacing, `max_runs`, the number of
+  children and the main-axis sizes of the children the runs read, in order, up to the first one
+  past the runs kept. The indicator's own size is not in the key, and a layout whose runs leave
+  nothing out keeps no reserve. While
   the key is unchanged the reserve is the wider of the indicator now and the stored reserve,
   so a relabel can only widen it; when the key changes the reserve starts again from the
   indicator's size. A wider reserve hides the same number of children or more, so under one
@@ -306,6 +316,16 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   while it settles and never wrong about a split that has settled. The split is stable at
   the price of a little room, as the toolbar's is, which holds back "the wider of the button
   now and the button of the last collapsed layout".
+  An indicator replaced rather than relabelled breaks the premise that its size follows the
+  count, so the widget tells the wrap the count it built the indicator with, and the wrap keeps
+  the indicator's size last measured for each count and holds the widest of the indicator now
+  and the other counts' sizes: a replaced indicator gives up the old one's room as each count
+  is measured again. Zero, the count the indicator is built with before the first layout,
+  keeps no size, so a label that narrows as more is hidden ("99+") may step back once to the
+  count before it; the wrap then keeps that count's wider size, and the count returns and
+  settles. An indicator that resizes at one count (an animated label) moves only that count's
+  size, and the size a count held when the split moved past it keeps the split there,
+  so the split settles once the indicator does.
 - **Documents.** The module documentation of `toolbar_items.rs` ("That is what a `RenderWrap`,
   an offstage child or a layout delegate cannot do") and the mapping decision "A toolbar row
   hides…" in `crates/flui-objects/ARCHITECTURE.md` ("An offstage child, a `RenderWrap` or a
@@ -316,8 +336,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   answer, not a type.
 - **Widgets.** `Wrap` gains `.max_runs(..)` and `.overflow_indicator(|hidden| ..)`.
 - **Crates.** `flui-objects`, `flui-widgets`.
-- **Pitfalls elsewhere (recollection).** Compose's `FlowRow` overflow lays the indicator out
-  once with a count and accepts a one-step lie.
+- **Pitfalls elsewhere.** Compose's `FlowRowOverflow` (Foundation 1.7.0, deprecated in 1.8.0
+  as "no longer maintained",
+  [reference](https://developer.android.com/reference/kotlin/androidx/compose/foundation/layout/FlowRowOverflow))
+  hands its indicator the shown and the total item count through its scope, and for
+  `expandOrCollapseIndicator` evaluates both indicators before layout and takes their maximum
+  intrinsic size, so the room is taken before the count it labels is known.
 - **Alternative: build the indicator during layout** (ADR-0017), so its label is exact in the
   frame. A build-during-layout fixpoint under every chip group; the post-frame label is one
   frame late on a change of the count and never wrong in the split. Rejected.
