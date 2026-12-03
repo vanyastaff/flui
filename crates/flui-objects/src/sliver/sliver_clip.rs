@@ -184,7 +184,13 @@ mod sealed {
         /// that is not finite is kept, so the shape is refused as not finite.
         fn over(rect: Rect, corners: BorderRadius) -> Self {
             let square_if_negative = |radius: Radius<f64>| {
-                let length = |value: f64| if value < 0.0 { 0.0 } else { value };
+                let length = |value: f64| {
+                    if value < 0.0 && value.is_finite() {
+                        0.0
+                    } else {
+                        value
+                    }
+                };
                 Radius::elliptical(length(radius.x), length(radius.y))
             };
             RRect::from_rect_and_corners(

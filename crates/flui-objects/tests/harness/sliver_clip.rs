@@ -1214,7 +1214,7 @@ pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
             );
         }
 
-        for radius in [f64::NAN, f64::INFINITY] {
+        for radius in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for clip in [Clip::AntiAlias, Clip::None] {
                 let case = format!("{axis:?} radius {radius} at {clip:?}");
                 let mut node = RenderSliverClipRRect::new();
