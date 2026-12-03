@@ -13,7 +13,7 @@ use std::mem;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
 
-use super::command::DrawOp;
+use super::command::{DrawCommand, DrawOp};
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
 use super::{DisplayList, ShapedParagraph};
 use crate::paint::ColorFilter;
@@ -32,24 +32,145 @@ impl DisplayList {
     pub fn fingerprint(&self) -> u64 {
         let mut fp = Fingerprint(DefaultHasher::new());
         for command in self {
-            fp.matrix(command.transform);
-            fp.op(command.op);
-            match command.op.payload_index() {
-                Some(index) => {
-                    fp.tag(&Some(()));
-                    fp.stored(command.payloads.get(index));
-                }
-                None => fp.tag(&None::<()>),
-            }
+            fp.command(command);
         }
         fp.0.finish()
     }
+
+    /// Whether replaying the list draws what replaying `other` draws: the
+    /// same commands in the same order, each under the same transform, with
+    /// the same values bit for bit (so `0.0` and `-0.0` read apart, and a
+    /// value that is not a number equals itself), wherever each list keeps
+    /// its payloads.
+    ///
+    /// It compares what [`Self::fingerprint`] hashes, value by value, so it
+    /// answers for certain where a hash answers almost surely. An image is
+    /// compared by the allocation that holds its pixels: two decodings of one
+    /// file read apart. A path that is still the shape it was constructed as
+    /// (a rectangle, an oval, a rounded rectangle) is compared by that shape
+    /// and builds no curves, so it reads apart from the same curves drawn
+    /// element by element. It costs the values of the commands up to the first that
+    /// differs, and allocates only when one command's values outgrow
+    /// `values`.
+    #[must_use]
+    pub fn draws_as(&self, other: &Self, values: &mut CommandValues) -> bool {
+        if self.commands.len() != other.commands.len() {
+            return false;
+        }
+        // Room for most commands at once, so the first comparison does not
+        // grow it step by step.
+        if values.0.capacity() == 0 {
+            values.0.reserve(FIRST_VALUE_BYTES);
+        }
+        self.iter().zip(other).all(|(command, theirs)| {
+            values.0.clear();
+            Fingerprint(Values(&mut values.0)).command(command);
+            let mut against = Fingerprint(Against {
+                expected: &values.0,
+                same: true,
+            });
+            against.command(theirs);
+            against.0.same && against.0.expected.is_empty()
+        })
+    }
 }
 
-/// The hasher a fingerprint is taken with, and how each value feeds it.
-pub(crate) struct Fingerprint(DefaultHasher);
+/// The room [`CommandValues`] starts with: the values of a command that holds
+/// no paragraph.
+const FIRST_VALUE_BYTES: usize = 512;
 
-impl Fingerprint {
+/// Room for the values of one command, which [`DisplayList::draws_as`] reads
+/// one list's command into to compare the other's with. A caller that
+/// compares many lists keeps one, so a comparison allocates only when a
+/// command outgrows the room the last ones left.
+#[derive(Debug, Default)]
+pub struct CommandValues(Vec<u8>);
+
+impl CommandValues {
+    /// Keeps room for `bytes` of values at most: a caller that holds the
+    /// room between frames bounds what one long paragraph leaves behind.
+    pub fn shrink_to(&mut self, bytes: usize) {
+        self.0.clear();
+        self.0.shrink_to(bytes);
+    }
+}
+
+/// Where a fingerprint's values go: a hasher, or one of the two sinks that
+/// compare one list's values with another's.
+pub(crate) trait Sink: Hasher {
+    /// Whether the values feed a comparison inside one frame, which must not
+    /// cost an image's size or build a path's curves: an image is then fed as
+    /// the allocation that holds its pixels, and a path that is still the
+    /// shape it was constructed as is fed as that shape. A hash feeds the
+    /// pixels and the curves, so it reads the same in the next run of the
+    /// program.
+    const COMPARES: bool;
+}
+
+impl Sink for DefaultHasher {
+    const COMPARES: bool = false;
+}
+
+/// The values of one command, written into the room a comparison was lent.
+struct Values<'a>(&'a mut Vec<u8>);
+
+impl Hasher for Values<'_> {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes);
+    }
+
+    /// Nothing reads a hash of the kept values.
+    fn finish(&self) -> u64 {
+        0
+    }
+}
+
+impl Sink for Values<'_> {
+    const COMPARES: bool = true;
+}
+
+/// The values of one command read against the kept values of another:
+/// `same` while every value fed so far was the next of `expected`.
+struct Against<'a> {
+    expected: &'a [u8],
+    same: bool,
+}
+
+impl Hasher for Against<'_> {
+    fn write(&mut self, bytes: &[u8]) {
+        match self.expected.split_at_checked(bytes.len()) {
+            Some((next, rest)) if self.same && next == bytes => self.expected = rest,
+            _ => self.same = false,
+        }
+    }
+
+    /// Nothing reads a hash of the compared values.
+    fn finish(&self) -> u64 {
+        0
+    }
+}
+
+impl Sink for Against<'_> {
+    const COMPARES: bool = true;
+}
+
+/// The sink a fingerprint is taken with, and how each value feeds it.
+pub(crate) struct Fingerprint<S = DefaultHasher>(S);
+
+impl<S: Sink> Fingerprint<S> {
+    /// One command: its transform, its op and the payload the op names.
+    fn command(&mut self, command: DrawCommand<'_>) {
+        self.matrix(command.transform);
+        self.op(command.op);
+        match command.op.payload_index() {
+            Some(index) => {
+                self.tag(&Some(()));
+                self.stored(command.payloads.get(index));
+            }
+            None => self.tag(&None::<()>),
+        }
+    }
+
     pub(crate) fn f64(&mut self, value: f64) {
         self.0.write_u64(value.to_bits());
     }
@@ -94,7 +215,7 @@ impl Fingerprint {
         }
     }
 
-    fn offset(&mut self, offset: Offset<f64>) {
+    pub(crate) fn offset(&mut self, offset: Offset<f64>) {
         self.f64(offset.dx);
         self.f64(offset.dy);
     }
@@ -288,7 +409,11 @@ impl Fingerprint {
     fn image(&mut self, image: &Image) {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
-        self.bytes(image.data());
+        if S::COMPARES {
+            self.0.write_usize(image.data_ptr());
+        } else {
+            self.bytes(image.data());
+        }
     }
 
     fn color_filter(&mut self, filter: &ColorFilter) {

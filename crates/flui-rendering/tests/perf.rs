@@ -321,11 +321,11 @@ fn work(counters: PipelineCounters) -> [(&'static str, u64); 11] {
 }
 
 /// What [`SCALING_FRAMES`] frames of `change` cost on a settled tree of
-/// `rows` rows, after one warm frame for each alternative, and the
+/// `rows` rows, after two warm frames for each alternative, and the
 /// pipeline's work across them.
 fn change_cost(rows: usize, change: Change) -> (PipelineCounters, Cost) {
     let mut tree = Rows::settled(rows, matches!(change, Change::Semantics));
-    for frame in 0..2 {
+    for frame in 0..4 {
         tree.change(change, frame);
     }
     let before = tree.owner.counters();

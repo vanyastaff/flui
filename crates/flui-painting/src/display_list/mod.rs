@@ -26,6 +26,7 @@ mod payload;
 pub use blur::BlurSigma;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
+pub use fingerprint::CommandValues;
 pub use finite::NonFiniteOps;
 pub(crate) use finite::paint_finite;
 use finite::{NonFinite, Refused, matrix_finite, payload_finite};

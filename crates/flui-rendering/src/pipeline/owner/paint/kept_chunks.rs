@@ -4,8 +4,12 @@
 //! keeps its [`ContentVersion`](flui_layer::ContentVersion) when its paint
 //! records what the content's previous paint recorded there, so the engine's
 //! recording cache, keyed by that version, replays it. The paint walk decides
-//! that from flags, and nothing is stored for it beside the published
-//! content.
+//! that from flags where they answer, and nothing is stored for it beside
+//! the published content. A paint the flags do not clear keeps a chunk when
+//! the run it sealed draws as the previous chunk at its owner and ordinal
+//! does, read command by command: an ancestor a descendant's mark walked
+//! through carries `NEEDS_PAINT` and is such a paint, so a change deep in a
+//! content leaves the recordings above it alone.
 //!
 //! A chunk holds the runs of one paint of its owner: the commands it records
 //! between the entries of its children and its effects. Those depend on the
