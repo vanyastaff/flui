@@ -76,7 +76,7 @@
 | RC1 | The `shown` module with `OverflowClip`, the shared row and its guard; seven overflow objects move onto it; the gap entry narrows to the toolbar and the pipeline's recovery defect gets one | R2 | `flui-objects`, `flui-widgets`, `flui-testing`, docs | RC0 | | done |
 | RC43 | `SliverParts` and the sliver frame; the carousel, the list, the fixed-extent list and the grid move onto it; `PinnedChildren` announces its slots on the pass and keeps none | R2 | `flui-objects`, docs | RC1 | | done |
 | RC2 | Sliver pass-through base; seven proxies move to it | R3, R4 | `flui-objects` | RC0 | | done |
-| RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | not started |
+| RC3 | `MaxPaintRect`, `RenderSliverClip<S>`, `SliverClipRect`, `SliverClipRRect` | R3 | `flui-objects`, `flui-widgets` | RC43, RC2 | | done |
 | RC4 | `RenderDecoratedSliver`, `DecoratedSliver` | R4 | `flui-objects`, `flui-widgets` | RC3 | | not started |
 | RC5 | `BlockSemantics`, `SliverVisibility` | R9 | `flui-widgets`, `flui-material` docs | — | | done |
 | RC6 | `RenderOverflowBar`, `OverflowBar` | R9 | `flui-objects`, `flui-widgets` | RC0 | | done |
@@ -108,7 +108,7 @@
 | RC32 | Tap regions, accessibility activations: one production door, a class for every action, classification by ancestry, the consuming stop and its typed outcome | R12 | `flui-protocol`, `flui-view`, `flui-runtime`, `flui-testing`, `flui-widgets` (tests) | RC15 | | not started |
 | RC33 | `AnchoredPlacement`; the popup menu and the selection toolbar move onto it | R23 | `flui-widgets` | — | | not started |
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
-| RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | not started |
+| RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
 | RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | — | | not started |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
@@ -303,8 +303,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent`, each over the four
   axis directions; the readback row
   `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset`; widget test
-  `a_pinned_header_keeps_a_following_clip_at_its_edge` (with a persistent header; RC10 adds the
-  child-sized one to the same table).
+  `a_pinned_header_keeps_a_following_clip_at_its_edge` (a persistent header and the child-sized
+  one of RC10 in one table).
 - **If the readback row shows a seam:** the object is not changed. The defect is the engine's
   clip snapping (ADR-0098 §6); it is fixed in `flui-engine` in a pull request of its own, as
   a defect fix with the row as its test, or listed in `docs/gaps.md` with the row marked as
@@ -523,8 +523,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `crates/flui-objects/src/sliver/sliver_main_axis_group.rs` and `sliver_cross_axis_group.rs`
   only if a group row fails.
 - **Tests:** R7's rows and widget tests, as named there, except those RC11 names; the
-  shared row; the child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge`
-  when RC3 has landed.
+  shared row. The child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge` is
+  in RC3's table.
 - **Checks:** clippy and nextest for `flui-objects` and `flui-widgets`.
 - **Depends:** RC43 **Size:** M
 
@@ -979,8 +979,8 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC35. A wrap that stops
 
 - **What:** W22. `layout/leading_run.rs`; `RenderToolbarItems` calls it; `RenderWrap` gains
-  `max_runs`, the indicator, the reserve with its key (the constraints, the wrap's
-  configuration and the main-axis sizes of the children before the indicator) and
+  `max_runs`, the indicator, the reserve with its key (stated in
+  `crates/flui-objects/ARCHITECTURE.md`, "A wrap stops after a number of runs") and
   `WrapSplit` with its wake; `Wrap` gains its two builder methods and, with an indicator, a
   state that installs the wake and rebuilds the indicator when the count changed
   ([design.md](design.md), "A value a frame decided reaches a widget on a change"). The two
@@ -1929,9 +1929,9 @@ resizing one mounts each prototype inside `ExcludeFocus`, a disabled `TickerMode
 group rows passed over the existing groups, so `sliver_main_axis_group.rs` and
 `sliver_cross_axis_group.rs` are unchanged.
 
-Not built: the child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge`, since
-RC3 has not landed. The refusal of a child count states it only up to three (R7 asks for both
-numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
+The child-sized case of `a_pinned_header_keeps_a_following_clip_at_its_edge` is built with RC3,
+in its table (see RC3 below). The refusal of a child count states it only up to three (R7 asks
+for both numbers): `RenderError::ContractViolation` carries a static message, and an owned one is a
 change to `flui-rendering`. A defect found here that predates this task is in `docs/gaps.md`: a
 sliver under a pinned header in a main-axis group publishes the part the header covers
 ([gaps](../../../gaps.md#a-sliver-under-a-pinned-header-in-a-main-axis-group-publishes-the-part-the-header-covers)).
@@ -2027,3 +2027,387 @@ runs `update_render_object` after it on the first build too. A clamp of the shri
 the layout extent at the child's extent could not be shown by any mutation and were removed,
 as was the guard on positioning the pinned header's child, since positioning a missing child does
 nothing.
+
+### RC3
+
+Built: `MaxPaintRect` (`crates/flui-objects/src/sliver/max_paint_rect.rs`, crate-private), the
+rectangle of Flutter 3.50.1's `getMaxPaintRect`, and `RenderSliverClip<S>`
+(`crates/flui-objects/src/sliver/sliver_clip.rs`) with the aliases `RenderSliverClipRect` and
+`RenderSliverClipRRect`, `ClipOverlapBehavior` (`None`, `FollowEdge` by default,
+`PreserveShape`) and the sealed `SliverClipGeometry`, implemented for `Rect` and `RRect`. The
+widgets `SliverClipRect` and `SliverClipRRect` (`crates/flui-widgets/src/scroll/sliver_clip.rs`)
+are exported with the enum in the prelude. The clip is a pass-through sliver
+(`pass_through::lay_out_child`, `hit_test_child`): its layout commits one record, `ShownClip`,
+the shape over the maximum paint rectangle moved by `getClipOriginForOverlap` and the
+`SliverFrame` its hit test reads, cleared when a layout starts. A layout that returns an error leaves the record
+empty, so nothing is painted, hit or published; a child the walk replaces with a stand-in (a
+panic, or an error the walk does not hand back) is clipped over the stand-in geometry, an empty
+shape in the pass that fails, and shown as the pipeline serves it once poisoned. At `Clip::None`
+the semantics walk publishes that child in the failing pass, recorded under the entry "A lazy
+sliver whose child's layout fails is hit and published before it is painted" of
+`docs/gaps.md`. `SliverFrame::new` (`crates/flui-objects/src/shown.rs`) builds the frame from the
+constraints and the committed geometry. The rectangle clips with `Clip::HardEdge` and the rounded
+one with `Clip::AntiAlias` by default; `Clip::None` paints and hits the child unclipped and
+reports no clip to the semantics and input-region walks. `RenderSliverClip` joins the export
+guard's exclusion list, both aliases have `configuration.rs` rows and `LAYOUT_FACTS`, and both
+join the pass-through tables of `sliver_pass_through.rs` (twelve passing proxies, eleven
+childless). The crate's `ARCHITECTURE.md` states the clip's record.
+
+Decisions the design left open, taken here:
+
+- `SliverClipGeometry` is a sealed trait of the sliver module, not built on the `ClipGeometry`
+  of `proxy/clip.rs` the design named: a sliver clip needs the shape's bounds, a copy moved to
+  new bounds and the extent between its corners under each behaviour, which the box clips' trait
+  has none of, and `proxy` imports `sliver`, so a sliver module that imported `proxy` would make
+  the crate's top-level modules a cycle (ADR-0081 §5). The trait gives the shape's containment
+  and its paint clip itself.
+- The record is a third shown record, `ShownClip`, beside the render object, not a
+  `SliverParts`: one child under one shape, which a part holds only as a rectangle. The keeper
+  guard (`every_keeper_of_a_shown_record_runs_the_shared_row`) names it beside `OverflowClip`
+  and `SliverParts`, and the rounded clip runs the shared row under a pinned header
+  (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`); the row's reader of
+  painted clips takes a rounded clip layer with square corners as its rectangle.
+- The object reports the moved shape's bounds to the walks, not Flutter's `getMaxPaintRect`
+  alone; the viewport cuts the walks at the overlap whichever it reports, so the region and
+  semantics rows hold for every behaviour.
+- `PreserveShape` measures what lies between the corners with the radii as drawn
+  (`RRect::normalized`), where Flutter uses the authored radii: radii longer than the shape
+  across keep their fitted length.
+- A shape that is not finite, from a corner radius or from a cross axis a parent hands on
+  unbounded (the constraints accept one), is refused: the record keeps the frame and no shape,
+  no clip is reported, and while the behaviour clips the child is not painted, hit or
+  published; at `Clip::None`, which reads no shape, the child is shown whole. A negative radius
+  is a square corner, as Flutter's `BorderRadius.toRRect` makes it. A maximum paint extent that
+  is infinite takes `scroll_offset + cache_extent + cache_origin`, so the rectangle is finite.
+- The moved edge stops at the opposite edge: a child whose maximum paint extent is shorter than
+  half its scroll extent (a fill-remaining sliver reports its paint extent as its maximum),
+  scrolled past twice that extent, leaves an empty shape, where Flutter's formula inverts it.
+- An obstruction longer than the scroll extent leaves the rectangle's leading edge at zero,
+  where Flutter's `clampDouble` asserts; a negative overlap (a preceding sliver that lays out
+  more than it paints, which the commit warns about, as a persistent header's child sized below
+  its extent does) leaves the clip's leading edge at the sliver's own, as Flutter's
+  `max(0, overlap)` does.
+- The lower bound of the origin is written `-flexible`; Flutter's `-min(flexible,
+  scroll_offset)` gives the same origin, since where they differ the unclamped value is above
+  both.
+- No custom clipper: the shape is the maximum paint rectangle or a rounded one over it.
+
+Tests: the family file `crates/flui-objects/tests/harness/sliver_clip.rs`, each row over the four
+axis directions: `harness_sliver_clip_rect_follows_the_pinned_edge` (the three behaviours at four
+offsets behind a pinned header, read in the clip layer, the reported clip, the input region, the
+semantics rectangle and hits; a pinned header inside a rectangle clip and inside a rounded one
+under `PreserveShape`, alone and preceded; an obstruction longer than the scroll extent, a
+negative overlap and a moved edge that would pass the opposite one, from a test double that
+reports fixed geometry), `harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap`
+(circular and elliptical radii fitted across; corners of different radii; a clip scrolled past
+twice what lies between its corners; a negative radius; the setters' impacts on a mounted clip),
+`harness_sliver_clip_rejects_a_hit_outside_the_clip` (a rounded corner in both growth
+directions, the behaviour each clip layer carries, the line an empty clip leaves, a hit on and
+past a clip's main-axis end, an error the walk hands back, an error it turns into a stand-in and
+a panic, at a hard edge and at `Clip::None`, over the failing pass and a later one,
+`Clip::None` painting and hitting the child and reporting nothing, the defaults and the impacts
+of a clip change), `harness_sliver_clip_of_an_unbounded_child_is_finite` (a non-finite radius
+at a clipping behaviour and at `Clip::None`, and either shape under a parent double that hands
+on an infinite cross axis, at a hard edge, an anti-aliased one and `Clip::None`),
+`harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent`, and in
+`tests/harness/shown.rs` the shared row
+`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints` (the rounded clip under
+a pinned header in a viewport that clips nothing, alone and under a scrollable, its early exit a
+radius that is not finite), which the keeper guard fails without. Widget tests
+(`crates/flui-widgets/tests/sliver_clip.rs`, on `flui_testing::scenario::Tester`):
+`a_pinned_header_keeps_a_following_clip_at_its_edge` (a pinned `SliverPersistentHeader` and the
+child-sized `PinnedHeaderSliver` of RC10 in one table, a rectangle and a rounded clip, at three
+offsets), `a_sliver_clip_widget_configures_its_render_object` (built, updated, the defaults) and
+`a_sliver_clip_widget_update_reaches_the_shape_it_draws` (a new overlap behaviour alone and new
+radii alone move the clip's edge, and a clip behaviour alone takes the clip layer away). The
+readback rows (`tests/sliver_clip_readback.rs`, the facade, `#[ignore]`d for a GPU adapter) ran
+on lavapipe with one test thread, over both shapes at a hard and an anti-aliased edge and the
+boxes at `Clip::None`: `adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset` (the
+table `sliver_clip_readbacks`) passes and joins the readback filters of CI and of the nightly
+platforms (Direct3D 12 on WARP, Metal), and both tables join the `gpu-readback` group of
+`.config/nextest.toml`;
+`adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset` (the table
+`sliver_clip_seam_readbacks`) shows a seam: the edge row at 7.75 device pixels reads
+`[221, 0, 34]` for the boxes, `[215, 0, 40]` under hard-edged clips and `[165, 0, 90]` under
+anti-aliased ones, each figure the same for a rectangle and a rounded rectangle, where
+`[255, 0, 0]` is asked. The object is unchanged; the seam is listed in `docs/gaps.md`
+([gaps](../../../gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)) under
+ADR-0098 §6 with the row as its evidence, the readback filters leave that table out until it
+passes, and the runs owed on device GPUs are the row
+`adjacent-clipped-slivers-at-a-fractional-offset` of `crates/flui-native/platform-parity.toml`,
+restated into `docs/platform-parity.md`. R3's row cites flutter/flutter#166822 with a dagger;
+GitHub could not be reached from this session (403), so the thread was not read and the row is
+left as it was.
+
+Files outside the task's list: `crates/flui-objects/src/shown.rs` (`SliverFrame::new`, and the
+module documentation naming the third record), the module documentation of
+`sliver/pass_through.rs`, `tests/harness/sliver_pass_through.rs`,
+`tests/harness/configuration.rs`, `tests/harness/shown.rs` (the guard's record list, the shared
+row's reader of rounded clip layers, the clip's keeper), `tests/render_object_harness.rs`, the
+crate's `ARCHITECTURE.md`, the facade's `tests/main.rs`, `docs/gaps.md`, the parity files, the
+parity renderer (`crates/flui-native/src/testing/parity.rs`), the readback filters of
+`.github/workflows/ci.yml`, `.github/workflows/nightly-platforms.yml` and `.config/nextest.toml`
+and their copy in `docs/testing.md`; the W4 record of [design-parity.md](design-parity.md),
+rewritten to the trait and the origin rule built, the record of "The shown answer" in
+[design.md](design.md) and the guard it names, and R3's rectangle in
+[requirements.md](requirements.md), which named the scroll extent where the rule and the code
+take the maximum paint extent; and the gallery page of both widgets
+(`examples/gallery/src/pages/widgets/scroll/sliver_clip.rs`), which ADR-0409 §3 asks of a new
+view, each story opened at a scroll offset where its behaviour differs from the others':
+`cargo clippy --locked -p flui-gallery --all-targets -- -D warnings` is clean and `cargo test
+--locked -p flui-gallery` passed, its coverage test failing with the page taken out.
+
+`cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets --all-targets -- -D
+warnings`, and `cargo clippy --locked -p flui --no-default-features --test facade_it -- -D
+warnings` for the readback: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
+flui-widgets`: `flui-objects` 15 unit, 57 harness (1 ignored), 19 and 2 doc tests passed;
+`flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 267 `widgets_it` and
+73 and 3 doc tests passed. The facade's readbacks ran with `WGPU_BACKEND=vulkan cargo test
+--locked -p flui --no-default-features --test facade_it sliver_clip_readback -- --ignored
+--test-threads=1`: `sliver_clip_readbacks` passed and `sliver_clip_seam_readbacks` failed as
+recorded above. Nextest is not installed, so the filters of the CI steps and of the
+`gpu-readback` group were not run here. `cargo test --locked -p flui-native parity` passed (`parity_document_matches_its_source`,
+`absent_positions_claim_no_support`), and `cargo clippy --locked -p flui-native --all-targets --
+-D warnings` is clean. `tools/prose-check.sh origin/main` prints nothing: the parity renderer
+(`crates/flui-native/src/testing/parity.rs`) writes the en dash for a position with nothing to
+claim and a colon after a row's feature in its run evidence, so the rendered document holds no
+long dash. Heli, nextest and cargo-gamma were not installed, so plain cargo ran.
+
+Each changed line was mutated by hand, one at a time, 73 mutants and the harness or the widget
+tests rerun. Twelve survived the first run: for eight the cases above with the test double,
+uneven corners, a clip scrolled past twice its middle, a rounded clip around a pinned header, the
+empty clip's line, the reversed growth and `Clip::None`'s pictures were added, and a rerun
+catches each; the other four are named at the end. Caught in the render objects: the
+rectangle's inside extent on the other axis, the
+rounded shape losing its radii when moved, `PreserveShape` never applied or measured with the
+authored radii, the horizontal leading corner taken as the shorter and the vertical trailing
+corners dropped, a non-finite radius accepted, each setter reporting an impact for an unchanged
+value, keeping the old value, never or always crossing `Clip::None` for semantics, or asking only
+for paint where a layout is due, `None` moving the shape or the other behaviours never moving
+it, the obstruction ignored in or added to the flexible part, its floor removed, the lower bound
+of the origin zero or removed, the origin not capped by the overlap or its floor removed, the far
+edge measured the wrong way, each of the four directions not moved, the layout fact dropped, the
+old record kept over a failed layout, `Clip::None` painting nothing or clipping, an empty shape
+painted, the child painted without its clip, a hit passing without a record, clipped at
+`Clip::None`, never clipped, passing on an empty clip's line, passing outside the shape or read
+at the raw position, semantics visited always, a clip reported at `Clip::None` or never, either
+default behaviour swapped; in the rectangle, the infinite branch dropping the cache origin or the
+scroll offset or never taken, the leading edge not capped by the obstruction, its cap ignoring
+the obstruction, its floor removed, the cross axis ignoring the geometry's claim, a horizontal
+rectangle built as a vertical one, either reversed direction not flipped; in the frame, a zero
+paint extent and a forward growth for every sliver. Caught in the widgets: the configuration
+dropping the overlap or the clip behaviour, the rounded update dropping the radius, either
+default swapped, the default overlap `None`, and either builder ignored. Equivalent: the
+configuration `create_render_object` passes, for both widgets, since the element pushes it with
+`update_render_object` on the first build too (`push_config` in
+`crates/flui-view/src/element/behavior.rs`). Removed: the zero-geometry case of `MaxPaintRect`,
+since zero geometry has no length and its rectangle is empty without it, and Flutter's
+`-min(flexible, scroll_offset)` bound, written `-flexible` as above.
+
+The review's fixes were mutated by hand in the same way, 17 mutants. Caught: a negative radius
+kept, on both axes and on either one; each of the four moved edges allowed past the opposite one;
+an empty shape painted; a hit passing on an empty shape or without a shape; semantics refused at
+`Clip::None` or visited always; in the widgets, the configuration dropping the clip's or the
+overlap's impact, the rounded update dropping the radius's impact or the radius. Equivalent: the
+negative-radius clamp taken at zero as well (`<=`), since a radius of 0 or -0.0 draws the same
+square corner. The GPU readback rows were not mutated: the whole-pixel row passes on lavapipe and
+the fractional row fails in every case, the control's included.
+
+The second review's fixes were mutated by hand in the same way, 8 mutants, each caught: the
+rectangle taken as finite always and the rounded one without its rectangle's finiteness (by the
+infinite cross axis cases); the rectangle containing every point, the rounded one containing by
+its bounds, either paint clip at a hard edge whatever the behaviour, the rounded one painted as
+its bounds, and a hit that skips containment (by the clip's rows, the last also by the shared
+row). The keeper guard was seen failing for `RenderSliverClip` with `ShownClip` in its list and
+no call of the shared row.
+
+### RC35
+
+Built: `crates/flui-objects/src/layout/leading_run.rs` holds the leading-run rule, by which
+`RenderToolbarItems` takes its collapsed row (`row_len`) and `RenderWrap` splits its last run.
+`RenderWrap` gains `max_runs`, the indicator (`with_indicator`, its last child), the room held
+for it with its key (stated in `crates/flui-objects/ARCHITECTURE.md`, "A wrap stops after a
+number of runs": the constraints, the direction, the spacing, `max_runs`, the number of children
+and the main-axis sizes of the children the runs read; with the count the widget passes with
+`set_indicator_count`, the room is the widest of the indicator now and the sizes last measured
+for the other counts) and `WrapSplit`
+(`crates/flui-objects/src/layout/wrap_split.rs`) with its wake. What a layout shows (the leading
+children and the indicator) is the wrap's own record, cleared when a layout starts and written
+once the walk accepts its size; paint, hit testing and `visits_child_for_semantics` read it. The
+overflow answer (`OverflowClip::commit_shown`), the split and the room are written only when no
+measure the runs read was a stand-in: the layout lays the children out in order with the
+indicator right after the first child past the last run kept, reads `descendant_layout_degraded`
+after each, and the runs read that prefix, so a hidden child after it that stays poisoned holds
+nothing back. The split is written before what the wrap shows, the overflow answer and the room,
+and runs its wake through `Obligation` with no borrow held, so a wake that panics fails the
+layout with the wrap showing nothing and clipping, the split holding the new counts and the room
+of the last measured layout, and a change written with no wake, or whose wake panicked, is
+delivered by the next measured layout. The intrinsic main-axis sizes
+leave the indicator out; the intrinsic cross-axis sizes split the last run by the indicator's
+own size, and the dry layout and the dry baseline by the room kept. `Wrap`
+(`crates/flui-widgets/src/wrap/`) gains `.max_runs(..)` and `.overflow_indicator(|hidden| ..)`;
+the second turns it into `Wrap<C, OverflowIndicator>`, a stateful view whose `WrapSplitState`
+installs the wake in `create_state` (a post-frame callback that requests the rebuild) and
+builds each child, the indicator included, under `ExcludeFocus` and `TickerMode`, off while the
+last measured layout hid it, matched by the child's own key when that key is not global. The
+two records are rewritten: the module documentation of `toolbar_items.rs` and the mapping
+decision "A toolbar row hides…" in `crates/flui-objects/ARCHITECTURE.md`, beside a new decision
+"A wrap stops after a number of runs".
+
+No frozen crate changed. Recorded in `docs/gaps.md`: a `Wrap` with `max_runs` and no indicator
+stays stateless and never reads the split, so its hidden children stay in the focus order and
+their tickers run (a Tab reached a hidden button, which keeps the offset (0, 0) and sorts first)
+([gaps](../../../gaps.md#a-wrap-that-stops-without-an-indicator-leaves-its-hidden-children-in-the-focus-order));
+a dry answer cached between a wrap's mark and its layout, or under an earlier layout's
+constraints, keeps the room it was computed from, since `flui-rendering` clears a node's layout
+cache only when the node is marked
+([gaps](../../../gaps.md#a-wraps-dry-query-answered-before-its-layout-keeps-the-room-that-layout-replaced));
+a wrap whose child recovers below a relayout boundary keeps the split of the pass before the
+failure
+([gaps](../../../gaps.md#a-layout-that-recovers-below-a-relayout-boundary-leaves-the-nodes-above-it-degraded));
+and a wrap commits what it shows from a pass whose child failed, which the hit and semantics
+walks reach before paint, and while a child its runs read stays poisoned what it shows follows
+each layout while the split, and the focus and ticker exclusion the widget builds from it, keep
+the last measured pass
+([gaps](../../../gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+
+Decisions the spec left open: the wake runs on a change of either count, not the hidden count
+alone, since the rebuild also decides each child's focus and ticker exclusion, which follows the
+shown count where the hidden count stays (a shown child removed); the shown record is the
+wrap's own `Shown`, since `SliverParts` is a sliver's record; what a layout shows is written from
+a degraded pass too (its children are where that pass put them), while the split and the room
+are not; a run with no room for a child beside the indicator holds the indicator alone, as the
+leading-run rule allows a run of zero, which the toolbar then raises to one; a layout that fails
+shows nothing until one succeeds, where the wrap painted every child before; the minimum
+intrinsic main-axis size leaves the indicator out as the maximum does, so the minimum is never
+above the maximum; `set_indicator` was not added, since no production path changes the flag; the
+R22 pitfalls and W22 cite Compose's `FlowRowOverflow` documentation. A replaced indicator is told
+from a relabelled one by the hidden count the widget built it with (`set_indicator_count`, which
+lays the wrap out again when the count changes, so an indicator whose size a relabel kept is
+measured for the new count): comparing the indicator builder by identity would start the room
+again on every rebuild of the wrap's parent, which builds a new closure each time, and a label
+that settles under one room could then flip each frame. A wrap built without a count takes every
+indicator size as one for a new count. With a count the room is the widest of the indicator now
+and the sizes last measured for the other counts, not a room started again whenever a count
+measures another size: an indicator that resizes at one count (an animated label) then moves only
+that count's entry, and the entry a count left when the split moved past it holds the split
+there, where a restart followed the resizing indicator back across the split for as long as it
+resized. The price is that a replaced indicator gives up the old one's room only as each count
+is measured again. Zero, the count the widget builds the indicator with before the first layout,
+keeps no size, since no layout that hides a child measures it again, and the room holds no floor
+from it: a layout and the next under the same inputs then hold the same room, and a label that
+narrows as more is hidden steps back once to the count before it, whose wider size the wrap then
+keeps, and returns to settle. The split,
+the overflow answer and the room read the same measures: the key holds the sizes the runs read
+and no others, a layout whose runs leave nothing out keeps no room, and the leading-run rule is
+handed the last run and the first child past it. A negative or non-finite spacing or run spacing
+is taken as 0, the rule `RenderOverflowBar` already follows for its gaps (`layout/gap.rs`, moved
+out of `overflow_bar.rs`), not a typed refusal: the crate takes a gap it cannot use as 0 and has
+no refusing setter for one, and a wrap given a NaN or negative spacing published non-finite
+offsets or children outside the extent its overflow is measured by before this task too.
+
+Tests. `flui-objects` unit: `a_run_holds_what_fits_beside_the_reserve` (`leading_run.rs`); the
+toolbar's `the_row_holds_what_fits_beside_the_button` and its harness rows are unchanged and
+pass. Harness rows (`crates/flui-objects/tests/harness/wrap_overflow.rs`, the family
+`family_wrap_overflow`): `harness_wrap_stops_after_its_maximum_runs`,
+`harness_wrap_places_its_indicator_at_the_end_of_the_last_run`,
+`harness_wrap_hides_its_indicator_when_everything_fits`,
+`harness_wrap_reports_the_number_of_hidden_children`,
+`harness_wrap_split_is_stable_when_the_indicator_changes_width`,
+`harness_wrap_hidden_children_are_not_hit_or_published`,
+`harness_wrap_without_a_maximum_lays_out_as_before`,
+`harness_wrap_keeps_its_reserve_when_the_indicator_shrinks`,
+`harness_wrap_drops_its_reserve_when_a_child_changes_size`,
+`harness_wrap_keeps_its_split_over_a_stand_in`,
+`harness_wrap_shows_nothing_after_a_layout_that_fails`; the shared row
+`harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints` (`family_shown`); and
+the layout fact `shown` in `what_a_layout_computes_is_a_fact_of_the_node`. Widget tests
+(`crates/flui-widgets/tests/wrap_overflow.rs`, over the scenario tester):
+`a_wrap_relabels_its_indicator_in_the_frame_after_the_count_changed`,
+`a_wrap_whose_label_widens_settles`, `a_wrap_whose_label_narrows_when_more_is_hidden_settles`,
+`a_wrap_whose_count_did_not_change_rebuilds_nothing`,
+`a_wrap_without_an_indicator_schedules_nothing`,
+`a_wrap_keeps_its_hidden_children_out_of_focus`,
+`a_wrap_keeps_an_indicator_out_of_focus_only_while_it_hides_it`,
+`a_wrap_keeps_the_state_of_a_keyed_child_when_it_moves`, `a_wrap_hands_its_maximum_to_its_layout`,
+`a_wrap_whose_indicator_is_replaced_holds_the_room_of_the_new_one`,
+`a_wrap_rebuilt_with_the_same_count_lays_nothing_out`,
+`a_wrap_whose_children_change_in_number_starts_its_room_again`.
+
+`cargo fmt --all` and `cargo clippy --locked -p flui-objects -p flui-widgets -p flui-gallery
+--all-targets -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
+flui-widgets -p flui-gallery`: `flui-objects` 16 unit, 57 harness (1 ignored), 19 and 2 doc tests
+passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 276 `widgets_it`
+and 73 and 3 doc tests passed; `flui-gallery` 14 `gallery_it` passed. `tools/prose-check.sh
+origin/main` prints nothing. Heli, nextest and cargo-gamma were
+not installed, so plain cargo ran and the changed lines were mutated by hand.
+
+Each changed line that carries behaviour was mutated by hand, one at a time, and the tests
+rerun. Caught in the leading-run rule: the whole-fit shortcut dropped, a run grown without its
+spacing, no spacing before the room, the room ignored, the whole fit summed without spacing; in
+the toolbar: no minimum of one, no cap at the item count, the button not held back. Caught in
+`RenderWrap`: `Shown::contains` never taking the indicator or taking one leading slot more,
+`placed` or `index_at` leaving the indicator out, `set_max_runs` not storing, no indicator index, the indicator counted
+as an item, the runs never truncated or truncated to one run more, the last run not split, split
+without spacing or competing from the first child, the indicator not placed, the shown count
+taken from the start of the last run, the indicator not shown, the hidden count including the
+indicator, `run_of` leaving the indicator out, adding no spacing or not maxing the cross extent;
+each part of the room's key left out (the constraints, the direction, the spacing, the maximum,
+the sizes before the indicator), the kept room not widened by the indicator or ignored, the room
+recorded from the cross-axis sizes, no room in the layout or in the intrinsic cross-axis size; the
+inspected `max_runs`, `shown`, `indicator_shown` and `reserve` left out; a refused size accepted,
+the shown record not written or not cleared when a layout starts, a degraded pass taken as
+measured, the room or the split not written, the split's counts swapped; paint skipping a shown
+child or the indicator, semantics visiting every child, hit testing reaching no leading child,
+the indicator counted in the intrinsic main-axis maximum or minimum. In `WrapSplit`: the wake
+not stored, a change never owed or every write owed, the delivery not discharged. Caught in the
+widgets: no wake installed, the hidden count read as zero, every child shown, one hidden child
+shown, children excluded before the first layout, the indicator always shown, excluded while
+shown or excluded before the first layout, a hidden child's tickers running, a hidden child taking
+focus, a child's key not forwarded or a global key forwarded, the indicator flag not set, the
+split not handed down, `max_runs` not set on update. Equivalent: `>` as `>=` in the leading-run
+break and in the whole-fit check, which differ only at an overshoot exactly equal to the
+tolerance; `max_runs` left out of `create_render_object`, since the element runs
+`update_render_object` after it on the first build too (a wrap mounted with two runs hides its
+sixth button in `a_wrap_keeps_its_hidden_children_out_of_focus` under that mutant).
+
+The lines that decide which measures the runs read, the order of the commit and the indicator's
+count were mutated the same way. Caught: the measured test taken from the whole pass, with `>`
+for `>=`, or always true; the first stand-in never recorded or the measures not counted; the
+first run counted twice; the runs past the maximum counted with `>=`; the indicator left out of
+the measures the runs read, or not laid out when nothing is left over; a run grown without its
+spacing; the split written from a refused size or from a stand-in; the overflow answer or the
+room written from a stand-in; what the layout shows not written; the split written after the
+other records (the wake that panics then leaves them written); `set_indicator_count` never or
+always asking for layout;
+`with_indicator_count` ignored; the widget passing no count on update or a count of zero; only
+the first split owed (`a_wrap_relabels_its_indicator_in_the_frame_after_the_count_changed` and
+`a_wrap_whose_label_widens_settles` now pin each frame). Equivalent: `<` for `<=` in the run
+break, which differs only at an overshoot equal to the tolerance; without an indicator, the first
+child left out dropped from the measures the runs read, since its stand-in is the zero size a
+failed layout commits and a zero child that still starts a new run decides as its own size does;
+the count left out of `create_render_object`, which
+`update_render_object` sets on the first build too. The read of the walk's report before the
+first child was removed: the probe counts from the node's own pass, so it is always false there.
+
+The lines that hold the room and the split to the measures the runs read, keep a width for each
+count and take a spacing as a gap were mutated the same way, and each fix was taken out whole.
+Caught in the harness: the key reading every child before the indicator (the hidden chip's
+stand-in and the hidden chip after the one the runs read); a room recorded when nothing is left
+over (the indicator's stand-in when everything fits); the leading-run rule handed only the last
+run's first child; the room started again whenever a count measures another width, the rule this
+one replaced (the animated label then swings between five and six hidden without end); a count's
+width not replaced; zero or a count above the children keeping a width; a floor kept from the
+room held before any count's width (the first count after zero then holds 50 where the layout
+after it holds 10, and the dry layout disagrees); the room taken as the narrowest width or from
+the count's own width; the room kept without a count dropped; the indicator or the first child
+past the runs left out of the measures the runs read; the spacing or the run spacing stored
+unchecked by the builders or by `update_configuration`, and a gap that keeps a non-finite or a
+negative value; the split, the room or the overflow answer not written while a hidden chip reads
+its stand-in. Caught in the widgets: zero keeping a width
+(`a_wrap_whose_indicator_is_replaced_holds_the_room_of_the_new_one`); the floor
+(`a_wrap_whose_label_narrows_when_more_is_hidden_settles`); the number of children left out of
+the key (`a_wrap_whose_children_change_in_number_starts_its_room_again`, which the harness cannot
+build, since it does not change a node's children). Equivalent: the leading-run rule handed every
+child to the end, since with the spacing and the room not negative it breaks at or before the
+first child past the runs; a gap that keeps 0 as itself, which returns the same 0.

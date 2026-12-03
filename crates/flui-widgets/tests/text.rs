@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use crate::common::contact::Contact;
 use crate::common::{lay_out, loose};
 use flui_foundation::geometry::{Rect, Size};
 use flui_objects::RenderParagraph;
@@ -18,6 +17,7 @@ use flui_painting::typography::TextStyle;
 use flui_platform::SystemPreferences;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::fixture::Constrain;
+use flui_testing::scenario::HeldPointer;
 use flui_testing::scenario::gesture::tap_at;
 use flui_testing::scenario::matcher::exists;
 use flui_testing::scenario::{Find, Tester, find};
@@ -1589,7 +1589,7 @@ pub(crate) fn a_press_spanning_a_rebuild_opens_the_link_it_began_on() {
         named_links(&opened, &["terms", "privacy"]),
     ));
     let at = glyph_middle(&mut t, 0, selection::<0, 5>);
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     mouse.press(&mut t, at);
     t.replace_root(loose_space(
         400.0,
@@ -1630,7 +1630,7 @@ pub(crate) fn unmounting_a_linked_paragraph_releases_its_links() {
         }),
     ));
     let at = glyph_middle(&mut t, 0, selection::<5, 9>);
-    let mouse = Contact::mouse();
+    let mouse = HeldPointer::mouse();
     mouse.press(&mut t, at);
     t.replace_root(loose_space(400.0, SizedBox::shrink()));
     mouse.release(&mut t);

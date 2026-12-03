@@ -7,7 +7,9 @@
 //! All children are laid out once a frame, loosely, at their own width under
 //! the incoming maximum. The row takes the longest leading run of items
 //! that fits the maximum width; when not every item fits, the button's width
-//! is held back so the run and the button fit together. The run keeps at
+//! is held back so the run and the button fit together (`leading_run`, the
+//! rule a `RenderWrap` with a maximum number of runs splits its last run
+//! by). The run keeps at
 //! least its first item; when that and the button are too wide, the item is
 //! laid out again in what the button leaves, so both stay on screen.
 //!
@@ -27,9 +29,12 @@
 //!
 //! A child the layout leaves out is not painted, not hit-tested and not
 //! visited for semantics, so assistive technology finds exactly the
-//! commands that show. That is what a `RenderWrap`, an offstage child or a
-//! layout delegate cannot do: what shows is known only once the children are
-//! measured.
+//! commands that show. What shows is known only once the children are
+//! measured, which an offstage child or a layout delegate cannot answer. A
+//! `RenderWrap` with `max_runs` hides its left-over children the same way,
+//! and with an indicator splits its last run by the same rule; this object
+//! stays for the toolbar's expanded forms, the column, the further columns
+//! and the runs of left-over items.
 //!
 //! # Report
 //!
@@ -56,6 +61,8 @@ use flui_rendering::{
     parent_data::BoxParentData,
     traits::{RenderBox, TextBaseline},
 };
+
+use super::leading_run::leading_run;
 
 /// How many items the last layout of a [`RenderToolbarItems`] put in its
 /// row; the rest are behind its overflow button.
@@ -107,24 +114,12 @@ impl fmt::Debug for ToolbarItemsSplit {
 }
 
 /// How many leading items of `widths` fit in `max` beside nothing, or
-/// beside a `button` wide when not all of them do; at least one while there
-/// is one.
+/// beside a `button` wide when not all of them do (the leading-run rule, with
+/// no spacing); at least one while there is one.
 fn row_len(widths: &[f64], button: f64, max: f64) -> usize {
-    let total = widths.iter().sum::<f64>();
-    if total <= max + flui_foundation::geometry::PRECISION_ERROR_TOLERANCE {
-        return widths.len();
-    }
-    let room = max - button;
-    let mut used = 0.0;
-    let mut len = 0;
-    for width in widths {
-        if used + width > room + flui_foundation::geometry::PRECISION_ERROR_TOLERANCE {
-            break;
-        }
-        used += width;
-        len += 1;
-    }
-    len.max(1).min(widths.len())
+    leading_run(widths, 0.0, max, button)
+        .max(1)
+        .min(widths.len())
 }
 
 /// What one layout decided: its size, where each shown child goes, how many

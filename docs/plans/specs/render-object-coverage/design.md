@@ -158,7 +158,12 @@ that exist.*
 Two records in `crates/flui-objects/src/shown.rs` hold the answer: `OverflowClip` for the
 seven overflow boxes, below, and `SliverParts` for the four lazy slivers (the carousel, the list,
 the fixed-extent list and the grid), whose `paint`, `hit_test`, `visits_child_for_semantics`,
-`describe_approximate_paint_clip` and (the carousel's) `describe_semantics_clip` read it.
+`describe_approximate_paint_clip` and (the carousel's) `describe_semantics_clip` read it. The
+sliver clip (W4) keeps a third, `ShownClip`, beside its render object in
+`crates/flui-objects/src/sliver/sliver_clip.rs`: one child under one shape, with the
+`SliverFrame` its hit is read in, which `SliverParts` would hold as a part with a rectangle
+only. It is emptied and written by `perform_layout` alone, the keeper guard names it, and the
+clip runs the shared row.
 `RenderToolbarItems` still keeps a `clipped` flag that only `paint` reads, and its gap entry
 names the cure: one owner, written when layout commits.
 
@@ -353,9 +358,10 @@ names the cure: one owner, written when layout commits.
   after `shows` and expects nothing left of the first.
 - **What holds the contract.** A type that keeps a record has to run that row:
   `every_keeper_of_a_shown_record_runs_the_shared_row`, a test of `flui-objects`, reads the
-  crate's sources and fails for a type with an `OverflowClip` or `SliverParts` field that
-  the row's call list does not name. Its matcher is tested on literal text. The failed exits
-  of contract 1, the hit order of contract 2 and contract 6 each have a named row (R2).
+  crate's sources and fails for a type with an `OverflowClip`, `SliverParts` or `ShownClip`
+  field that the row's call list does not name. Its matcher is tested on literal text. The
+  failed exits of contract 1, the hit order of contract 2 and contract 6 each have a named row
+  (R2).
 - **What lands when.** W2's first task brings `OverflowClip`, the seven overflow objects, the
   shared row and its guard. Its second brings `SliverParts` with the slot, the clip, the
   announced slots and the sliver frame, and moves the four lazy slivers onto it in the same
@@ -627,7 +633,7 @@ forms.
   The widget's wake does what `AnimatedSize`'s does (`animated/animated_size.rs`): it
   schedules one post-frame callback, which reads the current configuration and requests the
   rebuild, and it changes no tree. One callback per change, none while nothing changes.
-  W10's header frame and W22's hidden count are this form.
+  W10's header frame and W22's split are this form.
 - **One frame late, by construction.** What either delivers was decided by the frame that
   just ended; the rebuild it causes is a new frame, which settles because the second pass
   commits the same value and wakes nobody. An item that needs the answer in the same frame

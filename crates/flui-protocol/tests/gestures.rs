@@ -5,7 +5,7 @@ use flui_protocol::geometry::{LogicalPoint, LogicalRect};
 use flui_protocol::input::gestures::{self, Aim, Defaults, GestureError};
 use flui_protocol::input::{
     ActionSequence, Direction, InputSource, KeyAction, PointerAction, PointerButton, PointerDevice,
-    ScrollUnit, WheelAction,
+    ScrollPrecision, ScrollUnit, WheelAction,
 };
 
 fn at(x: f64, y: f64) -> LogicalPoint {
@@ -293,6 +293,8 @@ fn keys_text_and_a_scroll_step_compose_to_their_sequences() {
             delta_x: 0.0,
             delta_y: 120.0,
             unit: ScrollUnit::Pixel,
+            precision: ScrollPrecision::Unknown,
+            phase: None,
         }]
     );
 }

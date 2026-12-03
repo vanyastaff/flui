@@ -340,14 +340,12 @@ painted output.
 
 ### A.2 — Structural paint snapshot
 
-`PaintRun` and `FrameRun` carry four snapshot helpers:
+`PaintRun` and `FrameRun` carry two snapshot helpers:
 
 | Method | Purpose |
 |--------|---------|
 | `snapshot()` | Serialize the full painted `LayerTree` to stable indented text |
 | `snapshot_of(node)` | Same, scoped to `node`'s layer subtree (falls back to full tree until `RenderId → LayerId` mapping is available) |
-| `display_commands()` | `Vec<DrawCommandSummary>` — all draw commands in pre-order, for predicate filtering |
-| `assert_paints_any(pred)` | Panics unless at least one command satisfies `pred`; failure prints the full snapshot |
 
 The serialized format is stable across runs: floats are 2-decimal, colors are `#RRGGBBAA`,
 children appear in insertion order, and no hash-map iteration is involved.  Example snapshot
@@ -363,7 +361,7 @@ Offset dx=0.00 dy=0.00
 
 ```rust
 use flui_objects::RenderDecoratedBox;
-use flui_rendering::testing::{DrawKind, RenderTester, box_node};
+use flui_rendering::testing::{RenderTester, box_node};
 use flui_foundation::geometry::Size;
 
 let run = RenderTester::mount(box_node(RenderDecoratedBox::new(/* decoration */)))
@@ -371,23 +369,49 @@ let run = RenderTester::mount(box_node(RenderDecoratedBox::new(/* decoration */)
     .run_to_paint();                    // or .run_frame()
 
 insta::assert_snapshot!("my_widget", run.snapshot());    // pinned to tests/snapshots/
-run.assert_paints_any(|c| c.kind == DrawKind::Shadow);   // shadow is painted
 ```
 
 **`insta` workflow:** run `cargo insta review` to inspect diffs and accept or reject them.
 Committed `.snap` files are reviewed like code — never auto-accept blindly.  Snapshot files
 live in `crates/flui-objects/tests/snapshots/`.
 
-**Op-sequence matching is intentionally absent.** A `paints..rect()..clip()`-style ordered
-matcher can pass silently and is brittle on benign paint refactors.  Use `snapshot()` (structural primary oracle) +
-`assert_paints_any(pred)` (targeted presence check) instead.
+### A.2.1: typed reads of a frame
 
-**`DrawCommandSummary` and `DrawKind`** are the unit the predicates operate on:
+A test that asks one question of a frame reads it through types, not through the snapshot's
+text. `RenderReads` is implemented for every run, and `flui_testing`'s `Frame` makes the same
+reads of a window's frame by the same names:
 
-| Field | Type | Content |
-|-------|------|---------|
-| `kind` | `DrawKind` | Coarse category (`Rect`, `Clip`, `Shadow`, `Text`, `Image`, …) |
-| `line` | `String` | Stable single-line text (same as the snapshot line for that command) |
+| Read | Answer |
+|------|--------|
+| `only::<R>()` | The `RenderGeometry` of the one render object of type `R`; a `RenderObjectCount` error for none or several |
+| `render_all::<R>()` | The geometry of every `R`, in tree order |
+| `read_all::<R, T>(read)` | Every `R` with its geometry and the value `read` copies out of it |
+| `geometry::<R>(at)` and `read::<R, T>(at, read)` | The one `R` at or under the node `at` |
+| `FrameRun::draw_list()` | The frame's `DrawList`: every `DrawCommandBuf` in paint order, its `transform` placing it in the root |
+| `FrameRun::draw_commands(at)` | The commands `at` and the render objects under it painted |
+
+`DrawList` answers the usual questions without a `match` at the call: `rects()` (each
+rectangle where it stands, with its colour), `texts()`, `colors()`, `clips()`, and `count` and
+`position` over a predicate on `DrawOp` for the rest.
+
+```rust
+use flui_objects::RenderColoredBox;
+use flui_painting::{DrawOp, styling::Color};
+use flui_rendering::testing::{RenderReads, RenderTester, box_node};
+use flui_foundation::geometry::Size;
+
+let run = RenderTester::mount(box_node(RenderColoredBox::red(40.0, 40.0)))
+    .with_size(Size::new(40.0, 40.0))
+    .run_frame();
+
+assert_eq!(run.only::<RenderColoredBox>().unwrap().size, Some(Size::new(40.0, 40.0)));
+assert_eq!(run.draw_list().colors(), [Color::RED]);
+assert_eq!(run.draw_list().count(|op| matches!(op, DrawOp::Shadow { .. })), 0);
+```
+
+**There is no pattern language for an op sequence.** The list is owned Rust values: an order
+is asserted with `position`, a whole sequence with `matches!` over a slice of `&DrawOp`, and a
+change that is meant to be seen whole goes to `snapshot()`.
 
 ### A.3 — Fallible runs and overflow inspection
 

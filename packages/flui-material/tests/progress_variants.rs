@@ -18,9 +18,6 @@ use flui_material::{
 use flui_painting::DrawCommandBuf;
 use flui_painting::paint::PathCommand;
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
-};
 use flui_protocol::wire::Role as WireRole;
 use flui_sdk::animation::{MotionOverride, Vsync};
 use flui_sdk::foundation::TextDirection;
@@ -35,7 +32,7 @@ use flui_sdk::widgets::{
 };
 use flui_testing::a11y::Role;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::{HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 use crate::common::{LaidOut, lay_out_animated, tight};
 
@@ -205,21 +202,9 @@ fn end_row(t: Tester, swing: f64) {
     }
 }
 
-/// A touch contact's actions, under the name the window's input lease keeps it by across acts.
-fn touch(t: &mut Tester, actions: Vec<PointerAction>) {
-    t.perform(&ActionSequence::new(vec![InputSource::Pointer {
-        id: "finger".to_owned(),
-        device: PointerDevice::Touch,
-        actions,
-    }]));
-}
-
-fn move_to(x: f64, y: f64) -> PointerAction {
-    PointerAction::Move {
-        to: LogicalPoint::new(x, y),
-        duration_ms: 0,
-        pressure: None,
-    }
+/// The touch contact of the tests.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
 }
 
 /// Horizontal spans, `(left, right)` in pixels.
@@ -611,16 +596,12 @@ pub fn material_app_refresh_shows_the_circular_indicator() {
         "nothing while idle"
     );
 
-    touch(
+    finger().play(
         &mut t,
-        vec![
-            move_to(150.0, 40.0),
-            PointerAction::Down {
-                button: PointerButton::Primary,
-                pressure: None,
-            },
-            move_to(150.0, 100.0),
-        ],
+        finger()
+            .path(LogicalPoint::new(150.0, 40.0))
+            .down()
+            .move_to(LogicalPoint::new(150.0, 100.0), Duration::ZERO),
     );
 
     t.pump();
@@ -635,15 +616,7 @@ pub fn material_app_refresh_shows_the_circular_indicator() {
     );
     assert_eq!(arcs(&drawn(&mut t), track).len(), 1, "with its track");
 
-    touch(
-        &mut t,
-        vec![
-            move_to(150.0, 200.0),
-            PointerAction::Up {
-                button: PointerButton::Primary,
-            },
-        ],
-    );
+    finger().play(&mut t, finger().path(LogicalPoint::new(150.0, 200.0)).up());
 
     t.pump();
     assert!(refresh.is_refreshing());
@@ -1006,16 +979,12 @@ pub fn expressive_material_app_refresh_shows_the_loading_indicator() {
         "nothing while idle"
     );
 
-    touch(
+    finger().play(
         &mut t,
-        vec![
-            move_to(150.0, 40.0),
-            PointerAction::Down {
-                button: PointerButton::Primary,
-                pressure: None,
-            },
-            move_to(150.0, 100.0),
-        ],
+        finger()
+            .path(LogicalPoint::new(150.0, 40.0))
+            .down()
+            .move_to(LogicalPoint::new(150.0, 100.0), Duration::ZERO),
     );
 
     t.pump();
@@ -1029,15 +998,7 @@ pub fn expressive_material_app_refresh_shows_the_loading_indicator() {
         "not the circular indicator"
     );
 
-    touch(
-        &mut t,
-        vec![
-            move_to(150.0, 200.0),
-            PointerAction::Up {
-                button: PointerButton::Primary,
-            },
-        ],
-    );
+    finger().play(&mut t, finger().path(LogicalPoint::new(150.0, 200.0)).up());
 
     t.pump();
     assert!(refresh.is_refreshing());

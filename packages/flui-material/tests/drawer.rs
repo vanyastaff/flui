@@ -24,9 +24,6 @@ use common::{lay_out_animated, tight};
 use flui_material::{Drawer, DrawerHandle, Scaffold, ScaffoldScope, TextButton, Theme, ThemeData};
 use flui_objects::{RenderDecoratedBox, RenderPhysicalShape};
 use flui_protocol::geometry::LogicalPoint;
-use flui_protocol::input::{
-    ActionSequence, InputSource, PointerAction, PointerButton, PointerDevice,
-};
 use flui_sdk::animation::Vsync;
 use flui_sdk::painting::DrawOp;
 use flui_sdk::painting::styling::Color;
@@ -36,8 +33,8 @@ use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{Column, GestureDetector, SizedBox, Text};
 use flui_testing::frame::RenderGeometry;
-use flui_testing::scenario::gesture::tap_at;
-use flui_testing::scenario::{FRAME, TestWindow, Tester, WindowSpec, find};
+use flui_testing::scenario::gesture::{Pointer, tap_at};
+use flui_testing::scenario::{FRAME, HeldPointer, TestWindow, Tester, WindowSpec, find};
 
 #[derive(Clone, StatelessView)]
 struct DrawerFlingProfile {
@@ -65,73 +62,42 @@ fn light(scaffold: Scaffold) -> Theme {
     Theme::new(ThemeData::light(), scaffold)
 }
 
-/// The touch contact's `actions`, as the window's input lease keeps it across
-/// steps.
-fn contact(actions: Vec<PointerAction>) -> ActionSequence {
-    ActionSequence::new(vec![InputSource::Pointer {
-        id: "finger".to_owned(),
-        device: PointerDevice::Touch,
-        actions,
-    }])
+/// The touch contact of the tests.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
 }
 
-/// A move of the contact to `(x, y)`: one sample, a frame after the last.
-fn step_to(x: f64, y: f64) -> PointerAction {
-    PointerAction::Move {
-        to: LogicalPoint::new(x, y),
-        duration_ms: 0,
-        pressure: None,
-    }
+/// The contact's move to `(x, y)`, its press there and its moves through `xs` along `y`, each
+/// a zero-duration report.
+fn pressed_path((x, y): (f64, f64), xs: &[f64]) -> Pointer {
+    xs.iter().fold(
+        finger().path(LogicalPoint::new(x, y)).down(),
+        |path, &to| path.move_to(LogicalPoint::new(to, y), Duration::ZERO),
+    )
 }
 
-/// The contact goes down at `(x, y)` and moves through `xs` along `y`, a
-/// frame a sample, and stays down.
+/// The contact goes down at `(x, y)` and moves through `xs` along `y`, and stays down.
 fn press_and_move(t: &mut Tester, at: (f64, f64), xs: &[f64]) {
-    t.perform(&contact(pressed_moves(at, xs)));
+    finger().play(t, pressed_path(at, xs));
 }
 
-/// [`press_and_move`], then the contact lifts at the last sample, in one
-/// gesture so the release follows that sample.
+/// [`press_and_move`], then the contact lifts at the last sample, in one step so the release
+/// follows that sample.
 fn stroke(t: &mut Tester, at: (f64, f64), xs: &[f64]) {
-    let mut actions = pressed_moves(at, xs);
-    actions.push(PointerAction::Up {
-        button: PointerButton::Primary,
-    });
-    t.perform(&contact(actions));
+    finger().play(t, pressed_path(at, xs).up());
 }
 
-/// A contact's move to `(x, y)`, its press there and its moves through `xs`.
-fn pressed_moves((x, y): (f64, f64), xs: &[f64]) -> Vec<PointerAction> {
-    let mut actions = vec![
-        step_to(x, y),
-        PointerAction::Down {
-            button: PointerButton::Primary,
-            pressure: None,
-        },
-    ];
-    actions.extend(xs.iter().map(|&to| step_to(to, y)));
-    actions
-}
-
-/// The held contact moves through `xs` along `y`, a frame a sample.
+/// The held contact moves through `xs` along `y` in one step, each a zero-duration report.
 fn move_through(t: &mut Tester, xs: &[f64], y: f64) {
-    t.perform(&contact(
-        xs.iter()
-            .map(|&to| step_to(to, y))
-            .collect::<Vec<PointerAction>>(),
-    ));
-}
-
-/// The held contact lifts where it is.
-fn lift(t: &mut Tester) {
-    t.perform(&contact(vec![PointerAction::Up {
-        button: PointerButton::Primary,
-    }]));
-}
-
-/// The platform takes the held contact away.
-fn cancel(t: &mut Tester) {
-    t.perform(&contact(vec![PointerAction::Cancel]));
+    let Some((&first, rest)) = xs.split_first() else {
+        return;
+    };
+    let path = rest
+        .iter()
+        .fold(finger().path(LogicalPoint::new(first, y)), |path, &to| {
+            path.move_to(LogicalPoint::new(to, y), Duration::ZERO)
+        });
+    finger().play(t, path);
 }
 
 /// The left edge, in the window, of the rect painted in `color`.
@@ -377,7 +343,7 @@ fn drawer_settling_uses_profile(initially_open: bool) {
             if attempt == 0 {
                 source.replace(profile(50.0, 2000.0));
             }
-            lift(&mut t);
+            finger().release(&mut t);
             t.settle();
             let expected = if attempt == 0 {
                 initially_open
@@ -612,7 +578,7 @@ fn cancelled_fast_drag_settles_by_position(initially_open: bool) {
         (5.0, [40.0, 70.0, 100.0])
     };
     press_and_move(&mut t, (start, 400.0), &xs);
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.settle();
     assert_eq!(
         handle.is_drawer_open(),
@@ -661,7 +627,7 @@ fn constrained_drawer_drag(end: bool, viewport: u32, configured: f64, travel: f6
     let x = |distance: f64| if end { width - distance } else { distance };
     let xs = [travel.min(40.0), travel * 0.8, travel].map(x);
     press_and_move(&mut t, (x(5.0), 400.0), &xs);
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.settle();
     assert!(
         if end {
@@ -674,7 +640,7 @@ fn constrained_drawer_drag(end: bool, viewport: u32, configured: f64, travel: f6
     assert_drawer_panel_width(&mut t, configured.min(width), width);
     let xs = [travel - 35.0, travel * 0.3, 5.0].map(x);
     press_and_move(&mut t, (x(travel), 400.0), &xs);
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.settle();
     assert!(
         !if end {
@@ -728,12 +694,12 @@ pub fn retained_drawer_recomputes_its_extent_after_a_collapsed_resize() {
     press_and_move(&mut t, (5.0, 400.0), &[]);
     t.replace_root(resizable_drawer_tree(0.0, Rc::clone(&slot)));
     move_through(&mut t, &[40.0, 95.0], 400.0);
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.settle();
     assert!(!handle.is_drawer_open());
     t.replace_root(resizable_drawer_tree(100.0, slot));
     press_and_move(&mut t, (5.0, 400.0), &[40.0, 70.0, 95.0]);
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.settle();
     assert!(
         handle.is_drawer_open(),
@@ -972,7 +938,7 @@ pub fn a_direction_flip_mid_drag_keeps_progress_and_signs_the_next_move_by_the_n
         (painted_x(&mut t, color) + 304.0 - (shown_from_left + 30.0)).abs() < 1e-6,
         "a rightward move opens the now-left drawer by its distance"
     );
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.finish();
 }
 
@@ -1053,7 +1019,7 @@ pub fn dragging_an_opened_drawer_past_halfway_reports_it_closed() {
         "the drag reports the crossing, and only the crossing"
     );
     assert!(!handle.is_drawer_open(), "the scaffold heard it close");
-    cancel(&mut t);
+    finger().cancel(&mut t);
     t.settle();
     t.finish();
 }

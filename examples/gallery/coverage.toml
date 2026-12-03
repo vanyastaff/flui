@@ -1,0 +1,716 @@
+# The names of each catalog root that no gallery page shows, which `tests/coverage.rs` holds
+# against the root's exports (ADR-0409 §3): every exported name is shown by a page, or is in
+# exactly one list of its catalog here.
+#
+# `support`: not a view, so it has no page of its own: a state, a controller, an error, a
+#            callback type, a value a view is configured with. A view never goes here: the
+#            test refuses one the sources declare as a view, and a reader holds the rest.
+# `pending`: a view, or a namespace that holds one, with no page yet, under the module its
+#            catalog root exports it from; the grouping only keeps two changes apart, as the
+#            blank line between the lists does. A page that shows the name takes it out, and
+#            a list that empties is deleted. Nothing is added: a new widget comes with its
+#            page, which a reader holds.
+
+[widgets]
+support = [
+    "Action",
+    "ActionOutcome",
+    "ActivateIntent",
+    "ActivateLinkIntent",
+    "ActivationPressIntent",
+    "ActivityArc",
+    "ActivityIndicatorState",
+    "AlignTransitionState",
+    "Alternative",
+    "AlternativeKind",
+    "AnchorIntent",
+    "AnchorSnap",
+    "AnchorSnapError",
+    "AnchoredDragController",
+    "AnchoredDragState",
+    "AnchorsError",
+    "AnimateExt",
+    "AnimateState",
+    "AnimatedAlignState",
+    "AnimatedBuilderState",
+    "AnimatedContainerState",
+    "AnimatedCrossFadeState",
+    "AnimatedIconData",
+    "AnimatedIconState",
+    "AnimatedLerpState",
+    "AnimatedOpacityState",
+    "AnimatedPaddingState",
+    "AnimatedPositionedState",
+    "AnimatedRotationState",
+    "AnimatedScaleState",
+    "AnimatedSizeState",
+    "AnimatedSlideState",
+    "AnimatedState",
+    "AnimatedSwitcherLayoutBuilder",
+    "AnimatedSwitcherState",
+    "AnimatedSwitcherTransitionBuilder",
+    "AppBuilder",
+    "AssetImage",
+    "AsyncSnapshot",
+    "AutovalidateMode",
+    "BackIntent",
+    "BackdropGroupState",
+    "BouncingScrollPhysics",
+    "BoxedLocalizationsDelegate",
+    "BoxedResultFuture",
+    "BoxedResultStream",
+    "BoxedWidgetsLocalizations",
+    "ButtonActivateIntent",
+    "CallbackAction",
+    "CaretHandle",
+    "CarouselAutoplay",
+    "CarouselAutoplayError",
+    "CarouselController",
+    "CarouselItemScope",
+    "CarouselState",
+    "ClampingScrollPhysics",
+    "CollapsingHeaderState",
+    "CommandAppearance",
+    "CommandHandle",
+    "CompanionGap",
+    "CompanionLink",
+    "CompanionRegistration",
+    "CompanionSpec",
+    "ConnectionState",
+    "ContactAdmission",
+    "ContextMenuAreaState",
+    "ControlPlacement",
+    "ControlSpec",
+    "CopySelectionTextIntent",
+    "CrossFadeState",
+    "DecodeJob",
+    "DecoratedBoxTransitionState",
+    "DefaultFocusTraversalState",
+    "DefaultScrollBehavior",
+    "DefaultWidgetsLocalizations",
+    "DefaultWidgetsLocalizationsDelegate",
+    "DirectImageProvider",
+    "DirectionalFocusAction",
+    "DirectionalFocusIntent",
+    "DisclosureState",
+    "DiscreteEffect",
+    "DismissDirection",
+    "DismissIntent",
+    "DismissSide",
+    "DismissSideCallback",
+    "DismissThreshold",
+    "DismissThresholdError",
+    "DismissUpdateCallback",
+    "DismissUpdateDetails",
+    "DismissibleState",
+    "DotHandles",
+    "DragAnchor",
+    "DragCommands",
+    "DragSlot",
+    "DraggableAnchors",
+    "DraggableAnchorsBuilder",
+    "DraggableState",
+    "DropCommands",
+    "DropHover",
+    "DropTargetState",
+    "EditableTextState",
+    "Effect",
+    "Effects",
+    "ExpansionState",
+    "FadeTransitionState",
+    "FileImage",
+    "FlightDirection",
+    "FlingHandoff",
+    "FlingStep",
+    "FocusChangeHandler",
+    "FocusScopeState",
+    "FocusState",
+    "FocusTraversalGroupState",
+    "FocusableSliverParts",
+    "ForcePressSlot",
+    "FormFieldHandle",
+    "FormFieldHandleAlreadyAttached",
+    "FormFieldSetter",
+    "FormFieldState",
+    "FormFieldValidator",
+    "FormHandle",
+    "FormHandleAlreadyAttached",
+    "FormState",
+    "FutureFactory",
+    "GestureAlternativesError",
+    "GestureAlternativesState",
+    "GestureCommand",
+    "GestureDetectorState",
+    "GestureRecognizerFactory",
+    "GlobalWidgetsLocalizations",
+    "GlobalWidgetsLocalizationsDelegate",
+    "HandleInfo",
+    "HandleSide",
+    "HeaderExtents",
+    "HeaderExtentsError",
+    "HeaderFrameState",
+    "HeaderLayout",
+    "HeaderOrder",
+    "HeroController",
+    "IconCommand",
+    "IconCommandBuf",
+    "IconData",
+    "IconDataError",
+    "IconPath",
+    "IconPathBuf",
+    "IconThemeData",
+    "ImageCacheKey",
+    "ImageProvider",
+    "ImageProviderError",
+    "ImageServices",
+    "ImageState",
+    "IndefiniteEffect",
+    "InheritedTheme",
+    "InitialDataFactory",
+    "InsertPosition",
+    "Intent",
+    "InteractionEndDetails",
+    "InteractionStartDetails",
+    "InteractionUpdateDetails",
+    "InteractiveViewerState",
+    "IntoFocusableSliver",
+    "InvalidExtents",
+    "InvalidMagnifierScale",
+    "InvalidViewportFraction",
+    "InvalidWheelScrollDistance",
+    "KeylineSnap",
+    "LocalizationsDelegate",
+    "LongPressSelection",
+    "MIN_AUTOPLAY_PERIOD",
+    "MagnifierDecoration",
+    "MagnifierInfo",
+    "MagnifierScale",
+    "MagnifierShape",
+    "MemoryImage",
+    "MenuCause",
+    "MenuItem",
+    "MenuPresenter",
+    "MenuRequest",
+    "MenuSpec",
+    "MotionBuilder",
+    "NestedScrollConnection",
+    "NestedScrollState",
+    "NetworkImage",
+    "NextFocusAction",
+    "NextFocusIntent",
+    "OverflowIndicator",
+    "OverlayEntry",
+    "OverlayEntryId",
+    "OverlayHandle",
+    "OverscrollBehavior",
+    "PageController",
+    "PageError",
+    "PageHandle",
+    "PageIndicatorState",
+    "PageIndicatorStyle",
+    "PageIndicatorStyleError",
+    "PageIntent",
+    "PageRoute",
+    "PageSnap",
+    "PageTransitionBuilder",
+    "PageViewState",
+    "PanAxis",
+    "PanIntent",
+    "ParallaxPageTransition",
+    "PasteTextIntent",
+    "PathEffect",
+    "PlainMagnifier",
+    "PlainSelectionMenu",
+    "PopInvokedCallback",
+    "PopupOrigin",
+    "PopupRoute",
+    "PositionedTransitionState",
+    "PreferredSizeView",
+    "PreviousFocusAction",
+    "PreviousFocusIntent",
+    "PushCompletion",
+    "RTL_LANGUAGES",
+    "RawGestureDetectorState",
+    "RawTextFieldState",
+    "RawTextFormFieldState",
+    "RecognizerContext",
+    "RefreshController",
+    "RefreshIndicatorPhase",
+    "RefreshIndicatorState",
+    "RefreshIntent",
+    "Reorder",
+    "ReorderCause",
+    "ReorderHandles",
+    "ReorderIntent",
+    "ReorderPreview",
+    "ReorderableGridState",
+    "ReorderableItem",
+    "ReorderableListState",
+    "RotateEffect",
+    "RotationPath",
+    "RotationTransitionState",
+    "Routable",
+    "Route",
+    "RouteAnimation",
+    "RouteBindingSlot",
+    "RouteContentBuilder",
+    "RouteId",
+    "RoutePageBuilder",
+    "RouteResult",
+    "RouteResultError",
+    "RouteSettings",
+    "RouteTransitionsBuilder",
+    "RouterError",
+    "RouterHandle",
+    "RouterState",
+    "ScaleTransitionState",
+    "ScrollBehavior",
+    "ScrollBehaviorDetails",
+    "ScrollCause",
+    "ScrollChange",
+    "ScrollController",
+    "ScrollDevice",
+    "ScrollEndReason",
+    "ScrollListenerState",
+    "ScrollMetrics",
+    "ScrollNotification",
+    "ScrollPhysics",
+    "ScrollPhysicsError",
+    "ScrollPhysicsParameter",
+    "ScrollStep",
+    "ScrollView",
+    "ScrollViewConfig",
+    "ScrollableDetails",
+    "ScrollbarOrientation",
+    "ScrollbarState",
+    "SelectAllTextIntent",
+    "SelectError",
+    "SelectedText",
+    "SelectionChange",
+    "SelectionChangeCause",
+    "SelectionController",
+    "SelectionHandles",
+    "SelectionInput",
+    "SelectionMagnifier",
+    "SelectionMenu",
+    "SelectionMenuPolicy",
+    "SelectionPopup",
+    "SelectionStyle",
+    "SharedScrollPhysics",
+    "SharedSnapPolicy",
+    "ShimmerState",
+    "ShortcutCallback",
+    "ShortcutsState",
+    "ShowContextMenuIntent",
+    "SingleActivator",
+    "SizeTransitionState",
+    "SkeletonState",
+    "SlideTransitionState",
+    "SliderState",
+    "SliverAnimatedListState",
+    "SliverChildBuilderDelegate",
+    "SliverFadeTransitionState",
+    "SliverLayoutDimensions",
+    "SnapPolicy",
+    "SnapshotBuilder",
+    "Speed",
+    "Stream",
+    "StreamFactory",
+    "SubmitCallback",
+    "SwipeAction",
+    "SwipeActionsError",
+    "SwipeActionsState",
+    "SwipeAlternative",
+    "SwipeEdge",
+    "SymbolEffect",
+    "TableRow",
+    "TextEditingController",
+    "TickerModeState",
+    "ToolbarItemsController",
+    "ToolbarItemsState",
+    "TransformSlot",
+    "TransformationController",
+    "Transition",
+    "Trigger",
+    "ValueListenableBuilderState",
+    "ViewportFraction",
+    "WheelScaleGate",
+    "WheelScrollDistances",
+    "WidgetState",
+    "WidgetStateConstraint",
+    "WidgetStateProperty",
+    "WidgetStates",
+    "WidgetStatesController",
+    "WidgetsAppState",
+    "WidgetsLocalizations",
+    "WindowChromeState",
+    "WrapSplitState",
+    "ZoomIntent",
+    "app_root",
+    "basic_locale_list_resolution",
+]
+
+[widgets.pending]
+animated = [
+    "Animated",
+    "AnimatedAlign",
+    "AnimatedContainer",
+    "AnimatedLerp",
+    "AnimatedOpacity",
+    "AnimatedPadding",
+    "AnimatedPositioned",
+    "AnimatedRotation",
+    "AnimatedScale",
+    "AnimatedSize",
+    "AnimatedSlide",
+    "TickerMode",
+]
+
+app = ["SafeArea", "WidgetsApp"]
+
+async_builders = ["FutureBuilder", "StreamBuilder"]
+
+context_menu = ["ContextMenuArea"]
+
+controls = ["ActivityIndicator", "Disclosure", "Slider"]
+
+form = ["Form", "FormField", "RawTextFormField"]
+
+icon = ["AnimatedIcon", "Icon", "IconTheme"]
+
+image = ["Image", "Texture"]
+
+interaction = [
+    "AbsorbPointer",
+    "Actions",
+    "AnimatedCrossFade",
+    "CallbackShortcuts",
+    "ContentShape",
+    "DefaultFocusRingStyle",
+    "DefaultFocusTraversal",
+    "Draggable",
+    "DropTarget",
+    "ExcludeFocus",
+    "FirstClick",
+    "Focus",
+    "FocusRing",
+    "FocusScope",
+    "FocusTraversalGroup",
+    "GestureAlternatives",
+    "GestureDetector",
+    "HitSlop",
+    "Listener",
+    "MetaData",
+    "MouseRegion",
+    "Offstage",
+    "PanClaimRegion",
+    "RawButton",
+    "RawGestureDetector",
+    "Shortcuts",
+    "SystemGestureExclusion",
+    "Visibility",
+    "VisibilityGate",
+    "WindowCaptionButton",
+    "WindowMovePassThrough",
+    "WindowResizeArea",
+    "WindowTitleBar",
+]
+
+localization = ["Directionality", "Localizations"]
+
+magnifier = ["RawMagnifier"]
+
+motion = ["Animate", "AnimatedSwitcher", "Shimmer", "Skeleton", "particles"]
+
+navigator = ["Hero", "HeroControllerScope", "HeroMode", "PageTransitions", "PopScope"]
+
+overlay = ["Overlay"]
+
+reorderable = ["ReorderableGrid", "ReorderableList"]
+
+router = ["Router"]
+
+scroll = [
+    "AnchoredDrag",
+    "AnimatedGrid",
+    "AnimatedList",
+    "Carousel",
+    "CollapsingHeader",
+    "CustomScrollView",
+    "FocusableSliver",
+    "GridView",
+    "HeaderFrame",
+    "InteractiveViewer",
+    "ListView",
+    "NestedScroll",
+    "PageIndicator",
+    "PageView",
+    "PinnedHeaderSliver",
+    "RefreshIndicator",
+    "RefreshIndicatorStyle",
+    "ScrollConfiguration",
+    "ScrollPositionScope",
+    "Scrollable",
+    "Scrollbar",
+    "ShrinkWrappingViewport",
+    "SingleChildScrollView",
+    "SliverAnimatedList",
+    "SliverConstrainedCrossAxis",
+    "SliverCrossAxisGroup",
+    "SliverCrossAxisItem",
+    "SliverFillRemaining",
+    "SliverFillRemainingAndOverscroll",
+    "SliverFillRemainingWithScrollable",
+    "SliverFillViewport",
+    "SliverFixedExtentList",
+    "SliverFractionalPadding",
+    "SliverGrid",
+    "SliverIgnorePointer",
+    "SliverLayoutBuilder",
+    "SliverList",
+    "SliverMainAxisGroup",
+    "SliverOffstage",
+    "SliverOpacity",
+    "SliverPadding",
+    "SliverPersistentHeader",
+    "SliverResizingHeader",
+    "SliverToBoxAdapter",
+    "SliverVisibility",
+    "Viewport",
+]
+
+semantics = [
+    "BlockSemantics",
+    "ExcludeSemantics",
+    "IndexedSemantics",
+    "MergeSemantics",
+    "Semantics",
+    "SliverSemantics",
+]
+
+swipe = ["Dismissible", "SwipeActions"]
+
+text = [
+    "AnimatedDefaultTextStyle",
+    "DefaultSelectionControls",
+    "DefaultSelectionStyle",
+    "DefaultTextStyle",
+    "EditableText",
+    "RawTextField",
+    "RichText",
+    "SelectionArea",
+    "SelectionContainer",
+    "Text",
+    "ToolbarItems",
+]
+
+transitions = [
+    "AlignTransition",
+    "AnimatedBuilder",
+    "DecoratedBoxTransition",
+    "FadeTransition",
+    "PositionedTransition",
+    "RotationTransition",
+    "ScaleTransition",
+    "SizeTransition",
+    "SlideTransition",
+    "SliverFadeTransition",
+]
+
+value_listenable_builder = ["ValueListenableBuilder"]
+
+[material]
+support = [
+    "AnimatedIcons",
+    "AppBarThemeData",
+    "ButtonStyle",
+    "CardThemeData",
+    "CarouselViewThemeData",
+    "CheckboxState",
+    "CheckboxThemeData",
+    "ChipThemeData",
+    "CircularProgressIndicatorState",
+    "CircularWavyProgressIndicatorState",
+    "CloseAction",
+    "ColorScheme",
+    "ContainedLoadingIndicatorState",
+    "ContainerTransition",
+    "DEFAULT_TOOLBAR_HEIGHT",
+    "DataCell",
+    "DataColumn",
+    "DataRow",
+    "DataTableThemeData",
+    "DefaultTabControllerState",
+    "DialogThemeData",
+    "DividerThemeData",
+    "DrawerAlignment",
+    "DrawerControllerState",
+    "DrawerHandle",
+    "ElevatedButtonThemeData",
+    "FabThemeData",
+    "FilledButtonThemeData",
+    "FlexibleSpaceBarData",
+    "FloatingActionButtonState",
+    "IconButtonThemeData",
+    "InkWellState",
+    "InputDecoration",
+    "InputDecorationThemeData",
+    "InputDecoratorState",
+    "LinearProgressIndicatorState",
+    "LinearWavyProgressIndicatorState",
+    "ListTileThemeData",
+    "LoadingIndicatorState",
+    "MaterialShape",
+    "MaterialStyle",
+    "MaterialTextFieldState",
+    "NavigationBarThemeData",
+    "NavigationDestination",
+    "OpenAction",
+    "OpenContainerState",
+    "OutlinedButtonThemeData",
+    "PageTransition",
+    "PageTransitionsTheme",
+    "RadioState",
+    "RadioThemeData",
+    "RippleConfiguration",
+    "ScaffoldMessengerHandle",
+    "ScaffoldMessengerState",
+    "ScaffoldState",
+    "SharedAxis",
+    "SnackBar",
+    "SnackBarActionState",
+    "SnackBarClosedReason",
+    "SnackBarController",
+    "StateLayerAlpha",
+    "SwitchState",
+    "SwitchThemeData",
+    "TabBarState",
+    "TabBarThemeData",
+    "TabBarViewState",
+    "TabController",
+    "TabIndicatorAnimation",
+    "TabPosition",
+    "TextButtonThemeData",
+    "TextFormFieldState",
+    "TextTheme",
+    "ThemeData",
+    "ThemeMode",
+    "english_like_2021",
+    "show_dialog",
+]
+
+[material.pending]
+app = ["MaterialApp"]
+
+app_bar = ["AppBar"]
+
+back_button = ["BackButton"]
+
+card = ["Card"]
+
+carousel_view = ["CarouselView"]
+
+checkbox = ["Checkbox"]
+
+chip = ["Chip", "FilterChip"]
+
+data_table = ["DataTable"]
+
+dialog = ["AlertDialog", "Dialog"]
+
+divider = ["Divider", "VerticalDivider"]
+
+drawer = ["Drawer", "DrawerController"]
+
+flexible_space_bar = ["FlexibleSpaceBar", "FlexibleSpaceBarSettings"]
+
+floating_action_button = ["FloatingActionButton"]
+
+icon_button = ["IconButton"]
+
+ink_well = ["InkWell"]
+
+input_decorator = ["InputDecorator"]
+
+list_tile = ["ListTile"]
+
+material = ["Material"]
+
+navigation_bar = ["NavigationBar"]
+
+open_container = ["OpenContainer"]
+
+outlined_button = ["OutlinedButton"]
+
+progress_indicator = [
+    "CircularProgressIndicator",
+    "CircularWavyProgressIndicator",
+    "ContainedLoadingIndicator",
+    "LinearProgressIndicator",
+    "LinearWavyProgressIndicator",
+    "LoadingIndicator",
+]
+
+radio = ["Radio"]
+
+ripple = ["RippleScope"]
+
+scaffold = ["Scaffold", "ScaffoldScope"]
+
+scaffold_messenger = ["ScaffoldMessenger", "ScaffoldMessengerScope"]
+
+sliver_app_bar = ["SliverAppBar"]
+
+snack_bar = ["SnackBarAction"]
+
+switch = ["Switch"]
+
+tab_bar_view = ["TabBarView"]
+
+tab_controller = ["DefaultTabController"]
+
+tabs = ["Tab", "TabBar"]
+
+text_button = ["TextButton"]
+
+text_field = ["TextField"]
+
+text_form_field = ["TextFormField"]
+
+theme = ["AnimatedTheme", "Theme"]
+
+[cupertino]
+support = [
+    "CupertinoActivityIndicatorState",
+    "CupertinoButtonSize",
+    "CupertinoButtonState",
+    "CupertinoColor",
+    "CupertinoColors",
+    "CupertinoDynamicColor",
+    "CupertinoTabBarItem",
+    "CupertinoTabController",
+    "CupertinoTabScaffoldState",
+    "CupertinoTextThemeData",
+    "CupertinoThemeData",
+    "CupertinoUserInterfaceLevelData",
+    "ObstructingPreferredSizeView",
+    "ResolvedCupertinoTextTheme",
+    "ResolvedCupertinoTheme",
+]
+
+[cupertino.pending]
+app = ["CupertinoApp"]
+
+bottom_tab_bar = ["CupertinoTabBar"]
+
+interface_level = ["CupertinoUserInterfaceLevel"]
+
+nav_bar = ["CupertinoNavigationBar"]
+
+page_control = ["CupertinoPageControl"]
+
+page_scaffold = ["CupertinoPageScaffold"]
+
+tab_scaffold = ["CupertinoTabScaffold"]
+
+theme = ["CupertinoTheme"]

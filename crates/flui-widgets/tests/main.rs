@@ -31,10 +31,6 @@ mod keyboard_modifiers;
 mod nested_scroll;
 mod pointer_vocabulary;
 mod refresh_indicator;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 mod reorderable;
 mod reorderable_grid;
 mod touchpad_pan;
@@ -94,10 +90,6 @@ mod custom_multi_child_layout;
 )]
 #[path = "directionality_dependency.rs"]
 mod directionality_dependency;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "dismissible.rs"]
 mod dismissible;
 #[path = "drag_and_drop.rs"]
@@ -227,10 +219,6 @@ mod routable_derive;
 mod router;
 #[path = "screen_reader_reach.rs"]
 mod screen_reader_reach;
-#[expect(
-    deprecated,
-    reason = "ADR-0400: moves to Tester with its lay_out harness"
-)]
 #[path = "scroll.rs"]
 mod scroll;
 #[path = "scroll_listener.rs"]
@@ -283,6 +271,8 @@ mod signals;
 mod signals_legal_shapes;
 #[path = "single_child_layout.rs"]
 mod single_child_layout;
+#[path = "sliver_clip.rs"]
+mod sliver_clip;
 #[path = "sliver_fractional_padding.rs"]
 mod sliver_fractional_padding;
 #[path = "sliver_layout_builder.rs"]
@@ -342,6 +332,8 @@ mod widgets_app_router;
 mod window_chrome;
 #[path = "wrap.rs"]
 mod wrap;
+#[path = "wrap_overflow.rs"]
+mod wrap_overflow;
 
 // Localization delegates, image providers and animated-list keys carry no
 // thread bound (ADR-0323 §4).

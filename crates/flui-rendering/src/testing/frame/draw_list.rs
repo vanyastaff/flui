@@ -1,12 +1,14 @@
 //! [`DrawList`]: the draw commands of a presented scene, owned, and the walk that places them.
 
 use flui_foundation::RenderId;
+use flui_foundation::geometry::Rect;
 use flui_layer::SceneVersion;
-use flui_painting::DrawCommandBuf;
+use flui_painting::styling::Color;
+use flui_painting::{DrawCommandBuf, DrawOp};
 
 /// Draw commands of a presented scene, in paint order, each placed in the window: what
-/// [`Frame::draw_list`](super::Frame::draw_list) and
-/// [`Frame::draw_commands`](super::Frame::draw_commands) copy out.
+/// [`FrameRun::draw_list`](crate::testing::FrameRun::draw_list) copies out of a frame of a render
+/// tree, and `flui_testing`'s `Frame::draw_list` and `Frame::draw_commands` out of a window's.
 ///
 /// An owned list a test asserts over in Rust, where `flutter_test`'s `paints` matcher
 /// (`mock_canvas.dart:54`) is a pattern language (ADR-0400 §5).
@@ -18,10 +20,7 @@ pub struct DrawList {
 impl DrawList {
     /// The commands of `version`'s frame whose painter `selects`; empty when no scene was
     /// presented. The frame is the first slot of the version's root, as the host's sink reads it.
-    pub(super) fn of_scene(
-        version: Option<&SceneVersion>,
-        selects: impl Fn(RenderId) -> bool,
-    ) -> Self {
+    pub fn of_scene(version: Option<&SceneVersion>, selects: impl Fn(RenderId) -> bool) -> Self {
         let commands = version
             .and_then(|version| {
                 let frame = version.node(version.root())?.content().slots().next()?;
@@ -53,6 +52,98 @@ impl DrawList {
     pub fn iter(&self) -> std::slice::Iter<'_, DrawCommandBuf> {
         self.commands.iter()
     }
+
+    /// How many commands `is` selects.
+    #[must_use]
+    pub fn count(&self, is: impl Fn(&DrawOp) -> bool) -> usize {
+        self.commands
+            .iter()
+            .filter(|command| is(&command.op))
+            .count()
+    }
+
+    /// The place in paint order of the first command `is` selects.
+    #[must_use]
+    pub fn position(&self, is: impl Fn(&DrawOp) -> bool) -> Option<usize> {
+        self.commands.iter().position(|command| is(&command.op))
+    }
+
+    /// How many commands clip, by a rectangle, a rounded one, a superellipse or a path.
+    #[must_use]
+    pub fn clips(&self) -> usize {
+        self.count(|op| {
+            matches!(
+                op,
+                DrawOp::ClipRect { .. }
+                    | DrawOp::ClipRRect { .. }
+                    | DrawOp::ClipRSuperellipse { .. }
+                    | DrawOp::ClipPath { .. }
+            )
+        })
+    }
+
+    /// Every rectangle drawn, in paint order: where it stands in the window, the bounding box
+    /// where its command's transform rotates or skews, and the colour of its paint.
+    #[must_use]
+    pub fn rects(&self) -> Vec<(Rect, Color)> {
+        self.commands
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Rect { rect, paint } => {
+                    Some((command.transform.transform_rect(rect), paint.color))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The text of every paragraph drawn, in paint order; a paragraph's shadow is not one.
+    #[must_use]
+    pub fn texts(&self) -> Vec<&str> {
+        self.commands
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Paragraph { paragraph, .. } => Some(paragraph.text()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The colour of every command that draws in one, in paint order: a shape's paint, a
+    /// paragraph's and its shadow's colour, a shadow's, a fill of the canvas. A command that
+    /// draws an image or a texture, clips or saves has none.
+    #[must_use]
+    pub fn colors(&self) -> Vec<Color> {
+        self.commands
+            .iter()
+            .filter_map(|command| match &command.op {
+                DrawOp::Line { paint, .. }
+                | DrawOp::Rect { paint, .. }
+                | DrawOp::RRect { paint, .. }
+                | DrawOp::Circle { paint, .. }
+                | DrawOp::Oval { paint, .. }
+                | DrawOp::Path { paint, .. }
+                | DrawOp::Arc { paint, .. }
+                | DrawOp::DRRect { paint, .. }
+                | DrawOp::Points { paint, .. }
+                | DrawOp::Vertices { paint, .. }
+                | DrawOp::Paint { paint } => Some(paint.color),
+                DrawOp::Paragraph { color, .. }
+                | DrawOp::ParagraphShadow { color, .. }
+                | DrawOp::Shadow { color, .. }
+                | DrawOp::Color { color, .. } => Some(*color),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl FromIterator<DrawCommandBuf> for DrawList {
+    fn from_iter<I: IntoIterator<Item = DrawCommandBuf>>(commands: I) -> Self {
+        Self {
+            commands: commands.into_iter().collect(),
+        }
+    }
 }
 
 impl IntoIterator for DrawList {
@@ -75,7 +166,7 @@ impl<'a> IntoIterator for &'a DrawList {
 
 /// The draw commands of the chunks under `node` in `version` whose painter
 /// `selects`, in paint order, each placed in the space `node` sits in; what
-/// [`DrawList::of_scene`] and the deprecated [`Tester::draw_commands`](crate::tester::Tester::draw_commands) read.
+/// [`DrawList::of_scene`] reads.
 ///
 /// A content's entries are in paint order and a slot paints where it
 /// stands, so the walk opens the child's content there and resumes the
@@ -85,7 +176,7 @@ impl<'a> IntoIterator for &'a DrawList {
 /// its leader does not place is skipped with everything under it.
 ///
 /// [`SceneVersion::follower_transform`]: flui_layer::SceneVersion::follower_transform
-pub(crate) fn scene_commands(
+pub fn scene_commands(
     version: &flui_layer::SceneVersion,
     node: flui_layer::SceneNodeId,
     selects: impl Fn(flui_foundation::RenderId) -> bool,

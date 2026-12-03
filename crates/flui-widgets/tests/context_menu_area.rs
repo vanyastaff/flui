@@ -49,9 +49,9 @@ use flui_widgets::{
     Intent, MenuSpec, Padding, PageRoute, Positioned, SizedBox, Stack,
 };
 
-use crate::common::contact::Contact;
 use crate::common::paragraphs::paragraph_with;
 use crate::common::{LaidOut, lay_out, tight};
+use flui_testing::scenario::HeldPointer;
 
 /// Delete the message.
 #[derive(Clone, Copy, Debug)]
@@ -374,7 +374,7 @@ impl Live {
     }
 
     fn secondary_click(&mut self, at: LogicalPoint) {
-        let mouse = Contact::mouse();
+        let mouse = HeldPointer::mouse();
         mouse.press_button(&mut self.t, at, WireButton::Secondary);
         self.t.pump_for(Duration::from_millis(16));
         mouse.release_button(&mut self.t, WireButton::Secondary);
@@ -382,7 +382,7 @@ impl Live {
     }
 
     fn click(&mut self, at: LogicalPoint) {
-        let mouse = Contact::mouse();
+        let mouse = HeldPointer::mouse();
         mouse.press(&mut self.t, at);
         self.t.pump_for(Duration::from_millis(16));
         mouse.release(&mut self.t);
@@ -539,7 +539,7 @@ pub(crate) fn the_menu_opens_where_the_pointer_points() {
         match trigger {
             Trigger::SecondaryClick(x, y) => live.secondary_click(LogicalPoint::new(x, y)),
             Trigger::LongPress(x, y) => {
-                let finger = Contact::touch();
+                let finger = HeldPointer::touch();
                 finger.press(&mut live.t, LogicalPoint::new(x, y));
                 live.t.pump_for(Duration::from_secs(1));
                 finger.release(&mut live.t);
@@ -891,7 +891,7 @@ pub(crate) fn a_held_press_moved_past_the_slop_closes_the_menu_and_drags() {
             flui_widgets::WidgetsApp::new(content),
             TestWindow::new(WindowSpec::new(400, 300)),
         );
-        let finger = Contact::touch();
+        let finger = HeldPointer::touch();
         finger.press(&mut t, at);
         t.pump_for(Duration::from_secs(1));
         if moves {

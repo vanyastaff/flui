@@ -1,8 +1,10 @@
 //! [`Headless`]: the connection of a view mounted in process, on a virtual clock (ADR-0400 §1).
 
+use std::num::NonZeroU32;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
+use flui_foundation::geometry::{Size, WindowMetrics};
 use flui_foundation::panic::FirstPanic;
 use flui_protocol::audit::AuditRule;
 use flui_protocol::client::{CallError, ClockReading, Connection, EndChecks, Performed};
@@ -288,6 +290,55 @@ impl<S> Headless<S> {
         self.advanced.clear();
         host.pump_reported_into(due, &mut self.per_frame);
         self.advanced += &self.per_frame;
+        Ok(())
+    }
+
+    /// Resize the window to `to` logical pixels over `frames` frames of [`FRAME`], as a user's
+    /// drag of its edge does: before each frame the host delivers the next size on the straight
+    /// line from the current one, by a runner's path ([`HeadlessHost::set_logical_size`]), and
+    /// the last frame is at `to`. What those frames did is kept for
+    /// [`Frame::report`](crate::frame::Frame::report), as an advance keeps its frames'.
+    ///
+    /// A target with no metrics at the window's scale is refused before any size changes, so
+    /// every size on the way has metrics too: each side moves monotonically between two sides
+    /// that have them.
+    pub(crate) fn resize(
+        &mut self,
+        to: flui_platform::WindowExtent,
+        frames: NonZeroU32,
+    ) -> Result<(), CallError> {
+        let host = self.host.as_mut().ok_or_else(ended)?;
+        let window = host.primary_window();
+        let state = flui_platform::PlatformWindow::state(host.window_of(window));
+        let scale = state
+            .metrics
+            .expect("BUG: an open headless window reports the metrics it was opened with")
+            .scale();
+        if let Err(refused) = WindowMetrics::from_logical(to.get(), scale) {
+            return Err(CallError::failed(ErrorObject::new(
+                ErrorCode::InvalidArgument,
+                format!("the window cannot be resized to {to:?}: {refused}"),
+            )));
+        }
+        let from = state.content_size.get();
+        let target = to.get();
+        let total = f64::from(frames.get());
+        self.advanced.clear();
+        for frame in 1..=frames.get() {
+            let size = if frame == frames.get() {
+                to
+            } else {
+                let along = f64::from(frame) / total;
+                flui_platform::WindowExtent::try_new(Size::new(
+                    from.width + (target.width - from.width) * along,
+                    from.height + (target.height - from.height) * along,
+                ))
+                .expect("BUG: a point between two extents is finite and not negative")
+            };
+            host.set_logical_size(window, size);
+            host.pump_reported_into(FRAME, &mut self.per_frame);
+            self.advanced += &self.per_frame;
+        }
         Ok(())
     }
 

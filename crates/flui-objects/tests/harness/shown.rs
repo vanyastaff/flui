@@ -30,25 +30,28 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::time::Duration;
 
 use flui_animation::{
     ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
 };
-use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
-    RenderFirstThatFits, RenderFittedBox, RenderIndexedStack, RenderInputRegion,
-    RenderSemanticsAnnotations, RenderSliverCarousel, RenderSliverFixedExtentList,
+    RenderFirstThatFits, RenderFittedBox, RenderIgnorePointer, RenderIndexedStack,
+    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
+    RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
     RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
+use flui_painting::styling::{BorderRadius, BorderRadiusExt, Color};
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
@@ -61,8 +64,7 @@ use flui_rendering::parent_data::{
 };
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
-    DrawKind, FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect,
-    sliver_node,
+    FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, inspect, sliver_node,
 };
 use flui_rendering::traits::{RenderBox, RenderSliver, TextBaseline};
 use flui_rendering::view::ScrollPosition;
@@ -242,6 +244,33 @@ fn wrap(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(box_node(RenderWrap::new().with_clip_behavior(clip)).child(child))
 }
 
+/// A wrap that stops after two runs and has an indicator, over `child`,
+/// which fills the first run, then a 60×20 leaf `spare` it shows beside its
+/// indicator in the second run, a 60×20 leaf `second` it hides, and the
+/// 30×20 indicator `more`.
+fn wrap_that_stops(clip: Clip, child: TreeNode) -> TreeNode {
+    tight_box(
+        box_node(
+            RenderWrap::new()
+                .with_clip_behavior(clip)
+                .with_max_runs(NonZeroUsize::new(2))
+                .with_indicator(true),
+        )
+        .child(child)
+        .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label("spare"))
+        .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 60.0, 20.0)).label("second"))
+        .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 30.0, 20.0)).label("more")),
+    )
+}
+
+/// Takes away every child of a [`wrap_that_stops`].
+fn remove_every_child(run: &mut FrameRun) {
+    for label in ["content", "spare", "second", "more"] {
+        let child = run.id(label);
+        assert!(run.owner_mut().remove_render_object(child) > 0);
+    }
+}
+
 fn fitted_box(clip: Clip, child: TreeNode) -> TreeNode {
     tight_box(
         box_node(RenderFittedBox::new(
@@ -333,6 +362,14 @@ const INDEXED_STACK: OverflowBox = overflow_box!(
     hide_the_index
 );
 const WRAP: OverflowBox = overflow_box!("wrap", RenderWrap, wrap, remove_the_child);
+/// Not among [`OVERFLOW_BOXES`]: it runs the shared row, and the other rows
+/// of the overflow boxes are the plain wrap's.
+const WRAP_THAT_STOPS: OverflowBox = overflow_box!(
+    "wrap_that_stops",
+    RenderWrap,
+    wrap_that_stops,
+    remove_every_child
+);
 const FITTED_BOX: OverflowBox =
     overflow_box!("fitted_box", RenderFittedBox, fitted_box, remove_the_child);
 const ANIMATED_SIZE: OverflowBox = overflow_box!(
@@ -450,19 +487,24 @@ fn published_as(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
         .map(|(_, rect, hidden)| (rect, hidden))
 }
 
-/// The part of `rect` the last frame painted: `rect` cut by every clip layer.
+/// The part of `rect` the last frame painted: `rect` cut by every clip layer, a rounded one
+/// only with square corners.
 /// The hosts keep every offset at zero, so a clip layer's rectangle is in the
 /// root's coordinates.
 fn painted_part(run: &FrameRun, rect: Rect) -> Option<Rect> {
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| matches!(command.kind, DrawKind::Clip)),
+        run.draw_list().clips() == 0,
         "the boxes clip by a layer, whose rectangle this reads"
+    );
+    let rounded = run.layer_tree().map_or_default(inspect::clip_rrects);
+    assert!(
+        rounded.iter().all(RRect::is_rect),
+        "a rounded clip layer cuts as its rectangle only with square corners: {rounded:?}"
     );
     let clips = run.layer_tree().map_or_default(inspect::clip_rects);
     clips
         .into_iter()
+        .chain(rounded.iter().map(RRect::bounding_rect))
         .try_fold(rect, |painted, clip| painted.intersect(&clip))
 }
 
@@ -660,6 +702,14 @@ pub(super) fn harness_indexed_stack_hits_and_publishes_a_child_only_where_it_pai
 pub(super) fn harness_wrap_hits_and_publishes_a_child_only_where_it_paints() {
     hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP, || {
         wrap(Clip::HardEdge, content(leaf_of(TARGET)))
+    });
+}
+
+/// The wrap that stops shows `target` in its first run, and the early exit
+/// takes every child away, its indicator too.
+pub(super) fn harness_wrap_that_stops_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderWrap>(WRAP_THAT_STOPS, || {
+        wrap_that_stops(Clip::HardEdge, content(leaf_of(TARGET)))
     });
 }
 
@@ -1071,6 +1121,115 @@ pub(super) fn harness_resizing_header_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverResizingHeader>(
         ResizingHeaderKeeper,
         ResizingHeaderKeeper::shows,
+    );
+}
+
+// ============================================================================
+// The sliver clip
+// ============================================================================
+
+/// The extent of the pinned header over the sliver clip.
+const PINNED_HEADER: f64 = 40.0;
+
+/// The box the sliver clip holds, longer than the header so that part of it shows below.
+const CLIPPED_ITEM: Rect = Rect::from_ltrb(0.0, 0.0, 300.0, 100.0);
+
+/// How far the sliver clip's viewport is scrolled: past the header's own extent, so the header
+/// pins over the clip, whose leading edge moves to the header's end, and by 15 more, so the
+/// clip's content starts above the viewport.
+const CLIP_SCROLL: f64 = 55.0;
+
+/// The rounded sliver clip, with square corners, as the shared row drives it: under a pinned
+/// header in a viewport that clips nothing itself, so the cut the row reads is the sliver
+/// clip's. Its early exit is a corner radius that is not finite, which leaves it no shape.
+#[derive(Clone, Copy)]
+struct SliverClipKeeper;
+
+impl SliverClipKeeper {
+    /// The shared row's layout: a pinned header that takes no hit and publishes nothing, the
+    /// clip around `target`, and a filler, scrolled by [`CLIP_SCROLL`].
+    fn shows() -> TreeNode {
+        let header = sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new())).child(
+            box_node(RenderIgnorePointer::new(true)).child(box_node(RenderSizedBox::new(
+                Some(CLIPPED_ITEM.width()),
+                Some(PINNED_HEADER),
+            ))),
+        );
+        let clip = sliver_node(RenderSliverClipRRect::new())
+            .label("clip")
+            .child(
+                sliver_node(RenderSliverToBoxAdapter::new())
+                    .child(seen_child("target", leaf_of(CLIPPED_ITEM))),
+            );
+        let mut viewport = scrolled_viewport(AxisDirection::TopToBottom, CLIP_SCROLL);
+        let _ = viewport.set_clip_behavior(Clip::None);
+        // A filler after the clip gives the viewport room to scroll: it clamps a scroll past its
+        // content.
+        let filler = sliver_node(RenderSliverToBoxAdapter::new())
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 300.0, 400.0)));
+        in_viewport(viewport, [header, clip, filler])
+    }
+}
+
+impl Keeper for SliverClipKeeper {
+    fn name(self) -> &'static str {
+        "sliver_clip_rrect"
+    }
+
+    fn label(self) -> &'static str {
+        "clip"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    /// The clip lies at the root's origin, so its paint coordinates are the root's.
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("clip");
+        assert_eq!(
+            run.offset(id),
+            Offset::ZERO,
+            "sliver_clip_rrect: the clip lies at the viewport's origin"
+        );
+        RenderSliver::describe_approximate_paint_clip(
+            run.owner()
+                .render_object::<RenderSliverClip<RRect>>(id)
+                .expect("the clip is the type under test"),
+            0,
+            Size::ZERO,
+        )
+    }
+
+    /// From the header's end to the end of `target`, which the scroll puts 15 above the
+    /// viewport.
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        let scrolled_into_clip = CLIP_SCROLL - PINNED_HEADER;
+        assert_eq!(
+            target,
+            CLIPPED_ITEM.translate_offset(Offset::new(0.0, -scrolled_into_clip)),
+            "sliver_clip_rrect: target lies where the scroll puts it"
+        );
+        Some(Rect::from_ltrb(
+            0.0,
+            PINNED_HEADER,
+            target.right(),
+            target.bottom(),
+        ))
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        let id = run.id("clip");
+        run.update::<RenderSliverClip<RRect>>(id, |clip| {
+            let _impact = clip.set_border_radius(BorderRadius::circular(f64::NAN));
+        });
+    }
+}
+
+pub(super) fn harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverClip<RRect>>(
+        SliverClipKeeper,
+        SliverClipKeeper::shows,
     );
 }
 
@@ -1532,9 +1691,7 @@ pub(super) fn harness_a_carousel_item_with_an_empty_mask_is_not_shown() {
 /// Whether the last frame painted `target`'s red leaf: no other leaf of these
 /// rows is red.
 fn paints_target(run: &FrameRun) -> bool {
-    run.display_commands()
-        .iter()
-        .any(|command| command.line.contains("#FF0000FF"))
+    run.draw_list().colors().contains(&Color::RED)
 }
 
 /// Two tiles of a grid that overlap: each 100×100, their columns 50 apart.
@@ -1565,8 +1722,6 @@ impl SliverGridDelegate for OverlappingTiles {
 /// whose items do not overlap, are attached out of order to show their paint
 /// order alone.
 pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
-    const RED: &str = "#FF0000FF";
-    const BLUE: &str = "#0000FFFF";
     for attached in [[0_usize, 1], [1, 0]] {
         let tile = |index: usize| {
             let leaf = if index == 0 {
@@ -1586,12 +1741,13 @@ pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
         );
         let label = |index: usize| if index == 0 { "tile0" } else { "tile1" };
         let painted: Vec<&str> = run
-            .display_commands()
-            .iter()
-            .filter_map(|command| {
-                if command.line.contains(RED) {
+            .draw_list()
+            .colors()
+            .into_iter()
+            .filter_map(|color| {
+                if color == Color::RED {
                     Some("tile0")
-                } else if command.line.contains(BLUE) {
+                } else if color == Color::BLUE {
                     Some("tile1")
                 } else {
                     None
@@ -1647,12 +1803,13 @@ pub(super) fn harness_overlapping_parts_are_hit_in_reverse_paint_order() {
             in_viewport(RenderViewport::new(AxisDirection::TopToBottom), [list]),
         );
         let painted: Vec<&str> = run
-            .display_commands()
-            .iter()
-            .filter_map(|command| {
-                [(RED, "item0"), (BLUE, "item1")]
+            .draw_list()
+            .colors()
+            .into_iter()
+            .filter_map(|color| {
+                [(Color::RED, "item0"), (Color::BLUE, "item1")]
                     .into_iter()
-                    .find(|(color, _)| command.line.contains(color))
+                    .find(|(painted, _)| *painted == color)
                     .map(|(_, item)| item)
             })
             .collect();
@@ -1745,9 +1902,7 @@ fn publishes_its_pinned_child_without_painting_it(sliver: LazySliver) {
         "{name}: the pinned row is drawn under no clip"
     );
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("#0000FFFF")),
+        !run.draw_list().colors().contains(&Color::BLUE),
         "{name}: the pinned row is not painted"
     );
     assert_eq!(
@@ -1819,9 +1974,7 @@ pub(super) fn harness_a_pinned_child_under_the_point_is_not_hit() {
         "precondition: the hit reaches the rows the band shows"
     );
     assert!(
-        !run.display_commands()
-            .iter()
-            .any(|command| command.line.contains("#0000FFFF")),
+        !run.draw_list().colors().contains(&Color::BLUE),
         "the pinned row is not painted"
     );
     assert!(
@@ -3212,7 +3365,7 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 2] = ["OverflowClip", "SliverParts"];
+const RECORD_TYPES: [&str; 3] = ["OverflowClip", "SliverParts", "ShownClip"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.

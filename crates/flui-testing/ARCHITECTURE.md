@@ -417,12 +417,50 @@ Its frame driver is `HeadlessHost`, which pumps a
   pointer press it does not release and a release it did not press, and lets
   keys stay down (`a_gesture_refuses_an_unpaired_press_or_release`). On
   `Observed`, `Tester::perform` sends it through the window's input lease as
-  one `input.inject`, and the lease keeps what it leaves held, a key or a
-  pointer's position, for the next step. On `Unobserved` the host plays it as
+  one `input.inject`, and the lease keeps what it leaves held, a key, a
+  pointer's position or a gesture under way, for the next step. On `Unobserved` the host plays it as
   host input (below), and a sequence that ends holding input is refused. On
   both a `hold` is a pause on the test's clock
   (`a_gesture_held_past_the_long_press_delay_is_a_long_press_and_one_held_short_is_not`,
   `an_unobserved_gesture_held_past_the_long_press_delay_is_a_long_press`).
+  A `Trackpad` is one gesture that ends where its steps end, lowered into the
+  pan-zoom and the phased precise scroll a platform reports for one, and a
+  `Wheel` names each scroll's unit, precision and phase; both reach the same
+  offsets and the same transform on the two depths
+  (`a_trackpad_gesture_pans_and_zooms_alike_with_and_without_an_agent`,
+  `a_wheel_names_its_precision_and_phase_and_scrolls_alike_with_and_without_an_agent`).
+  Their timing differs: through the agent each step is a frame after the one
+  before, and with no agent the steps of a tick that lasts no time carry one
+  timestamp, so a scenario whose recognizer reads a speed spaces its steps
+  with `hold`. The agent's device in the window owns a scroll or trackpad
+  gesture under way (ADR-0410): a wheel phase a sequence opens and does not
+  close stays under way until a later step closes it or the end of the test
+  takes it back (once the root is unmounted, so no widget of the test hears
+  that cancel), an `Unobserved` tester refuses the sequence, and the device
+  carries one such gesture at a time
+  (`the_agents_device_carries_one_scroll_or_trackpad_gesture_at_a_time` in
+  `flui-runtime`).
+- **A contact held between steps is the lease's, not the test's.**
+  `scenario::HeldPointer` (`src/scenario/held_pointer.rs`) is a pointer's name
+  and device and nothing else: each verb is one `Tester::perform` of a
+  one-source sequence under that name, and the window's input lease keeps the
+  press, the position and the buttons between them, so only `Observed` has
+  one. The window reports a pointer once a frame and a step lasts a frame or
+  two, so a stroke whose release speed a test reads is one step (`sweep`,
+  `flick`), its points a frame apart
+  (`a_held_pointer_keeps_its_press_between_steps_and_reports_a_sweep_a_frame_apart`).
+- **An action by name and an audit are the protocol's.**
+  `Tester::semantics_action` and `set_value` are `semantics.act`, which the
+  window answers from the actions the element's semantics published
+  (`a_semantics_action_reaches_the_handler_an_element_published`), and
+  `Tester::audit` and `Settled::audit` are `audit.a11y` with the rules the
+  test names: the kit judges nothing itself, and a verdict other than a pass
+  (a finding, or a rule that did not run) is `TestError::AuditFailed` with
+  the report
+  (`an_audit_passes_only_a_frame_every_named_rule_ran_on_and_found_nothing_in`).
+  An empty list asks every rule the protocol names, so it fails on a window
+  that does not run them all. `Tester::audit` judges the frame last
+  presented and `Settled::audit` the frame its settle holds still.
 - **A tester with no agent is not a connection.** `Headless<Unobserved>`
   (`Tester::mount_unobserved`) attaches no agent and takes no lease, so it
   implements the sealed `scenario::Target`, which the tester's end and
@@ -444,8 +482,9 @@ Its frame driver is `HeadlessHost`, which pumps a
   host route the events the agent's injection and the driver's OS lowering
   route for each gesture kind (`flui-driver`'s `gesture_conformance`). The host has no lease and
   the tester keeps no record of held input, so a sequence that ends holding a
-  key or a pointer is refused, with the error object the agent answers a
-  refusal with (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
+  key, a pointer or a scroll or trackpad gesture under way is refused, with the
+  error object the agent answers a refusal with
+  (`an_unobserved_gesture_left_holding_a_key_is_refused`). Each
   sequence also starts with nothing held, a pointer's position included: a
   pointer that goes down before a move of its own is refused, where the lease
   plays it at the position an earlier step left it. A `Gesture` always moves a

@@ -1,6 +1,22 @@
 //! `InteractiveViewer` as a leaf of the nested scroll channel (ADR-0209)
 //! and its paths besides the gesture: wheel and keys, assistive actions, the
 //! double tap, degenerate geometry and a rebuild from its own callback.
+//!
+//! The contacts, the wheel and the keys are played through the scenario tester. These stay on
+//! the frame loop of the old harness, each for what it asks that no step of the tester gives:
+//!
+//! - `viewer_release_failure_still_ends_the_sequence` catches the panic of a participant at
+//!   the release and runs the frames after it, where a step of the tester raises it and ends
+//!   the test;
+//! - `keys_typed_in_a_field_inside_the_viewer_stay_in_the_field` mounts with the text input
+//!   harness and gives the field the focus by its node;
+//! - `viewer_assistive_actions_zoom_and_pan` asks for increment, decrement, a numeric value
+//!   and the scroll actions, and reads the node's numeric value, none of which the tester's
+//!   protocol names;
+//! - `a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum` sends a smart
+//!   zoom, which the tester's trackpad does not have;
+//! - `viewer_degenerate_geometry_and_bounds_publish_finite_transforms` sends native zoom
+//!   events with factors at the limits of a float, built by hand.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -12,32 +28,44 @@ use flui_foundation::geometry::{EdgeInsets, Matrix4, Offset, Point};
 use flui_painting::styling::Color;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyPress, KeyState, NamedKey};
 use flui_platform::input::pointer::{
-    DeviceId, PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerEvent, PointerId, PointerKind,
-    PointerPosition, PointerRole, PointerSource, ScrollDelta, ScrollEvent, ScrollUnit,
+    PanZoomEvent, PanZoomPhase, PanZoomTransform, PointerEvent, PointerId, PointerKind,
+    PointerPosition, PointerSource,
 };
 use flui_platform::{EventTime, input::keyboard::Modifiers};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::{ActionSequence, PointerDevice};
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
-use flui_testing::replay::{MouseScript, PenScript, PointerScript, TouchScript, TrackpadScript};
+use flui_testing::replay::{PointerScript, TrackpadScript};
+use flui_testing::scenario::HeldPointer;
+use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, Wheel};
+use flui_testing::widgets::SharedSignal;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, Signal, SignalWriteExt, View, ViewExt};
+use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
     ColoredBox, Directionality, InteractiveViewer, NestedScroll, PageController, PageView,
-    ScrollCause, ScrollController, ScrollEndReason, ScrollView, SingleChildScrollView, SizedBox,
-    Transform, TransformationController, WheelScaleGate,
+    ScrollCause, ScrollController, ScrollEndReason, ScrollView, Semantics, SingleChildScrollView,
+    SizedBox, Transform, TransformationController, WheelScaleGate,
 };
 
 use crate::common::{LaidOut, lay_out, tight, viewer_alternatives};
 use crate::nested_scroll::{
-    ALL_DEVICES, Device, Probe, Seen, at, drag, line, mounted, replay_contained, settle, slow,
+    ALL_DEVICES, Device, Probe, Seen, at, drag, line, mounted, replay_contained, seq, settle, show,
+    slow,
 };
 
 const PAGE: f64 = 300.0;
 
+/// `content` under the name a reader speaks for the viewer around it: the viewer's node
+/// publishes its zoom as a range a reader can change, and such an element has a name.
+fn scene(content: impl IntoView) -> Semantics {
+    Semantics::new().label("Scene").child(content)
+}
+
 fn photo(controller: &TransformationController) -> InteractiveViewer {
     InteractiveViewer::new(
         viewer_alternatives(),
-        ColoredBox::new(Color::rgb(20, 40, 60)),
+        scene(ColoredBox::new(Color::rgb(20, 40, 60))),
     )
     .controller(controller.clone())
     .double_tap_zoom(false)
@@ -50,21 +78,16 @@ fn photo_pager(
     pager: &PageController,
     viewer: InteractiveViewer,
     direction: TextDirection,
-    vsync: &Vsync,
-) -> BoxedView {
+) -> Directionality {
     let pages: Vec<BoxedView> = vec![
         viewer.boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
     ];
-    VsyncScope::new(
-        vsync.clone(),
-        Directionality::new(
-            direction,
-            PageView::new(crate::common::pager_alternatives(), pages).controller(pager.clone()),
-        ),
+    Directionality::new(
+        direction,
+        PageView::new(crate::common::pager_alternatives(), pages).controller(pager.clone()),
     )
-    .boxed()
 }
 
 fn page_of(pager: &PageController) -> f64 {
@@ -119,11 +142,7 @@ fn assert_finite(controller: &TransformationController, case: &str) {
 pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
     let angle = std::f64::consts::FRAC_PI_6;
     let (sin, cos) = angle.sin_cos();
-    let (pager, transform, vsync) = (
-        PageController::new(),
-        TransformationController::new(),
-        Vsync::new(),
-    );
+    let (pager, transform) = (PageController::new(), TransformationController::new());
     // At the photo's far horizontal edge, mid-way vertically.
     transform
         .set_value(Matrix4::translation(-PAGE, -PAGE / 2.0, 0.0) * Matrix4::scaling(2.0, 2.0, 1.0));
@@ -132,12 +151,11 @@ pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
         SizedBox::new(PAGE, PAGE).boxed(),
         SizedBox::new(PAGE, PAGE).boxed(),
     ];
-    let tree = VsyncScope::new(
-        vsync.clone(),
+    let mut t = show(
+        PAGE,
+        PAGE,
         PageView::new(crate::common::pager_alternatives(), pages).controller(pager.clone()),
-    )
-    .boxed();
-    let mut laid = mounted(tree, vsync);
+    );
 
     // The finger moves 100 along the photo's horizontal axis, past its edge,
     // and 60 along its vertical, which it can pan.
@@ -149,7 +167,7 @@ pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
     );
     let before = transform.value();
     let mut moved = 0.0_f64;
-    laid.replay_with(&slow(Device::Touch, from, to), |_, _| {
+    seq::slow_stepped(&mut t, Device::Touch, from, to, || {
         moved = moved.max(page_of(&pager));
     });
     assert_ne!(
@@ -161,6 +179,7 @@ pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
         moved > 0.05,
         "the pager followed the share the photo could not pan, to {moved}"
     );
+    t.finish();
 }
 
 /// A photo in a pager hands what its pan cannot carry to the pager through
@@ -170,6 +189,13 @@ pub(crate) fn a_turned_photo_at_its_edge_frees_the_axis_it_cannot_pan() {
 /// when the contact is cancelled. Under the default remainder rule a photo
 /// that moved first keeps the whole contact, even at its edge.
 pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
+    let paged = |pager: &PageController, transform: &TransformationController| {
+        show(
+            PAGE,
+            PAGE,
+            photo_pager(pager, photo(transform), TextDirection::Ltr),
+        )
+    };
     for device in ALL_DEVICES {
         // Unzoomed, at 0°, 30° and 50°: the pager takes the horizontal share
         // and lands on the next page; the photo does not move.
@@ -178,17 +204,10 @@ pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
             (30.0, at(250.0, 220.0), at(50.0, 104.5)),
             (50.0, at(250.0, 260.0), at(80.0, 57.4)),
         ] {
-            let (pager, transform, vsync) = (
-                PageController::new(),
-                TransformationController::new(),
-                Vsync::new(),
-            );
-            let mut laid = mounted(
-                photo_pager(&pager, photo(&transform), TextDirection::Ltr, &vsync),
-                vsync,
-            );
-            laid.replay(&slow(device, from, to));
-            settle(&mut laid);
+            let (pager, transform) = (PageController::new(), TransformationController::new());
+            let mut t = paged(&pager, &transform);
+            t.perform(&seq::slow(device, from, to));
+            t.settle();
             assert_eq!(
                 page_of(&pager),
                 1.0,
@@ -199,22 +218,16 @@ pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
                 Matrix4::IDENTITY,
                 "{device:?} at {degrees}°: and the photo stays"
             );
+            t.finish();
         }
 
         // Zoomed: the photo pans first and keeps the contact at its edge;
         // the next contact, starting at the edge, turns the page.
-        let (pager, transform, vsync) = (
-            PageController::new(),
-            TransformationController::new(),
-            Vsync::new(),
-        );
+        let (pager, transform) = (PageController::new(), TransformationController::new());
         transform.set_value(zoomed());
-        let mut laid = mounted(
-            photo_pager(&pager, photo(&transform), TextDirection::Ltr, &vsync),
-            vsync,
-        );
-        laid.replay(&slow(device, at(250.0, 150.0), at(50.0, 150.0)));
-        settle(&mut laid);
+        let mut t = paged(&pager, &transform);
+        t.perform(&seq::slow(device, at(250.0, 150.0), at(50.0, 150.0)));
+        t.settle();
         assert_eq!(
             translation_x(&transform),
             -PAGE,
@@ -225,8 +238,8 @@ pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
             0.0,
             "{device:?}: and keeps the contact past it"
         );
-        laid.replay(&slow(device, at(250.0, 150.0), at(50.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(250.0, 150.0), at(50.0, 150.0)));
+        t.settle();
         assert_eq!(
             page_of(&pager),
             1.0,
@@ -237,113 +250,91 @@ pub(crate) fn photo_in_pager_hands_pan_remainder_to_pager() {
             -PAGE,
             "{device:?}: the photo rests"
         );
+        t.finish();
 
         // Cancelled after the pager took the motion: the pager returns.
-        let (pager, transform, vsync) = (
-            PageController::new(),
-            TransformationController::new(),
-            Vsync::new(),
-        );
-        let mut laid = mounted(
-            photo_pager(&pager, photo(&transform), TextDirection::Ltr, &vsync),
-            vsync,
-        );
-        let mut script = TouchScript::new("cancelled pan").down(1, at(250.0, 150.0));
+        let (pager, transform) = (PageController::new(), TransformationController::new());
+        let mut t = paged(&pager, &transform);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, seq::point(at(250.0, 150.0)));
+        let mut moved = 0.0_f64;
         for point in line(at(250.0, 150.0), at(150.0, 150.0), 10)
             .into_iter()
             .skip(1)
         {
-            script = script.wait(Duration::from_millis(16)).move_to(1, point);
+            finger.move_to(&mut t, seq::point(point));
+            moved = moved.max(page_of(&pager));
         }
-        let script = script
-            .wait(Duration::from_millis(16))
-            .cancel(1)
-            .build()
-            .expect("one whole contact");
-        let mut moved = 0.0_f64;
-        laid.replay_with(&script, |_, _| moved = moved.max(page_of(&pager)));
-        settle(&mut laid);
+        finger.cancel(&mut t);
+        t.settle();
         assert!(moved > 0.2, "the pager followed the contact, to {moved}");
         assert_eq!(
             page_of(&pager),
             0.0,
             "a cancelled contact settles the pager from rest, back onto its page"
         );
+        t.finish();
     }
 
     // A second finger after the pager took the first one's motion: the
     // pinch zooms the photo, and the pager still lands on a page.
-    let (pager, transform, vsync) = (
-        PageController::new(),
-        TransformationController::new(),
-        Vsync::new(),
-    );
-    let mut laid = mounted(
-        photo_pager(&pager, photo(&transform), TextDirection::Ltr, &vsync),
-        vsync,
-    );
-    let mut script = TouchScript::new("pan, then pinch").down(1, at(200.0, 150.0));
+    let (pager, transform) = (PageController::new(), TransformationController::new());
+    let mut t = paged(&pager, &transform);
+    let first = HeldPointer::named("first-finger", PointerDevice::Touch);
+    let second = HeldPointer::named("second-finger", PointerDevice::Touch);
+    let mut turned = 0.0_f64;
+    first.press(&mut t, LogicalPoint::new(200.0, 150.0));
     for x in [190.0, 180.0, 170.0, 160.0] {
-        script = script
-            .wait(Duration::from_millis(16))
-            .move_to(1, at(x, 150.0));
+        first.move_to(&mut t, LogicalPoint::new(x, 150.0));
+        turned = turned.max(page_of(&pager));
     }
-    script = script
-        .wait(Duration::from_millis(16))
-        .down(2, at(100.0, 150.0));
+    second.press(&mut t, LogicalPoint::new(100.0, 150.0));
     for step in 1..=8 {
         let spread = f64::from(step) * 10.0;
-        script = script
-            .wait(Duration::from_millis(16))
-            .move_to(1, at(160.0 + spread, 150.0))
-            .move_to(2, at(100.0 - spread, 150.0));
+        first.move_to(&mut t, LogicalPoint::new(160.0 + spread, 150.0));
+        second.move_to(&mut t, LogicalPoint::new(100.0 - spread, 150.0));
+        turned = turned.max(page_of(&pager));
     }
-    let script = script
-        .wait(Duration::from_millis(200))
-        .up(1)
-        .up(2)
-        .build()
-        .expect("two whole contacts");
-    let mut paged = 0.0_f64;
-    laid.replay_with(&script, |_, _| paged = paged.max(page_of(&pager)));
-    settle(&mut laid);
-    assert!(paged > 0.0, "the pager took the first finger's motion");
+    t.pump_for(Duration::from_millis(200));
+    first.release(&mut t);
+    second.release(&mut t);
+    t.settle();
+    assert!(turned > 0.0, "the pager took the first finger's motion");
     assert!(
         scale_of(&transform) > 1.5,
         "the second finger pinches the photo, to {}",
         scale_of(&transform)
     );
     assert_eq!(page_of(&pager).fract(), 0.0, "the pager rests on a page");
+    t.finish();
 }
 
 /// In a right-to-left pager the next page is to the left: the photo's
 /// remainder moves the pager toward the reading end.
 pub(crate) fn photo_in_rtl_pager_turns_toward_the_reading_end() {
     for device in ALL_DEVICES {
-        let (pager, transform, vsync) = (
-            PageController::new(),
-            TransformationController::new(),
-            Vsync::new(),
+        let (pager, transform) = (PageController::new(), TransformationController::new());
+        let mut t = show(
+            PAGE,
+            PAGE,
+            photo_pager(&pager, photo(&transform), TextDirection::Rtl),
         );
-        let mut laid = mounted(
-            photo_pager(&pager, photo(&transform), TextDirection::Rtl, &vsync),
-            vsync,
-        );
-        laid.replay(&slow(device, at(250.0, 150.0), at(50.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(250.0, 150.0), at(50.0, 150.0)));
+        t.settle();
         assert_eq!(
             page_of(&pager),
             0.0,
             "{device:?}: a leftward pan is backward in a right-to-left pager"
         );
-        laid.replay(&slow(device, at(50.0, 150.0), at(250.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(50.0, 150.0), at(250.0, 150.0)));
+        t.settle();
         assert_eq!(
             page_of(&pager),
             1.0,
             "{device:?}: a rightward pan turns to the next page"
         );
         assert_eq!(transform.value(), Matrix4::IDENTITY);
+        t.finish();
     }
 }
 
@@ -352,28 +343,21 @@ pub(crate) fn photo_in_rtl_pager_turns_toward_the_reading_end() {
 /// sequence, and the sequence end once, after the run rests at the boundary.
 pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
     for device in ALL_DEVICES {
-        let (transform, probe, vsync) =
-            (TransformationController::new(), Probe::new(), Vsync::new());
-        let viewer = photo(&transform).boundary_margin(EdgeInsets::all(400.0));
-        let mut laid = mounted(
-            VsyncScope::new(vsync.clone(), NestedScroll::new(probe.connection(), viewer)).boxed(),
-            vsync,
-        );
-        laid.replay(&drag(
-            device,
-            &line(at(250.0, 150.0), at(130.0, 150.0), 6),
-            Duration::from_millis(8),
-            Duration::ZERO,
-        ));
+        let (transform, probe) = (TransformationController::new(), Probe::new());
+        // The margin leaves a third of the photo in view at the boundary: the viewer's node
+        // takes its name from its content, and loses it with content that has left the view.
+        let viewer = photo(&transform).boundary_margin(EdgeInsets::all(200.0));
+        let mut t = show(PAGE, PAGE, NestedScroll::new(probe.connection(), viewer));
+        t.perform(&seq::fling(device, at(250.0, 150.0), at(130.0, 150.0)));
         let released = translation_x(&transform);
-        settle(&mut laid);
+        t.settle();
         assert!(
             translation_x(&transform) < released,
             "{device:?}: the photo coasts past where it was released"
         );
         assert_eq!(
             translation_x(&transform),
-            -400.0,
+            -200.0,
             "{device:?}: and rests at its boundary"
         );
         let seen = probe.seen();
@@ -409,6 +393,7 @@ pub(crate) fn viewer_inertia_is_a_side_effect_of_the_releasing_sequence() {
             [(sequence, ScrollEndReason::Released)],
             "{device:?}: the sequence ends once, after the run"
         );
+        t.finish();
     }
 }
 
@@ -470,21 +455,21 @@ pub(crate) fn viewer_release_failure_still_ends_the_sequence() {
     }
 }
 
-fn wheel(dy: f64, modifiers: Modifiers) -> PointerEvent {
-    PointerEvent::Scroll(
-        ScrollEvent::new(
-            PointerSource::new(
-                PointerId::try_from(7_u64).expect("a nonzero pointer"),
-                PointerKind::Mouse,
-            )
-            .with_device(DeviceId::try_from(3_u64).expect("a nonzero device"))
-            .with_role(PointerRole::Primary),
-            EventTime::from_nanos(60),
-            PointerPosition::try_new(Point::new(100.0, 100.0)).expect("a finite position"),
-            ScrollDelta::try_new(ScrollUnit::Pixels, 0.0, dy).expect("a finite delta"),
-        )
-        .with_modifiers(modifiers),
-    )
+/// A wheel turned `dy` pixels with the cursor over the viewer.
+fn wheel(dy: f64) -> ActionSequence {
+    Gesture::new()
+        .wheel(Wheel::at(LogicalPoint::new(100.0, 100.0)).scroll(0.0, dy))
+        .build()
+}
+
+/// `key` goes down and stays down (`held`), or comes up.
+fn key(key: &str, held: bool) -> ActionSequence {
+    let keys = if held {
+        Keys::new().down(key)
+    } else {
+        Keys::new().up(key)
+    };
+    Gesture::new().keys(keys).build()
 }
 
 /// Under the ctrl gate a plain wheel pans the viewer as a step of the
@@ -492,123 +477,99 @@ fn wheel(dy: f64, modifiers: Modifiers) -> PointerEvent {
 /// around it, while Ctrl+wheel still zooms.
 pub(crate) fn plain_wheel_pans_the_viewer_then_leaves_its_edge_to_the_list() {
     let (transform, list) = (TransformationController::new(), ScrollController::new());
-    let viewer = InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+    let viewer = InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
         .controller(transform.clone())
         .wheel_scale_gate(WheelScaleGate::CtrlWheel)
         .boundary_margin(EdgeInsets::all(60.0));
-    let mut laid = lay_out(
+    let mut t = show(
+        300.0,
+        300.0,
         SingleChildScrollView::new()
             .controller(list.clone())
             .child(SizedBox::new(300.0, 1000.0).child(viewer)),
-        tight(300.0, 300.0),
     );
     let idle = flui_interaction::gesture::GestureSettings::default().contactless_latch_idle();
-    laid.dispatch_pointer_event(&wheel(40.0, Modifiers::NONE));
+    t.perform(&wheel(40.0));
     assert_eq!(
         transform.value().translation_component().1,
         -40.0,
         "a plain tick pans the viewer"
     );
     assert_eq!(list.pixels(), 0.0, "and not the list");
-    laid.dispatch_pointer_event(&wheel(40.0, Modifiers::NONE));
+    t.perform(&wheel(40.0));
     assert_eq!(
         transform.value().translation_component().1,
         -60.0,
         "the latch keeps the viewer up to its edge"
     );
     assert_eq!(list.pixels(), 0.0, "the latched viewer keeps its remainder");
-    laid.pump_for(idle);
-    laid.dispatch_pointer_event(&wheel(40.0, Modifiers::NONE));
+    t.pump_for(idle);
+    t.perform(&wheel(40.0));
     assert_eq!(
         list.pixels(),
         40.0,
         "the next latch at the edge is the list's"
     );
-    laid.pump_for(idle);
-    laid.dispatch_pointer_event(&wheel(-53.0, Modifiers::CONTROL));
+    t.pump_for(idle);
+    t.perform(&key("Control", true));
+    t.perform(&wheel(-53.0));
+    t.perform(&key("Control", false));
     assert!(scale_of(&transform) > 1.0, "Ctrl+wheel zooms");
     assert_eq!(list.pixels(), 40.0, "without scrolling the list");
+    t.finish();
 }
 
-fn press_key(laid: &LaidOut, key: Key, code: Code, modifiers: Modifiers) -> bool {
-    let manager = laid.focus_manager();
-    let mut handled = false;
-    for state in [KeyState::Down(KeyPress::First), KeyState::Up] {
-        let event = KeyEvent::new(state, key.clone(), code, EventTime::from_nanos(0))
-            .with_modifiers(modifiers);
-        let result = manager.dispatch_key_event(&event);
-        if matches!(state, KeyState::Down(_)) {
-            handled = result == flui_interaction::focus::KeyEventResult::Handled;
-        }
-    }
-    handled
-}
-
-fn focus_viewer(laid: &mut LaidOut) {
-    press_key(laid, Key::Named(NamedKey::Tab), Code::Tab, Modifiers::NONE);
-    laid.pump();
-}
-
-/// With focus in the viewer, the arrows pan it one step — and an arrow that
-/// cannot move it bubbles to the list around it — and `+`, `=` and `-` zoom
+/// With focus in the viewer, the arrows pan it one step, an arrow that
+/// cannot move it bubbles to the list around it, and `+`, `=` and `-` zoom
 /// about the centre.
 pub(crate) fn viewer_keys_pan_and_zoom_from_the_focused_row() {
     let (transform, list) = (TransformationController::new(), ScrollController::new());
-    let mut laid = lay_out(
+    let mut t = show(
+        300.0,
+        300.0,
         SingleChildScrollView::new()
             .controller(list.clone())
             .child(flui_widgets::Column::new(vec![
                 SizedBox::new(300.0, 300.0)
                     .child(
-                        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
-                            .controller(transform.clone())
-                            .boundary_margin(EdgeInsets::all(100.0)),
+                        InteractiveViewer::new(
+                            viewer_alternatives(),
+                            scene(SizedBox::new(300.0, 300.0)),
+                        )
+                        .controller(transform.clone())
+                        .boundary_margin(EdgeInsets::all(100.0)),
                     )
                     .boxed(),
                 SizedBox::new(300.0, 700.0).boxed(),
             ])),
-        tight(300.0, 300.0),
     );
-    focus_viewer(&mut laid);
+    t.press_keys(&["Tab"]);
     assert_eq!(list.pixels(), 0.0, "the focused viewer is in view");
-    let arrow = |laid: &LaidOut, key: NamedKey, code: Code| {
-        press_key(laid, Key::Named(key), code, Modifiers::NONE)
-    };
-    assert!(arrow(&laid, NamedKey::ArrowRight, Code::ArrowRight));
+    t.press_keys(&["ArrowRight"]);
     assert_eq!(
         transform.value().translation_component(),
         (-53.0, 0.0, 0.0),
         "ArrowRight reveals what is to the right"
     );
-    assert!(arrow(&laid, NamedKey::ArrowDown, Code::ArrowDown));
-    assert!(arrow(&laid, NamedKey::ArrowDown, Code::ArrowDown));
+    t.press_keys(&["ArrowDown", "ArrowDown"]);
     assert_eq!(
         transform.value().translation_component().1,
         -100.0,
         "ArrowDown reveals what is below, up to the boundary"
     );
     assert_eq!(list.pixels(), 0.0, "the list stays while the viewer moves");
-    assert!(arrow(&laid, NamedKey::ArrowDown, Code::ArrowDown));
+    t.press_keys(&["ArrowDown"]);
     assert!(
         list.pixels() > 0.0,
         "an arrow the viewer cannot take bubbles to the list"
     );
     assert_eq!(transform.value().translation_component().1, -100.0);
-    assert!(press_key(
-        &laid,
-        Key::character("+"),
-        Code::Equal,
-        Modifiers::SHIFT
-    ));
+    t.press_keys(&["Shift++"]);
     assert_eq!(scale_of(&transform), 2.0, "+ zooms in one step");
     assert_planar(&transform, "+");
-    assert!(press_key(
-        &laid,
-        Key::character("-"),
-        Code::Minus,
-        Modifiers::CONTROL
-    ));
+    t.press_keys(&["Control+-"]);
     assert_eq!(scale_of(&transform), 1.0, "Ctrl+- zooms back out");
+    t.finish();
 }
 
 /// A text field inside the viewer keeps the keys it types and moves its caret
@@ -688,7 +649,7 @@ fn request(laid: &LaidOut, action: Action, data: Option<ActionData>) {
 pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
     let transform = TransformationController::new();
     let mut laid = lay_out(
-        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+        InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
             .controller(transform.clone())
             .min_scale(0.5)
             .max_scale(3.0)
@@ -738,81 +699,85 @@ pub(crate) fn viewer_assistive_actions_zoom_and_pan() {
     assert_eq!(after.1, before.1, "on its own axis");
 }
 
-fn double_tap(device: Device, point: Offset<f64>) -> PointerScript {
-    let tap = Duration::from_millis(30);
-    let gap = Duration::from_millis(60);
-    match device {
-        Device::Touch => TouchScript::new("double tap")
-            .down(1, point)
-            .wait(tap)
-            .up(1)
-            .wait(gap)
-            .down(2, point)
-            .wait(tap)
-            .up(2)
-            .build(),
-        Device::Pen => PenScript::new("double tap")
-            .down(point, 0.5)
-            .wait(tap)
-            .up()
-            .wait(gap)
-            .down(point, 0.5)
-            .wait(tap)
-            .up()
-            .build(),
-        Device::Mouse => MouseScript::new("double click")
-            .move_to(point)
-            .press(point)
-            .wait(tap)
-            .release()
-            .wait(gap)
-            .press(point)
-            .wait(tap)
-            .release()
-            .build(),
-    }
-    .expect("whole contacts")
+/// Two taps of `device` at `point`, 60 ms apart.
+fn double_tap(device: Device, point: Offset<f64>) -> ActionSequence {
+    let (tap, gap) = (Duration::from_millis(30), Duration::from_millis(60));
+    Gesture::new()
+        .pointer(
+            Pointer::new(device.pointer(), seq::point(point))
+                .down()
+                .hold(tap)
+                .up()
+                .hold(gap)
+                .down()
+                .hold(tap)
+                .up(),
+        )
+        .build()
 }
 
-/// A double tap, and a trackpad's smart zoom, zoom in one step about the
-/// tapped point, through the alternatives' first command; at the maximum
-/// they zoom back out to the minimum.
+/// The viewer a double tap zooms: one step takes it from its minimum to its maximum.
+fn two_step_viewer(transform: &TransformationController) -> InteractiveViewer {
+    InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+        .controller(transform.clone())
+        .min_scale(1.0)
+        .max_scale(2.0)
+}
+
+/// The scene is zoomed one step in, about `tapped`.
+fn assert_zoomed_about(transform: &TransformationController, tapped: Offset<f64>, gesture: &str) {
+    assert_eq!(scale_of(transform), 2.0, "{gesture}: one step in");
+    assert_planar(transform, gesture);
+    let scene = transform.to_scene(tapped);
+    assert!(
+        (scene.dx - tapped.dx).abs() < 1e-9 && (scene.dy - tapped.dy).abs() < 1e-9,
+        "{gesture}: the tapped point stays under the tap: {scene:?}"
+    );
+}
+
+/// A double tap zooms in one step about the tapped point, through the
+/// alternatives' first command; at the maximum it zooms back out to the
+/// minimum.
 pub(crate) fn viewer_double_tap_zooms_about_the_tap_and_back_out_at_the_maximum() {
     let tapped = at(90.0, 120.0);
-    let smart_zoom = TrackpadScript::new("smart zoom", tapped)
-        .smart_zoom()
-        .build()
-        .expect("one discrete event");
-    let gestures = ALL_DEVICES
-        .into_iter()
-        .map(|device| (format!("{device:?}"), double_tap(device, tapped)))
-        .chain([("trackpad smart zoom".to_owned(), smart_zoom)]);
-    for (gesture, script) in gestures {
+    for device in ALL_DEVICES {
+        let gesture = format!("{device:?}");
         let transform = TransformationController::new();
-        let mut laid = lay_out(
-            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
-                .controller(transform.clone())
-                .min_scale(1.0)
-                .max_scale(2.0),
-            tight(300.0, 300.0),
-        );
-        laid.replay(&script);
-        laid.pump_for(Duration::from_millis(400));
-        assert_eq!(scale_of(&transform), 2.0, "{gesture}: one step in");
-        assert_planar(&transform, &gesture);
-        let scene = transform.to_scene(tapped);
-        assert!(
-            (scene.dx - tapped.dx).abs() < 1e-9 && (scene.dy - tapped.dy).abs() < 1e-9,
-            "{gesture}: the tapped point stays under the tap: {scene:?}"
-        );
-        laid.replay(&script);
-        laid.pump_for(Duration::from_millis(400));
+        let mut t = show(300.0, 300.0, two_step_viewer(&transform));
+        t.perform(&double_tap(device, tapped));
+        t.pump_for(Duration::from_millis(400));
+        assert_zoomed_about(&transform, tapped, &gesture);
+        t.perform(&double_tap(device, tapped));
+        t.pump_for(Duration::from_millis(400));
         assert_eq!(
             scale_of(&transform),
             1.0,
             "{gesture}: back out at the maximum"
         );
+        t.finish();
     }
+}
+
+/// A trackpad's smart zoom zooms as a double tap does: one step in about the
+/// cursor, and back out to the minimum at the maximum.
+pub(crate) fn a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum() {
+    let tapped = at(90.0, 120.0);
+    let smart_zoom = TrackpadScript::new("smart zoom", tapped)
+        .smart_zoom()
+        .build()
+        .expect("one discrete event");
+    let transform = TransformationController::new();
+    let mut laid = lay_out(two_step_viewer(&transform), tight(300.0, 300.0));
+    laid.replay(&smart_zoom);
+    laid.pump_for(Duration::from_millis(400));
+    assert_zoomed_about(&transform, tapped, "trackpad smart zoom");
+    laid.replay(&smart_zoom);
+    laid.pump_for(Duration::from_millis(400));
+    assert_eq!(
+        scale_of(&transform),
+        1.0,
+        "trackpad smart zoom: back out at the maximum"
+    );
 }
 
 /// Degenerate inputs publish no non-finite transform: a zero-size child
@@ -838,7 +803,7 @@ pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() 
     // Equal bounds: a pinch and a native zoom keep the scale, a pan works.
     let transform = TransformationController::new();
     let mut laid = lay_out(
-        InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+        InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
             .controller(transform.clone())
             .min_scale(1.0)
             .max_scale(1.0)
@@ -893,7 +858,7 @@ pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() 
     ] {
         let transform = TransformationController::new();
         let mut laid = lay_out(
-            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
                 .controller(transform.clone())
                 .min_scale(0.5)
                 .max_scale(4.0),
@@ -920,29 +885,47 @@ pub(crate) fn viewer_degenerate_geometry_and_bounds_publish_finite_transforms() 
 #[derive(Clone)]
 struct Rebuilding {
     transform: TransformationController,
-    max_scale: Signal<f64>,
+    max_scale: SharedSignal<f64>,
     probe: Rc<Probe>,
     updates: Rc<RefCell<u32>>,
 }
 
 impl View for Rebuilding {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
-        flui_view::element::ElementKind::stateless(self)
+        flui_view::element::ElementKind::stateful(self)
     }
 }
 
-impl flui_view::StatelessView for Rebuilding {
-    fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
-        let (signal, updates) = (self.max_scale, Rc::clone(&self.updates));
+struct RebuildingState {
+    max_scale: SharedSignal<f64>,
+}
+
+impl StatefulView for Rebuilding {
+    type State = RebuildingState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> RebuildingState {
+        RebuildingState {
+            max_scale: self.max_scale.clone(),
+        }
+    }
+}
+
+impl ViewState<Rebuilding> for RebuildingState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.max_scale.bind(ctx);
+    }
+
+    fn build(&self, view: &Rebuilding, ctx: &dyn BuildContext) -> impl IntoView {
+        let (signal, updates) = (self.max_scale.clone(), Rc::clone(&view.updates));
         NestedScroll::new(
-            self.probe.connection(),
-            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
-                .controller(self.transform.clone())
+            view.probe.connection(),
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+                .controller(view.transform.clone())
                 .max_scale(self.max_scale.get(ctx))
                 .boundary_margin(EdgeInsets::all(f64::INFINITY))
                 .on_interaction_update(move |ctx, _details| {
                     *updates.borrow_mut() += 1;
-                    signal.set(ctx, 2.0 + f64::from(*updates.borrow()))
+                    signal.set_in(ctx, 2.0 + f64::from(*updates.borrow()))
                 }),
         )
     }
@@ -953,19 +936,20 @@ impl flui_view::StatelessView for Rebuilding {
 /// each rebuilt configuration applies to the next move.
 pub(crate) fn viewer_rebuild_from_its_update_callback_keeps_the_gesture() {
     for device in ALL_DEVICES {
-        let (transform, probe, vsync) =
-            (TransformationController::new(), Probe::new(), Vsync::new());
-        let mut laid = mounted(SizedBox::shrink().boxed(), vsync);
-        let reactive = laid.with_build_owner_mut(|owner| owner.signal_graph().clone());
+        let (transform, probe) = (TransformationController::new(), Probe::new());
         let updates = Rc::new(RefCell::new(0));
-        laid.pump_widget(Rebuilding {
-            transform: transform.clone(),
-            max_scale: reactive.signal(2.0),
-            probe: Rc::clone(&probe),
-            updates: Rc::clone(&updates),
-        });
-        laid.replay(&slow(device, at(250.0, 150.0), at(100.0, 150.0)));
-        settle(&mut laid);
+        let mut t = show(
+            PAGE,
+            PAGE,
+            Rebuilding {
+                transform: transform.clone(),
+                max_scale: SharedSignal::new(2.0),
+                probe: Rc::clone(&probe),
+                updates: Rc::clone(&updates),
+            },
+        );
+        t.perform(&seq::slow(device, at(250.0, 150.0), at(100.0, 150.0)));
+        t.settle();
         assert!(
             *updates.borrow() > 3,
             "{device:?}: every move rebuilt the parent"
@@ -987,26 +971,24 @@ pub(crate) fn viewer_rebuild_from_its_update_callback_keeps_the_gesture() {
             "{device:?}: released once, never cut short: {:?}",
             probe.seen()
         );
+        t.finish();
     }
 }
 
-/// A photo holding its contact pulls past its edge through the rubber band —
-/// less far than the contact moves — without handing the pager anything,
+/// A photo holding its contact pulls past its edge through the rubber band,
+/// less far than the contact moves, without handing the pager anything,
 /// and comes back to the edge after it lifts.
 pub(crate) fn viewer_pan_past_its_boundary_stretches_and_snaps_back() {
     for device in ALL_DEVICES {
-        let (pager, transform, vsync) = (
-            PageController::new(),
-            TransformationController::new(),
-            Vsync::new(),
-        );
+        let (pager, transform) = (PageController::new(), TransformationController::new());
         transform.set_value(zoomed());
-        let mut laid = mounted(
-            photo_pager(&pager, photo(&transform), TextDirection::Ltr, &vsync),
-            vsync,
+        let mut t = show(
+            PAGE,
+            PAGE,
+            photo_pager(&pager, photo(&transform), TextDirection::Ltr),
         );
         let (mut furthest, mut paged) = (0.0_f64, 0.0_f64);
-        laid.replay_with(&slow(device, at(290.0, 150.0), at(-10.0, 150.0)), |_, _| {
+        seq::slow_stepped(&mut t, device, at(290.0, 150.0), at(-10.0, 150.0), || {
             furthest = furthest.min(translation_x(&transform));
             paged = paged.max(page_of(&pager));
         });
@@ -1018,37 +1000,60 @@ pub(crate) fn viewer_pan_past_its_boundary_stretches_and_snaps_back() {
             paged, 0.0,
             "{device:?}: the pager is not handed the stretch"
         );
-        settle(&mut laid);
+        t.settle();
         assert_eq!(
             translation_x(&transform),
             -PAGE,
             "{device:?}: back at the edge after the contact lifts"
         );
         assert_eq!(page_of(&pager), 0.0);
+        t.finish();
     }
 }
 
-/// A pinch past a scale bound shows the scene further with resistance —
-/// never half an octave past it — and comes back to the bound on release.
+/// The two fingers of a gesture about the viewport's centre, each with its own name.
+fn fingers() -> (HeldPointer, HeldPointer) {
+    (
+        HeldPointer::named("first-finger", PointerDevice::Touch),
+        HeldPointer::named("second-finger", PointerDevice::Touch),
+    )
+}
+
+/// A pinch past a scale bound shows the scene further with resistance,
+/// never half an octave past it, and comes back to the bound on release.
 pub(crate) fn viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back() {
     for (from, to, bound) in [(40.0, 200.0, 2.0), (200.0, 40.0, 1.0)] {
-        let (transform, vsync) = (TransformationController::new(), Vsync::new());
-        let viewer = InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
-            .controller(transform.clone())
-            .min_scale(1.0)
-            .max_scale(2.0)
-            .boundary_margin(EdgeInsets::all(f64::INFINITY));
-        let mut laid = mounted(VsyncScope::new(vsync.clone(), viewer).boxed(), vsync);
+        let transform = TransformationController::new();
+        let viewer =
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+                .controller(transform.clone())
+                .min_scale(1.0)
+                .max_scale(2.0)
+                .boundary_margin(EdgeInsets::all(f64::INFINITY));
+        let mut t = show(PAGE, PAGE, viewer);
+        // The fingers part or close along the horizontal through the centre.
+        let pair = |distance: f64| {
+            (
+                LogicalPoint::new(150.0 - distance / 2.0, 150.0),
+                LogicalPoint::new(150.0 + distance / 2.0, 150.0),
+            )
+        };
+        let (left, right) = fingers();
+        let (start_left, start_right) = pair(from);
+        left.press(&mut t, start_left);
+        right.press(&mut t, start_right);
         let mut furthest = 1.0_f64;
-        laid.replay_with(
-            &PointerScript::pinch(at(150.0, 150.0), from, to, 8),
-            |_, _| {
-                let scale = scale_of(&transform);
-                if (scale - 1.0).abs() > (furthest - 1.0).abs() {
-                    furthest = scale;
-                }
-            },
-        );
+        for step in 1..=8 {
+            let (to_left, to_right) = pair(from + (to - from) * f64::from(step) / 8.0);
+            left.move_to(&mut t, to_left);
+            right.move_to(&mut t, to_right);
+            let scale = scale_of(&transform);
+            if (scale - 1.0).abs() > (furthest - 1.0).abs() {
+                furthest = scale;
+            }
+        }
+        left.release(&mut t);
+        right.release(&mut t);
         let past = if bound > 1.5 {
             furthest / bound
         } else {
@@ -1058,42 +1063,33 @@ pub(crate) fn viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back() {
             past > 1.05 && past < std::f64::consts::SQRT_2,
             "pinch to {to}: shown at {furthest}, past {bound} with resistance"
         );
-        settle(&mut laid);
+        t.settle();
         assert!(
             (scale_of(&transform) - bound).abs() < 1e-12,
             "pinch to {to}: back at {bound}, at {}",
             scale_of(&transform)
         );
         assert_planar(&transform, &format!("pinch to {to}"));
+        t.finish();
     }
 }
 
 /// Two fingers turning a quarter about the viewport's centre at a fixed
-/// spread, in `steps` samples.
-fn twist(steps: u32) -> PointerScript {
+/// spread, in `steps` samples a frame apart, both moving in each.
+fn twist(steps: u32) -> ActionSequence {
     let (center, radius) = (at(150.0, 150.0), 60.0);
-    let pair = |angle: f64| {
+    let pair = |step: u32| {
+        let angle = std::f64::consts::FRAC_PI_2 * f64::from(step) / f64::from(steps);
         let (sin, cos) = angle.sin_cos();
         let arm = Offset::new(radius * cos, radius * sin);
-        (center - arm, center + arm)
+        (seq::point(center - arm), seq::point(center + arm))
     };
-    let sample = Duration::from_millis(8);
-    let (first, second) = pair(0.0);
-    let mut script = TouchScript::new("twist")
-        .down(1, first)
-        .wait(sample)
-        .down(2, second);
-    for step in 1..=steps {
-        let (first, second) =
-            pair(std::f64::consts::FRAC_PI_2 * f64::from(step) / f64::from(steps));
-        script = script.wait(sample).move_to(1, first).move_to(2, second);
-    }
-    script
-        .wait(sample)
-        .up(1)
-        .up(2)
+    let (first, second): (Vec<LogicalPoint>, Vec<LogicalPoint>) = (1..=steps).map(pair).unzip();
+    let (first_down, second_down) = pair(0);
+    Gesture::new()
+        .pointer(Pointer::touch(first_down).down().through(&first).up())
+        .pointer(Pointer::touch(second_down).down().through(&second).up())
         .build()
-        .expect("BUG: the twist pairs its contacts")
 }
 
 /// The angle the published transform turns the plane by.
@@ -1107,15 +1103,16 @@ fn rotation_of(controller: &TransformationController) -> f64 {
 /// default).
 pub(crate) fn viewer_touch_twist_rotates_only_when_rotation_is_enabled() {
     for enabled in [true, false] {
-        let (transform, vsync) = (TransformationController::new(), Vsync::new());
-        let viewer = InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
-            .controller(transform.clone())
-            .double_tap_zoom(false)
-            .rotation_enabled(enabled)
-            .boundary_margin(EdgeInsets::all(f64::INFINITY));
-        let mut laid = mounted(VsyncScope::new(vsync.clone(), viewer).boxed(), vsync);
-        laid.replay(&twist(12));
-        settle(&mut laid);
+        let transform = TransformationController::new();
+        let viewer =
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
+                .controller(transform.clone())
+                .double_tap_zoom(false)
+                .rotation_enabled(enabled)
+                .boundary_margin(EdgeInsets::all(f64::INFINITY));
+        let mut t = show(PAGE, PAGE, viewer);
+        t.perform(&twist(12));
+        t.settle();
         let turned = rotation_of(&transform).abs();
         if enabled {
             assert!(
@@ -1132,6 +1129,7 @@ pub(crate) fn viewer_touch_twist_rotates_only_when_rotation_is_enabled() {
         );
         assert_planar(&transform, &format!("twist, rotation enabled {enabled}"));
         assert_finite(&transform, &format!("twist, rotation enabled {enabled}"));
+        t.finish();
     }
 }
 
@@ -1139,14 +1137,10 @@ pub(crate) fn viewer_touch_twist_rotates_only_when_rotation_is_enabled() {
 /// last motion of the releasing sequence.
 pub(crate) fn viewer_fling_into_its_boundary_overshoots_and_settles() {
     for device in ALL_DEVICES {
-        let (transform, probe, vsync) =
-            (TransformationController::new(), Probe::new(), Vsync::new());
+        let (transform, probe) = (TransformationController::new(), Probe::new());
         let viewer = photo(&transform).boundary_margin(EdgeInsets::all(100.0));
-        let mut laid = mounted(
-            VsyncScope::new(vsync.clone(), NestedScroll::new(probe.connection(), viewer)).boxed(),
-            vsync,
-        );
-        laid.replay(&drag(
+        let mut t = show(PAGE, PAGE, NestedScroll::new(probe.connection(), viewer));
+        t.perform(&seq::drag(
             device,
             &line(at(200.0, 150.0), at(150.0, 150.0), 5),
             Duration::from_millis(8),
@@ -1158,7 +1152,7 @@ pub(crate) fn viewer_fling_into_its_boundary_overshoots_and_settles() {
         );
         let mut furthest = 0.0_f64;
         for _ in 0..120 {
-            laid.pump_for(Duration::from_millis(16));
+            t.pump_for(Duration::from_millis(16));
             furthest = furthest.min(translation_x(&transform));
         }
         assert!(
@@ -1175,13 +1169,14 @@ pub(crate) fn viewer_fling_into_its_boundary_overshoots_and_settles() {
             [(probe.started()[0], ScrollEndReason::Released)],
             "{device:?}: the overshoot ends the sequence, once"
         );
+        t.finish();
     }
 }
 
 /// An arrow held on the viewer whose release goes elsewhere, because focus
 /// moved meanwhile, still ends the keyboard sequence the press began.
 pub(crate) fn viewer_key_sequence_ends_when_focus_moves_before_the_release() {
-    let (transform, probe, vsync) = (TransformationController::new(), Probe::new(), Vsync::new());
+    let (transform, probe) = (TransformationController::new(), Probe::new());
     let elsewhere = flui_interaction::focus::FocusNode::with_debug_label("elsewhere");
     let tree = flui_widgets::Column::new(vec![
         SizedBox::new(300.0, 300.0)
@@ -1194,33 +1189,25 @@ pub(crate) fn viewer_key_sequence_ends_when_focus_moves_before_the_release() {
             .focus_node(Rc::clone(&elsewhere))
             .boxed(),
     ]);
-    let mut laid = mounted(VsyncScope::new(vsync.clone(), tree).boxed(), vsync);
-    focus_viewer(&mut laid);
-    let manager = laid.focus_manager();
-    let right = |state| {
-        KeyEvent::new(
-            state,
-            Key::Named(NamedKey::ArrowRight),
-            Code::ArrowRight,
-            EventTime::from_nanos(0),
-        )
-    };
-    assert!(
-        manager
-            .dispatch_key_event(&right(KeyState::Down(KeyPress::First)))
-            .is_handled(),
+    let mut t = show(PAGE, 340.0, tree);
+    t.press_keys(&["Tab"]);
+    t.perform(&key("ArrowRight", true));
+    assert_eq!(
+        translation_x(&transform),
+        -53.0,
         "the arrow pans the focused viewer"
     );
     let held = probe.started()[0];
     let _ = elsewhere.request_focus();
     assert!(elsewhere.has_primary_focus());
-    let _ = manager.dispatch_key_event(&right(KeyState::Up));
-    settle(&mut laid);
+    t.perform(&key("ArrowRight", false));
+    t.settle();
     assert_eq!(
         probe.ended(),
         [(held, ScrollEndReason::Released)],
         "the release after focus moved ends the sequence, once"
     );
+    t.finish();
 }
 
 /// A contact on the viewer gives it the keys: an arrow pans it next,
@@ -1228,28 +1215,22 @@ pub(crate) fn viewer_key_sequence_ends_when_focus_moves_before_the_release() {
 pub(crate) fn viewer_contact_gives_it_the_keys() {
     for device in ALL_DEVICES {
         let transform = TransformationController::new();
-        let mut laid = lay_out(
-            InteractiveViewer::new(viewer_alternatives(), SizedBox::new(300.0, 300.0))
+        let mut t = show(
+            PAGE,
+            PAGE,
+            InteractiveViewer::new(viewer_alternatives(), scene(SizedBox::new(300.0, 300.0)))
                 .controller(transform.clone())
                 .boundary_margin(EdgeInsets::all(100.0)),
-            tight(300.0, 300.0),
         );
-        laid.replay(&slow(device, at(150.0, 150.0), at(150.0, 120.0)));
-        settle(&mut laid);
+        t.perform(&seq::slow(device, at(150.0, 150.0), at(150.0, 120.0)));
+        t.settle();
         let before = transform.value().translation_component().0;
-        assert!(
-            press_key(
-                &laid,
-                Key::Named(NamedKey::ArrowRight),
-                Code::ArrowRight,
-                Modifiers::NONE
-            ),
-            "{device:?}: the arrow reaches the viewer"
-        );
+        t.press_keys(&["ArrowRight"]);
         assert_eq!(
             transform.value().translation_component().0,
             before - 53.0,
-            "{device:?}: and pans it"
+            "{device:?}: the arrow reaches the viewer and pans it"
         );
+        t.finish();
     }
 }

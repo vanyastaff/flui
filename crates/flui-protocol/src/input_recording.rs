@@ -594,7 +594,7 @@ pub enum ScrollUnit {
 }
 
 /// How precisely a scroll device reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[expect(
@@ -603,6 +603,7 @@ pub enum ScrollUnit {
 )]
 pub enum ScrollPrecision {
     /// The `unknown` scroll precision.
+    #[default]
     #[cfg_attr(feature = "serde", serde(rename = "unknown"))]
     Unknown,
     /// The `notched` scroll precision.
