@@ -160,7 +160,7 @@ fn a_frame_that_paints_nothing_has_an_empty_draw_list() {
 /// A list's selectors answer for the commands that are not shapes: a clip is counted, and a
 /// fill of the canvas has a colour as a rectangle's paint has.
 ///
-/// Fails if `clips` counts no clip command, or `colors` leaves out a command that names its
+/// Fails if `clips`, `count` or `position` answers otherwise than by the commands, or `colors` leaves out a command that names its
 /// colour in the command and not in a paint.
 #[test]
 fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
@@ -173,6 +173,7 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
 
     let mut canvas = Canvas::new();
     let frame = Rect::from_origin_size(Point::ZERO, Size::new(10.0, 10.0));
+    canvas.clip_rect(frame);
     canvas.clip_rect(frame);
     canvas.draw_rect(frame, &Paint::fill(Color::RED));
     canvas.draw_color(Color::BLUE, BlendMode::SrcOver);
@@ -188,7 +189,16 @@ fn a_draw_list_counts_clips_and_reads_the_colour_of_a_fill() {
         .into_iter()
         .collect::<DrawList>();
 
-    assert_eq!(list.len(), 3, "the clip, the rectangle and the fill");
-    assert_eq!(list.clips(), 1);
+    assert_eq!(list.len(), 4, "two clips, the rectangle and the fill");
+    assert_eq!(list.clips(), 2);
+    assert_eq!(
+        list.count(|op| !matches!(op, DrawOp::ClipRect { .. })),
+        2,
+        "the rectangle and the fill"
+    );
+    assert_eq!(
+        list.position(|op| matches!(op, DrawOp::Color { .. })),
+        Some(3)
+    );
     assert_eq!(list.colors(), [Color::RED, Color::BLUE]);
 }
