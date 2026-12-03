@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use flui_animation::{AnimationController, DrivenController};
-pub use flui_objects::FloatingHeaderSnapMode;
+pub use flui_objects::{FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode};
 use flui_objects::{HeaderFrameRecord, RenderSliverFloatingHeader, SnapCommand};
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
@@ -23,10 +23,11 @@ use super::snap_trigger::SnapTrigger;
 /// The child is laid out with an unbounded main axis, and its extent is the
 /// header's. Behind a pinned sliver the header returns below it. When a user
 /// scroll ends with the header partly shown, the header snaps open if more
-/// than half of it shows and hides otherwise, over 300 ms on an ease curve;
-/// a new scroll stops a snap in flight. The snap follows the enclosing
-/// [`Scrollable`](crate::Scrollable): outside one the header floats and
-/// never snaps.
+/// than half of it shows and hides otherwise, with the curve and duration of
+/// its [`snap_configuration`](Self::snap_configuration): 300 ms on an ease
+/// curve by default. A new scroll stops a snap in flight. The snap follows
+/// the enclosing [`Scrollable`](crate::Scrollable): outside one the header
+/// floats and never snaps.
 ///
 /// While it returns the header paints over the content after it, which
 /// keeps its place, or pushes that content with
@@ -42,6 +43,7 @@ use super::snap_trigger::SnapTrigger;
 pub struct SliverFloatingHeader {
     child: BoxedView,
     snap_mode: FloatingHeaderSnapMode,
+    snap: FloatingHeaderSnapConfiguration,
 }
 
 impl SliverFloatingHeader {
@@ -52,7 +54,16 @@ impl SliverFloatingHeader {
         Self {
             child: child.into_view().boxed(),
             snap_mode: FloatingHeaderSnapMode::default(),
+            snap: FloatingHeaderSnapConfiguration::default(),
         }
+    }
+
+    /// The curve and duration of a snap (default: 300 ms on an ease curve).
+    /// A snap in flight keeps the ones it started with.
+    #[must_use]
+    pub fn snap_configuration(mut self, snap: FloatingHeaderSnapConfiguration) -> Self {
+        self.snap = snap;
+        self
     }
 
     /// Whether the header paints over the content after it while it returns
@@ -69,6 +80,7 @@ impl std::fmt::Debug for SliverFloatingHeader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SliverFloatingHeader")
             .field("snap_mode", &self.snap_mode)
+            .field("snap", &self.snap)
             .finish_non_exhaustive()
     }
 }
@@ -136,6 +148,7 @@ impl ViewState<SliverFloatingHeader> for SliverFloatingHeaderState {
             controller: self.snap.controller().clone(),
             command: self.trigger.pending(),
             snap_mode: view.snap_mode,
+            snap: view.snap.clone(),
             child: self.frame.scope(&view.child),
         }
     }
@@ -155,6 +168,7 @@ struct FloatingHeaderRenderView {
     controller: AnimationController,
     command: Option<SnapCommand>,
     snap_mode: FloatingHeaderSnapMode,
+    snap: FloatingHeaderSnapConfiguration,
     child: BoxedView,
 }
 
@@ -163,18 +177,23 @@ impl RenderView for FloatingHeaderRenderView {
     type RenderObject = RenderSliverFloatingHeader;
 
     fn create_render_object(&self, _ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        RenderSliverFloatingHeader::new(self.record.clone(), Some(self.controller.clone()))
+        let mut header =
+            RenderSliverFloatingHeader::new(self.record.clone(), Some(self.controller.clone()));
+        let _: RenderUpdateImpact = header.set_snap_mode(self.snap_mode);
+        header.set_snap_configuration(self.snap.clone());
+        header
     }
 
     /// The record and the controller are the state's for its whole life, so
-    /// a rebuild carries the snap mode and the latest command, which the
-    /// render object applies once per epoch.
+    /// a rebuild carries the snap mode, the snap configuration and the latest
+    /// command, which the render object applies once per epoch.
     fn update_render_object(
         &self,
         _ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) -> RenderUpdateImpact {
         let impact = render_object.set_snap_mode(self.snap_mode);
+        render_object.set_snap_configuration(self.snap.clone());
         if let Some(command) = self.command {
             render_object.apply_snap_command(command);
         }

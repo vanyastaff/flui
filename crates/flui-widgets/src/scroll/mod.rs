@@ -131,7 +131,8 @@ pub use sliver_fill_remaining::{
 pub use sliver_fill_viewport::SliverFillViewport;
 pub use sliver_fixed_extent_list::SliverFixedExtentList;
 pub use sliver_floating_header::{
-    FloatingHeaderSnapMode, SliverFloatingHeader, SliverFloatingHeaderState,
+    FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, SliverFloatingHeader,
+    SliverFloatingHeaderState,
 };
 pub use sliver_fractional_padding::SliverFractionalPadding;
 pub use sliver_grid::SliverGrid;

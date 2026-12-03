@@ -528,23 +528,10 @@ impl RenderSliverFloatingHeader {
         RenderUpdateImpact::LAYOUT
     }
 
-    /// Replaces the curve and duration of a snap; `None` turns snapping off. A snap in flight
-    /// keeps the animation it started with.
-    pub fn set_snap_configuration(&mut self, snap: Option<FloatingHeaderSnapConfiguration>) {
-        self.floating.set_snap_configuration(snap);
-    }
-
-    /// Injects or withdraws the controller that drives a snap, moving the layout subscription
-    /// to it while attached.
-    pub fn set_snap_controller(&mut self, controller: Option<AnimationController>) {
-        self.floating.set_controller(controller);
-    }
-
-    /// The scroll offset the header is drawn at, `None` before the first layout: zero shows it
-    /// whole, its extent or more hides it.
-    #[must_use]
-    pub fn effective_scroll_offset(&self) -> Option<f64> {
-        self.floating.effective_scroll_offset()
+    /// Replaces the curve and duration of a snap. A snap in flight keeps the animation it
+    /// started with.
+    pub fn set_snap_configuration(&mut self, snap: FloatingHeaderSnapConfiguration) {
+        self.floating.set_snap_configuration(Some(snap));
     }
 
     /// Applies a snap command once per epoch: a settle snaps a partly shown header to the

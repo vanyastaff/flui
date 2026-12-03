@@ -297,8 +297,9 @@ pub use scroll::{
     CarouselState, KeylineSnap, MIN_AUTOPLAY_PERIOD,
 };
 pub use scroll::{
-    FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState, HeaderLayout, PinnedHeaderSliver,
-    SliverFloatingHeader, SliverFloatingHeaderState, SliverResizingHeader,
+    FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderFrameState,
+    HeaderLayout, PinnedHeaderSliver, SliverFloatingHeader, SliverFloatingHeaderState,
+    SliverResizingHeader,
 };
 pub use scroll::{
     InteractionEndDetails, InteractionStartDetails, InteractionUpdateDetails, InteractiveViewer,

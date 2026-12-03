@@ -1179,7 +1179,8 @@ pub(super) fn harness_child_sized_header_keeps_its_measured_extents_over_a_stand
 /// A header clears its `measured` fact when a layout starts: a layout that
 /// returns an error (a child's recoverable error, a resizing header's
 /// mismatched children) reports `measured=false`, and one that measured
-/// reports `measured=true` even when the record's wake then panics.
+/// reports `measured=true` even when the record's wake then panics. A
+/// floating header's next layout then moves it by its own scroll alone.
 pub(super) fn harness_child_sized_header_reports_whether_its_last_layout_measured() {
     let axis = AxisDirection::TopToBottom;
     let answer = Rc::new(Cell::new(Some(0.0)));
@@ -1272,6 +1273,44 @@ pub(super) fn harness_child_sized_header_reports_whether_its_last_layout_measure
         "premise: the wake failed the layout"
     );
     measured_line(&run, kind, true);
+
+    // A floating header records the scroll offset of a layout that measured
+    // before the record's wake runs: after a wake that panics, the next
+    // layout moves the header by its own scroll alone.
+    let kind = "RenderSliverFloatingHeader";
+    let record = HeaderFrameRecord::new();
+    let mut run = frame(
+        axis,
+        viewport(
+            axis,
+            0.0,
+            [
+                floating(axis, 50.0, &record, None),
+                adapted(axis, 1_000.0, "after"),
+            ],
+        ),
+    );
+    record.set_wake(Some(Rc::new(|| {
+        panic!("deliberate test failure of a header's wake")
+    })));
+    user_scroll_to(&mut run, 300.0, ScrollDirection::Reverse);
+    assert!(
+        layout_of(&record).is_scrolled_under(),
+        "premise: the layout wrote a change"
+    );
+    assert!(
+        run.owner().is_layout_poisoned(run.id("header")),
+        "premise: the wake failed the layout"
+    );
+    measured_line(&run, kind, true);
+    assert_eq!(effective_of(&run), 300.0, "premise: hidden");
+    record.set_wake(None);
+    user_scroll_to(&mut run, 280.0, ScrollDirection::Forward);
+    assert_eq!(
+        effective_of(&run),
+        30.0,
+        "the header returns by the 20 of the scroll toward the start"
+    );
 }
 
 /// A resizing header whose minimum prototype is `min` and whose maximum
@@ -1939,14 +1978,15 @@ fn user_scroll_to(run: &mut FrameRun, pixels: f64, direction: ScrollDirection) {
     run.pump();
 }
 
-/// The floating header's effective scroll offset after the last frame.
-fn effective_of(run: &mut FrameRun) -> f64 {
-    let id = run.id("header");
-    let mut effective = None;
-    run.update::<RenderSliverFloatingHeader>(id, |header| {
-        effective = header.effective_scroll_offset();
-    });
-    effective.expect("the header was laid out")
+/// The floating header's effective scroll offset after the last frame: the
+/// `effective_scroll_offset` fact its layout reports in the `Layout` record.
+fn effective_of(run: &FrameRun) -> f64 {
+    layout_line(run, "RenderSliverFloatingHeader")
+        .split("  ")
+        .find_map(|field| field.strip_prefix("effective_scroll_offset="))
+        .expect("the header was laid out")
+        .parse::<f64>()
+        .expect("the fact is a number")
 }
 
 /// The distance from the viewport's leading edge along `axis` to the leading
@@ -2258,10 +2298,10 @@ pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() 
 /// otherwise. A header shown whole or hidden, or still at its own place,
 /// does not snap; a stop halts a snap in flight; a command is applied once
 /// per epoch; a real scroll after a snap moves the header from where the
-/// snap left it. A header with no controller or no snap configuration does
-/// not snap. The layout subscription follows a replaced or withdrawn
-/// controller, and a removed header hears none. A settle keeps the direction
-/// of the scroll that ended, so a wheel scroll back after it reveals.
+/// snap left it. A header with no controller does not snap. The controller
+/// asks an attached header for layout as it moves, and a removed header
+/// hears none. A settle keeps the direction of the scroll that ended, so a
+/// wheel scroll back after it reveals.
 pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     use ScrollDirection::{Forward, Idle, Reverse};
     use flui_animation::__runtime::VsyncDriver;
@@ -2298,10 +2338,10 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         );
         let id = run.id("header");
         run.update::<RenderSliverFloatingHeader>(id, |header| {
-            header.set_snap_configuration(Some(FloatingHeaderSnapConfiguration::new(
+            header.set_snap_configuration(FloatingHeaderSnapConfiguration::new(
                 SharedCurve::new(curves::LINEAR),
                 Duration::from_millis(100),
-            )));
+            ));
         });
         run
     };
@@ -2390,45 +2430,31 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         "half hides"
     );
 
-    // No snap: shown whole, hidden, at its own place, without a
-    // configuration, without a controller. `Scrolls` are the real offsets and
-    // directions of the scrolls before the settle.
+    // No snap: shown whole, hidden, at its own place, without a controller.
+    // `Scrolls` are the real offsets and directions of the scrolls before the
+    // settle.
     type Scrolls = &'static [(f64, ScrollDirection)];
     let returned: Scrolls = &[(300.0, Reverse), (270.0, Forward)];
-    let unsnapped: [(&str, Scrolls, bool, bool); 6] = [
-        (
-            "shown whole",
-            &[(300.0, Reverse), (150.0, Forward)],
-            true,
-            true,
-        ),
-        ("hidden", &[(300.0, Reverse)], true, true),
+    let unsnapped: [(&str, Scrolls, bool); 5] = [
+        ("shown whole", &[(300.0, Reverse), (150.0, Forward)], true),
+        ("hidden", &[(300.0, Reverse)], true),
         (
             "at its place, more than half shown",
             &[(10.0, Reverse)],
-            true,
             true,
         ),
         (
             "at its place, less than half shown",
             &[(30.0, Reverse)],
             true,
-            true,
         ),
-        ("no configuration", returned, false, true),
-        ("no controller", returned, true, false),
+        ("no controller", returned, false),
     ];
-    for (case, scrolls, configured, controlled) in unsnapped {
+    for (case, scrolls, controlled) in unsnapped {
         let snap = controller();
         let mut run = mount(controlled.then(|| snap.controller().clone()));
         for &(pixels, direction) in scrolls {
             user_scroll_to(&mut run, pixels, direction);
-        }
-        if !configured {
-            let id = run.id("header");
-            run.update::<RenderSliverFloatingHeader>(id, |header| {
-                header.set_snap_configuration(None);
-            });
         }
         let before = effective_of(&mut run);
         settle(&mut run, 1, SnapAction::Settle(Forward));
@@ -2450,54 +2476,23 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         "the header returns by 20 after a settle of a startward scroll"
     );
 
-    // The layout subscription follows the controller: a replaced one asks
-    // for no layout, the replacement does, a withdrawn one stops, and a
+    // The controller asks an attached header for layout as it moves, and a
     // removed header hears none.
-    let old = controller();
-    let new = controller();
-    let mut run = mount(Some(old.controller().clone()));
+    let snap = controller();
+    let mut run = mount(Some(snap.controller().clone()));
     let id = run.id("header");
-    run.update::<RenderSliverFloatingHeader>(id, |header| {
-        header.set_snap_controller(Some(new.controller().clone()));
-    });
-    run.pump();
     let clean = run.owner().layout_roots_total();
-    old.controller()
-        .set_value(0.25)
-        .expect("no build is running");
-    run.pump();
-    assert_eq!(
-        run.owner().layout_roots_total(),
-        clean,
-        "the outgoing controller no longer asks for layout"
-    );
-    new.controller()
+    snap.controller()
         .set_value(0.25)
         .expect("no build is running");
     run.pump();
     assert!(
         run.owner().layout_roots_total() > clean,
-        "the replacement asks for layout"
+        "the controller asks for layout"
     );
-    run.update::<RenderSliverFloatingHeader>(id, |header| header.set_snap_controller(None));
-    run.pump();
-    let clean = run.owner().layout_roots_total();
-    new.controller()
-        .set_value(0.5)
-        .expect("no build is running");
-    run.pump();
-    assert_eq!(
-        run.owner().layout_roots_total(),
-        clean,
-        "a withdrawn controller asks for no layout"
-    );
-    run.update::<RenderSliverFloatingHeader>(id, |header| {
-        header.set_snap_controller(Some(new.controller().clone()));
-    });
-    run.pump();
     run.owner_mut().remove_render_object(id);
     run.pump();
-    new.controller()
+    snap.controller()
         .set_value(0.75)
         .expect("no build is running");
     assert_eq!(
