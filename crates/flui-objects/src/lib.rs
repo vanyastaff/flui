@@ -115,6 +115,10 @@ pub use sliver::{
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
 };
 pub use sliver::{
+    ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
+    SliverClipGeometry,
+};
+pub use sliver::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderSliverVariedExtentList,
 };
 pub use sliver::{

@@ -57,4 +57,9 @@ mod facade_scenarios;
 
 mod facade_smoke;
 
+// The GPU readbacks of two adjacent clipped slivers: at a whole-pixel scroll offset, in CI's
+// readback filter, and at a fractional one, which CI leaves out until the engine snaps edges
+// (ADR-0098 §6).
+mod sliver_clip_readback;
+
 mod surface;

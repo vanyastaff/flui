@@ -8,7 +8,9 @@
 //! `RenderAnimatedInset`). [`SliverParts`] is the answer of a sliver that shows some of the
 //! children it lays out, whole or each under a clip of its own (`RenderSliverList`,
 //! `RenderSliverVariedExtentList`, `RenderSliverFixedExtentList`, `RenderSliverGrid`,
-//! `RenderSliverCarousel`, `RenderSliverResizingHeader`).
+//! `RenderSliverCarousel`, `RenderSliverResizingHeader`). The sliver clips keep a third shown
+//! record, `ShownClip`, beside their render object (`sliver/sliver_clip.rs`): one child under one
+//! shape, read in a [`SliverFrame`].
 //!
 //! # The overflow clip
 //!
@@ -254,12 +256,22 @@ pub(crate) struct SliverFrame {
 }
 
 impl SliverFrame {
+    /// The frame of a sliver laid out under `constraints` that committed `geometry`. A sliver
+    /// keeps it only with a geometry the walk accepts, which the walk then stores unchanged.
+    pub(crate) fn new(constraints: &SliverConstraints, geometry: &SliverGeometry) -> Self {
+        Self {
+            axis_direction: constraints.axis_direction,
+            growth_direction: constraints.growth_direction,
+            paint_extent: geometry.paint_extent,
+        }
+    }
+
     /// The point in the sliver's paint coordinates that a hit `main` along the scroll axis and
     /// `cross` across it lands on. It inverts the rule `child_paint_offset` places a child by:
     /// where the axis and the growth direction do not point the same way up (`right_way_up`), the
     /// main axis runs back from the far edge of the paint extent. The cross position is a paint
     /// coordinate already.
-    fn paint_position(self, main: f64, cross: f64) -> Point {
+    pub(crate) fn paint_position(self, main: f64, cross: f64) -> Point {
         let horizontal = self.axis_direction.axis() == Axis::Horizontal;
         let along = if right_way_up(self.axis_direction, self.growth_direction) {
             main
