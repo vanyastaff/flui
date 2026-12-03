@@ -995,6 +995,26 @@ snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-o
 The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
 pin it.
 
+### A decorated sliver covers its maximum paint rectangle
+
+`RenderDecoratedSliver` passes layout through to its child and keeps one value from the pass:
+the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
+(`sliver/max_paint_rect.rs`), emptied when a layout starts and written once the child's geometry
+is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
+rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
+axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
+itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A rectangle
+that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
+painted without the decoration. The geometry is the child's, so a child that is not visible
+paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
+child's: unlike `RenderDecoratedBox`, the decoration takes no hit of its own, as in Flutter. A
+shadow is cut by the viewport's clip while the content overflows, and the object adds no clip.
+`BoxDecoration::paint` keeps no state, so Flutter's `BoxPainter`, disposed when the decoration
+changes, and its `ImageConfiguration` have no counterpart, and the background is anti-aliased
+(`RenderDecoratedBox`'s switch exists for `ColoredBox`, which has no sliver form).
+`DecorationPosition` is a module of its own (`decoration_position.rs`), since `proxy` imports
+`sliver`. The rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
+
 ### Editable text scrolls its content within the allocated viewport
 
 `RenderEditable` keeps full text layout for single-line caret movement while

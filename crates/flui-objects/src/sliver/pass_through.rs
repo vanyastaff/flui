@@ -7,6 +7,7 @@
 //! childless rule. `RenderSliverSemanticsAnnotations`,
 //! `RenderSliverIgnorePointer`, `RenderSliverOpacity`,
 //! `RenderSliverAnimatedOpacity`, `RenderSliverConstrainedCrossAxis`, `RenderSliverClip`,
+//! `RenderDecoratedSliver`,
 //! `RenderSliverLayoutBuilder` and
 //! `RenderSliverSubtreeAnchor` (in `proxy/`, so the rules are crate-visible)
 //! call both from their `perform_layout` and `hit_test`.

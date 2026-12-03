@@ -61,6 +61,7 @@
 //! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | updates, pass-through |
 //! | `RenderSliverClipRect` | `harness_sliver_clip_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | clip at the pinned edge, pass-through |
 //! | `RenderSliverClipRRect` | `harness_sliver_clip_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | shape under an overlap, pass-through |
+//! | `RenderDecoratedSliver` | `harness_decorated_sliver_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | whole scroll extent, pass-through |
 //! | `RenderIndexedSemantics` | `harness_indexed_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
@@ -175,6 +176,8 @@ mod predictions;
 mod shown;
 #[path = "harness/sliver_clip.rs"]
 mod sliver_clip;
+#[path = "harness/sliver_decorated.rs"]
+mod sliver_decorated;
 #[path = "harness/sliver_geometry.rs"]
 mod sliver_geometry;
 #[path = "harness/sliver_layout_builder.rs"]
@@ -302,6 +305,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverConstrainedCrossAxis",
     "RenderSliverClipRect",
     "RenderSliverClipRRect",
+    "RenderDecoratedSliver",
     "RenderIndexedSemantics",
     "RenderMergeSemantics",
     "RenderExcludeSemantics",
@@ -13514,6 +13518,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     predictions,
     shown,
     sliver_clip,
+    sliver_decorated,
     sliver_geometry,
     sliver_layout_builder,
     sliver_pass_through,
@@ -16443,6 +16448,39 @@ fn family_sliver_clip() {
             (
                 "sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent",
                 sliver_clip::harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_decorated() {
+    run_family(
+        "sliver_decorated",
+        &[
+            (
+                "decorated_sliver_covers_its_whole_scroll_extent",
+                sliver_decorated::harness_decorated_sliver_covers_its_whole_scroll_extent,
+            ),
+            (
+                "decorated_sliver_over_an_unbounded_list_is_finite",
+                sliver_decorated::harness_decorated_sliver_over_an_unbounded_list_is_finite,
+            ),
+            (
+                "decorated_sliver_paints_nothing_when_its_child_is_invisible",
+                sliver_decorated::harness_decorated_sliver_paints_nothing_when_its_child_is_invisible,
+            ),
+            (
+                "decorated_sliver_rounds_its_real_ends_not_the_visible_slice",
+                sliver_decorated::harness_decorated_sliver_rounds_its_real_ends_not_the_visible_slice,
+            ),
+            (
+                "decorated_sliver_around_a_pinned_child_follows_it",
+                sliver_decorated::harness_decorated_sliver_around_a_pinned_child_follows_it,
+            ),
+            (
+                "decorated_sliver_paints_where_its_position_says",
+                sliver_decorated::harness_decorated_sliver_paints_where_its_position_says,
             ),
         ],
     );

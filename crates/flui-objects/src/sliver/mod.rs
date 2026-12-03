@@ -8,6 +8,7 @@ mod sliver_animated_opacity;
 mod sliver_clip;
 mod sliver_constrained_cross_axis;
 mod sliver_cross_axis_group;
+mod sliver_decorated;
 mod sliver_fill_remaining;
 mod sliver_fill_viewport;
 mod sliver_fixed_extent_list;
@@ -44,6 +45,7 @@ pub use sliver_constrained_cross_axis::{
     InvalidSliverCrossAxisExtent, RenderSliverConstrainedCrossAxis,
 };
 pub use sliver_cross_axis_group::RenderSliverCrossAxisGroup;
+pub use sliver_decorated::RenderDecoratedSliver;
 pub use sliver_fill_remaining::*;
 pub use sliver_fill_viewport::*;
 pub use sliver_fixed_extent_list::*;
