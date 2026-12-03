@@ -48,14 +48,14 @@ pub use flui_testing::tester::{
 
 /// Render-object tests that drive layout and queries without a widget tree,
 /// for the author of a render object of their own.
-/// [`collect_commands`](rendering::collect_commands) inspects recorded drawing
-/// commands reachable from a committed layer tree. It does not evaluate clipping,
-/// opacity, or GPU pixels; use it to distinguish painted content from retained
-/// elements that have no commands in that tree.
+/// A run's typed reads ([`RenderReads`](rendering::RenderReads)) select render objects by type,
+/// and [`FrameRun::draw_list`](rendering::FrameRun::draw_list) is what a frame drew, each
+/// command placed in the root. The list does not evaluate clipping, opacity or GPU pixels; it
+/// tells painted content from a render object that drew nothing.
 pub mod rendering {
     pub use flui_rendering::testing::{
-        BoxMisprediction, BoxQueryRun, Coverage, DrawCommandSummary, DrawKind, FrameRun, LayoutRun,
-        Misprediction, Mispredictions, PaintRun, Probe, Question, RenderTester, TreeNode, box_node,
-        collect_commands, sliver_node,
+        BoxMisprediction, BoxQueryRun, Coverage, DrawList, FrameRun, LayoutRun, Misprediction,
+        Mispredictions, PaintRun, Probe, Question, RenderGeometry, RenderObjectCount, RenderReads,
+        RenderTester, TreeNode, box_node, sliver_node,
     };
 }

@@ -559,6 +559,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A list under a header sliver that scrolls away, or inside `SliverPadding`, has a rect smaller than the viewport's clip, so it does not. Nor does a `SingleChildScrollView`: the node holding its content sits above its viewport, outside the clip. AccessKit's filter reads only the nearest filtered parent. The content is still not `visible` to the agent and `Tester`: the actionability check narrows by every clipping ancestor, the scroll view included. A list under a pinned header does get the flag: the viewport shrinks that list's clip by the room the header takes, so a row wholly behind the header counts as past the edge, a translucent header included, as Flutter's viewport clips it.
 - It closes with a clip the viewport hands each sliver for its own extent, and with the scroll semantics node formed inside the viewport's clip.
 
+### An interactive viewer's zoom node has no name of its own
+
+> **Environments:** desktop, iOS, Android, Web · **Who it hurts:** Screen-reader users: a viewer whose content is panned out of its viewport reads as a slider with no name · **Parity:** [Accessibility](platform-parity.md#accessibility)
+
+- `InteractiveViewer` publishes its scale as a numeric range with increment, decrement and set-value (`viewer_semantics`), under its `Focus`. A `Semantics::label` around the viewer forms a node above it and leaves the range unnamed, where ADR-0407 §2 makes that label the one way an application names a control; `Slider` puts its annotation above its focus so that the label joins it.
+- The node is named only by labelled content inside the viewer, and loses the name once that content has left the viewport, which a boundary margin wider than the viewport allows. The `Unnamed` rule of a test's end reports it: `viewer_inertia_is_a_side_effect_of_the_releasing_sequence` keeps a third of its photo in view for that reason.
+- It closes with the viewer's annotation above its focus, so that a label around the viewer names its node, and with a test that reads the node by that label while the content is panned away.
+
 ### Add-to-app: no FLUI view inside an existing native app
 
 > **Environments:** all · **Who it hurts:** Teams adding FLUI to an app they already ship · **Parity:** [Windows](platform-parity.md#windows)

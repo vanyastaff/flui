@@ -63,7 +63,11 @@ impl PipelineOwner {
     /// from `ancestor`, so the outermost step ends up leftmost:
     /// `T = A · B · … · P`, and a point `v` in `descendant`-local space lands at
     /// `T · v` in `ancestor`-local space. Each step is
-    /// [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform).
+    /// [`RenderObject::apply_paint_transform`](crate::traits::RenderObject::apply_paint_transform),
+    /// and a step into a follower is followed by the placement the last applied scene
+    /// resolved for it against its leader, which its paint transform does not hold: the
+    /// mapping the hit-test walk and [`presented_placement`](Self::presented_placement)
+    /// apply, one frame stale as theirs is.
     #[must_use]
     pub fn transform_to(&self, descendant: RenderId, ancestor: RenderId) -> Option<Matrix4> {
         if descendant == ancestor {
@@ -114,6 +118,7 @@ impl PipelineOwner {
             // a size-dependent object produces a different, plausible matrix at
             // `Size::ZERO`. See `RenderNode::apply_paint_transform`.
             parent_node.apply_paint_transform(child_index, child_offset, &mut transform)?;
+            self.compose_follower_placement(child, &mut transform);
             parent = child;
         }
         Some(transform)

@@ -31,8 +31,6 @@
 //! ```
 
 mod capture;
-mod draw_list;
-mod geometry;
 mod layers;
 mod recompute;
 
@@ -42,13 +40,13 @@ use std::panic::Location;
 use flui_foundation::RenderId;
 use flui_protocol::locator::Match;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
+use flui_rendering::testing::frame as reads;
+pub(crate) use flui_rendering::testing::frame::scene_commands;
+pub use flui_rendering::testing::frame::{DrawList, RenderGeometry};
 
 pub use self::capture::{CaptureHeader, FrameCapture, NotComparable};
 #[cfg(not(target_arch = "wasm32"))]
 pub use self::capture::{CaptureReadError, CaptureWriteError};
-pub use self::draw_list::DrawList;
-pub(crate) use self::draw_list::scene_commands;
-pub use self::geometry::RenderGeometry;
 pub use self::layers::LayerOutline;
 pub use self::recompute::Recomputation;
 use crate::FrameReport;
@@ -111,7 +109,7 @@ where
     #[track_caller]
     pub fn only<R: Any>(&mut self) -> Result<RenderGeometry, TestError> {
         let (step, _running) = self.tester.begin("frame.only", Location::caller());
-        let found = self.with_pipeline(|owner| geometry::of_type::<R>(owner, None));
+        let found = self.with_pipeline(|owner| reads::of_type::<R>(owner));
         match <[RenderGeometry; 1]>::try_from(found) {
             Ok([one]) => Ok(self.tester.returned(&step, one)),
             Err(found) => Err(TestError::RenderObjectCount {
@@ -128,7 +126,7 @@ where
     #[must_use]
     pub fn render_all<R: Any>(&mut self) -> Vec<RenderGeometry> {
         let (step, _running) = self.tester.begin("frame.render_all", Location::caller());
-        let all = self.with_pipeline(|owner| geometry::of_type::<R>(owner, None));
+        let all = self.with_pipeline(|owner| reads::of_type::<R>(owner));
         self.tester.returned(&step, all)
     }
 
@@ -141,15 +139,13 @@ where
     pub fn read_all<R: Any, T>(&mut self, read: fn(&R) -> T) -> Vec<(RenderGeometry, T)> {
         let (step, _running) = self.tester.begin("frame.read_all", Location::caller());
         let all = self.with_pipeline(|owner| {
-            geometry::ids_of_type::<R>(owner, None)
+            reads::ids_of_type::<R>(owner, None)
                 .into_iter()
                 .map(|id| {
-                    let render = owner
-                        .render_tree()
-                        .get(id)
-                        .and_then(|node| node.downcast_render_object::<R>())
-                        .expect("BUG: the selection found a render object of this type at this id");
-                    (RenderGeometry::of(owner, id), read(render))
+                    (
+                        RenderGeometry::of(owner, id),
+                        reads::read_at::<R, T>(owner, id, read),
+                    )
                 })
                 .collect::<Vec<(RenderGeometry, T)>>()
         });
@@ -259,12 +255,7 @@ impl Frame<'_, Observed> {
     #[track_caller]
     pub fn read<R: Any, T>(&mut self, at: &Find, read: fn(&R) -> T) -> Result<T, TestError> {
         self.one_at::<R, T>("frame.read", Location::caller(), at, |owner, id| {
-            let render = owner
-                .render_tree()
-                .get(id)
-                .and_then(|node| node.downcast_render_object::<R>())
-                .expect("BUG: the selection found a render object of this type at this id");
-            read(render)
+            reads::read_at::<R, T>(owner, id, read)
         })
     }
 
@@ -287,7 +278,7 @@ impl Frame<'_, Observed> {
         let (step, _running) = self.tester.begin("frame.draw_commands", Location::caller());
         let found = self.tester.resolve(&step, at)?;
         let render = self.render_of(&step, at, &found)?;
-        let painters = self.with_pipeline(|owner| geometry::subtree(owner, render));
+        let painters = self.with_pipeline(|owner| reads::subtree(owner, render));
         let commands = DrawList::of_scene(
             self.tester
                 .connection()
@@ -311,11 +302,9 @@ impl Frame<'_, Observed> {
         let render = self.render_of(&step, at, &found)?;
         let copied = self.pipeline().map_or(Err(0), |pipeline| {
             pipeline.with(|owner| {
-                let mut found = geometry::ids_of_type::<R>(owner, Some(render));
-                match found.len() {
-                    1 => Ok(copy(owner, found.remove(0))),
-                    count => Err(count),
-                }
+                reads::one_of_type::<R>(owner, Some(render))
+                    .map(|id| copy(owner, id))
+                    .map_err(|count| count.found)
             })
         });
         copied

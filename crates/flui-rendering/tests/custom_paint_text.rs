@@ -17,7 +17,7 @@ use flui_rendering::{
     constraints::BoxConstraints,
     delegates::{CustomPaintContext, CustomPainter},
     error::RenderError,
-    testing::{DrawKind, SceneHost, box_node, collect_commands, tree},
+    testing::{DrawList, SceneHost, box_node, tree},
 };
 
 const PROBE_MONO: &[u8] = include_bytes!("../../flui-painting/assets/fonts/probe-mono-100.ttf");
@@ -112,21 +112,19 @@ fn needs_paint(owner: &PipelineOwner, id: flui_foundation::RenderId) -> bool {
 fn a_custom_painter_draws_text_through_its_context() {
     let text = TextContextHandle::standalone();
     let (mut owner, _) = mount(&text, label_and_fill());
-    let result = SceneHost::new().run_frame(&mut owner);
-    let tree = result
+    let mut scene = SceneHost::new();
+    scene
+        .run_frame(&mut owner)
         .expect("the frame paints")
         .expect("the first frame produces a layer tree");
-    let commands = collect_commands(&tree);
-    assert!(
-        commands
-            .iter()
-            .any(|command| command.kind == DrawKind::Text),
+    let commands = DrawList::of_scene(Some(scene.version()), |_| true);
+    assert_eq!(
+        commands.texts(),
+        ["42 %"],
         "the label is drawn as text: {commands:?}"
     );
     assert!(
-        commands
-            .iter()
-            .any(|command| command.kind == DrawKind::Rect),
+        !commands.rects().is_empty(),
         "the fill painter still draws: {commands:?}"
     );
 }

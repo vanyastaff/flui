@@ -171,3 +171,56 @@ fn a_nodes_placement_agrees_with_what_the_presented_walk_reports() {
         }
     }
 }
+
+/// The matrix `transform_to` gives from a box under a follower into the root maps the box onto
+/// the rectangle it is presented at, which the follower's leader sets and the layout does not:
+/// the follower is laid out beside its leader at x = 40 and drawn at the leader's origin moved
+/// by its offset, (30, 10).
+///
+/// Fails if `transform_to` stops at the paint transforms of the path, which place a follower's
+/// subtree where it was laid out: a tap aimed by it, a menu anchored by it and a focus rectangle
+/// read by it then stand apart from what is drawn and hit.
+#[test]
+fn a_box_under_a_follower_maps_into_the_root_where_it_is_presented() {
+    let link = flui_layer::LayerLink::new();
+    let (owner, registry) = laid_out_and_painted(
+        box_node(RenderRepaintBoundary::new()).label("root").child(
+            box_node(RenderFlex::row())
+                .child(
+                    box_node(RenderLeaderLayer::new(link))
+                        .child(box_node(RenderColoredBox::red(40.0, 40.0))),
+                )
+                .child(
+                    box_node(RenderRepaintBoundary::new()).child(
+                        box_node(
+                            RenderFollowerLayer::new(link).with_offset(Offset::new(30.0, 10.0)),
+                        )
+                        .child(box_node(RenderColoredBox::red(20.0, 20.0)).label("follower")),
+                    ),
+                ),
+        ),
+    );
+    let root = registry.get("root").expect("labelled");
+    let follower = registry.get("follower").expect("labelled");
+    let presented = owner
+        .presented_nodes()
+        .into_iter()
+        .find(|node| node.id == follower)
+        .expect("the follower's child is presented")
+        .rect;
+    assert!(
+        close(
+            presented,
+            Rect::from_origin_size(Point::new(30.0, 10.0), Size::new(20.0, 20.0))
+        ),
+        "precondition: presented against the leader, at {presented:?}"
+    );
+    let mapped = owner
+        .transform_to(follower, root)
+        .expect("the root is an ancestor, and the path is laid out")
+        .transform_rect(&Rect::from_origin_size(Point::ZERO, Size::new(20.0, 20.0)));
+    assert!(
+        close(mapped, presented),
+        "mapped to {mapped:?}, presented at {presented:?}"
+    );
+}

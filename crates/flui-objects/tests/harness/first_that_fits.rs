@@ -25,8 +25,8 @@ use flui_rendering::{
     },
     parent_data::BoxParentData,
     testing::{
-        BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node, edit_render_object,
-        update_render_object,
+        BoxQueryRun, DrawList, FrameRun, Probe, RenderTester, TreeNode, box_node,
+        edit_render_object, update_render_object,
     },
     traits::{RenderBox, TextBaseline},
 };
@@ -279,12 +279,9 @@ fn actual_baseline(run: &mut FrameRun, kind: TextBaseline) -> Option<f64> {
     })
 }
 
-/// The rectangle every draw command of the last frame paints, one per command.
-fn painted(run: &FrameRun) -> Vec<String> {
-    run.display_commands()
-        .into_iter()
-        .map(|command| command.line)
-        .collect()
+/// Every draw command of the last frame, in paint order.
+fn painted(run: &FrameRun) -> DrawList {
+    run.draw_list()
 }
 
 /// Lays `tree` out again under `constraints`.
@@ -378,7 +375,7 @@ pub(super) fn harness_first_that_fits_shows_the_first_alternative_that_fits() {
         BoxConstraints::new(10.0, 100.0, 20.0, 100.0),
     );
     assert_eq!(run.box_geometry(run.id("fits")), Size::new(10.0, 20.0));
-    assert_eq!(painted(&run), Vec::<String>::new());
+    assert!(painted(&run).is_empty(), "{:?}", painted(&run));
     assert_eq!(actual_baseline(&mut run, TextBaseline::Alphabetic), None);
 }
 

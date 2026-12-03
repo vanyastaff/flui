@@ -68,6 +68,7 @@
 //! ```
 
 pub mod assertions;
+pub mod frame;
 mod frame_paint;
 mod harness;
 pub mod inspect;
@@ -87,6 +88,7 @@ pub use assertions::{
     assert_descendant_properties, assert_has_committed_geometry, assert_has_committed_size,
     assert_properties,
 };
+pub use frame::{DrawList, RenderGeometry, RenderObjectCount, RenderReads};
 pub use frame_paint::FramePaint;
 pub use harness::{
     CompositingRun, FrameRun, LayoutRun, PaintRun, RenderTester, SemanticsRun, edit_render_object,
@@ -101,9 +103,7 @@ pub use queries::BoxQueryRun;
 pub use report::FrameReport;
 pub use scene::{SceneHost, compose_root};
 pub use snapshot::{
-    DrawCommandSummary, DrawKind, assert_any, collect_commands, commands_of,
     serialize_layer_subtree, serialize_layer_tree, snapshot_subtree, snapshot_tree,
-    summarize_command,
 };
 pub use tree::{
     RenderLabelRegistry, TreeNode, box_node, box_node_boxed, sliver_node, sliver_node_boxed,

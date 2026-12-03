@@ -474,6 +474,7 @@ fn pointer_and_gesture_recognition() {
             ("interactive_viewer::keys_typed_in_a_field_inside_the_viewer_stay_in_the_field", crate::interactive_viewer::keys_typed_in_a_field_inside_the_viewer_stay_in_the_field),
             ("interactive_viewer::viewer_assistive_actions_zoom_and_pan", crate::interactive_viewer::viewer_assistive_actions_zoom_and_pan),
             ("interactive_viewer::viewer_double_tap_zooms_about_the_tap_and_back_out_at_the_maximum", crate::interactive_viewer::viewer_double_tap_zooms_about_the_tap_and_back_out_at_the_maximum),
+            ("interactive_viewer::a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum", crate::interactive_viewer::a_trackpad_smart_zoom_zooms_about_the_cursor_and_back_out_at_the_maximum),
             ("interactive_viewer::viewer_degenerate_geometry_and_bounds_publish_finite_transforms", crate::interactive_viewer::viewer_degenerate_geometry_and_bounds_publish_finite_transforms),
             ("interactive_viewer::viewer_rebuild_from_its_update_callback_keeps_the_gesture", crate::interactive_viewer::viewer_rebuild_from_its_update_callback_keeps_the_gesture),
             ("interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back", crate::interactive_viewer::viewer_pinch_past_the_scale_bounds_stretches_and_snaps_back),
