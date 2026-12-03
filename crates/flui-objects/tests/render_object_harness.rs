@@ -16354,6 +16354,10 @@ fn family_shown() {
                 shown::harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "sliver_clip_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "a_sliver_part_is_hit_where_it_is_painted",
                 shown::harness_a_sliver_part_is_hit_where_it_is_painted,
             ),

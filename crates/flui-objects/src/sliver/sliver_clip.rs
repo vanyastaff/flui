@@ -35,11 +35,11 @@
 //!   is not visible (`pipeline/owner/paint.rs`), so the record keeps no flag for it. `hit_test`
 //!   maps the hit to paint coordinates and, while the behaviour clips, refuses a point outside the
 //!   shape (the rounded shape's own containment, not its bounding rectangle) and every point of
-//!   an empty one. Containment is inclusive on every edge, the form `ClipGeometry::contains`
-//!   gives every clip render object until ADR-0098 §3 is built (`docs/gaps.md`). The reported
-//!   clip is the shape's bounding rectangle, through which the semantics and input-region walks
-//!   cut the child by the rule every authored clip follows. At `Clip::None` the child is painted
-//!   and hit whole and no clip is reported.
+//!   an empty one. Containment is inclusive on every edge, the form `Rect::contains` and
+//!   `RRect::contains` give every clip render object until ADR-0098 §3 is built (`docs/gaps.md`).
+//!   The reported clip is the shape's bounding rectangle, through which the semantics and
+//!   input-region walks cut the child by the rule every authored clip follows. At `Clip::None`
+//!   the child is painted and hit whole and no clip is reported.
 //!
 //! Flutter's `describeApproximatePaintClip` of a sliver clip reports the maximum paint rectangle
 //! before the overlap moves it; here it reports the moved shape, so the semantics of content under
@@ -49,7 +49,7 @@
 use std::fmt;
 
 use flui_foundation::Single;
-use flui_foundation::geometry::{Axis, RRect, Radius, Rect, Size};
+use flui_foundation::geometry::{Axis, Point, RRect, Radius, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
@@ -58,12 +58,11 @@ use flui_rendering::{
     constraints::{AxisDirection, SliverConstraints, SliverGeometry},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     parent_data::SliverPhysicalParentData,
-    traits::RenderSliver,
+    traits::{PaintClip, RenderSliver},
 };
 
 use super::max_paint_rect::MaxPaintRect;
 use super::pass_through;
-use crate::ClipGeometry;
 use crate::shown::SliverFrame;
 
 /// What a sliver clip does where a pinned sliver before it overlaps it.
@@ -85,11 +84,14 @@ pub enum ClipOverlapBehavior {
 }
 
 mod sealed {
-    use super::{Axis, BorderRadius, Clip, ClipGeometry, ClipOverlapBehavior, RRect, Radius, Rect};
+    use super::{
+        Axis, BorderRadius, Clip, ClipOverlapBehavior, PaintClip, Point, RRect, Radius, Rect,
+    };
 
-    /// What a sliver clip needs of its shape beyond [`ClipGeometry`]: building it over a
-    /// rectangle and moving one of its edges.
-    pub trait SliverClipShape: ClipGeometry {
+    /// What a sliver clip needs of its shape: building it over a rectangle, moving one of its
+    /// edges, its containment and its paint clip. The trait is the sliver module's own, so the
+    /// module imports nothing of the box clips in `proxy`, which import `sliver` (ADR-0081 §5).
+    pub trait SliverClipShape: Clone + std::fmt::Debug + PartialEq + 'static {
         /// What the shape is built from besides its rectangle: nothing for a rectangle, the
         /// corner radii for a rounded one.
         type Corners: Copy + PartialEq + Default + std::fmt::Debug + 'static;
@@ -118,6 +120,13 @@ mod sealed {
 
         /// Whether every value of the shape is finite.
         fn is_finite(&self) -> bool;
+
+        /// Whether `at` lies in the shape, edges included: the shape's own containment, the
+        /// form every clip render object reads until ADR-0098 §3 is built.
+        fn contains(&self, at: Point) -> bool;
+
+        /// The paint clip of the shape at `behavior`.
+        fn to_paint_clip(self, behavior: Clip) -> PaintClip;
     }
 
     impl SliverClipShape for Rect {
@@ -151,6 +160,17 @@ mod sealed {
 
         fn is_finite(&self) -> bool {
             Rect::is_finite(self)
+        }
+
+        fn contains(&self, at: Point) -> bool {
+            Rect::contains(self, at)
+        }
+
+        fn to_paint_clip(self, behavior: Clip) -> PaintClip {
+            PaintClip::Rect {
+                rect: self,
+                behavior,
+            }
         }
     }
 
@@ -227,20 +247,32 @@ mod sealed {
                 .iter()
                 .all(|radius| radius.x.is_finite() && radius.y.is_finite())
         }
+
+        fn contains(&self, at: Point) -> bool {
+            RRect::contains(self, at)
+        }
+
+        fn to_paint_clip(self, behavior: Clip) -> PaintClip {
+            PaintClip::RRect {
+                rrect: self,
+                behavior,
+            }
+        }
     }
 }
 
 /// The clip shapes a [`RenderSliverClip`] takes: a rectangle and a rounded rectangle, the shape
 /// parameters of `RenderClipRect` and `RenderClipRRect`.
 ///
-/// Sealed with [`ClipGeometry`].
+/// Sealed: only these two shapes implement it.
 pub trait SliverClipGeometry: sealed::SliverClipShape {}
 
 impl SliverClipGeometry for Rect {}
 impl SliverClipGeometry for RRect {}
 
 /// What the last committed layout shows of the child: the shape it is clipped to and how a hit
-/// position is read.
+/// position is read. A shown record beside `OverflowClip` and `SliverParts` (`crate::shown`):
+/// the harness's keeper guard names it, so its keeper runs the shared row.
 #[derive(Debug, Clone)]
 struct ShownClip<S> {
     /// In the sliver's paint coordinates; `None` when the shape is not finite, which leaves the
@@ -466,7 +498,7 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
             return;
         };
         ctx.with_clip(
-            S::to_paint_clip(shape.clone(), self.clip_behavior),
+            shape.clone().to_paint_clip(self.clip_behavior),
             PaintContext::<Single>::paint_child,
         );
     }

@@ -892,25 +892,32 @@ shared row `harness_resizing_header_hits_and_publishes_a_child_only_where_it_pai
 
 `RenderSliverClip<S>` (`RenderSliverClipRect`, `RenderSliverClipRRect`) passes layout through
 to its child and then builds its shape over the sliver's maximum paint rectangle
-(`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the scroll extent from where
-the leading edge is now, bounded by the cache the child reports where its maximum paint extent
-is infinite, across the claimed cross-axis extent). Unless `ClipOverlapBehavior::None`, the
-leading edge moves to the end of a preceding pinned sliver's overlap by Flutter's
-`getClipOriginForOverlap`, and never past the opposite edge, so the shape is empty, not
-inverted; under `PreserveShape` the part that may slide under the overlap is the clip's length
-less its corners at the radii it is drawn with (`RRect::normalized`), where Flutter reads the
-radii as authored. A negative radius is a square corner. The shape and the frame a hit is read
-in are one record, emptied when a layout starts and written once the child's geometry is in
-hand, so paint, the hit test, the semantics visit and the reported clip read one answer. A
-layout that returns an error leaves the record empty; a child replaced by the walk's stand-in
-is clipped over the stand-in geometry, an empty shape in the pass that fails, and shown as the
-pipeline serves it once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
-A shape that is not finite leaves the record without a shape: the child is not shown while the
-behaviour clips, and shown whole at `Clip::None`, which reads no shape. The reported clip is the
-moved shape's bounding rectangle, where Flutter reports the unmoved one, so semantics and input
-regions are cut where paint is. The hit test's containment is inclusive on every edge until
-ADR-0098 §3 is built. The object does not snap: two clipped slivers meeting inside a device row
-leave a seam until the engine snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
+(`sliver/max_paint_rect.rs`, Flutter 3.50.1's `getMaxPaintRect`: the geometry's maximum paint
+extent from where the leading edge is now, `scroll_offset + cache_extent + cache_origin` where
+that extent is infinite, across the claimed cross-axis extent). Unless
+`ClipOverlapBehavior::None`, the leading edge moves to the end of a preceding pinned sliver's
+overlap by Flutter's `getClipOriginForOverlap`, and never past the opposite edge, so the shape
+is empty, not inverted; under `PreserveShape` the part that may slide under the overlap is the
+clip's length less its corners at the radii it is drawn with (`RRect::normalized`), where
+Flutter reads the radii as authored. A negative radius is a square corner. The shape `S` is a
+sealed trait of the sliver module, which builds, moves and contains the shape and gives its
+paint clip, so `sliver` imports nothing of the box clips in `proxy`, which import `sliver`.
+The shape and the frame a hit is read in are one record, `ShownClip` beside the render object,
+emptied when a layout starts and written once the child's geometry is in hand, so paint, the
+hit test, the semantics visit and the reported clip read one answer. It is the third shown
+record beside `OverflowClip` and `SliverParts`: `every_keeper_of_a_shown_record_runs_the_shared_row`
+names all three, and the clip runs the shared row under a pinned header
+(`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
+an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
+stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
+once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
+the record without a shape: the child is not shown while the behaviour clips, and shown whole at
+`Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
+where Flutter reports the unmoved one, so semantics and input regions are cut where paint is.
+The hit test's containment is inclusive on every edge until ADR-0098 §3 is built. The object
+does not snap: two clipped slivers meeting inside a device row leave a seam until the engine
+snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
 The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
 pin it.
 

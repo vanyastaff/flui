@@ -12,9 +12,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use flui_foundation::Leaf;
 use flui_foundation::geometry::{Axis, Matrix4, Point, RRect, Radius, Rect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
+use flui_foundation::{Leaf, Single};
 use flui_layer::Layer;
 use flui_objects::{
     ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
@@ -26,7 +26,9 @@ use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
 use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};
-use flui_rendering::context::{BoxLayoutContext, SliverLayoutContext};
+use flui_rendering::context::{
+    BoxLayoutContext, PaintContext, SliverHitTestContext, SliverLayoutContext,
+};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
 use flui_rendering::testing::{
@@ -1126,11 +1128,51 @@ fn fixed(geometry: SliverGeometry) -> TreeNode {
     sliver_node(FixedGeometrySliver { geometry }).label("fixed")
 }
 
+/// A sliver that lays its child out under its own constraints with an infinite cross-axis
+/// extent and hands the child's geometry on: a parent the commit accepts (the constraints ask
+/// only for a cross extent of at least zero) that no sliver of this crate is.
+#[derive(Debug)]
+struct UnboundedCrossAxisSliver;
+
+impl Inspect for UnboundedCrossAxisSliver {
+    fn kind(&self) -> &'static str {
+        "UnboundedCrossAxisSliver"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderSliver for UnboundedCrossAxisSliver {
+    type Arity = Single;
+    type ParentData = SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
+    ) -> RenderResult<SliverGeometry> {
+        let mut constraints = *ctx.constraints();
+        constraints.cross_axis_extent = f64::INFINITY;
+        ctx.layout_child(0, constraints)
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
+        ctx.paint_child();
+    }
+
+    fn hit_test(
+        &self,
+        ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
+    ) -> bool {
+        ctx.hit_test_child_at_layout_offset(0)
+    }
+}
+
 /// The clip of a child whose maximum paint extent is infinite is bounded by the cache the
 /// child reports: it starts at minus the scroll offset and runs `scroll_offset + cache_extent +
 /// cache_origin`, never a non-finite rectangle. A radius that is not finite leaves the clip
-/// without a shape: no clip is reported, and the child is not painted, hit or published unless
-/// the behaviour is `Clip::None`, which reads no shape and shows it whole.
+/// without a shape, and so does a cross axis that is not finite under a parent that hands one
+/// on, for either shape: no clip is reported or pushed, and the child is not painted, hit or
+/// published unless the behaviour is `Clip::None`, which reads no shape and shows it whole.
 pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
     for axis in AXES {
         // Under `None` the clip is the maximum paint rectangle, from minus the scroll offset;
@@ -1212,6 +1254,12 @@ pub(super) fn harness_sliver_clip_of_an_unbounded_child_is_finite() {
                 );
             }
         }
+
+        // A cross axis that is not finite, which the constraints accept and the maximum paint
+        // rectangle takes where the child claims no cross extent, leaves either shape without
+        // one in the same way.
+        under_an_unbounded_cross_axis::<Rect>(axis, "rectangle");
+        under_an_unbounded_cross_axis::<RRect>(axis, "rounded rectangle");
     }
 }
 
@@ -1260,5 +1308,40 @@ pub(super) fn harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_e
         assert_eq!(layer_clip_rect(&run), Some(clip), "{axis:?}: painted");
         assert_eq!(regions(&run), vec![clip], "{axis:?}: the region");
         assert!(window(axis).contains_rect(&clip), "{axis:?}");
+    }
+}
+
+/// A clip of shape `S` under [`UnboundedCrossAxisSliver`] along `axis`, around a child that
+/// claims no cross extent: no clip is reported or pushed, and the child is hit only at
+/// `Clip::None`.
+fn under_an_unbounded_cross_axis<S: SliverClipGeometry>(axis: AxisDirection, shape: &str) {
+    for clip in [Clip::HardEdge, Clip::AntiAlias, Clip::None] {
+        let case = format!("{axis:?} {shape} under an infinite cross axis at {clip:?}");
+        let mut node = RenderSliverClip::<S>::new();
+        let _ = node.set_clip_behavior(clip);
+        let run = frame(
+            axis,
+            viewport(
+                axis,
+                0.0,
+                [sliver_node(UnboundedCrossAxisSliver).child(
+                    sliver_node(node)
+                        .label("clip")
+                        .child(fixed(SliverGeometry::new(60.0, 60.0, 0.0))),
+                )],
+            ),
+        );
+        let shown = clip == Clip::None;
+        assert_eq!(reported::<S>(&run), None, "{case}: no clip");
+        assert_eq!(
+            layer_clip_behaviors(&run),
+            Vec::new(),
+            "{case}: no clip pushed"
+        );
+        assert_eq!(
+            hits(&run, "fixed", at(axis, 30.0, 40.0)),
+            shown,
+            "{case}: hit"
+        );
     }
 }
