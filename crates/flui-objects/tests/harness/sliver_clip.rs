@@ -40,7 +40,7 @@ use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
 use super::labelled;
 
-const AXES: [AxisDirection; 4] = [
+pub(super) const AXES: [AxisDirection; 4] = [
     AxisDirection::TopToBottom,
     AxisDirection::BottomToTop,
     AxisDirection::LeftToRight,
@@ -48,15 +48,15 @@ const AXES: [AxisDirection; 4] = [
 ];
 
 /// The viewport's extent along its axis, and across it.
-const MAIN: f64 = 100.0;
-const CROSS: f64 = 80.0;
+pub(super) const MAIN: f64 = 100.0;
+pub(super) const CROSS: f64 = 80.0;
 /// The extent of the pinned header before the clip.
 const HEADER: f64 = 30.0;
 /// The region the clipped content reports.
 const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
 
 /// A size of `main` along `axis` and `cross` across it.
-fn sized(axis: AxisDirection, main: f64, cross: f64) -> Size {
+pub(super) fn sized(axis: AxisDirection, main: f64, cross: f64) -> Size {
     if axis.axis() == Axis::Vertical {
         Size::new(cross, main)
     } else {
@@ -65,7 +65,7 @@ fn sized(axis: AxisDirection, main: f64, cross: f64) -> Size {
 }
 
 /// The root point `main` from the viewport's leading edge along `axis` and `cross` across it.
-fn at(axis: AxisDirection, main: f64, cross: f64) -> Point {
+pub(super) fn at(axis: AxisDirection, main: f64, cross: f64) -> Point {
     match axis {
         AxisDirection::TopToBottom => Point::new(cross, main),
         AxisDirection::BottomToTop => Point::new(cross, MAIN - main),
@@ -76,7 +76,7 @@ fn at(axis: AxisDirection, main: f64, cross: f64) -> Point {
 
 /// The root rectangle that spans `main` from the viewport's leading edge along `axis` and
 /// `cross` across it.
-fn physical(axis: AxisDirection, main: (f64, f64), cross: (f64, f64)) -> Rect {
+pub(super) fn physical(axis: AxisDirection, main: (f64, f64), cross: (f64, f64)) -> Rect {
     let (near, far) = main;
     let (left, right) = cross;
     match axis {
@@ -88,7 +88,7 @@ fn physical(axis: AxisDirection, main: (f64, f64), cross: (f64, f64)) -> Rect {
 }
 
 /// A viewport along `axis` scrolled to `pixels`, around `slivers`.
-fn viewport(
+pub(super) fn viewport(
     axis: AxisDirection,
     pixels: f64,
     slivers: impl IntoIterator<Item = TreeNode>,
@@ -110,7 +110,7 @@ fn viewport(
 }
 
 /// Mounts `root` in a viewport-sized window along `axis` and runs a frame with semantics on.
-fn frame(axis: AxisDirection, root: TreeNode) -> FrameRun {
+pub(super) fn frame(axis: AxisDirection, root: TreeNode) -> FrameRun {
     RenderTester::mount(root)
         .with_size(sized(axis, MAIN, CROSS))
         .with_semantics_enabled()
@@ -150,7 +150,7 @@ fn adapted(axis: AxisDirection, main: f64) -> TreeNode {
 }
 
 /// A sliver of a plain box `main` long, after the clip, so the viewport can scroll past it.
-fn filler(axis: AxisDirection, main: f64) -> TreeNode {
+pub(super) fn filler(axis: AxisDirection, main: f64) -> TreeNode {
     let size = sized(axis, main, CROSS);
     sliver_node(RenderSliverToBoxAdapter::new())
         .child(box_node(RenderColoredBox::red(size.width, size.height)))
@@ -225,7 +225,7 @@ fn layer_clip_behaviors(run: &FrameRun) -> Vec<Clip> {
 }
 
 /// Whether the point hits the node labelled `label`.
-fn hits(run: &FrameRun, label: &str, point: Point) -> bool {
+pub(super) fn hits(run: &FrameRun, label: &str, point: Point) -> bool {
     run.try_id(label)
         .is_some_and(|id| run.hit(point.x, point.y).contains(&id))
 }
@@ -1058,8 +1058,8 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
 /// infinite, and it paints and caches what the viewport leaves it. It keeps the constraints it
 /// was last laid out under.
 #[derive(Debug)]
-struct EndlessSliver {
-    constraints: Rc<RefCell<Option<SliverConstraints>>>,
+pub(super) struct EndlessSliver {
+    pub(super) constraints: Rc<RefCell<Option<SliverConstraints>>>,
 }
 
 impl Inspect for EndlessSliver {
@@ -1124,7 +1124,7 @@ impl RenderSliver for FixedGeometrySliver {
 }
 
 /// A sliver labelled `fixed` that reports `geometry`.
-fn fixed(geometry: SliverGeometry) -> TreeNode {
+pub(super) fn fixed(geometry: SliverGeometry) -> TreeNode {
     sliver_node(FixedGeometrySliver { geometry }).label("fixed")
 }
 
@@ -1132,7 +1132,7 @@ fn fixed(geometry: SliverGeometry) -> TreeNode {
 /// extent and hands the child's geometry on: a parent the commit accepts (the constraints ask
 /// only for a cross extent of at least zero) that no sliver of this crate is.
 #[derive(Debug)]
-struct UnboundedCrossAxisSliver;
+pub(super) struct UnboundedCrossAxisSliver;
 
 impl Inspect for UnboundedCrossAxisSliver {
     fn kind(&self) -> &'static str {
