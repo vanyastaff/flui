@@ -730,6 +730,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderShrinkWrappingViewport", "scroll_offset", "0"),
     ("RenderShrinkWrappingViewport", "shrink_wrap_extent", "40"),
     ("RenderWrap", "has_visual_overflow", "false"),
+    ("RenderWrap", "shown", "3"),
     ("RenderAnimatedSize", "state", "Stable"),
     (
         "RenderSliverFloatingPersistentHeader",

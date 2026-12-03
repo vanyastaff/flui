@@ -627,7 +627,7 @@ forms.
   The widget's wake does what `AnimatedSize`'s does (`animated/animated_size.rs`): it
   schedules one post-frame callback, which reads the current configuration and requests the
   rebuild, and it changes no tree. One callback per change, none while nothing changes.
-  W10's header frame and W22's hidden count are this form.
+  W10's header frame and W22's split are this form.
 - **One frame late, by construction.** What either delivers was decided by the frame that
   just ended; the rebuild it causes is a new frame, which settles because the second pass
   commits the same value and wakes nobody. An item that needs the answer in the same frame
