@@ -10,11 +10,11 @@
 //! The render tester services no child request, so a row seeds the children it reads with their
 //! logical indices, as the element tree stamps them, and the walk requests the rest.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
-use flui_foundation::geometry::{Offset, Size};
+use flui_foundation::geometry::{Axis, Offset, Size};
 use flui_objects::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, Placement, PlacementSlot,
     RenderColoredBox, RenderShrinkWrappingViewport, RenderSliverList, RenderSliverVariedExtentList,
@@ -26,7 +26,7 @@ use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
-use flui_rendering::view::ScrollPosition;
+use flui_rendering::view::{CacheExtentStyle, ScrollPosition};
 
 /// What an [`Extents`] answers for an index under some dimensions.
 type Answer = Rc<dyn Fn(usize, &ItemExtentDimensions) -> f64>;
@@ -123,12 +123,21 @@ impl ItemExtentDelegate for Retyped {
 const LABELS: [&str; 6] = ["item0", "item1", "item2", "item3", "item4", "item5"];
 
 /// The list over `count` items whose extents `extents` gives, labelled `list`, holding a child
-/// for each `(index, height)` of `seeded`, labelled by its position in `seeded`: a box 300 wide
-/// and `height` high when it sizes itself.
+/// for each `(index, height)` of `seeded` ([`with_seeds`]).
 fn list(extents: Extents, count: usize, seeded: &[(usize, f64)]) -> TreeNode {
-    seeded.iter().zip(LABELS).fold(
+    with_seeds(
         sliver_node(RenderSliverVariedExtentList::new(Rc::new(extents), count)).label("list"),
-        |node, (&(index, height), label)| {
+        seeded,
+    )
+}
+
+/// `sliver` holding a child for each `(index, height)` of `seeded`, labelled by its position in
+/// `seeded`: a box 300 wide and `height` high when it sizes itself.
+fn with_seeds(sliver: TreeNode, seeded: &[(usize, f64)]) -> TreeNode {
+    seeded
+        .iter()
+        .zip(LABELS)
+        .fold(sliver, |node, (&(index, height), label)| {
             node.child(
                 box_node(RenderColoredBox::red(300.0, height))
                     .label(label)
@@ -136,19 +145,60 @@ fn list(extents: Extents, count: usize, seeded: &[(usize, f64)]) -> TreeNode {
                         SliverMultiBoxAdaptorParentData::new(index),
                     )),
             )
-        },
-    )
+        })
 }
 
 /// `sliver` in a viewport scrolled to `pixels`, labelled `viewport`.
 fn scrolled(pixels: f64, sliver: TreeNode) -> TreeNode {
+    scrolled_along(AxisDirection::TopToBottom, pixels, sliver)
+}
+
+/// `sliver` in a viewport whose main axis runs along `axis`, scrolled to `pixels`, labelled
+/// `viewport`.
+fn scrolled_along(axis: AxisDirection, pixels: f64, sliver: TreeNode) -> TreeNode {
+    let cross = match axis.axis() {
+        Axis::Vertical => AxisDirection::LeftToRight,
+        Axis::Horizontal => AxisDirection::TopToBottom,
+    };
     box_node(RenderViewport::with_offset(
-        AxisDirection::TopToBottom,
-        AxisDirection::LeftToRight,
+        axis,
+        cross,
         ScrollPosition::fixed(pixels),
     ))
     .label("viewport")
     .child(sliver)
+}
+
+/// `sliver` in a viewport along `axis` scrolled to `pixels`, whose cache extent is `cache`
+/// logical pixels, labelled `viewport`.
+fn cached(axis: AxisDirection, pixels: f64, cache: f64, sliver: TreeNode) -> TreeNode {
+    let mut viewport = RenderViewport::with_offset(
+        axis,
+        AxisDirection::LeftToRight,
+        ScrollPosition::fixed(pixels),
+    );
+    let _impact = viewport.set_cache_extent(cache, CacheExtentStyle::Pixel);
+    box_node(viewport).label("viewport").child(sliver)
+}
+
+/// Where the node labelled `label` is painted in the window: its offset and its ancestors'.
+fn in_window(run: &FrameRun, label: &str) -> Offset {
+    let mut origin = Offset::ZERO;
+    let mut at = Some(run.id(label));
+    while let Some(node) = at {
+        origin += run.offset(node);
+        at = run.owner().render_tree().parent(node);
+    }
+    origin
+}
+
+/// The scroll offset the list was last laid out at.
+fn list_scroll_offset(run: &FrameRun) -> f64 {
+    let (constraints, _) = run
+        .owner()
+        .sliver_layout(run.id("list"))
+        .expect("the list was laid out");
+    constraints.scroll_offset
 }
 
 /// `tree` laid out and painted in a 300×400 window.
@@ -192,26 +242,66 @@ fn requested(run: &mut FrameRun) -> Vec<usize> {
     indices
 }
 
-/// Each item lies at the sum of the extents before it: answers of 10, 20, 30, … place the six
-/// children at 0, 10, 30, 60, 100 and 150, and the scroll extent of the known count is their
-/// exact sum.
+/// Each item lies at the sum of the extents before it, along each of the four axis directions:
+/// answers of 10, 20, 30, … place the six children 0, 10, 30, 60, 100 and 150 from the
+/// viewport's leading edge, each laid out at its answer along the main axis and the viewport's
+/// cross extent across it, and the scroll extent of the known count is their exact sum. An
+/// answer read from the viewport's main-axis extent follows it: a quarter of a 400 high window
+/// is 100, and of a 600 high one 150.
 pub(super) fn harness_varied_extent_list_places_items_at_the_sum_of_their_extents() {
-    let extents = Extents::by(|index, _| 10.0 * (index as f64 + 1.0));
+    const WINDOW: Size = Size::new(300.0, 400.0);
     let seeded: Vec<(usize, f64)> = (0..6).map(|index| (index, 50.0)).collect();
-    let run = frame(scrolled(0.0, list(extents, 6, &seeded)));
-    let mut offset = 0.0;
-    for (index, label) in LABELS.iter().enumerate() {
-        let id = run.id(label);
-        let extent = 10.0 * (index as f64 + 1.0);
+    for axis in [
+        AxisDirection::TopToBottom,
+        AxisDirection::BottomToTop,
+        AxisDirection::LeftToRight,
+        AxisDirection::RightToLeft,
+    ] {
+        let extents = Extents::by(|index, _| 10.0 * (index as f64 + 1.0));
+        let run = frame(scrolled_along(axis, 0.0, list(extents, 6, &seeded)));
+        let mut before = 0.0;
+        for (index, label) in LABELS.iter().enumerate() {
+            let extent = 10.0 * (index as f64 + 1.0);
+            let (expected, size) = match axis {
+                AxisDirection::TopToBottom => {
+                    (Offset::new(0.0, before), Size::new(WINDOW.width, extent))
+                }
+                AxisDirection::BottomToTop => (
+                    Offset::new(0.0, WINDOW.height - before - extent),
+                    Size::new(WINDOW.width, extent),
+                ),
+                AxisDirection::LeftToRight => {
+                    (Offset::new(before, 0.0), Size::new(extent, WINDOW.height))
+                }
+                AxisDirection::RightToLeft => (
+                    Offset::new(WINDOW.width - before - extent, 0.0),
+                    Size::new(extent, WINDOW.height),
+                ),
+            };
+            assert_eq!(
+                in_window(&run, label),
+                expected,
+                "{axis:?}: {label} lies at the sum before it"
+            );
+            assert_eq!(run.box_geometry(run.id(label)), size, "{axis:?}: {label}");
+            before += extent;
+        }
         assert_eq!(
-            run.offset(id).dy,
-            offset,
-            "{label} lies at the sum before it"
+            run.sliver_geometry(run.id("list")).scroll_extent,
+            210.0,
+            "{axis:?}"
         );
-        assert_eq!(run.box_geometry(id), Size::new(300.0, extent), "{label}");
-        offset += extent;
     }
-    assert_eq!(run.sliver_geometry(run.id("list")).scroll_extent, 210.0);
+
+    let quarter = Extents::by(|_, dimensions| dimensions.viewport_main_axis_extent / 4.0);
+    let mut run = frame(scrolled(0.0, list(quarter, 6, &seeded)));
+    assert_eq!(run.offset(run.id("item1")).dy, 100.0, "a quarter of 400");
+    resize(&mut run, Size::new(WINDOW.width, 600.0));
+    assert_eq!(
+        run.offset(run.id("item1")).dy,
+        150.0,
+        "a quarter of 600, asked again when only the main axis changed"
+    );
 }
 
 /// A child that would be 30 high under an answer of 100 is laid out 100 high, and the next
@@ -229,7 +319,8 @@ pub(super) fn harness_varied_extent_list_gives_a_child_its_extent_whatever_the_c
 /// A counting delegate over 100,000 items is asked for each index at most once while the list
 /// scrolls back and forth; an invalidation (a change of dimensions the delegate reads, a
 /// delegate that replaces its predecessor's answers, one of another type) asks again, at most once
-/// more each; a new delegate that keeps its predecessor's answers asks nothing.
+/// more each; a new delegate that keeps its predecessor's answers asks nothing, and so does the
+/// delegate the list holds handed on again, though it says it replaces any other.
 pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between_invalidations() {
     const COUNT: usize = 100_000;
     let asked = Asked::default();
@@ -289,6 +380,28 @@ pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between
     });
     run.pump();
     once(take(&asked), "after a delegate of another type");
+
+    let held: Rc<dyn ItemExtentDelegate> =
+        Rc::new(Extents::by(answer).recorded(&asked).replacing());
+    let mut run = frame(scrolled(
+        0.0,
+        sliver_node(RenderSliverVariedExtentList::new(Rc::clone(&held), 50)).label("list"),
+    ));
+    assert!(!take(&asked).is_empty(), "precondition: asked");
+    let list_id = run.id("list");
+    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+        assert_eq!(
+            list.set_delegate(Rc::clone(&held)),
+            RenderUpdateImpact::NONE,
+            "the delegate the list holds is no change"
+        );
+    });
+    run.pump();
+    assert_eq!(
+        take(&asked),
+        Vec::<usize>::new(),
+        "the delegate the list holds, handed on again, asks nothing though it replaces any other"
+    );
 }
 
 /// One layout asks at most the eager limit: a known count at the limit asks every item in its
@@ -429,7 +542,8 @@ pub(super) fn harness_varied_extent_list_never_asks_for_an_index_at_or_past_its_
 
 /// An answer of 100.0 is the child's extent exactly, after items whose offsets do not subtract
 /// back to it: the extent is read as stored, never as the difference of two offsets. A pinned
-/// item outside the band is laid out at its answer too.
+/// item outside the band is laid out at its answer too, in this list and in `RenderSliverList`
+/// ([`pinned_at_its_stored_extent`]).
 pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent() {
     const AT: usize = 282;
     let extents = Extents::by(|index, _| if index == AT { 100.0 } else { 0.1 });
@@ -446,24 +560,73 @@ pub(super) fn harness_varied_extent_list_lays_an_item_out_at_exactly_its_extent(
     );
     assert_eq!(run.box_geometry(item), Size::new(300.0, 100.0));
 
-    let mut run = frame(scrolled(
-        0.0,
-        list(
-            Extents::by(|index, _| if index == 900 { 70.0 } else { 50.0 }),
-            1_000,
-            &[(900, 30.0)],
-        ),
-    ));
+    let answers = |index: usize, _: &ItemExtentDimensions| [1_000.1, 100.0, 50.0][index];
+    pinned_at_its_stored_extent::<RenderSliverVariedExtentList>("the varied-extent list", || {
+        list(Extents::by(answers), 3, &[(0, 30.0), (1, 30.0), (2, 30.0)])
+    });
+    pinned_at_its_stored_extent::<RenderSliverList>("RenderSliverList", || {
+        with_seeds(
+            sliver_node(RenderSliverList::new(3, 50.0)).label("list"),
+            &[(0, 1_000.1), (1, 100.0), (2, 50.0)],
+        )
+    });
+}
+
+/// Item 1 of `sliver`, whose items are 1000.1, 100 and 50 long and whose seeded children are
+/// labelled by index, is laid out and painted at its stored extent of 100 when it is pinned
+/// outside the band, exactly as it is in the band: its offsets subtract to 99.99999999999989.
+/// The viewport runs bottom to top, where a child's paint offset reads its extent, scrolled to
+/// 500, with a cache that reaches item 1 and then with none.
+fn pinned_at_its_stored_extent<T: PinnedIndices + 'static>(
+    case: &str,
+    sliver: impl Fn() -> TreeNode,
+) {
+    let run = frame(cached(AxisDirection::TopToBottom, 0.0, 2_000.0, sliver()));
+    let between = run.offset(run.id("item2")).dy - run.offset(run.id("item1")).dy;
+    assert_ne!(
+        between, 100.0,
+        "{case}: precondition: item 1's offsets do not subtract back to its extent"
+    );
+
+    let mut run = frame(cached(AxisDirection::BottomToTop, 500.0, 2_000.0, sliver()));
     let list_id = run.id("list");
-    run.update::<RenderSliverVariedExtentList>(list_id, |list| {
-        let _impact = list.set_pinned_indices(&std::collections::BTreeSet::from([900]));
+    run.update::<T>(list_id, |list| {
+        let _impact = list.pin(&std::collections::BTreeSet::from([1]));
     });
     run.pump();
+    let item = run.id("item1");
+    let in_band = (run.offset(item), run.box_geometry(item));
+    assert_eq!(in_band.1, Size::new(300.0, 100.0), "{case}: in the band");
+
+    let viewport = run.id("viewport");
+    run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+        let _impact = viewport.set_cache_extent(0.0, CacheExtentStyle::Pixel);
+    });
+    run.pump();
+    let _ = requested(&mut run);
     assert_eq!(
-        run.box_geometry(run.id("item0")),
-        Size::new(300.0, 70.0),
-        "a pinned item outside the band is laid out at its answer"
+        (run.offset(item), run.box_geometry(item)),
+        in_band,
+        "{case}: pinned outside the band, where it is laid out and painted"
     );
+}
+
+/// A lazy list that keeps pinned residents outside its band.
+trait PinnedIndices {
+    /// Pins `indices`.
+    fn pin(&mut self, indices: &std::collections::BTreeSet<usize>) -> RenderUpdateImpact;
+}
+
+impl PinnedIndices for RenderSliverVariedExtentList {
+    fn pin(&mut self, indices: &std::collections::BTreeSet<usize>) -> RenderUpdateImpact {
+        self.set_pinned_indices(indices)
+    }
+}
+
+impl PinnedIndices for RenderSliverList {
+    fn pin(&mut self, indices: &std::collections::BTreeSet<usize>) -> RenderUpdateImpact {
+        self.set_pinned_indices(indices)
+    }
 }
 
 /// An answer that is NaN, infinite or negative fails the list's layout, below the eager limit
@@ -519,7 +682,8 @@ pub(super) fn harness_varied_extent_list_refuses_a_non_finite_extent() {
 
 /// Every extent zero builds a bounded window: exactly a thousand children are requested in a
 /// viewport, for a count below the eager limit and one above it, and in a shrink-wrapping
-/// viewport, whose main axis is unbounded.
+/// viewport, whose main axis is unbounded. A run of zero extents longer than the bound keeps
+/// the band on the visible rows after it, at the list's start and below the run.
 pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window() {
     const BOUND: usize = 1_000;
     for count in [5_000, 1_000_000] {
@@ -545,6 +709,32 @@ pub(super) fn harness_varied_extent_list_of_zero_extents_builds_a_bounded_window
         "a shrink-wrapping viewport: {} children requested",
         built.len()
     );
+
+    // A run of more than a thousand zero extents that the band reaches does not take the band
+    // from the visible rows after it: at the top of a list whose first 1,500 rows are zero, and
+    // in a list scrolled to 100 px past such a run, whose cache reaches back across it.
+    for (count, zero, pixels, visible) in [
+        (5_000, 0..1_500, 0.0, 1_500..1_508),
+        (10_000, 5_000..6_500, 250_100.0, 6_502..6_510),
+    ] {
+        let collapsed = zero.clone();
+        let extents = Extents::by(move |index, _| {
+            if collapsed.contains(&index) {
+                0.0
+            } else {
+                50.0
+            }
+        });
+        let mut run = frame(scrolled(pixels, list(extents, count, &[])));
+        let built = requested(&mut run);
+        assert!(
+            built.len() <= BOUND && visible.clone().all(|index| built.contains(&index)),
+            "zero extents over {zero:?} at {pixels}: {} children requested, the first {:?}, \
+             the visible rows {visible:?} expected among them",
+            built.len(),
+            built.first()
+        );
+    }
 }
 
 /// An endless source (`usize::MAX`) asks only the items its window reaches, at the top and a
@@ -820,10 +1010,152 @@ pub(super) fn harness_varied_extent_list_placement_slides_moved_children_into_pl
     );
 }
 
+/// A jump made in the frame of an invalidation or a count change lands where it was aimed: the
+/// correction that keeps the visible item in place is charged to the item visible at the
+/// jump's offset, not to the one an earlier layout showed. An eager list of 5,000 uneven rows
+/// scrolled to row 3000 jumps to the top in the frame a delegate replaces its answers, and a
+/// list of 20,000 scrolled deep jumps to the top in the frame it shrinks to 100 rows, whose
+/// rows above the old window are first asked then; each lands at 0.
+pub(super) fn harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation() {
+    let jump_to_top = |run: &mut FrameRun, change: &dyn Fn(&mut RenderSliverVariedExtentList)| {
+        let viewport = run.id("viewport");
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+            let _impact = viewport.set_offset(ScrollPosition::fixed(0.0));
+        });
+        let list_id = run.id("list");
+        run.update::<RenderSliverVariedExtentList>(list_id, |list| change(list));
+        run.pump();
+    };
+
+    let uneven = |index: usize, _: &ItemExtentDimensions| if index < 2_500 { 40.0 } else { 80.0 };
+    let mut run = frame(scrolled(
+        0.0,
+        list(Extents::by(uneven), 5_000, &[(0, 30.0)]),
+    ));
+    let row_3000 = 2_500.0 * 40.0 + 500.0 * 80.0;
+    scroll_to(&mut run, row_3000);
+    assert_eq!(list_scroll_offset(&run), row_3000, "precondition: row 3000");
+    jump_to_top(&mut run, &|list| {
+        let _impact = list.set_delegate(Rc::new(Extents::fixed(100.0).replacing()));
+    });
+    assert_eq!(
+        list_scroll_offset(&run),
+        0.0,
+        "a jump in the frame of a new delegate"
+    );
+    assert_eq!(run.offset(run.id("item0")).dy, 0.0);
+    assert_eq!(run.sliver_geometry(run.id("list")).scroll_extent, 500_000.0);
+
+    let early = |index: usize, _: &ItemExtentDimensions| if index < 50 { 80.0 } else { 40.0 };
+    let mut run = frame(scrolled(0.0, list(Extents::by(early), 20_000, &[])));
+    scroll_to(&mut run, 600_000.0);
+    jump_to_top(&mut run, &|list| {
+        let _impact = list.set_item_count(100);
+    });
+    assert_eq!(
+        list_scroll_offset(&run),
+        0.0,
+        "a jump in the frame of a shrink below the eager limit"
+    );
+    assert_eq!(
+        run.sliver_geometry(run.id("list")).scroll_extent,
+        50.0 * 80.0 + 50.0 * 40.0
+    );
+}
+
+/// A delegate that panics fails the layout it panics in, which the pipeline contains: the list
+/// is poisoned and publishes no geometry, the answers asked before the panic are kept and not
+/// asked again, and once the delegate answers the list lays out with an exact scroll extent.
+pub(super) fn harness_varied_extent_list_recovers_from_a_delegate_that_panics() {
+    let panics = Rc::new(Cell::new(true));
+    let asked = Asked::default();
+    let panicking = Rc::clone(&panics);
+    let extents = Extents::by(move |index, _| {
+        assert!(
+            !(panicking.get() && index == 10),
+            "the delegate panics at row 10"
+        );
+        50.0
+    })
+    .recorded(&asked);
+    let mut run = frame(scrolled(0.0, list(extents, 20, &[])));
+    let list_id = run.id("list");
+    assert!(
+        run.owner().is_layout_poisoned(list_id),
+        "the panic fails the layout"
+    );
+    assert_eq!(run.try_sliver_geometry(list_id), None, "no geometry");
+    assert_eq!(take(&asked), (0..=10).collect::<Vec<usize>>());
+
+    panics.set(false);
+    run.update::<RenderSliverVariedExtentList>(list_id, |_| {});
+    run.pump();
+    assert!(!run.owner().is_layout_poisoned(list_id), "recovered");
+    assert_eq!(
+        take(&asked),
+        (10..20).collect::<Vec<usize>>(),
+        "the answers asked before the panic are kept"
+    );
+    assert_eq!(run.sliver_geometry(list_id).scroll_extent, 1_000.0);
+}
+
+/// A count change keeps the answers of the items that stay and asks only what it adds: an
+/// answered list of 20 grown to 30 asks rows 20 to 29, and a list of 20,000 above the eager
+/// limit shrunk to 100 asks only the rows of those 100 its first window did not reach; each
+/// ends with an exact scroll extent.
+pub(super) fn harness_varied_extent_list_asks_only_the_items_a_count_change_adds() {
+    let answer =
+        |index: usize, _: &ItemExtentDimensions| if index.is_multiple_of(2) { 40.0 } else { 60.0 };
+    let set_count = |run: &mut FrameRun, count: usize| {
+        let list_id = run.id("list");
+        run.update::<RenderSliverVariedExtentList>(list_id, |list| {
+            let _impact = list.set_item_count(count);
+        });
+        run.pump();
+    };
+
+    let asked = Asked::default();
+    let mut run = frame(scrolled(
+        0.0,
+        list(Extents::by(answer).recorded(&asked), 20, &[]),
+    ));
+    assert_eq!(take(&asked).len(), 20, "precondition: every row asked");
+    set_count(&mut run, 30);
+    assert_eq!(take(&asked), (20..30).collect::<Vec<usize>>(), "grown");
+    assert_eq!(run.sliver_geometry(run.id("list")).scroll_extent, 1_500.0);
+
+    let asked = Asked::default();
+    let mut run = frame(scrolled(
+        0.0,
+        list(Extents::by(answer).recorded(&asked), 20_000, &[]),
+    ));
+    let window = take(&asked);
+    assert!(
+        !window.is_empty() && window.len() < 100,
+        "precondition: the first window asks some of the first 100 rows"
+    );
+    set_count(&mut run, 100);
+    let shrunk = take(&asked);
+    assert!(
+        shrunk
+            .iter()
+            .all(|index| *index < 100 && !window.contains(index)),
+        "shrunk: asked {shrunk:?} after {window:?}"
+    );
+    let mut every: Vec<usize> = window.into_iter().chain(shrunk).collect();
+    every.sort_unstable();
+    assert_eq!(
+        every,
+        (0..100).collect::<Vec<usize>>(),
+        "every row asked once"
+    );
+    assert_eq!(run.sliver_geometry(run.id("list")).scroll_extent, 5_000.0);
+}
+
 /// `RenderSliverList` walks the band with the measured source: a child laid out with an
 /// unbounded main axis keeps its own height, 30, 70, 50 and 120, the next item starts where it
 /// ends, and the scroll extent of a fully measured list is their sum.
-pub(super) fn harness_the_measured_list_lays_out_as_before_over_the_shared_walk() {
+pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
     let heights = [30.0, 70.0, 50.0, 120.0];
     let node = heights.iter().zip(LABELS).enumerate().fold(
         sliver_node(RenderSliverList::new(heights.len(), 50.0)).label("list"),

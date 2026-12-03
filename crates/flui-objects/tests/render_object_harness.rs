@@ -16740,8 +16740,20 @@ fn family_varied_extent() {
                 varied_extent::harness_varied_extent_list_placement_slides_moved_children_into_place,
             ),
             (
-                "the_measured_list_lays_out_as_before_over_the_shared_walk",
-                varied_extent::harness_the_measured_list_lays_out_as_before_over_the_shared_walk,
+                "varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation",
+                varied_extent::harness_varied_extent_list_lands_a_jump_made_in_the_frame_of_an_invalidation,
+            ),
+            (
+                "varied_extent_list_recovers_from_a_delegate_that_panics",
+                varied_extent::harness_varied_extent_list_recovers_from_a_delegate_that_panics,
+            ),
+            (
+                "varied_extent_list_asks_only_the_items_a_count_change_adds",
+                varied_extent::harness_varied_extent_list_asks_only_the_items_a_count_change_adds,
+            ),
+            (
+                "sliver_list_records_each_child_at_its_own_extent",
+                varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
             ),
         ],
     );
