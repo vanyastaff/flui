@@ -5,46 +5,36 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use crate::common::{LaidOut, lay_out, tight};
-use flui_foundation::geometry::Point;
-use flui_platform::{
-    EventTime,
-    input::pointer::{
-        DeviceId, PointerEvent, PointerId, PointerKind, PointerPosition, PointerSource,
-        ScrollDelta, ScrollEvent, ScrollPhase, ScrollPrecision, ScrollUnit,
-    },
-};
+use std::time::Duration;
+
+use flui_foundation::geometry::Size;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ScrollPhase;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::{Gesture, Wheel};
+use flui_view::IntoView;
 use flui_widgets::{
     DragSlot, GestureDetector, ScrollController, ScrollView, SingleChildScrollView, SizedBox,
 };
 
-fn packet(phase: ScrollPhase, dx: f64, dy: f64, nanos: u64) -> PointerEvent {
-    let pointer = PointerSource::new(
-        PointerId::try_from(1_u64).expect("pointer"),
-        PointerKind::Mouse,
-    )
-    .with_device(DeviceId::try_from(1_u64).expect("device"));
-    PointerEvent::Scroll(
-        ScrollEvent::new(
-            pointer,
-            EventTime::from_nanos(nanos),
-            PointerPosition::try_new(Point::new(150.0, 150.0)).expect("focal point"),
-            ScrollDelta::try_new(ScrollUnit::Pixels, dx, dy).expect("scroll"),
-        )
-        .with_precision(ScrollPrecision::Precise)
-        .with_phase(phase),
-    )
+/// `view` in a window 300 pixels square.
+fn mount(view: impl IntoView) -> Tester {
+    Tester::mount(Constrain::tight(Size::new(300.0, 300.0)).child(view))
 }
 
-/// A pan of the given steps (scroll deltas), from `Began` to `Ended`.
-fn pan(laid: &LaidOut, steps: &[(f64, f64)]) {
-    let mut nanos = 1_u64;
-    laid.dispatch_pointer_event(&packet(ScrollPhase::Began, 0.0, 0.0, nanos));
-    for (dx, dy) in steps {
-        nanos += 8_000_000;
-        laid.dispatch_pointer_event(&packet(ScrollPhase::Changed, *dx, *dy, nanos));
-    }
-    laid.dispatch_pointer_event(&packet(ScrollPhase::Ended, 0.0, 0.0, nanos + 8_000_000));
+/// A pan of the given steps (scroll deltas) at the centre of the window, from `Began` to
+/// `Ended`, eight milliseconds apart.
+fn pan(t: &mut Tester, steps: &[(f64, f64)]) {
+    let step = Duration::from_millis(8);
+    let begun = Wheel::at(LogicalPoint::new(150.0, 150.0))
+        .precise()
+        .in_phase(ScrollPhase::Began, 0.0, 0.0);
+    let moved = steps.iter().fold(begun, |wheel, &(dx, dy)| {
+        wheel.hold(step).in_phase(ScrollPhase::Changed, dx, dy)
+    });
+    let wheel = moved.hold(step).in_phase(ScrollPhase::Ended, 0.0, 0.0);
+    t.perform(&Gesture::new().wheel(wheel).build());
 }
 
 fn list(controller: &ScrollController, height: f64) -> SingleChildScrollView {
@@ -57,7 +47,7 @@ pub(crate) fn a_touchpad_pan_drives_a_pan_only_gesture_detector() {
     let starts = Rc::new(RefCell::new(0_u32));
     let updates = Rc::new(RefCell::new(0_u32));
     let (started, updated) = (Rc::clone(&starts), Rc::clone(&updates));
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
             .drag(
@@ -66,9 +56,8 @@ pub(crate) fn a_touchpad_pan_drives_a_pan_only_gesture_detector() {
                     .on_update(move |_, _| *updated.borrow_mut() += 1),
             )
             .child(SizedBox::new(300.0, 300.0)),
-        tight(300.0, 300.0),
     );
-    pan(&laid, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
+    pan(&mut t, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
     assert_eq!(*starts.borrow(), 1, "the pan began once");
     assert!(*updates.borrow() >= 1, "the pan moved the detector");
 }
@@ -77,14 +66,13 @@ pub(crate) fn a_scrollable_inside_a_horizontal_drag_wins_a_vertical_pan() {
     let controller = ScrollController::new();
     let drags = Rc::new(RefCell::new(0_u32));
     let started = Rc::clone(&drags);
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
             .drag(DragSlot::horizontal().on_start(move |_, _| *started.borrow_mut() += 1))
             .child(list(&controller, 1000.0)),
-        tight(300.0, 300.0),
     );
-    pan(&laid, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
+    pan(&mut t, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
     assert!(
         controller.pixels() > 0.0,
         "the list scrolled with the pan: {}",
@@ -97,14 +85,13 @@ pub(crate) fn a_horizontal_pan_beside_a_vertical_list_goes_to_the_drag() {
     let controller = ScrollController::new();
     let drags = Rc::new(RefCell::new(0_u32));
     let started = Rc::clone(&drags);
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
             .drag(DragSlot::horizontal().on_start(move |_, _| *started.borrow_mut() += 1))
             .child(list(&controller, 1000.0)),
-        tight(300.0, 300.0),
     );
-    pan(&laid, &[(40.0, 0.0), (40.0, 0.0), (40.0, 0.0)]);
+    pan(&mut t, &[(40.0, 0.0), (40.0, 0.0), (40.0, 0.0)]);
     assert_eq!(*drags.borrow(), 1, "the horizontal drag took the pan");
     assert_eq!(controller.pixels(), 0.0, "the list stayed put");
 }
@@ -113,21 +100,20 @@ pub(crate) fn a_list_with_nowhere_to_go_leaves_the_pan_to_the_drag() {
     let controller = ScrollController::new();
     let drags = Rc::new(RefCell::new(0_u32));
     let started = Rc::clone(&drags);
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
             .drag(DragSlot::pan().on_start(move |_, _| *started.borrow_mut() += 1))
             .child(list(&controller, 100.0)),
-        tight(300.0, 300.0),
     );
-    pan(&laid, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
+    pan(&mut t, &[(0.0, 40.0), (0.0, 40.0), (0.0, 40.0)]);
     assert_eq!(*drags.borrow(), 1, "the list sat the contest out");
 }
 
 pub(crate) fn a_plain_list_scrolls_with_a_touchpad_pan_as_before() {
     let controller = ScrollController::new();
-    let laid = lay_out(list(&controller, 1000.0), tight(300.0, 300.0));
-    pan(&laid, &[(0.0, 40.0), (0.0, 40.0)]);
+    let mut t = mount(list(&controller, 1000.0));
+    pan(&mut t, &[(0.0, 40.0), (0.0, 40.0)]);
     assert_eq!(controller.pixels(), 80.0);
 }
 
@@ -270,13 +256,13 @@ pub(crate) fn a_touchpad_swipe_is_a_gesture_and_no_scroll() {
     ] {
         let swiped = swipes::Swiped::default();
         let list = ScrollController::new();
-        let mut laid = lay_out(
+        let mut laid = crate::common::lay_out(
             swipes::Swipes {
                 swiped: Rc::clone(&swiped),
                 list: list.clone(),
                 horizontal,
             },
-            tight(300.0, 300.0),
+            crate::common::tight(300.0, 300.0),
         );
         laid.replay(&swipes::swipe(step));
         assert_eq!(
