@@ -268,8 +268,9 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 - **Shadows.** The decoration paints inside the viewport's clip, which the viewport pushes while
   its content overflows. The scroll view's `clip_behavior` is the caller's switch (R4,
   #156819); the object adds none.
-- **Widget.** `DecoratedSliver::new(decoration, sliver).foreground()`, the builder
-  `DecoratedBox` and `DecoratedBoxTransition` have; `DecorationPosition` is not in
+- **Widget.** `DecoratedSliver::new(decoration).child(sliver).foreground()`, the form
+  `DecoratedBox` has, since the child is optional (the render object paints nothing without
+  one); `DecorationPosition` is not in
   `flui-widgets`' API.
 - **No alternative considered:** the object is `RenderDecoratedBox` with a different rectangle.
 

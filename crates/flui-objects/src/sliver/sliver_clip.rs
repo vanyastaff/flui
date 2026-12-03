@@ -20,12 +20,14 @@
 //!   `Ok`, so the record is built over the stand-in geometry: zero in the pass that fails, over
 //!   which the shape is empty, and the last committed geometry in a later pass that serves the
 //!   poisoned child, which the clip shows as the pipeline serves it, as every pass-through sliver
-//!   does. The layout context answers only `descendant_layout_degraded`, which such a later pass
-//!   sets too, so the clip cannot refuse the failing pass alone; at `Clip::None` the semantics
-//!   walk publishes the failed child in that pass (`docs/gaps.md`, "A lazy sliver whose child's
-//!   layout fails is hit and published before it is painted"). The geometry handed on is the
-//!   child's, which the walk has already accepted, so a pass that writes the record is one the
-//!   walk stores.
+//!   does. That shape is the one the constraints the geometry was computed under build
+//!   (`ComputedUnder`, `max_paint_rect.rs`), so it holds what the child paints, at whatever
+//!   scroll offset the later pass runs. The layout context answers only
+//!   `descendant_layout_degraded`, which such a later pass sets too, so the clip cannot refuse
+//!   the failing pass alone; at `Clip::None` the semantics walk publishes the failed child in
+//!   that pass (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and published
+//!   before it is painted"). The geometry handed on is the child's, which the walk has already
+//!   accepted, so a pass that writes the record is one the walk stores.
 //! - **Finite.** A shape that is not finite (a constraint or a corner radius that is not) is
 //!   refused: the record keeps the frame and no shape, so while the behaviour clips the child is
 //!   not painted, hit or published, and at `Clip::None`, which reads no shape, it is shown whole.
@@ -61,7 +63,7 @@ use flui_rendering::{
     traits::{PaintClip, RenderSliver},
 };
 
-use super::max_paint_rect::MaxPaintRect;
+use super::max_paint_rect::{ComputedUnder, MaxPaintRect};
 use super::pass_through;
 use crate::shown::SliverFrame;
 
@@ -299,6 +301,8 @@ pub struct RenderSliverClip<S: SliverClipGeometry> {
     corners: S::Corners,
     /// Written by `perform_layout` alone; `None` until a layout succeeds.
     shown: Option<ShownClip<S>>,
+    /// The constraints of the layout that computed the geometry the shape is built over.
+    computed: ComputedUnder,
 }
 
 /// A sliver clipped to a rectangle; it clips with `Clip::HardEdge` by default.
@@ -317,6 +321,7 @@ impl<S: SliverClipGeometry> RenderSliverClip<S> {
             overlap_behavior: ClipOverlapBehavior::default(),
             corners: S::Corners::default(),
             shown: None,
+            computed: ComputedUnder::default(),
         }
     }
 
@@ -452,6 +457,7 @@ impl<S: SliverClipGeometry> fmt::Debug for RenderSliverClip<S> {
             .field("overlap_behavior", &self.overlap_behavior)
             .field("corners", &self.corners)
             .field("shown", &self.shown)
+            .field("computed", &self.computed)
             .finish()
     }
 }
@@ -485,8 +491,11 @@ impl<S: SliverClipGeometry> RenderSliver for RenderSliverClip<S> {
         self.shown = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
+        let computed_under =
+            self.computed
+                .constraints(constraints, geometry, ctx.descendant_layout_degraded());
         self.shown = Some(ShownClip {
-            shape: self.shape_of(&constraints, &geometry),
+            shape: self.shape_of(&computed_under, &geometry),
             frame: SliverFrame::new(&constraints, &geometry),
         });
         Ok(geometry)

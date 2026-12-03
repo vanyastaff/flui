@@ -5,7 +5,7 @@ use flui_objects::{DecorationPosition, RenderDecoratedSliver};
 use flui_painting::styling::BoxDecoration;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::protocol::SliverProtocol;
-use flui_view::{BoxedView, IntoView, RenderView, ViewExt};
+use flui_view::{Child, IntoView, RenderView};
 
 /// Paints a [`BoxDecoration`] (colour, gradient, border, shadow, image) behind a **sliver**
 /// child, over everything the sliver can paint, scrolled off or not.
@@ -15,21 +15,22 @@ use flui_view::{BoxedView, IntoView, RenderView, ViewExt};
 /// the viewport. Around a pinned header it follows the header. Use
 /// [`DecoratedSliver::foreground`] to paint it over the sliver. A shadow that reaches past the
 /// scroll view is cut by the scroll view's clip while the content overflows it; set the scroll
-/// view's `clip_behavior` to `Clip::None` to show it.
+/// view's `clip_behavior` to `Clip::None` to show it. Without a child the sliver takes no space
+/// and paints nothing.
 #[derive(Clone, Debug)]
 pub struct DecoratedSliver {
     decoration: BoxDecoration,
     position: DecorationPosition,
-    sliver: BoxedView,
+    child: Child,
 }
 
 impl DecoratedSliver {
-    /// Paints `decoration` behind `sliver`.
-    pub fn new(decoration: BoxDecoration, sliver: impl IntoView) -> Self {
+    /// Paints `decoration` behind the sliver [`child`](Self::child).
+    pub fn new(decoration: BoxDecoration) -> Self {
         Self {
             decoration,
             position: DecorationPosition::Background,
-            sliver: sliver.into_view().boxed(),
+            child: Child::empty(),
         }
     }
 
@@ -37,6 +38,13 @@ impl DecoratedSliver {
     #[must_use]
     pub fn foreground(mut self) -> Self {
         self.position = DecorationPosition::Foreground;
+        self
+    }
+
+    /// Set the decorated sliver child.
+    #[must_use]
+    pub fn child(mut self, child: impl IntoView) -> Self {
+        self.child = Child::some(child.into_view());
         self
     }
 }
@@ -60,13 +68,7 @@ impl RenderView for DecoratedSliver {
         render.set_decoration(self.decoration.clone()) | render.set_position(self.position)
     }
 
-    fn has_children(&self) -> bool {
-        true
-    }
-
-    fn visit_child_views(&self, visitor: &mut dyn FnMut(&BoxedView)) {
-        visitor(&self.sliver);
-    }
+    flui_view::single_child_view_children!();
 }
 
 flui_view::impl_render_view!(DecoratedSliver);

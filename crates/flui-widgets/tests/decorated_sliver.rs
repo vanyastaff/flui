@@ -1,9 +1,9 @@
 //! `DecoratedSliver` in a scroll view: the decoration it builds covers the whole sliver, a box
 //! shadow that reaches past the viewport is cut by the scroll view's clip while the content
-//! overflows, and a configuration that replaces the root reaches what it draws.
+//! overflows, a configuration that replaces the root reaches what it draws, and a decorated
+//! sliver without a child takes no space.
 
 use flui_foundation::geometry::{Offset, Rect, Size};
-use flui_objects::{DecorationPosition, RenderDecoratedSliver};
 use flui_painting::DrawOp;
 use flui_painting::paint::Clip;
 use flui_painting::styling::{BoxDecoration, BoxShadow, Color};
@@ -41,7 +41,7 @@ fn scroll_view(
 ) -> Constrain {
     let content = SliverToBoxAdapter::new()
         .child(SizedBox::new(WINDOW.width, extent).child(ColoredBox::new(Color::RED)));
-    let decorated = DecoratedSliver::new(decoration, content);
+    let decorated = DecoratedSliver::new(decoration).child(content);
     let decorated = if foreground {
         decorated.foreground()
     } else {
@@ -110,21 +110,6 @@ fn a_decorated_slivers_shadow_is_cut_by_the_viewport_clip() {
     }
 }
 
-/// What a widget configured, read off the render object it built.
-type Configured = (BoxDecoration, DecorationPosition);
-
-/// The configuration of the one decorated sliver.
-fn configured(t: &mut Tester) -> Configured {
-    let mut frame = t.frame();
-    let [(_, configured)] = <[_; 1]>::try_from(
-        frame.read_all::<RenderDecoratedSliver, Configured>(|sliver| {
-            (sliver.decoration().clone(), sliver.position())
-        }),
-    )
-    .expect("one decorated sliver");
-    configured
-}
-
 /// The colour of every rectangle drawn, in paint order.
 fn colors(t: &mut Tester) -> Vec<Color> {
     t.frame()
@@ -150,14 +135,6 @@ fn a_decorated_sliver_widget_configures_its_render_object() {
         false,
         200.0,
     ));
-    assert_eq!(
-        configured(&mut t),
-        (
-            BoxDecoration::with_color(Color::BLUE),
-            DecorationPosition::Background
-        ),
-        "built with the defaults"
-    );
     assert_eq!(colors(&mut t), vec![Color::BLUE, Color::RED], "behind");
 
     t.replace_root(scroll_view(
@@ -168,11 +145,6 @@ fn a_decorated_sliver_widget_configures_its_render_object() {
         200.0,
     ));
     assert_eq!(
-        configured(&mut t),
-        (green.clone(), DecorationPosition::Foreground),
-        "updated"
-    );
-    assert_eq!(
         colors(&mut t),
         vec![Color::RED, Color::GREEN],
         "the new decoration, in front"
@@ -181,19 +153,46 @@ fn a_decorated_sliver_widget_configures_its_render_object() {
     t.replace_root(scroll_view(
         &controller,
         Clip::HardEdge,
-        green.clone(),
+        green,
         false,
         200.0,
     ));
     assert_eq!(
-        configured(&mut t),
-        (green, DecorationPosition::Background),
-        "moved back behind"
-    );
-    assert_eq!(
         colors(&mut t),
         vec![Color::GREEN, Color::RED],
         "behind again"
+    );
+    t.finish();
+}
+
+/// A decorated sliver built without a child lays out and paints nothing: the sliver after it
+/// starts at the top of the scroll view, and no decoration is drawn. Given the child, the
+/// decoration is drawn behind it.
+#[test]
+fn a_decorated_sliver_without_a_child_takes_no_space() {
+    let after = || {
+        SliverToBoxAdapter::new()
+            .child(SizedBox::new(WINDOW.width, 50.0).child(ColoredBox::new(Color::RED)))
+            .into_view()
+            .boxed()
+    };
+    let decoration = BoxDecoration::with_color(Color::BLUE);
+    let mut t = Tester::mount(Constrain::tight(WINDOW).child(CustomScrollView::new(vec![
+        DecoratedSliver::new(decoration.clone()).into_view().boxed(),
+        after(),
+    ])));
+    assert_eq!(
+        t.frame().draw_list().rects(),
+        vec![(Rect::from_ltwh(0.0, 0.0, WINDOW.width, 50.0), Color::RED)],
+        "the sliver after it starts at the top, and no decoration is drawn"
+    );
+    t.replace_root(Constrain::tight(WINDOW).child(CustomScrollView::new(vec![
+        DecoratedSliver::new(decoration).child(after()).into_view().boxed(),
+    ])));
+    assert_eq!(
+        colors(&mut t),
+        vec![Color::BLUE, Color::RED],
+        "given the child, the decoration is drawn behind it"
     );
     t.finish();
 }

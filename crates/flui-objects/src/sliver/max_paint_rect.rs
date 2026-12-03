@@ -22,6 +22,27 @@
 //! The rectangle is a value of one layout: a reader keeps it with the pass that computed it, as
 //! `RenderSliverClip` keeps the shape it builds over it and `RenderDecoratedSliver` the rectangle
 //! its decoration covers.
+//!
+//! # The constraints a served geometry was computed under
+//!
+//! A pass-through sliver's child paints what the layout that computed its geometry placed, so a
+//! rectangle over that geometry is placed by that layout's constraints. The walk hands a parent a
+//! geometry from an earlier pass in one case: a layout-poisoned child is not laid out again under
+//! the constraints it failed under, and the walk serves its parent the geometry the child last
+//! committed, computed under other constraints (another scroll offset, say). The layout context
+//! tells the parent only that its pass was degraded (`descendant_layout_degraded`), which the
+//! child's failure in the pass, a descendant's failure and a served geometry all set, so
+//! [`ComputedUnder`] keeps the constraints and the geometry of the pass that computed the
+//! geometry last:
+//!
+//! - a pass that is not degraded computed its geometry: its constraints place it, and it is kept;
+//! - a degraded pass that hands back the kept geometry is placed by the kept constraints, which
+//!   is what the walk serves a poisoned child;
+//! - a degraded pass that hands back zero geometry (the stand-in of a child that fails in the
+//!   pass, which the pipeline does not paint) is placed by its own constraints and keeps the
+//!   record, so a later pass that serves the child's committed geometry still finds it;
+//! - any other degraded pass computed its geometry over a stand-in further down: its constraints
+//!   place it, and it is kept.
 
 use flui_foundation::geometry::{Axis, Rect};
 use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};
@@ -80,5 +101,35 @@ impl MaxPaintRect {
     /// The rectangle.
     pub(crate) const fn rect(self) -> Rect {
         self.0
+    }
+}
+
+/// The constraints and the geometry of the layout that last computed a sliver child's geometry,
+/// kept by a pass-through sliver that places a rectangle over the geometry the walk hands it: see
+/// the module documentation.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ComputedUnder(Option<(SliverConstraints, SliverGeometry)>);
+
+impl ComputedUnder {
+    /// The constraints `geometry` was computed under, handed back by a pass under `constraints`
+    /// that `degraded` says a stand-in reached. Keeps the pair when the pass computed it.
+    pub(crate) fn constraints(
+        &mut self,
+        constraints: SliverConstraints,
+        geometry: SliverGeometry,
+        degraded: bool,
+    ) -> SliverConstraints {
+        if degraded {
+            if let Some((kept, kept_geometry)) = self.0
+                && kept_geometry == geometry
+            {
+                return kept;
+            }
+            if geometry == SliverGeometry::ZERO {
+                return constraints;
+            }
+        }
+        self.0 = Some((constraints, geometry));
+        constraints
     }
 }

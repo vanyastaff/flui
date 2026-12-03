@@ -35,7 +35,7 @@ use flui_rendering::testing::{
     FrameRun, Probe, RenderTester, TreeNode, box_node, inspect, seam, sliver_node,
 };
 use flui_rendering::traits::{RenderBox, RenderSliver};
-use flui_rendering::view::ScrollPosition;
+use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
 use super::labelled;
@@ -689,7 +689,7 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
 
 /// How a [`FailingBox`] lays out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Failure {
+pub(super) enum Failure {
     /// It takes its size.
     None,
     /// It returns an error the walk hands back as the pass's error.
@@ -702,9 +702,9 @@ enum Failure {
 
 /// A box of `size` that fails its layout as `failure` says.
 #[derive(Debug)]
-struct FailingBox {
-    size: Size,
-    failure: Rc<Cell<Failure>>,
+pub(super) struct FailingBox {
+    pub(super) size: Size,
+    pub(super) failure: Rc<Cell<Failure>>,
 }
 
 impl Inspect for FailingBox {
@@ -723,24 +723,170 @@ impl RenderBox for FailingBox {
         &mut self,
         ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
     ) -> RenderResult<Size> {
-        match self.failure.get() {
-            Failure::None => Ok(ctx.constraints().constrain(self.size)),
+        self.failure.get().lay_out("FailingBox")?;
+        Ok(ctx.constraints().constrain(self.size))
+    }
+}
+
+impl Failure {
+    /// Fails a layout as the failure says; `Ok` for [`Failure::None`].
+    fn lay_out(self, who: &str) -> RenderResult<()> {
+        match self {
+            Failure::None => Ok(()),
             Failure::Recoverable => Err(RenderError::TextContextBusy),
             Failure::Unrecoverable => Err(RenderError::TextContextUnavailable),
-            Failure::Panic => panic!("FailingBox: a layout that panics"),
+            Failure::Panic => panic!("{who}: a layout that panics"),
         }
     }
+}
+
+/// A leaf sliver of content `extent` long that lays out as a sliver adapting one box does and
+/// fails as `failure` says. It keeps where its last layout that succeeded placed the content, in
+/// its paint coordinates, as a sliver that positions children does, and paints a red rectangle
+/// there; it takes every hit that reaches it.
+#[derive(Debug)]
+pub(super) struct FailingSliver {
+    extent: f64,
+    failure: Rc<Cell<Failure>>,
+    placed: Rect,
+}
+
+impl FailingSliver {
+    /// A sliver of content `extent` long that fails as `failure` says.
+    pub(super) fn new(extent: f64, failure: Rc<Cell<Failure>>) -> Self {
+        Self {
+            extent,
+            failure,
+            placed: Rect::ZERO,
+        }
+    }
+}
+
+impl Inspect for FailingSliver {
+    fn kind(&self) -> &'static str {
+        "FailingSliver"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderSliver for FailingSliver {
+    type Arity = Leaf;
+    type ParentData = SliverPhysicalParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut SliverLayoutContext<'_, Leaf, SliverPhysicalParentData>,
+    ) -> RenderResult<SliverGeometry> {
+        self.failure.get().lay_out("FailingSliver")?;
+        let constraints = *ctx.constraints();
+        let paint_extent = (self.extent - constraints.scroll_offset)
+            .clamp(0.0, constraints.remaining_paint_extent);
+        let start = 0.0 - constraints.scroll_offset;
+        let cross = constraints.cross_axis_extent;
+        // The content runs from minus the scroll offset; from the far edge of the paint extent
+        // where the axis points up or left.
+        self.placed = match constraints
+            .growth_direction
+            .apply_to_axis_direction(constraints.axis_direction)
+        {
+            AxisDirection::TopToBottom => Rect::from_ltwh(0.0, start, cross, self.extent),
+            AxisDirection::LeftToRight => Rect::from_ltwh(start, 0.0, self.extent, cross),
+            AxisDirection::BottomToTop => {
+                Rect::from_ltwh(0.0, paint_extent - start - self.extent, cross, self.extent)
+            }
+            AxisDirection::RightToLeft => {
+                Rect::from_ltwh(paint_extent - start - self.extent, 0.0, self.extent, cross)
+            }
+        };
+        Ok(SliverGeometry::new(self.extent, paint_extent, 0.0).with_max_paint_extent(self.extent))
+    }
+
+    fn paint(&self, ctx: &mut PaintContext<'_, Leaf>) {
+        ctx.canvas().draw_rect(
+            self.placed,
+            &flui_painting::paint::Paint::fill(flui_painting::styling::Color::RED),
+        );
+    }
+
+    fn hit_test(
+        &self,
+        _ctx: &mut SliverHitTestContext<'_, Leaf, SliverPhysicalParentData>,
+    ) -> bool {
+        true
+    }
+}
+
+/// The content of the [`FailingSliver`] [`served_from_another_offset`] runs.
+pub(super) const SERVED_EXTENT: f64 = 200.0;
+/// The offset at which that sliver last lays out.
+pub(super) const SERVED_FROM: f64 = 30.0;
+/// The offset at which it fails and is then served.
+const SERVED_AT: f64 = 120.0;
+
+/// A sliver labelled `wrapper`, which `wrap` builds around a [`FailingSliver`]
+/// [`SERVED_EXTENT`] long labelled `failing`, and a filler after it, in a viewport that lays
+/// them out at [`SERVED_FROM`] pixels. The child then fails as `failure` says at `SERVED_AT`
+/// pixels, a pass that hands the wrapper a zero stand-in, after which `failed` is called with the
+/// run; a later relayout of the wrapper at `SERVED_AT` serves the poisoned child the geometry it
+/// committed at `SERVED_FROM`, and the run is returned after that pass. `failure` is one the walk
+/// turns into a stand-in.
+pub(super) fn served_from_another_offset<W: 'static>(
+    axis: AxisDirection,
+    wrap: impl FnOnce(TreeNode) -> TreeNode,
+    failure: Failure,
+    failed: impl FnOnce(&FrameRun),
+) -> FrameRun {
+    let cross = if axis.axis() == Axis::Vertical {
+        AxisDirection::LeftToRight
+    } else {
+        AxisDirection::TopToBottom
+    };
+    let fails = Rc::new(Cell::new(Failure::None));
+    let (position, writer) = ScrollPosition::with_writer(0.0);
+    let mut run = RenderTester::mount(
+        box_node(RenderViewport::with_offset(axis, cross, position))
+            .label("viewport")
+            .child(
+                wrap(
+                    sliver_node(FailingSliver::new(SERVED_EXTENT, fails.clone())).label("failing"),
+                )
+                .label("wrapper"),
+            )
+            .child(filler(axis, 300.0)),
+    )
+    .with_size(sized(axis, MAIN, CROSS))
+    .run_frame();
+    let viewport = run.id("viewport");
+    let scroll_to = |run: &mut FrameRun, pixels: f64| {
+        writer.set_pixels(pixels, OffsetWriteCause::UserInput);
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |_| {});
+    };
+    scroll_to(&mut run, SERVED_FROM);
+    run.pump();
+    fails.set(failure);
+    scroll_to(&mut run, SERVED_AT);
+    assert!(
+        run.try_pump().is_ok(),
+        "{axis:?} {failure:?}: the walk hands a stand-in"
+    );
+    failed(&run);
+    let wrapper = run.id("wrapper");
+    run.update::<W>(wrapper, |_| {});
+    assert!(run.try_pump().is_ok(), "{axis:?} {failure:?}: a later pass");
+    run
 }
 
 /// A point outside the clip does not reach the child: outside a rounded clip's corner (inside
 /// its bounding rectangle, where a rectangle takes it) in either growth direction, on the line
 /// an empty clip leaves and past the end of a clip, whose edges are inclusive. A layout that
 /// fails leaves nothing hit or published; a child replaced by a stand-in is shown as the
-/// pipeline serves it. At `Clip::None` the corner takes the hit, the child is painted and nothing
-/// is reported to the walks. The content's input region and semantics are bounded by the clip's
-/// rectangle. The rectangle clips hard by default and the rounded one with anti-aliasing, and
-/// the clip layer carries the behaviour; a change of behaviour repaints, and one that crosses
-/// `Clip::None` republishes semantics.
+/// pipeline serves it, clipped where it paints when it is served at another scroll offset than
+/// the one it last laid out at. At `Clip::None` the corner takes the hit, the child is painted
+/// and nothing is reported to the walks. The content's input region and semantics are bounded
+/// by the clip's rectangle. The rectangle clips hard by default and the rounded one with
+/// anti-aliasing, and the clip layer carries the behaviour; a change of behaviour repaints, and
+/// one that crosses `Clip::None` republishes semantics.
 pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
     const CONTENT: f64 = 60.0;
     assert_eq!(RenderSliverClipRect::new().clip_behavior(), Clip::HardEdge);
@@ -1050,6 +1196,21 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                 Some((bounds, false)),
                 "{case}: published as served"
             );
+        }
+
+        // A child that last laid out at one scroll offset and is served at another keeps the
+        // content where that layout placed it, and the clip is built where the content is: a
+        // point past the end of a clip built at the later offset reaches it.
+        for failure in [Failure::Unrecoverable, Failure::Panic] {
+            let case = format!("{axis:?} {failure:?} served from another offset");
+            let point = at(axis, 90.0, CROSS / 2.0);
+            let run = served_from_another_offset::<RenderSliverClipRect>(
+                axis,
+                |failing| sliver_node(RenderSliverClipRect::new()).child(failing),
+                failure,
+                |run| assert!(!hits(run, "failing", point), "{case}: not hit as it fails"),
+            );
+            assert!(hits(&run, "failing", point), "{case}: hit where it paints");
         }
     }
 }

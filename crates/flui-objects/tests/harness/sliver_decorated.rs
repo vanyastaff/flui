@@ -8,7 +8,7 @@
 //! records, each placed in the root's coordinates: the decoration paints in blue and the content
 //! in red, so the two are told apart by colour.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::Leaf;
@@ -37,8 +37,9 @@ use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::sliver_clip::{
-    AXES, CROSS, EndlessSliver, MAIN, UnboundedCrossAxisSliver, at, filler, fixed, frame, hits,
-    physical, sized, viewport,
+    AXES, CROSS, EndlessSliver, FailingBox, Failure, MAIN, SERVED_EXTENT, SERVED_FROM,
+    UnboundedCrossAxisSliver, at, filler, fixed, frame, hits, physical, served_from_another_offset,
+    sized, viewport,
 };
 
 /// The decoration's colour; the content paints in red.
@@ -182,6 +183,21 @@ pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
             let whole = physical(axis, (-pixels, CONTENT - pixels), (0.0, CROSS));
             let run = scrolled(axis, pixels, blue());
             assert_eq!(blue_rects(&drawn(&run)), vec![whole], "{case}: the fill");
+            if pixels == 0.0 {
+                // At rest the rectangle starts at 0, not at -0, along either axis; a reversed
+                // axis flips it about the paint extent.
+                let kept = match axis {
+                    AxisDirection::TopToBottom => "0,0 80x200",
+                    AxisDirection::LeftToRight => "0,0 200x80",
+                    AxisDirection::BottomToTop => "0,-100 80x200",
+                    AxisDirection::RightToLeft => "-100,0 200x80",
+                };
+                let layout = seam::layout(run.owner());
+                assert!(
+                    layout.contains(&format!("decoration_rect={kept}")),
+                    "{case}: the rectangle kept:\n{layout}"
+                );
+            }
             assert!(
                 drawn(&run).iter().all(|command| match &command.op {
                     DrawOp::Rect { paint, .. } => paint.anti_alias,
@@ -662,16 +678,6 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
             vec![physical(axis, (0.0, 60.0), (0.0, CROSS))],
             "{axis:?}: the new image covers the rectangle"
         );
-        let sliver = run
-            .owner()
-            .render_object::<RenderDecoratedSliver>(id)
-            .expect("the decorated sliver");
-        assert_eq!(sliver.decoration(), &image, "{axis:?}");
-        assert_eq!(
-            sliver.position(),
-            DecorationPosition::Foreground,
-            "{axis:?}"
-        );
 
         // A child that paints but takes no hit, and one that takes every hit: the decoration
         // painted under the point adds no hit of its own.
@@ -734,4 +740,105 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
         foreground.contains("position=Foreground"),
         "a position in front is printed: {foreground}"
     );
+}
+
+/// The rectangle a decorated sliver keeps over a child whose layout fails. An error the walk
+/// hands back ends the pass with no rectangle kept, and the next layout that succeeds keeps it
+/// again. A failure the walk turns into a stand-in, a panic included, hands the sliver zero
+/// geometry in the pass that fails, which paints no decoration; a later pass that serves the
+/// poisoned child the geometry it last committed covers what the child paints, at the scroll
+/// offset the child last laid out at, whatever the offset of that pass.
+pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
+    const PIXELS: f64 = 30.0;
+    for axis in AXES {
+        let whole = physical(axis, (-PIXELS, CONTENT - PIXELS), (0.0, CROSS));
+        for failure in [Failure::Recoverable, Failure::Unrecoverable, Failure::Panic] {
+            let case = format!("{axis:?} {failure:?}");
+            let fails = Rc::new(Cell::new(Failure::None));
+            let size = sized(axis, CONTENT, CROSS);
+            let mut run = frame(
+                axis,
+                viewport(
+                    axis,
+                    PIXELS,
+                    [
+                        decorated(blue(), DecorationPosition::Background).child(
+                            sliver_node(RenderSliverToBoxAdapter::new()).child(
+                                box_node(FailingBox {
+                                    size,
+                                    failure: fails.clone(),
+                                })
+                                .label("failing"),
+                            ),
+                        ),
+                        filler(axis, 300.0),
+                    ],
+                ),
+            );
+            assert_eq!(blue_rects(&drawn(&run)), vec![whole], "{case}: premise");
+            fails.set(failure);
+            let failing = run.id("failing");
+            run.update::<FailingBox>(failing, |_| {});
+            let decorated_line = |run: &FrameRun| {
+                seam::layout(run.owner())
+                    .lines()
+                    .find(|line| line.contains("RenderDecoratedSliver"))
+                    .expect("the decorated sliver's line")
+                    .to_owned()
+            };
+            if failure == Failure::Recoverable {
+                assert!(run.try_pump().is_err(), "{case}: the layout fails");
+                let line = decorated_line(&run);
+                assert!(
+                    line.contains("decoration_rect=none"),
+                    "{case}: no rectangle is kept: {line}"
+                );
+                fails.set(Failure::None);
+                run.update::<FailingBox>(failing, |_| {});
+                assert!(run.try_pump().is_ok(), "{case}: the layout recovers");
+                assert_eq!(blue_rects(&drawn(&run)), vec![whole], "{case}: kept again");
+                continue;
+            }
+            assert!(run.try_pump().is_ok(), "{case}: the walk hands a stand-in");
+            assert!(
+                blue_rects(&drawn(&run)).is_empty(),
+                "{case}: no decoration over the stand-in"
+            );
+            let decorated_id = run.id("decorated");
+            run.update::<RenderDecoratedSliver>(decorated_id, |_| {});
+            assert!(run.try_pump().is_ok(), "{case}: a later pass");
+            assert_eq!(
+                blue_rects(&drawn(&run)),
+                vec![whole],
+                "{case}: the decoration covers the box as served"
+            );
+        }
+
+        // A child that last laid out at one offset and is served at another.
+        for failure in [Failure::Unrecoverable, Failure::Panic] {
+            let case = format!("{axis:?} {failure:?} served from another offset");
+            let run = served_from_another_offset::<RenderDecoratedSliver>(
+                axis,
+                |failing| sliver_node(RenderDecoratedSliver::new(blue())).child(failing),
+                failure,
+                |run| {
+                    assert!(
+                        run.draw_commands(run.id("wrapper")).is_empty(),
+                        "{case}: nothing is painted as it fails"
+                    );
+                },
+            );
+            let list = run.draw_commands(run.id("wrapper"));
+            let painted = physical(
+                axis,
+                (-SERVED_FROM, SERVED_EXTENT - SERVED_FROM),
+                (0.0, CROSS),
+            );
+            assert_eq!(
+                list.rects(),
+                vec![(painted, BLUE), (painted, Color::RED)],
+                "{case}: the decoration covers the content where the child paints it"
+            );
+        }
+    }
 }

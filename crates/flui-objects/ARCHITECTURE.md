@@ -984,7 +984,9 @@ names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
+by the shape the constraints that geometry was computed under build (`ComputedUnder` in
+`sliver/max_paint_rect.rs`), so a later pass at another scroll offset clips where the child paints.
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
@@ -1003,7 +1005,11 @@ the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
 is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
 rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
 axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
-itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A rectangle
+itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
+that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
+zero geometry in the pass that fails, which is not painted, and the geometry it last committed
+once poisoned, which the rectangle covers at the constraints it was computed under
+(`ComputedUnder`), whatever the scroll offset of the later pass. A rectangle
 that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the

@@ -16482,6 +16482,10 @@ fn family_sliver_decorated() {
                 "decorated_sliver_paints_where_its_position_says",
                 sliver_decorated::harness_decorated_sliver_paints_where_its_position_says,
             ),
+            (
+                "decorated_sliver_covers_what_a_failing_child_paints",
+                sliver_decorated::harness_decorated_sliver_covers_what_a_failing_child_paints,
+            ),
         ],
     );
 }

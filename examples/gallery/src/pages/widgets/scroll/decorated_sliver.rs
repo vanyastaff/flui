@@ -79,7 +79,10 @@ pub(super) const PAGE: Page = Page {
             name: "Scrolled past its start, the rounded corners stay at the rows' real ends",
             build: || {
                 scroll_view(
-                    DecoratedSliver::new(rounded(), rows()).into_view().boxed(),
+                    DecoratedSliver::new(rounded())
+                        .child(rows())
+                        .into_view()
+                        .boxed(),
                     PAST_THE_START,
                     Clip::HardEdge,
                 )
@@ -89,13 +92,11 @@ pub(super) const PAGE: Page = Page {
             name: "foreground(): the decoration paints over the rows",
             build: || {
                 scroll_view(
-                    DecoratedSliver::new(
-                        BoxDecoration::with_color(swatch::OTHER.with_alpha(96)),
-                        rows(),
-                    )
-                    .foreground()
-                    .into_view()
-                    .boxed(),
+                    DecoratedSliver::new(BoxDecoration::with_color(swatch::OTHER.with_alpha(96)))
+                        .child(rows())
+                        .foreground()
+                        .into_view()
+                        .boxed(),
                     0.0,
                     Clip::HardEdge,
                 )
@@ -111,8 +112,8 @@ pub(super) const PAGE: Page = Page {
                     DecoratedSliver::new(
                         BoxDecoration::with_color(swatch::OTHER)
                             .set_border_radius(Some(BorderRadius::circular(8.0))),
-                        header,
                     )
+                    .child(header)
                     .into_view()
                     .boxed(),
                     120.0,
@@ -124,15 +125,13 @@ pub(super) const PAGE: Page = Page {
             name: "A shadow past the scroll view shows only at clip_behavior(Clip::None)",
             build: || {
                 let shadowed = || {
-                    DecoratedSliver::new(
-                        rounded().set_box_shadow(Some(vec![BoxShadow::new(
-                            Color::rgba(0, 0, 0, 128),
-                            Offset::new(0.0, 4.0),
-                            12.0,
-                            4.0,
-                        )])),
-                        rows(),
-                    )
+                    DecoratedSliver::new(rounded().set_box_shadow(Some(vec![BoxShadow::new(
+                        Color::rgba(0, 0, 0, 128),
+                        Offset::new(0.0, 4.0),
+                        12.0,
+                        4.0,
+                    )])))
+                    .child(rows())
                     .into_view()
                     .boxed()
                 };

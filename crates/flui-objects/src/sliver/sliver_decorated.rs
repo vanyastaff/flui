@@ -18,9 +18,11 @@
 //!   An error the walk hands back from the child returns before the rectangle is written, and
 //!   the node keeps needing layout, so no paint runs until a layout writes it again. A child the
 //!   walk replaces with its stand-in reports zero geometry in the pass that fails, which the
-//!   pipeline does not paint, and its last committed geometry once poisoned, which the
-//!   rectangle covers. A rectangle that is not finite (a cross axis a parent hands on unbounded)
-//!   is not kept: the child is painted without its decoration.
+//!   pipeline does not paint. A later pass that serves the poisoned child the geometry it last
+//!   committed places the rectangle by the constraints that geometry was computed under
+//!   (`ComputedUnder`, `max_paint_rect.rs`), so it covers what the child paints, at whatever
+//!   scroll offset the pass runs. A rectangle that is not finite (a cross axis a parent hands on
+//!   unbounded) is not kept: the child is painted without its decoration.
 //! - **Paint follows the child's visibility.** The geometry is the child's, and the pipeline
 //!   paints no sliver whose geometry is not visible (`pipeline/owner/paint.rs`), so a child
 //!   scrolled out of the viewport, an empty child and no child paint no decoration.
@@ -49,7 +51,7 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
-use super::max_paint_rect::MaxPaintRect;
+use super::max_paint_rect::{ComputedUnder, MaxPaintRect};
 use super::pass_through;
 use crate::decoration_position::DecorationPosition;
 
@@ -63,6 +65,8 @@ pub struct RenderDecoratedSliver {
     /// `perform_layout` alone; `None` until a layout succeeds and while the rectangle is not
     /// finite.
     rect: Option<Rect>,
+    /// The constraints of the layout that computed the geometry the rectangle is placed over.
+    computed: ComputedUnder,
 }
 
 impl RenderDecoratedSliver {
@@ -73,6 +77,7 @@ impl RenderDecoratedSliver {
             decoration,
             position: DecorationPosition::Background,
             rect: None,
+            computed: ComputedUnder::default(),
         }
     }
 
@@ -83,12 +88,6 @@ impl RenderDecoratedSliver {
         self
     }
 
-    /// The decoration.
-    #[must_use]
-    pub fn decoration(&self) -> &BoxDecoration {
-        &self.decoration
-    }
-
     /// Replaces the decoration. The rectangle it covers is the layout's, so a change repaints.
     pub fn set_decoration(&mut self, decoration: BoxDecoration) -> RenderUpdateImpact {
         if self.decoration == decoration {
@@ -96,12 +95,6 @@ impl RenderDecoratedSliver {
         }
         self.decoration = decoration;
         RenderUpdateImpact::PAINT
-    }
-
-    /// Where the decoration paints relative to the child.
-    #[must_use]
-    pub fn position(&self) -> DecorationPosition {
-        self.position
     }
 
     /// Sets where the decoration paints relative to the child; a change repaints.
@@ -153,7 +146,10 @@ impl RenderSliver for RenderDecoratedSliver {
         self.rect = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
-        let rect = MaxPaintRect::of(&constraints, &geometry).rect();
+        let computed_under =
+            self.computed
+                .constraints(constraints, geometry, ctx.descendant_layout_degraded());
+        let rect = MaxPaintRect::of(&computed_under, &geometry).rect();
         self.rect = rect.is_finite().then_some(rect);
         Ok(geometry)
     }
