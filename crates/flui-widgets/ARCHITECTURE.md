@@ -2288,6 +2288,14 @@ of its own refuses the settle and is settled by that contact's release. Rows: th
 `nested_scroll::caught::*` rows and the caught-pager cases of
 `participant_panic_consumes_all_and_next_sequence_recovers`.
 
+A scrollable that takes a user remainder marks its position as scrolling, in the user's
+direction, as its own drag does, so the activity listeners of its position (a floating header's
+return and snap, a scroll listener's `Started`) hear a nested scroll that reaches it. The settle
+the sequence owes it ends that activity when no run follows (`ScrollOwner::settle_within`), and
+a run's end ends it otherwise. A listener that panics while it hears either edge leaves the step
+taken and its panic in the chain's `FirstPanic`. Row:
+`a_floating_header_returns_on_a_scroll_of_its_nested_body`.
+
 A connection that two snapshots of one contact share (a press holding a moving list and
 the list moving it) hears the sequence start once and end once: the chain node counts the
 snapshots holding each live sequence. A fling whose steps participants took part of still
@@ -2563,15 +2571,19 @@ banner's scroll actions, the focus reveal and the body's scroll keys, which thes
 
 ### Floating header snap ownership
 
-Floating headers share scroll-edge state between their activity listener and
-build through an owner-local cell. The listener commits the latest command
-before requesting a rebuild; neither a borrow nor a lock spans that request.
-Command epochs refuse permanently at exhaustion and retain the last admitted
-command, verified by `exhausted_snap_epochs_never_reissue_a_command` with a
-private counter seed.
+`SliverPersistentHeader`'s floating host and `SliverFloatingHeader` follow the
+enclosing scrollable through one `SnapTrigger` (`scroll/snap_trigger.rs`), which
+shares scroll-edge state between its activity listener and build through an
+owner-local cell. The listener commits the latest command before requesting a
+rebuild; neither a borrow nor a lock spans that request. Command epochs refuse
+permanently at exhaustion and retain the last admitted command, verified by
+`exhausted_snap_epochs_never_reissue_a_command` with a private counter seed.
 
-The host owns its snap controller and rebinds it through lifecycle dependency
-changes. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
+Each state owns its snap controller and rebinds it through lifecycle dependency
+changes; `SliverFloatingHeader`'s state builds its controller on the subtree's
+frame registry in `create_state`, and the render object holds it for the
+state's whole life. `a_floating_header_snaps_open_when_a_scroll_ends_past_half`
+runs its snap on the window's frames. `an_active_floating_snap_migrates_and_unmounts` exercises floating and
 pinned-floating headers through real pointer release, checks continuous reveal
 across a registry replacement, advances the unfinished snap from the new registry,
 and removes the subtree while it is active. Removal withdraws frame registration

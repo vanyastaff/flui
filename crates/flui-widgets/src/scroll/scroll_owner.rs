@@ -1496,17 +1496,22 @@ impl ScrollOwner {
         let sequence = self.begin_contactless(id, device, failure);
         sequence.finish_input();
         let _ = self.fling.stop();
-        let started = self.start_run(
+        let start = self.start_run(
             &sequence,
             0,
             self.to_scroll(physical),
             device_pixel_ratio,
             failure,
-        ) == RunStart::Running;
-        if !started {
+        );
+        if start == RunStart::Rest {
             // No run carries the remainder on: the activity a remainder
             // began ends here, as a drag's ends at a release with no fling.
+            // Code that took the owner over while the run started owns the
+            // activity it began.
             let _: Option<()> = failure.contain(|| self.writer().set_is_scrolling(false));
+        }
+        let started = start == RunStart::Running;
+        if !started {
             Self::settle(&sequence, ScrollEndReason::Released, failure);
         }
         started

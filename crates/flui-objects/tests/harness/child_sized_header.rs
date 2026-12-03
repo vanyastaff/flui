@@ -2209,7 +2209,8 @@ pub(super) fn harness_floating_header_returns_under_a_preceding_pinned_sliver() 
 /// does not snap; a stop halts a snap in flight; a command is applied once
 /// per epoch; a real scroll after a snap moves the header from where the
 /// snap left it. A header with no controller or no snap configuration does
-/// not snap.
+/// not snap. The layout subscription follows a replaced, withdrawn or
+/// detached controller.
 pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     use ScrollDirection::{Forward, Idle, Reverse};
     use flui_animation::__runtime::VsyncDriver;
@@ -2356,4 +2357,60 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         assert_eq!(effective_of(&mut run), before, "{case}: no snap");
         assert!(!snap.controller().is_animating(), "{case}");
     }
+
+    // The layout subscription follows the controller: a replaced one asks
+    // for no layout, the replacement does, a withdrawn one stops, and a
+    // detached header hears none.
+    let old = controller();
+    let new = controller();
+    let mut run = mount(Some(old.controller().clone()));
+    let id = run.id("header");
+    run.update::<RenderSliverFloatingHeader>(id, |header| {
+        header.set_snap_controller(Some(new.controller().clone()));
+    });
+    run.pump();
+    let clean = run.owner().layout_roots_total();
+    old.controller()
+        .set_value(0.25)
+        .expect("no build is running");
+    run.pump();
+    assert_eq!(
+        run.owner().layout_roots_total(),
+        clean,
+        "the outgoing controller no longer asks for layout"
+    );
+    new.controller()
+        .set_value(0.25)
+        .expect("no build is running");
+    run.pump();
+    assert!(
+        run.owner().layout_roots_total() > clean,
+        "the replacement asks for layout"
+    );
+    run.update::<RenderSliverFloatingHeader>(id, |header| header.set_snap_controller(None));
+    run.pump();
+    let clean = run.owner().layout_roots_total();
+    new.controller()
+        .set_value(0.5)
+        .expect("no build is running");
+    run.pump();
+    assert_eq!(
+        run.owner().layout_roots_total(),
+        clean,
+        "a withdrawn controller asks for no layout"
+    );
+    run.update::<RenderSliverFloatingHeader>(id, |header| {
+        header.set_snap_controller(Some(new.controller().clone()));
+    });
+    run.pump();
+    run.owner_mut().remove_render_object(id);
+    run.pump();
+    new.controller()
+        .set_value(0.75)
+        .expect("no build is running");
+    assert_eq!(
+        run.owner_mut().drain_pending_dirty(),
+        0,
+        "detach closes the subscription"
+    );
 }

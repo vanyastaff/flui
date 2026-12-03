@@ -118,7 +118,7 @@
 //! | `RenderSliverFloatingPinnedPersistentHeader` | `harness_sliver_persistent_header_floating_pinned_*` | yes | — | — | — | state machine |
 //! | `RenderPinnedHeaderSliver` | `harness_pinned_header_*`, `harness_child_sized_header_*`, `harness_a_header_frame_*`, group rows | yes | yes | yes | no | header frame, groups |
 //! | `RenderSliverResizingHeader` | `harness_resizing_header_*`, `harness_child_sized_header_*`, `harness_pinned_header_taller_than_the_viewport_stays_finite`, group rows | yes | yes | yes | yes | prototypes, header frame, shown record, groups |
-//! | `RenderSliverFloatingHeader` | `harness_floating_header_*`, `harness_child_sized_header_*` | yes | yes | — | yes | floating state, snap, header frame |
+//! | `RenderSliverFloatingHeader` | `harness_floating_header_*`, `harness_child_sized_header_*` | yes | yes | no | yes | floating state, snap, header frame |
 //!
 //! [`catalog_covers_every_render_object_name`] guards the catalog: every type
 //! of `RENDER_OBJECT_TYPES` must appear, as a whole identifier in code (not in
