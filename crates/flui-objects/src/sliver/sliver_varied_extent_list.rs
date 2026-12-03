@@ -87,7 +87,7 @@ const FIRST_ESTIMATE: f64 = 50.0;
 ///
 /// impl ItemExtentDelegate for Alternating {
 ///     fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
-///         if index % 2 == 0 { 40.0 } else { 80.0 }
+///         if index.is_multiple_of(2) { 40.0 } else { 80.0 }
 ///     }
 ///
 ///     fn depends_on_dimensions(&self) -> bool {

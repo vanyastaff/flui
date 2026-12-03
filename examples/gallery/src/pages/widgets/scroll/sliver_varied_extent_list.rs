@@ -12,7 +12,7 @@ struct Alternating;
 
 impl ItemExtentDelegate for Alternating {
     fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
-        if index % 2 == 0 { 32.0 } else { 56.0 }
+        if index.is_multiple_of(2) { 32.0 } else { 56.0 }
     }
 
     fn depends_on_dimensions(&self) -> bool {
@@ -39,24 +39,24 @@ impl ItemExtentDelegate for TenthOfTheWidth {
 }
 
 /// Row `index`: a band of the subject's or the other color, labelled with its number.
-fn row(index: usize) -> Option<BoxedView> {
-    let color = if index % 2 == 0 {
+fn row(index: usize) -> BoxedView {
+    let color = if index.is_multiple_of(2) {
         swatch::SUBJECT
     } else {
         swatch::OTHER
     };
-    Some(
-        ColoredBox::new(color)
-            .child(Padding::symmetric(12.0, 4.0).child(Text::new(format!("Row {index}"))))
-            .boxed(),
-    )
+    ColoredBox::new(color)
+        .child(Padding::symmetric(12.0, 4.0).child(Text::new(format!("Row {index}"))))
+        .boxed()
 }
 
 /// `count` rows whose extents `delegate` gives, in a scroll view 240 tall.
 fn rows(count: usize, delegate: impl ItemExtentDelegate) -> BoxedView {
     stage::ground(
         240.0,
-        CustomScrollView::new((SliverVariedExtentList::builder(count, delegate, row),)),
+        CustomScrollView::new((SliverVariedExtentList::builder(count, delegate, |index| {
+            Some(row(index))
+        }),)),
     )
 }
 

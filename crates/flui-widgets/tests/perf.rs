@@ -1972,7 +1972,7 @@ struct CountedExtents {
 impl flui_widgets::ItemExtentDelegate for CountedExtents {
     fn extent(&self, index: usize, _dimensions: &flui_widgets::ItemExtentDimensions) -> f64 {
         self.calls.set(self.calls.get() + 1);
-        if index % 2 == 0 { 40.0 } else { 60.0 }
+        if index.is_multiple_of(2) { 40.0 } else { 60.0 }
     }
 
     fn depends_on_dimensions(&self) -> bool {

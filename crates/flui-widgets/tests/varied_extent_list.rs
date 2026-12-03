@@ -25,7 +25,7 @@ struct Alternating {
 impl ItemExtentDelegate for Alternating {
     fn extent(&self, index: usize, _dimensions: &ItemExtentDimensions) -> f64 {
         self.asked.borrow_mut().push(index);
-        if index % 2 == 0 { 40.0 } else { 60.0 }
+        if index.is_multiple_of(2) { 40.0 } else { 60.0 }
     }
 
     fn depends_on_dimensions(&self) -> bool {
@@ -38,8 +38,8 @@ impl ItemExtentDelegate for Alternating {
 }
 
 /// The view of row `index`.
-fn row(index: usize) -> Option<flui_view::BoxedView> {
-    Some(Text::new(format!("Row {index}")).boxed())
+fn row(index: usize) -> flui_view::BoxedView {
+    Text::new(format!("Row {index}")).boxed()
 }
 
 /// A list of 1,000 rows in a 200 × 400 window knows its scroll extent exactly from its first
@@ -50,7 +50,8 @@ fn a_varied_extent_list_view_scrolls_to_an_exact_offset() {
     let controller = ScrollController::new();
     let delegate = Alternating::default();
     let asked = Rc::clone(&delegate.asked);
-    let list = ListView::varied_extent(1_000, delegate, row).controller(controller.clone());
+    let list = ListView::varied_extent(1_000, delegate, |index| Some(row(index)))
+        .controller(controller.clone());
     let mut t = Tester::mount(Constrain::tight(Size::new(200.0, 400.0)).child(list));
     t.pump();
     assert_eq!(
@@ -79,7 +80,8 @@ fn a_sliver_varied_extent_list_keeps_its_answers_across_a_rebuild() {
             asked: Rc::clone(asked),
         };
         Constrain::tight(Size::new(200.0, 400.0)).child(CustomScrollView::new((
-            SliverVariedExtentList::builder(20, delegate, row).semantics_label("rows"),
+            SliverVariedExtentList::builder(20, delegate, |index| Some(row(index)))
+                .semantics_label("rows"),
         )))
     };
     let mut t = Tester::mount(view(&asked));

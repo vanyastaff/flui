@@ -270,7 +270,8 @@ pub(super) fn harness_varied_extent_list_asks_the_delegate_once_per_item_between
 /// extent is exact; a count one above it asks only its window in each, and its scroll extent
 /// is an estimate.
 pub(super) fn harness_varied_extent_list_asks_at_most_its_budget_in_one_layout() {
-    let answer = |index: usize, _: &ItemExtentDimensions| if index % 2 == 0 { 40.0 } else { 60.0 };
+    let answer =
+        |index: usize, _: &ItemExtentDimensions| if index.is_multiple_of(2) { 40.0 } else { 60.0 };
     let window = 40;
 
     let asked = Asked::default();
@@ -534,7 +535,8 @@ pub(super) fn harness_varied_extent_list_restores_a_deep_offset_without_walking_
     let mut run = frame(scrolled(
         0.0,
         list(
-            Extents::by(|index, _| if index % 2 == 0 { 40.0 } else { 60.0 }).recorded(&asked),
+            Extents::by(|index, _| if index.is_multiple_of(2) { 40.0 } else { 60.0 })
+                .recorded(&asked),
             EAGER_EXTENT_LIMIT,
             &[(8_000, 50.0), (8_001, 50.0)],
         ),
