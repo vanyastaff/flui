@@ -196,9 +196,8 @@ impl FloatingHeaderState {
         self.float_tween = Tween::new(begin, end_value);
         let parent: Rc<dyn Animation<f64>> = Rc::new(controller.clone());
         self.animation = Some(CurvedAnimation::new(parent, snap.curve));
-        // The controller has not been driven back to zero yet, so the new tween's value at its
-        // current position need not be `begin`: seeding the marker with `begin` keeps the next
-        // layout from reading a change before the controller moves.
+        // `forward_from(0.0)` jumps the controller to zero, where the tween reads `begin`: the
+        // marker starts there, so a layout reads a change only once the controller moves.
         self.last_synced_animation_value = Some(begin);
         let _ = controller.forward_from(0.0);
     }

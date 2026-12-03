@@ -971,7 +971,10 @@ of zero and the child's extent. Where it is drawn is the effective scroll offset
 state the persistent floating headers keep too, hiding at the child's extent. It paints from
 the overlap a preceding pinned sliver leaves, so it returns below that sliver (in Flutter #129869
 a floating header ignores the overlap and stays hidden under the pinned one), with its
-child's trailing part showing. It reports no scroll obstruction, since it is not pinned.
+child's trailing part showing; the negative overlap of a scroll view pulled past its start is
+no paint origin, so a header at its own place moves with the content
+(`a_floating_header_moves_with_the_content_pulled_past_the_start`; the pinned and persistent
+headers keep the viewport's edge there). It reports no scroll obstruction, since it is not pinned.
 A settle snaps a partly shown header open when more than half shows and to its hidden
 place otherwise, where the persistent floating headers snap by the direction of the scroll that
 ended; a header still at its own place does not snap. Its layout extent is what is left of it
