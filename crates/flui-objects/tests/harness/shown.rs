@@ -37,19 +37,21 @@ use std::time::Duration;
 use flui_animation::{
     ConstantAnimation, MotionSpec, ProxyAnimation, SharedCurve, SpringDescription, curves,
 };
-use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, Rect, RelativeRect, Size};
+use flui_foundation::geometry::{Axis, Matrix4, Offset, Point, RRect, Rect, RelativeRect, Size};
 use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, RenderId};
 use flui_objects::{
     AnimatedSizeState, CarouselConfig, CarouselGeometry, CarouselItemFrames, CarouselLayout,
     HeaderFrameRecord, HeaderPrototypes, RenderAlign, RenderAnimatedInset, RenderAnimatedSize,
     RenderClipRect, RenderColoredBox, RenderConstrainedBox, RenderConstraintsTransformBox,
-    RenderFirstThatFits, RenderFittedBox, RenderIndexedStack, RenderInputRegion,
-    RenderSemanticsAnnotations, RenderSliverCarousel, RenderSliverFixedExtentList,
+    RenderFirstThatFits, RenderFittedBox, RenderIgnorePointer, RenderIndexedStack,
+    RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations, RenderSizedBox,
+    RenderSliverCarousel, RenderSliverClip, RenderSliverClipRRect, RenderSliverFixedExtentList,
     RenderSliverGrid, RenderSliverList, RenderSliverResizingHeader, RenderSliverToBoxAdapter,
     RenderStack, RenderViewport, RenderWrap, SizeMotion, SizeMotionHandle,
 };
 use flui_painting::paint::Clip;
+use flui_painting::styling::{BorderRadius, BorderRadiusExt};
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints, SliverConstraints};
 use flui_rendering::context::BoxLayoutContext;
@@ -486,7 +488,8 @@ fn published_as(run: &FrameRun, label: &str) -> Option<(Rect, bool)> {
         .map(|(_, rect, hidden)| (rect, hidden))
 }
 
-/// The part of `rect` the last frame painted: `rect` cut by every clip layer.
+/// The part of `rect` the last frame painted: `rect` cut by every clip layer, a rounded one
+/// only with square corners.
 /// The hosts keep every offset at zero, so a clip layer's rectangle is in the
 /// root's coordinates.
 fn painted_part(run: &FrameRun, rect: Rect) -> Option<Rect> {
@@ -496,9 +499,15 @@ fn painted_part(run: &FrameRun, rect: Rect) -> Option<Rect> {
             .any(|command| matches!(command.kind, DrawKind::Clip)),
         "the boxes clip by a layer, whose rectangle this reads"
     );
+    let rounded = run.layer_tree().map_or_default(inspect::clip_rrects);
+    assert!(
+        rounded.iter().all(RRect::is_rect),
+        "a rounded clip layer cuts as its rectangle only with square corners: {rounded:?}"
+    );
     let clips = run.layer_tree().map_or_default(inspect::clip_rects);
     clips
         .into_iter()
+        .chain(rounded.iter().map(RRect::bounding_rect))
         .try_fold(rect, |painted, clip| painted.intersect(&clip))
 }
 
@@ -1115,6 +1124,115 @@ pub(super) fn harness_resizing_header_hits_and_publishes_a_child_only_where_it_p
     hits_and_publishes_a_child_only_where_it_paints::<RenderSliverResizingHeader>(
         ResizingHeaderKeeper,
         ResizingHeaderKeeper::shows,
+    );
+}
+
+// ============================================================================
+// The sliver clip
+// ============================================================================
+
+/// The extent of the pinned header over the sliver clip.
+const PINNED_HEADER: f64 = 40.0;
+
+/// The box the sliver clip holds, longer than the header so that part of it shows below.
+const CLIPPED_ITEM: Rect = Rect::from_ltrb(0.0, 0.0, 300.0, 100.0);
+
+/// How far the sliver clip's viewport is scrolled: past the header's own extent, so the header
+/// pins over the clip, whose leading edge moves to the header's end, and by 15 more, so the
+/// clip's content starts above the viewport.
+const CLIP_SCROLL: f64 = 55.0;
+
+/// The rounded sliver clip, with square corners, as the shared row drives it: under a pinned
+/// header in a viewport that clips nothing itself, so the cut the row reads is the sliver
+/// clip's. Its early exit is a corner radius that is not finite, which leaves it no shape.
+#[derive(Clone, Copy)]
+struct SliverClipKeeper;
+
+impl SliverClipKeeper {
+    /// The shared row's layout: a pinned header that takes no hit and publishes nothing, the
+    /// clip around `target`, and a filler, scrolled by [`CLIP_SCROLL`].
+    fn shows() -> TreeNode {
+        let header = sliver_node(RenderPinnedHeaderSliver::new(HeaderFrameRecord::new())).child(
+            box_node(RenderIgnorePointer::new(true)).child(box_node(RenderSizedBox::new(
+                Some(CLIPPED_ITEM.width()),
+                Some(PINNED_HEADER),
+            ))),
+        );
+        let clip = sliver_node(RenderSliverClipRRect::new())
+            .label("clip")
+            .child(
+                sliver_node(RenderSliverToBoxAdapter::new())
+                    .child(seen_child("target", leaf_of(CLIPPED_ITEM))),
+            );
+        let mut viewport = scrolled_viewport(AxisDirection::TopToBottom, CLIP_SCROLL);
+        let _ = viewport.set_clip_behavior(Clip::None);
+        // A filler after the clip gives the viewport room to scroll: it clamps a scroll past its
+        // content.
+        let filler = sliver_node(RenderSliverToBoxAdapter::new())
+            .child(leaf_of(Rect::from_ltrb(0.0, 0.0, 300.0, 400.0)));
+        in_viewport(viewport, [header, clip, filler])
+    }
+}
+
+impl Keeper for SliverClipKeeper {
+    fn name(self) -> &'static str {
+        "sliver_clip_rrect"
+    }
+
+    fn label(self) -> &'static str {
+        "clip"
+    }
+
+    fn mount(self, host: Host, subject: TreeNode) -> FrameRun {
+        mount(host, subject)
+    }
+
+    /// The clip lies at the root's origin, so its paint coordinates are the root's.
+    fn reported_clip(self, run: &FrameRun) -> Option<Rect> {
+        let id = run.id("clip");
+        assert_eq!(
+            run.offset(id),
+            Offset::ZERO,
+            "sliver_clip_rrect: the clip lies at the viewport's origin"
+        );
+        RenderSliver::describe_approximate_paint_clip(
+            run.owner()
+                .render_object::<RenderSliverClip<RRect>>(id)
+                .expect("the clip is the type under test"),
+            0,
+            Size::ZERO,
+        )
+    }
+
+    /// From the header's end to the end of `target`, which the scroll puts 15 above the
+    /// viewport.
+    fn shown_clip(self, _run: &FrameRun, target: Rect) -> Option<Rect> {
+        let scrolled_into_clip = CLIP_SCROLL - PINNED_HEADER;
+        assert_eq!(
+            target,
+            CLIPPED_ITEM.translate_offset(Offset::new(0.0, -scrolled_into_clip)),
+            "sliver_clip_rrect: target lies where the scroll puts it"
+        );
+        Some(Rect::from_ltrb(
+            0.0,
+            PINNED_HEADER,
+            target.right(),
+            target.bottom(),
+        ))
+    }
+
+    fn empty(self, run: &mut FrameRun) {
+        let id = run.id("clip");
+        run.update::<RenderSliverClip<RRect>>(id, |clip| {
+            let _impact = clip.set_border_radius(BorderRadius::circular(f64::NAN));
+        });
+    }
+}
+
+pub(super) fn harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints() {
+    hits_and_publishes_a_child_only_where_it_paints::<RenderSliverClip<RRect>>(
+        SliverClipKeeper,
+        SliverClipKeeper::shows,
     );
 }
 
@@ -3256,7 +3374,7 @@ pub(super) fn harness_an_unclipped_overflow_is_painted_and_published_but_hit_onl
 // ============================================================================
 
 /// The record types whose keepers must run the shared row.
-const RECORD_TYPES: [&str; 2] = ["OverflowClip", "SliverParts"];
+const RECORD_TYPES: [&str; 3] = ["OverflowClip", "SliverParts", "ShownClip"];
 
 /// The shared row's generic function; a call names the keeper it runs as its
 /// type argument.

@@ -59,6 +59,8 @@
 //! | `RenderSemanticsAnnotations` | `harness_semantics_annotations_*` | yes | — | — | yes | semantics |
 //! | `RenderSliverSemanticsAnnotations` | `harness_sliver_semantics_annotations_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | semantics, pass-through |
 //! | `RenderSliverConstrainedCrossAxis` | `harness_sliver_constrained_cross_axis_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | — | updates, pass-through |
+//! | `RenderSliverClipRect` | `harness_sliver_clip_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | clip at the pinned edge, pass-through |
+//! | `RenderSliverClipRRect` | `harness_sliver_clip_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | yes | yes | shape under an overlap, pass-through |
 //! | `RenderIndexedSemantics` | `harness_indexed_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
@@ -169,6 +171,8 @@ mod overflow_bar;
 mod predictions;
 #[path = "harness/shown.rs"]
 mod shown;
+#[path = "harness/sliver_clip.rs"]
+mod sliver_clip;
 #[path = "harness/sliver_geometry.rs"]
 mod sliver_geometry;
 #[path = "harness/sliver_layout_builder.rs"]
@@ -294,6 +298,8 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSemanticsAnnotations",
     "RenderSliverSemanticsAnnotations",
     "RenderSliverConstrainedCrossAxis",
+    "RenderSliverClipRect",
+    "RenderSliverClipRRect",
     "RenderIndexedSemantics",
     "RenderMergeSemantics",
     "RenderExcludeSemantics",
@@ -13670,6 +13676,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     overflow_bar,
     predictions,
     shown,
+    sliver_clip,
     sliver_geometry,
     sliver_layout_builder,
     sliver_pass_through,
@@ -14388,11 +14395,15 @@ fn render_object_types_match_exports() {
     exported.sort_unstable();
     exported.dedup();
     // Generic family roots: the catalog targets their concrete aliases
-    // (`RenderClipRect`, `RenderPhysicalShape`, `RenderSliverFloatingPersistentHeader`, …).
+    // (`RenderClipRect`, `RenderPhysicalShape`, `RenderSliverClipRect`,
+    // `RenderSliverFloatingPersistentHeader`, …).
     exported.retain(|name| {
         !matches!(
             *name,
-            "RenderClip" | "RenderPhysicalModelBase" | "RenderSliverFloatingHeaderBase"
+            "RenderClip"
+                | "RenderPhysicalModelBase"
+                | "RenderSliverClip"
+                | "RenderSliverFloatingHeaderBase"
         )
     });
 
@@ -16350,6 +16361,10 @@ fn family_shown() {
                 shown::harness_resizing_header_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "sliver_clip_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "a_sliver_part_is_hit_where_it_is_painted",
                 shown::harness_a_sliver_part_is_hit_where_it_is_painted,
             ),
@@ -16571,6 +16586,35 @@ fn family_sliver_pass_through() {
             (
                 "a_childless_sliver_proxy_has_zero_geometry",
                 sliver_pass_through::harness_a_childless_sliver_proxy_has_zero_geometry,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_sliver_clip() {
+    run_family(
+        "sliver_clip",
+        &[
+            (
+                "sliver_clip_rect_follows_the_pinned_edge",
+                sliver_clip::harness_sliver_clip_rect_follows_the_pinned_edge,
+            ),
+            (
+                "sliver_clip_rrect_preserves_its_shape_under_an_overlap",
+                sliver_clip::harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap,
+            ),
+            (
+                "sliver_clip_rejects_a_hit_outside_the_clip",
+                sliver_clip::harness_sliver_clip_rejects_a_hit_outside_the_clip,
+            ),
+            (
+                "sliver_clip_of_an_unbounded_child_is_finite",
+                sliver_clip::harness_sliver_clip_of_an_unbounded_child_is_finite,
+            ),
+            (
+                "sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent",
+                sliver_clip::harness_sliver_clip_under_a_narrowed_cross_axis_takes_the_narrow_extent,
             ),
         ],
     );
