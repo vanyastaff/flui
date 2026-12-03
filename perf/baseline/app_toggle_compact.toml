@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [app_toggle_compact]
-allocated_bytes = 1042410
+allocated_bytes = 1042426
 allocations = 3516
 elements = 698
 instructions = 11090997
