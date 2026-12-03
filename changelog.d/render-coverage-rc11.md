@@ -21,16 +21,29 @@
   `flui_objects` are unchanged. A settle of `RenderSliverFloatingHeader` snaps by how much of
   the header shows, where the floating persistent headers snap by the direction of the scroll
   that ended.
+- An assistive action on an `AnchoredDrag` ends its scroll activity after the frame that lays
+  the move out, as an assistive action on any scroll view does, instead of at once.
+
+### Removed
+
+- `maybe_stop_snap_animation` on the floating persistent header render objects in `flui-objects`,
+  whose only caller was their own `apply_snap_command`: a command with `SnapAction::Stop` stops a
+  snap.
 
 ### Fixed
 
 - A floating header above a box holding a scrollable list stayed hidden when a drag toward the
   start on the list, at the list's start, scrolled the outer view back: the outer position
   reported no user direction for a nested scroll's remainder.
-- A snap policy or a physics that panicked while a release started its run left the scroll
-  view's position reporting that it scrolled after the scroll had ended, for its own drag and
-  for the settle a nested scrollable's drag owes it; the release now comes to rest, ends the
-  scroll and then resumes the panic.
-- A run started at zero velocity, a snap's spring after a lift at rest, reported the user's
-  direction as `Forward` whichever way the user had scrolled; it now keeps the direction the
-  scroll recorded.
+- A snap policy, a physics or its simulation that panicked while a release of a scroll view's
+  own drag started its run left the scroll view's position reporting that it scrolled after the
+  scroll had ended; the release now comes to rest, ends the scroll and then resumes the panic.
+- An activity listener that panicked as a key, an assistive action or a reveal started a scroll,
+  or as such a step stopped a running fling, unwound before the step: the view did not move and
+  its position reported a scroll that never ended. The step now moves the view and ends its
+  scroll, then resumes the panic.
+- A run that carried a user's scroll on reported a direction of its own: a spring started at
+  zero velocity (after a lift at rest, after a press that caught a run, after a key) reported
+  `Forward`, and a run rebuilt for new content extents reported its spring's direction,
+  whichever way the user had scrolled. Such runs now report the direction the user last
+  scrolled in.

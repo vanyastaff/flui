@@ -12,18 +12,19 @@ use flui_foundation::geometry::Size;
 use flui_objects::{RenderParagraph, RenderSliverFloatingHeader};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ScrollPhase;
-use flui_rendering::view::ScrollDirection;
+use flui_rendering::view::{ScrollDirection, ScrollPosition};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
-use flui_view::{BoxedView, ViewExt};
+use flui_view::{BoxedView, GlobalKey, RebuildReason, ViewExt};
 use flui_widgets::{
-    AnchorSnap, BouncingScrollPhysics, ClampingScrollPhysics, CustomScrollView,
+    AnchorSnap, BouncingScrollPhysics, ClampingScrollPhysics, Column, CustomScrollView,
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderLayout, ListView,
-    ScrollController, ScrollMetrics, ScrollPhysics, ScrollView, SharedSnapPolicy, SizedBox,
-    SliverFloatingHeader, SliverToBoxAdapter, SnapPolicy, Text,
+    OverscrollBehavior, ScrollController, ScrollMetrics, ScrollPhysics, ScrollView,
+    SharedSnapPolicy, SizedBox, SliverFloatingHeader, SliverToBoxAdapter, SnapPolicy, Text,
+    Viewport,
 };
 
 /// The window the scroll views fill.
@@ -59,8 +60,18 @@ fn scroll_view_with(
     header: SliverFloatingHeader,
     snap: Option<SharedSnapPolicy>,
 ) -> impl IntoView {
+    scroll_view_of(controller, header, snap, 20)
+}
+
+/// [`scroll_view_with`] of `items` items.
+fn scroll_view_of(
+    controller: &ScrollController,
+    header: SliverFloatingHeader,
+    snap: Option<SharedSnapPolicy>,
+    items: usize,
+) -> impl IntoView {
     let mut slivers = vec![header.into_view().boxed()];
-    slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
+    slivers.extend((0..items).map(|index| item(&format!("Item {index}"))));
     let view = CustomScrollView::new(slivers).controller(controller.clone());
     Constrain::tight(WINDOW).child(match snap {
         Some(snap) => view.snap_policy(snap),
@@ -583,15 +594,49 @@ fn panicking_once() -> SharedSnapPolicy {
     })))
 }
 
-/// A physics whose ballistic simulation panics the first time a release asks
-/// for one, and clamps at the extents.
+/// Which of a physics' callouts panics, once.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PhysicsFailure {
+    /// `create_ballistic_simulation`.
+    Ballistic,
+    /// `boundary_velocity`, which a release asks before the simulation.
+    Boundary,
+    /// The simulation's first sample, which the controller takes as the
+    /// run starts.
+    FirstSample,
+}
+
+impl PhysicsFailure {
+    /// The text of the panic.
+    fn message(self) -> &'static str {
+        match self {
+            Self::Ballistic => "physics failure",
+            Self::Boundary => "boundary failure",
+            Self::FirstSample => "simulation failure",
+        }
+    }
+}
+
+/// A physics that clamps at the extents, and whose `failure` panics the
+/// first time a release reaches it.
 #[derive(Debug)]
-struct BallisticPanicsOnce {
-    armed: Cell<bool>,
+struct PanicsOnce {
+    failure: Cell<Option<PhysicsFailure>>,
     clamping: ClampingScrollPhysics,
 }
 
-impl ScrollPhysics for BallisticPanicsOnce {
+impl PanicsOnce {
+    /// Whether `failure` is armed, disarming it.
+    fn fires(&self, failure: PhysicsFailure) -> bool {
+        let fires = self.failure.get() == Some(failure);
+        if fires {
+            self.failure.set(None);
+        }
+        fires
+    }
+}
+
+impl ScrollPhysics for PanicsOnce {
     fn apply_boundary_conditions(&self, metrics: &ScrollMetrics, proposed_pixels: f64) -> f64 {
         self.clamping
             .apply_boundary_conditions(metrics, proposed_pixels)
@@ -602,9 +647,43 @@ impl ScrollPhysics for BallisticPanicsOnce {
         metrics: &ScrollMetrics,
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn Simulation>> {
-        assert!(!self.armed.replace(false), "physics failure");
+        assert!(
+            !self.fires(PhysicsFailure::Ballistic),
+            "{}",
+            PhysicsFailure::Ballistic.message()
+        );
+        if self.fires(PhysicsFailure::FirstSample) {
+            return Some(Box::new(SamplingPanics));
+        }
         self.clamping
             .create_ballistic_simulation(metrics, velocity_px_per_sec)
+    }
+
+    fn boundary_velocity(&self, metrics: &ScrollMetrics, velocity_px_per_sec: f64) -> Option<f64> {
+        assert!(
+            !self.fires(PhysicsFailure::Boundary),
+            "{}",
+            PhysicsFailure::Boundary.message()
+        );
+        self.clamping
+            .boundary_velocity(metrics, velocity_px_per_sec)
+    }
+}
+
+/// A simulation that panics whenever it is sampled.
+struct SamplingPanics;
+
+impl Simulation for SamplingPanics {
+    fn x(&self, _time: f64) -> f64 {
+        panic!("{}", PhysicsFailure::FirstSample.message())
+    }
+
+    fn dx(&self, _time: f64) -> f64 {
+        0.0
+    }
+
+    fn is_done(&self, _time: f64) -> bool {
+        true
     }
 }
 
@@ -618,8 +697,10 @@ fn raised(run: impl FnOnce()) -> Option<String> {
     Some(text)
 }
 
-/// A snap policy or a physics that panics when a release asks it where to go
-/// starts no run: its panic reaches the lift, once, the scroll view stops
+/// A snap policy that panics when a release asks it where to go, a physics
+/// that panics in its ballistic simulation or its boundary velocity, and a
+/// simulation that panics as the controller first samples it start no run:
+/// its panic reaches the lift, once, the scroll view stops
 /// scrolling, and its next scroll ends as usual. The lift of the view's own
 /// drag ends so, and so does the settle a nested list's drag owes it, whose
 /// falling edge snaps the header it returned open.
@@ -635,7 +716,7 @@ fn a_release_policy_that_panics_ends_the_scroll_it_was_to_settle() {
         );
         (Tester::mount(view), controller, "snap policy failure")
     };
-    let physics = || {
+    let physics = |failure: PhysicsFailure| {
         let controller = ScrollController::new();
         let mut slivers = vec![
             SliverFloatingHeader::new(header_child())
@@ -646,14 +727,20 @@ fn a_release_policy_that_panics_ends_the_scroll_it_was_to_settle() {
         let view = Constrain::tight(WINDOW).child(
             CustomScrollView::new(slivers)
                 .controller(controller.clone())
-                .physics(Rc::new(BallisticPanicsOnce {
-                    armed: Cell::new(true),
+                .physics(Rc::new(PanicsOnce {
+                    failure: Cell::new(Some(failure)),
                     clamping: ClampingScrollPhysics::new(),
                 })),
         );
-        (Tester::mount(view), controller, "physics failure")
+        (Tester::mount(view), controller, failure.message())
     };
-    for (mut t, controller, message) in [snap(), physics()] {
+    let views = [
+        snap(),
+        physics(PhysicsFailure::Ballistic),
+        physics(PhysicsFailure::Boundary),
+        physics(PhysicsFailure::FirstSample),
+    ];
+    for (mut t, controller, message) in views {
         let finger = HeldPointer::touch();
         for (attempt, failure) in [Some(message), None].into_iter().enumerate() {
             finger.press(&mut t, at(200.0));
@@ -719,9 +806,10 @@ fn a_release_policy_that_panics_ends_the_scroll_it_was_to_settle() {
 /// a nested list's remainder: the step is still taken in the user's
 /// direction, so the header returns by it; the lift still ends the scroll
 /// and snaps the header open; each panic reaches the input that raised it,
-/// once; and the next drag scrolls as usual. A key that starts a scroll
-/// under a listener that panics still moves the view, in the user's
-/// direction.
+/// once; and the next drag scrolls as usual. A key or a reveal that starts
+/// a scroll under a listener that panics still moves the view, in the
+/// user's direction, and ends the scroll; so does a key whose stop of a
+/// fling the listener panics on.
 #[test]
 fn an_activity_listener_that_panics_leaves_the_step_taken() {
     let (mut t, controller, finger) = hidden_over_a_list_at_its_start(None);
@@ -777,8 +865,7 @@ fn an_activity_listener_that_panics_leaves_the_step_taken() {
     listener.detach();
     t.finish_unchecked("an input step unwound with the panic the test raises");
 
-    // A key's step: the listener panics as the key starts the scroll, and
-    // the key still moves the view, scrolling in the user's direction.
+    // Keys and reveals. The listener panics once on the edge `armed` names.
     let controller = ScrollController::new();
     let mut slivers = vec![
         SliverFloatingHeader::new(header_child())
@@ -794,30 +881,81 @@ fn an_activity_listener_that_panics_leaves_the_step_taken() {
         ),
     );
     let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let (watched, log, armed) = (controller.clone(), Rc::clone(&heard), Cell::new(true));
+    let armed = Rc::new(Cell::new(None::<bool>));
+    let (watched, log, edge) = (controller.clone(), Rc::clone(&heard), Rc::clone(&armed));
     let listener = controller
         .position()
         .add_activity_listener(Rc::new(move || {
             let position = watched.position();
+            let scrolling = position.is_scrolling();
             log.borrow_mut()
-                .push((position.is_scrolling(), position.user_scroll_direction()));
-            assert!(
-                !(position.is_scrolling() && armed.replace(false)),
-                "activity listener failure"
-            );
+                .push((scrolling, position.user_scroll_direction()));
+            if edge.get() == Some(scrolling) {
+                edge.set(None);
+                panic!("activity listener failure");
+            }
         }));
+    let position = controller.position();
+
+    // A key's step: the listener panics as the key starts the scroll, and
+    // the key still moves the view, scrolling in the user's direction, and
+    // ends the scroll after the frame that lays it out.
+    armed.set(Some(true));
     assert_eq!(
         raised(|| t.press_keys(&["ArrowDown"])).as_deref(),
         Some("activity listener failure"),
-        "the rising edge's panic reaches the key"
+        "key: the rising edge's panic reaches the key"
     );
     t.settle();
-    assert!(controller.pixels() > 0.0, "the key moves the view");
+    assert!(controller.pixels() > 0.0, "key: the key moves the view");
     assert!(
         heard.borrow().contains(&(true, ScrollDirection::Reverse)),
-        "scrolling in the user's direction: {:?}",
+        "key: scrolling in the user's direction: {:?}",
         heard.borrow()
     );
+    assert!(!position.is_scrolling(), "key: the scroll ends");
+
+    // A key that stops a fling: the listener panics as the stop ends the
+    // fling's scroll, and the key still takes its step, which scrolls again.
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(300.0));
+    finger.flick(&mut t, &[at(260.0), at(220.0), at(180.0), at(140.0)]);
+    assert!(position.is_scrolling(), "fling: premise: the fling runs");
+    heard.borrow_mut().clear();
+    armed.set(Some(false));
+    assert_eq!(
+        raised(|| t.press_keys(&["ArrowDown"])).as_deref(),
+        Some("activity listener failure"),
+        "fling: the falling edge's panic reaches the key"
+    );
+    assert_eq!(
+        heard.borrow().as_slice(),
+        [
+            (false, ScrollDirection::Idle),
+            (true, ScrollDirection::Idle),
+            (true, ScrollDirection::Reverse),
+        ],
+        "fling: the stop ends the fling's scroll, and the key's step scrolls"
+    );
+    t.settle();
+    assert!(!position.is_scrolling(), "fling: the scroll ends");
+
+    // A reveal: the listener panics as the reveal starts the scroll, and
+    // the reveal still moves the view and ends the scroll.
+    controller.jump_to(0.0).expect("no build is running");
+    t.settle();
+    armed.set(Some(true));
+    assert_eq!(
+        raised(|| t.scroll_into_view(&find::text("Item 12"))).as_deref(),
+        Some("activity listener failure"),
+        "reveal: the rising edge's panic reaches the request"
+    );
+    t.settle();
+    assert!(
+        controller.pixels() > 0.0,
+        "reveal: the reveal moves the view"
+    );
+    assert!(!position.is_scrolling(), "reveal: the scroll ends");
     listener.detach();
     t.finish_unchecked("an input step unwound with the panic the test raises");
 }
@@ -958,6 +1096,48 @@ fn a_spring_after_a_lift_at_rest_keeps_the_users_direction() {
     assert_eq!(controller.pixels(), 0.0, "premise: the spring rests");
     t.finish();
 
+    // The view's own drag, with the content extents changed under the
+    // spring, which rebuilds it from the spring's own velocity.
+    let controller = ScrollController::new();
+    let mut t = Tester::mount(scroll_view_with(
+        &controller,
+        SliverFloatingHeader::new(header_child()),
+        Some(anchors(150.0)),
+    ));
+    finger.press(&mut t, at(200.0));
+    drag_to(&mut t, &finger, 170.0);
+    drag_to(&mut t, &finger, 140.0);
+    release_at_rest(&mut t, &finger);
+    t.pump();
+    let position = controller.position();
+    let springing = controller.pixels();
+    assert!(
+        position.is_scrolling() && position.user_scroll_direction() == ScrollDirection::Reverse,
+        "premise: the spring runs back toward the start, at {springing}"
+    );
+    t.replace_root(scroll_view_of(
+        &controller,
+        SliverFloatingHeader::new(header_child()),
+        Some(anchors(150.0)),
+        21,
+    ));
+    t.pump();
+    t.pump();
+    assert!(
+        controller.pixels() < springing && position.is_scrolling(),
+        "premise: the rebuilt spring runs on toward the start: {} from {springing}, scrolling {}",
+        controller.pixels(),
+        position.is_scrolling()
+    );
+    assert_eq!(
+        position.user_scroll_direction(),
+        ScrollDirection::Reverse,
+        "rebuilt: the spring keeps the user's direction"
+    );
+    t.settle();
+    assert_eq!(controller.pixels(), 0.0, "premise: the spring rests");
+    t.finish();
+
     // A nested list's remainder, the list at its end.
     let (controller, inner) = (ScrollController::new(), ScrollController::new());
     let mut t = Tester::mount(nested_body(&controller, &inner, Some(anchors(100.0))));
@@ -986,5 +1166,216 @@ fn a_spring_after_a_lift_at_rest_keeps_the_users_direction() {
     );
     t.settle();
     assert_eq!(controller.pixels(), 0.0, "premise: the spring rests");
+    t.finish();
+}
+
+/// A press that catches a settle spring and lifts at rest springs the view
+/// to the snap target again, scrolling in the direction the user last
+/// scrolled in: the press's stop ended the scroll, which resets the
+/// position's own direction. The spring's end snaps the header the drag
+/// left partly shown. An activity listener that panics as that spring
+/// raises the scroll leaves it running: the panic reaches the lift, and the
+/// spring rests on the target and ends the scroll. A rebuild under the
+/// spring that gives the scroll view another owner keeps the direction.
+#[test]
+fn a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction() {
+    // Whether the listener panics, and whether a rebuild under the spring
+    // gives the scroll view another owner.
+    for (panics, replaced) in [(false, false), (true, false), (false, true)] {
+        let controller = ScrollController::new();
+        let view = |contain: bool| {
+            let mut slivers = vec![
+                SliverFloatingHeader::new(header_child())
+                    .into_view()
+                    .boxed(),
+            ];
+            slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
+            let snap: SharedSnapPolicy =
+                Rc::new(AnchorSnap::try_new([0.0, 300.0]).expect("ascending anchors"));
+            let view = CustomScrollView::new(slivers)
+                .controller(controller.clone())
+                .snap_policy(snap);
+            Constrain::tight(WINDOW).child(if contain {
+                view.overscroll_behavior(OverscrollBehavior::Contain)
+            } else {
+                view
+            })
+        };
+        let mut t = Tester::mount(view(false));
+        let finger = HeldPointer::touch();
+        hide_and_press(&mut t, &controller, &finger, 200.0);
+        drag_to(&mut t, &finger, 220.0);
+        assert_eq!(
+            header_state(&mut t).0,
+            20.0,
+            "premise: the drag returns 20 of the header"
+        );
+        release_at_rest(&mut t, &finger);
+        t.pump();
+        t.pump();
+        let caught = controller.pixels();
+        assert!(
+            caught > 280.0 && caught < 300.0,
+            "premise: the spring runs toward 300: {caught}"
+        );
+        if replaced {
+            t.replace_root(view(true));
+        }
+        finger.press(&mut t, at(200.0));
+        let position = controller.position();
+        assert!(
+            !position.is_scrolling(),
+            "premise: the press stops the spring"
+        );
+        let armed = Rc::new(Cell::new(panics));
+        let (watched, arm) = (controller.clone(), Rc::clone(&armed));
+        let listener = position.add_activity_listener(Rc::new(move || {
+            assert!(
+                !(watched.position().is_scrolling() && arm.replace(false)),
+                "activity listener failure"
+            );
+        }));
+        assert_eq!(
+            raised(|| finger.release(&mut t)).as_deref(),
+            panics.then_some("activity listener failure"),
+            "panics {panics}, replaced {replaced}: the listener's panic reaches the lift"
+        );
+        t.pump();
+        assert_eq!(
+            (position.is_scrolling(), position.user_scroll_direction()),
+            (true, ScrollDirection::Forward),
+            "panics {panics}, replaced {replaced}: the spring scrolls in the user's direction"
+        );
+        t.settle();
+        listener.detach();
+        assert_eq!(
+            controller.pixels(),
+            300.0,
+            "panics {panics}, replaced {replaced}: the spring rests on the target"
+        );
+        assert!(
+            !position.is_scrolling(),
+            "panics {panics}, replaced {replaced}: and ends the scroll"
+        );
+        let shown = header_state(&mut t).0;
+        assert!(
+            shown == 0.0 || shown == HEADER,
+            "panics {panics}, replaced {replaced}: the spring's end snaps the header: {shown}"
+        );
+        t.finish_unchecked("an input step unwound with the panic the test raises");
+    }
+}
+
+/// A [`SliverFloatingHeader`] under a [`GlobalKey`], so that a test can move
+/// its state between viewports.
+#[derive(Clone, StatefulView)]
+struct KeyedHeader {
+    #[view(key)]
+    key: GlobalKey<KeyedHeaderState>,
+}
+
+struct KeyedHeaderState;
+
+impl StatefulView for KeyedHeader {
+    type State = KeyedHeaderState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        KeyedHeaderState
+    }
+}
+
+impl ViewState<KeyedHeader> for KeyedHeaderState {
+    fn build(&self, _view: &KeyedHeader, _ctx: &dyn BuildContext) -> impl IntoView {
+        SliverFloatingHeader::new(header_child())
+    }
+}
+
+/// A header that leaves its scroll view for a viewport no scrollable drives
+/// stops following the scroll view: the scroll view's next scroll asks it
+/// for no rebuild. Back in the scroll view it follows it again, and the end
+/// of a scroll there snaps it.
+#[test]
+fn a_floating_header_follows_only_the_scroll_view_it_is_in() {
+    let (controller, key) = (ScrollController::new(), GlobalKey::new());
+    let tree = |inside: bool| {
+        let header = || KeyedHeader { key: key.clone() }.boxed();
+        let mut scrolled = Vec::new();
+        let mut fixed = Vec::new();
+        if inside {
+            scrolled.push(header());
+        } else {
+            fixed.push(header());
+        }
+        scrolled.extend((0..20).map(|index| item(&format!("Item {index}"))));
+        fixed.push(item("Fixed"));
+        Constrain::tight(WINDOW).child(Column::new(vec![
+            SizedBox::new(WINDOW.width, 300.0)
+                .child(CustomScrollView::new(scrolled).controller(controller.clone()))
+                .boxed(),
+            SizedBox::new(WINDOW.width, 100.0)
+                .child(Viewport::new(ScrollPosition::fixed(0.0), fixed))
+                .boxed(),
+        ]))
+    };
+    // The header's rebuilds over the frames of a programmatic scroll to
+    // `target`, which raises the activity of the scroll view's position
+    // and ends it: the scroll starts and ends without input, so every
+    // frame it runs is a frame of the pump that reports it.
+    let edge_rebuilds = |t: &mut Tester, target: f64| {
+        controller
+            .animate_to(
+                target,
+                Duration::from_millis(100),
+                SharedCurve::new(curves::LINEAR),
+            )
+            .expect("no build is running");
+        t.pump_for(Duration::from_millis(200));
+        assert!(
+            controller.pixels() == target && !controller.position().is_scrolling(),
+            "premise: the scroll view scrolled to {target}, and stopped"
+        );
+        t.frame().report().build.count(RebuildReason::AnimationTick)
+    };
+    let mut t = Tester::mount(tree(true));
+    assert!(
+        edge_rebuilds(&mut t, 100.0) > 0,
+        "premise: in the scroll view, the scroll's edge rebuilds the header"
+    );
+    t.replace_root(tree(false));
+    t.pump();
+    assert_eq!(
+        top_of(&mut t, "Header"),
+        300.0,
+        "premise: the header moved to the fixed viewport"
+    );
+    assert_eq!(
+        edge_rebuilds(&mut t, 200.0),
+        0,
+        "the scroll view's scroll rebuilds nothing"
+    );
+
+    t.replace_root(tree(true));
+    t.pump();
+    controller.jump_to(300.0).expect("no build is running");
+    t.pump();
+    assert_eq!(
+        header_state(&mut t),
+        (0.0, -HEADER),
+        "premise: back in the scroll view, the jump hides the header"
+    );
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(100.0));
+    drag_to(&mut t, &finger, 130.0);
+    assert_eq!(
+        header_state(&mut t).0,
+        30.0,
+        "premise: the drag returns 30 of the header"
+    );
+    release_at_rest(&mut t, &finger);
+    t.settle();
+    assert_eq!(
+        header_state(&mut t).0,
+        HEADER,
+        "the end of the scroll snaps the header open"
+    );
     t.finish();
 }

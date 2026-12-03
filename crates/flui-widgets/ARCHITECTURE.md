@@ -2288,22 +2288,36 @@ of its own refuses the settle and is settled by that contact's release. Rows: th
 `nested_scroll::caught::*` rows and the caught-pager cases of
 `participant_panic_consumes_all_and_next_sequence_recovers`.
 
-A scrollable that takes a user remainder marks its position as scrolling, in the user's
-direction, as its own drag does, so the activity listeners of its position (a floating header's
-return and snap, a scroll listener's `Started`) hear a nested scroll that reaches it. The settle
-the sequence owes it leaves an idle fling controller alone, so the activity runs on into the
-settle's run, and ends it when no run follows (`ScrollOwner::settle_within`); a run's end ends it
-otherwise. A run started at zero velocity (a snap's spring) keeps the direction the scroll
-recorded. Each activity write runs its listeners contained on its own, so a listener that panics
-on the rising edge leaves the step taken and its direction recorded, and its panic in the
-chain's `FirstPanic`. The start of a release's run contains its user code too (the snap policy,
-the physics' boundary velocity and ballistic simulation): one that panics starts no run, and the
-release ends the activity before it resumes the panic, for a scrollable's own drag as for the
-settle a remainder owes. Rows: `a_floating_header_returns_on_a_scroll_of_its_nested_body`,
+A scrollable's owners report the activity of its position through one `ScrollActivity`
+(`scroll/scroll_activity.rs`), held by the scrollable's state so that an owner replacing another
+keeps it; no owner writes `is_scrolling` or the user direction elsewhere. The state itself ends the
+activity when the fling controller settles, when it retires an owner for a swapped controller, at
+dispose, and after the frame of a wheel pulse. The activity records the direction
+the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
+that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
+or after a key, and a run rebuilt for new extents, whose velocity is its spring's
+(`ReleaseStart::Rebuild`). A scrollable that takes a user remainder marks its position as
+scrolling, in the user's direction, as its own drag does, so the activity listeners of its
+position (a floating header's return and snap, a scroll listener's `Started`) hear a nested scroll
+that reaches it. The settle the sequence owes it leaves an idle fling controller alone, so the
+activity runs on into the settle's run, and ends it when no run follows
+(`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's or a move's step that
+starts no run ends the activity after the frame that lays it out, in the owner, before the panic
+it holds resumes. Each activity write runs its listeners contained in the entry point's
+`FirstPanic`, and so does every stop of the fling controller, whose settled status ends the
+activity: a listener that panics leaves the step taken, its direction recorded and the scroll's
+end to run. The start of a release's run contains its user code too (the snap policy, the
+physics' boundary velocity and ballistic simulation, the simulation's first sample, and the
+`Drop` of a simulation that code taking the release over left unused): one that panics starts no
+run, and the release ends the activity before it resumes the panic. Rows:
+`a_floating_header_returns_on_a_scroll_of_its_nested_body`,
 `an_activity_listener_that_panics_leaves_the_step_taken`,
 `a_release_policy_that_panics_ends_the_scroll_it_was_to_settle`,
-`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends` and
-`a_spring_after_a_lift_at_rest_keeps_the_users_direction`.
+`a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends`,
+`a_spring_after_a_lift_at_rest_keeps_the_users_direction`,
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction` and
+`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`.
 
 A connection that two snapshots of one contact share (a press holding a moving list and
 the list moving it) hears the sequence start once and end once: the chain node counts the

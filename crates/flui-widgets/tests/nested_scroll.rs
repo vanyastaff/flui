@@ -2613,7 +2613,9 @@ pub(crate) fn a_contact_that_ends_without_release_names_why() {
 /// press lifted on a moving pager starts its settle, the settle raises the
 /// scroll activity, and an activity listener jumps the pager, so no settle
 /// runs. The press's sequence still ends `Released` there, before any next
-/// contact, and the jump is a sequence of its own.
+/// contact, and the jump is a sequence of its own. So it does when the run
+/// the settle built panics as it is retired, under a physics or a listener
+/// that takes the release over.
 pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
     for device in DEVICES {
         let (controller, probe) = (ScrollController::new(), Probe::new());
@@ -2674,6 +2676,180 @@ pub(crate) fn a_release_taken_over_by_reentrant_code_still_ends_its_sequence() {
             probe.seen()
         );
         t.finish();
+    }
+
+    // The run the settle would have started is retired when code takes the
+    // release over: its Drop is user code, and one that panics still lets
+    // the press's sequence end, before the panic reaches the lift. The
+    // physics jumps as it builds the run, or a listener jumps as the settle
+    // raises the scroll or reports the user's direction.
+    for taker in [Taker::Physics, Taker::Rise, Taker::Direction] {
+        let (controller, probe) = (ScrollController::new(), Probe::new());
+        let physics = Rc::new(Drift::default());
+        let mut t = show(
+            300.0,
+            300.0,
+            NestedScroll::new(
+                probe.connection(),
+                SingleChildScrollView::new()
+                    .controller(controller.clone())
+                    .physics(Rc::clone(&physics) as flui_widgets::SharedScrollPhysics)
+                    .child(SizedBox::new(300.0, 3000.0)),
+            ),
+        );
+        t.perform(&seq::fling(
+            Device::Touch,
+            at(150.0, 250.0),
+            at(150.0, 100.0),
+        ));
+        t.pump_for(SAMPLE);
+        let position = controller.position();
+        assert!(
+            position.is_scrolling(),
+            "{taker:?}: premise: the drift runs"
+        );
+        probe.take();
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, seq::point(at(150.0, 150.0)));
+        assert!(
+            !position.is_scrolling(),
+            "{taker:?}: premise: the press stops the drift"
+        );
+        physics.fail_drop.set(true);
+        let armed = Rc::new(Cell::new(true));
+        let (jumping, arm) = (controller.clone(), Rc::clone(&armed));
+        let listener = position.add_activity_listener(Rc::new(move || {
+            let position = jumping.position();
+            let takes = match taker {
+                Taker::Physics => false,
+                Taker::Rise => position.is_scrolling(),
+                Taker::Direction => {
+                    position.is_scrolling()
+                        && position.user_scroll_direction()
+                            != flui_rendering::view::ScrollDirection::Idle
+                }
+            };
+            if takes && arm.replace(false) {
+                jumping.jump_to(900.0).expect("no build is running");
+            }
+        }));
+        if taker == Taker::Physics {
+            *physics.jump.borrow_mut() = Some(controller.clone());
+        }
+        let raised = catch_unwind(AssertUnwindSafe(|| finger.release(&mut t)))
+            .err()
+            .map(|payload| {
+                let text = flui_foundation::panic::payload_text(&*payload)
+                    .unwrap_or("an opaque payload")
+                    .to_owned();
+                flui_foundation::panic::discard_payload(payload);
+                text
+            });
+        t.settle();
+        listener.detach();
+        assert_eq!(
+            raised.as_deref(),
+            Some("drift retirement failure"),
+            "{taker:?}: the retired run's panic reaches the lift"
+        );
+        assert_eq!(controller.pixels(), 900.0, "{taker:?}: the jump took over");
+        let started = probe.started();
+        assert_eq!(
+            started.len(),
+            2,
+            "{taker:?}: the press and the jump: {:?}",
+            probe.seen()
+        );
+        let ended: Vec<_> = probe
+            .ended()
+            .into_iter()
+            .filter(|(id, _)| started.contains(id))
+            .collect();
+        assert_eq!(
+            ended,
+            vec![
+                (started[1], ScrollEndReason::Released),
+                (started[0], ScrollEndReason::Released),
+            ],
+            "{taker:?}: the jump ends, then the press it took over: {:?}",
+            probe.seen()
+        );
+        assert!(!position.is_scrolling(), "{taker:?}: the scroll ends");
+        t.finish_unchecked("an input step unwound with the panic the test raises");
+    }
+}
+
+/// What takes a release over in
+/// [`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Taker {
+    /// The physics, as it builds the run.
+    Physics,
+    /// An activity listener, as the run raises the scroll.
+    Rise,
+    /// An activity listener, as the run reports the user's direction.
+    Direction,
+}
+
+/// A physics whose every release drifts toward the end at 40 px/s, whose
+/// drift panics as it is dropped while `fail_drop` is set, and which jumps
+/// `jump` to 900 as it builds a drift when one is set.
+#[derive(Default)]
+struct Drift {
+    fail_drop: Rc<Cell<bool>>,
+    jump: RefCell<Option<ScrollController>>,
+}
+
+impl std::fmt::Debug for Drift {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Drift").finish_non_exhaustive()
+    }
+}
+
+impl flui_widgets::ScrollPhysics for Drift {
+    fn apply_boundary_conditions(&self, metrics: &ScrollMetrics, proposed_pixels: f64) -> f64 {
+        proposed_pixels.clamp(metrics.min_scroll_extent, metrics.max_scroll_extent)
+    }
+
+    fn create_ballistic_simulation(
+        &self,
+        metrics: &ScrollMetrics,
+        _velocity_px_per_sec: f64,
+    ) -> Option<Box<dyn flui_animation::Simulation>> {
+        let jump = self.jump.borrow_mut().take();
+        if let Some(controller) = jump {
+            controller.jump_to(900.0).expect("no build is running");
+        }
+        Some(Box::new(Drifting {
+            from: metrics.pixels,
+            fail_drop: Rc::clone(&self.fail_drop),
+        }))
+    }
+}
+
+/// [`Drift`]'s run.
+struct Drifting {
+    from: f64,
+    fail_drop: Rc<Cell<bool>>,
+}
+
+impl flui_animation::Simulation for Drifting {
+    fn x(&self, time: f64) -> f64 {
+        self.from + 40.0 * time
+    }
+
+    fn dx(&self, _time: f64) -> f64 {
+        40.0
+    }
+
+    fn is_done(&self, time: f64) -> bool {
+        time >= 20.0
+    }
+}
+
+impl Drop for Drifting {
+    fn drop(&mut self) {
+        assert!(!self.fail_drop.replace(false), "drift retirement failure");
     }
 }
 

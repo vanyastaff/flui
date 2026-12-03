@@ -434,16 +434,17 @@ rules through a real baseline-positioning parent.
 The floating state (`sliver/floating_header_state.rs`: the effective scroll offset, the snap
 animation and its controller subscription) is one private type that the two floating persistent
 headers and `RenderSliverFloatingHeader` each hold. It retains the current invalidation handle
-while attached. Replacing or withdrawing a snap controller removes the outgoing
-value subscription and installs the replacement outside controller borrows.
-Detach withdraws the invalidation handle before removing the current listener;
-the widget continues to own cancellation and controller retirement.
-`harness_swapping_the_snap_controller_moves_the_layout_listener` tests initial
-absence, replacement, withdrawal and detach through complete render frames
-for both floating and floating-pinned headers, and
-`harness_floating_header_snaps_open_when_released_past_half` for the child-sized one. The
-frame's layout telemetry distinguishes callbacks from an outgoing controller from the new
-controller.
+while attached, and detach withdraws the handle before removing the current listener; the
+widget continues to own cancellation and controller retirement. A floating persistent header
+can have its snap controller replaced or withdrawn: the outgoing value subscription is removed
+and the replacement installed outside controller borrows.
+`harness_swapping_the_snap_controller_moves_the_layout_listener` tests initial absence,
+replacement, withdrawal and detach through complete render frames for both floating and
+floating-pinned headers; the frame's layout telemetry distinguishes callbacks from an outgoing
+controller from the new controller. `RenderSliverFloatingHeader` takes its controller once, in
+`new`, and has no setter for it: `harness_floating_header_snaps_open_when_released_past_half`
+tests that an attached one asks for layout when its controller moves, that a removed one asks
+for none, and that one without a controller never snaps.
 
 ### Hidden layout retention does not imply accessibility retention
 

@@ -73,7 +73,7 @@ use flui_foundation::geometry::{Axis, Point, Rect, Vec2};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::pipeline::WeakPipelineCell;
-use flui_rendering::view::{ScrollDirection, ScrollPosition};
+use flui_rendering::view::ScrollPosition;
 use flui_view::prelude::StatefulView;
 use flui_view::{
     BoxedView, BuildContext, Child, EventContext, IntoView, LifecycleContext, ViewExt, ViewState,
@@ -805,6 +805,10 @@ impl ViewState<Scrollable> for ScrollableState {
 
     fn did_change_dependencies(&mut self, ctx: &dyn LifecycleContext) {
         self.post_frame = ctx.post_frame_handle();
+        self.env
+            .post_frame
+            .borrow_mut()
+            .clone_from(&self.post_frame);
         self.pipeline = ctx.pipeline_owner().map(|cell| cell.downgrade());
         self.env.plane.set_pipeline(self.pipeline.clone());
         self.install_flush_handle(ctx);
@@ -872,12 +876,7 @@ impl ViewState<Scrollable> for ScrollableState {
             self.reveal.configure(None, ctx);
             None
         } else {
-            let move_to = semantic_scroll_mover(
-                Rc::clone(&owner),
-                &self.scroll_controller,
-                self.post_frame.clone(),
-                self.pipeline.clone(),
-            );
+            let move_to = semantic_scroll_mover(Rc::clone(&owner), self.pipeline.clone());
             self.reveal.configure(
                 Some(RevealMove {
                     move_to: Rc::clone(&move_to),
@@ -1154,7 +1153,6 @@ impl ScrollableState {
         let owner_end = Rc::clone(&applied.owner);
         let owner_lost = Rc::clone(&applied.owner);
         let pipeline_fling = self.pipeline.clone();
-        let activity_start = self.scroll_controller.clone();
 
         // Scrollable uses HitTestBehavior::Opaque so the
         // gesture area fires regardless of whether the child content is
@@ -1203,7 +1201,7 @@ impl ScrollableState {
                     // which marks the position idle — the grab that begins a
                     // new drag must win that ordering, or a fling-into-drag
                     // hand-off would flicker the activity signal off.
-                    activity_start.writer().set_is_scrolling(true);
+                    owner_start.begin_drag_activity();
                 })
                 .on_update(move |_ctx, details| {
                     let finger = match scroll_direction {
@@ -1433,36 +1431,15 @@ impl ScrollableState {
                     if is_current() {
                         if started {
                             motion.generation.set(Some(fling_wheel.run_generation()));
-                            ctrl_wheel.writer().set_is_scrolling(true);
-                            if !is_current() {
-                                return EventPropagation::Stop;
-                            }
-                            ctrl_wheel
-                                .writer()
-                                .set_user_scroll_direction(if delta > 0.0 {
-                                    ScrollDirection::Reverse
-                                } else {
-                                    ScrollDirection::Forward
-                                });
+                            owner_wheel.wheel_activity(delta);
                         } else {
                             wheel_motion.borrow_mut().take();
                         }
                     }
                     return EventPropagation::Stop;
                 }
-                // The wheel pulse: direction is only recordable
-                // while an activity is live, so raise first.
-                ctrl_wheel.writer().set_is_scrolling(true);
-                if !is_current() {
-                    return EventPropagation::Stop;
-                }
-                ctrl_wheel
-                    .writer()
-                    .set_user_scroll_direction(if delta > 0.0 {
-                        ScrollDirection::Reverse
-                    } else {
-                        ScrollDirection::Forward
-                    });
+                // The wheel pulse: scrolling, in the packet's direction.
+                owner_wheel.wheel_activity(delta);
                 if !is_current() {
                     return EventPropagation::Stop;
                 }
@@ -1556,8 +1533,6 @@ impl ScrollableState {
         let key_snap = view.config.snap.clone();
         let key_owner = Rc::clone(&applied.owner);
         let key_pipeline = self.pipeline.clone();
-        let key_controller = self.scroll_controller.clone();
-        let key_post_frame = self.post_frame.clone();
         move |_ctx: &mut EventContext<'_>, event: &KeyEvent| {
             let pipeline = key_pipeline.as_ref();
             if event.state == KeyState::Up {
@@ -1597,11 +1572,7 @@ impl ScrollableState {
             );
             match outcome {
                 MoveOutcome::Unmoved => KeyEventResult::Ignored,
-                MoveOutcome::Moved => {
-                    end_scroll_pulse(&key_controller, key_post_frame.as_ref());
-                    KeyEventResult::Handled
-                }
-                MoveOutcome::Settling => KeyEventResult::Handled,
+                MoveOutcome::Moved | MoveOutcome::Settling => KeyEventResult::Handled,
             }
         }
     }
@@ -1619,25 +1590,17 @@ const SNAP_KEY_FLICK: f64 = 1000.0;
 /// action (`UserInput` from the assistive device) or a reveal
 /// (`Programmatic`) dispatched through the owner's chain, clamped to the
 /// extents, then settling through the physics as a release from rest would.
+/// The owner ends the move's activity.
 fn semantic_scroll_mover(
     owner: Rc<ScrollOwner>,
-    controller: &ScrollController,
-    post_frame: Option<PostFrameHandle>,
     pipeline: Option<WeakPipelineCell>,
 ) -> Rc<dyn Fn(f64, ScrollCause)> {
-    let controller = controller.clone();
     Rc::new(move |target, cause| {
-        let outcome = owner.move_to(
+        let _: MoveOutcome = owner.move_to(
             target,
             cause,
             presentation_device_pixel_ratio(pipeline.as_ref()),
         );
-        if outcome != MoveOutcome::Moved {
-            return;
-        }
-        // Moved without a settle run: end the activity after the frame that
-        // lays the new offset out.
-        end_scroll_pulse(&controller, post_frame.as_ref());
     })
 }
 
@@ -1723,22 +1686,6 @@ impl RevealTarget for ScrollReveal {
         if let Some(parent) = parent {
             parent.reveal(shown);
         }
-    }
-}
-
-/// End the scroll activity of a move that started no run, after the frame
-/// that lays its offset out.
-fn end_scroll_pulse(controller: &ScrollController, post_frame: Option<&PostFrameHandle>) {
-    let Some(post_frame) = post_frame else {
-        controller.writer().set_is_scrolling(false);
-        return;
-    };
-    let pulse_end = controller.clone();
-    if post_frame
-        .schedule(move |_| pulse_end.writer().set_is_scrolling(false))
-        .is_err()
-    {
-        controller.writer().set_is_scrolling(false);
     }
 }
 

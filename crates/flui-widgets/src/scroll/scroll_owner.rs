@@ -32,13 +32,15 @@ use flui_interaction::gesture::GestureSettingsProvider;
 use flui_interaction::gesture::{HoldEnd, RemainderHandoff};
 use flui_platform::input::keyboard::Code;
 use flui_platform::input::pointer::{DeviceId, PointerKind};
-use flui_rendering::view::{OffsetWriteCause, ScrollDirection, ScrollOffsetWriter};
+use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter};
+use flui_scheduler::PostFrameHandle;
 
 use super::nested::presentation_device_pixel_ratio;
 use super::nested::{
     Acceptance, ChainNode, Handoff, OverscrollBehavior, Participant, PlaneSource, ScrollCause,
     ScrollDevice, ScrollEndReason, ScrollSequence, ScrollStep, SequenceSource, SnapPolicy,
 };
+use super::scroll_activity::ScrollActivity;
 use super::scroll_controller::PendingScrollCommand;
 use super::scroll_physics::rest_slop;
 use super::{ScrollController, ScrollMetrics, SharedScrollPhysics};
@@ -51,9 +53,10 @@ const DEFERRED_ROUNDS: u32 = 8;
 /// A shared snap policy, compared by identity like [`SharedScrollPhysics`].
 pub type SharedSnapPolicy = Rc<dyn SnapPolicy>;
 
-/// What every owner a [`Scrollable`](super::Scrollable) state creates reads
-/// from its lifecycle: the arena that issues sequence ids and the gesture
-/// presets that pick the remainder rule.
+/// What every owner a [`Scrollable`](super::Scrollable) state creates
+/// shares with the others: what it reads from the state's lifecycle (the
+/// arena that issues sequence ids, the gesture presets that pick the
+/// remainder rule, the frame to wait for) and the activity it reports.
 #[derive(Default)]
 pub(crate) struct OwnerEnv {
     pub(crate) sequences: SequenceSource,
@@ -64,6 +67,13 @@ pub(crate) struct OwnerEnv {
     /// The scrollable's own plane: the presentation, whose device pixel
     /// ratio a settle the channel starts on this owner reads, and its box.
     pub(crate) plane: PlaneSource,
+    /// The frame a move that starts no run waits for before its activity
+    /// ends; none outside a binding, where it ends at once.
+    pub(crate) post_frame: RefCell<Option<PostFrameHandle>>,
+    /// What the owners report of the scroll on the scrollable's position,
+    /// and the direction the user last scrolled it in: an owner that
+    /// replaces another keeps it.
+    pub(crate) activity: ScrollActivity,
 }
 
 /// Hears an owner move its offset `from` one value `to` another, for `cause`.
@@ -92,16 +102,6 @@ pub(crate) fn snap_target(
         } else {
             metrics.min_scroll_extent
         }
-    }
-}
-
-/// The user's scroll direction for a move of `delta` offset units: a
-/// growing offset scrolls in reverse.
-fn user_direction(delta: f64) -> ScrollDirection {
-    if delta > 0.0 {
-        ScrollDirection::Reverse
-    } else {
-        ScrollDirection::Forward
     }
 }
 
@@ -180,6 +180,18 @@ enum ReleaseMode {
     /// A settle on the snap policy's target as the release chose it,
     /// clamped to the extents the run is built for.
     Snap(f64),
+}
+
+/// What a run [`ScrollOwner::start_release`] starts carries on.
+enum ReleaseStart {
+    /// A release of the user's scroll: a drag let go, a lifted press, a
+    /// key's or a move's settle, a fling handed up the chain. It comes to
+    /// rest in the mode the current snap policy, or its absence, and the
+    /// physics choose, and a velocity of its own is the user's.
+    Release,
+    /// A release run rebuilt for new extents, in the mode its release
+    /// started in: its velocity is the run's own, not the user's.
+    Rebuild(ReleaseMode),
 }
 
 impl RunTag {
@@ -739,7 +751,7 @@ impl ScrollOwner {
             .is_some_and(|driving| driving.run.is_some());
         self.drive(None, failure);
         if was_running {
-            let _ = self.fling.stop();
+            self.stop_fling(failure);
         }
         if let Some(outgoing) = outgoing {
             outgoing.cancel_contact();
@@ -847,6 +859,9 @@ impl ScrollOwner {
             return;
         }
         let mut failure = FirstPanic::new();
+        // The direction's listeners panic into their own custody: the step
+        // still moves, and the panic joins the dispatch's after it.
+        let mut steering = FirstPanic::new();
         let position = self.controller.position();
         sequence.aim(focal);
         sequence.dispatch(
@@ -860,8 +875,9 @@ impl ScrollOwner {
                 }
                 // The user's direction, for activity subscribers (a floating
                 // header's snap decision).
-                self.writer()
-                    .set_user_scroll_direction(user_direction(delta));
+                self.env
+                    .activity
+                    .steer(&self.controller, delta, &mut steering);
                 let pixels = self.controller.pixels();
                 let metrics = ScrollMetrics::from(&position);
                 let target = self
@@ -875,6 +891,27 @@ impl ScrollOwner {
             },
             &mut failure,
         );
+        failure.absorb(steering);
+        failure.resume();
+    }
+
+    /// The user's contact began a drag of this scrollable: scrolling. Call
+    /// after the grab stopped the run, whose settled status ends the
+    /// activity of the motion the grab caught.
+    pub(crate) fn begin_drag_activity(&self) {
+        let mut failure = FirstPanic::new();
+        self.env.activity.raise(&self.controller, &mut failure);
+        failure.resume();
+    }
+
+    /// A wheel or trackpad packet moves this scrollable by `delta` offset
+    /// units, now or through the easing it starts: scrolling, in the
+    /// packet's direction.
+    pub(crate) fn wheel_activity(&self, delta: f64) {
+        let mut failure = FirstPanic::new();
+        self.env
+            .activity
+            .step(&self.controller, delta, &mut failure);
         failure.resume();
     }
 
@@ -1060,19 +1097,9 @@ impl ScrollOwner {
             // (`settle_owed`), which ends the activity unless a run follows.
             // A subscriber that panics leaves the step taken and its panic
             // with the chain's.
-            self.begin_activity(delta, failure);
+            self.env.activity.step(&self.controller, delta, failure);
         }
         taken
-    }
-
-    /// A user's step of `delta` offset units moves this owner: scrolling,
-    /// in the step's direction. Each write runs its activity listeners
-    /// contained, so a listener that panics on the rising edge still lets
-    /// the direction be recorded, and its panic waits in `failure`.
-    fn begin_activity(&self, delta: f64, failure: &mut FirstPanic) {
-        let _: Option<()> = failure.contain(|| self.writer().set_is_scrolling(true));
-        let direction = user_direction(delta);
-        let _: Option<()> = failure.contain(|| self.writer().set_user_scroll_direction(direction));
     }
 
     /// A release ended where no run carries the scroll on (none started, or
@@ -1082,8 +1109,23 @@ impl ScrollOwner {
     /// panic held from the release still ends the activity.
     fn end_activity_at_rest(&self, failure: &mut FirstPanic) {
         if !self.runs_motion() {
-            let _: Option<()> = failure.contain(|| self.writer().set_is_scrolling(false));
+            self.env.activity.end(&self.controller, failure);
         }
+    }
+
+    /// A key or a move stepped the offset and started no run of its own:
+    /// its activity ends after the frame that lays the offset out, unless
+    /// code that took the owner over drives a run now. Called before the
+    /// caller resumes `failure`, so a listener that panicked on the step
+    /// still sees the scroll end.
+    fn end_pulse_at_rest(&self, failure: &mut FirstPanic) {
+        if self.runs_motion() {
+            return;
+        }
+        let post_frame = self.env.post_frame.borrow().clone();
+        self.env
+            .activity
+            .end_after_frame(&self.controller, post_frame.as_ref(), failure);
     }
 
     /// Whether the owner drives a run of its own now.
@@ -1173,7 +1215,7 @@ impl ScrollOwner {
                 position,
                 velocity,
                 device_pixel_ratio,
-                Some(mode),
+                ReleaseStart::Rebuild(mode),
                 &mut rebuild,
             );
             rebuild.resume();
@@ -1186,7 +1228,7 @@ impl ScrollOwner {
             // that user code started in its place goes on.
             RunStart::Rest | RunStart::TakenOver => {
                 if self.detach_run(&run).is_some() {
-                    let _ = self.fling.stop();
+                    self.stop_fling(failure);
                 }
                 Self::settle(&sequence, sequence.end_reason(), failure);
             }
@@ -1274,21 +1316,20 @@ impl ScrollOwner {
             position,
             velocity,
             device_pixel_ratio,
-            None,
+            ReleaseStart::Release,
             failure,
         )
     }
 
-    /// [`start_run`](Self::start_run) in `mode` when one is given (a rebuilt
-    /// run keeps the mode and physics its release started with), else in
-    /// the one the current snap policy, or its absence, and physics choose.
+    /// Start the run `start` names at `velocity` (offset units per second),
+    /// as `sequence`'s motion at `position`.
     fn start_release(
         self: &Rc<Self>,
         sequence: &Rc<ScrollSequence>,
         position: usize,
         velocity: f64,
         device_pixel_ratio: f64,
-        mode: Option<ReleaseMode>,
+        start: ReleaseStart,
         failure: &mut FirstPanic,
     ) -> RunStart {
         if !self.alive.get() {
@@ -1303,10 +1344,11 @@ impl ScrollOwner {
                 && self.fling.run_generation() == generation
                 && self.controller.pixels() == metrics.pixels
         };
-        // The snap policy, the physics and the activity listeners are user
-        // code: each runs contained, so a panic is held in `failure` for the
-        // caller to resume once its sequence is settled. A policy that panics
-        // starts no run; a listener that panics leaves the run going.
+        // The snap policy, the physics, the simulation and the activity
+        // listeners are user code: each runs contained, so a panic is held
+        // in `failure` for the caller to resume once its sequence is
+        // settled. A policy, physics or simulation that panics starts no
+        // run; a listener that panics leaves the run going.
         let stopped = || {
             if is_current() {
                 RunStart::Rest
@@ -1314,8 +1356,13 @@ impl ScrollOwner {
                 RunStart::TakenOver
             }
         };
-        let chosen = mode.or_else(|| {
-            failure.contain(|| match self.snap() {
+        let flung = match start {
+            ReleaseStart::Release => velocity != 0.0,
+            ReleaseStart::Rebuild(_) => false,
+        };
+        let chosen = match start {
+            ReleaseStart::Rebuild(mode) => Some(mode),
+            ReleaseStart::Release => failure.contain(|| match self.snap() {
                 Some(snap) => {
                     let origin = self
                         .contact_origin
@@ -1325,8 +1372,8 @@ impl ScrollOwner {
                     ReleaseMode::Snap(snap_target(&*snap, &metrics, velocity, origin))
                 }
                 None => ReleaseMode::Physics(self.physics()),
-            })
-        });
+            }),
+        };
         let Some(mode) = chosen else {
             return stopped();
         };
@@ -1346,27 +1393,30 @@ impl ScrollOwner {
         let Some(simulation) = simulation.flatten() else {
             return stopped();
         };
-        // Activity observers may jump, replace the owner or start another run.
+        // The physics, and the activity listeners below, may jump, replace
+        // the owner or start another run: the simulation is then retired
+        // contained, since its Drop is user code too.
         if !is_current() {
             failure.retire(simulation);
             return RunStart::TakenOver;
         }
-        let _: Option<()> = failure.contain(|| self.writer().set_is_scrolling(true));
+        // A release with velocity of its own moves the way the user flung.
+        // One at rest (a snap's or a bounce's settle, a lifted press, a key)
+        // and a rebuilt run move the way their spring points, not the user:
+        // they report the direction the user last scrolled in, which a
+        // floating header's snap reads when the run ends.
+        if flung {
+            self.env.activity.fling(velocity);
+        }
+        self.env.activity.raise(&self.controller, failure);
         if !is_current() {
             failure.retire(simulation);
             return RunStart::TakenOver;
         }
-        // A release at rest (a snap's or a bounce's settle) moves the way
-        // its spring points, not the user: it keeps the direction the scroll
-        // recorded, which a floating header's snap reads when the run ends.
-        if velocity != 0.0 {
-            let direction = user_direction(velocity);
-            let _: Option<()> =
-                failure.contain(|| self.writer().set_user_scroll_direction(direction));
-            if !is_current() {
-                failure.retire(simulation);
-                return RunStart::TakenOver;
-            }
+        self.env.activity.report(&self.controller, failure);
+        if !is_current() {
+            failure.retire(simulation);
+            return RunStart::TakenOver;
         }
         let release = Release {
             extents: (metrics.min_scroll_extent, metrics.max_scroll_extent),
@@ -1381,9 +1431,18 @@ impl ScrollOwner {
             Some(release),
             failure,
         );
-        let Ok(future) = self.fling.animate_with(simulation) else {
-            let _ = self.detach_run(&run);
-            return RunStart::Rest;
+        // The controller samples the simulation as it starts it.
+        let animated = failure.contain(|| self.fling.animate_with(simulation));
+        let future = match animated {
+            Some(Ok(future)) => future,
+            Some(Err(_)) => {
+                let _ = self.detach_run(&run);
+                return RunStart::Rest;
+            }
+            None => {
+                let _ = self.detach_run(&run);
+                return stopped();
+            }
         };
         let residual = residual.map(|velocity| Residual {
             velocity,
@@ -1544,7 +1603,7 @@ impl ScrollOwner {
         // idle one is left alone, so the activity the remainder began runs
         // on into the settle with the direction it recorded.
         if self.fling.is_animating() {
-            let _ = self.fling.stop();
+            self.stop_fling(failure);
         }
         let start = self.start_run(
             &sequence,
@@ -1817,7 +1876,7 @@ impl ScrollOwner {
         if let PendingScrollCommand::JumpTo { target_pixels } = command {
             // The jump ends the run the owner drives before its own
             // sequence starts; live input goes on from the new offset.
-            let _ = self.fling.stop();
+            self.stop_fling(failure);
             let target = target_pixels.clamp(
                 self.controller.min_scroll_extent(),
                 self.controller.max_scroll_extent(),
@@ -1867,7 +1926,16 @@ impl ScrollOwner {
         if running {
             self.drive(None, failure);
         }
-        let _ = self.fling.stop();
+        self.stop_fling(failure);
+    }
+
+    /// Stop the controller's run. A stop of a running controller settles
+    /// it, and the settled status runs the scrollable's activity end and
+    /// its listeners, user code that runs contained in `failure`.
+    fn stop_fling(&self, failure: &mut FirstPanic) {
+        let _: Option<()> = failure.contain(|| {
+            let _ = self.fling.stop();
+        });
     }
 
     /// An assistive scroll action or a reveal moving this leaf to `target`
@@ -1929,13 +1997,16 @@ impl ScrollOwner {
             self.begin_contactless(id, ScrollDevice::Assistive, failure)
         };
         sequence.finish_input();
-        let _ = self.fling.stop();
-        self.begin_activity(target - old, failure);
+        self.stop_fling(failure);
+        self.env
+            .activity
+            .step(&self.controller, target - old, failure);
         self.step_to(&sequence, cause, target, failure);
         if self.start_run(&sequence, 0, 0.0, device_pixel_ratio, failure) == RunStart::Running {
             MoveOutcome::Settling
         } else {
             Self::settle(&sequence, ScrollEndReason::Released, failure);
+            self.end_pulse_at_rest(failure);
             MoveOutcome::Moved
         }
     }
@@ -1988,14 +2059,17 @@ impl ScrollOwner {
                 sequence
             }
         };
-        let _ = self.fling.stop();
-        self.begin_activity(target - old, &mut failure);
+        self.stop_fling(&mut failure);
+        self.env
+            .activity
+            .step(&self.controller, target - old, &mut failure);
         self.step_to(&sequence, ScrollCause::UserInput, target, &mut failure);
         let outcome = if self.start_run(&sequence, 0, 0.0, device_pixel_ratio, &mut failure)
             == RunStart::Running
         {
             MoveOutcome::Settling
         } else {
+            self.end_pulse_at_rest(&mut failure);
             MoveOutcome::Moved
         };
         failure.resume();
@@ -2026,7 +2100,7 @@ impl ScrollOwner {
         if let Some(sequence) = self.begin_contact_with(id, device, &mut failure) {
             sequence.set_held(true);
         }
-        let _ = self.fling.stop();
+        self.stop_fling(&mut failure);
         failure.resume();
     }
 

@@ -37,6 +37,7 @@ mod page_indicator;
 mod page_view;
 mod pinned_header_sliver;
 mod refresh_indicator;
+mod scroll_activity;
 mod scroll_behavior;
 mod scroll_controller;
 mod scroll_listener;

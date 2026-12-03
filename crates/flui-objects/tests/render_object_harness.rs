@@ -13400,6 +13400,75 @@ fn harness_swapping_the_snap_controller_moves_the_layout_listener() {
     }
 }
 
+/// A floating persistent header shown whole, or hidden at its maximum
+/// extent, starts no snap when a settle points at the edge it is at; one
+/// partly shown snaps.
+fn harness_floating_persistent_header_settled_at_its_edge_starts_no_snap() {
+    use ScrollDirection::{Forward, Reverse};
+    type Scrolls = &'static [(f64, ScrollDirection)];
+    macro_rules! check {
+        ($header:ty) => {{
+            let cases: [(&str, Scrolls, ScrollDirection, bool); 3] = [
+                ("shown whole", &[], Forward, false),
+                (
+                    "hidden at its maximum extent",
+                    &[(120.0, Reverse)],
+                    Reverse,
+                    false,
+                ),
+                (
+                    "partly shown",
+                    &[(300.0, Reverse), (280.0, Forward)],
+                    Forward,
+                    true,
+                ),
+            ];
+            for (case, scrolls, direction, snaps) in cases {
+                let driver = VsyncDriver::new();
+                let controller = AnimationController::builder(Duration::from_millis(100))
+                    .build_on(Some(driver.vsync()));
+                let header = <$header>::new(40.0, 120.0, Some(controller.controller().clone()))
+                    .with_snap_configuration(FloatingHeaderSnapConfiguration::new(
+                        SharedCurve::new(curves::LINEAR),
+                        Duration::from_millis(100),
+                    ));
+                let mut run = RenderTester::mount(viewport_multi_with_scroll(
+                    0.0,
+                    [
+                        sliver_node(header)
+                            .label("header")
+                            .child(box_node(RenderColoredBox::red(300.0, 1000.0))),
+                        filler_sliver(),
+                    ],
+                ))
+                .with_size(Size::new(300.0, 400.0))
+                .run_layout();
+                let (header_id, vp_id) = (run.id("header"), run.id("viewport"));
+                for &(pixels, scroll) in scrolls {
+                    run.update::<RenderViewport<ScrollPosition>>(vp_id, |vp| {
+                        let _ = vp.set_offset(scrolled(pixels, scroll));
+                    });
+                    run.relayout();
+                }
+                run.update::<$header>(header_id, |header| {
+                    header.apply_snap_command(SnapCommand {
+                        epoch: 1,
+                        action: SnapAction::Settle(direction),
+                    });
+                });
+                assert_eq!(
+                    controller.controller().is_animating(),
+                    snaps,
+                    "{}, {case}: a snap starts only off the edge",
+                    stringify!($header)
+                );
+            }
+        }};
+    }
+    check!(RenderSliverFloatingPersistentHeader);
+    check!(RenderSliverFloatingPinnedPersistentHeader);
+}
+
 fn harness_sliver_persistent_header_floating_reveals_on_reverse_scroll_and_pointer_scroll_start_direction_permits_reveal()
  {
     let header: RenderSliverFloatingPersistentHeader =
@@ -16960,6 +17029,7 @@ fn family_viewport() {
 fn family_persistent_header() {
     run_family("persistent_header", &[
         ("swapping_the_snap_controller_moves_the_layout_listener", harness_swapping_the_snap_controller_moves_the_layout_listener),
+        ("floating_persistent_header_settled_at_its_edge_starts_no_snap", harness_floating_persistent_header_settled_at_its_edge_starts_no_snap),
         ("sliver_persistent_header_scrolling_shrinks_then_scrolls_off", harness_sliver_persistent_header_scrolling_shrinks_then_scrolls_off),
         ("sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing", harness_sliver_persistent_header_scrolling_stretch_trigger_runs_once_per_crossing),
         ("sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent", harness_sliver_persistent_header_pinned_stays_at_zero_and_reports_max_scroll_obstruction_extent),

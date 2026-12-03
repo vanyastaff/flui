@@ -987,12 +987,6 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
         };
         self.floating.snap_to(end_value);
     }
-
-    /// Stops an in-flight snap (or `show_on_screen` expand) animation.
-    /// `direction` is not read; stopping cancels motion in either direction.
-    pub fn maybe_stop_snap_animation(&mut self, _direction: ScrollDirection) {
-        self.floating.stop_snap();
-    }
 }
 
 impl<M: FloatingHeaderMode> fmt::Debug for RenderSliverFloatingHeaderBase<M> {
