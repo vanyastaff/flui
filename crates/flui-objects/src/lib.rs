@@ -119,6 +119,9 @@ pub use sliver::{
     SliverClipGeometry,
 };
 pub use sliver::{
+    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderSliverVariedExtentList,
+};
+pub use sliver::{
     FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingHeaderBase,
 };
 pub use sliver::{

@@ -824,6 +824,48 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - A `RenderWrap` with `max_runs` (`crates/flui-objects/src/layout/wrap.rs`) commits what it shows from the same pass, so the hit and semantics walks reach the children of that pass's runs, and its indicator, before paint shows them. It refuses its split, its overflow answer and its room only from a stand-in among the children its runs read (laid out first, so a hidden child after them holds nothing back), and for the same reason as the sliver it cannot tell a failing pass's zero from a later pass's last committed size: while a child its runs read stays poisoned, what it shows follows each layout and the split keeps the last measured pass, so the indicator's count and the focus and ticker exclusion of `Wrap::overflow_indicator` follow the older split until the child recovers.
 - The entry closes when `flui-rendering` holds the rule at the seam (the hit and semantics walks skip a node that still needs layout, as paint does) or tells a layout context that a descendant failed in this pass, with a row in `flui-objects` where a child of each lazy sliver panics and one where a first-that-fits probe fails.
 
+### A varied-extent list's refusal does not name the index in its error
+
+> **Environments:** all · **Who it hurts:** Apps whose `ItemExtentDelegate` answers an extent that is not finite or is negative: the layout error the pipeline records says only that the list's delegate answered such an extent, and the index and the answer are in a `tracing` error event, so an app that reads the error without a subscriber cannot tell which item to fix · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderSliverVariedExtentList` refuses the answer with `RenderError::contract_violation` (`crates/flui-objects/src/sliver/item_extent.rs`), whose fields are `&'static str`, and `flui-rendering`, frozen, has no variant that carries an index. The pipeline poisons the list, so its own geometry is never published from the answer; `harness_varied_extent_list_refuses_a_non_finite_extent` holds that.
+- The entry closes when a layout error can carry the index it refuses, with the row asserting it.
+
+### The varied-extent list's eager limit is held by its calls, not by its time
+
+> **Environments:** all · **Who it hurts:** Nobody yet: the limit (`EAGER_EXTENT_LIMIT`, 10,000) is the number of delegate calls one layout makes after an invalidation, and the perf scenario `varied_extent_list_eager_layout` holds that number and the rows the frame builds, not what the frame costs in instructions or heap traffic, so a change that makes each call dearer passes it · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only CI's `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
+- The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf-gates` run on the branch.
+
+### A varied-extent sliver has no focusable form in a custom scroll view
+
+> **Environments:** all · **Who it hurts:** Apps that put a `SliverVariedExtentList` in a `CustomScrollView` and want it to be one Tab stop whose arrow keys move between rows: `FocusableSliver::new` does not take it, so its rows are separate Tab stops; a focusable `ListView::varied_extent` is the form that has them · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `FocusableSliver::new` takes a sliver through the sealed `IntoFocusableSliver` (`crates/flui-widgets/src/scroll/focusable_sliver.rs`), implemented for `SliverList`, `SliverGrid` and `SliverFixedExtentList`; `SliverCarousel` is not in the set either. `RenderSliverVariedExtentList` already takes the pinned indices a focused row needs.
+- The entry closes when `IntoFocusableSliver` is implemented for `SliverVariedExtentList`, with a test that tabs into it in a `CustomScrollView` and reaches its last row.
+
+### A viewport keeps no row in place when a sliver above a list changes its extent
+
+> **Environments:** all · **Who it hurts:** Apps with a sliver above a list (a header, an adapter) whose extent changes while the list shows a row far down: the viewport keeps its scroll offset, so the list shows what that offset holds and the row the user was reading moves by the change · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- A varied-extent list owes a correction only at the scroll offset where it computed it (`crates/flui-objects/src/sliver/answer_settlement.rs`). A jump made while the viewport stops its pass over a failed sliver above the list, which takes no room until it recovers, is laid out again at another offset once that sliver takes its room back, and the correction is dropped: a row other than the one the jump showed lands on top. Holding that row is scroll anchoring across slivers, which belongs to `RenderViewport` in `flui-rendering`, frozen.
+- The entry closes when the viewport keeps a row in place across a change of extent of the slivers above it, with a row in `flui-rendering`'s harness for a sliver above a list that changes its extent.
+
+### A sliver list returns a failed walk's correction at any offset
+
+> **Environments:** all · **Who it hurts:** Apps whose `SliverList` child fails its layout part-way through a walk: the next layout returns the correction the failed walk had gathered, at whatever offset it runs, so the viewport moves by an amount nothing owes there · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `RenderSliverList` (`crates/flui-objects/src/sliver/sliver_list.rs`) keeps `pending_correction` across layouts and hands it to `walk_virtualizer_band`, which clears it only when the walk returns. The varied-extent list fixes the same class: its `AnswerSettlement` owes a walk's correction only at that walk's offset (`harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change`, the failed-walk cases). The nearest `SliverList` row is `harness_sliver_list_records_each_child_at_its_own_extent`, which has no failing child.
+- The entry closes when the sliver list owes a failed walk's correction only at that walk's offset, with a row that fails a child part-way and relays out at the same offset and at another one.
+
+### A correction carried to the same offset walks rows the viewport does not show
+
+> **Environments:** all · **Who it hurts:** Apps with a varied-extent list above the eager limit, in a viewport that stops its pass over a failed sliver: the layout at the offset the viewport never left walks the rows at that offset, and when their answers move the estimate, the correction it returns again no longer puts the row that was shown on top · **Parity:** [Quality bar](platform-parity.md#quality-bar)
+
+- `AnswerSettlement::prepare` (`crates/flui-objects/src/sliver/answer_settlement.rs`) adds the owed correction to the walk of the next layout at the same offset, and the walk runs at that uncorrected offset. A jump to 300,050 that returned 54,652 px returned 1,206 px at the next layout there, the rows it walked having pulled the estimate back. Change corrections carried to the same offset take the same path. The stopped-pass case of `harness_varied_extent_list_keeps_the_point_it_shows_across_an_interrupted_change` keeps the band's mean at 50 px, so it does not reach this.
+- The entry closes when a layout at an offset that owes a correction walks the rows the viewport shows, or returns the correction alone, with a stopped-pass row whose walk moves the estimate.
+
 ### A baseline that moves below a relayout boundary leaves its reader where it was
 
 > **Environments:** all · **Who it hurts:** Apps that align a row on baselines when a child below a relayout boundary moves its baseline without changing its size (an overflow bar whose column reverses, a first-that-fits layout that shows another alternative, a text whose first line's font changes): the row keeps the child where the old baseline put it until something else lays the row out · **Parity:** [Quality bar](platform-parity.md#quality-bar)

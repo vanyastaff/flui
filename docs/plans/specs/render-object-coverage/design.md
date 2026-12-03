@@ -497,20 +497,23 @@ two things the new users need are not there.
   `a_join_that_overflows_the_root_grows_the_tree`, and
   `splice_matches_the_item_wise_model`, a property test against `Vec::splice` on an
   item-wise model.
-- **The anchor the index holds is the walk's.** The index adopts the anchor its caller
-  passes to `set_measured` and `splice`, and the walk passes its first visible item
-  (`anchor = (range.first, 0.0)`). The measured source stores every resident in every pass,
-  so its anchor is current. The authored source stores only what the index has not been
-  told, so in every pass it also re-stores the first visible item at its stored extent, which
-  changes no extent and hands the anchor over. A splice between two layouts takes the anchor
-  the last layout saw and returns where it moved, so its correction, applied before the next
-  walk queries, puts the row the user was looking at back at the top.
+- **The anchor a splice uses comes from the layout, not the index.** The index adopts the
+  anchor its caller passes to `set_measured` and `splice`. The measured source stores every
+  resident in every pass with the walk's first visible item (`anchor = (range.first, 0.0)`),
+  so its stored anchor is current. The authored source stores only what the index has not
+  been told, so its stored anchor is whatever the last asking `set_measured` passed: the walk's
+  first visible item, or `(0, 0.0)` for the eager pass, which measures its change against the
+  point the viewport showed when the change began (`answer_settlement.rs`). A splice between
+  two layouts therefore takes its anchor from what the last layout showed, not from the
+  index, and returns where it moved, so its correction, applied before the next walk queries,
+  puts the row the user was looking at back at the top.
 - **One owner, every writer.** The render object owns its `Virtualizer`, and an object whose
   extents are authored states every operation that writes it, because a write the design
   missed is a row that asks its delegate at the wrong revision. For the walk these are
   `set_count` at the start of each pass (`virtualized_band.rs`), `set_measured`, the
   truncation on `ChildLayout::NoChild`, the lazy element's `set_item_count` and the adaptive
-  default estimate; outside it, the object's `update` and `invalidate_from`. W8 and W9 give
+  default estimate; outside it, the object's `update`, and its answer settlement's
+  `invalidate_from`, eager `set_measured` and `set_default_estimate`. W8 and W9 give
   the rule for each.
 - **Why this is enough.** The index stores extents and derives offsets, so an authored
   extent is read back as written. The walk is bounded by the index's count, so a delegate is

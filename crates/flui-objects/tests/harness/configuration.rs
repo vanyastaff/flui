@@ -554,6 +554,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderSliverList", || {
         with_items(sliver_node(RenderSliverList::new(12, 50.0)))
     }),
+    ("RenderSliverVariedExtentList", || {
+        with_items(sliver_node(RenderSliverVariedExtentList::new(
+            Rc::new(super::varied_extent::Extents::fixed(40.0)),
+            12,
+        )))
+    }),
     ("RenderSliverOffstage", || {
         in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
     }),
@@ -728,6 +734,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverGrid", "shown", "6"),
     ("RenderSliverList", "shown", "12"),
     ("RenderSliverList", "pending_correction", "0"),
+    ("RenderSliverVariedExtentList", "shown", "12"),
+    ("RenderSliverVariedExtentList", "exact", "true"),
+    ("RenderSliverVariedExtentList", "pending_correction", "0"),
     ("RenderPinnedHeaderSliver", "measured", "true"),
     ("RenderPinnedHeaderSliver", "max_extent", "1000"),
     ("RenderSliverResizingHeader", "shown", "1"),
