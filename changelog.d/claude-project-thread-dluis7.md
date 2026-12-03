@@ -2,6 +2,9 @@
 
 - **`flui-layer`**: `ContentBuilder::mark` and `ContentBuilder::truncate` return a content being
   built to an earlier place.
+- **`flui-painting`**: `Canvas::placement_used` reports that the recording being made set the
+  canvas transform outright or read where the canvas is (`set_transform`, `transform_matrix`,
+  `bounds`).
 - **`flui-view`**: `#[view(always_rebuild)]` on a derived view declines the comparison below.
 
 ### Changed
@@ -9,7 +12,8 @@
 - **`flui-rendering`**: a paint leaves out of the scene the children a clip of their parent's
   fragment hides, and does not walk the clean ones (ADR-0411). A hover over one row of a
   scrolled 3 000-row column repaints the rows in view. Under a transform that is a render
-  object's effect nothing is left out.
+  object's effect nothing is left out, and neither is a child whose paint sets or reads the
+  canvas transform.
 - **`flui-view`**: a view that derives `StatelessView` or `StatefulView` and is `PartialEq` is
   not built again when its parent offers an equal view (ADR-0412). A view whose `PartialEq`
   does not see everything its `build` reads (a field it ignores, a shared `Rc<RefCell<_>>` or

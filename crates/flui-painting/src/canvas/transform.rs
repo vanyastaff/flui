@@ -54,15 +54,31 @@ impl Canvas {
         self.transform *= matrix;
     }
 
-    /// Sets the transform matrix directly.
+    /// Sets the transform matrix directly, in place of the one the canvas
+    /// had. What is drawn next no longer follows the transform the recording
+    /// started under, which [`Self::placement_used`] reports.
     pub fn set_transform<T: Into<Matrix4>>(&mut self, transform: T) {
         self.transform = transform.into();
+        self.placement_used.set(true);
     }
 
-    /// Returns the current transform matrix.
+    /// Whether the recording being made set the transform outright
+    /// ([`Self::set_transform`]) or read where the canvas is
+    /// ([`Self::transform_matrix`], [`Self::bounds`]), since it started. A
+    /// recorder that starts a recording under a transform of its own (a
+    /// render object's origin) reads it: such a recording may not be the one
+    /// a start under another transform would have made, moved.
+    #[must_use]
+    pub fn placement_used(&self) -> bool {
+        self.placement_used.get()
+    }
+
+    /// Returns the current transform matrix. It names where the canvas is,
+    /// so reading it counts as [`Self::placement_used`].
     #[inline]
     #[must_use]
     pub fn transform_matrix(&self) -> Matrix4 {
+        self.placement_used.set(true);
         self.transform
     }
 }

@@ -1100,7 +1100,9 @@ impl ContentBuilder {
     /// # Panics
     ///
     /// When the effects open differ from those open at the mark: the entries after it would
-    /// name a parent that is no longer theirs.
+    /// name a parent that is no longer theirs. And when the mark is not a place of this
+    /// content, as one taken from another builder is not: every effect kept holds its layer,
+    /// so a mark whose layers are not those of the entries before it is refused.
     pub fn truncate(&mut self, mark: ContentMark) {
         assert!(
             self.open.len() == mark.open
@@ -1109,6 +1111,18 @@ impl ContentBuilder {
                     .last()
                     .is_none_or(|open| open.get() < mark.entries),
             "BUG: a content is truncated to a mark with an effect opened after it still open"
+        );
+        // Counted over the entries that go, so the check costs what dropping them does.
+        let dropped_effects = self.entries.get(mark.entries..).map(|dropped| {
+            dropped
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Effect { .. }))
+                .count()
+        });
+        assert!(
+            dropped_effects.and_then(|dropped| self.layers.len().checked_sub(dropped))
+                == Some(mark.layers),
+            "BUG: a content is truncated to a mark that is not a place of it"
         );
         self.entries.truncate(mark.entries);
         self.layers.truncate(mark.layers);

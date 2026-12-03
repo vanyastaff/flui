@@ -621,3 +621,11 @@ fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
 fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
     scene::a_content_is_not_truncated_under_an_effect_opened_after_the_mark();
 }
+
+/// `ContentBuilder::truncate` refuses a mark that is not a place of its content
+/// (ADR-0411 §3).
+#[test]
+#[should_panic(expected = "BUG: a content is truncated to a mark that is not a place of it")]
+fn a_content_is_not_truncated_to_a_mark_of_another_content() {
+    scene::a_content_is_not_truncated_to_a_mark_of_another_content();
+}

@@ -636,6 +636,10 @@ fn recording_contract() {
                 recording::a_fingerprint_reads_what_the_commands_draw,
             ),
             (
+                "a_canvas_reports_that_its_placement_was_used_until_its_recording_ends",
+                recording::a_canvas_reports_that_its_placement_was_used_until_its_recording_ends,
+            ),
+            (
                 "a_finished_display_list_is_sendable_to_another_thread",
                 recording::a_finished_display_list_is_sendable_to_another_thread,
             ),

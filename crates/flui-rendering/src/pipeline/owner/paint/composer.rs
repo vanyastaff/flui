@@ -94,6 +94,7 @@ pub(super) struct PaintVisit {
 pub(super) struct ComposerMark {
     content: ContentMark,
     effect_slots: usize,
+    regrown: usize,
     followers: usize,
     children: usize,
 }
@@ -291,10 +292,12 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     /// [`Self::leave_out`] to return to.
     pub(super) fn mark(&mut self) -> ComposerMark {
         self.seal_picture();
+        let regrown = self.work.regrown.len();
         let build = self.build();
         ComposerMark {
             content: build.builder.mark(),
             effect_slots: build.effect_slots.len(),
+            regrown,
             followers: build.followers.len(),
             children: build.children.len(),
         }
@@ -319,6 +322,13 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         build.open_run = None;
         build.open.clear();
         build.builder.truncate(mark.content);
+        // An index a record made before the mark took since names an entry
+        // the truncation dropped; a record made since goes whole below.
+        for at in self.work.regrown.drain(mark.regrown..) {
+            if at < mark.effect_slots {
+                build.effect_slots[at].1.indices.pop();
+            }
+        }
         for (owner, _) in build.effect_slots.drain(mark.effect_slots..) {
             self.work.effect_owner.remove(&(build.serial, owner));
         }
@@ -439,6 +449,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             .expect("BUG: paint replays only inside a boundary's content");
         if let Some(&at) = self.work.effect_owner.get(&(build.serial, render_id)) {
             build.effect_slots[at].1.indices.push(index);
+            self.work.regrown.push(at);
         } else {
             self.work
                 .effect_owner

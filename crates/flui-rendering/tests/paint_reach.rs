@@ -56,6 +56,8 @@ enum Shape {
     LastOutside,
     /// The last child twice: 200 px below the window, then at the window's top.
     LastTwice,
+    /// The last child twice: at the window's top, then 200 px below the window.
+    LastTwiceHiddenLast,
 }
 
 /// Clips its children to its 100 x 50 box and paints child `i` at `i * pitch - scroll`.
@@ -67,6 +69,9 @@ struct Window {
     pitch: f64,
     /// The least height asked of the last child.
     stretch: f64,
+    /// How far above the window's top a child painted twice is painted to show: the
+    /// distance its ink lies below its box.
+    lift: f64,
 }
 
 impl Window {
@@ -77,6 +82,7 @@ impl Window {
             shape: Shape::Plain,
             pitch: STRIP_HEIGHT,
             stretch: 0.0,
+            lift: 0.0,
         }
     }
 
@@ -118,11 +124,14 @@ impl RenderBox for Window {
     fn paint(&self, ctx: &mut PaintContext<'_, Variable>) {
         let rect = Rect::from_origin_size(Point::ZERO, ctx.size());
         let (scroll, pitch, shape) = (self.scroll, self.pitch, self.shape);
+        let shown = Offset::new(0.0, -self.lift);
         let count = ctx.child_count();
         #[expect(clippy::cast_precision_loss, reason = "a fixture of a few children")]
         let top = move |i: usize| i as f64 * pitch - scroll;
         let inside = match shape {
-            Shape::LastOutside | Shape::LastTwice => count.saturating_sub(1),
+            Shape::LastOutside | Shape::LastTwice | Shape::LastTwiceHiddenLast => {
+                count.saturating_sub(1)
+            }
             _ => count,
         };
         let children = move |ctx: &mut PaintContext<'_, Variable>| match shape {
@@ -145,9 +154,13 @@ impl RenderBox for Window {
                 for i in 0..inside {
                     ctx.paint_child_at(i, Offset::new(0.0, top(i)));
                 }
+                if shape == Shape::LastTwiceHiddenLast && count > 0 {
+                    ctx.paint_child_at(count - 1, shown);
+                    ctx.paint_child_at(count - 1, Offset::new(0.0, 200.0));
+                }
                 if shape == Shape::LastTwice && count > 0 {
                     ctx.paint_child_at(count - 1, Offset::new(0.0, 200.0));
-                    ctx.paint_child_at(count - 1, Offset::ZERO);
+                    ctx.paint_child_at(count - 1, shown);
                 }
             }
         };
@@ -172,6 +185,11 @@ impl RenderBox for Window {
 struct Strip {
     paints: Arc<AtomicUsize>,
     rise: f64,
+    /// Whether it draws where the content starts, not at its own origin: it sets the
+    /// canvas transform to the identity first.
+    unplaced: bool,
+    /// How far below its box it draws.
+    sunk: f64,
     /// Whether the paint reads its paint anchor.
     anchored: bool,
     /// Whether the paint fills the whole canvas instead of its rect.
@@ -208,6 +226,9 @@ impl RenderBox for Strip {
             let _ = ctx.paint_anchor();
         }
         let paint = Paint::fill(Color::rgb(255, 0, 0));
+        if self.unplaced {
+            ctx.canvas().set_transform(Matrix4::identity());
+        }
         let rise = if self.by_ratio {
             (ctx.device_pixel_ratio().get() - 1.0) * 30.0
         } else {
@@ -216,8 +237,11 @@ impl RenderBox for Strip {
         if self.flood {
             ctx.canvas().draw_paint(&paint);
         } else {
-            ctx.canvas()
-                .draw_rect(Rect::from_ltrb(0.0, -rise, 100.0, STRIP_HEIGHT), &paint);
+            let sunk = self.sunk;
+            ctx.canvas().draw_rect(
+                Rect::from_ltrb(0.0, sunk - rise, 100.0, sunk + STRIP_HEIGHT),
+                &paint,
+            );
         }
     }
 
@@ -241,6 +265,8 @@ impl Strips {
         box_node(Strip {
             paints: count,
             rise: 0.0,
+            sunk: 0.0,
+            unplaced: false,
             anchored: false,
             flood: false,
             by_ratio: false,
@@ -744,6 +770,8 @@ fn nested(outer: Window, inner: Window) -> Stage {
     .child(box_node(Strip {
         paints: Arc::new(AtomicUsize::new(0)),
         rise: 0.0,
+        sunk: 0.0,
+        unplaced: false,
         anchored: false,
         flood: false,
         by_ratio: false,
@@ -1003,6 +1031,92 @@ pub(crate) fn a_child_left_out_at_one_place_is_painted_with_its_effect_at_anothe
             .collect::<Vec<f64>>(),
         [50.0],
     );
+}
+
+/// The place a child is left out at gives back the effect entries it took there, whichever
+/// of its two paints that was: an update of the effect then patches the one layer that shows
+/// and paints nothing. The child's ink lies too far from its box for its reach to be kept,
+/// so it is painted at both places to learn that a clip hides one.
+pub(crate) fn an_effect_update_is_served_for_a_child_also_left_out_elsewhere() {
+    const FAR: f64 = 5_000_000.0;
+    for shape in [Shape::LastTwice, Shape::LastTwiceHiddenLast] {
+        let mut strips = Strips::default();
+        let mut window = box_node(Window {
+            lift: FAR,
+            ..Window::shaped(shape)
+        })
+        .label("window");
+        for i in 0..STRIPS {
+            let strip = strips.next();
+            window = window.child(if i == 4 {
+                box_node(RenderOpacity::new(0.5))
+                    .label("opacity")
+                    .child(strip)
+            } else {
+                strip
+            });
+        }
+        let mut stage = Stage::of(box_node(RenderRepaintBoundary::new()).child(window), strips);
+        update_render_object::<Strip>(&mut stage.owner, stage.strips[4], |strip| {
+            strip.sunk = FAR;
+            RenderUpdateImpact::PAINT
+        });
+        let shown = stage.frame();
+        assert_eq!(shown.last(), Some(&strip_at(0, 0.0)), "{shape:?}");
+        let painted = stage.paints();
+        assert_eq!(painted[4], 2, "{shape:?}: painted at both places");
+
+        let opacity = stage
+            .labels
+            .get("opacity")
+            .expect("the opacity is labelled");
+        update_render_object::<RenderOpacity>(&mut stage.owner, opacity, |o| o.set_opacity(0.25));
+        let tree = stage.tree();
+        assert_eq!(
+            inspect::opacity_alphas(&tree)
+                .iter()
+                .map(|alpha| (alpha * 100.0).round())
+                .collect::<Vec<f64>>(),
+            [25.0],
+            "{shape:?}"
+        );
+        assert_eq!(pictures(&tree), shown, "{shape:?}");
+        assert_eq!(
+            stage.paints(),
+            painted,
+            "{shape:?}: the update paints nothing"
+        );
+    }
+}
+
+/// A child whose paint sets the canvas transform outright draws where it chose, not where
+/// it was put, so the place it is put at hides nothing of it: it is painted there again and
+/// its picture stays in the scene.
+pub(crate) fn a_child_that_replaces_the_canvas_transform_is_never_left_out() {
+    let mut stage = Stage::plain(Window::new());
+    update_render_object::<Strip>(&mut stage.owner, stage.strips[4], |strip| {
+        strip.unplaced = true;
+        RenderUpdateImpact::PAINT
+    });
+    let at_the_top = strip_at(0, 0.0);
+    assert_eq!(
+        stage.frame(),
+        vec![
+            strip_at(0, 0.0),
+            strip_at(1, 0.0),
+            strip_at(2, 0.0),
+            at_the_top
+        ],
+        "strip 4 is put below the clip and draws at the content's top",
+    );
+
+    stage.update_window(|window| window.scroll = -100.0);
+    assert_eq!(
+        stage.frame(),
+        vec![at_the_top],
+        "moved further below, it still draws at the top; the others left the clip",
+    );
+    assert_eq!(stage.paints()[4], 2, "it is painted where it is put now");
 }
 
 /// A reach is the extent of ink recorded at one pixel ratio: at another every recording is
@@ -1299,6 +1413,8 @@ fn loose_strip() -> TreeNode {
     box_node(Strip {
         paints: Arc::new(AtomicUsize::new(0)),
         rise: 0.0,
+        sunk: 0.0,
+        unplaced: false,
         anchored: false,
         flood: false,
         by_ratio: false,
@@ -1535,14 +1651,23 @@ pub(crate) fn a_clip_that_is_an_effect_leaves_no_child_out() {
     );
     let mut stage = Stage::of(root, strips);
     let every: Vec<Rect<f64>> = (0..5).map(|i| strip_at(i, 0.0)).collect();
-    assert_eq!(stage.frame(), every, "every strip is in the scene");
+    let tree = stage.tree();
+    assert_eq!(pictures(&tree), every, "every strip is in the scene");
+    assert_eq!(inspect::clip_rects(&tree).first(), Some(&narrow));
     assert_eq!(stage.paints(), [1, 1, 1, 1, 1]);
 
     let clip = stage.labels.get("clip").expect("the clip is labelled");
     update_render_object::<RenderClipRect>(&mut stage.owner, clip, |clip| {
         clip.set_clip_shape(Some(Rect::from_ltrb(0.0, 0.0, 100.0, 100.0)))
     });
-    assert_eq!(stage.frame(), every);
+    let wide = Rect::from_ltrb(0.0, 0.0, 100.0, 100.0);
+    let tree = stage.tree();
+    assert_eq!(pictures(&tree), every);
+    assert_eq!(
+        inspect::clip_rects(&tree).first(),
+        Some(&wide),
+        "the scene clips to the wider rect"
+    );
     assert_eq!(
         stage.paints(),
         [1, 1, 1, 1, 1],

@@ -54,6 +54,7 @@ impl PaintScratch {
         recycle_set(&mut composer.visited);
         recycle_map(&mut composer.ordinals);
         recycle_map(&mut composer.effect_owner);
+        recycle_vec(&mut composer.regrown);
         recycle_vec(&mut composer.layer_patches);
         recycle_set(&mut composer.republished);
         recycle_vec(&mut composer.retired);
@@ -198,6 +199,11 @@ pub(super) struct ComposerScratch {
     pub(super) visited: FxHashSet<RenderId>,
     pub(super) ordinals: FxHashMap<(u64, RenderId), (u32, u32)>,
     pub(super) effect_owner: FxHashMap<(u64, RenderId), usize>,
+    /// The records of the innermost content's effect slots that took one more
+    /// index after they were made, in the order they took them: what a
+    /// subtree left out gives back of a render object painted before it.
+    /// Empty between passes.
+    pub(super) regrown: Vec<usize>,
     pub(super) layer_patches: Vec<(EntryIndex, Effect)>,
     pub(super) republished: FxHashSet<SceneNodeId>,
     pub(super) retired: Vec<SceneNodeId>,
@@ -267,6 +273,7 @@ impl ComposerScratch {
         self.visited.clear();
         self.ordinals.clear();
         self.effect_owner.clear();
+        self.regrown.clear();
         self.layer_patches.clear();
         self.republished.clear();
         self.retired.clear();

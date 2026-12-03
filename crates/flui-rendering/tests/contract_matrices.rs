@@ -137,6 +137,8 @@ fn paint_matrix() {
         ("paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings", crate::paint_reach::a_pixel_ratio_change_forgets_the_reaches_of_the_old_recordings),
         ("paint_reach::ink_within_a_device_pixel_of_a_clip_is_not_left_out", crate::paint_reach::ink_within_a_device_pixel_of_a_clip_is_not_left_out),
         ("paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another", crate::paint_reach::a_child_left_out_at_one_place_is_painted_with_its_effect_at_another),
+        ("paint_reach::an_effect_update_is_served_for_a_child_also_left_out_elsewhere", crate::paint_reach::an_effect_update_is_served_for_a_child_also_left_out_elsewhere),
+        ("paint_reach::a_child_that_replaces_the_canvas_transform_is_never_left_out", crate::paint_reach::a_child_that_replaces_the_canvas_transform_is_never_left_out),
         ("paint_reach::a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it", crate::paint_reach::a_hidden_child_the_scene_reads_besides_its_pixels_stays_in_it),
         ("paint_reach::a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child", crate::paint_reach::a_reach_kept_among_siblings_is_forgotten_by_a_paint_as_an_only_child),
         ("paint_reach::only_a_parent_of_several_children_leaves_one_out", crate::paint_reach::only_a_parent_of_several_children_leaves_one_out),

@@ -152,7 +152,9 @@ enum Reach {
 }
 ```
 
-A run adds the damage extent of its display list. A fragment scope closes over the reach inside
+A run adds the damage extent of its display list. A run whose painter set the canvas transform
+outright or read where the canvas is (`Canvas::placement_used`) adds `Unbounded`: its ink may
+not move with the node, so no reach is kept for it. A fragment scope closes over the reach inside
 it: a rect or rounded-rect clip whose behaviour is not `Clip::None` intersects it, a transform
 scope or the node's own transform effect makes a bounded reach `Unbounded`, and a shader mask, a
 backdrop filter, an annotated region, a leader and a follower make it `Pinned`. A repaint
@@ -162,9 +164,12 @@ a layout.
 
 ### §2 Only a fragment clip narrows what shows
 
-The walk carries a `Cull` (`Open`, `To(Rect)`, `Shut`) down to each child: the intersection of
-the rect and rounded-rect clip scopes open around it in the content's own space. Inside a
-transform scope, under a node's own transform effect and inside a pinned scope it is `Open`
+The walk carries a `Cull` (`Open`, `To(Rect)`, `Shut(apart)`) down to each child: the
+intersection of the rect and rounded-rect clip scopes open around it in the content's own
+space, or, where they share no point, how far apart they lie. Clips apart hide bounded ink only
+when that is more than two of §3's edges, which is as far as their antialiased edges reach
+toward each other. Inside a transform scope, under a node's own transform effect and inside a
+pinned scope it is `Open`
 again. A clip a render object declares as an effect does not narrow it: a composited-layer
 update replaces such a clip without a paint, so no paint may depend on it.
 

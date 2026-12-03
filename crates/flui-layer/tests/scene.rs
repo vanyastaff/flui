@@ -835,3 +835,20 @@ pub(crate) fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark()
     );
     content.truncate(mark);
 }
+
+/// A mark of another content is refused where it is not a place of this one: this content
+/// holds an effect before the place the mark names, and the mark holds no layer for it.
+pub(crate) fn a_content_is_not_truncated_to_a_mark_of_another_content() {
+    let (_owner, leaves) = owner_with_leaves(1);
+    let mut other = BoundaryContent::builder();
+    other.slot(leaves[0]);
+    let mark = other.mark();
+    let mut content = BoundaryContent::builder();
+    content.push_effect(
+        Effect::from(LeaderLayer::new(LayerLink::new(), Size::new(10.0, 10.0))),
+        owner_id(),
+        0,
+    );
+    content.pop_effect();
+    content.truncate(mark);
+}

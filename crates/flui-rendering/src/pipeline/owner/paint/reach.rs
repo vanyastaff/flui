@@ -143,7 +143,10 @@ impl Reach {
             Self::Within(rect) => match cull {
                 Cull::Open => false,
                 Cull::To(open) => !rect.expand(edge.0).overlaps(&open),
-                Cull::Shut => true,
+                // A pixel shows only within an edge of each clip, so not at all
+                // between clips more than two edges apart; an edge with no
+                // measure reaches any distance.
+                Cull::Shut(apart) => apart > 2.0 * edge.0,
             },
             Self::Unbounded | Self::Pinned => false,
         }
@@ -158,8 +161,10 @@ pub(super) enum Cull {
     Open,
     /// Only what reaches into the rect shows.
     To(Rect<f64>),
-    /// The clips share no point: nothing bounded shows.
-    Shut,
+    /// The clips share no point, and lie this far apart along the axis they
+    /// are farthest apart on: nothing bounded shows once that is more than
+    /// the antialiased edges of two clips reach.
+    Shut(f64),
 }
 
 impl Cull {
@@ -167,8 +172,15 @@ impl Cull {
     pub(super) fn clipped_to(self, clip: Rect<f64>) -> Self {
         match self {
             Self::Open => Self::To(clip),
-            Self::To(open) => open.intersect(&clip).map_or(Self::Shut, Self::To),
-            Self::Shut => Self::Shut,
+            Self::To(open) => open.intersect(&clip).map_or_else(
+                || {
+                    let across = (clip.min.x - open.max.x).max(open.min.x - clip.max.x);
+                    let along = (clip.min.y - open.max.y).max(open.min.y - clip.max.y);
+                    Self::Shut(across.max(along))
+                },
+                Self::To,
+            ),
+            Self::Shut(apart) => Self::Shut(apart),
         }
     }
 }
@@ -517,6 +529,19 @@ mod tests {
             Reach::Within(rect(0.0, 0.0, 10.0, 10.0)),
         );
         assert!(cache.hidden(child, Offset::ZERO, cull, EDGE).is_some());
+        assert_eq!(cull, Cull::Shut(40.0));
+        // An edge with no measure reaches from one clip into the other.
+        assert!(
+            cache
+                .hidden(child, Offset::ZERO, cull, Edge::UNMEASURED)
+                .is_none()
+        );
+        // So do the edges of two clips less than two of them apart.
+        let near = Cull::Open
+            .clipped_to(rect(0.0, 0.0, 10.0, 10.0))
+            .clipped_to(rect(0.0, 11.5, 10.0, 20.0));
+        assert_eq!(near, Cull::Shut(1.5));
+        assert!(cache.hidden(child, Offset::ZERO, near, EDGE).is_none());
     }
 
     #[test]
@@ -528,13 +553,14 @@ mod tests {
             (ink, Cull::Open, false),
             (ink, far, true),
             (ink, touching, false),
-            (ink, Cull::Shut, true),
+            (ink, Cull::Shut(2.5), true),
+            (ink, Cull::Shut(2.0), false),
             (Reach::Nothing, Cull::Open, false),
             (Reach::Nothing, far, true),
             (Reach::Unbounded, far, false),
-            (Reach::Unbounded, Cull::Shut, false),
+            (Reach::Unbounded, Cull::Shut(2.5), false),
             (Reach::Pinned, far, false),
-            (Reach::Pinned, Cull::Shut, false),
+            (Reach::Pinned, Cull::Shut(2.5), false),
         ] {
             assert_eq!(
                 reach.hidden_by(cull, EDGE),

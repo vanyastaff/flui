@@ -356,9 +356,11 @@ replaces it without a paint.
 
 The device pixel is measured where the child is (`Edge`): by the pixel ratio at the content's
 root, wider under a transform scope that shrinks, and without a measure under a node's own
-transform effect, where a clip then hides only what drew nothing. For the same reason an update
-of a node's effects records the chunks below that node again: a transform it brings or takes
-moves where a parent under a clip cuts its runs
+transform effect, where a clip then hides only what drew nothing. An update of a node's effects
+that keeps their kinds patches the content and records nothing. One the content cannot be
+patched for (an effect comes or goes, the node was left out) is served by a paint, and that
+paint records the chunks below the node again, since a transform that comes or goes moves
+where a parent under a clip cuts its runs
 (`a_transform_effect_that_comes_or_goes_cuts_the_runs_below_it_again`).
 
 A kept reach is a copy of what a paint of the subtree records, forgotten by whatever changes

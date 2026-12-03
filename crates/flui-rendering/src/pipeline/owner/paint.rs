@@ -990,6 +990,9 @@ impl PipelineOwner {
                     reach.add(Reach::of_run(list.damage_extent()));
                     composer.append_run(&visit, list);
                 }
+                // Ink that does not move with the node is not bounded by where
+                // the node is: the subtree is painted at every place it is put.
+                FragmentOp::Unplaced => reach.add(Reach::Unbounded),
                 FragmentOp::Push(scope) => {
                     let inside = ScopeReach::of(&scope, origin);
                     scopes.push((
