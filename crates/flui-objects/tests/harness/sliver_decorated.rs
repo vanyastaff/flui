@@ -168,9 +168,9 @@ fn scrolled(axis: AxisDirection, pixels: f64, decoration: BoxDecoration) -> Fram
 
 /// A decorated sliver's decoration covers the child's whole scroll extent, from where its
 /// leading edge is now, scrolled off or not, across the viewport, in every axis direction: the
-/// fill, a gradient whose ends lie at the content's real ends, a box shadow cast by that
-/// rectangle, and an image fitted into it. A child that claims a narrower cross axis takes the
-/// narrow extent, and a group of slivers is covered as one.
+/// anti-aliased fill, a gradient whose ends lie at the content's real ends, a box shadow cast
+/// by that rectangle, and an image fitted into it. A child that claims a narrower cross axis
+/// takes the narrow extent, and a group of slivers is covered as one.
 pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
     for axis in AXES {
         for pixels in [0.0, 30.0, 150.0] {
@@ -178,6 +178,13 @@ pub(super) fn harness_decorated_sliver_covers_its_whole_scroll_extent() {
             let whole = physical(axis, (-pixels, CONTENT - pixels), (0.0, CROSS));
             let run = scrolled(axis, pixels, blue());
             assert_eq!(blue_rects(&drawn(&run)), vec![whole], "{case}: the fill");
+            assert!(
+                drawn(&run).iter().all(|command| match &command.op {
+                    DrawOp::Rect { paint, .. } => paint.anti_alias,
+                    _ => true,
+                }),
+                "{case}: the fill is anti-aliased"
+            );
             // A gradient along the main axis, from the content's leading end to its trailing one.
             let (begin, end) = match axis {
                 AxisDirection::TopToBottom => (Alignment::TOP_CENTER, Alignment::BOTTOM_CENTER),

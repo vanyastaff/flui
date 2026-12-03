@@ -189,20 +189,20 @@ fn seams(edge: Edge) -> Vec<String> {
 }
 
 /// Two clipped slivers that meet at 8.0, scrolled by a whole pixel, cover every row: the rows on
-/// either side of the edge are red, for both shapes at a hard and an anti-aliased edge and for
-/// the boxes alone.
+/// either side of the edge are red, for both shapes at a hard and an anti-aliased edge, for the
+/// boxes alone and for two decorated slivers.
 fn adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset() {
     let seams = seams(WHOLE);
     assert!(
         seams.is_empty(),
-        "a seam between the clipped slivers:\n{}",
+        "a seam between the slivers:\n{}",
         seams.join("\n")
     );
 }
 
 /// Two clipped slivers that meet at 7.75 cover every row between them: the row the edge
 /// crosses is red, as are the rows on either side, for both shapes at a hard and an
-/// anti-aliased edge and for the boxes alone.
+/// anti-aliased edge, for the boxes alone and for two decorated slivers.
 ///
 /// The row fails until the engine snaps content and clip edges (ADR-0098 §6; the entry
 /// "Adjacent slivers at a fractional scroll offset leave a seam" in `docs/gaps.md`): on
@@ -212,7 +212,7 @@ fn adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset() {
     let seams = seams(FRACTIONAL);
     assert!(
         seams.is_empty(),
-        "a seam between the clipped slivers:\n{}",
+        "a seam between the slivers:\n{}",
         seams.join("\n")
     );
 }
