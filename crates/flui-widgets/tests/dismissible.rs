@@ -42,15 +42,7 @@ fn show(view: impl IntoView, width: u32, height: u32) -> Tester {
 /// Where the window's last frame painted the first rectangle of `color`, or `None` when it
 /// painted none.
 fn painted(t: &mut Tester, color: Color) -> Option<Rect> {
-    t.frame()
-        .draw_list()
-        .iter()
-        .find_map(|command| match &command.op {
-            DrawOp::Rect { rect, paint } if paint.color == color => {
-                Some(command.transform.transform_rect(rect))
-            }
-            _ => None,
-        })
+    t.frame().draw_list().rects_of(color).first().copied()
 }
 
 /// The card's painted leading edge along its axis, or `None` when the frame painted no card.

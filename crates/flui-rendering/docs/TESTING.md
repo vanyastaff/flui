@@ -391,7 +391,8 @@ reads of a window's frame by the same names:
 | `FrameRun::draw_commands(at)` | The commands `at` and the render objects under it painted |
 
 `DrawList` answers the usual questions without a `match` at the call: `rects()` (each
-rectangle where it stands, with its colour), `texts()`, `colors()`, `clips()`, and `count` and
+rectangle where it stands, with its colour), `rects_of(color)` (where the ones of one colour
+stand), `texts()`, `colors()`, `clips()`, and `count` and
 `position` over a predicate on `DrawOp` for the rest.
 
 ```rust

@@ -1156,6 +1156,18 @@
   на коммите прошлой записи даёт 1892 в 100, и `ScrollListener` добавил четыре места на старой
   форме в новом файле). Дальше: остальные файлы прокрутки и
   жестов на старой форме. `dismissible.rs`, `reorderable.rs` и `interactive_viewer.rs` перенесены на `scenario::Tester`.
+- **Состояние TP12:** начато. На тестере целиком `hit_slop.rs`, `absorb_pointer.rs` (с контрольным
+  случаем: без поглощения тот же тап доходит до детектора), `gesture_detector_advanced.rs`,
+  `stream_builder.rs` и `future_builder.rs`; частично `listener.rs` (остались строка о
+  пересэмплировании на `HeadlessHost` и модуль `event_context` на `SignalProbe`),
+  `touchpad_pan.rs` (пан играется как `Wheel::precise().in_phase(..)`; остался свайп тремя
+  пальцами, которого нет у жеста трекпада) и `swipe_actions.rs` (остались две строки: области
+  ввода, которые окно сообщает хосту, и паника кадра, которую шаг не возвращает). `first_click.rs`
+  остаётся на старой форме целиком: отметку первого клика ставит хост, у `Pointer` её нет.
+  Прямоугольник заданного цвета тест находит через `DrawList::rects_of` вместо своего обхода
+  команд (`dismissible.rs`, `swipe_actions.rs`, `drawer.rs` в `flui-material`). Счётчик по
+  `crates/flui-widgets`: 1620 в 101 файле → 1539 в 96. Дальше: `collapsing_header.rs`,
+  `anchored_drag.rs`, `gesture_detector.rs`, `raw_button.rs`, `pointer_vocabulary.rs`.
 
 ### TP15. Цель `perf` в `flui-widgets`
 
