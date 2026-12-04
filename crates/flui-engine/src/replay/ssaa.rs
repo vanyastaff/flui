@@ -351,10 +351,7 @@ impl GpuReplay {
         // admission/allocation: invisible paths must not allocate SSAA tiles,
         // masks and downsample passes. A union retains every batch's output;
         // one unscissored batch requires the full geometric tile.
-        let scissors = op
-            .segment
-            .tess_batches
-            .iter()
+        let scissors = std::iter::once(&op.batch)
             .try_fold(None::<[i64; 4]>, |bounds, batch| {
                 let (x, y, w, h) = batch.scissor?;
                 let next = [
@@ -400,8 +397,9 @@ impl GpuReplay {
                 "SSAA path exceeds max tile size; rendering aliased (complete, no AA) \
                  to avoid silent truncation"
             );
+            let fallback_segment = op.to_segment();
             self.flush_segment(
-                &op.segment,
+                &fallback_segment,
                 viewport_size,
                 device,
                 queue,
@@ -445,7 +443,7 @@ impl GpuReplay {
                 .checked_mul(tile_h as usize)
                 .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
                 .ok_or(crate::error::EngineError::PreparedResourceOverflow)?;
-            op.segment.budget.admit_effect_work(work)?;
+            op.budget.admit_effect_work(work)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost {
                 gpu_bytes: 80 * downsample_count,
                 cpu_bytes: 80 * downsample_count,
@@ -530,7 +528,7 @@ impl GpuReplay {
         let scale_x = vp_w as f32 / tile_w as f32;
         let scale_y = vp_h as f32 / tile_h as f32;
 
-        let mut remapped_segment = op.segment.try_clone_for_remap()?;
+        let mut remapped_segment = op.to_segment();
         remapped_segment.rebase_attachment(
             f64::from(tile_origin_x),
             f64::from(tile_origin_y),

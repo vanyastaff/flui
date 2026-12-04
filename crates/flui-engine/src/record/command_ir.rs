@@ -1407,19 +1407,26 @@ pub(crate) struct AdvancedShapeOp {
 ///
 /// ## Record-side contract
 ///
-/// `SsaaPathOp` derives `Clone` like [`AdvancedShapeOp`]: CPU data only
-/// (`BlendMode` is `Copy`, the embedded [`DrawSegment`] is plain data). All
-/// GPU work happens at replay time in `GpuReplay::submit`.
+/// `SsaaPathOp` derives `Clone` like [`AdvancedShapeOp`]: CPU data only.
+/// Holds only the path's tessellated vertices, indices, single batch and clip
+/// chain (~200 B instead of a full 2.5 KB `DrawSegment` with 25 `BudgetVec`s).
 #[derive(Clone)]
 pub(crate) struct SsaaPathOp {
-    /// Tessellated geometry for this path (vertices already baked to device
-    /// space; indices relative to a fresh segment starting at base 0).
-    pub(crate) segment: SealedSegment,
+    /// Device-space vertices for this path.
+    pub(crate) vertices: crate::record::budget::BudgetVec<Vertex>,
+    /// 0-based triangle indices into `vertices`.
+    pub(crate) indices: crate::record::budget::BudgetVec<u32>,
+    /// Single tessellated batch metadata (scissor, SDF clip, SrcOver pipeline).
+    pub(crate) batch: TessellatedBatch,
+    /// Captured clip chain active when the path was recorded.
+    pub(crate) clip: crate::record::clip_chain::ClipChain,
+    /// Recording budget shared with the owning frame.
+    pub(crate) budget: std::sync::Arc<crate::record::budget::RecordingBudget>,
     /// Device-space AABB of the path's coverage in device pixels.
     ///
     /// Used to size the SSAA tile: `ceil(device_bounds.width) × ceil(device_bounds.height)`,
     /// clamped to `[1, viewport]`.  Computed as the AABB of
-    /// `segment.vertices[*].position` at record time.
+    /// `vertices[*].position` at record time.
     pub(crate) device_bounds: Rect<f64>,
     /// Blend mode to use when compositing the SSAA 1× tile onto the surface.
     ///
@@ -1427,6 +1434,18 @@ pub(crate) struct SsaaPathOp {
     /// tile-safe → fixed-function premul blend; advanced → `flush_advanced_layer`.
     /// Coverage-destructive modes never reach this struct (they stay tessellated).
     pub(crate) blend: BlendMode,
+}
+
+impl SsaaPathOp {
+    /// Materialize a `DrawSegment` for GPU replay.
+    pub(crate) fn to_segment(&self) -> DrawSegment {
+        let mut seg = DrawSegment::with_budget(std::sync::Arc::clone(&self.budget));
+        seg.vertices.extend_from_slice(&self.vertices);
+        seg.indices.extend_from_slice(&self.indices);
+        seg.tess_batches.push(self.batch.clone());
+        seg.record_run(DrawRun::Tess(0..1), &self.clip);
+        seg
+    }
 }
 
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────

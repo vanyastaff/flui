@@ -296,21 +296,25 @@ impl DrawBatcher {
         // rendered into a transparent offscreen tile.  The SSAA blend mode is stored
         // in `SsaaPathOp::blend` and applied at composite time, not at raster time.
         let clip_for_isolated = state.active_clip();
-        let mut path_segment = segment.empty_sibling();
-        path_segment.vertices.extend(vertices);
-        let device_bounds = vertices_aabb(&path_segment.vertices);
-        path_segment.indices.extend_from_slice(indices);
-        path_segment.tess_batches.push(TessellatedBatch {
-            pipeline_key: PipelineKey::alpha_blend(),
-            scissor: state.current_scissor(),
-            index_start: 0,
-            index_count: indices.len() as u32,
-            clip: clip_for_isolated,
-        });
-        path_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
+        let budget = std::sync::Arc::clone(&segment.budget);
+        let mut path_vertices = crate::record::budget::BudgetVec::with_budget(&budget);
+        path_vertices.extend(vertices);
+        let device_bounds = vertices_aabb(&path_vertices);
+        let mut path_indices = crate::record::budget::BudgetVec::with_budget(&budget);
+        path_indices.extend_from_slice(indices);
 
         draw_order.push(DrawItem::SsaaPath(SsaaPathOp {
-            segment: path_segment.seal(),
+            vertices: path_vertices,
+            indices: path_indices,
+            batch: TessellatedBatch {
+                pipeline_key: PipelineKey::alpha_blend(),
+                scissor: state.current_scissor(),
+                index_start: 0,
+                index_count: indices.len() as u32,
+                clip: clip_for_isolated,
+            },
+            clip: state.clip_chain_ref().clone(),
+            budget,
             device_bounds,
             blend,
         }));
