@@ -56,6 +56,9 @@ pub struct Canvas {
     /// Current transform matrix.
     pub(crate) transform: Matrix4,
 
+    /// Cached finiteness of `transform`, updated whenever `transform` changes.
+    pub(crate) ctm_finite: bool,
+
     /// Save/restore stack (stores previous states).
     pub(crate) save_stack: Vec<CanvasState>,
 
@@ -96,6 +99,7 @@ impl Canvas {
         Self {
             display_list: DisplayList::new(),
             transform: Matrix4::identity(),
+            ctm_finite: true,
             save_stack: Vec::new(),
             paint_pool: SmallVec::new(),
             placement_used: Cell::new(false),
@@ -107,9 +111,10 @@ impl Canvas {
     #[inline]
     pub(crate) fn record(&mut self, op: DrawOp) {
         let pool = &self.paint_pool;
-        self.display_list.record(&self.transform, op, |paint| {
-            pooled_paint_finite(pool, paint)
-        });
+        self.display_list
+            .record(&self.transform, self.ctm_finite, op, |paint| {
+                pooled_paint_finite(pool, paint)
+            });
     }
 
     /// Records the op `op` builds around the id of `payload`, which the list
@@ -121,7 +126,7 @@ impl Canvas {
     ) {
         let pool = &self.paint_pool;
         self.display_list
-            .record_with(&self.transform, payload, op, |paint| {
+            .record_with(&self.transform, self.ctm_finite, payload, op, |paint| {
                 pooled_paint_finite(pool, paint)
             });
     }
@@ -175,6 +180,7 @@ impl Canvas {
         self.report_finished();
         let recording = std::mem::take(&mut self.display_list);
         self.transform = Matrix4::identity();
+        self.ctm_finite = true;
         self.placement_used.set(false);
         self.save_stack.clear();
         self.paint_pool
@@ -255,6 +261,7 @@ impl Canvas {
         let commands = std::mem::take(&mut self.display_list);
         let paints = std::mem::take(&mut self.paint_pool);
         self.transform = Matrix4::identity();
+        self.ctm_finite = true;
         self.placement_used.set(false);
         self.save_stack.clear();
         drop(paints);

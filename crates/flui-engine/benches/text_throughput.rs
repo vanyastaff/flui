@@ -136,7 +136,7 @@ fn record_frame(painter: &mut WgpuPainter, layouts: &[Arc<ShapedParagraph>]) {
             );
         }
         painter.draw_paragraph(
-            Arc::clone(layout),
+            layout,
             Point::new(16.0, f64::from(y + 4.0)),
             Color::rgb(33, 33, 33),
         );

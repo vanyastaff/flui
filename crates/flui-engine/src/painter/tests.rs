@@ -3330,7 +3330,7 @@ fn extreme_glyph_bearings_do_not_overflow_before_clipping(
         .expect("face registers");
     let (device, queue) = test_device_and_queue();
     let reference = render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
-        painter.draw_paragraph(Arc::clone(&paragraph), Point::new(8.0, 24.0), Color::BLACK);
+        painter.draw_paragraph(&paragraph, Point::new(8.0, 24.0), Color::BLACK);
     });
     assert!(
         reference.as_chunks::<4>().0.iter().any(|p| p[0] < 200),
@@ -3350,8 +3350,8 @@ fn extreme_glyph_bearings_do_not_overflow_before_clipping(
             "fixture bearing crosses the integer endpoint"
         );
         let actual = render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
-            painter.draw_paragraph(Arc::clone(&paragraph), origin, Color::BLACK);
-            painter.draw_paragraph(Arc::clone(&paragraph), Point::new(8.0, 24.0), Color::BLACK);
+            painter.draw_paragraph(&paragraph, origin, Color::BLACK);
+            painter.draw_paragraph(&paragraph, Point::new(8.0, 24.0), Color::BLACK);
         });
         assert_eq!(
             actual, reference,

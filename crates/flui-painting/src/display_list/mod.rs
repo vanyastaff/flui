@@ -27,8 +27,8 @@ pub use blur::BlurSigma;
 pub use command::{DrawCommand, DrawCommandBuf, DrawOp};
 pub use command_ops::DamageExtent;
 pub use finite::NonFiniteOps;
-pub(crate) use finite::paint_finite;
-use finite::{NonFinite, Refused, matrix_finite, payload_finite};
+use finite::{NonFinite, Refused, payload_finite};
+pub(crate) use finite::{matrix_finite, paint_finite};
 pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 use payload::StoredPayload;
@@ -295,10 +295,11 @@ impl DisplayList {
     pub(crate) fn record(
         &mut self,
         ctm: &Matrix4,
+        ctm_finite: bool,
         op: DrawOp,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        self.record_parts(ctm, op, None, paint_finite);
+        self.record_parts(ctm, ctm_finite, op, None, paint_finite);
     }
 
     /// Records the op `op` builds around `payload`'s id under `ctm`, as
@@ -308,6 +309,7 @@ impl DisplayList {
     pub(crate) fn record_with<T: Payload>(
         &mut self,
         ctm: &Matrix4,
+        ctm_finite: bool,
         payload: T,
         op: impl FnOnce(PayloadId<T>) -> DrawOp,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
@@ -317,11 +319,11 @@ impl DisplayList {
             // The stored entry passed the finite check when its op was kept.
             Some(last) if last.known_equal(&stored) => {
                 let op = op(PayloadId::at(self.payloads.len() - 1));
-                self.record_parts(ctm, op, None, paint_finite);
+                self.record_parts(ctm, ctm_finite, op, None, paint_finite);
             }
             _ => {
                 let op = op(PayloadId::at(self.payloads.len()));
-                self.record_parts(ctm, op, Some(stored), paint_finite);
+                self.record_parts(ctm, ctm_finite, op, Some(stored), paint_finite);
             }
         }
     }
@@ -331,11 +333,13 @@ impl DisplayList {
     fn record_parts(
         &mut self,
         ctm: &Matrix4,
+        ctm_finite: bool,
         op: DrawOp,
         payload: Option<StoredPayload>,
         paint_finite: impl Fn(&Arc<Paint>) -> bool,
     ) {
-        let reason = if !matrix_finite(ctm) {
+        debug_assert_eq!(ctm_finite, matrix_finite(ctm));
+        let reason = if !ctm_finite {
             NonFinite::Transform
         } else if !op.is_finite(paint_finite) || !payload.as_ref().is_none_or(payload_finite) {
             NonFinite::Geometry

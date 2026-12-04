@@ -153,7 +153,7 @@ fn build_frame(painter: &mut WgpuPainter, label: &std::sync::Arc<flui_painting::
 
     // 1 text label (exercises the run placement + glyph-key path)
     painter.draw_paragraph(
-        std::sync::Arc::clone(black_box(label)),
+        black_box(label),
         flui_foundation::geometry::Point::new(10.0, 480.0),
         Color::WHITE,
     );

@@ -549,14 +549,14 @@ fn draw_source(painter: &mut WgpuPainter, c: Case) {
             );
         }
         Primitive::Glyph => painter.draw_paragraph(
-            source_paragraph(),
+            &source_paragraph(),
             Point::new(c.rect.left(), c.rect.top()),
             Color::BLACK,
         ),
         Primitive::RectGlyph => {
             painter.draw_rect(Rect::from_xywh(20.0, 10.0, 4.0, 4.0), &paint);
             painter.draw_paragraph(
-                source_paragraph(),
+                &source_paragraph(),
                 Point::new(c.rect.left(), c.rect.top()),
                 Color::BLACK,
             );

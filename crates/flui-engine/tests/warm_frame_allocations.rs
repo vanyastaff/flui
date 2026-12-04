@@ -94,7 +94,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
             painter.draw_rect(rect, &Paint::fill(Color::rgb(40, 80, 120)));
         }
         painter.draw_rect(Rect::from_xywh(0.0, 500.0, 800.0, 100.0), &gradient_paint);
-        painter.draw_paragraph(Arc::clone(&label), Point::new(10.0, 480.0), Color::WHITE);
+        painter.draw_paragraph(&label, Point::new(10.0, 480.0), Color::WHITE);
     };
 
     // Warm up 2 frames so all arenas, pools, and glyph atlas slots are populated.
