@@ -107,25 +107,37 @@ impl super::GpuReplay {
         {
             return Ok(false);
         }
-        // Must be all-unclipped, Rect + (Glyph XOR SrcOver quad LinearGradient),
-        // with a single uniform scissor.
+        // Must be all-unclipped, Rect + non-interleaving Glyph / SrcOver quad
+        // LinearGradient, with a single uniform scissor.
         let mut common_scissor: Option<ScissorRect> = None;
         let mut has_glyphs = false;
         let mut has_linear = false;
+        let mut glyphs_after_linear = false;
+        let mut linear_after_glyphs = false;
         for run in &segment.runs {
             if !run.clip.is_empty() || super::coverage::run_needs_portable(device, segment, run) {
                 return Ok(false);
             }
             match &run.kind {
                 DrawRun::Rect(_) => {}
-                DrawRun::Glyph(_) => has_glyphs = true,
-                DrawRun::LinearGradient(_) => has_linear = true,
+                DrawRun::Glyph(_) => {
+                    has_glyphs = true;
+                    if has_linear {
+                        glyphs_after_linear = true;
+                    }
+                }
+                DrawRun::LinearGradient(_) => {
+                    has_linear = true;
+                    if has_glyphs {
+                        linear_after_glyphs = true;
+                    }
+                }
                 _ => return Ok(false),
             }
         }
-        // Keep translucent ordering exact: don't mix glyphs and gradients in
-        // the 2-pass split (each non-opaque family stays in painter's order).
-        if has_glyphs && has_linear {
+        // Keep translucent ordering exact: bail only if glyphs and linear
+        // gradients interleave with each other.
+        if glyphs_after_linear && linear_after_glyphs {
             return Ok(false);
         }
         for run in &segment.linear_gradient_runs {
@@ -355,18 +367,30 @@ impl super::GpuReplay {
         pass.set_vertex_buffer(1, rect_buffer.slice(..));
         pass.draw_indexed(0..6, 0, 0..self.z_opaque_rects.len() as u32);
 
-        // Pass 2: All glyphs or linear gradients depth-tested against opaque rects (1 draw call).
-        if let (Some(glyph_buf), Some(glyph_bg)) = (&glyph_buffer, &self.glyph_bind_group) {
-            pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z);
-            pass.set_bind_group(1, glyph_bg, &[]);
-            pass.set_vertex_buffer(1, glyph_buf.slice(..));
-            pass.draw_indexed(0..6, 0, 0..self.z_glyphs.len() as u32);
-        }
-        if let (Some(linear_buf), Some(stops_bg)) = (&linear_buffer, &stop_binding) {
-            pass.set_pipeline(&pipelines.linear_gradient_unclipped_z);
-            pass.set_bind_group(1, stops_bg, &[]);
-            pass.set_vertex_buffer(1, linear_buf.slice(..));
-            pass.draw_indexed(0..6, 0, 0..self.z_linear_gradients.len() as u32);
+        // Pass 2: Non-opaque families depth-tested against opaque rects, in their
+        // relative painter's order.
+        let draw_glyphs = |pass: &mut crate::frame::encoder::CountedPass<'_>| {
+            if let (Some(glyph_buf), Some(glyph_bg)) = (&glyph_buffer, &self.glyph_bind_group) {
+                pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z);
+                pass.set_bind_group(1, glyph_bg, &[]);
+                pass.set_vertex_buffer(1, glyph_buf.slice(..));
+                pass.draw_indexed(0..6, 0, 0..self.z_glyphs.len() as u32);
+            }
+        };
+        let draw_linear = |pass: &mut crate::frame::encoder::CountedPass<'_>| {
+            if let (Some(linear_buf), Some(stops_bg)) = (&linear_buffer, &stop_binding) {
+                pass.set_pipeline(&pipelines.linear_gradient_unclipped_z);
+                pass.set_bind_group(1, stops_bg, &[]);
+                pass.set_vertex_buffer(1, linear_buf.slice(..));
+                pass.draw_indexed(0..6, 0, 0..self.z_linear_gradients.len() as u32);
+            }
+        };
+        if glyphs_after_linear {
+            draw_linear(&mut pass);
+            draw_glyphs(&mut pass);
+        } else {
+            draw_glyphs(&mut pass);
+            draw_linear(&mut pass);
         }
         Ok(true)
     }
