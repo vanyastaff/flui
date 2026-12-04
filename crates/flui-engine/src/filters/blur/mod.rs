@@ -135,12 +135,25 @@ pub(crate) fn apply_blur(
     let content_rect_uv_v = [0.0_f32, 0.0, 1.0, 1.0];
 
     // Impeller-style mip-downsampled Gaussian blur for large sigmas:
-    // At σ >= 6 (2×) or σ >= 16 (4×), downsampling with hardware bilinear
-    // filtering before running H+V passes reduces fragment count by 4×–16×
-    // and kernel taps by 2×–4× (8×–64× fewer texture fetches).
-    let scale: u32 = if sigma_x >= 16.0 && sigma_y >= 16.0 && fb_w >= 128 && fb_h >= 128 {
+    // At σ >= 10 (2×) or σ >= 20 (4×) on evenly divisible dimensions,
+    // downsampling with hardware bilinear filtering before running H+V passes
+    // reduces fragment count by 4×–16× and kernel taps by 2×–4× while keeping
+    // full-vs-partial damage phase error below 1/255.
+    let scale: u32 = if sigma_x >= 20.0
+        && sigma_y >= 20.0
+        && fb_w >= 128
+        && fb_h >= 128
+        && fb_w.is_multiple_of(4)
+        && fb_h.is_multiple_of(4)
+    {
         4
-    } else if sigma_x >= 6.0 && sigma_y >= 6.0 && fb_w >= 64 && fb_h >= 64 {
+    } else if sigma_x >= 10.0
+        && sigma_y >= 10.0
+        && fb_w >= 64
+        && fb_h >= 64
+        && fb_w.is_multiple_of(2)
+        && fb_h.is_multiple_of(2)
+    {
         2
     } else {
         1

@@ -222,11 +222,6 @@ impl GpuReplay {
             && cached.size == self.uniform_size
             && cached.origin == self.attachment_origin
         {
-            resources.reserve_prepared(PreparedCost {
-                gpu_bytes: 32,
-                cpu_bytes: 32,
-                objects: 3,
-            })?;
             return Ok(cached.binding.clone());
         }
         let binding = self.create_target_binding(
