@@ -318,8 +318,12 @@ impl GpuReplay {
         let offscreen_view = offscreen.view();
 
         // R3: Clear the offscreen target to fully transparent BEFORE drawing
-        // any layer content.  LoadOp::Clear here; all subsequent passes use Load.
-        {
+        // any layer content. When the first item is a `DrawItem::Segment`, it
+        // owns `LoadOp::Clear(TRANSPARENT)` in its first render pass, avoiding
+        // an empty clear-only render pass on every opacity/mask layer.
+        let mut pending_clear = true;
+        let first_is_segment = matches!(layer.items.first(), Some(DrawItem::Segment(_)));
+        if !first_is_segment {
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Opacity Layer Clear Pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -336,7 +340,7 @@ impl GpuReplay {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            // Pass dropped immediately — just clearing.
+            pending_clear = false;
         }
 
         // Flush all inner draw items to the offscreen texture.
@@ -365,6 +369,11 @@ impl GpuReplay {
                     &mut snapshots,
                 )?,
                 DrawItem::Segment(seg) => {
+                    let load_op = if std::mem::take(&mut pending_clear) {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    } else {
+                        wgpu::LoadOp::Load
+                    };
                     self.flush_segment(
                         &seg,
                         viewport_size,
@@ -374,7 +383,7 @@ impl GpuReplay {
                         resources,
                         encoder,
                         offscreen_target,
-                        wgpu::LoadOp::Load,
+                        load_op,
                     )?;
                 }
                 DrawItem::OpacityLayer(nested) => {
