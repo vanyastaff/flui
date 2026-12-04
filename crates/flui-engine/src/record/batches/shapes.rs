@@ -148,7 +148,7 @@ impl DrawBatcher {
                         DrawRun::Rect(
                             segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
                         ),
-                        state.clip_chain(),
+                        state.clip_chain_ref(),
                     );
                     DrawSegment::push_scissor_region(
                         &mut segment.rect_scissors,
@@ -175,7 +175,7 @@ impl DrawBatcher {
                         DrawRun::Rect(
                             segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
                         ),
-                        state.clip_chain(),
+                        state.clip_chain_ref(),
                     );
                     // Scissor = the active damage/clip region, exactly as the
                     // axis-aligned path. The shape is bounded by its own quad +
@@ -198,7 +198,7 @@ impl DrawBatcher {
                 let br = state.apply_transform(Point::new(rect.right(), rect.bottom()));
                 let bl = state.apply_transform(Point::new(rect.left(), rect.bottom()));
                 let rgba = color.to_rgba_f32_array();
-                let vertices = vec![
+                let vertices = [
                     Vertex {
                         position: [(tl.x as f32), (tl.y as f32)],
                         color: rgba,
@@ -416,7 +416,7 @@ impl DrawBatcher {
             let _ = segment.rect_batch.add(instance);
             segment.record_run(
                 DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
-                state.clip_chain(),
+                state.clip_chain_ref(),
             );
             DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
         } else {
@@ -527,7 +527,7 @@ impl DrawBatcher {
                             segment.circle_batch.len().saturating_sub(1)
                                 ..segment.circle_batch.len(),
                         ),
-                        state.clip_chain(),
+                        state.clip_chain_ref(),
                     );
                     DrawSegment::push_scissor_region(
                         &mut segment.circle_scissors,
@@ -568,7 +568,7 @@ impl DrawBatcher {
                             segment.circle_batch.len().saturating_sub(1)
                                 ..segment.circle_batch.len(),
                         ),
-                        state.clip_chain(),
+                        state.clip_chain_ref(),
                     );
                     DrawSegment::push_scissor_region(
                         &mut segment.circle_scissors,
@@ -733,7 +733,7 @@ impl DrawBatcher {
                 DrawRun::Circle(
                     segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
                 ),
-                state.clip_chain(),
+                state.clip_chain_ref(),
             );
             DrawSegment::push_scissor_region(&mut segment.circle_scissors, state.current_scissor());
         } else if paint.style == PaintStyle::Fill {
@@ -961,7 +961,7 @@ impl DrawBatcher {
                     DrawRun::Arc(
                         segment.arc_batch.len().saturating_sub(1)..segment.arc_batch.len(),
                     ),
-                    state.clip_chain(),
+                    state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
                     &mut segment.arc_scissors,

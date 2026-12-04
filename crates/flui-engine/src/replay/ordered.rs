@@ -15,6 +15,7 @@ use crate::{record::command_ir::spans_within, replay::clip::MaskFootprint};
 struct QuadReplayState {
     scissor: Option<(u32, u32, u32, u32)>,
     secondary: Option<u8>,
+    instanced_pipeline: Option<u8>,
     gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode)>,
     vertex_slot: Option<usize>,
     /// Slot 0 and the index buffer hold a gradient mesh, not the unit quad.
@@ -70,8 +71,234 @@ fn scissor_covers_clip(run: &DrawRun) -> bool {
     )
 }
 
+fn is_strictly_opaque_rect(inst: &crate::record::instancing::RectInstance) -> bool {
+    inst.color[3] >= 1.0
+        && inst.corner_radii == [0.0; 4]
+        && inst.transform == [1.0, 0.0, 0.0, 1.0]
+        && inst.transform_translate[0] == 0.0
+        && inst.transform_translate[1] == 0.0
+        && inst.bounds[0].fract() == 0.0
+        && inst.bounds[1].fract() == 0.0
+        && inst.bounds[2].fract() == 0.0
+        && inst.bounds[3].fract() == 0.0
+        && inst.bounds[2] > 0.0
+        && inst.bounds[3] > 0.0
+}
+
 // Ordered replay over immutable typed arena slices.
 impl super::GpuReplay {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors flush_segment's disjoint GPU state borrows"
+    )]
+    fn try_flush_segment_early_z(
+        &mut self,
+        segment: &DrawSegment,
+        viewport_size: (u32, u32),
+        device: &Arc<wgpu::Device>,
+        queue: &Arc<wgpu::Queue>,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        view: &wgpu::TextureView,
+        initial_load: wgpu::LoadOp<wgpu::Color>,
+    ) -> crate::error::EngineResult<bool> {
+        if segment.rect_batch.is_empty() || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
+        {
+            return Ok(false);
+        }
+        // Must be all-unclipped, Rect/Glyph only, with a single uniform scissor.
+        let mut common_scissor: Option<ScissorRect> = None;
+        for run in &segment.runs {
+            if !run.clip.is_empty() || super::coverage::run_needs_portable(device, segment, run) {
+                return Ok(false);
+            }
+            match &run.kind {
+                DrawRun::Rect(_) | DrawRun::Glyph(_) => {}
+                _ => return Ok(false),
+            }
+        }
+        for region in &segment.rect_scissors {
+            match common_scissor {
+                None => common_scissor = Some(region.scissor),
+                Some(s) if s != region.scissor => return Ok(false),
+                _ => {}
+            }
+        }
+        for region in &segment.glyph_scissors {
+            match common_scissor {
+                None => common_scissor = Some(region.scissor),
+                Some(s) if s != region.scissor => return Ok(false),
+                _ => {}
+            }
+        }
+        if !segment
+            .rect_batch
+            .instances
+            .iter()
+            .all(is_strictly_opaque_rect)
+        {
+            return Ok(false);
+        }
+        // Compact 48-byte glyph shader assumes axis-aligned identity glyphs.
+        if !segment.glyph_batch.instances.iter().all(|g| {
+            g.transform == [1.0, 0.0, 0.0, 1.0] && g.origin[0] == 0.0 && g.origin[1] == 0.0
+        }) {
+            return Ok(false);
+        }
+        let scissor = common_scissor.flatten();
+        let (vp_w, vp_h) = viewport_size;
+        let clamped = match scissor {
+            Some((sx, sy, sw, sh)) => {
+                clamp_scissor_to_attachment(sx, sy, sw, sh, vp_w, vp_h, self.attachment_origin)
+            }
+            None => Some((0, 0, vp_w, vp_h)),
+        };
+        let Some(scissor_rect) = clamped else {
+            return Ok(false);
+        };
+
+        self.prepare_viewport_binding(device, pipelines, resources)?;
+
+        // Assign monotonic decreasing Z values in (0.0, 1.0) in painter's order.
+        let total_steps = segment.rect_batch.len() + segment.runs.len();
+        let denom = (total_steps + 2) as f32;
+        self.z_opaque_rects.clear();
+        self.z_glyphs.clear();
+        let mut step = 0usize;
+        for run in &segment.runs {
+            match &run.kind {
+                DrawRun::Rect(range) => {
+                    for inst in &segment.rect_batch.instances[range.clone()] {
+                        step += 1;
+                        self.z_opaque_rects.push(
+                            crate::record::instancing::CompactOpaqueRectInstance {
+                                bounds: inst.bounds,
+                                color: inst.color,
+                                depth_z: 1.0 - (step as f32) / denom,
+                            },
+                        );
+                    }
+                }
+                DrawRun::Glyph(range) => {
+                    step += 1;
+                    let z = 1.0 - (step as f32) / denom;
+                    for inst in &segment.glyph_batch.instances[range.clone()] {
+                        self.z_glyphs
+                            .push(crate::record::instancing::CompactGlyphInstance {
+                                dst_rect: inst.dst_rect,
+                                atlas_z: [inst.atlas[0], inst.atlas[1], inst.atlas[2], z],
+                                color: inst.color,
+                            });
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+        // Front-to-back order for strictly opaque rects: hardware Hi-Z rejects
+        // all occluded fragments before running a single fragment shader.
+        self.z_opaque_rects.reverse();
+
+        let rect_buffer = resources
+            .buffer_pool_mut()
+            .get_vertex_buffer(
+                device,
+                queue,
+                "Early-Z Opaque Rects",
+                bytemuck::cast_slice(&self.z_opaque_rects),
+            )
+            .clone();
+        let glyph_buffer = (!self.z_glyphs.is_empty()).then(|| {
+            resources
+                .buffer_pool_mut()
+                .get_vertex_buffer(
+                    device,
+                    queue,
+                    "Early-Z Glyphs",
+                    bytemuck::cast_slice(&self.z_glyphs),
+                )
+                .clone()
+        });
+
+        let needs_depth = match &self.depth_texture {
+            Some((size, _, _)) => *size != viewport_size,
+            None => true,
+        };
+        if needs_depth {
+            let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Early-Z Depth Buffer"),
+                size: wgpu::Extent3d {
+                    width: vp_w.max(1),
+                    height: vp_h.max(1),
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+            self.depth_texture = Some((viewport_size, depth_tex, depth_view));
+        }
+        let (_, _, depth_view) = self
+            .depth_texture
+            .as_ref()
+            .expect("BUG: depth texture initialized above");
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("Ordered Geometry Runs (Early-Z)"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: initial_load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
+        pass.set_scissor_rect(
+            scissor_rect.0,
+            scissor_rect.1,
+            scissor_rect.2,
+            scissor_rect.3,
+        );
+        pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+        pass.set_index_buffer(
+            self.unit_quad_index_buffer.slice(..),
+            wgpu::IndexFormat::Uint16,
+        );
+
+        // Pass 1: Front-to-back opaque rects (1 draw call).
+        pass.set_pipeline(&pipelines.instanced_rect_opaque_z);
+        pass.set_vertex_buffer(1, rect_buffer.slice(..));
+        pass.draw_indexed(0..6, 0, 0..self.z_opaque_rects.len() as u32);
+
+        // Pass 2: All glyphs depth-tested against opaque rects (1 draw call).
+        if let (Some(glyph_buf), Some(glyph_bg)) = (&glyph_buffer, &self.glyph_bind_group) {
+            pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z);
+            pass.set_bind_group(1, glyph_bg, &[]);
+            pass.set_vertex_buffer(1, glyph_buf.slice(..));
+            pass.draw_indexed(0..6, 0, 0..self.z_glyphs.len() as u32);
+        }
+        Ok(true)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
@@ -170,7 +397,7 @@ impl super::GpuReplay {
                 cpu_bytes: stops.len(),
                 objects: 2,
             })?;
-            Some(pipelines.prepare_gradient_bind_group(device, queue, stops))
+            Some(self.prepare_pooled_gradient_bind_group(device, queue, pipelines, stops, rows))
         };
         // Upload each typed arena once. Runs address the complete arena, so
         // alternating pipeline families neither copy nor re-upload instances.
@@ -207,99 +434,111 @@ impl super::GpuReplay {
             Self::prepare_tessellated_geometry(segment, device, queue, pipelines, resources)?;
         let gradient_mesh = GradientMesh::prepare(segment, device, queue, resources);
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
-        // Bound hash-table capacity rounding and load-factor slack, including
-        // control bytes and bucket alignment, before either collection grows.
-        let bucket_count = segment
-            .runs
-            .len()
-            .checked_mul(8)
-            .and_then(|v| v.checked_add(6))
-            .map(|v| v / 7)
-            .and_then(|v| v.max(4).checked_next_power_of_two());
-        let metadata_bytes = bucket_count
-            .and_then(|buckets| {
-                buckets
-                    .checked_mul(
-                        std::mem::size_of::<(crate::record::clip_chain::ClipChain, bool)>()
-                            + std::mem::size_of::<ClipUse>()
-                            + 32,
-                    )
-                    .and_then(|table| {
-                        segment
-                            .runs
-                            .len()
-                            .checked_mul(std::mem::size_of::<wgpu::BindGroup>())
-                            .and_then(|bindings| table.checked_add(bindings))
-                    })
-            })
-            .ok_or(crate::error::EngineError::PreparedResourceLimit {
-                resource: "clip binding metadata bytes",
-                requested: usize::MAX,
-                limit: usize::MAX - 1,
+        let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());
+        let bindings: Option<Vec<wgpu::BindGroup>> = if all_unclipped {
+            self.prepare_viewport_binding(device, pipelines, resources)?;
+            None
+        } else {
+            // Bound hash-table capacity rounding and load-factor slack, including
+            // control bytes and bucket alignment, before either collection grows.
+            let bucket_count = segment
+                .runs
+                .len()
+                .checked_mul(8)
+                .and_then(|v| v.checked_add(6))
+                .map(|v| v / 7)
+                .and_then(|v| v.max(4).checked_next_power_of_two());
+            let metadata_bytes = bucket_count
+                .and_then(|buckets| {
+                    buckets
+                        .checked_mul(
+                            std::mem::size_of::<(crate::record::clip_chain::ClipChain, bool)>()
+                                + std::mem::size_of::<ClipUse>()
+                                + 32,
+                        )
+                        .and_then(|table| {
+                            segment
+                                .runs
+                                .len()
+                                .checked_mul(std::mem::size_of::<wgpu::BindGroup>())
+                                .and_then(|bindings| table.checked_add(bindings))
+                        })
+                })
+                .ok_or(crate::error::EngineError::PreparedResourceLimit {
+                    resource: "clip binding metadata bytes",
+                    requested: usize::MAX,
+                    limit: usize::MAX - 1,
+                })?;
+            resources.reserve_prepared(crate::device::domain::PreparedCost {
+                gpu_bytes: 0,
+                cpu_bytes: metadata_bytes,
+                objects: 0,
             })?;
-        resources.reserve_prepared(crate::device::domain::PreparedCost {
-            gpu_bytes: 0,
-            cpu_bytes: metadata_bytes,
-            objects: 0,
-        })?;
-        let mut bindings = Vec::new();
-        #[expect(
-            clippy::mutable_key_type,
-            reason = "Hash and equality use immutable Arc identity; budget atomics are not key state"
-        )]
-        let mut uses =
-            rustc_hash::FxHashMap::<(crate::record::clip_chain::ClipChain, bool), ClipUse>::default(
-            );
-        bindings
-            .try_reserve_exact(segment.runs.len())
-            .map_err(
-                |source| crate::error::EngineError::PreparedResourceAllocation {
-                    resource: "clip run bindings",
-                    source,
-                },
-            )?;
-        uses.try_reserve(segment.runs.len()).map_err(|source| {
-            crate::error::EngineError::PreparedResourceAllocation {
-                resource: "clip snapshot bindings",
-                source,
-            }
-        })?;
-        // A mask is read only by fragments that pass their draw's scissor, so
-        // each distinct clip is resolved over the pixels its draws can write in
-        // this attachment, never over pixels no draw reaches (a partial frame's
-        // damage, a clip's enclosing rectangle).
-        for run in &segment.runs {
-            let footprint =
-                MaskFootprint::of_run(segment, &run.kind, viewport_size, self.attachment_origin);
-            let used = uses
-                .entry((run.clip.clone(), scissor_covers_clip(&run.kind)))
-                .or_default();
-            used.footprint = MaskFootprint::union(used.footprint, footprint);
-        }
-        for run in &segment.runs {
-            let covers = scissor_covers_clip(&run.kind);
-            let used = uses
-                .get_mut(&(run.clip.clone(), covers))
-                .expect("BUG: the footprint pass visits every run");
-            let binding = if let Some(binding) = &used.binding {
-                binding.clone()
-            } else {
-                let binding = self.prepare_clip_binding(
-                    segment,
-                    &run.clip,
-                    covers,
-                    used.footprint,
-                    viewport_size,
-                    device,
-                    pipelines,
-                    resources,
-                    encoder,
+            let mut bindings = Vec::new();
+            #[expect(
+                clippy::mutable_key_type,
+                reason = "Hash and equality use immutable Arc identity; budget atomics are not key state"
+            )]
+            let mut uses = rustc_hash::FxHashMap::<
+                (crate::record::clip_chain::ClipChain, bool),
+                ClipUse,
+            >::default();
+            bindings
+                .try_reserve_exact(segment.runs.len())
+                .map_err(
+                    |source| crate::error::EngineError::PreparedResourceAllocation {
+                        resource: "clip run bindings",
+                        source,
+                    },
                 )?;
-                used.binding = Some(binding.clone());
-                binding
-            };
-            bindings.push(binding);
-        }
+            uses.try_reserve(segment.runs.len()).map_err(|source| {
+                crate::error::EngineError::PreparedResourceAllocation {
+                    resource: "clip snapshot bindings",
+                    source,
+                }
+            })?;
+            // A mask is read only by fragments that pass their draw's scissor, so
+            // each distinct clip is resolved over the pixels its draws can write in
+            // this attachment, never over pixels no draw reaches (a partial frame's
+            // damage, a clip's enclosing rectangle).
+            for run in &segment.runs {
+                let footprint = MaskFootprint::of_run(
+                    segment,
+                    &run.kind,
+                    viewport_size,
+                    self.attachment_origin,
+                );
+                let used = uses
+                    .entry((run.clip.clone(), scissor_covers_clip(&run.kind)))
+                    .or_default();
+                used.footprint = MaskFootprint::union(used.footprint, footprint);
+            }
+            for run in &segment.runs {
+                let covers = scissor_covers_clip(&run.kind);
+                let used = uses
+                    .get_mut(&(run.clip.clone(), covers))
+                    .expect("BUG: the footprint pass visits every run");
+                let binding = if let Some(binding) = &used.binding {
+                    binding.clone()
+                } else {
+                    let binding = self.prepare_clip_binding(
+                        segment,
+                        &run.clip,
+                        covers,
+                        used.footprint,
+                        viewport_size,
+                        device,
+                        pipelines,
+                        resources,
+                        encoder,
+                    )?;
+                    used.binding = Some(binding.clone());
+                    binding
+                };
+                bindings.push(binding);
+            }
+            Some(bindings)
+        };
         // A destination-reading route must see initialized pixels before it
         // copies its backdrop. Ordinary geometry can own the clear in its
         // first content pass, including the complete pooled attachment.
@@ -329,7 +568,9 @@ impl super::GpuReplay {
         }
         let mut cursor = 0;
         while cursor < segment.runs.len() {
-            self.viewport_bind_group = bindings[cursor].clone();
+            if let Some(ref bindings) = bindings {
+                self.viewport_bind_group = bindings[cursor].clone();
+            }
             let run = &segment.runs[cursor].kind;
             if super::coverage::run_needs_portable(device, segment, &segment.runs[cursor]) {
                 self.flush_coverage_run(
@@ -403,6 +644,7 @@ impl super::GpuReplay {
                     );
                     pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                     let mut state = QuadReplayState::default();
+                    let mut last_clip_cursor = cursor;
                     while cursor < segment.runs.len() {
                         if super::coverage::run_needs_portable(
                             device,
@@ -411,7 +653,15 @@ impl super::GpuReplay {
                         ) {
                             break;
                         }
-                        pass.set_bind_group(0, &bindings[cursor], &[]);
+                        if let Some(ref bindings) = bindings
+                            && cursor != last_clip_cursor
+                            && (segment.runs[cursor].clip != segment.runs[last_clip_cursor].clip
+                                || scissor_covers_clip(&segment.runs[cursor].kind)
+                                    != scissor_covers_clip(&segment.runs[last_clip_cursor].kind))
+                        {
+                            pass.set_bind_group(0, &bindings[cursor], &[]);
+                            last_clip_cursor = cursor;
+                        }
                         let run = &segment.runs[cursor].kind;
                         if let DrawRun::Tess(range) = run {
                             if let Some(tess) = tess.as_ref() {
@@ -471,6 +721,7 @@ impl super::GpuReplay {
                                 self.replay_instanced_run(
                                     segment,
                                     run,
+                                    segment.runs[cursor].clip.is_empty(),
                                     viewport_size,
                                     pipelines,
                                     &mut pass,
@@ -488,29 +739,128 @@ impl super::GpuReplay {
         Ok(())
     }
 
+    fn prepare_pooled_gradient_bind_group(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipelines: &PipelineSet,
+        stops_bytes: &[u8],
+        rows: u32,
+    ) -> wgpu::BindGroup {
+        let total_bytes = rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES;
+        self.gradient_stop_scratch.clear();
+        self.gradient_stop_scratch.extend_from_slice(stops_bytes);
+        self.gradient_stop_scratch.resize(total_bytes, 0);
+
+        let slot_idx = self.gradient_stop_cursor;
+        self.gradient_stop_cursor += 1;
+        let needs_create = match self.gradient_stop_pool.get(slot_idx) {
+            Some((existing_rows, _, _)) => *existing_rows < rows,
+            None => true,
+        };
+        if needs_create {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("Pooled Gradient Stops"),
+                size: wgpu::Extent3d {
+                    width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Pooled Gradient Stops Bind Group"),
+                layout: &pipelines.gradient_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            if slot_idx < self.gradient_stop_pool.len() {
+                self.gradient_stop_pool[slot_idx] = (rows, texture, binding);
+            } else {
+                self.gradient_stop_pool.push((rows, texture, binding));
+            }
+        }
+        let (_, ref texture, ref binding) = self.gradient_stop_pool[slot_idx];
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &self.gradient_stop_scratch,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(crate::pipelines::set::GRADIENT_STOP_ROW_BYTES as u32),
+                rows_per_image: Some(rows),
+            },
+            wgpu::Extent3d {
+                width: crate::pipelines::set::GRADIENT_STOP_TEXTURE_WIDTH,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        binding.clone()
+    }
+
     fn replay_instanced_run(
         &self,
         segment: &DrawSegment,
         run: &DrawRun,
+        unclipped: bool,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
         state: &mut QuadReplayState,
     ) {
-        let (pipeline, regions, range): (
+        let (pipeline_id, pipeline, regions, range): (
+            u8,
             &wgpu::RenderPipeline,
             &[crate::record::command_ir::ScissorRegion],
             &std::ops::Range<usize>,
-        ) = match run {
-            DrawRun::Rect(r) => (&pipelines.instanced_rect, &segment.rect_scissors, r),
-            DrawRun::Circle(r) => (&pipelines.instanced_circle, &segment.circle_scissors, r),
-            DrawRun::Arc(r) => (&pipelines.instanced_arc, &segment.arc_scissors, r),
-            DrawRun::Shadow(r) => (&pipelines.shadow, &segment.shadow_scissors, r),
-            DrawRun::Glyph(r) => (&pipelines.instanced_glyph, &segment.glyph_scissors, r),
+        ) = match (run, unclipped) {
+            (DrawRun::Rect(r), true) => (
+                11,
+                &pipelines.instanced_rect_unclipped,
+                &segment.rect_scissors,
+                r,
+            ),
+            (DrawRun::Rect(r), false) => (1, &pipelines.instanced_rect, &segment.rect_scissors, r),
+            (DrawRun::Circle(r), true) => (
+                12,
+                &pipelines.instanced_circle_unclipped,
+                &segment.circle_scissors,
+                r,
+            ),
+            (DrawRun::Circle(r), false) => {
+                (2, &pipelines.instanced_circle, &segment.circle_scissors, r)
+            }
+            (DrawRun::Arc(r), _) => (3, &pipelines.instanced_arc, &segment.arc_scissors, r),
+            (DrawRun::Shadow(r), _) => (4, &pipelines.shadow, &segment.shadow_scissors, r),
+            (DrawRun::Glyph(r), true) => (
+                15,
+                &pipelines.instanced_glyph_unclipped,
+                &segment.glyph_scissors,
+                r,
+            ),
+            (DrawRun::Glyph(r), false) => {
+                (5, &pipelines.instanced_glyph, &segment.glyph_scissors, r)
+            }
             _ => return,
         };
-        pass.set_pipeline(pipeline);
-        state.gradient_pipeline = None;
+        if state.instanced_pipeline != Some(pipeline_id) {
+            pass.set_pipeline(pipeline);
+            state.instanced_pipeline = Some(pipeline_id);
+            state.gradient_pipeline = None;
+        }
         if matches!(run, DrawRun::Glyph(_)) {
             let Some(binding) = &self.glyph_bind_group else {
                 return;
@@ -559,6 +909,7 @@ impl super::GpuReplay {
             if state.gradient_pipeline != Some((kind, run.blend)) {
                 pass.set_pipeline(pipelines.gradients.get(kind, run.blend));
                 state.gradient_pipeline = Some((kind, run.blend));
+                state.instanced_pipeline = None;
             }
             if state.secondary != Some(2)
                 && let Some(stops) = stops

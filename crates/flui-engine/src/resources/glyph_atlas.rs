@@ -83,18 +83,33 @@ struct Page {
     /// them; freed at the frame's end so no other glyph lands in a region a
     /// recorded draw samples.
     retired: Vec<AllocId>,
+    /// CPU shadow texels for batched dirty-rect uploads (collapses N per-glyph
+    /// `queue.write_texture` calls per frame into 1).
+    shadow: Vec<u8>,
+    /// Bounding box `[min_x, min_y, max_x, max_y]` of staged texels awaiting upload.
+    dirty: Option<[u32; 4]>,
 }
 
 impl Page {
-    const INITIAL_SIZE: u32 = 256;
+    const INITIAL_MASK_SIZE: u32 = 512;
+    const INITIAL_COLOR_SIZE: u32 = 256;
 
     fn new(device: &wgpu::Device, is_color: bool) -> Self {
-        let (format, label) = if is_color {
-            (wgpu::TextureFormat::Rgba8Unorm, "Glyph Atlas (color)")
+        let (format, label, initial) = if is_color {
+            (
+                wgpu::TextureFormat::Rgba8Unorm,
+                "Glyph Atlas (color)",
+                Self::INITIAL_COLOR_SIZE,
+            )
         } else {
-            (wgpu::TextureFormat::R8Unorm, "Glyph Atlas (mask)")
+            (
+                wgpu::TextureFormat::R8Unorm,
+                "Glyph Atlas (mask)",
+                Self::INITIAL_MASK_SIZE,
+            )
         };
-        let size = Self::INITIAL_SIZE.min(device.limits().max_texture_dimension_2d);
+        let size = initial.min(device.limits().max_texture_dimension_2d);
+        let bpp = if is_color { 4usize } else { 1usize };
         let texture = create_page_texture(device, format, size, label);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
         Self {
@@ -105,6 +120,8 @@ impl Page {
             size,
             is_color,
             retired: Vec::new(),
+            shadow: vec![0u8; (size as usize) * (size as usize) * bpp],
+            dirty: None,
         }
     }
 
@@ -130,27 +147,64 @@ impl Page {
         }
     }
 
-    fn upload(&self, queue: &wgpu::Queue, texel: [u32; 2], size: [u32; 2], data: &[u8]) {
+    fn stage(&mut self, texel: [u32; 2], size: [u32; 2], data: &[u8]) {
+        let bpp = self.bytes_per_texel() as usize;
+        let page_stride = (self.size as usize) * bpp;
+        let row_bytes = (size[0] as usize) * bpp;
+        let x_bytes = (texel[0] as usize) * bpp;
+        for row in 0..(size[1] as usize) {
+            let dst_off = ((texel[1] as usize) + row) * page_stride + x_bytes;
+            let src_off = row * row_bytes;
+            self.shadow[dst_off..dst_off + row_bytes]
+                .copy_from_slice(&data[src_off..src_off + row_bytes]);
+        }
+        let rect = [texel[0], texel[1], texel[0] + size[0], texel[1] + size[1]];
+        self.dirty = Some(match self.dirty {
+            Some(d) => [
+                d[0].min(rect[0]),
+                d[1].min(rect[1]),
+                d[2].max(rect[2]),
+                d[3].max(rect[3]),
+            ],
+            None => rect,
+        });
+    }
+
+    fn flush(&mut self, queue: &wgpu::Queue) {
+        let Some([min_x, min_y, max_x, max_y]) = self.dirty.take() else {
+            return;
+        };
+        let width = max_x.saturating_sub(min_x);
+        let height = max_y.saturating_sub(min_y);
+        if width == 0 || height == 0 {
+            return;
+        }
+        let bpp = self.bytes_per_texel() as usize;
+        let page_stride = (self.size as usize) * bpp;
+        // Upload full-width horizontal band `[0..self.size, min_y..max_y]`
+        // directly from `self.shadow` with zero scratch copy!
+        let start = (min_y as usize) * page_stride;
+        let end = (max_y as usize) * page_stride;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &self.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d {
-                    x: texel[0],
-                    y: texel[1],
+                    x: 0,
+                    y: min_y,
                     z: 0,
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            data,
+            &self.shadow[start..end],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(size[0] * self.bytes_per_texel()),
+                bytes_per_row: Some(page_stride as u32),
                 rows_per_image: None,
             },
             wgpu::Extent3d {
-                width: size[0],
-                height: size[1],
+                width: self.size,
+                height,
                 depth_or_array_layers: 1,
             },
         );
@@ -196,12 +250,15 @@ impl Page {
             return false;
         }
         let new_size = (self.size * 2).min(max);
+        let bpp = self.bytes_per_texel() as usize;
         self.packer.grow(size2(new_size as i32, new_size as i32));
         self.texture = create_page_texture(device, self.format, new_size, self.label());
         self.view = self
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         self.size = new_size;
+        self.shadow = vec![0u8; (new_size as usize) * (new_size as usize) * bpp];
+        self.dirty = None;
 
         // Re-rasterise rather than keep a CPU copy of every bitmap: a grow is
         // rare and the rasterizer is deterministic for a key.
@@ -223,8 +280,9 @@ impl Page {
                 mismatched.push(*key);
                 continue;
             }
-            self.upload(queue, entry.slot.texel, entry.slot.size, image.data());
+            self.stage(entry.slot.texel, entry.slot.size, image.data());
         }
+        self.flush(queue);
         if let Some(key) = mismatched.first() {
             tracing::warn!(
                 ?key,
@@ -367,6 +425,13 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         }
     }
 
+    /// Upload any newly staged glyph bitmaps to the GPU in at most one
+    /// `queue.write_texture` per page.
+    pub(crate) fn flush_uploads(&mut self) {
+        self.mask.flush(&self.queue);
+        self.color.flush(&self.queue);
+    }
+
     /// The rasterizer, so a recorder can hand it the faces a run names
     /// before asking for the run's glyphs.
     pub(crate) fn rasterizer_mut(&mut self) -> &mut R {
@@ -436,8 +501,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
             top: image.top(),
             color_page,
         };
-        page_mut(&mut self.mask, &mut self.color, color_page).upload(
-            &self.queue,
+        page_mut(&mut self.mask, &mut self.color, color_page).stage(
             slot.texel,
             slot.size,
             image.data(),

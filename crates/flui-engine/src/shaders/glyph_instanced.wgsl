@@ -77,7 +77,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
-    out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.position = vec4<f32>(clip_x, clip_y, instance.origin.z, 1.0);
 
     let page = u32(instance.atlas.z);
     var page_size: vec2<u32>;

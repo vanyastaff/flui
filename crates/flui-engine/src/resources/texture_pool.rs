@@ -17,10 +17,9 @@
 //! `Sync` (single-mutator by construction, matching its actual use: one
 //! renderer thread).
 
-use std::sync::{
-    Arc,
-    mpsc::{Receiver, Sender, channel},
-};
+use std::sync::Arc;
+
+use parking_lot::Mutex;
 
 /// Texture descriptor key for matching pooled textures
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,10 +69,10 @@ impl std::fmt::Debug for GpuTexture {
 pub(crate) struct PooledTexture {
     /// Inner GPU texture — `Option` so we can `take()` in Drop
     gpu_texture: Option<GpuTexture>,
-    /// Return channel back to the pool for return-on-drop. Not a reference
-    /// into the pool's inventory — the pool drains this channel under its own
-    /// exclusive borrow.
-    return_tx: Sender<GpuTexture>,
+    /// Return queue back to the pool for return-on-drop. Uses a reusable
+    /// `Vec` behind a `parking_lot::Mutex` (never poisons, zero per-drop heap
+    /// allocation unlike `std::sync::mpsc::Sender::send`).
+    return_queue: Arc<Mutex<Vec<GpuTexture>>>,
 }
 
 // Manual Debug because GpuTexture uses manual Debug; the return channel
@@ -130,9 +129,7 @@ impl Drop for PooledTexture {
     fn drop(&mut self) {
         if let Some(gpu_tex) = self.gpu_texture.take() {
             tracing::trace!("Returning texture to pool: {:?}", gpu_tex.desc);
-            // A send failure means the pool itself is gone; the texture is
-            // dropped right here, releasing the GPU resource.
-            let _ = self.return_tx.send(gpu_tex);
+            self.return_queue.lock().push(gpu_tex);
         }
     }
 }
@@ -234,28 +231,26 @@ impl TexturePoolInner {
 // hold `wgpu` handles, whose lack of `Debug` is the whole reason it exists.
 pub(crate) struct TexturePool {
     inventory: TexturePoolInner,
-    return_tx: Sender<GpuTexture>,
-    return_rx: Receiver<GpuTexture>,
+    return_queue: Arc<Mutex<Vec<GpuTexture>>>,
     device: Arc<wgpu::Device>,
 }
 
 impl TexturePool {
     /// Create texture pool with specific max pool size for idle textures
     pub(crate) fn with_capacity(device: Arc<wgpu::Device>, max_pool_size: usize) -> Self {
-        let (return_tx, return_rx) = channel();
         Self {
             inventory: TexturePoolInner::new(max_pool_size),
-            return_tx,
-            return_rx,
+            return_queue: Arc::new(Mutex::new(Vec::with_capacity(max_pool_size))),
             device,
         }
     }
 
-    /// Move every texture waiting in the return channel back into the
+    /// Move every texture waiting in the return queue back into the
     /// inventory. Called at the top of every `&mut self` operation so the
     /// inventory is current before it is read or taken from.
     fn drain_returns(&mut self) {
-        while let Ok(gpu_tex) = self.return_rx.try_recv() {
+        let mut returned = self.return_queue.lock();
+        for gpu_tex in returned.drain(..) {
             self.inventory.return_texture(gpu_tex);
         }
     }
@@ -297,7 +292,7 @@ impl TexturePool {
 
         PooledTexture {
             gpu_texture: Some(gpu_texture),
-            return_tx: self.return_tx.clone(),
+            return_queue: Arc::clone(&self.return_queue),
         }
     }
 

@@ -197,9 +197,21 @@ shader_texts! {
         wgsl_source!("common/clip.wgsl"),
         wgsl_source!("rect_instanced.wgsl")
     );
+    /// Instanced rectangle fast-path shader (no per-fragment clip evaluation).
+    RECT_INSTANCED_UNCLIPPED = concat!(
+        wgsl_source!("common/clip_unclipped.wgsl"),
+        wgsl_source!("rect_instanced.wgsl")
+    );
+    /// Strictly-opaque axis-aligned rectangle shader for Early-Z front-to-back pass.
+    RECT_OPAQUE_Z = wgsl_source!("rect_opaque_z.wgsl");
     /// Instanced circle rendering shader.
     CIRCLE_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("circle_instanced.wgsl")
+    );
+    /// Instanced circle fast-path shader (no per-fragment clip evaluation).
+    CIRCLE_INSTANCED_UNCLIPPED = concat!(
+        wgsl_source!("common/clip_unclipped.wgsl"),
         wgsl_source!("circle_instanced.wgsl")
     );
     /// Instanced arc rendering shader.
@@ -245,6 +257,13 @@ shader_texts! {
         wgsl_source!("common/clip.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
+    /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
+    GLYPH_INSTANCED_UNCLIPPED = concat!(
+        wgsl_source!("common/clip_unclipped.wgsl"),
+        wgsl_source!("glyph_instanced.wgsl")
+    );
+    /// Ultra-compact 48-byte axis-aligned glyph shader for Early-Z pass.
+    GLYPH_COMPACT_Z = wgsl_source!("glyph_compact_z.wgsl");
 
     // Single files and composed modules, each compiled by one pipeline.
 

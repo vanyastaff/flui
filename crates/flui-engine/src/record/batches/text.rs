@@ -160,7 +160,7 @@ impl DrawBatcher {
                     DrawRun::Glyph(
                         segment.glyph_batch.len().saturating_sub(1)..segment.glyph_batch.len(),
                     ),
-                    state.clip_chain(),
+                    state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(&mut segment.glyph_scissors, scissor);
             }

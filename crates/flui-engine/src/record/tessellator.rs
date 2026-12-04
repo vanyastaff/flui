@@ -735,7 +735,7 @@ impl Tessellator {
             paint.stroke_width
         );
 
-        let points = vec![p1, p2];
+        let points = [p1, p2];
         let path = Self::create_polyline_path(&points, false);
         let result = if let Some(ref dash) = paint.dash_pattern {
             self.tessellate_dashed_stroke(&path, paint, dash)

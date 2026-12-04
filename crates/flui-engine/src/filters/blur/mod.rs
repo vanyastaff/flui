@@ -210,36 +210,28 @@ fn run_blur_sub_pass(
     // pool — no per-pass allocation; each pass still binds its own buffer.
     let uniform_buffer = uniform_pool.alloc(cast_slice(&[uniform]));
 
-    // Linear-filter sampler: bilinear interpolation + ClampToEdge.
-    // Bilinear is valid for Gaussian; the continuous kernel naturally composes
-    // with bilinear without artefact.  The sampler type must match the texture's
-    // `filterable: true` and the bind-group layout's `SamplerBindingType::Filtering`.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(pass_label),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-
-    // Per-draw bind group via the generated typed helper.  `WgpuBindGroup0::from_bindings`
-    // recreates the layout from the WGSL-derived descriptor, so no shared layout object
-    // needs to be threaded through from the pipeline.
-    let bind_group = blur::WgpuBindGroup0::from_bindings(
-        device,
-        blur::WgpuBindGroup0Entries::new(blur::WgpuBindGroup0EntriesParams {
-            u: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform_buffer,
+                    offset: 0,
+                    size: None,
+                }),
             },
-            src_texture: src_view,
-            src_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+            },
+        ],
+    });
 
     {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -262,7 +254,7 @@ fn run_blur_sub_pass(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

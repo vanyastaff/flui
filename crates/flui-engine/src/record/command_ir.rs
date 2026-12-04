@@ -804,6 +804,12 @@ pub(crate) enum RecordError {
 /// Ownership handoff from mutable recording to immutable replay.
 #[derive(Debug, Clone)]
 pub(crate) struct SealedSegment(DrawSegment);
+
+impl SealedSegment {
+    pub(crate) fn into_inner(self) -> DrawSegment {
+        self.0
+    }
+}
 impl std::ops::Deref for SealedSegment {
     type Target = DrawSegment;
     fn deref(&self) -> &DrawSegment {
@@ -915,6 +921,96 @@ impl DrawSegment {
             crate::record::budget::BudgetVec::with_budget(&self.budget);
         self.glyph_batch.instances = crate::record::budget::BudgetVec::with_budget(&self.budget);
     }
+    /// Clear all 25 arenas while retaining their heap capacities, attaching a
+    /// new frame/sibling budget.
+    pub(crate) fn clear_for_reuse(
+        &mut self,
+        budget: std::sync::Arc<crate::record::budget::RecordingBudget>,
+    ) {
+        self.budget = budget;
+        self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        self.record_error = None;
+        self.current_gradient_stops.reset_with_budget(&self.budget);
+        self.gradient_mesh_vertices.reset_with_budget(&self.budget);
+        self.gradient_mesh_indices.reset_with_budget(&self.budget);
+        self.vertices.reset_with_budget(&self.budget);
+        self.indices.reset_with_budget(&self.budget);
+        self.tess_batches.reset_with_budget(&self.budget);
+        self.glyph_scissors.reset_with_budget(&self.budget);
+        self.rect_scissors.reset_with_budget(&self.budget);
+        self.circle_scissors.reset_with_budget(&self.budget);
+        self.arc_scissors.reset_with_budget(&self.budget);
+        self.shadow_scissors.reset_with_budget(&self.budget);
+        self.linear_gradient_runs.reset_with_budget(&self.budget);
+        self.radial_gradient_runs.reset_with_budget(&self.budget);
+        self.sweep_gradient_runs.reset_with_budget(&self.budget);
+        self.cached_images.reset_with_budget(&self.budget);
+        self.external_images.reset_with_budget(&self.budget);
+        self.runs.reset_with_budget(&self.budget);
+        self.rect_batch.instances.reset_with_budget(&self.budget);
+        self.circle_batch.instances.reset_with_budget(&self.budget);
+        self.arc_batch.instances.reset_with_budget(&self.budget);
+        self.shadow_batch.instances.reset_with_budget(&self.budget);
+        self.linear_gradient_batch
+            .instances
+            .reset_with_budget(&self.budget);
+        self.radial_gradient_batch
+            .instances
+            .reset_with_budget(&self.budget);
+        self.sweep_gradient_batch
+            .instances
+            .reset_with_budget(&self.budget);
+        self.glyph_batch.instances.reset_with_budget(&self.budget);
+    }
+    /// Reset this segment for a fresh frame, keeping both its heap arenas and
+    /// its `Arc<RecordingBudget>` when no other handle shares the budget.
+    pub(crate) fn clear_for_new_frame(&mut self) {
+        // 1 ref in `self.budget` + 25 refs in the 25 `BudgetVec` fields = 26.
+        if std::sync::Arc::strong_count(&self.budget) == 26 && self.budget.error().is_none() {
+            self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            self.record_error = None;
+            self.budget.reset_for_new_frame();
+            self.current_gradient_stops
+                .clear_for_new_frame_same_budget();
+            self.gradient_mesh_vertices
+                .clear_for_new_frame_same_budget();
+            self.gradient_mesh_indices.clear_for_new_frame_same_budget();
+            self.vertices.clear_for_new_frame_same_budget();
+            self.indices.clear_for_new_frame_same_budget();
+            self.tess_batches.clear_for_new_frame_same_budget();
+            self.glyph_scissors.clear_for_new_frame_same_budget();
+            self.rect_scissors.clear_for_new_frame_same_budget();
+            self.circle_scissors.clear_for_new_frame_same_budget();
+            self.arc_scissors.clear_for_new_frame_same_budget();
+            self.shadow_scissors.clear_for_new_frame_same_budget();
+            self.linear_gradient_runs.clear_for_new_frame_same_budget();
+            self.radial_gradient_runs.clear_for_new_frame_same_budget();
+            self.sweep_gradient_runs.clear_for_new_frame_same_budget();
+            self.cached_images.clear_for_new_frame_same_budget();
+            self.external_images.clear_for_new_frame_same_budget();
+            self.runs.clear_for_new_frame_same_budget();
+            self.rect_batch.instances.clear_for_new_frame_same_budget();
+            self.circle_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.arc_batch.instances.clear_for_new_frame_same_budget();
+            self.shadow_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.linear_gradient_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.radial_gradient_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.sweep_gradient_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.glyph_batch.instances.clear_for_new_frame_same_budget();
+        } else {
+            self.clear_for_reuse(crate::record::budget::RecordingBudget::default_frame());
+        }
+    }
     pub(crate) fn rebase_attachment(&mut self, x: f64, y: f64, sx: f64, sy: f64) {
         let [xx, yx, xy, yy, tx, ty] = self.attachment_to_root;
         self.attachment_to_root = [
@@ -1015,7 +1111,7 @@ impl DrawSegment {
         SealedSegment(self)
     }
 
-    pub(crate) fn record_run(&mut self, run: DrawRun, clip: crate::record::clip_chain::ClipChain) {
+    pub(crate) fn record_run(&mut self, run: DrawRun, clip: &crate::record::clip_chain::ClipChain) {
         if self.budget.error().is_some() {
             return;
         }
@@ -1026,7 +1122,7 @@ impl DrawSegment {
         let previous = self
             .runs
             .last_mut()
-            .filter(|previous| previous.clip == clip);
+            .filter(|previous| previous.clip == *clip);
         let merge = match (previous.map(|previous| &mut previous.kind), &run) {
             (Some(Rect(a)), Rect(b))
             | (Some(Circle(a)), Circle(b))
@@ -1047,7 +1143,10 @@ impl DrawSegment {
             _ => false,
         };
         if !merge {
-            self.runs.push(RecordedRun { kind: run, clip });
+            self.runs.push(RecordedRun {
+                kind: run,
+                clip: clip.clone(),
+            });
         }
     }
 
@@ -1081,7 +1180,7 @@ impl DrawSegment {
             });
         if !merged {
             self.tess_batches.push(batch);
-            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
+            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), &chain);
         }
     }
 

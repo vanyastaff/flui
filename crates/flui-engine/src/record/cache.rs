@@ -1106,7 +1106,7 @@ impl DrawSegment {
                 }
                 None => {}
                 Some(kind) if merges => {
-                    self.record_run(kind, ambient.chain.clone());
+                    self.record_run(kind, &ambient.chain);
                     merges = false;
                     after_cull = false;
                 }

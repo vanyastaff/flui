@@ -1172,6 +1172,56 @@ impl ShadowInstance {
     }
 }
 
+/// Ultra-compact 36-byte axis-aligned opaque rectangle for Early-Z pass
+/// (4.44× smaller than `RectInstance`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct CompactOpaqueRectInstance {
+    pub(crate) bounds: [f32; 4],
+    pub(crate) color: [f32; 4],
+    pub(crate) depth_z: f32,
+}
+
+impl CompactOpaqueRectInstance {
+    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            2 => Float32x4,
+            3 => Float32x4,
+            4 => Float32,
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: ATTRIBUTES,
+        }
+    }
+}
+
+/// Ultra-compact 48-byte axis-aligned glyph for Early-Z pass
+/// (3.33× smaller than `GlyphInstance`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct CompactGlyphInstance {
+    pub(crate) dst_rect: [f32; 4],
+    pub(crate) atlas_z: [f32; 4],
+    pub(crate) color: [f32; 4],
+}
+
+impl CompactGlyphInstance {
+    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            2 => Float32x4,
+            3 => Float32x4,
+            4 => Float32x4,
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: ATTRIBUTES,
+        }
+    }
+}
+
 // =============================================================================
 // Generic Instance Batch
 // =============================================================================

@@ -163,30 +163,9 @@ impl GpuReplay {
             .acquire(vp_w, vp_h, surface_format);
         let offscreen_view = offscreen.view();
 
-        // R3: Clear the offscreen target to fully transparent before drawing.
-        // This guarantees that pixels outside the shape are transparent and do
-        // not contribute spurious foreground colour to the advanced-blend pass.
-        {
-            let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("Advanced Shape Offscreen Clear Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: offscreen_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            // Pass dropped immediately — just clearing.
-        }
-
-        // Render the segment into the cleared offscreen texture.
+        // Render the segment into the offscreen texture, owning the initial
+        // transparent clear in its first pass (R3) rather than opening a
+        // separate empty clear-only render pass.
         self.flush_segment(
             segment,
             viewport_size,
@@ -196,7 +175,7 @@ impl GpuReplay {
             resources,
             encoder,
             RenderTarget::sampleable(offscreen_view, offscreen.texture()),
-            wgpu::LoadOp::Load,
+            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         )?;
 
         Ok(offscreen)

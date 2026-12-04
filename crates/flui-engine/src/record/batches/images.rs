@@ -232,7 +232,7 @@ fn append_image(
         DrawRun::CachedImage(
             segment.cached_images.len().saturating_sub(1)..segment.cached_images.len(),
         ),
-        state.clip_chain(),
+        state.clip_chain_ref(),
     );
     segment.recording_result().is_ok()
 }
@@ -711,7 +711,7 @@ impl DrawBatcher {
             DrawRun::ExternalImage(
                 segment.external_images.len().saturating_sub(1)..segment.external_images.len(),
             ),
-            state.clip_chain(),
+            state.clip_chain_ref(),
         );
     }
 }

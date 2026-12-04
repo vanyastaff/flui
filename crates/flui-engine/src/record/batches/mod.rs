@@ -200,7 +200,7 @@ impl DrawBatcher {
                 // unchanged — there is no rebase to compose in.
                 clip: clip_for_isolated,
             });
-            shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain());
+            shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
 
             draw_order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),
@@ -307,7 +307,7 @@ impl DrawBatcher {
             index_count: indices.len() as u32,
             clip: clip_for_isolated,
         });
-        path_segment.record_run(DrawRun::Tess(0..1), state.clip_chain());
+        path_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
 
         draw_order.push(DrawItem::SsaaPath(SsaaPathOp {
             segment: path_segment.seal(),
@@ -348,13 +348,12 @@ impl DrawBatcher {
         self.tessellator.set_max_scale(state.max_scale());
     }
 
-    /// Convert a `Shader` into GPU `GradientStop`s (max 8 stops).
+    /// Convert a `Shader` into GPU `GradientStop`s on the stack (no heap alloc for ≤8 stops).
     ///
     /// Called by `DrawBatcher::dispatch_shader` which lives in the same module.
     pub(crate) fn shader_to_gradient_stops(
         shader: &flui_painting::paint::Shader,
-        budget: &std::sync::Arc<crate::record::budget::RecordingBudget>,
-    ) -> crate::record::budget::BudgetVec<crate::record::effects::GradientStop> {
+    ) -> smallvec::SmallVec<[crate::record::effects::GradientStop; 8]> {
         let (colors, stops) = match shader {
             flui_painting::paint::Shader::LinearGradient { colors, stops, .. }
             | flui_painting::paint::Shader::RadialGradient { colors, stops, .. }
@@ -362,18 +361,18 @@ impl DrawBatcher {
                 (colors.as_slice(), stops.as_deref())
             }
             flui_painting::paint::Shader::Solid { color } => {
-                let mut values = crate::record::budget::BudgetVec::with_budget(budget);
+                let mut values = smallvec::SmallVec::new();
                 values.extend_from_slice(&[
                     crate::record::effects::GradientStop::new(*color, 0.0),
                     crate::record::effects::GradientStop::new(*color, 1.0),
                 ]);
                 return values;
             }
-            _ => return crate::record::budget::BudgetVec::with_budget(budget),
+            _ => return smallvec::SmallVec::new(),
         };
 
         let count = colors.len();
-        let mut values = crate::record::budget::BudgetVec::with_budget(budget);
+        let mut values = smallvec::SmallVec::with_capacity(count);
         values.extend((0..count).map(|i| {
             let even = i as f32 / (count - 1).max(1) as f32;
             // Stop positions are logical f64; the GPU stop is f32.

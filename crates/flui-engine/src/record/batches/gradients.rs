@@ -453,7 +453,7 @@ impl DrawBatcher {
                 segment.linear_gradient_batch.len().saturating_sub(1)
                     ..segment.linear_gradient_batch.len(),
             ),
-            state.clip_chain(),
+            state.clip_chain_ref(),
         );
         DrawSegment::push_gradient_run(
             &mut segment.linear_gradient_runs,
@@ -526,7 +526,7 @@ impl DrawBatcher {
                 segment.radial_gradient_batch.len().saturating_sub(1)
                     ..segment.radial_gradient_batch.len(),
             ),
-            state.clip_chain(),
+            state.clip_chain_ref(),
         );
         DrawSegment::push_gradient_run(
             &mut segment.radial_gradient_runs,
@@ -608,7 +608,7 @@ impl DrawBatcher {
                 segment.sweep_gradient_batch.len().saturating_sub(1)
                     ..segment.sweep_gradient_batch.len(),
             ),
-            state.clip_chain(),
+            state.clip_chain_ref(),
         );
         DrawSegment::push_gradient_run(
             &mut segment.sweep_gradient_runs,
@@ -650,7 +650,7 @@ impl DrawBatcher {
             DrawRun::Shadow(
                 segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
             ),
-            state.clip_chain(),
+            state.clip_chain_ref(),
         );
         DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
     }
@@ -729,7 +729,7 @@ impl DrawBatcher {
                 .record_error(crate::record::command_ir::RecordError::Geometry(error));
             return true;
         }
-        let stops = Self::shader_to_gradient_stops(shader, &segment.budget);
+        let stops = Self::shader_to_gradient_stops(shader);
         if stops.is_empty() {
             return false;
         }

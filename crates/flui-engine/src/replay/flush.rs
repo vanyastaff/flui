@@ -445,7 +445,16 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
     ) -> crate::error::EngineResult<()> {
-        for (lease, instance, scissor, sampling) in &segment.external_images[range] {
+        let draws = &segment.external_images[range];
+        if draws.is_empty() {
+            return Ok(());
+        }
+
+        // First pass: ensure every referenced external texture has a cached
+        // bind group and is enrolled in the current submission epoch, and
+        // pack all instances of this run into one contiguous vertex buffer.
+        self.texture_batch.clear();
+        for (lease, instance, _, sampling) in draws {
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
@@ -503,33 +512,114 @@ impl GpuReplay {
                 .external_bindings
                 .get_mut(&key)
                 .expect("BUG: external binding was inserted");
-            // Every pending submission must own both references; repeated draws
-            // in that same batch need no extra permit allocation or ledger lock.
-            // Exhausted epochs disable the optimization instead of wrapping.
             if epoch.is_none() || captured.last_enrolled_epoch != epoch {
                 resources.retain_external_lease(lease.clone())?;
                 resources.retain_external_binding_charge(&captured.charge)?;
                 captured.last_enrolled_epoch = epoch;
             }
-            let binding = captured.binding.clone();
             let _ = self.texture_batch.add(*instance);
-            self.flush_texture_batch_with_blend(
-                device,
-                queue,
-                pipelines,
-                resources,
-                viewport_size,
-                encoder,
-                view,
-                lease.view(),
-                *scissor,
-                matches!(
-                    lease.descriptor().alpha,
-                    crate::resources::external_textures::ExternalAlpha::Premultiplied
-                ) || instance.filters_straight_as_premultiplied(),
-                Some(&binding),
-            );
         }
+
+        let instance_bytes = self.texture_batch.as_bytes();
+        if instance_bytes.is_empty() {
+            return Ok(());
+        }
+        let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+            device,
+            queue,
+            "External Texture Instance Buffer",
+            instance_bytes,
+        );
+
+        let (vp_w, vp_h) = viewport_size;
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("External Texture Batch Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
+        render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        render_pass.set_index_buffer(
+            self.unit_quad_index_buffer.slice(..),
+            wgpu::IndexFormat::Uint16,
+        );
+
+        let mut active_premul: Option<bool> = None;
+        let mut active_key: Option<(usize, crate::resources::external_textures::ExternalSampling)> =
+            None;
+        let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
+
+        let mut idx = 0usize;
+        while idx < draws.len() {
+            let (lease, instance, scissor, sampling) = &draws[idx];
+            let key = (lease.allocation_key(), *sampling);
+            let premul = matches!(
+                lease.descriptor().alpha,
+                crate::resources::external_textures::ExternalAlpha::Premultiplied
+            ) || instance.filters_straight_as_premultiplied();
+
+            let mut end = idx + 1;
+            while end < draws.len() {
+                let (next_lease, next_inst, next_scissor, next_sampling) = &draws[end];
+                let next_key = (next_lease.allocation_key(), *next_sampling);
+                let next_premul = matches!(
+                    next_lease.descriptor().alpha,
+                    crate::resources::external_textures::ExternalAlpha::Premultiplied
+                ) || next_inst.filters_straight_as_premultiplied();
+                if next_key == key && next_scissor == scissor && next_premul == premul {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let clamped = match *scissor {
+                Some((sx, sy, sw, sh)) => {
+                    clamp_scissor_to_attachment(sx, sy, sw, sh, vp_w, vp_h, self.attachment_origin)
+                }
+                None => Some((0, 0, vp_w, vp_h)),
+            };
+            if let Some(rect) = clamped {
+                if active_premul != Some(premul) {
+                    let pipeline = if premul {
+                        &pipelines.instanced_texture_premul
+                    } else {
+                        &pipelines.instanced_texture
+                    };
+                    render_pass.set_pipeline(pipeline);
+                    active_premul = Some(premul);
+                }
+                if active_key != Some(key) {
+                    let binding = &self
+                        .external_bindings
+                        .get(&key)
+                        .expect("BUG: external binding was inserted")
+                        .binding;
+                    render_pass.set_bind_group(1, binding, &[]);
+                    active_key = Some(key);
+                }
+                if active_scissor != Some(rect) {
+                    render_pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+                    active_scissor = Some(rect);
+                }
+                render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
+            }
+            idx = end;
+        }
+        self.texture_batch.clear();
         Ok(())
     }
 

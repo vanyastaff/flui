@@ -132,48 +132,97 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         );
     }
 
-    // Texel step size in UV for one pixel.
-    let texel_size: vec2<f32> = vec2<f32>(1.0) / u.texture_size;
-
-    // Direction vector: (1, 0) for horizontal (U), (0, 1) for vertical (V).
-    let dir: vec2<f32> = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5);
+    // Direction step in UV for one pixel.
+    let step_uv: vec2<f32> = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5) / u.texture_size;
 
     // Kernel half-radius in taps: ceil(sigma × √3).
     // √3 = 1.7320508 — Impeller's kKernelRadiusPerSigma (sigma.h:24).
     let r: i32 = i32(ceil(u.sigma * 1.7320508));
+    let inv_2sigma2: f32 = -0.5 / (u.sigma * u.sigma);
 
-    // Accumulate weighted colour and running weight sum.
-    // Running-sum normalisation: dividing by `tally` compensates for the
-    // truncated tail (kernel sums to ~0.78 of the Gaussian integral at √3·sigma).
-    var acc: vec4<f32> = vec4<f32>(0.0);
-    var tally: f32 = 0.0;
+    // Centre tap (i = 0, weight = 1.0).
+    let inside_0: bool =
+        in.uv.x >= u.content_rect_uv.x &&
+        in.uv.y >= u.content_rect_uv.y &&
+        in.uv.x <= u.content_rect_uv.z &&
+        in.uv.y <= u.content_rect_uv.w;
+    var acc: vec4<f32> = select(
+        vec4<f32>(0.0),
+        textureSampleLevel(src_texture, src_sampler, in.uv, 0.0),
+        inside_0,
+    );
+    var tally: f32 = 1.0;
 
-    // `r` derives from `u.sigma` alone, so every invocation runs the same
-    // trip count and the sampling inside stays uniform. wgsl-uniformity: uniform
-    for (var i: i32 = -r; i <= r; i++) {
-        let sample_uv: vec2<f32> = in.uv + dir * f32(i) * texel_size;
+    // Symmetric hardware bilinear tap-pairing: each iteration handles two
+    // adjacent offsets (k, k+1) on BOTH sides (+/-) using 1 bilinear fetch per
+    // side whenever both texels lie inside `content_rect_uv`, halving both
+    // texture fetches and `exp()` evaluations across the interior while keeping
+    // exact decal guarding at `content_rect_uv` boundaries.
+    var k: i32 = 1;
+    loop {
+        if k > r {
+            break;
+        }
+        let kf: f32 = f32(k);
+        let w1: f32 = exp(kf * kf * inv_2sigma2);
+        if k + 1 <= r {
+            let k2f: f32 = kf + 1.0;
+            let w2: f32 = exp(k2f * k2f * inv_2sigma2);
+            let w_pair: f32 = w1 + w2;
+            let offset: f32 = (kf * w1 + k2f * w2) / w_pair;
+            let uv_p1: vec2<f32> = in.uv + step_uv * kf;
+            let uv_p2: vec2<f32> = in.uv + step_uv * k2f;
+            let in_p1: bool =
+                uv_p1.x >= u.content_rect_uv.x && uv_p1.y >= u.content_rect_uv.y &&
+                uv_p1.x <= u.content_rect_uv.z && uv_p1.y <= u.content_rect_uv.w;
+            let in_p2: bool =
+                uv_p2.x >= u.content_rect_uv.x && uv_p2.y >= u.content_rect_uv.y &&
+                uv_p2.x <= u.content_rect_uv.z && uv_p2.y <= u.content_rect_uv.w;
+            if in_p1 && in_p2 {
+                acc += textureSampleLevel(src_texture, src_sampler, in.uv + step_uv * offset, 0.0) * w_pair;
+            } else {
+                if in_p1 {
+                    acc += textureSampleLevel(src_texture, src_sampler, uv_p1, 0.0) * w1;
+                }
+                if in_p2 {
+                    acc += textureSampleLevel(src_texture, src_sampler, uv_p2, 0.0) * w2;
+                }
+            }
 
-        // Decal guard: samples outside content_rect_uv → vec4(0.0).
-        // H pass: content_rect_uv = actual content bounds in UV.
-        // V pass: content_rect_uv = [0,1] (texture-edge decal — reads the H halo).
-        let inside: bool =
-            sample_uv.x >= u.content_rect_uv.x &&
-            sample_uv.y >= u.content_rect_uv.y &&
-            sample_uv.x <= u.content_rect_uv.z &&
-            sample_uv.y <= u.content_rect_uv.w;
-
-        let texel: vec4<f32> = select(
-            vec4<f32>(0.0),
-            textureSample(src_texture, src_sampler, sample_uv),
-            inside,
-        );
-
-        // Gaussian weight: exp(-0.5 * i² / σ²).
-        // WGSL: no method syntax — use free function `exp()`.
-        let weight: f32 = exp(-0.5 * f32(i) * f32(i) / (u.sigma * u.sigma));
-
-        acc   += texel * weight;
-        tally += weight;
+            let uv_n1: vec2<f32> = in.uv - step_uv * kf;
+            let uv_n2: vec2<f32> = in.uv - step_uv * k2f;
+            let in_n1: bool =
+                uv_n1.x >= u.content_rect_uv.x && uv_n1.y >= u.content_rect_uv.y &&
+                uv_n1.x <= u.content_rect_uv.z && uv_n1.y <= u.content_rect_uv.w;
+            let in_n2: bool =
+                uv_n2.x >= u.content_rect_uv.x && uv_n2.y >= u.content_rect_uv.y &&
+                uv_n2.x <= u.content_rect_uv.z && uv_n2.y <= u.content_rect_uv.w;
+            if in_n1 && in_n2 {
+                acc += textureSampleLevel(src_texture, src_sampler, in.uv - step_uv * offset, 0.0) * w_pair;
+            } else {
+                if in_n1 {
+                    acc += textureSampleLevel(src_texture, src_sampler, uv_n1, 0.0) * w1;
+                }
+                if in_n2 {
+                    acc += textureSampleLevel(src_texture, src_sampler, uv_n2, 0.0) * w2;
+                }
+            }
+            tally += 2.0 * w_pair;
+            k += 2;
+        } else {
+            let uv_p: vec2<f32> = in.uv + step_uv * kf;
+            if uv_p.x >= u.content_rect_uv.x && uv_p.y >= u.content_rect_uv.y &&
+               uv_p.x <= u.content_rect_uv.z && uv_p.y <= u.content_rect_uv.w {
+                acc += textureSampleLevel(src_texture, src_sampler, uv_p, 0.0) * w1;
+            }
+            let uv_n: vec2<f32> = in.uv - step_uv * kf;
+            if uv_n.x >= u.content_rect_uv.x && uv_n.y >= u.content_rect_uv.y &&
+               uv_n.x <= u.content_rect_uv.z && uv_n.y <= u.content_rect_uv.w {
+                acc += textureSampleLevel(src_texture, src_sampler, uv_n, 0.0) * w1;
+            }
+            tally += 2.0 * w1;
+            k += 1;
+        }
     }
 
     // Renormalise: divide accumulated colour by sum of weights.

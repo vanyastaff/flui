@@ -167,6 +167,10 @@ impl GpuStateStack {
         self.current_clip_chain.clone()
     }
 
+    pub(crate) fn clip_chain_ref(&self) -> &crate::record::clip_chain::ClipChain {
+        &self.current_clip_chain
+    }
+
     /// Whether a clip was installed since the last call, which clears it.
     pub(crate) fn take_clip_opened(&mut self) -> bool {
         std::mem::take(&mut self.clip_opened)

@@ -137,7 +137,7 @@ fn vs_main(
     let clip_x = ((device_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((device_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0; // flip Y
 
-    out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.position = vec4<f32>(clip_x, clip_y, instance.transform_translate.z, 1.0);
     out.color = instance.color;
     // UV carries the EXPANDED normalized coordinate so that the fragment's
     // `(uv - 0.5) * rect_size` recovers the TRUE centered local position even on

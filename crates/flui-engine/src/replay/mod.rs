@@ -96,9 +96,20 @@ pub(super) struct GpuReplay {
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
     dummy_mask_view: wgpu::TextureView,
-    // Only reused within one submit. Uniform buffers remain immutable even
-    // when offscreen attachments change the viewport or its root-space origin.
+    // Reused across frames when `(uniform_size, attachment_origin)` matches;
+    // prepared costs are still enrolled once per frame.
     unclipped_binding: Option<UnclippedBinding>,
+    /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
+    /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
+    gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
+    gradient_stop_cursor: usize,
+    gradient_stop_scratch: Vec<u8>,
+    /// Cached `Depth32Float` attachment for Painter's-Order Early-Z passes
+    /// (`StoreOp::Discard` keeps it tile-local on TBDR GPUs).
+    pub(super) depth_texture: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
+    /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
+    pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
+    pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops; a request reuses any whose
     // crop contains its own.
@@ -264,6 +275,12 @@ impl GpuReplay {
             viewport_bind_group,
             dummy_mask_view,
             unclipped_binding: None,
+            gradient_stop_pool: Vec::new(),
+            gradient_stop_cursor: 0,
+            gradient_stop_scratch: Vec::new(),
+            depth_texture: None,
+            z_opaque_rects: Vec::new(),
+            z_glyphs: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
@@ -295,9 +312,9 @@ impl GpuReplay {
     }
 
     pub(super) fn finish_external_frame(&mut self) {
-        self.external_bindings = rustc_hash::FxHashMap::default();
-        self.unclipped_binding = None;
-        self.clip_bindings = rustc_hash::FxHashMap::default();
+        self.external_bindings.clear();
+        self.clip_bindings.clear();
+        self.gradient_stop_cursor = 0;
     }
 
     /// Update CPU target state; bindings already encoded remain immutable.
@@ -368,7 +385,8 @@ impl GpuReplay {
     )]
     pub(super) fn submit(
         &mut self,
-        items: Vec<DrawItem>,
+        items: &mut Vec<DrawItem>,
+        recycled_segments: &mut Vec<crate::record::command_ir::DrawSegment>,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -379,9 +397,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
     ) -> EngineResult<()> {
-        // A new encoder must enroll its own completion-owned prepared costs.
-        self.unclipped_binding = None;
-        self.clip_bindings = rustc_hash::FxHashMap::default();
+        self.clip_bindings.clear();
         self.prepare_viewport_binding(device, pipelines, resources)?;
         // Recording is complete, so the atlas' pages are final for this
         // submit; every segment flushed below binds them.
@@ -389,7 +405,7 @@ impl GpuReplay {
         // Grouped backdrops share captures within this attachment only.
         let mut snapshots = crate::painter::BackdropSnapshots::default();
         // Item insertion order determines compositing order, independently of match arm order.
-        for item in items {
+        for item in items.drain(..) {
             match item {
                 DrawItem::Backdrop(op) => self.replay_backdrop(
                     op,
@@ -415,6 +431,9 @@ impl GpuReplay {
                         target,
                         wgpu::LoadOp::Load,
                     )?;
+                    if recycled_segments.len() < 4 {
+                        recycled_segments.push(seg.into_inner());
+                    }
                 }
                 DrawItem::OpacityLayer(layer) => {
                     self.flush_opacity_layer(

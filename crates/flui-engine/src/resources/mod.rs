@@ -114,7 +114,7 @@ impl GpuResources {
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
         let texture_cache = TextureCache::new(device.clone(), queue);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
-        let layer_texture_pool = TexturePool::with_capacity(device, 4);
+        let layer_texture_pool = TexturePool::with_capacity(device, 16);
 
         Self {
             domain,
