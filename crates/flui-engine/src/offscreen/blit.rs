@@ -83,7 +83,7 @@ impl OffscreenRenderer {
     fn get_or_create_blit_pipeline(
         &mut self,
         surface_format: wgpu::TextureFormat,
-    ) -> &BlitPipeline {
+    ) -> &mut BlitPipeline {
         if !self.blit_pipelines.contains_key(&surface_format) {
             tracing::debug!("Creating intermediate-blit pipeline");
 
@@ -230,11 +230,12 @@ impl OffscreenRenderer {
                     bind_group_layout: Arc::new(bind_group_layout),
                     sampler: Arc::new(sampler),
                     vertex_buffer: Arc::new(vertex_buffer),
+                    cached_bind_groups: [None, None],
                 },
             );
         }
         self.blit_pipelines
-            .get(&surface_format)
+            .get_mut(&surface_format)
             .expect("BUG: the pipeline of this format was inserted above")
     }
 
@@ -296,36 +297,39 @@ impl OffscreenRenderer {
             objects: 1,
             ..PreparedCost::default()
         })?;
-        // Clone all Arc handles out so the `&mut self` borrow ends before we
-        // use `self.device` below (wgpu handle types are not
-        // `Clone`; Arc makes this borrow-check-safe without unsafe).
-        // The sampler and vertex buffer are frame-invariant and were cached in
-        // `get_or_create_blit_pipeline` — no per-frame GPU allocation needed.
+        let device = Arc::clone(&self.device);
         let blit = self.get_or_create_blit_pipeline(surface_format);
         let pipeline = Arc::clone(&blit.pipeline);
-        let bind_group_layout = Arc::clone(&blit.bind_group_layout);
-        let sampler = Arc::clone(&blit.sampler);
         let vertex_buffer = Arc::clone(&blit.vertex_buffer);
 
-        // Only the bind group is per-frame: it references the intermediate view,
-        // which is different for every frame (the pooled texture changes).
-        let intermediate_view =
-            intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Blit Bind Group"),
-            layout: &bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&intermediate_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
+        let bind_group = if let Some((_, bg)) = blit
+            .cached_bind_groups
+            .iter()
+            .flatten()
+            .find(|(tex, _)| tex == intermediate_texture)
+        {
+            bg.clone()
+        } else {
+            let intermediate_view =
+                intermediate_texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Blit Bind Group"),
+                layout: &blit.bind_group_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&intermediate_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&blit.sampler),
+                    },
+                ],
+            });
+            blit.cached_bind_groups.swap(0, 1);
+            blit.cached_bind_groups[0] = Some((intermediate_texture.clone(), bg.clone()));
+            bg
+        };
 
         {
             let mut blit_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
