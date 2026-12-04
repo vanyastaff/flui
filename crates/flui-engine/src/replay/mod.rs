@@ -115,6 +115,9 @@ pub(super) struct GpuReplay {
     // clip can hold masks over different crops; a request reuses any whose
     // crop contains its own.
     clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
+    /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
+    /// so no subsequent clip mask in the same frame can overwrite them.
+    frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
     clip_mask_pipeline: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
     /// Shared unit-quad vertex buffer (0,0 to 1,1) reused by all instanced
@@ -284,6 +287,7 @@ impl GpuReplay {
             z_glyphs: Vec::new(),
             z_linear_gradients: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
+            frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
             attachment_origin: (0, 0),
@@ -316,6 +320,7 @@ impl GpuReplay {
     pub(super) fn finish_external_frame(&mut self) {
         self.external_bindings.clear();
         self.clip_bindings.clear();
+        self.frame_clip_masks.clear();
         self.gradient_stop_cursor = 0;
     }
 

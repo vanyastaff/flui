@@ -4,9 +4,8 @@
 use crate::{
     device::domain::PreparedCost,
     error::{EngineError, EngineResult, GeometryError},
-    resources::GpuResources,
+    resources::{GpuResources, texture_pool::PooledTexture},
 };
-use wgpu::util::DeviceExt;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -340,9 +339,9 @@ pub(crate) fn uniform_interior(nodes: &[MaskNode], mapping: &MaskMapping) -> Opt
 }
 
 pub(crate) struct PreparedClipMask {
-    // Not pooled: encoded wgpu commands retain the immutable allocation.
-    _texture: wgpu::Texture,
-    pub(crate) view: wgpu::TextureView,
+    /// Held by `GpuReplay::frame_clip_masks` until `finish_external_frame`,
+    /// so encoded wgpu commands never alias a recycled mask within a frame.
+    pub(crate) texture: PooledTexture,
     pub(crate) origin: (i32, i32),
 }
 
@@ -735,35 +734,22 @@ impl ClipMaskPipeline {
             })?;
             self.pipelines[kind as usize] = Some(self.create_pipeline(device, kind));
         }
-        let mut padded_nodes = [0_u8; 7168];
-        let mut padded_edges = [0_u8; 8192];
         let node_bytes = bytemuck::cast_slice(nodes);
         let edge_bytes = bytemuck::cast_slice(edges);
-        padded_nodes[..node_bytes.len()].copy_from_slice(node_bytes);
-        padded_edges[..edge_bytes.len()].copy_from_slice(edge_bytes);
-        // Every allocation below follows admission; no pooled mask can be overwritten.
-        let buffer = |label, contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
-        let nodes_buffer = buffer(
-            "Immutable Clip Nodes",
-            &padded_nodes,
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let edges_buffer = buffer(
-            "Immutable Clip Edges",
-            &padded_edges,
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let uniform = buffer(
-            "Clip Mask Mapping",
-            bytemuck::bytes_of(&mapping),
-            wgpu::BufferUsages::UNIFORM,
-        );
+        // Every allocation below follows admission; pooled uniform buffers are
+        // never recycled until `UniformPool::reset_frame` after submit.
+        let nodes_buffer = resources
+            .uniform_pool_mut()
+            .alloc_padded(node_bytes, 7168)
+            .clone();
+        let edges_buffer = resources
+            .uniform_pool_mut()
+            .alloc_padded(edge_bytes, 8192)
+            .clone();
+        let uniform = resources
+            .uniform_pool_mut()
+            .alloc(bytemuck::bytes_of(&mapping))
+            .clone();
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Clip Mask Tape"),
             layout: &self.layout,
@@ -782,26 +768,16 @@ impl ClipMaskPipeline {
                 },
             ],
         });
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Immutable Clip Coverage"),
-            size: wgpu::Extent3d {
-                width: extent.0,
-                height: extent.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture = resources.layer_texture_pool_mut().acquire(
+            extent.0,
+            extent.1,
+            wgpu::TextureFormat::R8Unorm,
+        );
         {
             let mut pass = encoder.begin_clip_mask_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Clip Boolean Membership Resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: texture.view(),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -823,8 +799,7 @@ impl ClipMaskPipeline {
             pass.draw(0..3, 0..1);
         }
         Ok(PreparedClipMask {
-            _texture: texture,
-            view,
+            texture,
             origin: (origin[0], origin[1]),
         })
     }

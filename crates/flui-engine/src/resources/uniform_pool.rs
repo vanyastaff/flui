@@ -77,7 +77,15 @@ impl UniformPool {
     /// returned borrow ends once the bind group is built, freeing the pool for
     /// the next `alloc`.
     pub(crate) fn alloc(&mut self, data: &[u8]) -> &wgpu::Buffer {
-        let size = data.len() as u64;
+        self.alloc_padded(data, data.len() as u64)
+    }
+
+    /// Like [`Self::alloc`], but allocates a buffer of `total_size` bytes and
+    /// writes only `data` at offset 0. Avoids zero-initializing tail padding
+    /// when shaders bound their reads by an explicit element count.
+    pub(crate) fn alloc_padded(&mut self, data: &[u8], total_size: u64) -> &wgpu::Buffer {
+        debug_assert!(data.len() as u64 <= total_size);
+        let size = total_size;
         // Split the borrow into disjoint fields: `device`/`total_created` are held
         // while `buckets` is borrowed mutably by `entry`. Buckets are keyed by
         // exact size, so different filter types that share a size (blur+mode at
@@ -101,7 +109,9 @@ impl UniformPool {
 
         let index = bucket.next;
         bucket.next += 1;
-        self.queue.write_buffer(&bucket.buffers[index], 0, data);
+        if !data.is_empty() {
+            self.queue.write_buffer(&bucket.buffers[index], 0, data);
+        }
         &bucket.buffers[index]
     }
 
