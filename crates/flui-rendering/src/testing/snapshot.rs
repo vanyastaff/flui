@@ -187,7 +187,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         } => DrawCommandSummary {
             line: format!(
                 "ClipRRect rrect={} op={} clip={}",
-                fmt_rrect(rrect),
+                fmt_rrect(cmd.payload(*rrect)),
                 fmt_clip_op(*clip_op),
                 fmt_clip(*clip_behavior),
             ),
@@ -201,7 +201,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         } => DrawCommandSummary {
             line: format!(
                 "ClipRSuperellipse rect={} op={} clip={}",
-                fmt_rect(rsuperellipse.outer_rect()),
+                fmt_rect(cmd.payload(*rsuperellipse).outer_rect()),
                 fmt_clip_op(*clip_op),
                 fmt_clip(*clip_behavior),
             ),
@@ -243,7 +243,7 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
         DrawOp::RRect { rrect, paint } => DrawCommandSummary {
             line: format!(
                 "DrawRRect rrect={} {}",
-                fmt_rrect(rrect),
+                fmt_rrect(cmd.payload(*rrect)),
                 summarize_paint(paint),
             ),
         },
@@ -320,12 +320,10 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
-        DrawOp::Vertices {
-            vertices, paint, ..
-        } => DrawCommandSummary {
+        DrawOp::Vertices { mesh, paint } => DrawCommandSummary {
             line: format!(
                 "DrawVertices verts={} {}",
-                vertices.len(),
+                cmd.payload(*mesh).vertices.len(),
                 summarize_paint(paint),
             ),
         },
@@ -387,22 +385,25 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             line: format!("DrawImageRepeat dst={}", fmt_rect(*dst)),
         },
 
-        DrawOp::ImageNineSlice { dst, .. } => DrawCommandSummary {
-            line: format!("DrawImageNineSlice dst={}", fmt_rect(*dst)),
+        DrawOp::ImageNineSlice { placement, .. } => DrawCommandSummary {
+            line: format!(
+                "DrawImageNineSlice dst={}",
+                fmt_rect(cmd.payload(*placement).dst)
+            ),
         },
 
         DrawOp::ImageFiltered { dst, .. } => DrawCommandSummary {
             line: format!("DrawImageFiltered dst={}", fmt_rect(*dst)),
         },
 
-        DrawOp::Texture { dst, .. } => DrawCommandSummary {
-            line: format!("DrawTexture dst={}", fmt_rect(*dst)),
+        DrawOp::Texture { placement, .. } => DrawCommandSummary {
+            line: format!("DrawTexture dst={}", fmt_rect(cmd.payload(*placement).dst)),
         },
 
         DrawOp::Atlas {
-            image: _, sprites, ..
+            image: _, atlas, ..
         } => DrawCommandSummary {
-            line: format!("DrawAtlas sprites={}", sprites.len()),
+            line: format!("DrawAtlas sprites={}", cmd.payload(*atlas).sprites.len()),
         },
 
         // ── Effects ──────────────────────────────────────────────────────────

@@ -15,10 +15,13 @@ use crate::{
 };
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
-use super::payload::{self, ImageRegionPlacement, NestedRRects, Payload, PayloadId, StoredPayload};
+use super::payload::{
+    self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
+};
 use super::{BlurSigma, ShapedParagraph};
 use super::{ColorFilter, ImageRepeat};
-use crate::display_list::{BlendMode, Clip, ClipOp, FilterQuality, Paint, PointMode, TextureId};
+use crate::display_list::{BlendMode, Clip, ClipOp, Paint, PointMode, TextureId};
 
 /// One recorded paint operation as a [`DisplayList`](super::DisplayList)
 /// yields it: the transform it was recorded under and the operation.
@@ -177,7 +180,7 @@ pub enum DrawOp {
     /// Clip to a rounded rectangle.
     ClipRRect {
         /// Rounded rectangle to clip to.
-        rrect: RRect,
+        rrect: PayloadId<RRect>,
         /// Set operation (Intersect or Difference).
         clip_op: ClipOp,
         /// Anti-aliasing behavior.
@@ -198,7 +201,7 @@ pub enum DrawOp {
     /// squircle, so it clips more, not less.
     ClipRSuperellipse {
         /// Rounded superellipse to clip to.
-        rsuperellipse: RSuperellipse,
+        rsuperellipse: PayloadId<RSuperellipse>,
         /// Set operation (Intersect or Difference).
         clip_op: ClipOp,
         /// Anti-aliasing behavior.
@@ -237,7 +240,7 @@ pub enum DrawOp {
     /// Draw a rounded rectangle.
     RRect {
         /// Rounded rectangle to draw.
-        rrect: RRect,
+        rrect: PayloadId<RRect>,
         /// Paint style.
         paint: Arc<Paint>,
     },
@@ -341,10 +344,8 @@ pub enum DrawOp {
     ImageNineSlice {
         /// Image to draw.
         image: Image,
-        /// Center slice rectangle within the image (in image coords).
-        center_slice: Rect<f64>,
-        /// Destination rectangle.
-        dst: Rect<f64>,
+        /// Center slice and destination rectangle.
+        placement: PayloadId<ImageNineSlicePlacement>,
         /// Optional paint (for tinting, opacity, etc.).
         paint: Option<Arc<Paint>>,
     },
@@ -366,14 +367,8 @@ pub enum DrawOp {
     Texture {
         /// GPU texture identifier.
         texture_id: TextureId,
-        /// Destination rectangle.
-        dst: Rect<f64>,
-        /// Source rectangle within the texture (None = entire texture).
-        src: Option<Rect<f64>>,
-        /// Filter quality for texture sampling.
-        filter_quality: FilterQuality,
-        /// Opacity (0.0 = transparent, 1.0 = opaque).
-        opacity: f64,
+        /// Destination, optional source, filter quality and opacity.
+        placement: PayloadId<TexturePlacement>,
     },
 
     // === Effects ===
@@ -425,14 +420,8 @@ pub enum DrawOp {
     /// Draw custom vertices with optional colors and texture
     /// coordinates.
     Vertices {
-        /// Vertex positions.
-        vertices: Vec<Point<f64>>,
-        /// Optional vertex colors (must match vertices length).
-        colors: Option<Vec<Color>>,
-        /// Optional texture coordinates (must match vertices length).
-        tex_coords: Option<Vec<Point<f64>>>,
-        /// Triangle indices (groups of 3).
-        indices: Vec<u16>,
+        /// Vertex positions, optional colors/tex-coords, and triangle indices.
+        mesh: PayloadId<VertexMesh>,
         /// Paint style.
         paint: Arc<Paint>,
     },
@@ -455,14 +444,8 @@ pub enum DrawOp {
     Atlas {
         /// Source image (atlas texture).
         image: Image,
-        /// Source rectangles in atlas (sprite locations).
-        sprites: Vec<Rect<f64>>,
-        /// Destination transforms for each sprite.
-        transforms: Vec<Matrix4>,
-        /// Optional colors to blend with each sprite.
-        colors: Option<Vec<Color>>,
-        /// Blend mode.
-        blend_mode: BlendMode,
+        /// Sprites, transforms, optional colors and blend mode.
+        atlas: PayloadId<SpriteAtlas>,
         /// Optional paint for additional effects.
         paint: Option<Arc<Paint>>,
     },
@@ -511,29 +494,28 @@ impl DrawOp {
             Self::ClipPath { path, .. } | Self::Path { path, .. } | Self::Shadow { path, .. } => {
                 Some(path.index())
             }
+            Self::ClipRRect { rrect, .. } | Self::RRect { rrect, .. } => Some(rrect.index()),
+            Self::ClipRSuperellipse { rsuperellipse, .. } => Some(rsuperellipse.index()),
             Self::ImageRegion { region, .. } => Some(region.index()),
+            Self::ImageNineSlice { placement, .. } => Some(placement.index()),
+            Self::Texture { placement, .. } => Some(placement.index()),
+            Self::Vertices { mesh, .. } => Some(mesh.index()),
+            Self::Atlas { atlas, .. } => Some(atlas.index()),
             Self::ImageFiltered { filter, .. } => Some(filter.index()),
             Self::DRRect { rrects, .. } => Some(rrects.index()),
             Self::ClipRect { .. }
-            | Self::ClipRRect { .. }
-            | Self::ClipRSuperellipse { .. }
             | Self::Line { .. }
             | Self::Rect { .. }
-            | Self::RRect { .. }
             | Self::Circle { .. }
             | Self::Oval { .. }
             | Self::Paragraph { .. }
             | Self::ParagraphShadow { .. }
             | Self::Image { .. }
             | Self::ImageRepeat { .. }
-            | Self::ImageNineSlice { .. }
-            | Self::Texture { .. }
             | Self::Arc { .. }
             | Self::Points { .. }
-            | Self::Vertices { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
-            | Self::Atlas { .. }
             | Self::SaveLayer { .. }
             | Self::RestoreLayer
             | Self::Save
@@ -548,29 +530,36 @@ impl DrawOp {
             Self::ClipPath { path, .. } | Self::Path { path, .. } | Self::Shadow { path, .. } => {
                 *path = PayloadId::at(map(path.index()));
             }
+            Self::ClipRRect { rrect, .. } | Self::RRect { rrect, .. } => {
+                *rrect = PayloadId::at(map(rrect.index()));
+            }
+            Self::ClipRSuperellipse { rsuperellipse, .. } => {
+                *rsuperellipse = PayloadId::at(map(rsuperellipse.index()));
+            }
             Self::ImageRegion { region, .. } => *region = PayloadId::at(map(region.index())),
+            Self::ImageNineSlice { placement, .. } => {
+                *placement = PayloadId::at(map(placement.index()));
+            }
+            Self::Texture { placement, .. } => {
+                *placement = PayloadId::at(map(placement.index()));
+            }
+            Self::Vertices { mesh, .. } => *mesh = PayloadId::at(map(mesh.index())),
+            Self::Atlas { atlas, .. } => *atlas = PayloadId::at(map(atlas.index())),
             Self::ImageFiltered { filter, .. } => *filter = PayloadId::at(map(filter.index())),
             Self::DRRect { rrects, .. } => *rrects = PayloadId::at(map(rrects.index())),
             Self::ClipRect { .. }
-            | Self::ClipRRect { .. }
-            | Self::ClipRSuperellipse { .. }
             | Self::Line { .. }
             | Self::Rect { .. }
-            | Self::RRect { .. }
             | Self::Circle { .. }
             | Self::Oval { .. }
             | Self::Paragraph { .. }
             | Self::ParagraphShadow { .. }
             | Self::Image { .. }
             | Self::ImageRepeat { .. }
-            | Self::ImageNineSlice { .. }
-            | Self::Texture { .. }
             | Self::Arc { .. }
             | Self::Points { .. }
-            | Self::Vertices { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
-            | Self::Atlas { .. }
             | Self::SaveLayer { .. }
             | Self::RestoreLayer
             | Self::Save

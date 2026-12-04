@@ -608,7 +608,7 @@ impl Walk<'_> {
                     current.clip = current.clip.narrowed(&region, *clip_op);
                 }
                 DrawOp::ClipRRect { rrect, clip_op, .. } => {
-                    let region = Region::of_rrect(&transform, rrect);
+                    let region = Region::of_rrect(&transform, command.payload(*rrect));
                     current.clip = current.clip.narrowed(&region, *clip_op);
                 }
                 DrawOp::ClipRSuperellipse {
@@ -616,7 +616,8 @@ impl Walk<'_> {
                     clip_op,
                     ..
                 } => {
-                    let region = Region::of_bounds(&transform, rsuperellipse.outer_rect());
+                    let region =
+                        Region::of_bounds(&transform, command.payload(*rsuperellipse).outer_rect());
                     current.clip = current.clip.narrowed(&region, *clip_op);
                 }
                 DrawOp::ClipPath { path, clip_op, .. } => {
@@ -656,7 +657,7 @@ impl Walk<'_> {
                 }
                 DrawOp::RRect { rrect, paint } => {
                     self.fill(
-                        Region::of_rrect(&transform, rrect),
+                        Region::of_rrect(&transform, command.payload(*rrect)),
                         paint,
                         stroke(paint),
                         &current,
@@ -718,9 +719,15 @@ impl Walk<'_> {
                 }
                 DrawOp::Image { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
-                | DrawOp::ImageNineSlice { dst, .. }
-                | DrawOp::ImageFiltered { dst, .. }
-                | DrawOp::Texture { dst, .. } => {
+                | DrawOp::ImageFiltered { dst, .. } => {
+                    self.paint_other(Some(transform.transform_rect(dst)), &current);
+                }
+                DrawOp::ImageNineSlice { placement, .. } => {
+                    let dst = &command.payload(*placement).dst;
+                    self.paint_other(Some(transform.transform_rect(dst)), &current);
+                }
+                DrawOp::Texture { placement, .. } => {
+                    let dst = &command.payload(*placement).dst;
                     self.paint_other(Some(transform.transform_rect(dst)), &current);
                 }
                 DrawOp::Points { points, paint, .. } => {
@@ -734,8 +741,10 @@ impl Walk<'_> {
                         self.paint_other(Some(transform.transform_rect(&local)), &current);
                     }
                 }
-                DrawOp::Vertices { vertices, .. } => {
-                    let local = vertices
+                DrawOp::Vertices { mesh, .. } => {
+                    let local = command
+                        .payload(*mesh)
+                        .vertices
                         .iter()
                         .map(|point| Rect::from_points(*point, *point))
                         .reduce(|all, point| all.union(&point));

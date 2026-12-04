@@ -32,7 +32,10 @@ pub(crate) use finite::{matrix_finite, paint_finite};
 pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun};
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 use payload::StoredPayload;
-pub use payload::{ImageRegionPlacement, NestedRRects, Payload, PayloadId};
+pub use payload::{
+    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId, SpriteAtlas,
+    TexturePlacement, VertexMesh,
+};
 // The paint vocabulary the commands carry; defined in `crate::paint`.
 pub(crate) use crate::paint::{
     BlendMode, Clip, ClipOp, ColorFilter, FilterQuality, ImageRepeat, Paint, PointMode, TextureId,
@@ -76,8 +79,8 @@ const IDENTITY: &Matrix4 = &Matrix4::IDENTITY;
 // A stored command is its op and one word for its transform, and an op that
 // carries a payload larger than the others holds its id (ADR-0333).
 const _: () = assert!(size_of::<TransformId>() == size_of::<usize>());
-const _: () = assert!(size_of::<DrawOp>() <= 112);
-const _: () = assert!(size_of::<RecordedOp>() <= 120);
+const _: () = assert!(size_of::<DrawOp>() <= 64);
+const _: () = assert!(size_of::<RecordedOp>() <= 72);
 
 /// A recorded sequence of drawing commands.
 ///

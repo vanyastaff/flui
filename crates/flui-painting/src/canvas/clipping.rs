@@ -46,7 +46,10 @@ impl Canvas {
 
     /// Clips to a rounded rectangle with an explicit operation and behaviour.
     pub fn clip_rrect_with(&mut self, rrect: RRect, clip_op: ClipOp, clip_behavior: Clip) {
-        self.push_clip(clip_behavior, || DrawOp::ClipRRect {
+        if clip_behavior == Clip::None {
+            return;
+        }
+        self.record_with(rrect, |rrect| DrawOp::ClipRRect {
             rrect,
             clip_op,
             clip_behavior,
@@ -61,7 +64,10 @@ impl Canvas {
         clip_op: ClipOp,
         clip_behavior: Clip,
     ) {
-        self.push_clip(clip_behavior, || DrawOp::ClipRSuperellipse {
+        if clip_behavior == Clip::None {
+            return;
+        }
+        self.record_with(rsuperellipse, |rsuperellipse| DrawOp::ClipRSuperellipse {
             rsuperellipse,
             clip_op,
             clip_behavior,

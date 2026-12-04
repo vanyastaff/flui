@@ -40,7 +40,7 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
             renderer.render_rect(*rect, paint, transform);
         }
         DrawOp::RRect { rrect, paint } => {
-            renderer.render_rrect(*rrect, paint, transform);
+            renderer.render_rrect(*command.payload(*rrect), paint, transform);
         }
         DrawOp::Circle {
             center,
@@ -95,17 +95,15 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
         }
         DrawOp::Texture {
             texture_id,
-            dst,
-            src,
-            filter_quality,
-            opacity,
+            placement,
         } => {
+            let placement = command.payload(*placement);
             renderer.render_texture(
                 *texture_id,
-                *dst,
-                *src,
-                *filter_quality,
-                *opacity as f32,
+                placement.dst,
+                placement.src,
+                placement.filter_quality,
+                placement.opacity as f32,
                 transform,
             );
         }
@@ -143,18 +141,13 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
         } => {
             renderer.render_points(*mode, points, paint, transform);
         }
-        DrawOp::Vertices {
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        } => {
+        DrawOp::Vertices { mesh, paint } => {
+            let mesh = command.payload(*mesh);
             renderer.render_vertices(
-                vertices,
-                colors.as_deref(),
-                tex_coords.as_deref(),
-                indices,
+                &mesh.vertices,
+                mesh.colors.as_deref(),
+                mesh.tex_coords.as_deref(),
+                &mesh.indices,
                 paint,
                 transform,
             );
@@ -167,18 +160,16 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
         }
         DrawOp::Atlas {
             image,
-            sprites,
-            transforms,
-            colors,
-            blend_mode,
+            atlas,
             paint,
         } => {
+            let atlas = command.payload(*atlas);
             renderer.render_atlas(
                 image,
-                sprites,
-                transforms,
-                colors.as_deref(),
-                *blend_mode,
+                &atlas.sprites,
+                &atlas.transforms,
+                atlas.colors.as_deref(),
+                atlas.blend_mode,
                 paint.as_deref(),
                 transform,
             );
@@ -197,14 +188,24 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
             clip_op,
             clip_behavior,
         } => {
-            renderer.clip_rrect(*rrect, *clip_op, *clip_behavior, transform);
+            renderer.clip_rrect(
+                *command.payload(*rrect),
+                *clip_op,
+                *clip_behavior,
+                transform,
+            );
         }
         DrawOp::ClipRSuperellipse {
             rsuperellipse,
             clip_op,
             clip_behavior,
         } => {
-            renderer.clip_rsuperellipse(*rsuperellipse, *clip_op, *clip_behavior, transform);
+            renderer.clip_rsuperellipse(
+                *command.payload(*rsuperellipse),
+                *clip_op,
+                *clip_behavior,
+                transform,
+            );
         }
         DrawOp::ClipPath {
             path,
@@ -224,14 +225,14 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
         }
         DrawOp::ImageNineSlice {
             image,
-            center_slice,
-            dst,
+            placement,
             paint,
         } => {
+            let slice = command.payload(*placement);
             renderer.render_image_nine_slice(
                 image,
-                *center_slice,
-                *dst,
+                slice.center_slice,
+                slice.dst,
                 paint.as_deref(),
                 transform,
             );

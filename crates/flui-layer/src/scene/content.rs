@@ -143,7 +143,7 @@ impl Chunk {
             {
                 self.textures.push(*texture_id);
             }
-            destination |= reads_destination(command.op);
+            destination |= reads_destination(command);
         }
         self.reads_destination = destination;
     }
@@ -1175,9 +1175,9 @@ impl ContentBuilder {
 
 /// Whether `op` blends with what is under it by a mode that reads the
 /// destination beyond the source's own coverage (ADR-0304 §6).
-fn reads_destination(op: &DrawOp) -> bool {
+fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
     let paint = |paint: &Paint| paint.blend_mode.is_advanced();
-    match op {
+    match command.op {
         DrawOp::Line { paint: p, .. }
         | DrawOp::Rect { paint: p, .. }
         | DrawOp::RRect { paint: p, .. }
@@ -1197,10 +1197,8 @@ fn reads_destination(op: &DrawOp) -> bool {
         | DrawOp::ImageFiltered { paint: p, .. } => p.as_deref().is_some_and(paint),
         DrawOp::Color { blend_mode, .. } => blend_mode.is_advanced(),
         DrawOp::Atlas {
-            blend_mode,
-            paint: p,
-            ..
-        } => blend_mode.is_advanced() || p.as_deref().is_some_and(paint),
+            atlas, paint: p, ..
+        } => command.payload(*atlas).blend_mode.is_advanced() || p.as_deref().is_some_and(paint),
         DrawOp::ClipRect { .. }
         | DrawOp::ClipRRect { .. }
         | DrawOp::ClipRSuperellipse { .. }
