@@ -536,9 +536,16 @@ impl DrawBatcher {
         }
 
         let transform = state.current_transform();
+        let m00 = transform.x_axis.x;
+        let m01 = transform.x_axis.y;
+        let m10 = transform.y_axis.x;
+        let m11 = transform.y_axis.y;
+        let tx = transform.w_axis.x;
+        let ty = transform.w_axis.y;
         let vertices = vertices.into_iter().map(|mut v| {
-            let transformed = transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-            v.position = [transformed.x, transformed.y];
+            let x = v.position[0];
+            let y = v.position[1];
+            v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
             v
         });
         Self::divert_path_to_ssaa(segment, draw_order, state, vertices, indices, blend);

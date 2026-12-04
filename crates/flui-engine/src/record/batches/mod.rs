@@ -183,7 +183,7 @@ impl DrawBatcher {
             // Indices reference vertices[0..], so base_index = 0.
             shape_segment.vertices.extend(vertices);
             let device_bounds = vertices_aabb(&shape_segment.vertices);
-            shape_segment.indices.extend(indices.iter().copied()); // already 0-based
+            shape_segment.indices.extend_from_slice(indices); // already 0-based
             shape_segment.tess_batches.push(TessellatedBatch {
                 // Use SrcOver alpha-blend pipeline for rendering the shape into
                 // the offscreen foreground texture.  The advanced blend formula
@@ -299,7 +299,7 @@ impl DrawBatcher {
         let mut path_segment = segment.empty_sibling();
         path_segment.vertices.extend(vertices);
         let device_bounds = vertices_aabb(&path_segment.vertices);
-        path_segment.indices.extend(indices.iter().copied());
+        path_segment.indices.extend_from_slice(indices);
         path_segment.tess_batches.push(TessellatedBatch {
             pipeline_key: PipelineKey::alpha_blend(),
             scissor: state.current_scissor(),
