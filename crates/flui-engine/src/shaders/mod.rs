@@ -219,6 +219,8 @@ shader_texts! {
         wgsl_source!("common/clip_unclipped.wgsl"),
         wgsl_source!("circle_instanced.wgsl")
     );
+    /// Compact 32-byte uniform circle shader for Early-Z pass 2.
+    CIRCLE_COMPACT_Z = wgsl_source!("circle_compact_z.wgsl");
     /// Instanced arc rendering shader.
     ARC_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),

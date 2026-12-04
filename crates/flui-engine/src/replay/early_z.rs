@@ -33,9 +33,19 @@ fn is_compact_rounded_rect(inst: &crate::record::instancing::RectInstance) -> bo
         && inst.clip_kind[1] == 0
 }
 
+fn is_compact_circle(inst: &crate::record::instancing::CircleInstance) -> bool {
+    inst.transform[1] == 0.0
+        && inst.transform[2] == 0.0
+        && inst.transform[0] > 0.0
+        && (inst.transform[0] - inst.transform[3]).abs() <= 1e-6
+        && inst.center_radius[0] == 0.0
+        && inst.center_radius[1] == 0.0
+}
+
 const FAMILY_ROUNDED: u8 = 0;
 const FAMILY_GLYPH: u8 = 1;
 const FAMILY_LINEAR: u8 = 2;
+const FAMILY_CIRCLE: u8 = 3;
 
 impl super::GpuReplay {
     #[expect(
@@ -62,9 +72,9 @@ impl super::GpuReplay {
         // non-interleaving Glyph / SrcOver quad LinearGradient, with a single uniform scissor.
         let mut common_scissor: Option<ScissorRect> = None;
         let mut has_linear = false;
-        let mut family_order = [0u8; 3];
+        let mut family_order = [0u8; 4];
         let mut family_count = 0usize;
-        let mut seen_family = [false; 3];
+        let mut seen_family = [false; 4];
         let mut current_family: Option<u8> = None;
 
         let mut note_family = |family: u8| -> bool {
@@ -100,6 +110,17 @@ impl super::GpuReplay {
                         return Ok(false);
                     }
                 }
+                DrawRun::Circle(range) => {
+                    if !segment.circle_batch.instances[range.clone()]
+                        .iter()
+                        .all(is_compact_circle)
+                    {
+                        return Ok(false);
+                    }
+                    if !note_family(FAMILY_CIRCLE) {
+                        return Ok(false);
+                    }
+                }
                 DrawRun::Glyph(_) => {
                     if !note_family(FAMILY_GLYPH) {
                         return Ok(false);
@@ -132,6 +153,13 @@ impl super::GpuReplay {
             }
         }
         for region in &segment.glyph_scissors {
+            match common_scissor {
+                None => common_scissor = Some(region.scissor),
+                Some(s) if s != region.scissor => return Ok(false),
+                _ => {}
+            }
+        }
+        for region in &segment.circle_scissors {
             match common_scissor {
                 None => common_scissor = Some(region.scissor),
                 Some(s) if s != region.scissor => return Ok(false),
@@ -188,6 +216,7 @@ impl super::GpuReplay {
         let denom = (total_steps + 2) as f32;
         self.z_opaque_rects.clear();
         self.z_rounded_rects.clear();
+        self.z_circles.clear();
         self.z_glyphs.clear();
         self.z_linear_gradients.clear();
         let mut step = 0usize;
@@ -215,6 +244,23 @@ impl super::GpuReplay {
                                 },
                             );
                         }
+                    }
+                }
+                DrawRun::Circle(range) => {
+                    step += 1;
+                    let z = 1.0 - (step as f32) / denom;
+                    for inst in &segment.circle_batch.instances[range.clone()] {
+                        self.z_circles.push(
+                            crate::record::instancing::CompactCircleInstance {
+                                center_radius_z: [
+                                    inst.transform_translate[0],
+                                    inst.transform_translate[1],
+                                    inst.center_radius[2] * inst.transform[0],
+                                    z,
+                                ],
+                                color: inst.color,
+                            },
+                        );
                     }
                 }
                 DrawRun::Glyph(range) => {
@@ -264,6 +310,17 @@ impl super::GpuReplay {
                     queue,
                     "Early-Z Rounded Rects",
                     bytemuck::cast_slice(&self.z_rounded_rects),
+                )
+                .clone()
+        });
+        let circle_buffer = (!self.z_circles.is_empty()).then(|| {
+            resources
+                .buffer_pool_mut()
+                .get_vertex_buffer(
+                    device,
+                    queue,
+                    "Early-Z Circles",
+                    bytemuck::cast_slice(&self.z_circles),
                 )
                 .clone()
         });
@@ -370,6 +427,13 @@ impl super::GpuReplay {
                         pass.set_pipeline(&pipelines.instanced_rrect_unclipped_z);
                         pass.set_vertex_buffer(1, rounded_buf.slice(..));
                         pass.draw_indexed(0..6, 0, 0..self.z_rounded_rects.len() as u32);
+                    }
+                }
+                FAMILY_CIRCLE => {
+                    if let Some(circle_buf) = &circle_buffer {
+                        pass.set_pipeline(&pipelines.instanced_circle_unclipped_z);
+                        pass.set_vertex_buffer(1, circle_buf.slice(..));
+                        pass.draw_indexed(0..6, 0, 0..self.z_circles.len() as u32);
                     }
                 }
                 FAMILY_GLYPH => {

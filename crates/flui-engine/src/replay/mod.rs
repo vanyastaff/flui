@@ -110,6 +110,7 @@ pub(super) struct GpuReplay {
     /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
     pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
     pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
+    pub(super) z_circles: Vec<crate::record::instancing::CompactCircleInstance>,
     pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
     pub(super) z_linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
     // Every cached mask is produced earlier in the same submit encoder. One
@@ -286,6 +287,7 @@ impl GpuReplay {
             depth_texture: None,
             z_opaque_rects: Vec::new(),
             z_rounded_rects: Vec::new(),
+            z_circles: Vec::new(),
             z_glyphs: Vec::new(),
             z_linear_gradients: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),

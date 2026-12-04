@@ -117,6 +117,8 @@ pub(crate) struct PipelineSet {
     pub(crate) instanced_circle: wgpu::RenderPipeline,
     /// Instanced circle fast-path (unclipped runs; skips per-fragment clip SDF).
     pub(crate) instanced_circle_unclipped: wgpu::RenderPipeline,
+    /// Compact 32-byte uniform circle depth-tested against Early-Z.
+    pub(crate) instanced_circle_unclipped_z: wgpu::RenderPipeline,
 
     /// Instanced arc — straight `ALPHA_BLENDING`.
     pub(crate) instanced_arc: wgpu::RenderPipeline,
@@ -462,6 +464,26 @@ impl PipelineSet {
                 constants: &[],
             },
         );
+        let instanced_circle_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Circle Compact Early-Z Shader",
+                pipeline_label: "Instanced Circle Compact Early-Z Pipeline",
+                shader_source: crate::shaders::CIRCLE_COMPACT_Z,
+                instance_layout: crate::record::instancing::CompactCircleInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
         let instanced_arc =
             create_instanced_arc_pipeline(gpu, surface_format, &instanced_shape_layout);
 
@@ -623,6 +645,7 @@ impl PipelineSet {
             instanced_rrect_unclipped_z,
             instanced_circle,
             instanced_circle_unclipped,
+            instanced_circle_unclipped_z,
             instanced_arc,
             instanced_texture,
             instanced_texture_premul,

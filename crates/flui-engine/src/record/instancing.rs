@@ -1225,6 +1225,30 @@ impl CompactRoundedRectInstance {
     }
 }
 
+/// Ultra-compact 32-byte uniform circle for Early-Z Pass 2
+/// (4.5× smaller than `CircleInstance`).
+#[repr(C)]
+#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct CompactCircleInstance {
+    /// `[cx, cy, device_radius, depth_z]`
+    pub(crate) center_radius_z: [f32; 4],
+    pub(crate) color: [f32; 4],
+}
+
+impl CompactCircleInstance {
+    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+        const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
+            2 => Float32x4,
+            3 => Float32x4,
+        ];
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: ATTRIBUTES,
+        }
+    }
+}
+
 /// Ultra-compact 48-byte axis-aligned glyph for Early-Z pass
 /// (3.33× smaller than `GlyphInstance`).
 #[repr(C)]
