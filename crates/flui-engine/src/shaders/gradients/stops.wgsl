@@ -37,19 +37,26 @@ fn interpolateGradient(t: f32, stop_count: u32, stop_offset: u32) -> vec4<f32> {
     if (stop_count == 0u) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    if (stop_count == 1u) {
-        return gradientStop(stop_offset).color;
-    }
-
     var prev_stop = gradientStop(stop_offset);
-    var next_stop = gradientStop(stop_offset + 1u);
-
-    if (t_clamped <= prev_stop.position) {
+    if (stop_count == 1u || t_clamped <= prev_stop.position) {
         return prev_stop.color;
     }
 
+    // Fast path for the common 2-stop gradient (avoids loop overhead).
+    if (stop_count == 2u) {
+        let next_stop = gradientStop(stop_offset + 1u);
+        if (t_clamped >= next_stop.position) {
+            return next_stop.color;
+        }
+        let range = next_stop.position - prev_stop.position;
+        if (range > 0.0) {
+            return mix(prev_stop.color, next_stop.color, (t_clamped - prev_stop.position) / range);
+        }
+        return next_stop.color;
+    }
+
     for (var i = 1u; i < stop_count; i++) {
-        next_stop = gradientStop(stop_offset + i);
+        let next_stop = gradientStop(stop_offset + i);
 
         if (t_clamped <= next_stop.position) {
             let range = next_stop.position - prev_stop.position;
@@ -64,5 +71,5 @@ fn interpolateGradient(t: f32, stop_count: u32, stop_offset: u32) -> vec4<f32> {
         prev_stop = next_stop;
     }
 
-    return next_stop.color;
+    return prev_stop.color;
 }
