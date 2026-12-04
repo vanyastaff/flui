@@ -315,7 +315,7 @@ impl WgpuPainter {
             }))
         })();
         match planned {
-            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(op)),
+            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(Box::new(op))),
             Ok(None) => {}
             Err(error) => self.current_segment.budget.record_error(error),
         }

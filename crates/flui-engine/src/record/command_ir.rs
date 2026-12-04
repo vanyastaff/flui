@@ -1458,10 +1458,6 @@ impl SsaaPathOp {
 /// An item in the draw order list: either a segment of batched commands,
 /// an offscreen texture to composite, an opacity layer, or an advanced shape,
 /// or an SSAA-supersampled path tile.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a short-lived per-frame value dominated by one variant; boxing it would add an allocation on the frame path"
-)]
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
@@ -1501,13 +1497,13 @@ pub(crate) enum DrawItem {
             reason = "only test builds construct it; no production painter call records an image filter"
         )
     )]
-    Filter(FilterOp),
+    Filter(Box<FilterOp>),
 }
 
-// Boxing `DrawSegment` inside `SealedSegment` keeps `DrawItem` small (~240 B
-// instead of ~2.8 KB) while `WgpuPainter::recycled_segments` reuses the `Box`
-// across frames with zero warm-frame allocations.
-const _: () = assert!(std::mem::size_of::<DrawItem>() <= 768);
+// Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `WgpuPainter::recycled_segments`
+// reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
+const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 /// What a backdrop read does to the pixels under it, in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
