@@ -131,7 +131,8 @@ pub(crate) fn walk_scene<V: SceneVisitor>(
     visitor: &mut V,
 ) -> u64 {
     let mut cull = cull.map(|rect| version.subtree_cull(rect));
-    let mut stack = vec![Visit::Node(version.root())];
+    let mut stack: SmallVec<[Visit; 16]> = SmallVec::new();
+    stack.push(Visit::Node(version.root()));
     while let Some(visit) = stack.pop() {
         match visit {
             Visit::Node(id) => {

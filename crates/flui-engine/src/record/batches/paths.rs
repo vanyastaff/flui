@@ -421,11 +421,10 @@ impl DrawBatcher {
         paint: &Paint,
         max_scale: f32,
     ) {
-        let positions_of = |vertices: Vec<Vertex>| -> Vec<[f32; 2]> {
+        let positions_of = |vertices: &[Vertex]| -> Vec<[f32; 2]> {
             vertices.iter().map(|v| v.position).collect()
         };
-        let tessellated;
-        let (positions, indices): (&[[f32; 2]], &[u32]) = if paint.style != PaintStyle::Fill
+        if paint.style != PaintStyle::Fill
             && let Some(dash) = &paint.dash_pattern
         {
             match self
@@ -433,44 +432,36 @@ impl DrawBatcher {
                 .tessellate_flui_path_dashed_stroke(path, paint, dash)
             {
                 Ok((vertices, indices)) => {
-                    tessellated = (positions_of(vertices), indices);
-                    (&tessellated.0, &tessellated.1)
+                    let positions = positions_of(&vertices);
+                    Self::draw_shaded_mesh(segment, draw_order, state, &positions, &indices, paint);
                 }
                 Err(e) => {
                     tracing::warn!("Failed to tessellate dashed shaded path stroke: {}", e);
-                    return;
                 }
             }
-        } else {
-            let key = self.path_cache.key(path, paint, max_scale);
-            // A lookup that returned the borrow from one branch would keep the
-            // cache borrowed through the other's insert.
-            if self.path_cache.get(&key).is_some() {
-                self.path_cache
-                    .get(&key)
-                    .expect("BUG: path cache entry present on the previous lookup")
-            } else {
-                let result = if paint.style == PaintStyle::Fill {
-                    self.tessellator.tessellate_flui_path_fill(path, paint)
-                } else {
-                    self.tessellator.tessellate_flui_path_stroke(path, paint)
-                };
-                match result {
-                    Ok((vertices, indices)) => {
-                        tessellated = (positions_of(vertices), indices);
-                        self.path_cache
-                            .insert(&key, tessellated.0.clone(), tessellated.1.clone());
-                        (&tessellated.0, &tessellated.1)
-                    }
-                    Err(e) => {
-                        tracing::warn!("Failed to tessellate shaded path: {}", e);
-                        return;
-                    }
-                }
-            }
-        };
+            return;
+        }
 
-        Self::draw_shaded_mesh(segment, draw_order, state, positions, indices, paint);
+        let key = self.path_cache.key(path, paint, max_scale);
+        if let Some((positions, indices)) = self.path_cache.get(&key) {
+            Self::draw_shaded_mesh(segment, draw_order, state, positions, indices, paint);
+            return;
+        }
+        let result = if paint.style == PaintStyle::Fill {
+            self.tessellator.tessellate_flui_path_fill(path, paint)
+        } else {
+            self.tessellator.tessellate_flui_path_stroke(path, paint)
+        };
+        match result {
+            Ok((vertices, indices)) => {
+                let positions = positions_of(&vertices);
+                Self::draw_shaded_mesh(segment, draw_order, state, &positions, &indices, paint);
+                self.path_cache.insert(&key, positions, indices);
+            }
+            Err(e) => {
+                tracing::warn!("Failed to tessellate shaded path: {}", e);
+            }
+        }
     }
 
     /// Record a closed-form shape's tessellated fallback — fill or stroke,
