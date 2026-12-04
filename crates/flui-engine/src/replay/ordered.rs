@@ -223,33 +223,6 @@ impl super::GpuReplay {
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
         let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());
         let bindings: Option<Vec<wgpu::BindGroup>> = if all_unclipped {
-            if self.try_flush_segment_early_z(
-                segment,
-                viewport_size,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-                view,
-                initial_load,
-            )? {
-                return Ok(());
-            }
-            if self.try_flush_segment_early_z(
-                segment,
-                viewport_size,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-                view,
-                initial_load,
-            )? {
-                return Ok(());
-            }
-            self.prepare_viewport_binding(device, pipelines, resources)?;
             None
         } else {
             // Bound hash-table capacity rounding and load-factor slack, including

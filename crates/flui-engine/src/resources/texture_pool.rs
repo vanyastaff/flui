@@ -6,16 +6,11 @@
 //!
 //! # Ownership shape
 //!
-//! The pool's inventory is a plain, directly-owned value — no lock. What made
-//! the previous `Arc<Mutex<TexturePoolInner>>` shape necessary was
-//! return-on-drop: every [`PooledTexture`] held a back-reference into the
-//! pool. That back-reference is now a lightweight mpsc [`Sender`]: dropping a
-//! `PooledTexture` sends its texture down the channel, and the pool drains
-//! the channel back into its inventory at the top of every `&mut self`
-//! operation. A texture outliving its pool degrades gracefully — the failed
-//! send just drops the GPU resource. The pool is therefore `Send` but not
-//! `Sync` (single-mutator by construction, matching its actual use: one
-//! renderer thread).
+//! The pool's inventory is a plain, directly-owned value with no lock on
+//! lookup. Return-on-drop uses a shared `Arc<parking_lot::Mutex<Vec<GpuTexture>>>`
+//! return queue: dropping a `PooledTexture` pushes its texture into the
+//! pre-allocated vector with zero heap allocation, and the pool drains the
+//! queue back into its inventory at the top of every `&mut self` operation.
 
 use std::sync::Arc;
 
@@ -75,7 +70,7 @@ pub(crate) struct PooledTexture {
     return_queue: Arc<Mutex<Vec<GpuTexture>>>,
 }
 
-// Manual Debug because GpuTexture uses manual Debug; the return channel
+// Manual Debug because GpuTexture uses manual Debug; the return queue
 // carries no printable state.
 impl std::fmt::Debug for PooledTexture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -210,8 +205,8 @@ impl TexturePoolInner {
 /// Manages allocation and reuse of GPU textures to minimize overhead.
 /// Textures are created via `wgpu::Device::create_texture()` with
 /// `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC` usage flags. The
-/// inventory is directly owned (no lock — see the module doc); dropped
-/// [`PooledTexture`]s come home through the return channel, drained at the
+/// inventory is directly owned (no lock on lookup, see the module doc); dropped
+/// [`PooledTexture`]s come home through the return queue, drained at the
 /// top of every `&mut self` operation.
 ///
 /// # Example

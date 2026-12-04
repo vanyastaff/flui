@@ -98,6 +98,18 @@ impl RecordingBudget {
         }
         true
     }
+    /// Charges retained buffer capacity against `self.bytes` without latching
+    /// `self.error` if the new budget is tighter than the retained allocation.
+    pub(crate) fn try_charge_retained_bytes(&self, bytes: usize) -> bool {
+        if self.error.get().is_some() {
+            return false;
+        }
+        self.used_bytes
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|next| *next <= self.bytes)
+            })
+            .is_ok()
+    }
     /// Work is cumulative for a frame: restore and dropping masks do not refund it.
     pub(crate) fn admit_clip_work(&self, work: usize) -> crate::error::EngineResult<()> {
         const LIMIT: usize = 1_000_000_000;
@@ -270,7 +282,7 @@ impl<T> BudgetVec<T> {
             }
             let cap_bytes = self.values.capacity().saturating_mul(element_size);
             if cap_bytes > 0 {
-                if budget.charge(cap_bytes, 0) {
+                if budget.try_charge_retained_bytes(cap_bytes) {
                     self.charged_bytes = cap_bytes;
                 } else {
                     self.values = Vec::new();

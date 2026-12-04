@@ -397,7 +397,7 @@ impl GpuReplay {
                 "SSAA path exceeds max tile size; rendering aliased (complete, no AA) \
                  to avoid silent truncation"
             );
-            let fallback_segment = op.to_segment();
+            let fallback_segment = op.try_to_segment()?;
             self.flush_segment(
                 &fallback_segment,
                 viewport_size,
@@ -528,7 +528,7 @@ impl GpuReplay {
         let scale_x = vp_w as f32 / tile_w as f32;
         let scale_y = vp_h as f32 / tile_h as f32;
 
-        let mut remapped_segment = op.to_segment();
+        let mut remapped_segment = op.try_to_segment()?;
         remapped_segment.rebase_attachment(
             f64::from(tile_origin_x),
             f64::from(tile_origin_y),
@@ -633,10 +633,10 @@ impl GpuReplay {
         );
 
         // Fast path for tile-safe modes without isolated coverage:
-        // Hardware bilinear sampling of the 2× tile at `composite_bounds`
-        // lands on `(2x + 1, 2y + 1)` in texel space — the exact center of
-        // each 2×2 sub-texel block — performing the 4-tap box average in the
-        // composite pass itself and eliminating the intermediate 1× texture
+        // Hardware bilinear sampling of the 2x tile at `composite_bounds`
+        // lands on `(2x + 1, 2y + 1)` in texel space, the exact center of
+        // each 2x2 sub-texel block. This performs the 4-tap box average in the
+        // composite pass itself and eliminates the intermediate 1x texture
         // and downsample render pass.
         if coverage_backdrop.is_none() && !op.blend.is_advanced() {
             debug_assert!(

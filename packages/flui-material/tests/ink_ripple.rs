@@ -143,6 +143,7 @@ fn ink(t: &mut Tester) -> Vec<Ink> {
                     clip_to(current, to_root(*rect));
             }
             DrawOp::ClipRRect { rrect, .. } => {
+                let rrect = command.payload(*rrect);
                 let bounds = Rect::from_ltwh(
                     rrect.left(),
                     rrect.top(),

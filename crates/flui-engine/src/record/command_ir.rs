@@ -1442,14 +1442,16 @@ pub(crate) struct SsaaPathOp {
 }
 
 impl SsaaPathOp {
-    /// Materialize a `DrawSegment` for GPU replay.
-    pub(crate) fn to_segment(&self) -> DrawSegment {
+    /// Materialize a `DrawSegment` for GPU replay, propagating any recording
+    /// budget exhaustion on the shared frame budget.
+    pub(crate) fn try_to_segment(&self) -> crate::error::EngineResult<DrawSegment> {
         let mut seg = DrawSegment::with_budget(std::sync::Arc::clone(&self.budget));
         seg.vertices.extend_from_slice(&self.vertices);
         seg.indices.extend_from_slice(&self.indices);
         seg.tess_batches.push(self.batch.clone());
         seg.record_run(DrawRun::Tess(0..1), &self.clip);
-        seg
+        seg.recording_result()?;
+        Ok(seg)
     }
 }
 

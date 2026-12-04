@@ -7,9 +7,7 @@ use smallvec::SmallVec;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 
-use super::content::{
-    BlockHolds, BoundaryContent, Bounds, Entry, EntryIndex, LinkRole,
-};
+use super::content::{BlockHolds, BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::footprint::TextureDamageScratch;
 use super::geometry::{Folded, Geometry, Links, Reach};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};

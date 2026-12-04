@@ -97,7 +97,7 @@ pub(super) struct GpuReplay {
     pub(super) viewport_bind_group: wgpu::BindGroup,
     dummy_mask_view: wgpu::TextureView,
     // Reused across frames when `(uniform_size, attachment_origin)` matches;
-    // prepared costs are still enrolled once per frame.
+    // cache hits allocate zero GPU bytes and zero GPU objects.
     unclipped_binding: Option<UnclippedBinding>,
     /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
     /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
@@ -322,10 +322,15 @@ impl GpuReplay {
     }
 
     pub(super) fn finish_external_frame(&mut self) {
+        const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
         self.external_bindings.clear();
         self.clip_bindings.clear();
         self.frame_clip_masks.clear();
         self.gradient_stop_cursor = 0;
+        if self.gradient_stop_pool.len() > MAX_RETAINED_GRADIENT_STOPS {
+            self.gradient_stop_pool
+                .truncate(MAX_RETAINED_GRADIENT_STOPS);
+        }
     }
 
     /// Update CPU target state; bindings already encoded remain immutable.

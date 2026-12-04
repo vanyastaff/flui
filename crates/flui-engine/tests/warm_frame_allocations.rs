@@ -1,6 +1,6 @@
 //! Warm-frame CPU allocation gate for `WgpuPainter`: recording a warm UI frame
-//! (50 rects + 1 linear gradient + 1 shaped paragraph, or a 40-row text list)
-//! must allocate ZERO times on the CPU heap during recording.
+//! (50 rects + 1 linear gradient + 1 shaped paragraph) must allocate ZERO times
+//! on the CPU heap during recording.
 
 #![cfg(feature = "testing")]
 
@@ -27,6 +27,10 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     })) {
         Ok(adapter) => adapter,
         Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
             eprintln!("warm_frame_allocations skipped: no GPU adapter ({error})");
             return;
         }

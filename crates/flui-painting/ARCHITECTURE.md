@@ -104,13 +104,15 @@ are built at once: they are drawn from their curves, so their clones share one b
 `PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
 (`src/paint/path.rs:781`), not the storage.
 A stored command is its `DrawOp` and one word for its transform id. The
-payloads larger than the rest (a path, `DRRect`'s two rounded rectangles, an
-image region's placement, a colour filter) live in the list's payload buffer,
-which `clear` empties and keeps, and the op holds a `PayloadId<T>` that
+payloads larger than the rest (a path, a rounded rectangle, a rounded
+superellipse, `DRRect`'s two rounded rectangles, an image region's placement,
+an image nine-slice placement, a texture placement, a vertex mesh, a sprite
+atlas, and a colour filter) live in the list's payload buffer, which `clear`
+empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
-`src/display_list/mod.rs` hold `DrawOp` at most 112 bytes and a stored command
-at most 120; `display_list_record` (criterion) measures the recording cost.
+`src/display_list/mod.rs` hold `DrawOp` at most 64 bytes and a stored command
+at most 72; `display_list_record` (criterion) measures the recording cost.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
 and a `tracing::warn!`, then the list ships as recorded, which is what
