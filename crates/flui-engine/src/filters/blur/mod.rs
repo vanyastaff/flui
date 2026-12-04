@@ -134,6 +134,120 @@ pub(crate) fn apply_blur(
     // strategy and Impeller's grown-target-per-pass decal.
     let content_rect_uv_v = [0.0_f32, 0.0, 1.0, 1.0];
 
+    // Impeller-style mip-downsampled Gaussian blur for large sigmas:
+    // At σ >= 6 (2×) or σ >= 16 (4×), downsampling with hardware bilinear
+    // filtering before running H+V passes reduces fragment count by 4×–16×
+    // and kernel taps by 2×–4× (8×–64× fewer texture fetches).
+    let scale: u32 = if sigma_x >= 16.0 && sigma_y >= 16.0 && fb_w >= 128 && fb_h >= 128 {
+        4
+    } else if sigma_x >= 6.0 && sigma_y >= 6.0 && fb_w >= 64 && fb_h >= 64 {
+        2
+    } else {
+        1
+    };
+
+    if scale > 1 {
+        let half_w = (fb_w / 2).max(1);
+        let half_h = (fb_h / 2).max(1);
+        let down1 = resources
+            .layer_texture_pool_mut()
+            .acquire(half_w, half_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [half_w as f32, half_h as f32],
+                0.0,
+                0.0,
+                content_rect_uv_h.map(|v| v as f32),
+            ),
+            source_tex.view(),
+            down1.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur Downsample 2x",
+        );
+
+        let (work_tex, work_w, work_h) = if scale == 4 {
+            let q_w = (half_w / 2).max(1);
+            let q_h = (half_h / 2).max(1);
+            let down2 = resources
+                .layer_texture_pool_mut()
+                .acquire(q_w, q_h, surface_format);
+            run_blur_sub_pass(
+                blur::BlurUniforms::new([q_w as f32, q_h as f32], 0.0, 0.0, content_rect_uv_v),
+                down1.view(),
+                down2.view(),
+                pipeline,
+                resources.uniform_pool_mut(),
+                device,
+                encoder,
+                "Blur Downsample 4x",
+            );
+            drop(down1);
+            (down2, q_w, q_h)
+        } else {
+            (down1, half_w, half_h)
+        };
+
+        let scale_f = scale as f32;
+        let h_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(work_w, work_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [work_w as f32, work_h as f32],
+                sigma_x / scale_f,
+                0.0,
+                content_rect_uv_v,
+            ),
+            work_tex.view(),
+            h_tex.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur H Pass (Downsampled)",
+        );
+        drop(work_tex);
+
+        let v_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(work_w, work_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [work_w as f32, work_h as f32],
+                sigma_y / scale_f,
+                1.0,
+                content_rect_uv_v,
+            ),
+            h_tex.view(),
+            v_tex.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur V Pass (Downsampled)",
+        );
+        drop(h_tex);
+
+        let out_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(fb_w, fb_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new([fb_w as f32, fb_h as f32], 0.0, 0.0, content_rect_uv_v),
+            v_tex.view(),
+            out_tex.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur Upsample Pass",
+        );
+        drop(v_tex);
+        return out_tex;
+    }
+
     // ── H pass: source_tex → h_tex ──────────────────────────────────────────
     //
     // texture_size = fb_dim, NOT viewport_size:

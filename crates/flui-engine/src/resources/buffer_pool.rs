@@ -58,16 +58,46 @@ struct PooledBuffer {
     last_used_frame: u64,
 }
 
+/// Number of power-of-two capacity buckets: `256 B` (`2^8`) through `4 GiB` (`2^32`).
+const NUM_BUCKETS: usize = 25;
+
+#[inline]
+fn bucket_index(capacity: usize) -> usize {
+    (capacity.trailing_zeros().saturating_sub(8) as usize).min(NUM_BUCKETS - 1)
+}
+
+#[derive(Default)]
+struct SizeBucket {
+    entries: Vec<PooledBuffer>,
+    /// Cursor of the first free buffer in `entries`: `0..next_free` are in use
+    /// this frame, `next_free..entries.len()` are free for O(1) reuse.
+    next_free: usize,
+}
+
+#[derive(Default)]
+struct KindPool {
+    buckets: [SizeBucket; NUM_BUCKETS],
+    total_capacity: usize,
+}
+
+impl KindPool {
+    fn reset(&mut self) {
+        for bucket in &mut self.buckets {
+            bucket.next_free = 0;
+        }
+    }
+}
+
 /// GPU buffer pool for efficient buffer reuse.
 ///
-/// Maintains separate pools for vertex, index, and uniform buffers. Buffers are
-/// matched by power-of-two capacity bucket; over-budget free buffers are evicted
-/// LRU-first by [`evict_over_budget`](BufferPool::evict_over_budget).
+/// Maintains separate O(1) power-of-two bucketed pools for vertex, index, and
+/// uniform buffers; over-budget free buffers are evicted LRU-first by
+/// [`evict_over_budget`](BufferPool::evict_over_budget).
 #[derive(Default)]
 pub(crate) struct BufferPool {
-    vertex_buffers: Vec<PooledBuffer>,
-    index_buffers: Vec<PooledBuffer>,
-    uniform_buffers: Vec<PooledBuffer>,
+    vertex_buffers: KindPool,
+    index_buffers: KindPool,
+    uniform_buffers: KindPool,
 
     // Statistics
     allocations: usize,
@@ -144,16 +174,11 @@ impl BufferPool {
         label: &str,
         contents: &[u8],
         usage: BufferUsages,
-        pool: &'a mut Vec<PooledBuffer>,
+        pool: &'a mut KindPool,
         allocations: &mut usize,
         reuses: &mut usize,
         current_frame: u64,
     ) -> &'a Buffer {
-        // wgpu's `write_buffer` requires the payload length be a multiple of
-        // COPY_BUFFER_ALIGNMENT (4). All pooled payloads are `bytemuck`-cast
-        // `#[repr(C)]` vertices/instances or `Uint32` indices, so this always
-        // holds; assert it loudly here rather than surfacing as an opaque wgpu
-        // validation error at submit.
         debug_assert!(
             contents.len().is_multiple_of(4),
             "pooled buffer payload length {} must be 4-byte aligned (wgpu COPY_BUFFER_ALIGNMENT)",
@@ -161,47 +186,21 @@ impl BufferPool {
         );
 
         let capacity = bucket_capacity(contents.len());
+        let bucket = &mut pool.buckets[bucket_index(capacity)];
 
-        // Reuse a free buffer from the same capacity bucket.
-        let reuse_index = pool
-            .iter()
-            .position(|entry| !entry.in_use && entry.capacity == capacity);
-
-        if let Some(index) = reuse_index {
-            let entry = &mut pool[index];
+        if bucket.next_free < bucket.entries.len() {
+            let index = bucket.next_free;
+            bucket.next_free += 1;
+            let entry = &mut bucket.entries[index];
             entry.in_use = true;
             entry.last_used_frame = current_frame;
             *reuses += 1;
-
-            // Zero-copy update of the existing GPU allocation. The payload is
-            // written at offset 0; the bucket-sized tail (if `contents` is
-            // smaller than `capacity`) is left untouched and never read, because
-            // draws use explicit vertex/index counts or sub-range slices.
             queue.write_buffer(&entry.buffer, 0, contents);
-
-            return &pool[index].buffer;
+            return &bucket.entries[index].buffer;
         }
 
         // No free buffer in this bucket — allocate one at the bucket capacity.
         *allocations += 1;
-
-        #[cfg(debug_assertions)]
-        {
-            let total = *allocations + *reuses;
-            let reuse_rate = if total == 0 {
-                0.0
-            } else {
-                *reuses as f32 / total as f32
-            };
-            tracing::trace!(
-                "BufferPool: new buffer (payload={}, capacity={}, pool_size={}, reuse_rate={:.1}%)",
-                contents.len(),
-                capacity,
-                pool.len() + 1,
-                reuse_rate * 100.0
-            );
-        }
-
         let buffer = device.create_buffer(&BufferDescriptor {
             label: Some(label),
             size: capacity as u64,
@@ -210,16 +209,17 @@ impl BufferPool {
         });
         queue.write_buffer(&buffer, 0, contents);
 
-        let index = pool.len();
-        pool.push(PooledBuffer {
+        let index = bucket.entries.len();
+        bucket.entries.push(PooledBuffer {
             buffer,
             capacity,
             in_use: true,
             last_used_frame: current_frame,
         });
+        bucket.next_free = bucket.entries.len();
+        pool.total_capacity += capacity;
 
-        // Safe: We just pushed, so pool[index] exists
-        &pool[index].buffer
+        &bucket.entries[index].buffer
     }
 
     /// Get or create a vertex buffer AND an index buffer simultaneously.
@@ -274,68 +274,60 @@ impl BufferPool {
     /// submitted or discarded; only flips `in_use` flags and frees
     /// nothing — see [`evict_over_budget`](Self::evict_over_budget) for reclaim.
     pub(crate) fn reset(&mut self) {
-        for entry in &mut self.vertex_buffers {
-            entry.in_use = false;
-        }
-        for entry in &mut self.index_buffers {
-            entry.in_use = false;
-        }
-        for entry in &mut self.uniform_buffers {
-            entry.in_use = false;
-        }
+        self.vertex_buffers.reset();
+        self.index_buffers.reset();
+        self.uniform_buffers.reset();
     }
 
     /// Drop least-recently-used free buffers until total capacity ≤ `budget_bytes`,
     /// then advance the recency clock for the next frame.
-    ///
-    /// Call EXACTLY ONCE per frame, at the end-of-frame seam after the final
-    /// submit (`WgpuPainter::end_frame_maintenance`). At that point every buffer
-    /// is free, and dropping a `wgpu::Buffer` only schedules the GPU free once
-    /// outstanding submissions finish, so this never reclaims memory the in-flight
-    /// frame still reads. Only `!in_use` buffers are ever dropped.
     pub(crate) fn evict_over_budget(&mut self, budget_bytes: usize) {
         while self.total_capacity_bytes() > budget_bytes {
-            // Find the oldest free entry across all three pools.
-            let mut oldest: Option<(BufferKind, usize, u64)> = None;
+            // Find the oldest free entry (`index >= bucket.next_free`) across all pools.
+            let mut oldest: Option<(BufferKind, usize, usize, u64)> = None;
             for (kind, pool) in [
                 (BufferKind::Vertex, &self.vertex_buffers),
                 (BufferKind::Index, &self.index_buffers),
                 (BufferKind::Uniform, &self.uniform_buffers),
             ] {
-                for (index, entry) in pool.iter().enumerate() {
-                    if entry.in_use {
-                        continue;
-                    }
-                    if oldest.is_none_or(|(_, _, frame)| entry.last_used_frame < frame) {
-                        oldest = Some((kind, index, entry.last_used_frame));
+                for (b_idx, bucket) in pool.buckets.iter().enumerate() {
+                    for (index, entry) in bucket.entries.iter().enumerate().skip(bucket.next_free) {
+                        if oldest.is_none_or(|(_, _, _, frame)| entry.last_used_frame < frame) {
+                            oldest = Some((kind, b_idx, index, entry.last_used_frame));
+                        }
                     }
                 }
             }
 
             match oldest {
-                // Dropping the entry drops its `wgpu::Buffer` (deferred GPU free).
-                Some((BufferKind::Vertex, index, _)) => {
-                    self.vertex_buffers.swap_remove(index);
+                Some((BufferKind::Vertex, b_idx, index, _)) => {
+                    let removed = self.vertex_buffers.buckets[b_idx]
+                        .entries
+                        .swap_remove(index);
+                    self.vertex_buffers.total_capacity -= removed.capacity;
                 }
-                Some((BufferKind::Index, index, _)) => {
-                    self.index_buffers.swap_remove(index);
+                Some((BufferKind::Index, b_idx, index, _)) => {
+                    let removed = self.index_buffers.buckets[b_idx].entries.swap_remove(index);
+                    self.index_buffers.total_capacity -= removed.capacity;
                 }
-                Some((BufferKind::Uniform, index, _)) => {
-                    self.uniform_buffers.swap_remove(index);
+                Some((BufferKind::Uniform, b_idx, index, _)) => {
+                    let removed = self.uniform_buffers.buckets[b_idx]
+                        .entries
+                        .swap_remove(index);
+                    self.uniform_buffers.total_capacity -= removed.capacity;
                 }
-                // No free buffer left to drop — everything is in use this frame.
                 None => break,
             }
         }
 
-        // A u64 frame count at one frame per microsecond lasts 584 000 years.
         self.current_frame += 1;
     }
 
     /// Total byte capacity held across all three pools (live + free).
     pub(crate) fn total_capacity_bytes(&self) -> usize {
-        let sum = |pool: &[PooledBuffer]| pool.iter().map(|entry| entry.capacity).sum::<usize>();
-        sum(&self.vertex_buffers) + sum(&self.index_buffers) + sum(&self.uniform_buffers)
+        self.vertex_buffers.total_capacity
+            + self.index_buffers.total_capacity
+            + self.uniform_buffers.total_capacity
     }
 
     /// Get reuse rate (0.0 to 1.0)

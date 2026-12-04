@@ -462,6 +462,19 @@ impl super::GpuReplay {
             )? {
                 return Ok(());
             }
+            if self.try_flush_segment_early_z(
+                segment,
+                viewport_size,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+                view,
+                initial_load,
+            )? {
+                return Ok(());
+            }
             self.prepare_viewport_binding(device, pipelines, resources)?;
             None
         } else {
