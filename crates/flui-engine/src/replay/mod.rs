@@ -452,7 +452,11 @@ impl GpuReplay {
                         wgpu::LoadOp::Load,
                     )?;
                     if recycled_segments.len() < 4 {
-                        recycled_segments.push(seg.into_boxed());
+                        let mut boxed = seg.into_boxed();
+                        // Release external-image leases immediately after submission
+                        // rather than holding them while the segment sits parked.
+                        boxed.external_images.clear();
+                        recycled_segments.push(boxed);
                     }
                 }
                 DrawItem::OpacityLayer(layer) => {

@@ -37,16 +37,12 @@
 //! painter must also be created against this accessor; a layout with other
 //! entries causes a wgpu validation error at the first draw.
 //!
-//! ## Borrow-split safety
+//! ## Gradient stop bindings
 //!
-//! The gradient bind-group update is encapsulated in
-//! [`PipelineSet::prepare_gradient_bind_group`](crate::pipelines::set::PipelineSet::prepare_gradient_bind_group),
-//! which takes `device` and `queue`
-//! as shared references and manages both the texture upload and bind-group
-//! recreation internally. This prevents a borrow conflict that would arise if the
-//! caller needed `&mut self.gradient_bind_group` while also holding
-//! `&self.gradient_bind_group_layout`. The pattern mirrors
-//! [`GpuResources`](crate::resources::GpuResources).
+//! `GpuReplay` owns a reusable pool of gradient-stop textures and bind groups
+//! built against [`PipelineSet::gradient_bind_group_layout`]
+//! (`replay/ordered.rs::prepare_pooled_gradient_bind_group`), keeping
+//! `PipelineSet` immutable during replay.
 
 use rustc_hash::FxHashMap;
 
@@ -178,8 +174,8 @@ pub(crate) struct PipelineSet {
 
     /// Bind group layout for gradient pipelines (gradient-stops texture at binding 0).
     ///
-    /// Private: callers reach it via [`Self::prepare_gradient_bind_group`] to
-    /// avoid the borrow-split described in the module doc.
+    /// Used by `GpuReplay::prepare_pooled_gradient_bind_group` to build pooled
+    /// stop-texture bind groups during replay.
     pub(crate) gradient_bind_group_layout: wgpu::BindGroupLayout,
 
     // ── Advanced-blend composite pipeline ────────────────────────────────────

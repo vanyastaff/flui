@@ -572,10 +572,10 @@ impl GpuReplay {
         }
 
         // First pass: ensure every referenced external texture has a cached
-        // bind group and is enrolled in the current submission epoch, and
-        // pack all instances of this run into one contiguous vertex buffer.
-        self.texture_batch.clear();
-        for (lease, instance, _, sampling) in draws {
+        // Pass 1: enroll every external image in the current submission epoch
+        // before mutating `self.texture_batch`, so any early `?` error never
+        // leaves stale instances in the shared batch.
+        for (lease, _, _, sampling) in draws {
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
@@ -638,6 +638,10 @@ impl GpuReplay {
                 resources.retain_external_binding_charge(&captured.charge)?;
                 captured.last_enrolled_epoch = epoch;
             }
+        }
+        // Pass 2: all enrollments succeeded; pack instances into one vertex buffer.
+        self.texture_batch.clear();
+        for (_, instance, _, _) in draws {
             let _ = self.texture_batch.add(*instance);
         }
 

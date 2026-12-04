@@ -12,7 +12,7 @@
 //! pre-allocated vector with zero heap allocation, and the pool drains the
 //! queue back into its inventory at the top of every `&mut self` operation.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use parking_lot::Mutex;
 
@@ -64,10 +64,10 @@ impl std::fmt::Debug for GpuTexture {
 pub(crate) struct PooledTexture {
     /// Inner GPU texture — `Option` so we can `take()` in Drop
     gpu_texture: Option<GpuTexture>,
-    /// Return queue back to the pool for return-on-drop. Uses a reusable
-    /// `Vec` behind a `parking_lot::Mutex` (never poisons, zero per-drop heap
-    /// allocation unlike `std::sync::mpsc::Sender::send`).
-    return_queue: Arc<Mutex<Vec<GpuTexture>>>,
+    /// Weak handle to the pool's return queue for return-on-drop. If the pool
+    /// has already dropped, `upgrade()` returns `None` and the GPU texture is
+    /// released immediately instead of being queued.
+    return_queue: Weak<Mutex<Vec<GpuTexture>>>,
 }
 
 // Manual Debug because GpuTexture uses manual Debug; the return queue
@@ -122,9 +122,11 @@ impl PooledTexture {
 
 impl Drop for PooledTexture {
     fn drop(&mut self) {
-        if let Some(gpu_tex) = self.gpu_texture.take() {
+        if let Some(gpu_tex) = self.gpu_texture.take()
+            && let Some(queue) = self.return_queue.upgrade()
+        {
             tracing::trace!("Returning texture to pool: {:?}", gpu_tex.desc);
-            self.return_queue.lock().push(gpu_tex);
+            queue.lock().push(gpu_tex);
         }
     }
 }
@@ -287,7 +289,7 @@ impl TexturePool {
 
         PooledTexture {
             gpu_texture: Some(gpu_texture),
-            return_queue: Arc::clone(&self.return_queue),
+            return_queue: Arc::downgrade(&self.return_queue),
         }
     }
 

@@ -37,7 +37,8 @@ fn is_compact_circle(inst: &crate::record::instancing::CircleInstance) -> bool {
     inst.transform[1] == 0.0
         && inst.transform[2] == 0.0
         && inst.transform[0] > 0.0
-        && (inst.transform[0] - inst.transform[3]).abs() <= 1e-6
+        && inst.transform[3] > 0.0
+        && (inst.center_radius[2] * (inst.transform[0] - inst.transform[3])).abs() <= 1e-3
         && inst.center_radius[0] == 0.0
         && inst.center_radius[1] == 0.0
 }
@@ -250,8 +251,8 @@ impl super::GpuReplay {
                     step += 1;
                     let z = 1.0 - (step as f32) / denom;
                     for inst in &segment.circle_batch.instances[range.clone()] {
-                        self.z_circles
-                            .push(crate::record::instancing::CompactCircleInstance {
+                        self.z_circles.push(
+                            crate::record::instancing::CompactCircleInstance {
                                 center_radius_z: [
                                     inst.transform_translate[0],
                                     inst.transform_translate[1],
@@ -259,7 +260,8 @@ impl super::GpuReplay {
                                     z,
                                 ],
                                 color: inst.color,
-                            });
+                            },
+                        );
                     }
                 }
                 DrawRun::Glyph(range) => {
@@ -351,6 +353,21 @@ impl super::GpuReplay {
             None => true,
         };
         if needs_depth {
+            let depth_bytes = (vp_w.max(1) as usize)
+                .saturating_mul(vp_h.max(1) as usize)
+                .saturating_mul(4);
+            if resources
+                .reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: depth_bytes,
+                    cpu_bytes: 0,
+                    objects: 2,
+                })
+                .is_err()
+            {
+                // Tight prepared budget cannot admit a depth attachment: fall
+                // back cleanly to the non-depth ordered path.
+                return Ok(false);
+            }
             let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("Early-Z Depth Buffer"),
                 size: wgpu::Extent3d {

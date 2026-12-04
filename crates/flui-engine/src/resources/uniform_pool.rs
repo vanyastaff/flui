@@ -123,9 +123,10 @@ impl UniformPool {
     pub(crate) fn reset_frame(&mut self) {
         const MAX_RETAINED_PER_BUCKET: usize = 64;
         for bucket in self.buckets.values_mut() {
+            let keep = MAX_RETAINED_PER_BUCKET.max(bucket.next);
             bucket.next = 0;
-            if bucket.buffers.len() > MAX_RETAINED_PER_BUCKET {
-                bucket.buffers.truncate(MAX_RETAINED_PER_BUCKET);
+            if bucket.buffers.len() > keep {
+                bucket.buffers.truncate(keep);
             }
         }
     }
