@@ -204,6 +204,11 @@ shader_texts! {
     );
     /// Strictly-opaque axis-aligned rectangle shader for Early-Z front-to-back pass.
     RECT_OPAQUE_Z = wgsl_source!("rect_opaque_z.wgsl");
+    /// Compact 52-byte axis-aligned rounded/translucent rectangle shader for Early-Z pass 2.
+    RECT_ROUNDED_Z = concat!(
+        wgsl_source!("common/clip_unclipped.wgsl"),
+        wgsl_source!("rect_rounded_z.wgsl")
+    );
     /// Instanced circle rendering shader.
     CIRCLE_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),
