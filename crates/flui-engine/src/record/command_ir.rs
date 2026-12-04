@@ -629,7 +629,7 @@ pub(crate) struct SavedLayer {
     /// Previous draw order (restored on pop)
     pub(crate) saved_draw_order: Vec<DrawItem>,
     /// Previous segment (restored on pop)
-    pub(crate) saved_segment: DrawSegment,
+    pub(crate) saved_segment: Box<DrawSegment>,
     /// Previous opacity stack (restored on pop)
     pub(crate) saved_opacity_stack: Vec<f32>,
     /// Previous accumulated opacity (restored on pop)
@@ -803,10 +803,10 @@ pub(crate) enum RecordError {
 
 /// Ownership handoff from mutable recording to immutable replay.
 #[derive(Debug, Clone)]
-pub(crate) struct SealedSegment(DrawSegment);
+pub(crate) struct SealedSegment(Box<DrawSegment>);
 
 impl SealedSegment {
-    pub(crate) fn into_inner(self) -> DrawSegment {
+    pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
         self.0
     }
 }
@@ -1104,7 +1104,12 @@ impl DrawSegment {
         cloned.recording_result()?;
         Ok(cloned)
     }
-    pub(crate) fn seal(mut self) -> SealedSegment {
+    pub(crate) fn seal(self) -> SealedSegment {
+        Box::new(self).seal_boxed()
+    }
+
+    /// Seals an already-boxed segment with zero allocation.
+    pub(crate) fn seal_boxed(mut self: Box<Self>) -> SealedSegment {
         if self.record_error.is_none() {
             self.record_error = self.budget.error();
         }
@@ -1498,6 +1503,11 @@ pub(crate) enum DrawItem {
     )]
     Filter(FilterOp),
 }
+
+// Boxing `DrawSegment` inside `SealedSegment` keeps `DrawItem` small (~240 B
+// instead of ~2.8 KB) while `WgpuPainter::recycled_segments` reuses the `Box`
+// across frames with zero warm-frame allocations.
+const _: () = assert!(std::mem::size_of::<DrawItem>() <= 768);
 
 /// What a backdrop read does to the pixels under it, in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]

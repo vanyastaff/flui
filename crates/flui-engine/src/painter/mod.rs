@@ -105,13 +105,17 @@ pub struct WgpuPainter {
 
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
-    current_segment: DrawSegment,
+    current_segment: Box<DrawSegment>,
 
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
-    /// Recycled `DrawSegment`s whose 25 arena buffers are reused across frames
-    /// and flushes instead of reallocating from capacity 0.
-    recycled_segments: Vec<DrawSegment>,
+    /// Recycled `Box<DrawSegment>`s whose 25 arena buffers are reused across frames
+    /// and flushes with 8-byte pointer swaps and zero heap allocation.
+    #[expect(
+        clippy::vec_box,
+        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
+    )]
+    recycled_segments: Vec<Box<DrawSegment>>,
 
     /// The chunks' recordings kept past their frame. Beside the glyph atlas
     /// and the image cache whose texels they name: a new painter (device
@@ -326,7 +330,7 @@ impl WgpuPainter {
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
             region_pass: 0,
-            current_segment: DrawSegment::new(),
+            current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
             recycled_segments: Vec::with_capacity(4),
             recording_cache: crate::record::cache::RecordingCache::new(),
@@ -787,7 +791,8 @@ impl WgpuPainter {
             replacement.clear_for_reuse(Arc::clone(&self.current_segment.budget));
             let completed = std::mem::replace(&mut self.current_segment, replacement);
             if !completed.is_empty() {
-                self.draw_order.push(DrawItem::Segment(completed.seal()));
+                self.draw_order
+                    .push(DrawItem::Segment(completed.seal_boxed()));
             } else if self.recycled_segments.len() < 4 {
                 self.recycled_segments.push(completed);
             }

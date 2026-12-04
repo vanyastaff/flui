@@ -390,10 +390,14 @@ impl GpuReplay {
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
     )]
+    #[expect(
+        clippy::vec_box,
+        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
+    )]
     pub(super) fn submit(
         &mut self,
         items: &mut Vec<DrawItem>,
-        recycled_segments: &mut Vec<crate::record::command_ir::DrawSegment>,
+        recycled_segments: &mut Vec<Box<crate::record::command_ir::DrawSegment>>,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -439,7 +443,7 @@ impl GpuReplay {
                         wgpu::LoadOp::Load,
                     )?;
                     if recycled_segments.len() < 4 {
-                        recycled_segments.push(seg.into_inner());
+                        recycled_segments.push(seg.into_boxed());
                     }
                 }
                 DrawItem::OpacityLayer(layer) => {
@@ -708,7 +712,7 @@ impl GpuReplay {
     /// composited as a unit), but it preserves existing behavior until the full
     /// offscreen path is wired for all cases.
     pub(super) fn reintegrate_offscreen_content(
-        offscreen_segment: DrawSegment,
+        offscreen_segment: Box<DrawSegment>,
         offscreen_order: Vec<DrawItem>,
         _opacity: f32,
         draw_order: &mut Vec<DrawItem>,
@@ -717,7 +721,7 @@ impl GpuReplay {
             draw_order.push(item);
         }
         if !offscreen_segment.is_empty() {
-            draw_order.push(DrawItem::Segment(offscreen_segment.seal()));
+            draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
         }
     }
 }
