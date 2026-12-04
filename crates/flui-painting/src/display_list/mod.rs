@@ -72,9 +72,11 @@ struct RecordedOp {
     op: DrawOp,
 }
 
-/// The identity a command recorded without a table entry yields: a promoted
-/// constant, so every such command yields the same reference.
-const IDENTITY: &Matrix4 = &Matrix4::IDENTITY;
+/// The identity a command recorded without a table entry yields: a single
+/// static item, so every such command yields the same address even across
+/// codegen units in release builds.
+static IDENTITY_MATRIX: Matrix4 = Matrix4::IDENTITY;
+const IDENTITY: &Matrix4 = &IDENTITY_MATRIX;
 
 // A stored command is its op and one word for its transform, and an op that
 // carries a payload larger than the others holds its id (ADR-0333).
