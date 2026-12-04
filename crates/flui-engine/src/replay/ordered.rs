@@ -378,6 +378,19 @@ impl super::GpuReplay {
                 }
             }
         }
+        if self.try_flush_segment_early_z(
+            segment,
+            viewport_size,
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            view,
+            initial_load,
+        )? {
+            return Ok(());
+        }
         self.prepare_viewport_binding(device, pipelines, resources)?;
         let stops = bytemuck::cast_slice(&segment.current_gradient_stops);
         let stop_binding = if stops.is_empty() {
@@ -436,6 +449,19 @@ impl super::GpuReplay {
         // Resolve each distinct snapshot once for this attachment before opening a content pass.
         let all_unclipped = segment.runs.iter().all(|run| run.clip.is_empty());
         let bindings: Option<Vec<wgpu::BindGroup>> = if all_unclipped {
+            if self.try_flush_segment_early_z(
+                segment,
+                viewport_size,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+                view,
+                initial_load,
+            )? {
+                return Ok(());
+            }
             self.prepare_viewport_binding(device, pipelines, resources)?;
             None
         } else {
@@ -811,6 +837,10 @@ impl super::GpuReplay {
         binding.clone()
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "segment, run, unclipped flag, viewport, pipelines, pass and state are disjoint borrows"
+    )]
     fn replay_instanced_run(
         &self,
         segment: &DrawSegment,

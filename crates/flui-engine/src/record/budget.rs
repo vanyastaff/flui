@@ -204,11 +204,10 @@ impl<T> BudgetVec<T> {
         let element_size = std::mem::size_of::<T>();
         let min_initial = if element_size <= 64 { 16 } else { 8 };
         let desired = capacity.saturating_mul(2).max(new_len).max(min_initial);
-        let available_elements = if element_size == 0 {
-            usize::MAX
-        } else {
-            budget.available_bytes() / element_size
-        };
+        let available_elements = budget
+            .available_bytes()
+            .checked_div(element_size)
+            .unwrap_or(usize::MAX);
         let affordable = capacity.saturating_add(available_elements);
         let target = desired.min(affordable).max(new_len);
         let extra = target.saturating_sub(capacity);
@@ -263,9 +262,9 @@ impl<T> BudgetVec<T> {
         self.charged_elements = 0;
 
         let element_size = std::mem::size_of::<T>();
-        if element_size > 0 {
-            const MAX_RETAINED_BYTES: usize = 512 * 1024;
-            let max_cap = (MAX_RETAINED_BYTES / element_size).max(16);
+        const MAX_RETAINED_BYTES: usize = 512 * 1024;
+        if let Some(raw_max) = MAX_RETAINED_BYTES.checked_div(element_size) {
+            let max_cap = raw_max.max(16);
             if self.values.capacity() > max_cap {
                 self.values.shrink_to(max_cap);
             }
@@ -287,9 +286,9 @@ impl<T> BudgetVec<T> {
         self.values.clear();
         self.charged_elements = 0;
         let element_size = std::mem::size_of::<T>();
-        if element_size > 0 {
-            const MAX_RETAINED_BYTES: usize = 512 * 1024;
-            let max_cap = (MAX_RETAINED_BYTES / element_size).max(16);
+        const MAX_RETAINED_BYTES: usize = 512 * 1024;
+        if let Some(raw_max) = MAX_RETAINED_BYTES.checked_div(element_size) {
+            let max_cap = raw_max.max(16);
             if self.values.capacity() > max_cap {
                 self.values.shrink_to(max_cap);
                 let new_bytes = self.values.capacity().saturating_mul(element_size);

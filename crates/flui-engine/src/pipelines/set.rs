@@ -622,54 +622,6 @@ impl PipelineSet {
 
     // ── Gradient bind-group refresh ────────────────────────────────────────────
 
-    /// Every encoded segment owns a distinct immutable stop table binding: a
-    /// texture of [`GRADIENT_STOP_TEXTURE_WIDTH`] texels a row, two per stop
-    /// (`gradients/stops.wgsl`), padded with zeros to whole rows.
-    ///
-    /// `stops_bytes` is a whole number of stops; [`gradient_stop_rows`] says
-    /// whether it fits the device before a caller gets here.
-    #[cfg(test)]
-    pub(crate) fn prepare_gradient_bind_group(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        stops_bytes: &[u8],
-    ) -> wgpu::BindGroup {
-        use wgpu::util::DeviceExt;
-        let rows = stops_bytes.len().div_ceil(GRADIENT_STOP_ROW_BYTES).max(1);
-        let mut texels = stops_bytes.to_vec();
-        texels.resize(rows * GRADIENT_STOP_ROW_BYTES, 0);
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Immutable Gradient Stops"),
-                size: wgpu::Extent3d {
-                    width: GRADIENT_STOP_TEXTURE_WIDTH,
-                    height: u32::try_from(rows)
-                        .expect("BUG: gradient_stop_rows bounded the rows by the device"),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &texels,
-        );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Gradient Stops Bind Group"),
-            layout: &self.gradient_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        })
-    }
-
     /// Ensure the premultiplied composite pipeline for `mode` is in the cache.
     ///
     /// Serves every consumer that draws a premultiplied source texel through a

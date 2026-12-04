@@ -63,28 +63,32 @@ pub(crate) fn apply_resample(
         [source_size.0 as f32, source_size.1 as f32],
     );
     let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Resample Sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: filter,
-        min_filter: filter,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-    let bind_group = resample::WgpuBindGroup0::from_bindings(
-        device,
-        resample::WgpuBindGroup0Entries::new(resample::WgpuBindGroup0EntriesParams {
-            u: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+    let sampler = match filter {
+        wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
+        wgpu::FilterMode::Linear => &pipeline.linear_sampler,
+    };
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Resample Bind Group"),
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform_buffer,
+                    offset: 0,
+                    size: None,
+                }),
             },
-            src_texture: source.view(),
-            src_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(source.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
     {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("FLUI Resample Pass"),
@@ -103,7 +107,7 @@ pub(crate) fn apply_resample(
             multiview_mask: None,
         });
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         render_pass.draw(0..6, 0..1);
     }
     output
