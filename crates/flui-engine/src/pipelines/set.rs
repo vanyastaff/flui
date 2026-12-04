@@ -154,6 +154,8 @@ pub(crate) struct PipelineSet {
     /// `ALPHA_BLENDING`, so every mode rendered as `SrcOver`. See
     /// [`GradientPipelines`].
     pub(crate) gradients: GradientPipelines,
+    /// Unclipped SrcOver linear gradient with Early-Z depth test (`LessEqual`, no depth write).
+    pub(crate) linear_gradient_unclipped_z: wgpu::RenderPipeline,
 
     /// Shadow pipeline — analytical shadows with single-pass rendering.
     pub(crate) shadow: wgpu::RenderPipeline,
@@ -525,6 +527,37 @@ impl PipelineSet {
             shape_cache.viewport_bind_group_layout(),
             &gradient_bind_group_layout,
         );
+        let linear_gradient_z_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Linear Gradient Early-Z Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&gradient_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
+        let linear_gradient_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &linear_gradient_z_layout,
+            &QuadPipelineSpec {
+                shader_label: "Linear Gradient Unclipped Early-Z Shader",
+                pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
+                shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
+                instance_layout: crate::record::effects::LinearGradientInstance::desc(),
+                blend: crate::pipelines::variants::blend_state_for(
+                    flui_painting::paint::BlendMode::SrcOver,
+                ),
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
 
         let shadow = crate::pipelines::effects::create_shadow_pipeline(
             gpu,
@@ -574,6 +607,7 @@ impl PipelineSet {
             instanced_glyph_unclipped,
             instanced_glyph_unclipped_z,
             gradients,
+            linear_gradient_unclipped_z,
             shadow,
             texture_bind_group_layout,
             glyph_atlas_bind_group_layout,

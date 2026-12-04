@@ -111,8 +111,12 @@ impl UniformPool {
     /// passes or per `WgpuPainter::render` (see the module docs for the
     /// within-frame aliasing hazard that would cause).
     pub(crate) fn reset_frame(&mut self) {
+        const MAX_RETAINED_PER_BUCKET: usize = 64;
         for bucket in self.buckets.values_mut() {
             bucket.next = 0;
+            if bucket.buffers.len() > MAX_RETAINED_PER_BUCKET {
+                bucket.buffers.truncate(MAX_RETAINED_PER_BUCKET);
+            }
         }
     }
 }

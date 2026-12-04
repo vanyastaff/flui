@@ -107,15 +107,35 @@ impl super::GpuReplay {
         {
             return Ok(false);
         }
-        // Must be all-unclipped, Rect/Glyph only, with a single uniform scissor.
+        // Must be all-unclipped, Rect + (Glyph XOR SrcOver quad LinearGradient),
+        // with a single uniform scissor.
         let mut common_scissor: Option<ScissorRect> = None;
+        let mut has_glyphs = false;
+        let mut has_linear = false;
         for run in &segment.runs {
             if !run.clip.is_empty() || super::coverage::run_needs_portable(device, segment, run) {
                 return Ok(false);
             }
             match &run.kind {
-                DrawRun::Rect(_) | DrawRun::Glyph(_) => {}
+                DrawRun::Rect(_) => {}
+                DrawRun::Glyph(_) => has_glyphs = true,
+                DrawRun::LinearGradient(_) => has_linear = true,
                 _ => return Ok(false),
+            }
+        }
+        // Keep translucent ordering exact: don't mix glyphs and gradients in
+        // the 2-pass split (each non-opaque family stays in painter's order).
+        if has_glyphs && has_linear {
+            return Ok(false);
+        }
+        for run in &segment.linear_gradient_runs {
+            if run.blend != flui_painting::paint::BlendMode::SrcOver || run.mesh.is_some() {
+                return Ok(false);
+            }
+            match common_scissor {
+                None => common_scissor = Some(run.scissor),
+                Some(s) if s != run.scissor => return Ok(false),
+                _ => {}
             }
         }
         for region in &segment.rect_scissors {
@@ -160,11 +180,37 @@ impl super::GpuReplay {
 
         self.prepare_viewport_binding(device, pipelines, resources)?;
 
+        let stop_binding = if has_linear {
+            let stops = bytemuck::cast_slice(&segment.current_gradient_stops);
+            if stops.is_empty() {
+                None
+            } else {
+                let max_rows = device.limits().max_texture_dimension_2d;
+                let Some(rows) = crate::pipelines::set::gradient_stop_rows(stops.len(), max_rows)
+                else {
+                    return Err(crate::error::EngineError::PreparedResourceLimit {
+                        resource: "gradient stop bytes",
+                        requested: stops.len(),
+                        limit: max_rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES,
+                    });
+                };
+                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: rows as usize * crate::pipelines::set::GRADIENT_STOP_ROW_BYTES,
+                    cpu_bytes: stops.len(),
+                    objects: 2,
+                })?;
+                Some(self.prepare_pooled_gradient_bind_group(device, queue, pipelines, stops, rows))
+            }
+        } else {
+            None
+        };
+
         // Assign monotonic decreasing Z values in (0.0, 1.0) in painter's order.
         let total_steps = segment.rect_batch.len() + segment.runs.len();
         let denom = (total_steps + 2) as f32;
         self.z_opaque_rects.clear();
         self.z_glyphs.clear();
+        self.z_linear_gradients.clear();
         let mut step = 0usize;
         for run in &segment.runs {
             match &run.kind {
@@ -192,6 +238,15 @@ impl super::GpuReplay {
                             });
                     }
                 }
+                DrawRun::LinearGradient(range) => {
+                    step += 1;
+                    let z = 1.0 - (step as f32) / denom;
+                    for inst in &segment.linear_gradient_batch.instances[range.clone()] {
+                        let mut copy = *inst;
+                        copy.transform_translate[2] = z;
+                        self.z_linear_gradients.push(copy);
+                    }
+                }
                 _ => unreachable!(),
             }
         }
@@ -216,6 +271,17 @@ impl super::GpuReplay {
                     queue,
                     "Early-Z Glyphs",
                     bytemuck::cast_slice(&self.z_glyphs),
+                )
+                .clone()
+        });
+        let linear_buffer = (!self.z_linear_gradients.is_empty()).then(|| {
+            resources
+                .buffer_pool_mut()
+                .get_vertex_buffer(
+                    device,
+                    queue,
+                    "Early-Z Linear Gradients",
+                    bytemuck::cast_slice(&self.z_linear_gradients),
                 )
                 .clone()
         });
@@ -289,12 +355,18 @@ impl super::GpuReplay {
         pass.set_vertex_buffer(1, rect_buffer.slice(..));
         pass.draw_indexed(0..6, 0, 0..self.z_opaque_rects.len() as u32);
 
-        // Pass 2: All glyphs depth-tested against opaque rects (1 draw call).
+        // Pass 2: All glyphs or linear gradients depth-tested against opaque rects (1 draw call).
         if let (Some(glyph_buf), Some(glyph_bg)) = (&glyph_buffer, &self.glyph_bind_group) {
             pass.set_pipeline(&pipelines.instanced_glyph_unclipped_z);
             pass.set_bind_group(1, glyph_bg, &[]);
             pass.set_vertex_buffer(1, glyph_buf.slice(..));
             pass.draw_indexed(0..6, 0, 0..self.z_glyphs.len() as u32);
+        }
+        if let (Some(linear_buf), Some(stops_bg)) = (&linear_buffer, &stop_binding) {
+            pass.set_pipeline(&pipelines.linear_gradient_unclipped_z);
+            pass.set_bind_group(1, stops_bg, &[]);
+            pass.set_vertex_buffer(1, linear_buf.slice(..));
+            pass.draw_indexed(0..6, 0, 0..self.z_linear_gradients.len() as u32);
         }
         Ok(true)
     }

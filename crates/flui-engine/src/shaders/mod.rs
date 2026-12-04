@@ -264,6 +264,14 @@ shader_texts! {
     );
     /// Ultra-compact 48-byte axis-aligned glyph shader for Early-Z pass.
     GLYPH_COMPACT_Z = wgsl_source!("glyph_compact_z.wgsl");
+    /// Unclipped folded linear gradient shader for Early-Z pass.
+    LINEAR_GRADIENT_UNCLIPPED = concat!(
+        wgsl_source!("common/clip_unclipped.wgsl"),
+        wgsl_source!("common/coverage.wgsl"),
+        wgsl_source!("gradients/stops.wgsl"),
+        wgsl_source!("gradients/linear.wgsl"),
+        wgsl_source!("common/fragment_folded.wgsl"),
+    );
 
     // Single files and composed modules, each compiled by one pipeline.
 
