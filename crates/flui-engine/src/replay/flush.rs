@@ -1083,6 +1083,9 @@ impl GpuReplay {
     }
 }
 
+#[path = "early_z.rs"]
+mod early_z;
+
 #[path = "ordered.rs"]
 mod ordered;
 
