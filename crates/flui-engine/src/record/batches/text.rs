@@ -108,10 +108,12 @@ impl DrawBatcher {
             Placement::Affine { .. } => ((0.0, 0.0), (0.0, 0.0)),
         };
 
-        let default_fill = if opacity < 1.0 {
-            color.with_opacity(f64::from(color.opacity() * opacity))
-        } else {
+        let default_rgba = if opacity < 1.0 {
             color
+                .with_opacity(f64::from(color.opacity() * opacity))
+                .to_rgba_f32_array()
+        } else {
+            color.to_rgba_f32_array()
         };
         let active_clip = state.active_clip();
         let has_clip = active_clip.kind[0] != 0;
@@ -143,21 +145,21 @@ impl DrawBatcher {
                     continue;
                 }
 
-                let fill = match ink {
+                let fill_rgba = match ink {
                     GlyphInk::Text => match glyph.color {
-                        Some(glyph_color) if opacity < 1.0 => {
-                            glyph_color.with_opacity(f64::from(glyph_color.opacity() * opacity))
-                        }
-                        Some(glyph_color) => glyph_color,
-                        None => default_fill,
+                        Some(glyph_color) if opacity < 1.0 => glyph_color
+                            .with_opacity(f64::from(glyph_color.opacity() * opacity))
+                            .to_rgba_f32_array(),
+                        Some(glyph_color) => glyph_color.to_rgba_f32_array(),
+                        None => default_rgba,
                     },
-                    GlyphInk::Silhouette => default_fill,
+                    GlyphInk::Silhouette => default_rgba,
                 };
-                let mut instance = GlyphInstance::new(
+                let mut instance = GlyphInstance::with_rgba(
                     [x as f32, y as f32, w as f32, h as f32],
                     slot.texel,
                     slot.color_page,
-                    fill,
+                    fill_rgba,
                 );
                 if ink == GlyphInk::Silhouette {
                     instance = instance.silhouette(slot.color_page);

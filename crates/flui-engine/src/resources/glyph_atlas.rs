@@ -453,21 +453,32 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
     /// key, or the page is at the device limit and every slot is in use this
     /// frame (reported once per frame). The glyph is skipped and nothing is
     /// cached, so its next use asks again.
+    #[inline]
     pub(crate) fn slot(&mut self, key: R::Key) -> Option<GlyphSlot> {
-        let slot = self.place(key);
+        let frame = self.frame;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.last_used = frame;
+            if self.slot_log.active {
+                self.slot_log.keys.insert(key);
+            }
+            return Some(entry.slot);
+        }
+        self.slot_miss(key)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn slot_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
+        let slot = self.place_miss(key);
         if slot.is_some() && self.slot_log.active {
             self.slot_log.keys.insert(key);
         }
         slot
     }
 
-    /// [`Self::slot`] without the log.
-    fn place(&mut self, key: R::Key) -> Option<GlyphSlot> {
+    /// Cold miss path: rasterize, pack, and stage a glyph not yet in `self.entries`.
+    fn place_miss(&mut self, key: R::Key) -> Option<GlyphSlot> {
         let frame = self.frame;
-        if let Some(entry) = self.entries.get_mut(&key) {
-            entry.last_used = frame;
-            return Some(entry.slot);
-        }
 
         let image = self.rasterizer.rasterize(key)?;
         let color_page = image.content() == GlyphContent::Color;

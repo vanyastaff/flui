@@ -849,11 +849,12 @@ impl GlyphInstance {
     /// A glyph quad covering `dst_rect` in device pixels, sampled from the
     /// page named by `color_page` at texel `(u, v)`.
     #[must_use]
-    pub(crate) fn new(
+    #[inline]
+    pub(crate) fn with_rgba(
         dst_rect: [f32; 4],
         atlas_texel: [u32; 2],
         color_page: bool,
-        color: Color,
+        color: [f32; 4],
     ) -> Self {
         Self {
             dst_rect,
@@ -863,7 +864,7 @@ impl GlyphInstance {
                 if color_page { 1.0 } else { 0.0 },
                 0.0,
             ],
-            color: color.to_rgba_f32_array(),
+            color,
             transform: [1.0, 0.0, 0.0, 1.0],
             origin: [0.0; 4],
             clip_rrect: [0.0; 8],
