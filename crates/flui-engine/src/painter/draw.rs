@@ -10,7 +10,6 @@
 //! coordinates, color channels, and buffer indices. These truncations are
 //! intentional.
 
-
 #[cfg_attr(
     not(feature = "testing"),
     expect(
