@@ -37,16 +37,12 @@
 //! painter must also be created against this accessor; a layout with other
 //! entries causes a wgpu validation error at the first draw.
 //!
-//! ## Borrow-split safety
+//! ## Gradient stop bindings
 //!
-//! The gradient bind-group update is encapsulated in
-//! [`PipelineSet::prepare_gradient_bind_group`](crate::pipelines::set::PipelineSet::prepare_gradient_bind_group),
-//! which takes `device` and `queue`
-//! as shared references and manages both the texture upload and bind-group
-//! recreation internally. This prevents a borrow conflict that would arise if the
-//! caller needed `&mut self.gradient_bind_group` while also holding
-//! `&self.gradient_bind_group_layout`. The pattern mirrors
-//! [`GpuResources`](crate::resources::GpuResources).
+//! `GpuReplay` owns a reusable pool of gradient-stop textures and bind groups
+//! built against [`PipelineSet::gradient_bind_group_layout`]
+//! (`replay/ordered.rs::prepare_pooled_gradient_bind_group`), keeping
+//! `PipelineSet` immutable during replay.
 
 use rustc_hash::FxHashMap;
 
@@ -106,9 +102,19 @@ pub(crate) struct PipelineSet {
     // ── Named render pipelines ──────────────────────────────────────────
     /// Instanced rect — straight `ALPHA_BLENDING` for UI shapes.
     pub(crate) instanced_rect: wgpu::RenderPipeline,
+    /// Instanced rect fast-path (unclipped runs; skips per-fragment clip SDF).
+    pub(crate) instanced_rect_unclipped: wgpu::RenderPipeline,
+    /// Strictly-opaque axis-aligned rect with Early-Z depth writes (Depth32Float).
+    pub(crate) instanced_rect_opaque_z: wgpu::RenderPipeline,
+    /// Compact 52-byte axis-aligned rounded/translucent rect depth-tested against Early-Z.
+    pub(crate) instanced_rrect_unclipped_z: wgpu::RenderPipeline,
 
     /// Instanced circle — straight `ALPHA_BLENDING`.
     pub(crate) instanced_circle: wgpu::RenderPipeline,
+    /// Instanced circle fast-path (unclipped runs; skips per-fragment clip SDF).
+    pub(crate) instanced_circle_unclipped: wgpu::RenderPipeline,
+    /// Compact 32-byte uniform circle depth-tested against Early-Z.
+    pub(crate) instanced_circle_unclipped_z: wgpu::RenderPipeline,
 
     /// Instanced arc — straight `ALPHA_BLENDING`.
     pub(crate) instanced_arc: wgpu::RenderPipeline,
@@ -136,6 +142,10 @@ pub(crate) struct PipelineSet {
     /// Instanced glyph — straight `ALPHA_BLENDING`, sampling the glyph atlas'
     /// two pages through [`Self::glyph_atlas_bind_group_layout`].
     pub(crate) instanced_glyph: wgpu::RenderPipeline,
+    /// Instanced glyph fast-path (unclipped runs; skips per-fragment clip SDF).
+    pub(crate) instanced_glyph_unclipped: wgpu::RenderPipeline,
+    /// Instanced glyph fast-path with Early-Z depth test (`LessEqual`, no depth write).
+    pub(crate) instanced_glyph_unclipped_z: wgpu::RenderPipeline,
 
     /// The linear / radial / sweep gradient pipelines, one per blend mode drawn.
     ///
@@ -144,6 +154,8 @@ pub(crate) struct PipelineSet {
     /// `ALPHA_BLENDING`, so every mode rendered as `SrcOver`. See
     /// [`GradientPipelines`].
     pub(crate) gradients: GradientPipelines,
+    /// Unclipped SrcOver linear gradient with Early-Z depth test (`LessEqual`, no depth write).
+    pub(crate) linear_gradient_unclipped_z: wgpu::RenderPipeline,
 
     /// Shadow pipeline — analytical shadows with single-pass rendering.
     pub(crate) shadow: wgpu::RenderPipeline,
@@ -162,9 +174,9 @@ pub(crate) struct PipelineSet {
 
     /// Bind group layout for gradient pipelines (gradient-stops texture at binding 0).
     ///
-    /// Private: callers reach it via [`Self::prepare_gradient_bind_group`] to
-    /// avoid the borrow-split described in the module doc.
-    gradient_bind_group_layout: wgpu::BindGroupLayout,
+    /// Used by `GpuReplay::prepare_pooled_gradient_bind_group` to build pooled
+    /// stop-texture bind groups during replay.
+    pub(crate) gradient_bind_group_layout: wgpu::BindGroupLayout,
 
     // ── Advanced-blend composite pipeline ────────────────────────────────────
     /// Backdrop-read advanced-blend pipeline used by `flush_opacity_layer`
@@ -253,6 +265,8 @@ pub(crate) struct PipelineSet {
     portable_coverage: Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     filtered_image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
+    /// Bind group layout for per-segment SDF clip tables (`@group(2) @binding(0)`).
+    pub(crate) clip_table_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
     filtered_texture_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
 
@@ -367,21 +381,135 @@ impl PipelineSet {
             create_viewport_bind_group_layout(device),
         );
 
+        let clip_table_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Segment Clip Table Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+                        ),
+                    },
+                    count: None,
+                }],
+            });
+
         // ── Shared instanced pipeline layout (rect / circle / arc) ────────────
         //
-        // All three instanced shape pipelines share the same layout (viewport at
-        // group 0 only).
+        // Unclipped instanced shape pipelines bind viewport at group 0 only;
+        // clipped instanced rect/circle pipelines also bind the per-segment
+        // clip table at group 2.
         let instanced_shape_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Instanced Shape Pipeline Layout"),
                 bind_group_layouts: &[Some(shape_cache.viewport_bind_group_layout())],
                 immediate_size: 0,
             });
+        let instanced_shape_clipped_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Instanced Shape Clipped Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    None,
+                    Some(&clip_table_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
 
         let instanced_rect =
-            create_instanced_rect_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_rect_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
+        let instanced_rect_unclipped = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rect Unclipped Shader",
+                pipeline_label: "Instanced Rect Unclipped Pipeline",
+                shader_source: crate::shaders::RECT_INSTANCED_UNCLIPPED,
+                instance_layout: crate::record::instancing::RectInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
+        let instanced_rect_opaque_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rect Opaque Early-Z Shader",
+                pipeline_label: "Instanced Rect Opaque Early-Z Pipeline",
+                shader_source: crate::shaders::RECT_OPAQUE_Z,
+                instance_layout: crate::record::instancing::CompactOpaqueRectInstance::desc(),
+                blend: wgpu::BlendState::REPLACE,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
+        let instanced_rrect_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rounded Rect Early-Z Shader",
+                pipeline_label: "Instanced Rounded Rect Early-Z Pipeline",
+                shader_source: crate::shaders::RECT_ROUNDED_Z,
+                instance_layout: crate::record::instancing::CompactRoundedRectInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
         let instanced_circle =
-            create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
+        let instanced_circle_unclipped = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Circle Unclipped Shader",
+                pipeline_label: "Instanced Circle Unclipped Pipeline",
+                shader_source: crate::shaders::CIRCLE_INSTANCED_UNCLIPPED,
+                instance_layout: crate::record::instancing::CircleInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
+        let instanced_circle_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Circle Compact Early-Z Shader",
+                pipeline_label: "Instanced Circle Compact Early-Z Pipeline",
+                shader_source: crate::shaders::CIRCLE_COMPACT_Z,
+                instance_layout: crate::record::instancing::CompactCircleInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
         let instanced_arc =
             create_instanced_arc_pipeline(gpu, surface_format, &instanced_shape_layout);
 
@@ -413,10 +541,20 @@ impl PipelineSet {
                 ],
                 immediate_size: 0,
             });
+        let glyph_clipped_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Instanced Glyph Clipped Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&glyph_atlas_bind_group_layout),
+                    Some(&clip_table_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
         let instanced_glyph = create_unit_quad_pipeline(
             gpu,
             surface_format,
-            &glyph_pipeline_layout,
+            &glyph_clipped_pipeline_layout,
             &QuadPipelineSpec {
                 shader_label: "Instanced Glyph Shader",
                 pipeline_label: "Instanced Glyph Pipeline",
@@ -424,6 +562,39 @@ impl PipelineSet {
                 instance_layout: crate::record::instancing::GlyphInstance::desc(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
+            },
+        );
+        let instanced_glyph_unclipped = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &glyph_pipeline_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Glyph Unclipped Shader",
+                pipeline_label: "Instanced Glyph Unclipped Pipeline",
+                shader_source: crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
+                instance_layout: crate::record::instancing::GlyphInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
+        let instanced_glyph_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &glyph_pipeline_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Glyph Compact Early-Z Shader",
+                pipeline_label: "Instanced Glyph Compact Early-Z Pipeline",
+                shader_source: crate::shaders::GLYPH_COMPACT_Z,
+                instance_layout: crate::record::instancing::CompactGlyphInstance::desc(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
             },
         );
 
@@ -435,6 +606,37 @@ impl PipelineSet {
             surface_format,
             shape_cache.viewport_bind_group_layout(),
             &gradient_bind_group_layout,
+        );
+        let linear_gradient_z_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Linear Gradient Early-Z Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&gradient_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
+        let linear_gradient_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &linear_gradient_z_layout,
+            &QuadPipelineSpec {
+                shader_label: "Linear Gradient Unclipped Early-Z Shader",
+                pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
+                shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
+                instance_layout: crate::record::effects::LinearGradientInstance::desc(),
+                blend: crate::pipelines::variants::blend_state_for(
+                    flui_painting::paint::BlendMode::SrcOver,
+                ),
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
         );
 
         let shadow = crate::pipelines::effects::create_shadow_pipeline(
@@ -474,12 +676,20 @@ impl PipelineSet {
         Self {
             shape_cache,
             instanced_rect,
+            instanced_rect_unclipped,
+            instanced_rect_opaque_z,
+            instanced_rrect_unclipped_z,
             instanced_circle,
+            instanced_circle_unclipped,
+            instanced_circle_unclipped_z,
             instanced_arc,
             instanced_texture,
             instanced_texture_premul,
             instanced_glyph,
+            instanced_glyph_unclipped,
+            instanced_glyph_unclipped_z,
             gradients,
+            linear_gradient_unclipped_z,
             shadow,
             texture_bind_group_layout,
             glyph_atlas_bind_group_layout,
@@ -497,6 +707,7 @@ impl PipelineSet {
             portable_coverage: None,
             image_isolation: None,
             filtered_image_isolation: None,
+            clip_table_bind_group_layout,
             image_filter_layout: crate::filters::image_source::layout(device),
             filtered_texture_composite_cache: FxHashMap::default(),
             texture_composite_cache: FxHashMap::default(),
@@ -527,53 +738,6 @@ impl PipelineSet {
     }
 
     // ── Gradient bind-group refresh ────────────────────────────────────────────
-
-    /// Every encoded segment owns a distinct immutable stop table binding: a
-    /// texture of [`GRADIENT_STOP_TEXTURE_WIDTH`] texels a row, two per stop
-    /// (`gradients/stops.wgsl`), padded with zeros to whole rows.
-    ///
-    /// `stops_bytes` is a whole number of stops; [`gradient_stop_rows`] says
-    /// whether it fits the device before a caller gets here.
-    pub(crate) fn prepare_gradient_bind_group(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        stops_bytes: &[u8],
-    ) -> wgpu::BindGroup {
-        use wgpu::util::DeviceExt;
-        let rows = stops_bytes.len().div_ceil(GRADIENT_STOP_ROW_BYTES).max(1);
-        let mut texels = stops_bytes.to_vec();
-        texels.resize(rows * GRADIENT_STOP_ROW_BYTES, 0);
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Immutable Gradient Stops"),
-                size: wgpu::Extent3d {
-                    width: GRADIENT_STOP_TEXTURE_WIDTH,
-                    height: u32::try_from(rows)
-                        .expect("BUG: gradient_stop_rows bounded the rows by the device"),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &texels,
-        );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Gradient Stops Bind Group"),
-            layout: &self.gradient_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        })
-    }
 
     /// Ensure the premultiplied composite pipeline for `mode` is in the cache.
     ///
@@ -924,6 +1088,62 @@ pub(crate) fn create_unit_quad_pipeline(
         write_mask: wgpu::ColorWrites::ALL,
     })];
     create_unit_quad_pipeline_with_targets(gpu, layout, spec, &targets, "vs_main")
+}
+
+fn create_unit_quad_pipeline_with_depth(
+    gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    spec: &QuadPipelineSpec<'_>,
+    depth_stencil: wgpu::DepthStencilState,
+) -> wgpu::RenderPipeline {
+    let shader = gpu
+        .device()
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(spec.shader_label),
+            source: wgpu::ShaderSource::Wgsl(spec.shader_source.into()),
+        });
+    let targets = [Some(wgpu::ColorTargetState {
+        format: surface_format,
+        blend: Some(spec.blend),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    gpu.device()
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(spec.pipeline_label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[
+                    Some(unit_quad_vertex_buffer_layout()),
+                    Some(spec.instance_layout.clone()),
+                ],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &targets,
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: spec.constants,
+                    ..Default::default()
+                },
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(depth_stencil),
+            multisample: single_sample_multisample_state(),
+            multiview_mask: None,
+            cache: gpu.cache(),
+        })
 }
 
 pub(crate) fn create_unit_quad_pipeline_with_targets(

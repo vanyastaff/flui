@@ -48,7 +48,7 @@ impl Canvas {
     /// Draws a rounded rectangle.
     pub fn draw_rrect(&mut self, rrect: RRect, paint: &Paint) {
         let paint = self.intern_paint(paint);
-        self.record(DrawOp::RRect { rrect, paint });
+        self.record_with(rrect, |rrect| DrawOp::RRect { rrect, paint });
     }
 
     /// Draws a circle.
@@ -198,12 +198,14 @@ impl Canvas {
         paint: Option<&Paint>,
     ) {
         let paint = self.intern_optional_paint(paint);
-        self.record(DrawOp::ImageNineSlice {
-            image,
-            center_slice,
-            dst,
-            paint,
-        });
+        self.record_with(
+            crate::display_list::ImageNineSlicePlacement::new(center_slice, dst),
+            |placement| DrawOp::ImageNineSlice {
+                image,
+                placement,
+                paint,
+            },
+        );
     }
 
     /// Draws an image with a color filter applied.
@@ -232,13 +234,18 @@ impl Canvas {
         filter_quality: FilterQuality,
         opacity: f64,
     ) {
-        self.record(DrawOp::Texture {
-            texture_id,
-            dst,
-            src,
-            filter_quality,
-            opacity: opacity.clamp(0.0, 1.0),
-        });
+        self.record_with(
+            crate::display_list::TexturePlacement::new(
+                dst,
+                src,
+                filter_quality,
+                opacity.clamp(0.0, 1.0),
+            ),
+            |placement| DrawOp::Texture {
+                texture_id,
+                placement,
+            },
+        );
     }
 
     /// Draws a shadow.
@@ -314,13 +321,10 @@ impl Canvas {
         paint: &Paint,
     ) {
         let paint = self.intern_paint(paint);
-        self.record(DrawOp::Vertices {
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        });
+        self.record_with(
+            crate::display_list::VertexMesh::new(vertices, colors, tex_coords, indices),
+            |mesh| DrawOp::Vertices { mesh, paint },
+        );
     }
 
     /// Fills entire canvas with a color (respects clipping).
@@ -366,13 +370,13 @@ impl Canvas {
         }
 
         let paint = self.intern_optional_paint(paint);
-        self.record(DrawOp::Atlas {
-            image,
-            sprites,
-            transforms,
-            colors,
-            blend_mode,
-            paint,
-        });
+        self.record_with(
+            crate::display_list::SpriteAtlas::new(sprites, transforms, colors, blend_mode),
+            |atlas| DrawOp::Atlas {
+                image,
+                atlas,
+                paint,
+            },
+        );
     }
 }

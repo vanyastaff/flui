@@ -65,7 +65,7 @@ fn painted_in<'a>(
         .filter_map(|command| {
             let (rect, paint) = match &command.op {
                 DrawOp::Rect { rect, paint } => (*rect, paint),
-                DrawOp::RRect { rrect, paint } => (rrect.rect, paint),
+                DrawOp::RRect { rrect, paint } => (command.payload(*rrect).rect, paint),
                 _ => return None,
             };
             same_rgb(paint.color, color).then(|| {

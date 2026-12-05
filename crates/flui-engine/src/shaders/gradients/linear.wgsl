@@ -80,7 +80,7 @@ fn vertexStage(
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = vec4<f32>(clip_x, clip_y, instance.transform_translate.z, 1.0);
     out.world_pos = world_pos;
     out.local_pos = local_pos;
     out.linear_parameter = instance.geometry;

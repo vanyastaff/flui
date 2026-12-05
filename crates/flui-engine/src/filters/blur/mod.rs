@@ -134,6 +134,133 @@ pub(crate) fn apply_blur(
     // strategy and Impeller's grown-target-per-pass decal.
     let content_rect_uv_v = [0.0_f32, 0.0, 1.0, 1.0];
 
+    // Impeller-style mip-downsampled Gaussian blur for large sigmas:
+    // At σ >= 10 (2×) or σ >= 20 (4×) on evenly divisible dimensions,
+    // downsampling with hardware bilinear filtering before running H+V passes
+    // reduces fragment count by 4×–16× and kernel taps by 2×–4× while keeping
+    // full-vs-partial damage phase error below 1/255.
+    let scale: u32 = if sigma_x >= 20.0
+        && sigma_y >= 20.0
+        && fb_w >= 128
+        && fb_h >= 128
+        && fb_w.is_multiple_of(4)
+        && fb_h.is_multiple_of(4)
+    {
+        4
+    } else if sigma_x >= 10.0
+        && sigma_y >= 10.0
+        && fb_w >= 64
+        && fb_h >= 64
+        && fb_w.is_multiple_of(2)
+        && fb_h.is_multiple_of(2)
+    {
+        2
+    } else {
+        1
+    };
+
+    if scale > 1 {
+        let half_w = (fb_w / 2).max(1);
+        let half_h = (fb_h / 2).max(1);
+        let down1 = resources
+            .layer_texture_pool_mut()
+            .acquire(half_w, half_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [half_w as f32, half_h as f32],
+                0.0,
+                0.0,
+                content_rect_uv_h.map(|v| v as f32),
+            ),
+            source_tex.view(),
+            down1.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur Downsample 2x",
+        );
+
+        let (work_tex, work_w, work_h) = if scale == 4 {
+            let q_w = (half_w / 2).max(1);
+            let q_h = (half_h / 2).max(1);
+            let down2 = resources
+                .layer_texture_pool_mut()
+                .acquire(q_w, q_h, surface_format);
+            run_blur_sub_pass(
+                blur::BlurUniforms::new([q_w as f32, q_h as f32], 0.0, 0.0, content_rect_uv_v),
+                down1.view(),
+                down2.view(),
+                pipeline,
+                resources.uniform_pool_mut(),
+                device,
+                encoder,
+                "Blur Downsample 4x",
+            );
+            drop(down1);
+            (down2, q_w, q_h)
+        } else {
+            (down1, half_w, half_h)
+        };
+
+        let scale_f = scale as f32;
+        let h_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(work_w, work_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [work_w as f32, work_h as f32],
+                sigma_x / scale_f,
+                0.0,
+                content_rect_uv_v,
+            ),
+            work_tex.view(),
+            h_tex.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur H Pass (Downsampled)",
+        );
+        drop(work_tex);
+
+        let v_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(work_w, work_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [work_w as f32, work_h as f32],
+                sigma_y / scale_f,
+                1.0,
+                content_rect_uv_v,
+            ),
+            h_tex.view(),
+            v_tex.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur V Pass (Downsampled)",
+        );
+        drop(h_tex);
+
+        let out_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(fb_w, fb_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new([fb_w as f32, fb_h as f32], 0.0, 0.0, content_rect_uv_v),
+            v_tex.view(),
+            out_tex.view(),
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur Upsample Pass",
+        );
+        drop(v_tex);
+        return out_tex;
+    }
+
     // ── H pass: source_tex → h_tex ──────────────────────────────────────────
     //
     // texture_size = fb_dim, NOT viewport_size:
@@ -208,38 +335,26 @@ fn run_blur_sub_pass(
 ) {
     // Uniform (32 bytes) written into a frame-distinct buffer from the reusable
     // pool — no per-pass allocation; each pass still binds its own buffer.
-    let uniform_buffer = uniform_pool.alloc(cast_slice(&[uniform]));
+    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
 
-    // Linear-filter sampler: bilinear interpolation + ClampToEdge.
-    // Bilinear is valid for Gaussian; the continuous kernel naturally composes
-    // with bilinear without artefact.  The sampler type must match the texture's
-    // `filterable: true` and the bind-group layout's `SamplerBindingType::Filtering`.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(pass_label),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-
-    // Per-draw bind group via the generated typed helper.  `WgpuBindGroup0::from_bindings`
-    // recreates the layout from the WGSL-derived descriptor, so no shared layout object
-    // needs to be threaded through from the pipeline.
-    let bind_group = blur::WgpuBindGroup0::from_bindings(
-        device,
-        blur::WgpuBindGroup0Entries::new(blur::WgpuBindGroup0EntriesParams {
-            u: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_slice.as_binding_resource(),
             },
-            src_texture: src_view,
-            src_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(src_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+            },
+        ],
+    });
 
     {
         let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -262,7 +377,7 @@ fn run_blur_sub_pass(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

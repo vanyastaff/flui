@@ -31,6 +31,10 @@ struct BlitPipeline {
     sampler: Arc<wgpu::Sampler>,
     /// Fullscreen-quad vertex buffer — cached because its contents never change.
     vertex_buffer: Arc<wgpu::Buffer>,
+    /// 2-slot LRU cache of `(intermediate_texture, bind_group)` matching the
+    /// ping-pong pair of `RetainedTarget` (eliminates per-frame `create_view`
+    /// and `create_bind_group` on presentation blits).
+    cached_bind_groups: [Option<(wgpu::Texture, wgpu::BindGroup)>; 2],
 }
 
 impl OffscreenRenderer {

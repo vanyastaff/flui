@@ -350,6 +350,8 @@ impl Fingerprint {
         self.tag(payload);
         match payload {
             StoredPayload::Path(path) => path.fingerprint(self),
+            StoredPayload::RRect(rrect) => self.rrect(rrect),
+            StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse),
             StoredPayload::NestedRRects(NestedRRects { outer, inner }) => {
                 self.rrect(outer);
                 self.rrect(inner);
@@ -369,6 +371,40 @@ impl Fingerprint {
                 if let Some(filter) = filter {
                     self.color_filter(filter);
                 }
+            }
+            StoredPayload::ImageNineSlice(slice) => {
+                self.rect(&slice.center_slice);
+                self.rect(&slice.dst);
+            }
+            StoredPayload::Texture(placement) => {
+                self.rect(&placement.dst);
+                self.option_rect(placement.src.as_ref());
+                self.tag(&placement.filter_quality);
+                self.f64(placement.opacity);
+            }
+            StoredPayload::Vertices(mesh) => {
+                self.points(&mesh.vertices);
+                self.colors(mesh.colors.as_deref());
+                self.tag(&mesh.tex_coords);
+                if let Some(tex_coords) = &mesh.tex_coords {
+                    self.points(tex_coords);
+                }
+                self.len(mesh.indices.len());
+                for &index in &mesh.indices {
+                    self.0.write_u16(index);
+                }
+            }
+            StoredPayload::Atlas(atlas) => {
+                self.len(atlas.sprites.len());
+                for sprite in &atlas.sprites {
+                    self.rect(sprite);
+                }
+                self.len(atlas.transforms.len());
+                for transform in &atlas.transforms {
+                    self.matrix(transform);
+                }
+                self.colors(atlas.colors.as_deref());
+                self.tag(&atlas.blend_mode);
             }
             StoredPayload::ColorFilter(filter) => self.color_filter(filter),
         }
@@ -392,24 +428,16 @@ impl Fingerprint {
                 self.tag(clip_behavior);
             }
             DrawOp::ClipRRect {
-                rrect,
+                rrect: _,
                 clip_op,
                 clip_behavior,
-            } => {
-                self.rrect(rrect);
-                self.tag(clip_op);
-                self.tag(clip_behavior);
             }
-            DrawOp::ClipRSuperellipse {
-                rsuperellipse,
+            | DrawOp::ClipRSuperellipse {
+                rsuperellipse: _,
                 clip_op,
                 clip_behavior,
-            } => {
-                self.rsuperellipse(rsuperellipse);
-                self.tag(clip_op);
-                self.tag(clip_behavior);
             }
-            DrawOp::ClipPath {
+            | DrawOp::ClipPath {
                 path: _,
                 clip_op,
                 clip_behavior,
@@ -426,8 +454,7 @@ impl Fingerprint {
                 self.rect(rect);
                 self.paint(paint);
             }
-            DrawOp::RRect { rrect, paint } => {
-                self.rrect(rrect);
+            DrawOp::RRect { rrect: _, paint } => {
                 self.paint(paint);
             }
             DrawOp::Circle {
@@ -488,13 +515,10 @@ impl Fingerprint {
             }
             DrawOp::ImageNineSlice {
                 image,
-                center_slice,
-                dst,
+                placement: _,
                 paint,
             } => {
                 self.image(image);
-                self.rect(center_slice);
-                self.rect(dst);
                 self.option_paint(paint.as_deref());
             }
             DrawOp::ImageFiltered {
@@ -509,16 +533,9 @@ impl Fingerprint {
             }
             DrawOp::Texture {
                 texture_id,
-                dst,
-                src,
-                filter_quality,
-                opacity,
+                placement: _,
             } => {
                 self.u64(texture_id.get());
-                self.rect(dst);
-                self.option_rect(src.as_ref());
-                self.tag(filter_quality);
-                self.f64(*opacity);
             }
             DrawOp::Shadow {
                 path: _,
@@ -550,23 +567,7 @@ impl Fingerprint {
                 self.points(points);
                 self.paint(paint);
             }
-            DrawOp::Vertices {
-                vertices,
-                colors,
-                tex_coords,
-                indices,
-                paint,
-            } => {
-                self.points(vertices);
-                self.colors(colors.as_deref());
-                self.tag(tex_coords);
-                if let Some(tex_coords) = tex_coords {
-                    self.points(tex_coords);
-                }
-                self.len(indices.len());
-                for &index in indices {
-                    self.0.write_u16(index);
-                }
+            DrawOp::Vertices { mesh: _, paint } => {
                 self.paint(paint);
             }
             DrawOp::Color { color, blend_mode } => {
@@ -576,23 +577,10 @@ impl Fingerprint {
             DrawOp::Paint { paint } => self.paint(paint),
             DrawOp::Atlas {
                 image,
-                sprites,
-                transforms,
-                colors,
-                blend_mode,
+                atlas: _,
                 paint,
             } => {
                 self.image(image);
-                self.len(sprites.len());
-                for sprite in sprites {
-                    self.rect(sprite);
-                }
-                self.len(transforms.len());
-                for transform in transforms {
-                    self.matrix(transform);
-                }
-                self.colors(colors.as_deref());
-                self.tag(blend_mode);
                 self.option_paint(paint.as_deref());
             }
             DrawOp::SaveLayer { bounds, paint } => {

@@ -1,0 +1,68 @@
+// Ultra-compact 48-byte axis-aligned glyph shader for Painter's-Order Early-Z
+// pass: 3.33× smaller than 160-byte `GlyphInstance`, no affine matrix multiply,
+// no clip attributes, hardware Early-Z depth test (`LessEqual`).
+
+struct VertexInput {
+    @location(0) position: vec2<f32>,
+}
+
+struct InstanceInput {
+    @location(2) dst_rect: vec4<f32>, // [x, y, w, h] in device pixels
+    @location(3) atlas_z: vec4<f32>,  // [u, v, page, z]
+    @location(4) color: vec4<f32>,    // straight-alpha [r, g, b, a]
+}
+
+struct VertexOutput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) page: u32,
+}
+
+struct Viewport {
+    size: vec2<f32>,
+    root_origin: vec2<f32>,
+}
+
+@group(0) @binding(0)
+var<uniform> viewport: Viewport;
+
+@group(1) @binding(0)
+var mask_page: texture_2d<f32>;
+
+@group(1) @binding(1)
+var color_page: texture_2d<f32>;
+
+@group(1) @binding(2)
+var atlas_sampler: sampler;
+
+@vertex
+fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
+    var out: VertexOutput;
+    let size = instance.dst_rect.zw;
+    let world_pos = instance.dst_rect.xy + vertex.position * size;
+    let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
+    let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
+    out.position = vec4<f32>(clip_x, clip_y, instance.atlas_z.w, 1.0);
+
+    let page = u32(instance.atlas_z.z);
+    let page_size = select(textureDimensions(color_page), textureDimensions(mask_page), page == 0u);
+    out.uv = (instance.atlas_z.xy + vertex.position * size) / vec2<f32>(page_size);
+    out.page = page;
+    out.color = instance.color;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    if (in.page == 0u) {
+        let coverage = textureSampleLevel(mask_page, atlas_sampler, in.uv, 0.0).r;
+        return vec4<f32>(in.color.rgb, in.color.a * coverage);
+    } else if (in.page == 1u) {
+        let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);
+        return vec4<f32>(texel.rgb, texel.a * in.color.a);
+    } else {
+        let texel = textureSampleLevel(color_page, atlas_sampler, in.uv, 0.0);
+        return vec4<f32>(in.color.rgb, in.color.a * texel.a);
+    }
+}

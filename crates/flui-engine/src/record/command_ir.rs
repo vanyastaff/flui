@@ -629,7 +629,7 @@ pub(crate) struct SavedLayer {
     /// Previous draw order (restored on pop)
     pub(crate) saved_draw_order: Vec<DrawItem>,
     /// Previous segment (restored on pop)
-    pub(crate) saved_segment: DrawSegment,
+    pub(crate) saved_segment: Box<DrawSegment>,
     /// Previous opacity stack (restored on pop)
     pub(crate) saved_opacity_stack: Vec<f32>,
     /// Previous accumulated opacity (restored on pop)
@@ -784,6 +784,8 @@ pub(crate) struct DrawSegment {
 
     /// Actual attachment samples map back to immutable root/device clip coordinates.
     pub(crate) attachment_to_root: [f64; 6],
+    /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
+    pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
     pub(crate) record_error: Option<RecordError>,
 }
@@ -803,7 +805,13 @@ pub(crate) enum RecordError {
 
 /// Ownership handoff from mutable recording to immutable replay.
 #[derive(Debug, Clone)]
-pub(crate) struct SealedSegment(DrawSegment);
+pub(crate) struct SealedSegment(Box<DrawSegment>);
+
+impl SealedSegment {
+    pub(crate) fn into_boxed(self) -> Box<DrawSegment> {
+        self.0
+    }
+}
 impl std::ops::Deref for SealedSegment {
     type Target = DrawSegment;
     fn deref(&self) -> &DrawSegment {
@@ -879,6 +887,7 @@ impl DrawSegment {
             glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
             record_error: None,
         };
@@ -914,6 +923,98 @@ impl DrawSegment {
         self.sweep_gradient_batch.instances =
             crate::record::budget::BudgetVec::with_budget(&self.budget);
         self.glyph_batch.instances = crate::record::budget::BudgetVec::with_budget(&self.budget);
+    }
+    /// Clear all 25 arenas while retaining their heap capacities, attaching a
+    /// new frame/sibling budget.
+    pub(crate) fn clear_for_reuse(
+        &mut self,
+        budget: std::sync::Arc<crate::record::budget::RecordingBudget>,
+    ) {
+        self.budget = budget;
+        self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        self.clip_table.clear();
+        self.record_error = None;
+        self.current_gradient_stops.reset_with_budget(&self.budget);
+        self.gradient_mesh_vertices.reset_with_budget(&self.budget);
+        self.gradient_mesh_indices.reset_with_budget(&self.budget);
+        self.vertices.reset_with_budget(&self.budget);
+        self.indices.reset_with_budget(&self.budget);
+        self.tess_batches.reset_with_budget(&self.budget);
+        self.glyph_scissors.reset_with_budget(&self.budget);
+        self.rect_scissors.reset_with_budget(&self.budget);
+        self.circle_scissors.reset_with_budget(&self.budget);
+        self.arc_scissors.reset_with_budget(&self.budget);
+        self.shadow_scissors.reset_with_budget(&self.budget);
+        self.linear_gradient_runs.reset_with_budget(&self.budget);
+        self.radial_gradient_runs.reset_with_budget(&self.budget);
+        self.sweep_gradient_runs.reset_with_budget(&self.budget);
+        self.cached_images.reset_with_budget(&self.budget);
+        self.external_images.reset_with_budget(&self.budget);
+        self.runs.reset_with_budget(&self.budget);
+        self.rect_batch.instances.reset_with_budget(&self.budget);
+        self.circle_batch.instances.reset_with_budget(&self.budget);
+        self.arc_batch.instances.reset_with_budget(&self.budget);
+        self.shadow_batch.instances.reset_with_budget(&self.budget);
+        self.linear_gradient_batch
+            .instances
+            .reset_with_budget(&self.budget);
+        self.radial_gradient_batch
+            .instances
+            .reset_with_budget(&self.budget);
+        self.sweep_gradient_batch
+            .instances
+            .reset_with_budget(&self.budget);
+        self.glyph_batch.instances.reset_with_budget(&self.budget);
+    }
+    /// Reset this segment for a fresh frame, keeping both its heap arenas and
+    /// its `Arc<RecordingBudget>` when no other handle shares the budget.
+    pub(crate) fn clear_for_new_frame(&mut self) {
+        // 1 ref in `self.budget` + 25 refs in the 25 `BudgetVec` fields = 26.
+        if std::sync::Arc::strong_count(&self.budget) == 26 && self.budget.error().is_none() {
+            self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            self.clip_table.clear();
+            self.record_error = None;
+            self.budget.reset_for_new_frame();
+            self.current_gradient_stops
+                .clear_for_new_frame_same_budget();
+            self.gradient_mesh_vertices
+                .clear_for_new_frame_same_budget();
+            self.gradient_mesh_indices.clear_for_new_frame_same_budget();
+            self.vertices.clear_for_new_frame_same_budget();
+            self.indices.clear_for_new_frame_same_budget();
+            self.tess_batches.clear_for_new_frame_same_budget();
+            self.glyph_scissors.clear_for_new_frame_same_budget();
+            self.rect_scissors.clear_for_new_frame_same_budget();
+            self.circle_scissors.clear_for_new_frame_same_budget();
+            self.arc_scissors.clear_for_new_frame_same_budget();
+            self.shadow_scissors.clear_for_new_frame_same_budget();
+            self.linear_gradient_runs.clear_for_new_frame_same_budget();
+            self.radial_gradient_runs.clear_for_new_frame_same_budget();
+            self.sweep_gradient_runs.clear_for_new_frame_same_budget();
+            self.cached_images.clear_for_new_frame_same_budget();
+            self.external_images.clear_for_new_frame_same_budget();
+            self.runs.clear_for_new_frame_same_budget();
+            self.rect_batch.instances.clear_for_new_frame_same_budget();
+            self.circle_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.arc_batch.instances.clear_for_new_frame_same_budget();
+            self.shadow_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.linear_gradient_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.radial_gradient_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.sweep_gradient_batch
+                .instances
+                .clear_for_new_frame_same_budget();
+            self.glyph_batch.instances.clear_for_new_frame_same_budget();
+        } else {
+            self.clear_for_reuse(crate::record::budget::RecordingBudget::default_frame());
+        }
     }
     pub(crate) fn rebase_attachment(&mut self, x: f64, y: f64, sx: f64, sy: f64) {
         let [xx, yx, xy, yy, tx, ty] = self.attachment_to_root;
@@ -1008,14 +1109,19 @@ impl DrawSegment {
         cloned.recording_result()?;
         Ok(cloned)
     }
-    pub(crate) fn seal(mut self) -> SealedSegment {
+    pub(crate) fn seal(self) -> SealedSegment {
+        Box::new(self).seal_boxed()
+    }
+
+    /// Seals an already-boxed segment with zero allocation.
+    pub(crate) fn seal_boxed(mut self: Box<Self>) -> SealedSegment {
         if self.record_error.is_none() {
             self.record_error = self.budget.error();
         }
         SealedSegment(self)
     }
 
-    pub(crate) fn record_run(&mut self, run: DrawRun, clip: crate::record::clip_chain::ClipChain) {
+    pub(crate) fn record_run(&mut self, run: DrawRun, clip: &crate::record::clip_chain::ClipChain) {
         if self.budget.error().is_some() {
             return;
         }
@@ -1026,7 +1132,7 @@ impl DrawSegment {
         let previous = self
             .runs
             .last_mut()
-            .filter(|previous| previous.clip == clip);
+            .filter(|previous| previous.clip == *clip);
         let merge = match (previous.map(|previous| &mut previous.kind), &run) {
             (Some(Rect(a)), Rect(b))
             | (Some(Circle(a)), Circle(b))
@@ -1047,7 +1153,10 @@ impl DrawSegment {
             _ => false,
         };
         if !merge {
-            self.runs.push(RecordedRun { kind: run, clip });
+            self.runs.push(RecordedRun {
+                kind: run,
+                clip: clip.clone(),
+            });
         }
     }
 
@@ -1081,7 +1190,7 @@ impl DrawSegment {
             });
         if !merged {
             self.tess_batches.push(batch);
-            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
+            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), &chain);
         }
     }
 
@@ -1308,19 +1417,26 @@ pub(crate) struct AdvancedShapeOp {
 ///
 /// ## Record-side contract
 ///
-/// `SsaaPathOp` derives `Clone` like [`AdvancedShapeOp`]: CPU data only
-/// (`BlendMode` is `Copy`, the embedded [`DrawSegment`] is plain data). All
-/// GPU work happens at replay time in `GpuReplay::submit`.
+/// `SsaaPathOp` derives `Clone` like [`AdvancedShapeOp`]: CPU data only.
+/// Holds only the path's tessellated vertices, indices, single batch and clip
+/// chain (~200 B instead of a full 2.5 KB `DrawSegment` with 25 `BudgetVec`s).
 #[derive(Clone)]
 pub(crate) struct SsaaPathOp {
-    /// Tessellated geometry for this path (vertices already baked to device
-    /// space; indices relative to a fresh segment starting at base 0).
-    pub(crate) segment: SealedSegment,
+    /// Device-space vertices for this path.
+    pub(crate) vertices: crate::record::budget::BudgetVec<Vertex>,
+    /// 0-based triangle indices into `vertices`.
+    pub(crate) indices: crate::record::budget::BudgetVec<u32>,
+    /// Single tessellated batch metadata (scissor, SDF clip, SrcOver pipeline).
+    pub(crate) batch: TessellatedBatch,
+    /// Captured clip chain active when the path was recorded.
+    pub(crate) clip: crate::record::clip_chain::ClipChain,
+    /// Recording budget shared with the owning frame.
+    pub(crate) budget: std::sync::Arc<crate::record::budget::RecordingBudget>,
     /// Device-space AABB of the path's coverage in device pixels.
     ///
     /// Used to size the SSAA tile: `ceil(device_bounds.width) × ceil(device_bounds.height)`,
     /// clamped to `[1, viewport]`.  Computed as the AABB of
-    /// `segment.vertices[*].position` at record time.
+    /// `vertices[*].position` at record time.
     pub(crate) device_bounds: Rect<f64>,
     /// Blend mode to use when compositing the SSAA 1× tile onto the surface.
     ///
@@ -1330,15 +1446,25 @@ pub(crate) struct SsaaPathOp {
     pub(crate) blend: BlendMode,
 }
 
+impl SsaaPathOp {
+    /// Materialize a `DrawSegment` for GPU replay, propagating any recording
+    /// budget exhaustion on the shared frame budget.
+    pub(crate) fn try_to_segment(&self) -> crate::error::EngineResult<DrawSegment> {
+        let mut seg = DrawSegment::with_budget(std::sync::Arc::clone(&self.budget));
+        seg.vertices.extend_from_slice(&self.vertices);
+        seg.indices.extend_from_slice(&self.indices);
+        seg.tess_batches.push(self.batch.clone());
+        seg.record_run(DrawRun::Tess(0..1), &self.clip);
+        seg.recording_result()?;
+        Ok(seg)
+    }
+}
+
 // ─── Draw item (top-level ordering enum) ─────────────────────────────────────
 
 /// An item in the draw order list: either a segment of batched commands,
 /// an offscreen texture to composite, an opacity layer, or an advanced shape,
 /// or an SSAA-supersampled path tile.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a short-lived per-frame value dominated by one variant; boxing it would add an allocation on the frame path"
-)]
 pub(crate) enum DrawItem {
     /// An ordered read/filter/write of the current attachment, before subsequent children.
     Backdrop(BackdropOp),
@@ -1378,8 +1504,13 @@ pub(crate) enum DrawItem {
             reason = "only test builds construct it; no production painter call records an image filter"
         )
     )]
-    Filter(FilterOp),
+    Filter(Box<FilterOp>),
 }
+
+// Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `WgpuPainter::recycled_segments`
+// reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
+const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
 /// What a backdrop read does to the pixels under it, in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]

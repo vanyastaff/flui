@@ -131,7 +131,7 @@ const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// Moves the placement of an instance in one of the two layouts: `bounds`
 /// when `transform` is the identity and `translate` is zero, `translate`
 /// otherwise.
-fn place(bounds: &mut [f32; 4], transform: [f32; 4], translate: &mut [f32; 4], by: PixelShift) {
+fn place(bounds: &mut [f32; 4], transform: [f32; 4], translate: &mut [f32], by: PixelShift) {
     if transform == IDENTITY && translate[0] == 0.0 && translate[1] == 0.0 {
         by.apply(bounds);
     } else {
@@ -146,11 +146,9 @@ impl Shift for RectInstance {
             color: _,
             corner_radii: _,
             transform,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
             transform_translate,
+            clip_id: _,
+            aliased: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self
@@ -165,10 +163,8 @@ impl Shift for CircleInstance {
             color: _,
             transform: _,
             transform_translate,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            _pad: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -290,10 +286,7 @@ impl Shift for GlyphInstance {
             color: _,
             transform,
             origin,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
         } = &mut self;
         place(dst_rect, *transform, origin, by);
         self
@@ -390,12 +383,12 @@ mod tests {
     fn a_shift_moves_exactly_the_device_positions() {
         let baked_rect = RectInstance {
             transform: IDENTITY,
-            transform_translate: [0.0; 4],
+            transform_translate: [0.0; 2],
             ..patterned()
         };
         let uniform_glyph = GlyphInstance {
             transform: IDENTITY,
-            origin: [0.0; 4],
+            origin: [0.0; 3],
             ..patterned()
         };
         type Row = (&'static str, Vec<(usize, f32)>, Vec<usize>);

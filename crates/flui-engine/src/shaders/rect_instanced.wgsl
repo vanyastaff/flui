@@ -35,35 +35,27 @@ struct VertexInput {
     @location(0) position: vec2<f32>,  // Quad corner [0-1, 0-1]
 }
 
-// Instance input (per-rectangle data)
+// Instance input (per-rectangle data, 80 bytes)
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,              // [x_local, y_local, width_local, height_local]
     @location(3) color: vec4<f32>,               // [r, g, b, a] in 0-1 range
     @location(4) corner_radii: vec4<f32>,        // [tl, tr, br, bl]
-    @location(5) transform: vec4<f32>,           // 2×2 linear affine col-major: [a, b, c, d]
-    @location(6) clip_bounds: vec4<f32>,         // [x, y, width, height] of clip
-    @location(7) clip_radii: vec4<f32>,          // [tl, tr, br, bl] of clip
-    @location(8) clip_kind: vec4<u32>,           // [kind, aliased, _, _]: kind 0=none, 1=rrect, 2=rsuperellipse
-    @location(9) clip_device_to_local: vec4<f32>,  // [a, b, c, d], columns first
-    @location(10) clip_local_origin: vec4<f32>,    // [tx, ty, 0, 0]
-    @location(11) transform_translate: vec4<f32>, // [tx, ty, 0, 0] — translation part of affine
+    @location(5) transform: vec4<f32>,           // 2x2 linear affine col-major: [a, b, c, d]
+    @location(6) transform_translate: vec2<f32>, // [tx, ty] translation part of affine
+    @location(7) clip_id: u32,                   // index into @group(2) clip_table (0 = unclipped)
+    @location(8) aliased: u32,                   // 1 = hard shape edge (Paint::anti_alias == false)
 }
 
 // Vertex output / Fragment input
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    @location(1) uv: vec2<f32>,              // Local UV coordinates [0-1]
-    @location(2) rect_size: vec2<f32>,       // Rectangle size for SDF calculation
-    @location(3) corner_radii: vec4<f32>,    // Corner radii for SDF
-    @location(4) world_pos: vec2<f32>,       // World-space position for clip SDF
-    @location(5) clip_bounds: vec4<f32>,     // Clip rect bounds
-    @location(6) clip_radii: vec4<f32>,      // Clip corner radii (single-radius-per-corner)
-    @location(7) @interpolate(flat) clip_kind: u32, // 0=none, 1=rrect, 2=rsuperellipse
-    // 1 = this shape's own edge is hard (`Paint::anti_alias == false`).
-    @location(10) @interpolate(flat) aliased: u32,
-    @location(8) clip_device_to_local: vec4<f32>,
-    @location(9) clip_local_origin: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) @interpolate(flat) rect_size: vec2<f32>,
+    @location(3) @interpolate(flat) corner_radii: vec4<f32>,
+    @location(4) world_pos: vec2<f32>,
+    @location(5) @interpolate(flat) clip_id: u32,
+    @location(6) @interpolate(flat) aliased: u32,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -131,7 +123,7 @@ fn vs_main(
         instance.transform.xy,  // x-column (a, b)
         instance.transform.zw,  // y-column (c, d)
     );
-    let device_pos = m * local_pos + instance.transform_translate.xy;
+    let device_pos = m * local_pos + instance.transform_translate;
 
     // Convert device pixels to clip space [-1, 1].
     let clip_x = ((device_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
@@ -144,19 +136,14 @@ fn vs_main(
     // the expanded fringe (uv ranges slightly outside [0,1] there). This keeps
     // the SDF distance measured to the true rect regardless of quad expansion.
     out.uv = exp_pos;
-    // rect_size = local width × height; the SDF evaluates distance in this space.
-    // `sdfToAlpha` scales the local distance to device pixels → ~1 device-px AA band.
+    // rect_size = local width x height; the SDF evaluates distance in this space.
+    // `sdfToAlpha` scales the local distance to device pixels for a ~1 device-px AA band.
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
     // world_pos is the device-pixel position, used by the SDF clip test.
     out.world_pos = device_pos;
-    out.clip_bounds = instance.clip_bounds;
-    out.clip_radii = instance.clip_radii;
-    out.clip_device_to_local = instance.clip_device_to_local;
-    out.clip_local_origin = instance.clip_local_origin;
-    // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-    out.clip_kind = instance.clip_kind.x | (instance.clip_kind.z << 2u);
-    out.aliased = instance.clip_kind.y;
+    out.clip_id = instance.clip_id;
+    out.aliased = instance.aliased;
 
     return out;
 }
@@ -184,16 +171,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let normal = sdRoundedBoxNormal(p, in.rect_size * 0.5, in.corner_radii);
     let alpha = select(sdfToAlpha(dist, p, normal), step(dist, 0.0), in.aliased == 1u);
 
-    // Clip coverage — see `clipAlpha` in `common/clip.wgsl`.
-    let clip_alpha = clipAlpha(
-        in.position.xy,
-        in.world_pos,
-        in.clip_bounds,
-        in.clip_radii,
-        in.clip_kind,
-        in.clip_device_to_local,
-        in.clip_local_origin,
-    );
+    // Clip coverage via per-segment clip_table (0 = unclipped).
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
     // Return color with antialiased alpha, modulated by clip alpha
     return vec4<f32>(in.color.rgb, in.color.a * alpha * clip_alpha);

@@ -24,26 +24,18 @@ struct InstanceInput {
     @location(2) dst_rect: vec4<f32>,             // [x, y, width, height] in device pixels
     @location(3) atlas: vec4<f32>,                // [u, v, page (0 mask / 1 colour / 2 colour as coverage), _]
     @location(4) color: vec4<f32>,                // straight-alpha [r, g, b, a]
-    @location(5) transform: vec4<f32>,            // 2×2 linear part [a, b, c, d], column-major
-    @location(6) origin: vec4<f32>,               // device translation [tx, ty, 0, 0]
-    @location(7) clip_bounds: vec4<f32>,
-    @location(8) clip_radii: vec4<f32>,
-    @location(9) clip_kind: vec4<u32>,
-    @location(10) clip_device_to_local: vec4<f32>,
-    @location(11) clip_local_origin: vec4<f32>,
+    @location(5) transform: vec4<f32>,            // 2x2 linear part [a, b, c, d], column-major
+    @location(6) origin: vec3<f32>,               // device translation [tx, ty, z]
+    @location(7) clip_id: u32,                    // index into @group(2) clip_table (0 = unclipped)
 }
 
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,
-    @location(1) color: vec4<f32>,
+    @location(1) @interpolate(flat) color: vec4<f32>,
     @location(2) @interpolate(flat) page: u32,
     @location(3) world_pos: vec2<f32>,
-    @location(4) clip_bounds: vec4<f32>,
-    @location(5) clip_radii: vec4<f32>,
-    @location(6) @interpolate(flat) clip_kind: u32,
-    @location(7) clip_device_to_local: vec4<f32>,
-    @location(8) clip_local_origin: vec4<f32>,
+    @location(4) @interpolate(flat) clip_id: u32,
 }
 
 struct Viewport {
@@ -77,7 +69,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
-    out.position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.position = vec4<f32>(clip_x, clip_y, instance.origin.z, 1.0);
 
     let page = u32(instance.atlas.z);
     var page_size: vec2<u32>;
@@ -92,12 +84,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
     out.color = instance.color;
 
     out.world_pos = world_pos;
-    out.clip_bounds = instance.clip_bounds;
-    out.clip_radii = instance.clip_radii;
-    out.clip_device_to_local = instance.clip_device_to_local;
-    out.clip_local_origin = instance.clip_local_origin;
-    // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-    out.clip_kind = instance.clip_kind.x | (instance.clip_kind.z << 2u);
+    out.clip_id = instance.clip_id;
 
     return out;
 }
@@ -117,15 +104,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4<f32>(in.color.rgb, in.color.a * texel.a);
     }
 
-    let clip_alpha = clipAlpha(
-        in.position.xy,
-        in.world_pos,
-        in.clip_bounds,
-        in.clip_radii,
-        in.clip_kind,
-        in.clip_device_to_local,
-        in.clip_local_origin,
-    );
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     color.a = color.a * clip_alpha;
 
     return color;

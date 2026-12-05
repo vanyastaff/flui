@@ -71,6 +71,10 @@ pub(crate) struct ClipTape {
 }
 
 impl ClipChain {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// The chain's links by value, innermost first: what two chains built
     /// apart (two frames, two painters) compare by where identity cannot.
     #[cfg(test)]

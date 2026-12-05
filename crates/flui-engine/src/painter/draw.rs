@@ -10,8 +10,6 @@
 //! coordinates, color channels, and buffer indices. These truncations are
 //! intentional.
 
-use std::sync::Arc;
-
 #[cfg_attr(
     not(feature = "testing"),
     expect(
@@ -237,7 +235,7 @@ impl super::WgpuPainter {
     /// not yet in the atlas are rasterised now.
     pub fn draw_paragraph(
         &mut self,
-        paragraph: Arc<flui_painting::ShapedParagraph>,
+        paragraph: &flui_painting::ShapedParagraph,
         position: flui_foundation::geometry::Point<f64>,
         color: flui_painting::styling::Color,
     ) {
@@ -255,7 +253,7 @@ impl super::WgpuPainter {
             &self.state,
             &mut self.glyph_atlas,
             opacity,
-            &paragraph,
+            paragraph,
             position,
             color,
             crate::record::batches::GlyphInk::Text,

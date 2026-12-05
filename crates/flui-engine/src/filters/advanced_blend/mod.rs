@@ -265,37 +265,35 @@ pub(crate) fn flush_advanced_layer(
         clip_origin,
     );
 
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniforms]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniforms]));
 
-    // ClampToEdge, filtered as the foreground asks. The backdrop copy is
-    // read at its texel centres (see the shader), where a linear sample
-    // equals a nearest one, so one sampler serves both textures; a
-    // pixel-aligned foreground stays unfiltered, which keeps colour exact.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Advanced Blend Sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: op.foreground_sampling,
-        min_filter: op.foreground_sampling,
-        ..Default::default()
-    });
+    let sampler = match op.foreground_sampling {
+        wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
+        wgpu::FilterMode::Linear => &pipeline.linear_sampler,
+    };
 
-    // Per-draw bind group via the generated typed helper:
-    // uniform (0) + foreground (1) + backdrop copy (2) + sampler (3).
-    let bind_group = advanced_blend::WgpuBindGroup0::from_bindings(
-        device,
-        advanced_blend::WgpuBindGroup0Entries::new(advanced_blend::WgpuBindGroup0EntriesParams {
-            blend: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Advanced Blend Bind Group"),
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_slice.as_binding_resource(),
             },
-            foreground_tex: op.foreground.view(),
-            backdrop_tex: backdrop.texture.view(),
-            blend_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(op.foreground.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(backdrop.texture.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    });
 
     // Step 3: render pass over op.device_bounds.
     // LoadOp::Load preserves surface content outside the blend region.
@@ -318,7 +316,7 @@ pub(crate) fn flush_advanced_layer(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         render_pass.set_bind_group(
             1,
             mask_binding

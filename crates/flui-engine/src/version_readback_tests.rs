@@ -1577,7 +1577,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     let one_run = GpuWork {
         render_passes: 2,
         pipeline_binds: 1,
-        bind_group_binds: 2,
+        bind_group_binds: 1,
         draws: 1,
         texture_copies: 0,
         clip_masks: 0,
@@ -2010,13 +2010,13 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
         capture.counters().gpu,
         GpuWork {
             render_passes: 2,
-            pipeline_binds: 6,
-            bind_group_binds: 10,
-            draws: 6,
+            pipeline_binds: 2,
+            bind_group_binds: 2,
+            draws: 2,
             texture_copies: 0,
             clip_masks: 0,
         },
-        "a clear and one content pass of six runs, two a row"
+        "a clear and one Early-Z content pass: all opaque row backgrounds in 1 draw + all labels in 1 draw"
     );
 }
 

@@ -212,7 +212,7 @@ impl WgpuPainter {
     fn queue_image_filter(
         &mut self,
         spec: ImageFilterSpec,
-        input: DrawSegment,
+        input: Box<DrawSegment>,
         items: Vec<DrawItem>,
         composite_clip: Option<crate::record::command_ir::GroupClip>,
     ) {
@@ -303,7 +303,7 @@ impl WgpuPainter {
             let (fb_origin, fb_dim) = self.filter_fb_rect(frame)?;
             Ok(Some(FilterOp {
                 composite_clip,
-                input: input.seal(),
+                input: input.seal_boxed(),
                 items,
                 passes,
                 input_support,
@@ -315,7 +315,7 @@ impl WgpuPainter {
             }))
         })();
         match planned {
-            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(op)),
+            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(Box::new(op))),
             Ok(None) => {}
             Err(error) => self.current_segment.budget.record_error(error),
         }
@@ -389,7 +389,7 @@ impl WgpuPainter {
         for instance in &segment.rect_batch.instances {
             let [lx, ly, lw, lh] = instance.bounds;
             let [a, b, c, d] = instance.transform;
-            let [tx, ty, _, _] = instance.transform_translate;
+            let [tx, ty] = instance.transform_translate;
 
             // Exact bit-equality check against the identity 2×2.
             // These are the only values written by `RectInstance::rect` and
@@ -433,7 +433,7 @@ impl WgpuPainter {
         // Conservative upper bound: ‖col_x‖₁ + ‖col_y‖₁ ≥ σ₁ (max singular value).
         // This is always safe (never clips content).
         for instance in &segment.circle_batch.instances {
-            let [center_x, center_y, _, _] = instance.transform_translate;
+            let [center_x, center_y] = instance.transform_translate;
             let [a, b, c, d] = instance.transform;
             // `center_radius[2]` is the radius factor:
             //   - Baked path (`CircleInstance::new`):  radius stored here; transform = diag(sx,sy).
@@ -476,7 +476,7 @@ impl WgpuPainter {
         for instance in &segment.glyph_batch.instances {
             let [lx, ly, lw, lh] = instance.dst_rect;
             let [a, b, c, d] = instance.transform;
-            let [tx, ty, _, _] = instance.origin;
+            let [tx, ty, _] = instance.origin;
             let corners = [(lx, ly), (lx + lw, ly), (lx + lw, ly + lh), (lx, ly + lh)];
             for (cx, cy) in corners {
                 union_pt!(a * cx + c * cy + tx, b * cx + d * cy + ty);
@@ -882,7 +882,7 @@ impl WgpuPainter {
         // them in a SavedLayer and resets current_opacity to 1.0 for the subtree.
         let saved_draw_order = std::mem::take(&mut self.draw_order);
         let saved_segment = {
-            let replacement = self.current_segment.empty_sibling();
+            let replacement = Box::new(self.current_segment.empty_sibling());
             std::mem::replace(&mut self.current_segment, replacement)
         };
         tracing::trace!(
@@ -942,7 +942,7 @@ impl WgpuPainter {
         }
         // Capture the offscreen content drawn since save_layer.
         let offscreen_final_segment = {
-            let replacement = self.current_segment.empty_sibling();
+            let replacement = Box::new(self.current_segment.empty_sibling());
             std::mem::replace(&mut self.current_segment, replacement)
         };
         let offscreen_items = std::mem::take(&mut self.draw_order);
@@ -999,12 +999,12 @@ impl WgpuPainter {
                 // Finalize the current parent segment so the new draw item is
                 // inserted at the correct Z-position in the draw order.
                 let parent_segment = {
-                    let replacement = self.current_segment.empty_sibling();
+                    let replacement = Box::new(self.current_segment.empty_sibling());
                     std::mem::replace(&mut self.current_segment, replacement)
                 };
                 if !parent_segment.is_empty() {
                     self.draw_order
-                        .push(DrawItem::Segment(parent_segment.seal()));
+                        .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
 
                 // A clip and an image filter never open the same layer:
@@ -1047,7 +1047,7 @@ impl WgpuPainter {
                         self.draw_order
                             .push(DrawItem::OpacityLayer(PendingOpacityLayer {
                                 items: offscreen_items,
-                                final_segment: offscreen_final_segment.seal(),
+                                final_segment: offscreen_final_segment.seal_boxed(),
                                 opacity: layer_opacity,
                                 tint_rgb,
                                 bounds: composite_bounds,
@@ -1073,12 +1073,12 @@ impl WgpuPainter {
                 // BEFORE re-integrating the offscreen items so that parent
                 // content renders beneath the layer subtree (correct Z-order).
                 let parent_segment = {
-                    let replacement = self.current_segment.empty_sibling();
+                    let replacement = Box::new(self.current_segment.empty_sibling());
                     std::mem::replace(&mut self.current_segment, replacement)
                 };
                 if !parent_segment.is_empty() {
                     self.draw_order
-                        .push(DrawItem::Segment(parent_segment.seal()));
+                        .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
                 crate::replay::GpuReplay::reintegrate_offscreen_content(
                     offscreen_final_segment,

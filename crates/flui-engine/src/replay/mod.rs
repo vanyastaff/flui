@@ -35,7 +35,6 @@ use wgpu::util::DeviceExt;
 use crate::error::EngineResult;
 
 use crate::{
-    filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
     frame::render_target::RenderTarget,
     layers::offscreen::apply_image_filter_passes,
     pipelines::set::PipelineSet,
@@ -96,13 +95,33 @@ pub(super) struct GpuReplay {
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
     dummy_mask_view: wgpu::TextureView,
-    // Only reused within one submit. Uniform buffers remain immutable even
-    // when offscreen attachments change the viewport or its root-space origin.
+    // Reused across frames when `(uniform_size, attachment_origin)` matches;
+    // cache hits allocate zero GPU bytes and zero GPU objects.
     unclipped_binding: Option<UnclippedBinding>,
+    /// Lazily-created static bind group for segments with a clip mask but no
+    /// SDF clip entries (`clip_table[0] = GpuClipEntry::NONE`).
+    identity_clip_table_bind_group: Option<wgpu::BindGroup>,
+    /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
+    /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
+    gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
+    gradient_stop_cursor: usize,
+    gradient_stop_scratch: Vec<u8>,
+    /// Cached `Depth32Float` attachment for Painter's-Order Early-Z passes
+    /// (`StoreOp::Discard` keeps it tile-local on TBDR GPUs).
+    pub(super) depth_texture: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
+    /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
+    pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
+    pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
+    pub(super) z_circles: Vec<crate::record::instancing::CompactCircleInstance>,
+    pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
+    pub(super) z_linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
     // Every cached mask is produced earlier in the same submit encoder. One
     // clip can hold masks over different crops; a request reuses any whose
     // crop contains its own.
     clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
+    /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
+    /// so no subsequent clip mask in the same frame can overwrite them.
+    frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
     clip_mask_pipeline: Option<crate::replay::clip_mask::ClipMaskPipeline>,
 
     /// Shared unit-quad vertex buffer (0,0 to 1,1) reused by all instanced
@@ -264,7 +283,18 @@ impl GpuReplay {
             viewport_bind_group,
             dummy_mask_view,
             unclipped_binding: None,
+            identity_clip_table_bind_group: None,
+            gradient_stop_pool: Vec::new(),
+            gradient_stop_cursor: 0,
+            gradient_stop_scratch: Vec::new(),
+            depth_texture: None,
+            z_opaque_rects: Vec::new(),
+            z_rounded_rects: Vec::new(),
+            z_circles: Vec::new(),
+            z_glyphs: Vec::new(),
+            z_linear_gradients: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
+            frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
             attachment_origin: (0, 0),
@@ -295,9 +325,15 @@ impl GpuReplay {
     }
 
     pub(super) fn finish_external_frame(&mut self) {
-        self.external_bindings = rustc_hash::FxHashMap::default();
-        self.unclipped_binding = None;
-        self.clip_bindings = rustc_hash::FxHashMap::default();
+        const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
+        self.external_bindings.clear();
+        self.clip_bindings.clear();
+        self.frame_clip_masks.clear();
+        self.gradient_stop_cursor = 0;
+        if self.gradient_stop_pool.len() > MAX_RETAINED_GRADIENT_STOPS {
+            self.gradient_stop_pool
+                .truncate(MAX_RETAINED_GRADIENT_STOPS);
+        }
     }
 
     /// Update CPU target state; bindings already encoded remain immutable.
@@ -366,9 +402,14 @@ impl GpuReplay {
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
     )]
+    #[expect(
+        clippy::vec_box,
+        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
+    )]
     pub(super) fn submit(
         &mut self,
-        items: Vec<DrawItem>,
+        items: &mut Vec<DrawItem>,
+        recycled_segments: &mut Vec<Box<crate::record::command_ir::DrawSegment>>,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -379,9 +420,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
     ) -> EngineResult<()> {
-        // A new encoder must enroll its own completion-owned prepared costs.
-        self.unclipped_binding = None;
-        self.clip_bindings = rustc_hash::FxHashMap::default();
+        self.clip_bindings.clear();
         self.prepare_viewport_binding(device, pipelines, resources)?;
         // Recording is complete, so the atlas' pages are final for this
         // submit; every segment flushed below binds them.
@@ -389,7 +428,7 @@ impl GpuReplay {
         // Grouped backdrops share captures within this attachment only.
         let mut snapshots = crate::painter::BackdropSnapshots::default();
         // Item insertion order determines compositing order, independently of match arm order.
-        for item in items {
+        for item in items.drain(..) {
             match item {
                 DrawItem::Backdrop(op) => self.replay_backdrop(
                     op,
@@ -415,6 +454,13 @@ impl GpuReplay {
                         target,
                         wgpu::LoadOp::Load,
                     )?;
+                    if recycled_segments.len() < 4 {
+                        let mut boxed = seg.into_boxed();
+                        // Release external-image leases immediately after submission
+                        // rather than holding them while the segment sits parked.
+                        boxed.external_images.clear();
+                        recycled_segments.push(boxed);
+                    }
                 }
                 DrawItem::OpacityLayer(layer) => {
                     self.flush_opacity_layer(
@@ -458,9 +504,10 @@ impl GpuReplay {
                 // precomputed Scene bit is the upgrade if that ever shows.
                 DrawItem::AdvancedShape(op) => {
                     if let Some(surface_texture) = target.texture {
-                        // Render the shape into a full-viewport offscreen foreground.
-                        let foreground = self.render_segment_to_offscreen(
-                            &op.segment,
+                        self.flush_advanced_shape(
+                            &op,
+                            surface_texture,
+                            target.view,
                             viewport_size,
                             surface_format,
                             device,
@@ -469,52 +516,6 @@ impl GpuReplay {
                             resources,
                             encoder,
                         )?;
-                        let (vp_w, vp_h) = viewport_size;
-                        let (viewport_width_f32, viewport_height_f32) = (vp_w as f32, vp_h as f32);
-
-                        let blend_op = AdvancedBlendOp {
-                            foreground,
-                            foreground_sampling: wgpu::FilterMode::Nearest,
-                            mode: op.mode,
-                            device_bounds: op.device_bounds,
-                            // Identity tint + full opacity: shape color/alpha is
-                            // already baked into premul vertex colors at record time.
-                            // Applying opacity or tint here would double-apply it.
-                            opacity: 1.0,
-                            tint: [1.0, 1.0, 1.0],
-                            src_uv_min: [
-                                ((op.device_bounds.left() - self.attachment_origin.0 as f64)
-                                    / f64::from(viewport_width_f32))
-                                    as f32,
-                                ((op.device_bounds.top() - self.attachment_origin.1 as f64)
-                                    / f64::from(viewport_height_f32))
-                                    as f32,
-                            ],
-                            src_uv_max: [
-                                ((op.device_bounds.right() - self.attachment_origin.0 as f64)
-                                    / f64::from(viewport_width_f32))
-                                    as f32,
-                                ((op.device_bounds.bottom() - self.attachment_origin.1 as f64)
-                                    / f64::from(viewport_height_f32))
-                                    as f32,
-                            ],
-                            clip: None,
-                        };
-                        self.prepare_viewport_binding(device, pipelines, resources)?;
-                        self.admit_filter_composite(viewport_size, surface_format, resources)?;
-                        flush_advanced_layer(
-                            blend_op,
-                            surface_texture,
-                            target.view,
-                            surface_format,
-                            viewport_size,
-                            &pipelines.advanced_blend,
-                            resources,
-                            device,
-                            encoder,
-                            Some(&self.viewport_bind_group),
-                            self.attachment_origin,
-                        );
                         tracing::trace!(
                             mode = ?op.mode,
                             bounds = ?op.device_bounds,
@@ -682,7 +683,7 @@ impl GpuReplay {
     /// composited as a unit), but it preserves existing behavior until the full
     /// offscreen path is wired for all cases.
     pub(super) fn reintegrate_offscreen_content(
-        offscreen_segment: DrawSegment,
+        offscreen_segment: Box<DrawSegment>,
         offscreen_order: Vec<DrawItem>,
         _opacity: f32,
         draw_order: &mut Vec<DrawItem>,
@@ -691,7 +692,7 @@ impl GpuReplay {
             draw_order.push(item);
         }
         if !offscreen_segment.is_empty() {
-            draw_order.push(DrawItem::Segment(offscreen_segment.seal()));
+            draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
         }
     }
 }

@@ -164,6 +164,7 @@ mod shaders;
 mod surface;
 
 mod gpu_context;
+mod gpu_context_slots;
 mod headless;
 
 #[cfg(test)]

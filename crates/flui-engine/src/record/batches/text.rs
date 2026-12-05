@@ -52,7 +52,7 @@ impl DrawBatcher {
     )]
     pub(crate) fn draw_paragraph(
         segment: &mut DrawSegment,
-        _draw_order: &mut Vec<DrawItem>,
+        draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
         atlas: &mut TextAtlas,
         opacity: f32,
@@ -108,6 +108,16 @@ impl DrawBatcher {
             Placement::Affine { .. } => ((0.0, 0.0), (0.0, 0.0)),
         };
 
+        let default_rgba = if opacity < 1.0 {
+            color
+                .with_opacity(f64::from(color.opacity() * opacity))
+                .to_rgba_f32_array()
+        } else {
+            color.to_rgba_f32_array()
+        };
+        let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+        let run_start = segment.glyph_batch.len();
+
         for run in paragraph.runs() {
             // The face first, in a statement of its own: the placement below
             // borrows the atlas for each glyph's slot.
@@ -134,18 +144,21 @@ impl DrawBatcher {
                     continue;
                 }
 
-                let mut fill = match ink {
-                    GlyphInk::Text => glyph.color.unwrap_or(color),
-                    GlyphInk::Silhouette => color,
+                let fill_rgba = match ink {
+                    GlyphInk::Text => match glyph.color {
+                        Some(glyph_color) if opacity < 1.0 => glyph_color
+                            .with_opacity(f64::from(glyph_color.opacity() * opacity))
+                            .to_rgba_f32_array(),
+                        Some(glyph_color) => glyph_color.to_rgba_f32_array(),
+                        None => default_rgba,
+                    },
+                    GlyphInk::Silhouette => default_rgba,
                 };
-                if opacity < 1.0 {
-                    fill = fill.with_opacity(f64::from(fill.opacity() * opacity));
-                }
-                let mut instance = GlyphInstance::new(
+                let mut instance = GlyphInstance::with_rgba(
                     [x as f32, y as f32, w as f32, h as f32],
                     slot.texel,
                     slot.color_page,
-                    fill,
+                    fill_rgba,
                 );
                 if ink == GlyphInk::Silhouette {
                     instance = instance.silhouette(slot.color_page);
@@ -153,17 +166,21 @@ impl DrawBatcher {
                 if let Placement::Affine { linear, origin } = placement {
                     instance = instance.with_affine(linear, origin);
                 }
-                let instance = state.apply_active_clip(instance);
+                if clip_id != 0 {
+                    instance = instance.with_clip_id(clip_id);
+                }
 
                 let _ = segment.glyph_batch.add(instance);
-                segment.record_run(
-                    DrawRun::Glyph(
-                        segment.glyph_batch.len().saturating_sub(1)..segment.glyph_batch.len(),
-                    ),
-                    state.clip_chain(),
-                );
-                DrawSegment::push_scissor_region(&mut segment.glyph_scissors, scissor);
             }
+        }
+        let run_end = segment.glyph_batch.len();
+        if run_end > run_start {
+            segment.record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
+            DrawSegment::push_scissor_span(
+                &mut segment.glyph_scissors,
+                scissor,
+                (run_end - run_start) as u32,
+            );
         }
     }
 }

@@ -87,6 +87,24 @@ impl DrawBatcher {
 
     // ===== Segment accumulation primitives =====
 
+    /// Interns `clip` into `segment.clip_table`, sealing `segment` first if its
+    /// table is full. Returns the slot index (`0` for unclipped).
+    #[inline]
+    pub(crate) fn intern_clip(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        clip: crate::record::state_stack::ResolvedClip,
+    ) -> u32 {
+        if let Some(id) = segment.clip_table.intern(clip) {
+            return id;
+        }
+        Self::finish_current_segment(segment, draw_order);
+        segment
+            .clip_table
+            .intern(clip)
+            .expect("BUG: fresh segment clip table always admits one entry")
+    }
+
     /// Seal `segment` and push it onto `draw_order`, then start a fresh empty
     /// segment.  An empty segment is never pushed (avoids empty GPU passes).
     ///
@@ -183,7 +201,7 @@ impl DrawBatcher {
             // Indices reference vertices[0..], so base_index = 0.
             shape_segment.vertices.extend(vertices);
             let device_bounds = vertices_aabb(&shape_segment.vertices);
-            shape_segment.indices.extend(indices.iter().copied()); // already 0-based
+            shape_segment.indices.extend_from_slice(indices); // already 0-based
             shape_segment.tess_batches.push(TessellatedBatch {
                 // Use SrcOver alpha-blend pipeline for rendering the shape into
                 // the offscreen foreground texture.  The advanced blend formula
@@ -200,7 +218,7 @@ impl DrawBatcher {
                 // unchanged — there is no rebase to compose in.
                 clip: clip_for_isolated,
             });
-            shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain());
+            shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
 
             draw_order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),
@@ -296,21 +314,25 @@ impl DrawBatcher {
         // rendered into a transparent offscreen tile.  The SSAA blend mode is stored
         // in `SsaaPathOp::blend` and applied at composite time, not at raster time.
         let clip_for_isolated = state.active_clip();
-        let mut path_segment = segment.empty_sibling();
-        path_segment.vertices.extend(vertices);
-        let device_bounds = vertices_aabb(&path_segment.vertices);
-        path_segment.indices.extend(indices.iter().copied());
-        path_segment.tess_batches.push(TessellatedBatch {
-            pipeline_key: PipelineKey::alpha_blend(),
-            scissor: state.current_scissor(),
-            index_start: 0,
-            index_count: indices.len() as u32,
-            clip: clip_for_isolated,
-        });
-        path_segment.record_run(DrawRun::Tess(0..1), state.clip_chain());
+        let budget = std::sync::Arc::clone(&segment.budget);
+        let mut path_vertices = crate::record::budget::BudgetVec::with_budget(&budget);
+        path_vertices.extend(vertices);
+        let device_bounds = vertices_aabb(&path_vertices);
+        let mut path_indices = crate::record::budget::BudgetVec::with_budget(&budget);
+        path_indices.extend_from_slice(indices);
 
         draw_order.push(DrawItem::SsaaPath(SsaaPathOp {
-            segment: path_segment.seal(),
+            vertices: path_vertices,
+            indices: path_indices,
+            batch: TessellatedBatch {
+                pipeline_key: PipelineKey::alpha_blend(),
+                scissor: state.current_scissor(),
+                index_start: 0,
+                index_count: indices.len() as u32,
+                clip: clip_for_isolated,
+            },
+            clip: state.clip_chain_ref().clone(),
+            budget,
             device_bounds,
             blend,
         }));
@@ -334,9 +356,16 @@ impl DrawBatcher {
         }
 
         let transform = state.current_transform();
+        let m00 = transform.x_axis.x;
+        let m01 = transform.x_axis.y;
+        let m10 = transform.y_axis.x;
+        let m11 = transform.y_axis.y;
+        let tx = transform.w_axis.x;
+        let ty = transform.w_axis.y;
         let vertices = vertices.into_iter().map(|mut v| {
-            let transformed = transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-            v.position = [transformed.x, transformed.y];
+            let x = v.position[0];
+            let y = v.position[1];
+            v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
             v
         });
         Self::add_tessellated_with_key(segment, draw_order, state, vertices, indices, key);
@@ -348,13 +377,12 @@ impl DrawBatcher {
         self.tessellator.set_max_scale(state.max_scale());
     }
 
-    /// Convert a `Shader` into GPU `GradientStop`s (max 8 stops).
+    /// Convert a `Shader` into GPU `GradientStop`s on the stack (no heap alloc for ≤8 stops).
     ///
     /// Called by `DrawBatcher::dispatch_shader` which lives in the same module.
     pub(crate) fn shader_to_gradient_stops(
         shader: &flui_painting::paint::Shader,
-        budget: &std::sync::Arc<crate::record::budget::RecordingBudget>,
-    ) -> crate::record::budget::BudgetVec<crate::record::effects::GradientStop> {
+    ) -> smallvec::SmallVec<[crate::record::effects::GradientStop; 8]> {
         let (colors, stops) = match shader {
             flui_painting::paint::Shader::LinearGradient { colors, stops, .. }
             | flui_painting::paint::Shader::RadialGradient { colors, stops, .. }
@@ -362,18 +390,18 @@ impl DrawBatcher {
                 (colors.as_slice(), stops.as_deref())
             }
             flui_painting::paint::Shader::Solid { color } => {
-                let mut values = crate::record::budget::BudgetVec::with_budget(budget);
+                let mut values = smallvec::SmallVec::new();
                 values.extend_from_slice(&[
                     crate::record::effects::GradientStop::new(*color, 0.0),
                     crate::record::effects::GradientStop::new(*color, 1.0),
                 ]);
                 return values;
             }
-            _ => return crate::record::budget::BudgetVec::with_budget(budget),
+            _ => return smallvec::SmallVec::new(),
         };
 
         let count = colors.len();
-        let mut values = crate::record::budget::BudgetVec::with_budget(budget);
+        let mut values = smallvec::SmallVec::with_capacity(count);
         values.extend((0..count).map(|i| {
             let even = i as f32 / (count - 1).max(1) as f32;
             // Stop positions are logical f64; the GPU stop is f32.

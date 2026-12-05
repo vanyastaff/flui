@@ -105,10 +105,17 @@ pub struct WgpuPainter {
 
     // ===== Segmented Draw Order =====
     /// Current draw segment accumulating batched commands
-    current_segment: DrawSegment,
+    current_segment: Box<DrawSegment>,
 
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
+    /// Recycled `Box<DrawSegment>`s whose 25 arena buffers are reused across frames
+    /// and flushes with 8-byte pointer swaps and zero heap allocation.
+    #[expect(
+        clippy::vec_box,
+        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
+    )]
+    recycled_segments: Vec<Box<DrawSegment>>,
 
     /// The chunks' recordings kept past their frame. Beside the glyph atlas
     /// and the image cache whose texels they name: a new painter (device
@@ -203,7 +210,10 @@ impl WgpuPainter {
         self.retire_prepared_after_external_submit();
         self.replay.finish_external_frame();
         self.end_frame_maintenance();
-        self.current_segment = DrawSegment::default();
+        if let Some(recycled) = self.recycled_segments.pop() {
+            self.current_segment = recycled;
+        }
+        self.current_segment.clear_for_new_frame();
         self.draw_order.clear();
         self.state.reset();
         self.compositor.reset();
@@ -320,8 +330,9 @@ impl WgpuPainter {
             compositor: LayerCompositor::new(),
             suppressed_layer_depth: 0,
             region_pass: 0,
-            current_segment: DrawSegment::new(),
+            current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
+            recycled_segments: Vec::with_capacity(4),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
@@ -532,10 +543,12 @@ impl WgpuPainter {
         // allocated one, so the frame's items never get reallocated on the way
         // out; `self.draw_order` is left empty for the next record pass.
         self.finish_current_segment();
-        let items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
+        self.glyph_atlas.flush_uploads();
+        let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
-        self.replay.submit(
-            items,
+        let result = self.replay.submit(
+            &mut items,
+            &mut self.recycled_segments,
             self.size,
             self.surface_format,
             &self.device,
@@ -545,7 +558,12 @@ impl WgpuPainter {
             &self.glyph_atlas,
             encoder,
             target,
-        )?;
+        );
+        // Restore the drained `draw_order` buffer so its capacity survives
+        // across flushes and frames.
+        items.clear();
+        self.draw_order = items;
+        result?;
 
         // NOTE: texture-cache maintenance is intentionally NOT done here.
         // `render` runs multiple times per frame — each backdrop-filter flush
@@ -769,10 +787,21 @@ impl WgpuPainter {
     /// Forwards to `DrawBatcher::finish_current_segment`.  Called explicitly
     /// by the flush path to finalize the last segment before GPU submission.
     fn finish_current_segment(&mut self) {
-        crate::record::batches::DrawBatcher::finish_current_segment(
-            &mut self.current_segment,
-            &mut self.draw_order,
-        );
+        if let Some(mut replacement) = self.recycled_segments.pop() {
+            replacement.clear_for_reuse(Arc::clone(&self.current_segment.budget));
+            let completed = std::mem::replace(&mut self.current_segment, replacement);
+            if !completed.is_empty() {
+                self.draw_order
+                    .push(DrawItem::Segment(completed.seal_boxed()));
+            } else if self.recycled_segments.len() < 4 {
+                self.recycled_segments.push(completed);
+            }
+        } else {
+            crate::record::batches::DrawBatcher::finish_current_segment(
+                &mut self.current_segment,
+                &mut self.draw_order,
+            );
+        }
     }
 }
 
@@ -837,12 +866,19 @@ impl WgpuPainter {
             // Its glyphs stay placed for the rest of the frame, as drawing
             // them would keep them; one evicted since means a miss.
             if self.glyph_atlas.retain(recording.glyph_keys()) {
+                let active_clip = self.state.active_clip();
+                if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
+                    crate::record::batches::DrawBatcher::finish_current_segment(
+                        &mut self.current_segment,
+                        &mut self.draw_order,
+                    );
+                }
                 let chain = self.state.clip_chain();
                 self.current_segment.splice(
                     recording,
                     &crate::record::cache::SpliceAmbient {
                         scissor: self.state.current_scissor(),
-                        clip: self.state.active_clip(),
+                        clip: active_clip,
                         chain: &chain,
                         origin,
                     },

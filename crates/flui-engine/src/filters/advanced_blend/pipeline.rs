@@ -137,13 +137,13 @@ pub(crate) fn mode_to_u32(mode: BlendMode) -> u32 {
 /// premultiplied composite directly; the GPU hardware must not re-blend it.
 pub(crate) struct AdvancedBlendPipeline {
     /// The single render pipeline (format-parametric at construction time).
-    ///
-    /// The bind-group layout is created from the generated
-    /// `advanced_blend::WgpuBindGroup0` and is not stored here —
-    /// [`super::flush_advanced_layer`] uses
-    /// `advanced_blend::WgpuBindGroup0::from_bindings` at draw time, which
-    /// creates a compatible bind group internally.
     pub(crate) pipeline: wgpu::RenderPipeline,
+    /// Cached group-0 bind-group layout reused across blend passes.
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    /// Cached nearest ClampToEdge sampler for pixel-aligned foregrounds.
+    pub(crate) nearest_sampler: wgpu::Sampler,
+    /// Cached linear ClampToEdge sampler for filtered foregrounds.
+    pub(crate) linear_sampler: wgpu::Sampler,
 }
 
 impl AdvancedBlendPipeline {
@@ -218,6 +218,30 @@ impl AdvancedBlendPipeline {
             cache: gpu.cache(),
         });
 
-        Self { pipeline }
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Advanced Blend Nearest Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            ..Default::default()
+        });
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Advanced Blend Linear Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+
+        Self {
+            pipeline,
+            bind_group_layout,
+            nearest_sampler,
+            linear_sampler,
+        }
     }
 }

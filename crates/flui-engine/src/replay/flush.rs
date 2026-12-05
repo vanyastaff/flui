@@ -178,7 +178,7 @@ impl GpuReplay {
             .iter()
             .map(|batch| {
                 let uniform = crate::record::command_ir::ClipUniform::from_resolved(batch.clip);
-                let buffer = resources
+                let uniform_slice = resources
                     .uniform_pool_mut()
                     .alloc(bytemuck::bytes_of(&uniform));
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -186,7 +186,7 @@ impl GpuReplay {
                     layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: buffer.as_entire_binding(),
+                        resource: uniform_slice.as_binding_resource(),
                     }],
                 })
             })
@@ -343,6 +343,127 @@ impl GpuReplay {
             return Ok(());
         }
 
+        // Fast path: when no draw in this run carries an image-source filter,
+        // upload all instances once and replay all draws inside ONE render pass
+        // instead of opening a new render pass per texture/scissor/mode change.
+        if pending_images.iter().all(|draw| draw.filter.is_none()) {
+            self.texture_batch.clear();
+            let mut key_bindings: rustc_hash::FxHashMap<
+                crate::resources::texture_cache::TextureKey,
+                Option<wgpu::BindGroup>,
+            > = rustc_hash::FxHashMap::default();
+            for draw in pending_images {
+                pipelines.ensure_texture_composite(device, draw.mode);
+                key_bindings.entry(draw.key.clone()).or_insert_with(|| {
+                    resources.texture_cache_mut().get(&draw.key).map(|cached| {
+                        device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("Cached Texture Bind Group"),
+                            layout: &pipelines.texture_bind_group_layout,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::Sampler(&self.default_sampler),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(&cached.view),
+                                },
+                            ],
+                        })
+                    })
+                });
+                let _ = self.texture_batch.add(draw.instance);
+            }
+            let instance_bytes = self.texture_batch.as_bytes();
+            if instance_bytes.is_empty() {
+                return Ok(());
+            }
+            let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+                device,
+                queue,
+                "Cached Texture Instance Buffer",
+                instance_bytes,
+            );
+            let (vp_w, vp_h) = viewport_size;
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("Cached Texture Batch Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            render_pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
+            render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+            render_pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+            render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+            render_pass.set_index_buffer(
+                self.unit_quad_index_buffer.slice(..),
+                wgpu::IndexFormat::Uint16,
+            );
+
+            let mut active_mode: Option<flui_painting::paint::BlendMode> = None;
+            let mut active_key: Option<&crate::resources::texture_cache::TextureKey> = None;
+            let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
+
+            let mut idx = 0usize;
+            while idx < pending_images.len() {
+                let first = &pending_images[idx];
+                let mut end = idx + 1;
+                while end < pending_images.len() {
+                    let next = &pending_images[end];
+                    if next.key == first.key
+                        && next.scissor == first.scissor
+                        && next.mode == first.mode
+                    {
+                        end += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(Some(binding)) = key_bindings.get(&first.key) {
+                    let clamped = match first.scissor {
+                        Some((sx, sy, sw, sh)) => clamp_scissor_to_attachment(
+                            sx,
+                            sy,
+                            sw,
+                            sh,
+                            vp_w,
+                            vp_h,
+                            self.attachment_origin,
+                        ),
+                        None => Some((0, 0, vp_w, vp_h)),
+                    };
+                    if let Some(rect) = clamped {
+                        if active_mode != Some(first.mode) {
+                            render_pass.set_pipeline(pipelines.texture_composite_for(first.mode));
+                            active_mode = Some(first.mode);
+                        }
+                        if active_key != Some(&first.key) {
+                            render_pass.set_bind_group(1, binding, &[]);
+                            active_key = Some(&first.key);
+                        }
+                        if active_scissor != Some(rect) {
+                            render_pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+                            active_scissor = Some(rect);
+                        }
+                        render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
+                    }
+                }
+                idx = end;
+            }
+            self.texture_batch.clear();
+            return Ok(());
+        }
+
         let mut active_texture_id: Option<crate::resources::texture_cache::TextureKey> = None;
         let mut active_texture_view: Option<wgpu::TextureView> = None;
         // Scissor of the most-recently buffered instance — forwarded when a
@@ -445,7 +566,16 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
     ) -> crate::error::EngineResult<()> {
-        for (lease, instance, scissor, sampling) in &segment.external_images[range] {
+        let draws = &segment.external_images[range];
+        if draws.is_empty() {
+            return Ok(());
+        }
+
+        // First pass: ensure every referenced external texture has a cached
+        // Pass 1: enroll every external image in the current submission epoch
+        // before mutating `self.texture_batch`, so any early `?` error never
+        // leaves stale instances in the shared batch.
+        for (lease, _, _, sampling) in draws {
             let epoch = resources.prepared_epoch();
             let key = (lease.allocation_key(), *sampling);
             if !self.external_bindings.contains_key(&key) {
@@ -503,33 +633,118 @@ impl GpuReplay {
                 .external_bindings
                 .get_mut(&key)
                 .expect("BUG: external binding was inserted");
-            // Every pending submission must own both references; repeated draws
-            // in that same batch need no extra permit allocation or ledger lock.
-            // Exhausted epochs disable the optimization instead of wrapping.
             if epoch.is_none() || captured.last_enrolled_epoch != epoch {
                 resources.retain_external_lease(lease.clone())?;
                 resources.retain_external_binding_charge(&captured.charge)?;
                 captured.last_enrolled_epoch = epoch;
             }
-            let binding = captured.binding.clone();
-            let _ = self.texture_batch.add(*instance);
-            self.flush_texture_batch_with_blend(
-                device,
-                queue,
-                pipelines,
-                resources,
-                viewport_size,
-                encoder,
-                view,
-                lease.view(),
-                *scissor,
-                matches!(
-                    lease.descriptor().alpha,
-                    crate::resources::external_textures::ExternalAlpha::Premultiplied
-                ) || instance.filters_straight_as_premultiplied(),
-                Some(&binding),
-            );
         }
+        // Pass 2: all enrollments succeeded; pack instances into one vertex buffer.
+        self.texture_batch.clear();
+        for (_, instance, _, _) in draws {
+            let _ = self.texture_batch.add(*instance);
+        }
+
+        let instance_bytes = self.texture_batch.as_bytes();
+        if instance_bytes.is_empty() {
+            return Ok(());
+        }
+        let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+            device,
+            queue,
+            "External Texture Instance Buffer",
+            instance_bytes,
+        );
+
+        let (vp_w, vp_h) = viewport_size;
+        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("External Texture Batch Pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_viewport(0.0, 0.0, vp_w as f32, vp_h as f32, 0.0, 1.0);
+        render_pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+        render_pass.set_vertex_buffer(0, self.unit_quad_buffer.slice(..));
+        render_pass.set_vertex_buffer(1, instance_buffer.slice(..));
+        render_pass.set_index_buffer(
+            self.unit_quad_index_buffer.slice(..),
+            wgpu::IndexFormat::Uint16,
+        );
+
+        let mut active_premul: Option<bool> = None;
+        let mut active_key: Option<(usize, crate::resources::external_textures::ExternalSampling)> =
+            None;
+        let mut active_scissor: Option<(u32, u32, u32, u32)> = None;
+
+        let mut idx = 0usize;
+        while idx < draws.len() {
+            let (lease, instance, scissor, sampling) = &draws[idx];
+            let key = (lease.allocation_key(), *sampling);
+            let premul = matches!(
+                lease.descriptor().alpha,
+                crate::resources::external_textures::ExternalAlpha::Premultiplied
+            ) || instance.filters_straight_as_premultiplied();
+
+            let mut end = idx + 1;
+            while end < draws.len() {
+                let (next_lease, next_inst, next_scissor, next_sampling) = &draws[end];
+                let next_key = (next_lease.allocation_key(), *next_sampling);
+                let next_premul = matches!(
+                    next_lease.descriptor().alpha,
+                    crate::resources::external_textures::ExternalAlpha::Premultiplied
+                ) || next_inst.filters_straight_as_premultiplied();
+                if next_key == key && next_scissor == scissor && next_premul == premul {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+
+            let clamped = match *scissor {
+                Some((sx, sy, sw, sh)) => {
+                    clamp_scissor_to_attachment(sx, sy, sw, sh, vp_w, vp_h, self.attachment_origin)
+                }
+                None => Some((0, 0, vp_w, vp_h)),
+            };
+            if let Some(rect) = clamped {
+                if active_premul != Some(premul) {
+                    let pipeline = if premul {
+                        &pipelines.instanced_texture_premul
+                    } else {
+                        &pipelines.instanced_texture
+                    };
+                    render_pass.set_pipeline(pipeline);
+                    active_premul = Some(premul);
+                }
+                if active_key != Some(key) {
+                    let binding = &self
+                        .external_bindings
+                        .get(&key)
+                        .expect("BUG: external binding was inserted")
+                        .binding;
+                    render_pass.set_bind_group(1, binding, &[]);
+                    active_key = Some(key);
+                }
+                if active_scissor != Some(rect) {
+                    render_pass.set_scissor_rect(rect.0, rect.1, rect.2, rect.3);
+                    active_scissor = Some(rect);
+                }
+                render_pass.draw_indexed(0..6, 0, idx as u32..end as u32);
+            }
+            idx = end;
+        }
+        self.texture_batch.clear();
         Ok(())
     }
 
@@ -871,6 +1086,9 @@ impl GpuReplay {
         self.texture_batch.clear();
     }
 }
+
+#[path = "early_z.rs"]
+mod early_z;
 
 #[path = "ordered.rs"]
 mod ordered;

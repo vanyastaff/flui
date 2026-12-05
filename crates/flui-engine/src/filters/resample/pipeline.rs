@@ -30,6 +30,9 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
 /// state is `REPLACE`.
 pub(crate) struct ResamplePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) nearest_sampler: wgpu::Sampler,
+    pub(crate) linear_sampler: wgpu::Sampler,
 }
 
 impl ResamplePipeline {
@@ -87,6 +90,31 @@ impl ResamplePipeline {
             multiview_mask: None,
             cache: gpu.cache(),
         });
-        Self { pipeline }
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Resample Nearest Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Resample Linear Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        Self {
+            pipeline,
+            bind_group_layout,
+            nearest_sampler,
+            linear_sampler,
+        }
     }
 }

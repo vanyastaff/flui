@@ -35,8 +35,6 @@ use crate::{resources::GpuResources, resources::texture_pool::PooledTexture};
 mod generated;
 mod pipeline;
 
-use generated::color_matrix;
-
 /// Apply a 5×4 color matrix to `source_tex`, writing filtered premultiplied
 /// RGBA into a freshly-acquired pooled texture returned to the caller.
 ///
@@ -79,37 +77,26 @@ pub(crate) fn apply_color_matrix(
     // bound per draw.  Hoisting into the pipeline would couple the pipeline to a
     // single matrix value and break multi-layer filtering.
     let uniform = color_matrix_uniform_from_values(matrix_values);
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
 
-    // Nearest + ClampToEdge sampler — per-draw allocation (same rationale as above).
-    // No filtering: source texels are pixel-aligned with the output; bilinear
-    // filtering would introduce color error.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Color Matrix Nearest Sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Nearest,
-        min_filter: wgpu::FilterMode::Nearest,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-
-    // Per-draw bind group via the generated typed helper.  `WgpuBindGroup0::from_bindings`
-    // recreates the layout from the WGSL-derived descriptor, so no shared layout object
-    // needs to be threaded through from the pipeline.
-    let bind_group = color_matrix::WgpuBindGroup0::from_bindings(
-        device,
-        color_matrix::WgpuBindGroup0Entries::new(color_matrix::WgpuBindGroup0EntriesParams {
-            u: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Color Matrix Bind Group"),
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_slice.as_binding_resource(),
             },
-            src_texture: source_tex.view(),
-            src_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(source_tex.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+            },
+        ],
+    });
 
     // Render pass: clear to TRANSPARENT then draw the full-viewport quad.
     // LoadOp::Clear ensures pixels outside the source content are transparent,
@@ -133,7 +120,7 @@ pub(crate) fn apply_color_matrix(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

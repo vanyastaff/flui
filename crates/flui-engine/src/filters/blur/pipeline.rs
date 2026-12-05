@@ -91,6 +91,10 @@ const _GENERATED_BLUR_CONTENT_RECT_UV_OFFSET_CHECK: () = {
 pub(crate) struct BlurPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
+    /// Cached group-0 bind-group layout reused across blur passes.
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    /// Cached linear ClampToEdge sampler reused across blur passes.
+    pub(crate) sampler: wgpu::Sampler,
 }
 
 impl BlurPipeline {
@@ -158,6 +162,21 @@ impl BlurPipeline {
             cache: gpu.cache(),
         });
 
-        Self { pipeline }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Blur Linear Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        Self {
+            pipeline,
+            bind_group_layout,
+            sampler,
+        }
     }
 }

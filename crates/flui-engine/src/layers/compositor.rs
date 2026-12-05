@@ -48,7 +48,7 @@ pub(crate) enum RestoreOutcome {
         /// Offscreen draw items accumulated inside the layer.
         offscreen_items: Vec<DrawItem>,
         /// Final offscreen segment accumulated after the last draw item.
-        offscreen_final_segment: DrawSegment,
+        offscreen_final_segment: Box<DrawSegment>,
         /// Effective layer opacity in `[0, 1]`.
         layer_opacity: f32,
         /// Per-channel RGB tint (`[1, 1, 1]` = no-op chroma).
@@ -79,7 +79,7 @@ pub(crate) enum RestoreOutcome {
         /// why explicit composite isolation is meaningful.
         composite_clip: Option<crate::record::command_ir::GroupClip>,
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
@@ -89,9 +89,9 @@ pub(crate) enum RestoreOutcome {
         /// Offscreen draw items to merge back into the parent draw order.
         offscreen_items: Vec<DrawItem>,
         /// Final offscreen segment to merge back into the parent draw order.
-        offscreen_final_segment: DrawSegment,
+        offscreen_final_segment: Box<DrawSegment>,
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
@@ -100,7 +100,7 @@ pub(crate) enum RestoreOutcome {
     /// source.  The painter restores draw-record state but emits nothing.
     Empty {
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
@@ -114,7 +114,7 @@ pub(crate) enum RestoreOutcome {
     /// `if let Some(saved)` block.
     Underflow {
         /// `offscreen_final_segment` parameter handed back unchanged.
-        current_segment: DrawSegment,
+        current_segment: Box<DrawSegment>,
         /// `offscreen_items` parameter handed back unchanged.
         draw_order: Vec<DrawItem>,
     },
@@ -224,7 +224,7 @@ impl LayerCompositor {
     pub(crate) fn push_layer(
         &mut self,
         saved_draw_order: Vec<DrawItem>,
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         layer_opacity: f32,
         layer_tint_rgb: [f32; 3],
         layer_blend: BlendMode,
@@ -348,7 +348,7 @@ impl LayerCompositor {
     /// before calling this.
     pub(crate) fn pop_layer(
         &mut self,
-        offscreen_final_segment: DrawSegment,
+        offscreen_final_segment: Box<DrawSegment>,
         offscreen_items: Vec<DrawItem>,
         composite_bounds: Rect<f64>,
     ) -> RestoreOutcome {

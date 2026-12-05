@@ -88,7 +88,17 @@ impl WgpuPainter {
     /// `T(offset.dx, offset.dy)`.
     pub(crate) fn translate(&mut self, offset: Offset<f64>) {
         self.state.translate(offset);
-        self.validate_current_transform();
+        // Translating a valid affine matrix by a finite offset preserves its
+        // 2×2 linear part and projective row; only re-run full validation if
+        // the offset or resulting translation is non-finite.
+        let m = &self.state.current_transform_matrix().m;
+        if !(offset.dx.is_finite()
+            && offset.dy.is_finite()
+            && m[12].is_finite()
+            && m[13].is_finite())
+        {
+            self.validate_current_transform();
+        }
     }
 
     /// Concatenate an arbitrary matrix onto the current transform — the whole

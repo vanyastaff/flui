@@ -829,6 +829,13 @@ impl Path {
         }
     }
 
+    /// Process-local identity of the shared curve buffer once built, for O(1)
+    /// cache keying while a clone of the path keeps that buffer alive.
+    #[must_use]
+    pub fn commands_ptr(&self) -> Option<usize> {
+        self.curves.get().map(|arc| Arc::as_ptr(arc) as usize)
+    }
+
     /// Whether `self` and `other` are known to be equal without building or
     /// walking either one's curves: they share their curves, or neither has
     /// built them and both name the same constructor shape. `false` says

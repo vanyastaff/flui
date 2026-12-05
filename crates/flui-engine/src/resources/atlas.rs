@@ -310,7 +310,15 @@ impl TextureAtlas {
             //
             // `allocate` reserved rect.width + GUTTER columns so this write stays
             // within the atlas bounds even at the right edge of a shelf.
-            let zeros_right = vec![0u8; (GUTTER * rect.height) as usize * 4];
+            static ZERO_STRIP: [u8; 4096 * 4] = [0u8; 4096 * 4];
+            let right_bytes = (GUTTER * rect.height) as usize * 4;
+            let right_fallback;
+            let zeros_right: &[u8] = if right_bytes <= ZERO_STRIP.len() {
+                &ZERO_STRIP[..right_bytes]
+            } else {
+                right_fallback = vec![0u8; right_bytes];
+                &right_fallback
+            };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
@@ -322,7 +330,7 @@ impl TextureAtlas {
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &zeros_right,
+                zeros_right,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(GUTTER * 4),
@@ -340,7 +348,14 @@ impl TextureAtlas {
             // The bottom strip spans the full footprint width (image + right gutter)
             // so the corner texel shared by both strips is also zeroed.
             let bottom_w = rect.width + GUTTER;
-            let zeros_bottom = vec![0u8; (bottom_w * GUTTER) as usize * 4];
+            let bottom_bytes = (bottom_w * GUTTER) as usize * 4;
+            let bottom_fallback;
+            let zeros_bottom: &[u8] = if bottom_bytes <= ZERO_STRIP.len() {
+                &ZERO_STRIP[..bottom_bytes]
+            } else {
+                bottom_fallback = vec![0u8; bottom_bytes];
+                &bottom_fallback
+            };
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
                     texture: &self.texture,
@@ -352,7 +367,7 @@ impl TextureAtlas {
                     },
                     aspect: wgpu::TextureAspect::All,
                 },
-                &zeros_bottom,
+                zeros_bottom,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(bottom_w * 4),

@@ -7,6 +7,7 @@ pub(crate) mod budget;
 pub(crate) mod cache;
 pub(crate) mod clip_chain;
 pub(crate) mod clip_geometry;
+pub(crate) mod clip_table;
 pub(crate) mod command_ir;
 pub(crate) mod effects;
 pub(crate) mod instancing;

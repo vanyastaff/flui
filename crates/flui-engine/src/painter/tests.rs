@@ -1643,7 +1643,7 @@ fn recording_failure_case(
     );
     painter.begin_frame().expect("painter frame must begin");
     // Private admission seam, but recording/rendering are the consumer's public API.
-    painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
+    *painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
         crate::record::budget::RecordingBudget::new(bytes, elements),
     );
     draw(&mut painter);
@@ -1739,7 +1739,7 @@ fn foreground_filter_renders_within_recording_allowance() {
     painter
         .begin_frame()
         .expect("bounded foreground frame begins");
-    painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
+    *painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
         crate::record::budget::RecordingBudget::new(1024 * 1024, 3),
     );
     painter.save_layer_with_image_filter(crate::record::command_ir::ImageFilterSpec::Blur {
@@ -1990,7 +1990,7 @@ fn tess_merge_preserves_order_and_clip_boundaries() {
     // leaves room for one batch and one ordered run, so compatible adjacency
     // must render successfully without allocating another descriptor.
     let pixels = render_to_rgba(&device, &queue, 64, wgpu::Color::BLACK, |painter| {
-        painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
+        *painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
             crate::record::budget::RecordingBudget::new(1024 * 1024, 22),
         );
         tess_quad(painter, Rect::from_xywh(0.0, 0.0, 24.0, 64.0), Color::RED);
@@ -3330,7 +3330,7 @@ fn extreme_glyph_bearings_do_not_overflow_before_clipping(
         .expect("face registers");
     let (device, queue) = test_device_and_queue();
     let reference = render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
-        painter.draw_paragraph(Arc::clone(&paragraph), Point::new(8.0, 24.0), Color::BLACK);
+        painter.draw_paragraph(&paragraph, Point::new(8.0, 24.0), Color::BLACK);
     });
     assert!(
         reference.as_chunks::<4>().0.iter().any(|p| p[0] < 200),
@@ -3350,8 +3350,8 @@ fn extreme_glyph_bearings_do_not_overflow_before_clipping(
             "fixture bearing crosses the integer endpoint"
         );
         let actual = render_to_rgba(&device, &queue, 64, wgpu::Color::WHITE, |painter| {
-            painter.draw_paragraph(Arc::clone(&paragraph), origin, Color::BLACK);
-            painter.draw_paragraph(Arc::clone(&paragraph), Point::new(8.0, 24.0), Color::BLACK);
+            painter.draw_paragraph(&paragraph, origin, Color::BLACK);
+            painter.draw_paragraph(&paragraph, Point::new(8.0, 24.0), Color::BLACK);
         });
         assert_eq!(
             actual, reference,
@@ -3715,7 +3715,7 @@ fn repeat_refusal(
     if matches!(input, RepeatInput::Quota) {
         // Public painter limits cannot select a tiny arena; this admission seam
         // tests the production budget shared by isolated repeat segments.
-        painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
+        *painter.current_segment = crate::record::command_ir::DrawSegment::with_budget(
             crate::record::budget::RecordingBudget::new(0, 0),
         );
     } else {

@@ -384,7 +384,7 @@ impl CommandRenderer for LayerDispatcher<'_> {
     ) {
         let position = Point::new(offset.dx, offset.dy);
         self.with_transform(transform, |painter| {
-            painter.draw_paragraph(Arc::clone(paragraph), position, color);
+            painter.draw_paragraph(paragraph, position, color);
         });
     }
 

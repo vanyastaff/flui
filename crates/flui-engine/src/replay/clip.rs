@@ -446,10 +446,11 @@ impl GpuReplay {
             device,
             pipelines,
             resources,
-            &mask.view,
+            mask.texture.view(),
             mask.origin,
             true,
         )?;
+        self.frame_clip_masks.push(mask.texture);
         self.clip_bindings
             .get_mut(&key)
             .expect("BUG: the crop list was reserved before the mask was prepared")

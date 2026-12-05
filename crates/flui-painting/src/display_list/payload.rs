@@ -10,10 +10,11 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use flui_foundation::geometry::{RRect, Rect};
+use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
-use super::{ColorFilter, ImageRepeat};
+use super::{BlendMode, ColorFilter, FilterQuality, ImageRepeat};
 use crate::paint::Path;
+use crate::styling::Color;
 
 /// Names a payload of kind `T` in the display list that recorded it.
 ///
@@ -107,26 +108,159 @@ pub struct ImageRegionPlacement {
     pub filter: Option<ColorFilter>,
 }
 
+/// Where [`DrawOp::ImageNineSlice`](super::DrawOp::ImageNineSlice) places its
+/// center slice and destination rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct ImageNineSlicePlacement {
+    /// Center slice rectangle within the image (in image coords).
+    pub center_slice: Rect<f64>,
+    /// Destination rectangle.
+    pub dst: Rect<f64>,
+}
+
+impl ImageNineSlicePlacement {
+    /// Creates a nine-slice placement from its center slice and destination rect.
+    #[must_use]
+    pub const fn new(center_slice: Rect<f64>, dst: Rect<f64>) -> Self {
+        Self { center_slice, dst }
+    }
+}
+
+/// Where [`DrawOp::Texture`](super::DrawOp::Texture) places its sampled
+/// texture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
+pub struct TexturePlacement {
+    /// Destination rectangle.
+    pub dst: Rect<f64>,
+    /// Source rectangle within the texture (None = entire texture).
+    pub src: Option<Rect<f64>>,
+    /// Filter quality for texture sampling.
+    pub filter_quality: FilterQuality,
+    /// Opacity (0.0 = transparent, 1.0 = opaque).
+    pub opacity: f64,
+}
+
+impl TexturePlacement {
+    /// Creates a texture placement.
+    #[must_use]
+    pub const fn new(
+        dst: Rect<f64>,
+        src: Option<Rect<f64>>,
+        filter_quality: FilterQuality,
+        opacity: f64,
+    ) -> Self {
+        Self {
+            dst,
+            src,
+            filter_quality,
+            opacity,
+        }
+    }
+}
+
+/// Custom triangle mesh drawn by [`DrawOp::Vertices`](super::DrawOp::Vertices).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct VertexMesh {
+    /// Vertex positions.
+    pub vertices: Vec<Point<f64>>,
+    /// Optional vertex colors (must match vertices length).
+    pub colors: Option<Vec<Color>>,
+    /// Optional texture coordinates (must match vertices length).
+    pub tex_coords: Option<Vec<Point<f64>>>,
+    /// Triangle indices (groups of 3).
+    pub indices: Vec<u16>,
+}
+
+impl VertexMesh {
+    /// Creates a vertex mesh payload.
+    #[must_use]
+    pub const fn new(
+        vertices: Vec<Point<f64>>,
+        colors: Option<Vec<Color>>,
+        tex_coords: Option<Vec<Point<f64>>>,
+        indices: Vec<u16>,
+    ) -> Self {
+        Self {
+            vertices,
+            colors,
+            tex_coords,
+            indices,
+        }
+    }
+}
+
+/// Sprite instances drawn by [`DrawOp::Atlas`](super::DrawOp::Atlas).
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SpriteAtlas {
+    /// Source rectangles in atlas (sprite locations).
+    pub sprites: Vec<Rect<f64>>,
+    /// Destination transforms for each sprite.
+    pub transforms: Vec<Matrix4>,
+    /// Optional colors to blend with each sprite.
+    pub colors: Option<Vec<Color>>,
+    /// Blend mode.
+    pub blend_mode: BlendMode,
+}
+
+impl SpriteAtlas {
+    /// Creates a sprite atlas payload.
+    #[must_use]
+    pub const fn new(
+        sprites: Vec<Rect<f64>>,
+        transforms: Vec<Matrix4>,
+        colors: Option<Vec<Color>>,
+        blend_mode: BlendMode,
+    ) -> Self {
+        Self {
+            sprites,
+            transforms,
+            colors,
+            blend_mode,
+        }
+    }
+}
+
 /// A kind of payload a display list keeps beside its commands: [`Path`],
-/// [`NestedRRects`], [`ImageRegionPlacement`] and [`ColorFilter`].
+/// [`RRect`], [`RSuperellipse`], [`NestedRRects`], [`ImageRegionPlacement`],
+/// [`ImageNineSlicePlacement`], [`TexturePlacement`], [`VertexMesh`],
+/// [`SpriteAtlas`] and [`ColorFilter`].
 pub trait Payload: private::Sealed {}
 
 impl Payload for Path {}
+impl Payload for RRect {}
+impl Payload for RSuperellipse {}
 impl Payload for NestedRRects {}
 impl Payload for ImageRegionPlacement {}
+impl Payload for ImageNineSlicePlacement {}
+impl Payload for TexturePlacement {}
+impl Payload for VertexMesh {}
+impl Payload for SpriteAtlas {}
 impl Payload for ColorFilter {}
 
 pub(crate) use private::StoredPayload;
 
 mod private {
-    use super::{ColorFilter, ImageRegionPlacement, NestedRRects, Path};
+    use super::{
+        ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Path, RRect,
+        RSuperellipse, SpriteAtlas, TexturePlacement, VertexMesh,
+    };
 
     /// One entry of a list's payload buffer.
     #[derive(Debug, Clone)]
     pub enum StoredPayload {
         Path(Path),
+        RRect(RRect),
+        RSuperellipse(RSuperellipse),
         NestedRRects(NestedRRects),
         ImageRegion(ImageRegionPlacement),
+        ImageNineSlice(ImageNineSlicePlacement),
+        Texture(TexturePlacement),
+        Vertices(VertexMesh),
+        Atlas(SpriteAtlas),
         ColorFilter(ColorFilter),
     }
 
@@ -137,8 +271,12 @@ mod private {
         pub fn known_equal(&self, other: &Self) -> bool {
             match (self, other) {
                 (Self::Path(mine), Self::Path(theirs)) => mine.known_equal(theirs),
+                (Self::RRect(mine), Self::RRect(theirs)) => mine == theirs,
+                (Self::RSuperellipse(mine), Self::RSuperellipse(theirs)) => mine == theirs,
                 (Self::NestedRRects(mine), Self::NestedRRects(theirs)) => mine == theirs,
                 (Self::ImageRegion(mine), Self::ImageRegion(theirs)) => mine == theirs,
+                (Self::ImageNineSlice(mine), Self::ImageNineSlice(theirs)) => mine == theirs,
+                (Self::Texture(mine), Self::Texture(theirs)) => mine == theirs,
                 (Self::ColorFilter(mine), Self::ColorFilter(theirs)) => mine == theirs,
                 _ => false,
             }
@@ -182,6 +320,78 @@ mod private {
         fn from_stored(stored: &StoredPayload) -> Option<&Self> {
             match stored {
                 StoredPayload::ImageRegion(region) => Some(region),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for RRect {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::RRect(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::RRect(rrect) => Some(rrect),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for RSuperellipse {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::RSuperellipse(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::RSuperellipse(rse) => Some(rse),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for ImageNineSlicePlacement {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::ImageNineSlice(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::ImageNineSlice(slice) => Some(slice),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for TexturePlacement {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::Texture(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::Texture(placement) => Some(placement),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for VertexMesh {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::Vertices(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::Vertices(mesh) => Some(mesh),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for SpriteAtlas {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::Atlas(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::Atlas(atlas) => Some(atlas),
                 _ => None,
             }
         }

@@ -40,14 +40,11 @@ struct InstanceInput {
 // Vertex output
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
-    @location(0) local_pos: vec2<f32>,
-    @location(1) rect_pos: vec2<f32>,
-    @location(2) rect_size: vec2<f32>,
-    @location(3) corner_radius: f32,
-    @location(4) shadow_offset: vec2<f32>,
-    @location(5) blur_sigma: f32,
-    @location(6) shadow_color: vec4<f32>,
-    @location(7) bounds: vec4<f32>,
+    @location(0) shadow_p: vec2<f32>,
+    @location(1) @interpolate(flat) rect_size: vec2<f32>,
+    @location(2) @interpolate(flat) corner_radius: f32,
+    @location(3) @interpolate(flat) blur_sigma: f32,
+    @location(4) @interpolate(flat) shadow_color: vec4<f32>,
 }
 
 // Uniforms
@@ -151,15 +148,14 @@ fn vs_main(
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
+    let shadow_center = instance.rect_pos + instance.rect_size * 0.5 + instance.shadow_offset;
+
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
-    out.local_pos = local_pos;
-    out.rect_pos = instance.rect_pos;
+    out.shadow_p = world_pos - shadow_center;
     out.rect_size = instance.rect_size;
     out.corner_radius = instance.corner_radius;
-    out.shadow_offset = instance.shadow_offset;
     out.blur_sigma = instance.blur_sigma;
     out.shadow_color = instance.shadow_color;
-    out.bounds = instance.bounds;
 
     return out;
 }
@@ -170,13 +166,9 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Transform local position relative to shadow-offset rect
-    let shadow_center = in.rect_pos + in.rect_size * 0.5 + in.shadow_offset;
-    let p = in.local_pos + in.bounds.xy - shadow_center;
-
     // Compute shadow intensity
     let shadow_alpha = roundedRectShadow(
-        p,
+        in.shadow_p,
         in.rect_size,
         in.corner_radius,
         in.blur_sigma

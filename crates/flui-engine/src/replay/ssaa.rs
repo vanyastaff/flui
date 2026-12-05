@@ -351,10 +351,7 @@ impl GpuReplay {
         // admission/allocation: invisible paths must not allocate SSAA tiles,
         // masks and downsample passes. A union retains every batch's output;
         // one unscissored batch requires the full geometric tile.
-        let scissors = op
-            .segment
-            .tess_batches
-            .iter()
+        let scissors = std::iter::once(&op.batch)
             .try_fold(None::<[i64; 4]>, |bounds, batch| {
                 let (x, y, w, h) = batch.scissor?;
                 let next = [
@@ -400,8 +397,9 @@ impl GpuReplay {
                 "SSAA path exceeds max tile size; rendering aliased (complete, no AA) \
                  to avoid silent truncation"
             );
+            let fallback_segment = op.try_to_segment()?;
             self.flush_segment(
-                &op.segment,
+                &fallback_segment,
                 viewport_size,
                 device,
                 queue,
@@ -445,7 +443,7 @@ impl GpuReplay {
                 .checked_mul(tile_h as usize)
                 .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
                 .ok_or(crate::error::EngineError::PreparedResourceOverflow)?;
-            op.segment.budget.admit_effect_work(work)?;
+            op.budget.admit_effect_work(work)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost {
                 gpu_bytes: 80 * downsample_count,
                 cpu_bytes: 80 * downsample_count,
@@ -530,7 +528,7 @@ impl GpuReplay {
         let scale_x = vp_w as f32 / tile_w as f32;
         let scale_y = vp_h as f32 / tile_h as f32;
 
-        let mut remapped_segment = op.segment.try_clone_for_remap()?;
+        let mut remapped_segment = op.try_to_segment()?;
         remapped_segment.rebase_attachment(
             f64::from(tile_origin_x),
             f64::from(tile_origin_y),
@@ -627,6 +625,51 @@ impl GpuReplay {
         self.attachment_origin = parent_origin;
         tile_result?;
 
+        let composite_bounds = Rect::from_xywh(
+            f64::from(tile_x as f32),
+            f64::from(tile_y as f32),
+            f64::from(tile_w as f32),
+            f64::from(tile_h as f32),
+        );
+
+        // Fast path for tile-safe modes without isolated coverage:
+        // Hardware bilinear sampling of the 2x tile at `composite_bounds`
+        // lands on `(2x + 1, 2y + 1)` in texel space, the exact center of
+        // each 2x2 sub-texel block. This performs the 4-tap box average in the
+        // composite pass itself and eliminates the intermediate 1x texture
+        // and downsample render pass.
+        if coverage_backdrop.is_none() && !op.blend.is_advanced() {
+            debug_assert!(
+                is_tile_safe_for_ssaa(op.blend),
+                "non-advanced, non-tile-safe mode {:?} reached SSAA tile composite — \
+                 coverage-destructive modes must stay on the tessellated path",
+                op.blend
+            );
+            let crop_u = supersample_w as f32 / bucket_w as f32;
+            let crop_v = supersample_h as f32 / bucket_h as f32;
+            let instance = crate::record::instancing::TextureInstance::with_uv(
+                composite_bounds,
+                [0.0, 0.0, crop_u, crop_v],
+                flui_painting::styling::Color::WHITE,
+            );
+            let _ = self.texture_batch.add(instance);
+            self.prepare_viewport_binding(device, pipelines, resources)?;
+            self.flush_texture_batch_premultiplied_with_mode(
+                op.blend,
+                device,
+                queue,
+                pipelines,
+                resources,
+                viewport_size,
+                encoder,
+                target_view,
+                super_tex.view(),
+                wgpu::FilterMode::Linear,
+                None, // no scissor — tile exactly covers composite_bounds
+            );
+            return Ok(());
+        }
+
         // ── Step 4: box-downsample 2× → 1× premultiplied tile ────────────────
         //
         // Pass the exact supersample dims (not the bucket) so the function can
@@ -697,14 +740,6 @@ impl GpuReplay {
         // Blend routing (see function doc):
         //   - coverage kept apart → portable compositor over the backdrop
         //   - advanced            → flush_advanced_layer (dst-read W3C composite)
-        //   - tile-safe           → fixed-function premul blend with the mode's factors
-
-        let composite_bounds = Rect::from_xywh(
-            f64::from(tile_x as f32),
-            f64::from(tile_y as f32),
-            f64::from(tile_w as f32),
-            f64::from(tile_h as f32),
-        );
 
         if let Some((backdrop, coverage)) = isolated {
             backdrop.composite(
@@ -720,7 +755,8 @@ impl GpuReplay {
                 op.blend,
                 None,
             )?;
-        } else if op.blend.is_advanced() {
+        } else {
+            debug_assert!(op.blend.is_advanced());
             // Advanced (dst-read) composite: route through flush_advanced_layer,
             // same as AdvancedShape. The 1× SSAA tile is the AA'd foreground.
             if let Some(surf_tex) = surface_texture {
@@ -785,42 +821,6 @@ impl GpuReplay {
                 );
                 // one_x_tile drops here → returns to pool.
             }
-        } else {
-            // Tile-safe: fixed-function premul composite with the exact blend mode.
-            //
-            // All tile-safe modes satisfy: blend(transparent_src, dst) == dst,
-            // so the SSAA tile's transparent border pixels do not corrupt dst.
-            //
-            // `flush_texture_batch_premultiplied_with_mode` selects (or lazily
-            // creates) a pipeline whose `wgpu::BlendState` matches `op.blend`
-            // exactly, so DstOut, DstOver, Xor, SrcATop, Dst, and SrcOver
-            // all composite the 1× tile with their correct factors.
-            debug_assert!(
-                is_tile_safe_for_ssaa(op.blend),
-                "non-advanced, non-tile-safe mode {:?} reached SSAA tile composite — \
-                 coverage-destructive modes must stay on the tessellated path",
-                op.blend
-            );
-            let instance = crate::record::instancing::TextureInstance::new(
-                composite_bounds,
-                flui_painting::styling::Color::WHITE,
-            );
-            let _ = self.texture_batch.add(instance);
-            self.prepare_viewport_binding(device, pipelines, resources)?;
-            self.flush_texture_batch_premultiplied_with_mode(
-                op.blend,
-                device,
-                queue,
-                pipelines,
-                resources,
-                viewport_size,
-                encoder,
-                target_view,
-                one_x_tile.view(),
-                wgpu::FilterMode::Linear,
-                None, // no scissor — tile exactly covers composite_bounds
-            );
-            // one_x_tile drops here → returns to pool (RAII).
         }
         Ok(())
     }
