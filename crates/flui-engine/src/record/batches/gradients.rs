@@ -426,10 +426,7 @@ impl DrawBatcher {
 
         use crate::record::instancing::LinearGradientInstance;
 
-        let clip_id = match draw_order {
-            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
-            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
-        };
+        let clip_id = Self::intern_optional_state_clip(segment, draw_order, state);
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Linear, stops) else {
             return;
         };
@@ -509,10 +506,7 @@ impl DrawBatcher {
 
         use crate::record::instancing::RadialGradientInstance;
 
-        let clip_id = match draw_order {
-            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
-            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
-        };
+        let clip_id = Self::intern_optional_state_clip(segment, draw_order, state);
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Radial, stops) else {
             return;
         };
@@ -599,10 +593,7 @@ impl DrawBatcher {
 
         use crate::record::instancing::SweepGradientInstance;
 
-        let clip_id = match draw_order {
-            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
-            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
-        };
+        let clip_id = Self::intern_optional_state_clip(segment, draw_order, state);
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Sweep, stops) else {
             return;
         };

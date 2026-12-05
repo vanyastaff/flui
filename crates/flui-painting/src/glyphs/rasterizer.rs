@@ -373,6 +373,8 @@ impl GlyphRasterizer for FontRasterizer {
         };
         let font = face.font_ref()?;
         let cache_id = face.cache_id();
+        let has_colr = face.has_colr();
+        let has_bitmaps = face.has_bitmaps();
 
         self.coords.clear();
         self.coords
@@ -396,23 +398,26 @@ impl GlyphRasterizer for FontRasterizer {
 
         // 1. Colour vector glyphs (`COLRv1` preferred, then `COLRv0`) always draw
         //    in full RGBA colour, even when a transformed paragraph asked for MSDF.
-        if let Some(colr_image) = super::colr::rasterize_color_glyph(
-            &font,
-            glyph_id,
-            size,
-            location,
-            offset,
-            skew,
-            &mut self.outline,
-            &mut self.scratch,
-            &mut self.mask_buf,
-        ) {
+        if has_colr
+            && let Some(colr_image) = super::colr::rasterize_color_glyph(
+                &font,
+                glyph_id,
+                size,
+                location,
+                offset,
+                skew,
+                &mut self.outline,
+                &mut self.scratch,
+                &mut self.mask_buf,
+            )
+        {
             return Some(colr_image);
         }
 
         // 2. Embedded colour bitmaps (`CBDT`, `sbix`, `EBDT` 32-bit strikes).
-        if let Some(bitmap_image) =
-            super::bitmap::rasterize_color_bitmap(&font, glyph_id, skrifa_size, size)
+        if has_bitmaps
+            && let Some(bitmap_image) =
+                super::bitmap::rasterize_color_bitmap(&font, glyph_id, skrifa_size, size)
         {
             return Some(bitmap_image);
         }

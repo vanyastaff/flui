@@ -78,6 +78,10 @@ pub(super) struct Face {
     /// `FontRasterizer`'s hinting cache reuses `HintingInstance` state across
     /// glyphs of the same face.
     cache_id: [u64; 2],
+    /// Whether this face contains a `COLR` table (checked once at registration).
+    has_colr: bool,
+    /// Whether this face contains embedded colour bitmap strikes (`CBDT`/`sbix`/`EBDT`).
+    has_bitmaps: bool,
 }
 
 impl Face {
@@ -89,6 +93,18 @@ impl Face {
     /// Stable cache key for `HintingInstance` reuse.
     pub(super) const fn cache_id(&self) -> [u64; 2] {
         self.cache_id
+    }
+
+    /// Whether this face carries a `COLR` vector paint table.
+    #[inline]
+    pub(super) const fn has_colr(&self) -> bool {
+        self.has_colr
+    }
+
+    /// Whether this face carries embedded bitmap strikes.
+    #[inline]
+    pub(super) const fn has_bitmaps(&self) -> bool {
+        self.has_bitmaps
     }
 }
 
@@ -163,9 +179,11 @@ impl FontRegistry {
         } else {
             FaceBytes::Shared(bytes)
         };
-        if skrifa::FontRef::from_index(bytes.as_ref(), face.index).is_err() {
+        let Ok(font) = skrifa::FontRef::from_index(bytes.as_ref(), face.index) else {
             return Err(RegisterFaceError::NotAFace);
-        }
+        };
+        let has_colr = skrifa::raw::TableProvider::colr(&font).is_ok();
+        let has_bitmaps = !skrifa::MetadataProvider::bitmap_strikes(&font).is_empty();
         let cache_id = [self.identity, self.faces.len() as u64 + 1];
         self.faces.insert(
             face,
@@ -173,6 +191,8 @@ impl FontRegistry {
                 bytes,
                 index: face.index,
                 cache_id,
+                has_colr,
+                has_bitmaps,
             },
         );
         Ok(())

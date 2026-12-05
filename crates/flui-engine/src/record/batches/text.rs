@@ -114,7 +114,7 @@ impl DrawBatcher {
         } else {
             color.to_rgba_f32_array()
         };
-        let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+        let clip_id = Self::intern_state_clip(segment, draw_order, state);
         let run_start = segment.glyph_batch.len();
 
         for run in paragraph.runs() {

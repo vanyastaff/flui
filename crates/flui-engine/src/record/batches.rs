@@ -188,9 +188,39 @@ impl DrawBatcher {
 
     // ===== Segment accumulation primitives =====
 
+    /// Fast-path SDF clip interning from `state`: returns `0` in one 1-byte load
+    /// when no SDF clip is active, avoiding 72-byte `ResolvedClip` construction.
+    #[inline]
+    pub(crate) fn intern_state_clip(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+    ) -> u32 {
+        if !state.has_sdf_clip() {
+            return 0;
+        }
+        Self::intern_clip(segment, draw_order, state.active_clip())
+    }
+
+    /// Optional-order variant of [`Self::intern_state_clip`] used by gradient recorders.
+    #[inline]
+    pub(crate) fn intern_optional_state_clip(
+        segment: &mut DrawSegment,
+        draw_order: Option<&mut Vec<DrawItem>>,
+        state: &GpuStateStack,
+    ) -> u32 {
+        if !state.has_sdf_clip() {
+            return 0;
+        }
+        match draw_order {
+            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
+            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
+        }
+    }
+
     /// Interns `clip` into `segment.clip_table`, sealing `segment` first if its
     /// table is full. Returns the slot index (`0` for unclipped).
-    #[inline]
+    #[cold]
     pub(crate) fn intern_clip(
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,

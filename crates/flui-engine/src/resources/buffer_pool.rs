@@ -100,6 +100,7 @@ impl KindPool {
 pub(crate) struct BufferPool {
     device: Arc<Device>,
     staging_belt: wgpu::util::StagingBelt,
+    needs_recall_before_write: bool,
     vertex_buffers: KindPool,
     index_buffers: KindPool,
     uniform_buffers: KindPool,
@@ -122,6 +123,7 @@ impl BufferPool {
         Self {
             device,
             staging_belt,
+            needs_recall_before_write: false,
             vertex_buffers: KindPool::default(),
             index_buffers: KindPool::default(),
             uniform_buffers: KindPool::default(),
@@ -139,6 +141,10 @@ impl BufferPool {
         label: &str,
         contents: &[u8],
     ) -> &'a Buffer {
+        if std::mem::take(&mut self.needs_recall_before_write) {
+            let _ = device.poll(wgpu::PollType::Poll);
+            self.staging_belt.recall();
+        }
         Self::get_buffer_internal_belt(
             device,
             encoder,
@@ -163,6 +169,10 @@ impl BufferPool {
         index_label: &str,
         index_contents: &[u8],
     ) -> (&'a Buffer, &'a Buffer) {
+        if std::mem::take(&mut self.needs_recall_before_write) {
+            let _ = device.poll(wgpu::PollType::Poll);
+            self.staging_belt.recall();
+        }
         let current_frame = self.current_frame;
         let vertex_buf = Self::get_buffer_internal_belt(
             device,
@@ -361,6 +371,7 @@ impl BufferPool {
         self.uniform_buffers.reset();
         self.staging_belt.recall();
         let _ = self.device.poll(wgpu::PollType::Poll);
+        self.needs_recall_before_write = true;
     }
 
     /// Drop least-recently-used free buffers until total capacity <= `budget_bytes`,

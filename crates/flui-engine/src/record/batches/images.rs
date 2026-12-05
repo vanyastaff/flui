@@ -320,7 +320,7 @@ impl DrawBatcher {
             };
             // A single admitted quad has no unpublished prefix. Keep compatible
             // consecutive images in the current segment's texture batch.
-            let clip_id = Self::intern_clip(segment, order, state.active_clip());
+            let clip_id = Self::intern_state_clip(segment, order, state);
             append_image(
                 segment,
                 key,
@@ -597,7 +597,7 @@ impl DrawBatcher {
             return;
         }
         if !mode.is_advanced() {
-            let clip_id = Self::intern_clip(segment, order, state.active_clip());
+            let clip_id = Self::intern_state_clip(segment, order, state);
             for (quad, uv) in validated[..count].iter().flatten() {
                 if !append_image(
                     segment,
@@ -681,7 +681,7 @@ impl DrawBatcher {
             if !valid_all {
                 return;
             }
-            let clip_id = Self::intern_clip(segment, order, state.active_clip());
+            let clip_id = Self::intern_state_clip(segment, order, state);
             for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
                 let matrix = state.current_transform_matrix() * *transform;
                 let Some(quad) = ImageQuad::try_new(
@@ -778,7 +778,7 @@ impl DrawBatcher {
             segment.record_external_error(crate::error::ExternalTextureError::InvalidDestination);
             return;
         };
-        let clip_id = Self::intern_clip(segment, order, state.active_clip());
+        let clip_id = Self::intern_state_clip(segment, order, state);
         let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
             quad.bounds,
             src_uv.map(|v| v as f32),
