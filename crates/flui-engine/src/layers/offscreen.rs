@@ -573,6 +573,19 @@ impl GpuReplay {
                         RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
                     )?;
                 }
+                DrawItem::Spatial(mut op) => {
+                    self.replay_spatial(
+                        &mut op,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
+                    )?;
+                }
                 DrawItem::Filter(mut op) => {
                     // 1. Render content to the grown-bounds intermediate.
                     let content_tex = self.render_filter_input(

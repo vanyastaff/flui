@@ -719,7 +719,8 @@ impl Walk<'_> {
                 }
                 DrawOp::Image { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
-                | DrawOp::ImageFiltered { dst, .. } => {
+                | DrawOp::ImageFiltered { dst, .. }
+                | DrawOp::Spatial { dst, .. } => {
                     self.paint_other(Some(transform.transform_rect(dst)), &current);
                 }
                 DrawOp::ImageNineSlice { placement, .. } => {

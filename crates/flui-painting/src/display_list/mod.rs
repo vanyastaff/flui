@@ -33,8 +33,8 @@ pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun}
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 use payload::StoredPayload;
 pub use payload::{
-    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId, SpriteAtlas,
-    TexturePlacement, VertexMesh,
+    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
 };
 // The paint vocabulary the commands carry; defined in `crate::paint`.
 pub(crate) use crate::paint::{

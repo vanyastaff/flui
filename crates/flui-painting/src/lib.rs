@@ -92,6 +92,7 @@ pub mod glyphs;
 mod image_placement;
 mod lerp_impls;
 pub mod paint;
+pub mod spatial3d;
 pub mod styling;
 pub mod text_boundaries;
 mod text_layout;
@@ -113,8 +114,8 @@ pub use canvas::Canvas;
 pub use display_list::{
     BlurSigma, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp,
     FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, NonFiniteOps,
-    Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpriteAtlas, TexturePlacement,
-    VertexMesh,
+    Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement, SpriteAtlas,
+    TexturePlacement, VertexMesh,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

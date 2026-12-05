@@ -567,29 +567,10 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             ))),
         ),
         (
-            "repeat linear mask",
-            Some(linear(
-                TileMode::Repeat,
-                vec![Color::RED, Color::BLUE],
-                None,
-            )),
+            "coincident focal radial mask",
+            Some(radial(Some(Offset::new(4.0, 4.0)), Some(4.0))),
         ),
-        (
-            "mirror sweep mask",
-            Some(Shader::sweep_gradient(
-                Offset::ZERO,
-                vec![Color::RED, Color::BLUE],
-                None,
-                TileMode::Mirror,
-                0.0,
-                std::f64::consts::TAU,
-            )),
-        ),
-        (
-            "focal radial mask",
-            Some(radial(Some(Offset::new(2.0, 4.0)), None)),
-        ),
-        ("focal radius mask", Some(radial(None, Some(1.0)))),
+        ("negative focal radius mask", Some(radial(None, Some(-1.0)))),
         (
             "NaN radial center",
             Some(Shader::radial_gradient(
@@ -713,6 +694,24 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             TileMode::Clamp,
             None,
             Some(0.0),
+        ),
+        linear(TileMode::Repeat, vec![Color::RED, Color::RED], None),
+        Shader::sweep_gradient(
+            Offset::ZERO,
+            vec![Color::RED, Color::RED],
+            None,
+            TileMode::Mirror,
+            0.0,
+            std::f64::consts::TAU,
+        ),
+        Shader::radial_gradient(
+            Offset::new(12.0, 12.0),
+            4.0,
+            vec![Color::RED, Color::RED],
+            None,
+            TileMode::Clamp,
+            Some(Offset::new(10.0, 12.0)),
+            Some(1.0),
         ),
     ] {
         let mut tree = LayerTree::new(Layer::from(OffsetLayer::zero()));

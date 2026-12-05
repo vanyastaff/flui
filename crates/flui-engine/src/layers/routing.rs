@@ -174,6 +174,9 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
                 transform,
             );
         }
+        DrawOp::Spatial { dst, spatial } => {
+            renderer.render_spatial(*dst, command.payload(*spatial), transform);
+        }
 
         // === Clipping Commands ===
         DrawOp::ClipRect {

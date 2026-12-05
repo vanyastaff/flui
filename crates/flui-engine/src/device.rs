@@ -6,6 +6,7 @@
 pub(crate) mod adapter;
 pub(crate) mod backend;
 pub(crate) mod domain;
+pub(crate) mod pass_profiler;
 pub(crate) mod probe;
 pub(crate) mod timer;
 #[cfg(not(target_arch = "wasm32"))]
@@ -14,4 +15,5 @@ pub(crate) mod worker;
 pub use crate::executor::{DeviceHealth, DeviceRequestId, DeviceRetryStats, DeviceWaker};
 pub use crate::gpu_context::GpuInit;
 pub use backend::{BackendFailure, GpuBackend};
+pub use pass_profiler::PassTiming;
 pub use probe::{DeviceProbe, GpuDevice};

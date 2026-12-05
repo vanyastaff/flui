@@ -1,0 +1,428 @@
+//! Immutable 3D triangle mesh (`Mesh3d`), PBR vertex format (`Vertex3d`), and
+//! procedural primitive generators (`quad`, `cube`, `uv_sphere`).
+
+use std::{num::NonZeroU64, sync::Arc};
+
+use flui_foundation::AtomicIdMint;
+
+use super::bvh::{LocalMeshHit, MeshBvh, Ray3d};
+
+static MESH_3D_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+
+/// Maximum vertices admitted per [`Mesh3d`] (`1_048_576`).
+pub const MAX_MESH_VERTICES: usize = 1_048_576;
+/// Maximum triangle indices admitted per [`Mesh3d`] (`3_145_728`).
+pub const MAX_MESH_INDICES: usize = 3_145_728;
+
+/// Validation error when constructing a [`Mesh3d`].
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum MeshError {
+    /// Vertex or index buffer is empty, not divisible by 3, or exceeds bounds.
+    #[error("mesh geometry counts ({vertices} vertices, {indices} indices) are invalid")]
+    InvalidCounts {
+        /// Supplied vertex count.
+        vertices: usize,
+        /// Supplied index count.
+        indices: usize,
+    },
+    /// At least one triangle index exceeds `vertices.len()`.
+    #[error("triangle index {index} out of bounds for {vertex_count} vertices")]
+    IndexOutOfBounds {
+        /// Offending index value.
+        index: u32,
+        /// Available vertex count.
+        vertex_count: usize,
+    },
+    /// At least one vertex position, normal, tangent, or UV contains NaN/Infinity.
+    #[error("mesh contains non-finite vertex attributes")]
+    NonFiniteAttribute,
+    /// Mesh identity counter exhausted.
+    #[error("mesh 3D identity space exhausted")]
+    IdExhausted,
+}
+
+/// 48-byte interleaved 3D PBR vertex (`position`, `normal`, `tangent`, `uv`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vertex3d {
+    /// Object-space `[x, y, z]` position.
+    pub position: [f32; 3],
+    /// Unit object-space `[nx, ny, nz]` surface normal.
+    pub normal: [f32; 3],
+    /// Object-space `[tx, ty, tz, handedness]` tangent (`w` is `+1.0` or `-1.0`).
+    pub tangent: [f32; 4],
+    /// Texture coordinates `[u, v]` (`(0, 0)` top-left).
+    pub uv: [f32; 2],
+}
+
+impl Vertex3d {
+    /// Creates a [`Vertex3d`] with explicit position, normal, tangent, and UV.
+    #[must_use]
+    pub const fn new(
+        position: [f32; 3],
+        normal: [f32; 3],
+        tangent: [f32; 4],
+        uv: [f32; 2],
+    ) -> Self {
+        Self {
+            position,
+            normal,
+            tangent,
+            uv,
+        }
+    }
+
+    /// Whether all 12 scalar components of this vertex are finite.
+    #[must_use]
+    pub fn is_finite(&self) -> bool {
+        self.position.iter().all(|v| v.is_finite())
+            && self.normal.iter().all(|v| v.is_finite())
+            && self.tangent.iter().all(|v| v.is_finite())
+            && self.uv.iter().all(|v| v.is_finite())
+    }
+}
+
+/// Immutable, `Arc`-shared 3D triangle mesh with precomputed AABB and [`MeshBvh`].
+#[derive(Clone, Debug)]
+pub struct Mesh3d {
+    id: NonZeroU64,
+    vertices: Arc<[Vertex3d]>,
+    indices: Arc<[u32]>,
+    aabb_min: [f32; 3],
+    aabb_max: [f32; 3],
+    bvh: Arc<MeshBvh>,
+}
+
+impl PartialEq for Mesh3d {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for Mesh3d {}
+
+impl Mesh3d {
+    /// Validates and constructs an immutable [`Mesh3d`], building its SAH BVH once.
+    ///
+    /// # Errors
+    /// Returns [`MeshError`] if counts are empty/excessive, any index is out of
+    /// range, or any attribute is non-finite.
+    pub fn try_new(vertices: Vec<Vertex3d>, indices: Vec<u32>) -> Result<Self, MeshError> {
+        if vertices.is_empty()
+            || vertices.len() > MAX_MESH_VERTICES
+            || indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || indices.len() > MAX_MESH_INDICES
+        {
+            return Err(MeshError::InvalidCounts {
+                vertices: vertices.len(),
+                indices: indices.len(),
+            });
+        }
+        let v_len = vertices.len();
+        for &idx in &indices {
+            if (idx as usize) >= v_len {
+                return Err(MeshError::IndexOutOfBounds {
+                    index: idx,
+                    vertex_count: v_len,
+                });
+            }
+        }
+        let mut aabb_min = [f32::INFINITY; 3];
+        let mut aabb_max = [f32::NEG_INFINITY; 3];
+        for v in &vertices {
+            if !v.is_finite() {
+                return Err(MeshError::NonFiniteAttribute);
+            }
+            for k in 0..3 {
+                aabb_min[k] = aabb_min[k].min(v.position[k]);
+                aabb_max[k] = aabb_max[k].max(v.position[k]);
+            }
+        }
+        let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
+        let bvh = Arc::new(MeshBvh::build(&vertices, &indices));
+        Ok(Self {
+            id,
+            vertices: Arc::from(vertices),
+            indices: Arc::from(indices),
+            aabb_min,
+            aabb_max,
+            bvh,
+        })
+    }
+
+    /// Unique process-scoped cache key for GPU vertex/index buffer caching.
+    #[inline]
+    #[must_use]
+    pub const fn id(&self) -> NonZeroU64 {
+        self.id
+    }
+
+    /// Interleaved PBR vertices.
+    #[inline]
+    #[must_use]
+    pub fn vertices(&self) -> &[Vertex3d] {
+        &self.vertices
+    }
+
+    /// Triangle index list (`len() % 3 == 0`).
+    #[inline]
+    #[must_use]
+    pub fn indices(&self) -> &[u32] {
+        &self.indices
+    }
+
+    /// Object-space axis-aligned bounding box `(min, max)`.
+    #[inline]
+    #[must_use]
+    pub const fn bounds(&self) -> ([f32; 3], [f32; 3]) {
+        (self.aabb_min, self.aabb_max)
+    }
+
+    /// Acceleration structure for object-space ray queries.
+    #[inline]
+    #[must_use]
+    pub fn bvh(&self) -> &MeshBvh {
+        &self.bvh
+    }
+
+    /// Intersects `local_ray` against this mesh's SAH BVH.
+    #[must_use]
+    pub fn raycast(&self, local_ray: Ray3d, cull_backfaces: bool) -> Option<LocalMeshHit> {
+        self.bvh
+            .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
+    }
+
+    /// Creates a centered `XY`-plane quad facing `+Z` (`[-w/2..w/2, -h/2..h/2, 0]`).
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "procedural quad generates 4 finite vertices and 6 valid indices"
+    )]
+    pub fn quad(width: f32, height: f32) -> Self {
+        let hw = (width.abs().max(1e-4)) * 0.5;
+        let hh = (height.abs().max(1e-4)) * 0.5;
+        let n = [0.0, 0.0, 1.0];
+        let t = [1.0, 0.0, 0.0, 1.0];
+        let vertices = vec![
+            Vertex3d::new([-hw, -hh, 0.0], n, t, [0.0, 1.0]),
+            Vertex3d::new([hw, -hh, 0.0], n, t, [1.0, 1.0]),
+            Vertex3d::new([hw, hh, 0.0], n, t, [1.0, 0.0]),
+            Vertex3d::new([-hw, hh, 0.0], n, t, [0.0, 0.0]),
+        ];
+        let indices = vec![0, 1, 2, 0, 2, 3];
+        Self::try_new(vertices, indices).expect("valid procedural quad")
+    }
+
+    /// Creates a centered 24-vertex box with sharp face normals and tangents.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "procedural cube generates 24 finite vertices and 36 valid indices"
+    )]
+    pub fn cube(size: f32) -> Self {
+        type CubeFace = ([f32; 3], [f32; 4], [[f32; 3]; 4]);
+        let h = (size.abs().max(1e-4)) * 0.5;
+        let faces: [CubeFace; 6] = [
+            // +Z front
+            (
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0, 1.0],
+                [[-h, -h, h], [h, -h, h], [h, h, h], [-h, h, h]],
+            ),
+            // -Z back
+            (
+                [0.0, 0.0, -1.0],
+                [-1.0, 0.0, 0.0, 1.0],
+                [[h, -h, -h], [-h, -h, -h], [-h, h, -h], [h, h, -h]],
+            ),
+            // +X right
+            (
+                [1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0, 1.0],
+                [[h, -h, h], [h, -h, -h], [h, h, -h], [h, h, h]],
+            ),
+            // -X left
+            (
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [[-h, -h, -h], [-h, -h, h], [-h, h, h], [-h, h, -h]],
+            ),
+            // +Y top
+            (
+                [0.0, 1.0, 0.0],
+                [1.0, 0.0, 0.0, 1.0],
+                [[-h, h, h], [h, h, h], [h, h, -h], [-h, h, -h]],
+            ),
+            // -Y bottom
+            (
+                [0.0, -1.0, 0.0],
+                [1.0, 0.0, 0.0, 1.0],
+                [[-h, -h, -h], [h, -h, -h], [h, -h, h], [-h, -h, h]],
+            ),
+        ];
+        let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+        let mut vertices = Vec::with_capacity(24);
+        let mut indices = Vec::with_capacity(36);
+        for (normal, tangent, corners) in faces {
+            let base = vertices.len() as u32;
+            for (corner, uv) in corners.into_iter().zip(uvs) {
+                vertices.push(Vertex3d::new(corner, normal, tangent, uv));
+            }
+            indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+        Self::try_new(vertices, indices).expect("valid procedural cube")
+    }
+
+    /// Creates a smooth UV sphere of `radius` with `sectors >= 3` and `stacks >= 2`.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "procedural UV sphere generates finite vertices and in-bounds indices"
+    )]
+    pub fn uv_sphere(radius: f32, sectors: u32, stacks: u32) -> Self {
+        let rad = radius.abs().max(1e-4);
+        let sec = sectors.clamp(3, 512);
+        let stk = stacks.clamp(2, 512);
+        let mut vertices = Vec::with_capacity(((stk + 1) * (sec + 1)) as usize);
+        let mut indices = Vec::with_capacity((stk * sec * 6) as usize);
+
+        for i in 0..=stk {
+            let v = (i as f32) / (stk as f32);
+            let phi = std::f32::consts::PI * v;
+            let (sin_phi, cos_phi) = phi.sin_cos();
+            for j in 0..=sec {
+                let u = (j as f32) / (sec as f32);
+                let theta = 2.0 * std::f32::consts::PI * u;
+                let (sin_theta, cos_theta) = theta.sin_cos();
+                let nx = sin_phi * cos_theta;
+                let ny = cos_phi;
+                let nz = sin_phi * sin_theta;
+                let tangent = [-sin_theta, 0.0, cos_theta, 1.0];
+                vertices.push(Vertex3d::new(
+                    [rad * nx, rad * ny, rad * nz],
+                    [nx, ny, nz],
+                    tangent,
+                    [u, v],
+                ));
+            }
+        }
+
+        let ring = sec + 1;
+        for i in 0..stk {
+            for j in 0..sec {
+                let k1 = i * ring + j;
+                let k2 = k1 + ring;
+                if i != 0 {
+                    indices.extend_from_slice(&[k1, k2, k1 + 1]);
+                }
+                if i + 1 != stk {
+                    indices.extend_from_slice(&[k1 + 1, k2, k2 + 1]);
+                }
+            }
+        }
+        Self::try_new(vertices, indices).expect("valid procedural uv_sphere")
+    }
+}
+
+/// Computes smooth area-weighted vertex normals and orthogonal tangents when a
+/// `.glb` primitive omits `NORMAL` or `TANGENT` attributes.
+pub(super) fn compute_normals_and_tangents(
+    vertices: &mut [Vertex3d],
+    indices: &[u32],
+    compute_normals: bool,
+    compute_tangents: bool,
+) {
+    if compute_normals {
+        for v in vertices.iter_mut() {
+            v.normal = [0.0; 3];
+        }
+        for tri in indices.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let p0 = vertices[i0].position;
+            let p1 = vertices[i1].position;
+            let p2 = vertices[i2].position;
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let fnrm = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            for idx in [i0, i1, i2] {
+                vertices[idx].normal[0] += fnrm[0];
+                vertices[idx].normal[1] += fnrm[1];
+                vertices[idx].normal[2] += fnrm[2];
+            }
+        }
+        for v in vertices.iter_mut() {
+            let len =
+                (v.normal[0] * v.normal[0] + v.normal[1] * v.normal[1] + v.normal[2] * v.normal[2])
+                    .sqrt();
+            if len > 1e-8 {
+                v.normal = [v.normal[0] / len, v.normal[1] / len, v.normal[2] / len];
+            } else {
+                v.normal = [0.0, 0.0, 1.0];
+            }
+        }
+    }
+
+    if compute_tangents {
+        let mut tan_acc = vec![[0.0_f32; 3]; vertices.len()];
+        for tri in indices.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+            let p0 = vertices[i0].position;
+            let p1 = vertices[i1].position;
+            let p2 = vertices[i2].position;
+            let uv0 = vertices[i0].uv;
+            let uv1 = vertices[i1].uv;
+            let uv2 = vertices[i2].uv;
+            let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+            let e2 = [p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2]];
+            let du1 = uv1[0] - uv0[0];
+            let dv1 = uv1[1] - uv0[1];
+            let du2 = uv2[0] - uv0[0];
+            let dv2 = uv2[1] - uv0[1];
+            let denom = du1 * dv2 - du2 * dv1;
+            if denom.abs() > 1e-8 {
+                let r = 1.0 / denom;
+                let tdir = [
+                    (e1[0] * dv2 - e2[0] * dv1) * r,
+                    (e1[1] * dv2 - e2[1] * dv1) * r,
+                    (e1[2] * dv2 - e2[2] * dv1) * r,
+                ];
+                for idx in [i0, i1, i2] {
+                    tan_acc[idx][0] += tdir[0];
+                    tan_acc[idx][1] += tdir[1];
+                    tan_acc[idx][2] += tdir[2];
+                }
+            }
+        }
+        for (v, raw_t) in vertices.iter_mut().zip(tan_acc) {
+            let n = v.normal;
+            let ndott = n[0] * raw_t[0] + n[1] * raw_t[1] + n[2] * raw_t[2];
+            let ortho = [
+                raw_t[0] - n[0] * ndott,
+                raw_t[1] - n[1] * ndott,
+                raw_t[2] - n[2] * ndott,
+            ];
+            let len = (ortho[0] * ortho[0] + ortho[1] * ortho[1] + ortho[2] * ortho[2]).sqrt();
+            if len > 1e-6 {
+                v.tangent = [ortho[0] / len, ortho[1] / len, ortho[2] / len, 1.0];
+            } else {
+                // Orthonormal fallback basis perpendicular to `n`.
+                let up = if n[1].abs() < 0.99 {
+                    [0.0, 1.0, 0.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
+                let tx = up[1] * n[2] - up[2] * n[1];
+                let ty = up[2] * n[0] - up[0] * n[2];
+                let tz = up[0] * n[1] - up[1] * n[0];
+                let tlen = (tx * tx + ty * ty + tz * tz).sqrt().max(1e-6);
+                v.tangent = [tx / tlen, ty / tlen, tz / tlen, 1.0];
+            }
+        }
+    }
+}

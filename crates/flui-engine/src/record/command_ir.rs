@@ -1062,6 +1062,8 @@ pub(crate) enum DrawItem {
     Filter(Box<FilterOp>),
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
     CustomShader(Box<CustomShaderOp>),
+    /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`SpatialScene2d`).
+    Spatial(Box<crate::scene3d::SpatialOp>),
 }
 
 /// Specific shader payload carried by [`CustomShaderOp`].

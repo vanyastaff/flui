@@ -1283,6 +1283,16 @@ impl GpuContext {
         result
     }
 
+    /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::PassTiming)
+    /// records from `RenderGraph` execution.
+    pub fn take_pass_timings(&mut self) -> Vec<crate::PassTiming> {
+        let _ = self.domain.poll();
+        let Some(painter) = self.painter.as_mut() else {
+            return Vec::new();
+        };
+        painter.take_pass_timings()
+    }
+
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     ///

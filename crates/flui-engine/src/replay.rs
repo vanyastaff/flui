@@ -495,7 +495,8 @@ impl GpuReplay {
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::SsaaPath(_)
                 | DrawItem::Filter(_)
-                | DrawItem::CustomShader(_) => {
+                | DrawItem::CustomShader(_)
+                | DrawItem::Spatial(_) => {
                     let snap = self.render_graph.create_transient(
                         "backdrop_snapshot",
                         crate::graph::TransientTextureDesc {
@@ -713,6 +714,39 @@ impl GpuReplay {
                     self.replay_custom_shader(
                         &op,
                         viewport_size,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                    )?;
+                }
+                DrawItem::Spatial(mut op) => {
+                    if let wgpu::LoadOp::Clear(color) =
+                        std::mem::replace(&mut initial_load, wgpu::LoadOp::Load)
+                    {
+                        let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("FLUI Pre-Spatial Clear Pass"),
+                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                view: target.view,
+                                resolve_target: None,
+                                depth_slice: None,
+                                ops: wgpu::Operations {
+                                    load: wgpu::LoadOp::Clear(color),
+                                    store: wgpu::StoreOp::Store,
+                                },
+                            })],
+                            depth_stencil_attachment: None,
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                            multiview_mask: None,
+                        });
+                    }
+                    self.replay_spatial(
+                        &mut op,
+                        viewport_size,
+                        surface_format,
                         device,
                         queue,
                         pipelines,

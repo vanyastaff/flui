@@ -678,6 +678,17 @@ impl CommandRenderer for LayerDispatcher<'_> {
         self.painter.restore();
     }
 
+    fn render_spatial(
+        &mut self,
+        dst: Rect<f64>,
+        spatial: &flui_painting::SpatialPlacement,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            crate::scene3d::record_spatial_draw(painter, dst, spatial);
+        });
+    }
+
     // ===== Layer Tree Operations =====
     //
     // push_clip_* / push_offset / push_transform / push_opacity /

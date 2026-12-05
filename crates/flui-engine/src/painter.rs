@@ -851,6 +851,64 @@ impl FramePainter {
             .pool
             .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
     }
+
+    pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {
+        self.finish_current_segment();
+        op.scissor = self.state.current_scissor();
+        op.clip_id = op.clip_table.intern(self.state.active_clip()).unwrap_or(0);
+        self.draw_order
+            .push(crate::record::command_ir::DrawItem::Spatial(Box::new(op)));
+    }
+
+    pub(crate) fn record_isolated_2d_surface(
+        &mut self,
+        list: &flui_painting::DisplayList,
+        width: u32,
+        height: u32,
+        background: flui_painting::styling::Color,
+        custom_shader: Option<&flui_painting::paint::FragmentShader>,
+    ) -> crate::scene3d::RecordedSubSurface {
+        let sub_seg = Box::new(self.current_segment.empty_sibling());
+        let saved_segment = std::mem::replace(&mut self.current_segment, sub_seg);
+        let saved_order = std::mem::take(&mut self.draw_order);
+        let saved_size = std::mem::replace(&mut self.size, (width, height));
+        let saved_state = std::mem::replace(&mut self.state, GpuStateStack::new());
+
+        let full_rect = flui_foundation::geometry::Rect::from_xywh(
+            0.0,
+            0.0,
+            f64::from(width),
+            f64::from(height),
+        );
+        if !background.is_transparent() {
+            self.draw_rect(full_rect, &flui_painting::paint::Paint::fill(background));
+        }
+        {
+            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(self);
+            crate::layers::routing::dispatch_commands(list, &mut dispatcher);
+        }
+        if let Some(frag) = custom_shader {
+            let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE)
+                .with_shader(flui_painting::paint::Shader::fragment(frag.clone()));
+            self.draw_rect(full_rect, &paint);
+        }
+
+        let finished_sub_seg = std::mem::replace(&mut self.current_segment, saved_segment);
+        let items = std::mem::replace(&mut self.draw_order, saved_order);
+        self.size = saved_size;
+        self.state = saved_state;
+
+        crate::scene3d::RecordedSubSurface {
+            items,
+            final_segment: finished_sub_seg.seal_boxed(),
+            width,
+            height,
+        }
+    }
+
+    pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
+        self.resources.pass_profiler_mut().take_timings()
+    }
 }
 
 // ===== Recording cache =====
@@ -1077,7 +1135,8 @@ impl FramePainter {
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::SsaaPath(_)
                 | DrawItem::Filter(_)
-                | DrawItem::CustomShader(_) => out.extend_from_slice(b"<item>"),
+                | DrawItem::CustomShader(_)
+                | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),
             }
         }
         self.current_segment.ir_bytes(&mut out);

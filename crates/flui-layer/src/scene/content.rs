@@ -1206,6 +1206,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Paragraph { .. }
         | DrawOp::ParagraphShadow { .. }
         | DrawOp::Texture { .. }
+        | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save

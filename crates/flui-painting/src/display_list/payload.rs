@@ -14,6 +14,7 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
 use super::{BlendMode, ColorFilter, FilterQuality, ImageRepeat};
 use crate::paint::Path;
+use crate::spatial3d::{Scene3d, SpatialScene2d};
 use crate::styling::Color;
 
 /// Names a payload of kind `T` in the display list that recorded it.
@@ -224,10 +225,23 @@ impl SpriteAtlas {
     }
 }
 
+/// 3D PBR scene or 3D-projected 2D card group carried by [`DrawOp::Spatial`](super::DrawOp::Spatial).
+#[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "closed 3D-in-2D and 2D-in-3D payload matched exhaustively by flui-engine"
+)]
+pub enum SpatialPlacement {
+    /// `3D-in-2D` PBR viewport (`Scene3d`).
+    Scene3d(std::sync::Arc<Scene3d>),
+    /// `2D-in-3D` perspective `Mat4` card group (`SpatialScene2d`).
+    Spatial2d(std::sync::Arc<SpatialScene2d>),
+}
+
 /// A kind of payload a display list keeps beside its commands: [`Path`],
 /// [`RRect`], [`RSuperellipse`], [`NestedRRects`], [`ImageRegionPlacement`],
 /// [`ImageNineSlicePlacement`], [`TexturePlacement`], [`VertexMesh`],
-/// [`SpriteAtlas`] and [`ColorFilter`].
+/// [`SpriteAtlas`], [`ColorFilter`] and [`SpatialPlacement`].
 pub trait Payload: private::Sealed {}
 
 impl Payload for Path {}
@@ -240,13 +254,14 @@ impl Payload for TexturePlacement {}
 impl Payload for VertexMesh {}
 impl Payload for SpriteAtlas {}
 impl Payload for ColorFilter {}
+impl Payload for SpatialPlacement {}
 
 pub(crate) use private::StoredPayload;
 
 mod private {
     use super::{
         ColorFilter, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Path, RRect,
-        RSuperellipse, SpriteAtlas, TexturePlacement, VertexMesh,
+        RSuperellipse, SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
     };
 
     /// One entry of a list's payload buffer.
@@ -262,6 +277,7 @@ mod private {
         Vertices(VertexMesh),
         Atlas(SpriteAtlas),
         ColorFilter(ColorFilter),
+        Spatial(SpatialPlacement),
     }
 
     impl StoredPayload {
@@ -278,6 +294,7 @@ mod private {
                 (Self::ImageNineSlice(mine), Self::ImageNineSlice(theirs)) => mine == theirs,
                 (Self::Texture(mine), Self::Texture(theirs)) => mine == theirs,
                 (Self::ColorFilter(mine), Self::ColorFilter(theirs)) => mine == theirs,
+                (Self::Spatial(mine), Self::Spatial(theirs)) => mine == theirs,
                 _ => false,
             }
         }
@@ -404,6 +421,18 @@ mod private {
         fn from_stored(stored: &StoredPayload) -> Option<&Self> {
             match stored {
                 StoredPayload::ColorFilter(filter) => Some(filter),
+                _ => None,
+            }
+        }
+    }
+
+    impl Sealed for SpatialPlacement {
+        fn into_stored(self) -> StoredPayload {
+            StoredPayload::Spatial(self)
+        }
+        fn from_stored(stored: &StoredPayload) -> Option<&Self> {
+            match stored {
+                StoredPayload::Spatial(spatial) => Some(spatial),
                 _ => None,
             }
         }

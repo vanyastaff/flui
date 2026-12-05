@@ -200,6 +200,8 @@ mod rich_text_example;
 mod shape_cache;
 #[path = "shapes_contract.rs"]
 mod shapes_contract;
+#[path = "spatial3d_contract.rs"]
+mod spatial3d_contract;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]
@@ -1143,6 +1145,28 @@ fn shape_cache_contract() {
             (
                 "a_kept_paragraph_under_another_root_colour_is_painted_apart",
                 sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn spatial3d_contract() {
+    use spatial3d_contract as s3d;
+    run_cases(
+        "spatial3d",
+        &[
+            (
+                "glb_roundtrip_and_malformed_chunk_rejection",
+                s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "bvh_sah_split_and_watertight_raycast",
+                s3d::bvh_sah_split_and_watertight_raycast,
+            ),
+            (
+                "spatial_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::spatial_draw_ops_bounds_finiteness_and_fingerprint,
             ),
         ],
     );

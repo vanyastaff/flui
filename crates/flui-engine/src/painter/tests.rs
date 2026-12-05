@@ -2730,7 +2730,7 @@ fn external_competing_recording_failures() {
             &Paint::fill(Color::RED).with_shader(Shader::LinearGradient {
                 from: flui_foundation::geometry::Offset::new(0.0, 0.0),
                 to: flui_foundation::geometry::Offset::new(64.0, 0.0),
-                colors: vec![Color::RED; 257],
+                colors: vec![Color::RED; crate::record::batches::MAX_GRADIENT_STOPS + 1],
                 stops: None,
                 tile_mode: TileMode::Clamp,
             }),

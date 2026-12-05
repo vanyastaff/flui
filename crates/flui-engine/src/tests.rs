@@ -29,3 +29,5 @@ mod morphology_filter;
 mod p1_shaders_and_luts;
 #[cfg(feature = "testing")]
 mod p1_textures_and_hdr;
+#[cfg(feature = "testing")]
+mod p2_spatial_3d;

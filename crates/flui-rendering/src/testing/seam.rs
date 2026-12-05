@@ -257,6 +257,13 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
                 command.payload(*filter),
             ),
         ),
+        DrawOp::Spatial { dst, spatial } => record.line(
+            depth,
+            format_args!(
+                "DrawCommand {{ transform: {transform:?}, op: Spatial {{ dst: {dst:?}, spatial: {:?} }} }}",
+                command.payload(*spatial),
+            ),
+        ),
         DrawOp::Atlas {
             image,
             atlas,

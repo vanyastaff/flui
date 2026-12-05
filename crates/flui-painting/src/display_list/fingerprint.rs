@@ -423,6 +423,17 @@ impl Fingerprint {
                 self.tag(&atlas.blend_mode);
             }
             StoredPayload::ColorFilter(filter) => self.color_filter(filter),
+            StoredPayload::Spatial(spatial) => {
+                self.tag(spatial);
+                match spatial {
+                    super::payload::SpatialPlacement::Scene3d(scene) => {
+                        self.0.write_u64(scene.id().get());
+                    }
+                    super::payload::SpatialPlacement::Spatial2d(group) => {
+                        self.0.write_u64(group.id().get());
+                    }
+                }
+            }
         }
     }
 
@@ -598,6 +609,9 @@ impl Fingerprint {
             } => {
                 self.image(image);
                 self.option_paint(paint.as_deref());
+            }
+            DrawOp::Spatial { dst, spatial: _ } => {
+                self.rect(dst);
             }
             DrawOp::SaveLayer { bounds, paint } => {
                 self.option_rect(bounds.as_ref());

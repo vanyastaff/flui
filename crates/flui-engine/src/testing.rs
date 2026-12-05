@@ -2,6 +2,8 @@
 //! a GPU (ADR-0243: the fake sits beside its contract, [`RasterBackend`]), plus
 //! internal renderer types re-exported strictly for benches and allocation tests.
 
+mod golden;
+
 pub use crate::blit::SurfaceBlitter;
 pub use crate::frame::encoder::FrameEncoder;
 pub use crate::painter::FramePainter;
@@ -10,6 +12,7 @@ pub use crate::resources::external_textures::{
     ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
     ExternalTextureEntry, ExternalTextureRegistry,
 };
+pub use golden::{GoldenDiff, compare_rgba8_golden};
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 

@@ -236,6 +236,19 @@ impl HeadlessRenderer {
         capture.context.precompile_fragment_program(program)
     }
 
+    /// Drains resolved per-pass GPU [`PassTiming`](crate::PassTiming) records
+    /// from the most recent 3D / spatial `RenderGraph` execution.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn take_pass_timings(&self) -> Result<Vec<crate::PassTiming>> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        Ok(capture.context.take_pass_timings())
+    }
+
     /// Rasterizes `scene` into a 16-bit floating-point (`Rgba16Float`) offscreen
     /// target and returns tightly-packed `[r, g, b, a]` `f32` pixels, preserving
     /// sub-LSB linear precision and extended-range HDR / wide-gamut values.

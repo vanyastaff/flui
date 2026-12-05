@@ -331,6 +331,14 @@ shader_texts! {
     GAMMA = composed_wgsl!("effects/gamma");
     /// Per-pixel `ColorFilter::Mode` (`filters::mode`).
     MODE = composed_wgsl!("effects/mode");
+    /// Directional light `Depth32Float` shadow-map pass (`scene3d`).
+    SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
+    /// Cook-Torrance GGX PBR microfacet shader (`scene3d`).
+    SCENE3D_PBR = wgsl_source!("scene3d/pbr.wgsl");
+    /// 2D-in-3D perspective `Mat4` card + `WBOIT` accumulation (`scene3d`).
+    SCENE3D_PROJECTIVE_CARD = wgsl_source!("scene3d/projective_card.wgsl");
+    /// `WBOIT` fullscreen revealage resolve pass (`scene3d`).
+    SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
 
 /// Stripped host prefix prepended before a custom `FragmentProgram`'s WGSL body.

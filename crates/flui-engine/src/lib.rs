@@ -165,6 +165,7 @@ mod pipelines;
 mod record;
 mod replay;
 mod resources;
+mod scene3d;
 mod shaders;
 pub mod surface;
 
@@ -184,7 +185,7 @@ mod tests;
 // Primary embedder entry points and error types live at the crate root.
 // Protocol, device, and surface detail types live in `device`, `executor`,
 // and `surface`.
-pub use device::{GpuBackend, GpuInit};
+pub use device::{GpuBackend, GpuInit, PassTiming};
 pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;

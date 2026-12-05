@@ -400,6 +400,10 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             line: format!("DrawTexture dst={}", fmt_rect(cmd.payload(*placement).dst)),
         },
 
+        DrawOp::Spatial { dst, .. } => DrawCommandSummary {
+            line: format!("DrawSpatial dst={}", fmt_rect(*dst)),
+        },
+
         DrawOp::Atlas {
             image: _, atlas, ..
         } => DrawCommandSummary {

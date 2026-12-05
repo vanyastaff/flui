@@ -104,6 +104,12 @@ pub(crate) struct GpuResources {
 
     /// Cached 1D and 3D GPU color lookup textures keyed by `ColorLut::id()`.
     lut_cache: rustc_hash::FxHashMap<u64, crate::filters::lut::CachedLutGpu>,
+
+    /// Persistent 3D mesh buffers, shadow map, and MSAA / Depth / WBOIT attachments.
+    scene3d: crate::scene3d::Scene3dResources,
+
+    /// Per-pass GPU timestamp profiler for `RenderGraph` passes.
+    pass_profiler: crate::device::pass_profiler::GpuPassProfiler,
 }
 
 impl GpuResources {
@@ -119,6 +125,8 @@ impl GpuResources {
         // Built before `texture_cache` consumes `queue` (and `layer_texture_pool`
         // consumes `device`): the uniform pool keeps its own `Arc` clones.
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
+        let scene3d = crate::scene3d::Scene3dResources::new(&device, &queue);
+        let pass_profiler = crate::device::pass_profiler::GpuPassProfiler::new(&device, &queue);
         let texture_cache = TextureCache::new(device.clone(), queue);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let layer_texture_pool = TexturePool::with_capacity(device, 16);
@@ -135,6 +143,8 @@ impl GpuResources {
             uniform_pool,
             filter_graph: crate::graph::RenderGraph::new(),
             lut_cache: rustc_hash::FxHashMap::default(),
+            scene3d,
+            pass_profiler,
         }
     }
 
@@ -429,6 +439,30 @@ impl GpuResources {
     /// Evict cached LUT GPU textures under critical memory pressure.
     pub(crate) fn clear_lut_cache(&mut self) {
         self.lut_cache.clear();
+        self.scene3d.reclaim();
+    }
+
+    pub(crate) fn scene3d(&self) -> &crate::scene3d::Scene3dResources {
+        &self.scene3d
+    }
+
+    pub(crate) fn scene3d_mut(&mut self) -> &mut crate::scene3d::Scene3dResources {
+        &mut self.scene3d
+    }
+
+    pub(crate) fn pass_profiler_mut(
+        &mut self,
+    ) -> &mut crate::device::pass_profiler::GpuPassProfiler {
+        &mut self.pass_profiler
+    }
+
+    pub(crate) fn scene3d_and_profiler_mut(
+        &mut self,
+    ) -> (
+        &mut crate::scene3d::Scene3dResources,
+        &mut crate::device::pass_profiler::GpuPassProfiler,
+    ) {
+        (&mut self.scene3d, &mut self.pass_profiler)
     }
 
     // -------------------------------------------------------------------------

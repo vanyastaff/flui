@@ -249,6 +249,7 @@ pub(crate) struct PipelineSet {
     pub(crate) blur: BlurPipeline,
     pub(crate) lut: crate::filters::lut::LutPipeline,
     pub(crate) custom_shaders: Option<crate::pipelines::custom_shader::CustomShaderPipelines>,
+    pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
 
     // ── SSAA tile composite pipeline cache ───────────────────────────────────
     //
@@ -797,6 +798,11 @@ impl PipelineSet {
                 &clip_table_bind_group_layout,
             )
         });
+        let can_scene3d = device.limits().max_bind_groups >= 2
+            && device.limits().max_sampled_textures_per_shader_stage >= 4
+            && device.limits().max_color_attachments >= 2;
+        let scene3d =
+            can_scene3d.then(|| crate::scene3d::Scene3dPipelines::new(gpu, surface_format));
 
         Self {
             shape_cache,
@@ -826,6 +832,7 @@ impl PipelineSet {
             blur,
             lut,
             custom_shaders,
+            scene3d,
             mode,
             gamma,
             ssaa_downsample,
