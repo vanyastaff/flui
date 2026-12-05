@@ -93,7 +93,7 @@ pub(crate) struct GpuResources {
     /// Reusable uniform-buffer pool for the filter/composite passes.
     ///
     /// `reset_frame` must run **exactly once per frame** (after the final
-    /// submit) via `FramePainter::end_frame_maintenance` — NOT at the per-`render`
+    /// submit) via `FramePainter::end_frame_maintenance`, NOT at the per-`render`
     /// `buffer_pool` reset, which would alias a backdrop-flush uniform with a
     /// final-render uniform in the same frame. See [`UniformPool`].
     uniform_pool: UniformPool,
