@@ -251,8 +251,8 @@ impl super::GpuReplay {
                     step += 1;
                     let z = 1.0 - (step as f32) / denom;
                     for inst in &segment.circle_batch.instances[range.clone()] {
-                        self.z_circles.push(
-                            crate::record::instancing::CompactCircleInstance {
+                        self.z_circles
+                            .push(crate::record::instancing::CompactCircleInstance {
                                 center_radius_z: [
                                     inst.transform_translate[0],
                                     inst.transform_translate[1],
@@ -260,8 +260,7 @@ impl super::GpuReplay {
                                     z,
                                 ],
                                 color: inst.color,
-                            },
-                        );
+                            });
                     }
                 }
                 DrawRun::Glyph(range) => {

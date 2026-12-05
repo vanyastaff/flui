@@ -352,17 +352,19 @@ impl Fingerprint {
             StoredPayload::Path(path) => path.fingerprint(self),
             StoredPayload::RRect(rrect) => self.rrect(rrect),
             StoredPayload::RSuperellipse(rse) => self.rsuperellipse(rse),
-            StoredPayload::NestedRRects(NestedRRects { outer, inner }) => {
+            StoredPayload::NestedRRects(rrects) => {
+                let NestedRRects { outer, inner } = rrects.as_ref();
                 self.rrect(outer);
                 self.rrect(inner);
             }
-            StoredPayload::ImageRegion(ImageRegionPlacement {
-                src,
-                dst,
-                tile,
-                repeat,
-                filter,
-            }) => {
+            StoredPayload::ImageRegion(region) => {
+                let ImageRegionPlacement {
+                    src,
+                    dst,
+                    tile,
+                    repeat,
+                    filter,
+                } = region.as_ref();
                 self.rect(src);
                 self.rect(dst);
                 self.option_rect(tile.as_ref());
