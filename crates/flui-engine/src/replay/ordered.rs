@@ -357,7 +357,7 @@ impl super::GpuReplay {
         let clip_table_binding = if segment.clip_table.is_unclipped_only() {
             self.identity_clip_table_bind_group.clone()
         } else {
-            let uniform_buffer = resources.uniform_pool_mut().alloc_padded(
+            let uniform_slice = resources.uniform_pool_mut().alloc_padded(
                 segment.clip_table.as_bytes(),
                 crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
             );
@@ -366,7 +366,7 @@ impl super::GpuReplay {
                 layout: &pipelines.clip_table_bind_group_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: uniform_buffer.as_entire_binding(),
+                    resource: uniform_slice.as_binding_resource(),
                 }],
             })
         };

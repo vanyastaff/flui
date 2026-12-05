@@ -738,33 +738,26 @@ impl ClipMaskPipeline {
         let edge_bytes = bytemuck::cast_slice(edges);
         // Every allocation below follows admission; pooled uniform buffers are
         // never recycled until `UniformPool::reset_frame` after submit.
-        let nodes_buffer = resources
+        let nodes_slice = resources.uniform_pool_mut().alloc_padded(node_bytes, 7168);
+        let edges_slice = resources.uniform_pool_mut().alloc_padded(edge_bytes, 8192);
+        let uniform_slice = resources
             .uniform_pool_mut()
-            .alloc_padded(node_bytes, 7168)
-            .clone();
-        let edges_buffer = resources
-            .uniform_pool_mut()
-            .alloc_padded(edge_bytes, 8192)
-            .clone();
-        let uniform = resources
-            .uniform_pool_mut()
-            .alloc(bytemuck::bytes_of(&mapping))
-            .clone();
+            .alloc(bytemuck::bytes_of(&mapping));
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Clip Mask Tape"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: nodes_buffer.as_entire_binding(),
+                    resource: nodes_slice.as_binding_resource(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: edges_buffer.as_entire_binding(),
+                    resource: edges_slice.as_binding_resource(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: uniform.as_entire_binding(),
+                    resource: uniform_slice.as_binding_resource(),
                 },
             ],
         });

@@ -77,7 +77,7 @@ pub(crate) fn apply_color_matrix(
     // bound per draw.  Hoisting into the pipeline would couple the pipeline to a
     // single matrix value and break multi-layer filtering.
     let uniform = color_matrix_uniform_from_values(matrix_values);
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Color Matrix Bind Group"),
@@ -85,11 +85,7 @@ pub(crate) fn apply_color_matrix(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: uniform_buffer,
-                    offset: 0,
-                    size: None,
-                }),
+                resource: uniform_slice.as_binding_resource(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,

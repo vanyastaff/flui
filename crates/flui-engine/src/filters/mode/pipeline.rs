@@ -134,12 +134,11 @@ pub(crate) fn blend_mode_to_u32(mode: BlendMode) -> u32 {
 /// premultiplied blended texel directly.
 pub(crate) struct ModePipeline {
     /// The single render pipeline (format-parametric at construction time).
-    ///
-    /// The bind-group layout is created from the generated `mode::WgpuBindGroup0`
-    /// and is not stored here — [`super::apply_mode`] uses
-    /// `mode::WgpuBindGroup0::from_bindings` at draw time, which creates a
-    /// compatible bind group internally.
     pub(crate) pipeline: wgpu::RenderPipeline,
+    /// Cached bind-group layout for group 0 (uniform + source texture + sampler).
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    /// Cached Nearest + ClampToEdge sampler reused across draws.
+    pub(crate) sampler: wgpu::Sampler,
 }
 
 impl ModePipeline {
@@ -207,6 +206,21 @@ impl ModePipeline {
             cache: gpu.cache(),
         });
 
-        Self { pipeline }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Mode Nearest Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        Self {
+            pipeline,
+            bind_group_layout,
+            sampler,
+        }
     }
 }

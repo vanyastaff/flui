@@ -265,7 +265,7 @@ pub(crate) fn flush_advanced_layer(
         clip_origin,
     );
 
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniforms]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniforms]));
 
     let sampler = match op.foreground_sampling {
         wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
@@ -278,11 +278,7 @@ pub(crate) fn flush_advanced_layer(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: uniform_buffer,
-                    offset: 0,
-                    size: None,
-                }),
+                resource: uniform_slice.as_binding_resource(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,

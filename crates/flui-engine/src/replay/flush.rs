@@ -178,7 +178,7 @@ impl GpuReplay {
             .iter()
             .map(|batch| {
                 let uniform = crate::record::command_ir::ClipUniform::from_resolved(batch.clip);
-                let buffer = resources
+                let uniform_slice = resources
                     .uniform_pool_mut()
                     .alloc(bytemuck::bytes_of(&uniform));
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -186,7 +186,7 @@ impl GpuReplay {
                     layout: pipelines.shape_cache_mut().clip_bind_group_layout(),
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: buffer.as_entire_binding(),
+                        resource: uniform_slice.as_binding_resource(),
                     }],
                 })
             })

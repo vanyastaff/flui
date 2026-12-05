@@ -81,34 +81,26 @@ pub(crate) fn apply_mode(
     // Build the uniform: filter color + blend mode index.  The generated
     // `ModeUniforms::new` zero-fills the WGSL alignment padding.
     let uniform = mode::ModeUniforms::new(filter_color, blend_mode_to_u32(blend_mode));
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
 
-    // Nearest + ClampToEdge sampler — no filtering: source texels are pixel-aligned.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Mode Nearest Sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Nearest,
-        min_filter: wgpu::FilterMode::Nearest,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-
-    // Per-draw bind group via the generated typed helper:
-    // uniform (0) + source texture (1) + sampler (2).
-    let bind_group = mode::WgpuBindGroup0::from_bindings(
-        device,
-        mode::WgpuBindGroup0Entries::new(mode::WgpuBindGroup0EntriesParams {
-            u: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Mode Filter Bind Group"),
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_slice.as_binding_resource(),
             },
-            src_texture: source_tex.view(),
-            src_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(source_tex.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+            },
+        ],
+    });
 
     // Render pass: clear to TRANSPARENT then draw the full-viewport quad.
     {
@@ -130,7 +122,7 @@ pub(crate) fn apply_mode(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

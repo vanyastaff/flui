@@ -77,38 +77,27 @@ pub(crate) fn apply_gamma(
     let filtered_view = filtered_tex.view();
 
     // Build the uniform: direction flag; padding is zero-filled by the generated ctor.
-    // The reusable pool writes it into a frame-distinct buffer (no per-call alloc).
     let uniform = gamma::GammaUniforms::new(gamma_direction_to_u32(direction));
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
 
-    // Nearest + ClampToEdge sampler — no filtering: source texels are pixel-aligned.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Gamma Nearest Sampler"),
-        address_mode_u: wgpu::AddressMode::ClampToEdge,
-        address_mode_v: wgpu::AddressMode::ClampToEdge,
-        address_mode_w: wgpu::AddressMode::ClampToEdge,
-        mag_filter: wgpu::FilterMode::Nearest,
-        min_filter: wgpu::FilterMode::Nearest,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
-
-    // Per-draw bind group: uniform (0) + source texture (1) + sampler (2).
-    // The generated `WgpuBindGroup0::from_bindings` creates a compatible layout
-    // internally — wgpu validates bind-group / pipeline-layout compatibility by
-    // descriptor equality, so no layout object needs to be shared.
-    let bind_group = gamma::WgpuBindGroup0::from_bindings(
-        device,
-        gamma::WgpuBindGroup0Entries::new(gamma::WgpuBindGroup0EntriesParams {
-            u: wgpu::BufferBinding {
-                buffer: uniform_buffer,
-                offset: 0,
-                size: None,
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Gamma Filter Bind Group"),
+        layout: &pipeline.bind_group_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_slice.as_binding_resource(),
             },
-            src_texture: source_tex.view(),
-            src_sampler: &sampler,
-        }),
-    );
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(source_tex.view()),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&pipeline.sampler),
+            },
+        ],
+    });
 
     // Render pass: clear to TRANSPARENT then draw the full-viewport quad.
     {
@@ -130,7 +119,7 @@ pub(crate) fn apply_gamma(
         });
 
         render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, bind_group.inner(), &[]);
+        render_pass.set_bind_group(0, &bind_group, &[]);
         // 6 vertices synthesised in the VS — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }

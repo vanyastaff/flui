@@ -335,7 +335,7 @@ fn run_blur_sub_pass(
 ) {
     // Uniform (32 bytes) written into a frame-distinct buffer from the reusable
     // pool — no per-pass allocation; each pass still binds its own buffer.
-    let uniform_buffer = uniform_pool.alloc(cast_slice(&[uniform]));
+    let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some(pass_label),
@@ -343,11 +343,7 @@ fn run_blur_sub_pass(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: uniform_buffer,
-                    offset: 0,
-                    size: None,
-                }),
+                resource: uniform_slice.as_binding_resource(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,

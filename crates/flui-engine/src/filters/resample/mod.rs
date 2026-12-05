@@ -62,7 +62,7 @@ pub(crate) fn apply_resample(
         ],
         [source_size.0 as f32, source_size.1 as f32],
     );
-    let uniform_buffer = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
+    let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
     let sampler = match filter {
         wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
@@ -73,11 +73,7 @@ pub(crate) fn apply_resample(
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                    buffer: uniform_buffer,
-                    offset: 0,
-                    size: None,
-                }),
+                resource: uniform_slice.as_binding_resource(),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
