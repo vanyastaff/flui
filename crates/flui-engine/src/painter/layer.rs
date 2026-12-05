@@ -389,7 +389,7 @@ impl WgpuPainter {
         for instance in &segment.rect_batch.instances {
             let [lx, ly, lw, lh] = instance.bounds;
             let [a, b, c, d] = instance.transform;
-            let [tx, ty, _, _] = instance.transform_translate;
+            let [tx, ty] = instance.transform_translate;
 
             // Exact bit-equality check against the identity 2×2.
             // These are the only values written by `RectInstance::rect` and
@@ -433,7 +433,7 @@ impl WgpuPainter {
         // Conservative upper bound: ‖col_x‖₁ + ‖col_y‖₁ ≥ σ₁ (max singular value).
         // This is always safe (never clips content).
         for instance in &segment.circle_batch.instances {
-            let [center_x, center_y, _, _] = instance.transform_translate;
+            let [center_x, center_y] = instance.transform_translate;
             let [a, b, c, d] = instance.transform;
             // `center_radius[2]` is the radius factor:
             //   - Baked path (`CircleInstance::new`):  radius stored here; transform = diag(sx,sy).
@@ -476,7 +476,7 @@ impl WgpuPainter {
         for instance in &segment.glyph_batch.instances {
             let [lx, ly, lw, lh] = instance.dst_rect;
             let [a, b, c, d] = instance.transform;
-            let [tx, ty, _, _] = instance.origin;
+            let [tx, ty, _] = instance.origin;
             let corners = [(lx, ly), (lx + lw, ly), (lx + lw, ly + lh), (lx, ly + lh)];
             for (cx, cy) in corners {
                 union_pt!(a * cx + c * cy + tx, b * cx + d * cy + ty);

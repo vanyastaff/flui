@@ -44,3 +44,7 @@ fn clipAlpha(
 ) -> f32 {
     return 1.0;
 }
+
+fn clipAlphaFromTable(attachment_pos: vec2<f32>, world_pos: vec2<f32>, clip_id: u32) -> f32 {
+    return 1.0;
+}

@@ -189,20 +189,11 @@ impl GpuReplay {
         origin: (f32, f32),
         scale: (f32, f32),
     ) {
-        for inst in &mut segment.rect_batch.instances {
+        for entry in segment.clip_table.entries_mut().iter_mut().skip(1) {
             Self::rebase_clip(
-                &mut inst.clip_device_to_local,
-                &mut inst.clip_local_origin,
-                inst.clip_kind,
-                origin,
-                scale,
-            );
-        }
-        for inst in &mut segment.circle_batch.instances {
-            Self::rebase_clip(
-                &mut inst.clip_device_to_local,
-                &mut inst.clip_local_origin,
-                inst.clip_kind,
+                &mut entry.device_to_local,
+                &mut entry.local_origin,
+                entry.kind,
                 origin,
                 scale,
             );

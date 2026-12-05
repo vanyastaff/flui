@@ -20,6 +20,8 @@ struct QuadReplayState {
     vertex_slot: Option<usize>,
     /// Slot 0 and the index buffer hold a gradient mesh, not the unit quad.
     mesh_bound: bool,
+    /// Group 2 (`clip_table`) has been bound in this render pass.
+    clip_table_bound: bool,
 }
 
 impl QuadReplayState {
@@ -352,6 +354,22 @@ impl super::GpuReplay {
             });
             initial_load = wgpu::LoadOp::Load;
         }
+        let clip_table_binding = if segment.clip_table.is_unclipped_only() {
+            self.identity_clip_table_bind_group.clone()
+        } else {
+            let uniform_buffer = resources.uniform_pool_mut().alloc_padded(
+                segment.clip_table.as_bytes(),
+                crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+            );
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Segment Clip Table Bind Group"),
+                layout: &pipelines.clip_table_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffer.as_entire_binding(),
+                }],
+            })
+        };
         let mut cursor = 0;
         while cursor < segment.runs.len() {
             if let Some(ref bindings) = bindings {
@@ -507,7 +525,9 @@ impl super::GpuReplay {
                                 self.replay_instanced_run(
                                     segment,
                                     run,
-                                    segment.runs[cursor].clip.is_empty(),
+                                    segment.runs[cursor].clip.is_empty()
+                                        && segment.clip_table.is_unclipped_only(),
+                                    &clip_table_binding,
                                     viewport_size,
                                     pipelines,
                                     &mut pass,
@@ -606,6 +626,7 @@ impl super::GpuReplay {
         segment: &DrawSegment,
         run: &DrawRun,
         unclipped: bool,
+        clip_table_binding: &wgpu::BindGroup,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
@@ -650,6 +671,16 @@ impl super::GpuReplay {
             pass.set_pipeline(pipeline);
             state.instanced_pipeline = Some(pipeline_id);
             state.gradient_pipeline = None;
+        }
+        if !unclipped
+            && matches!(
+                run,
+                DrawRun::Rect(_) | DrawRun::Circle(_) | DrawRun::Glyph(_)
+            )
+            && !state.clip_table_bound
+        {
+            pass.set_bind_group(2, clip_table_binding, &[]);
+            state.clip_table_bound = true;
         }
         if matches!(run, DrawRun::Glyph(_)) {
             let Some(binding) = &self.glyph_bind_group else {

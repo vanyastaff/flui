@@ -53,39 +53,22 @@ struct VertexInput {
     @location(0) position: vec2<f32>,  // Quad corner [0 to 1]
 }
 
-// Instance input (per-circle / per-ellipse data)
+// Instance input (per-circle / per-ellipse data, 64 bytes)
 struct InstanceInput {
     @location(2) center_radius: vec4<f32>,      // [cx, cy, radius, _padding]
     @location(3) color: vec4<f32>,              // [r, g, b, a] in 0-1 range
-    @location(4) transform: vec4<f32>,          // 2×2 linear affine col-major: [a, b, c, d]
-    @location(5) transform_translate: vec4<f32>,// [tx, ty, 0, 0] — translation part
-    @location(6) clip_bounds: vec4<f32>,        // [x, y, width, height] of the SDF clip
-    @location(7) clip_radii: vec4<f32>,         // [tl, tr, br, bl] of the SDF clip
-    @location(8) clip_kind: vec4<u32>,           // [kind, _, _, _]: 0=none, 1=rrect, 2=rsuperellipse
-    @location(9) clip_device_to_local: vec4<f32>,  // [a, b, c, d], columns first
-    @location(10) clip_local_origin: vec4<f32>,    // [tx, ty, 0, 0]
+    @location(4) transform: vec4<f32>,          // 2x2 linear affine col-major: [a, b, c, d]
+    @location(5) transform_translate: vec2<f32>,// [tx, ty] translation part
+    @location(6) clip_id: u32,                  // index into @group(2) clip_table (0 = unclipped)
 }
 
 // Vertex output / Fragment input
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
-    @location(0) color: vec4<f32>,
-    // Unit-circle coordinate passed from the vertex shader to the fragment.
-    // For the unit-circle local shape: `unit_pos = (local_pos - center) / radius`.
-    // The SDF evaluates `length(unit_pos) - 1.0`; the L2 gradient (dpdx/dpdy) gives
-    // correct screen-space AA width regardless of the affine applied in the vertex shader.
+    @location(0) @interpolate(flat) color: vec4<f32>,
     @location(1) unit_pos: vec2<f32>,
-    // Device-space position of the fragment, for the clip SDF. The vertex
-    // shader already computes it to produce `@builtin(position)`; passing it
-    // through costs one varying and no extra math.
     @location(2) world_pos: vec2<f32>,
-    @location(3) clip_bounds: vec4<f32>,
-    @location(4) clip_radii: vec4<f32>,
-    // Flat: the clip is per-instance, so interpolating it would be both wrong
-    // and a source of branch divergence within a draw call.
-    @location(5) @interpolate(flat) clip_kind: u32,
-    @location(6) clip_device_to_local: vec4<f32>,
-    @location(7) clip_local_origin: vec4<f32>,
+    @location(3) @interpolate(flat) clip_id: u32,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -176,7 +159,7 @@ fn vs_main(
         instance.transform.xy,  // x-column (a, b)
         instance.transform.zw,  // y-column (c, d)
     );
-    let device_pos = m * local_pos + instance.transform_translate.xy;
+    let device_pos = m * local_pos + instance.transform_translate;
 
     // Convert device pixels to clip space [-1, 1].
     let clip_x = ((device_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
@@ -189,12 +172,7 @@ fn vs_main(
     // even on the expanded fringe (exp_unit ranges slightly outside [-1,1] there).
     out.unit_pos = exp_unit;
     out.world_pos = device_pos;
-    out.clip_bounds = instance.clip_bounds;
-    out.clip_radii = instance.clip_radii;
-    out.clip_device_to_local = instance.clip_device_to_local;
-    out.clip_local_origin = instance.clip_local_origin;
-    // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-    out.clip_kind = instance.clip_kind.x | (instance.clip_kind.z << 2u);
+    out.clip_id = instance.clip_id;
 
     return out;
 }
@@ -227,16 +205,8 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let aa = length(vec2<f32>(dpdx(d), dpdy(d))) * 0.5;
     let alpha = 1.0 - smoothstep(-aa, aa, d);
 
-    // Clip coverage — see `clipAlpha` in `common/clip.wgsl`.
-    let clip_alpha = clipAlpha(
-        in.position.xy,
-        in.world_pos,
-        in.clip_bounds,
-        in.clip_radii,
-        in.clip_kind,
-        in.clip_device_to_local,
-        in.clip_local_origin,
-    );
+    // Clip coverage via per-segment clip_table (0 = unclipped).
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
 
     let final_alpha = alpha * clip_alpha;
 

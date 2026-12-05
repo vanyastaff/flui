@@ -195,6 +195,7 @@ shader_texts! {
     /// Instanced rectangle rendering shader.
     RECT_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         wgsl_source!("rect_instanced.wgsl")
     );
     /// Instanced rectangle fast-path shader (no per-fragment clip evaluation).
@@ -212,6 +213,7 @@ shader_texts! {
     /// Instanced circle rendering shader.
     CIRCLE_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         wgsl_source!("circle_instanced.wgsl")
     );
     /// Instanced circle fast-path shader (no per-fragment clip evaluation).
@@ -262,6 +264,7 @@ shader_texts! {
     /// Instanced glyph rendering shader (the glyph atlas' consumer).
     GLYPH_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).

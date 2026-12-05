@@ -18,6 +18,7 @@ fn is_strictly_opaque_rect(inst: &crate::record::instancing::RectInstance) -> bo
         && inst.transform == [1.0, 0.0, 0.0, 1.0]
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
+        && inst.clip_id == 0
         && inst.bounds[0].fract() == 0.0
         && inst.bounds[1].fract() == 0.0
         && inst.bounds[2].fract() == 0.0
@@ -30,11 +31,13 @@ fn is_compact_rounded_rect(inst: &crate::record::instancing::RectInstance) -> bo
     inst.transform == [1.0, 0.0, 0.0, 1.0]
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
-        && inst.clip_kind[1] == 0
+        && inst.clip_id == 0
+        && inst.aliased == 0
 }
 
 fn is_compact_circle(inst: &crate::record::instancing::CircleInstance) -> bool {
-    inst.transform[1] == 0.0
+    inst.clip_id == 0
+        && inst.transform[1] == 0.0
         && inst.transform[2] == 0.0
         && inst.transform[0] > 0.0
         && inst.transform[3] > 0.0
@@ -65,7 +68,9 @@ impl super::GpuReplay {
         view: &wgpu::TextureView,
         initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::EngineResult<bool> {
-        if segment.rect_batch.is_empty() || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
+        if segment.rect_batch.is_empty()
+            || !segment.clip_table.is_unclipped_only()
+            || (segment.rect_batch.len() < 4 && segment.runs.len() < 2)
         {
             return Ok(false);
         }

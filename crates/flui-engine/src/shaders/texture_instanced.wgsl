@@ -24,13 +24,13 @@ struct InstanceInput {
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0) uv: vec2<f32>,            // Texture coordinates
-    @location(1) tint: vec4<f32>,          // Tint color
+    @location(1) @interpolate(flat) tint: vec4<f32>,          // Tint color
     @location(2) world_pos: vec2<f32>,     // Device-pixel position for the clip SDF
-    @location(3) clip_bounds: vec4<f32>,   // Clip rect bounds
-    @location(4) clip_radii: vec4<f32>,    // Clip corner radii
+    @location(3) @interpolate(flat) clip_bounds: vec4<f32>,   // Clip rect bounds
+    @location(4) @interpolate(flat) clip_radii: vec4<f32>,    // Clip corner radii
     @location(5) @interpolate(flat) clip_kind: u32, // 0=none, 1=rrect, 2=rsuperellipse
-    @location(6) clip_device_to_local: vec4<f32>,
-    @location(7) clip_local_origin: vec4<f32>,
+    @location(6) @interpolate(flat) clip_device_to_local: vec4<f32>,
+    @location(7) @interpolate(flat) clip_local_origin: vec4<f32>,
     @location(8) @interpolate(flat) source_mode: u32,
     @location(9) @interpolate(flat) original_image_uv: vec4<f32>,
 }

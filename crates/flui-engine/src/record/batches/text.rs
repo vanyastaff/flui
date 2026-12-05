@@ -52,7 +52,7 @@ impl DrawBatcher {
     )]
     pub(crate) fn draw_paragraph(
         segment: &mut DrawSegment,
-        _draw_order: &mut Vec<DrawItem>,
+        draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
         atlas: &mut TextAtlas,
         opacity: f32,
@@ -115,8 +115,7 @@ impl DrawBatcher {
         } else {
             color.to_rgba_f32_array()
         };
-        let active_clip = state.active_clip();
-        let has_clip = active_clip.kind[0] != 0;
+        let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
         let run_start = segment.glyph_batch.len();
 
         for run in paragraph.runs() {
@@ -167,8 +166,8 @@ impl DrawBatcher {
                 if let Placement::Affine { linear, origin } = placement {
                     instance = instance.with_affine(linear, origin);
                 }
-                if has_clip {
-                    instance = state.apply_active_clip(instance);
+                if clip_id != 0 {
+                    instance = instance.with_clip_id(clip_id);
                 }
 
                 let _ = segment.glyph_batch.add(instance);

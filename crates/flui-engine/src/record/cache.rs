@@ -516,6 +516,7 @@ impl DrawSegment {
             cached_images,
             external_images,
             attachment_to_root: _,
+            clip_table: _,
             runs,
             record_error: _,
         } = self;
@@ -592,6 +593,7 @@ impl DrawSegment {
             cached_images,
             external_images,
             attachment_to_root: _,
+            clip_table: _,
             runs,
             record_error: _,
         } = self;
@@ -797,6 +799,7 @@ impl DrawSegment {
             cached_images: _,
             external_images: _,
             attachment_to_root: _,
+            clip_table: _,
             runs: _,
             record_error: _,
         } = &*self;
@@ -891,14 +894,28 @@ impl DrawSegment {
         // Every device position moves from where the chunk was recorded to
         // where it is entered; scissors and clips are the entry's already.
         let shift = origin.shift_to(ambient.origin);
-        extend_clipped(&mut self.rect_batch.instances, rects, shift, reclip, entry);
-        extend_clipped(
-            &mut self.circle_batch.instances,
-            circles,
-            shift,
-            reclip,
-            entry,
-        );
+        let clip_id = self
+            .clip_table
+            .intern(entry)
+            .expect("BUG: caller ensures segment clip_table has room before splice");
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.rect_batch.instances.extend_from_slice(rects);
+        } else {
+            self.rect_batch.instances.extend(
+                rects
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.circle_batch.instances.extend_from_slice(circles);
+        } else {
+            self.circle_batch.instances.extend(
+                circles
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
         extend_moved(&mut self.arc_batch.instances, arcs, shift);
         extend_moved(&mut self.shadow_batch.instances, shadows, shift);
         self.linear_gradient_batch
@@ -948,26 +965,23 @@ impl DrawSegment {
             _ => None,
         };
         match &kept {
-            None => extend_clipped(
-                &mut self.glyph_batch.instances,
-                glyphs,
-                shift,
-                reclip,
-                entry,
-            ),
+            None => {
+                if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+                    self.glyph_batch.instances.extend_from_slice(glyphs);
+                } else {
+                    self.glyph_batch.instances.extend(
+                        glyphs
+                            .iter()
+                            .map(|&glyph| moved(glyph, shift).with_clip_id(clip_id)),
+                    );
+                }
+            }
             Some(kept) => self.glyph_batch.instances.extend(
                 glyphs
                     .iter()
                     .zip(kept.windows(2))
                     .filter(|(_, counts)| counts[1] > counts[0])
-                    .map(|(&glyph, _)| {
-                        let glyph = moved(glyph, shift);
-                        if reclip {
-                            glyph.with_clip(entry)
-                        } else {
-                            glyph
-                        }
-                    }),
+                    .map(|(&glyph, _)| moved(glyph, shift).with_clip_id(clip_id)),
             ),
         }
         self.current_gradient_stops.extend_from_slice(stops);
@@ -1267,26 +1281,6 @@ fn extend_moved<T: Shift>(
     match shift {
         Some(by) => arena.extend(items.iter().map(|&item| item.shifted(by))),
         None => arena.extend_from_slice(items),
-    }
-}
-
-/// Appends `instances`, each moved by `shift` and under `clip` when
-/// `reclip`.
-fn extend_clipped<T: ClippableInstance + Shift>(
-    arena: &mut crate::record::budget::BudgetVec<T>,
-    instances: &[T],
-    shift: Option<PixelShift>,
-    reclip: bool,
-    clip: ResolvedClip,
-) {
-    if reclip {
-        arena.extend(
-            instances
-                .iter()
-                .map(|&instance| moved(instance, shift).with_clip(clip)),
-        );
-    } else {
-        extend_moved(arena, instances, shift);
     }
 }
 
@@ -1834,9 +1828,11 @@ impl DrawSegment {
             cached_images,
             external_images,
             attachment_to_root,
+            clip_table,
             runs,
             record_error,
         } = self;
+        out.extend_from_slice(clip_table.as_bytes());
         for bytes in [
             bytemuck::cast_slice::<RectInstance, u8>(&rect_batch.instances),
             bytemuck::cast_slice(&circle_batch.instances),

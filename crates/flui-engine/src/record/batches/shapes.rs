@@ -142,7 +142,8 @@ impl DrawBatcher {
                     if !paint.anti_alias {
                         instance = instance.aliased();
                     }
-                    let instance = state.apply_active_clip(instance);
+                    let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+                    let instance = instance.with_clip_id(clip_id);
                     let _ = segment.rect_batch.add(instance);
                     segment.record_run(
                         DrawRun::Rect(
@@ -169,7 +170,8 @@ impl DrawBatcher {
                     if !paint.anti_alias {
                         instance = instance.aliased();
                     }
-                    let instance = state.apply_active_clip(instance);
+                    let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+                    let instance = instance.with_clip_id(clip_id);
                     let _ = segment.rect_batch.add(instance);
                     segment.record_run(
                         DrawRun::Rect(
@@ -412,7 +414,8 @@ impl DrawBatcher {
                 };
                 instance
             };
-            let instance = state.apply_active_clip(instance);
+            let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+            let instance = instance.with_clip_id(clip_id);
             let _ = segment.rect_batch.add(instance);
             segment.record_run(
                 DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
@@ -514,13 +517,14 @@ impl DrawBatcher {
                     let transformed_center = state.apply_transform(center);
                     let sx = m.x_axis.x.hypot(m.x_axis.y);
                     let sy = m.y_axis.x.hypot(m.y_axis.y);
-                    let instance =
-                        state.apply_active_clip(crate::record::instancing::CircleInstance::new(
-                            transformed_center,
-                            radius,
-                            color,
-                            [sx, sy],
-                        ));
+                    let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+                    let instance = crate::record::instancing::CircleInstance::new(
+                        transformed_center,
+                        radius,
+                        color,
+                        [sx, sy],
+                    )
+                    .with_clip_id(clip_id);
                     let _ = segment.circle_batch.add(instance);
                     segment.record_run(
                         DrawRun::Circle(
@@ -555,13 +559,14 @@ impl DrawBatcher {
                     let ty = m.x_axis.y * (center.x as f32)
                         + m.y_axis.y * (center.y as f32)
                         + m.w_axis.y;
-                    let instance = state.apply_active_clip(
+                    let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+                    let instance =
                         crate::record::instancing::CircleInstance::with_affine_transform(
                             linear_cols,
                             color,
                             [tx, ty],
-                        ),
-                    );
+                        )
+                        .with_clip_id(clip_id);
                     let _ = segment.circle_batch.add(instance);
                     segment.record_run(
                         DrawRun::Circle(
@@ -721,13 +726,13 @@ impl DrawBatcher {
             let tx = m.x_axis.x * (cx as f32) + m.y_axis.x * (cy as f32) + m.w_axis.x;
             let ty = m.x_axis.y * (cx as f32) + m.y_axis.y * (cy as f32) + m.w_axis.y;
 
-            let instance = state.apply_active_clip(
-                crate::record::instancing::CircleInstance::with_affine_transform(
-                    linear_cols,
-                    color,
-                    [tx, ty],
-                ),
-            );
+            let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
+            let instance = crate::record::instancing::CircleInstance::with_affine_transform(
+                linear_cols,
+                color,
+                [tx, ty],
+            )
+            .with_clip_id(clip_id);
             let _ = segment.circle_batch.add(instance);
             segment.record_run(
                 DrawRun::Circle(

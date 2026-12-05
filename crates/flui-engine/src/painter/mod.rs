@@ -866,12 +866,19 @@ impl WgpuPainter {
             // Its glyphs stay placed for the rest of the frame, as drawing
             // them would keep them; one evicted since means a miss.
             if self.glyph_atlas.retain(recording.glyph_keys()) {
+                let active_clip = self.state.active_clip();
+                if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
+                    crate::record::batches::DrawBatcher::finish_current_segment(
+                        &mut self.current_segment,
+                        &mut self.draw_order,
+                    );
+                }
                 let chain = self.state.clip_chain();
                 self.current_segment.splice(
                     recording,
                     &crate::record::cache::SpliceAmbient {
                         scissor: self.state.current_scissor(),
-                        clip: self.state.active_clip(),
+                        clip: active_clip,
                         chain: &chain,
                         origin,
                     },

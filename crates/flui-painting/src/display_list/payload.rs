@@ -255,8 +255,8 @@ mod private {
         Path(Path),
         RRect(RRect),
         RSuperellipse(RSuperellipse),
-        NestedRRects(Box<NestedRRects>),
-        ImageRegion(Box<ImageRegionPlacement>),
+        NestedRRects(NestedRRects),
+        ImageRegion(ImageRegionPlacement),
         ImageNineSlice(ImageNineSlicePlacement),
         Texture(TexturePlacement),
         Vertices(VertexMesh),
@@ -303,7 +303,7 @@ mod private {
 
     impl Sealed for NestedRRects {
         fn into_stored(self) -> StoredPayload {
-            StoredPayload::NestedRRects(Box::new(self))
+            StoredPayload::NestedRRects(self)
         }
         fn from_stored(stored: &StoredPayload) -> Option<&Self> {
             match stored {
@@ -315,7 +315,7 @@ mod private {
 
     impl Sealed for ImageRegionPlacement {
         fn into_stored(self) -> StoredPayload {
-            StoredPayload::ImageRegion(Box::new(self))
+            StoredPayload::ImageRegion(self)
         }
         fn from_stored(stored: &StoredPayload) -> Option<&Self> {
             match stored {

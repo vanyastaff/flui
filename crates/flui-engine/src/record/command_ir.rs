@@ -784,6 +784,8 @@ pub(crate) struct DrawSegment {
 
     /// Actual attachment samples map back to immutable root/device clip coordinates.
     pub(crate) attachment_to_root: [f64; 6],
+    /// Deduplicated per-segment SDF clip table (slot 0 = unclipped).
+    pub(crate) clip_table: crate::record::clip_table::ClipTable,
     pub(crate) runs: crate::record::budget::BudgetVec<RecordedRun>,
     pub(crate) record_error: Option<RecordError>,
 }
@@ -885,6 +887,7 @@ impl DrawSegment {
             glyph_batch: InstanceBatch::new(0),
             glyph_scissors: crate::record::budget::BudgetVec::new(),
             attachment_to_root: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            clip_table: crate::record::clip_table::ClipTable::default(),
             runs: crate::record::budget::BudgetVec::new(),
             record_error: None,
         };
@@ -929,6 +932,7 @@ impl DrawSegment {
     ) {
         self.budget = budget;
         self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+        self.clip_table.clear();
         self.record_error = None;
         self.current_gradient_stops.reset_with_budget(&self.budget);
         self.gradient_mesh_vertices.reset_with_budget(&self.budget);
@@ -968,6 +972,7 @@ impl DrawSegment {
         // 1 ref in `self.budget` + 25 refs in the 25 `BudgetVec` fields = 26.
         if std::sync::Arc::strong_count(&self.budget) == 26 && self.budget.error().is_none() {
             self.attachment_to_root = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            self.clip_table.clear();
             self.record_error = None;
             self.budget.reset_for_new_frame();
             self.current_gradient_stops

@@ -87,6 +87,24 @@ impl DrawBatcher {
 
     // ===== Segment accumulation primitives =====
 
+    /// Interns `clip` into `segment.clip_table`, sealing `segment` first if its
+    /// table is full. Returns the slot index (`0` for unclipped).
+    #[inline]
+    pub(crate) fn intern_clip(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        clip: crate::record::state_stack::ResolvedClip,
+    ) -> u32 {
+        if let Some(id) = segment.clip_table.intern(clip) {
+            return id;
+        }
+        Self::finish_current_segment(segment, draw_order);
+        segment
+            .clip_table
+            .intern(clip)
+            .expect("BUG: fresh segment clip table always admits one entry")
+    }
+
     /// Seal `segment` and push it onto `draw_order`, then start a fresh empty
     /// segment.  An empty segment is never pushed (avoids empty GPU passes).
     ///

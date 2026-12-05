@@ -265,6 +265,8 @@ pub(crate) struct PipelineSet {
     portable_coverage: Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     filtered_image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
+    /// Bind group layout for per-segment SDF clip tables (`@group(2) @binding(0)`).
+    pub(crate) clip_table_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
     filtered_texture_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
 
@@ -379,19 +381,47 @@ impl PipelineSet {
             create_viewport_bind_group_layout(device),
         );
 
+        let clip_table_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Segment Clip Table Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+                        ),
+                    },
+                    count: None,
+                }],
+            });
+
         // ── Shared instanced pipeline layout (rect / circle / arc) ────────────
         //
-        // All three instanced shape pipelines share the same layout (viewport at
-        // group 0 only).
+        // Unclipped instanced shape pipelines bind viewport at group 0 only;
+        // clipped instanced rect/circle pipelines also bind the per-segment
+        // clip table at group 2.
         let instanced_shape_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Instanced Shape Pipeline Layout"),
                 bind_group_layouts: &[Some(shape_cache.viewport_bind_group_layout())],
                 immediate_size: 0,
             });
+        let instanced_shape_clipped_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Instanced Shape Clipped Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    None,
+                    Some(&clip_table_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
 
         let instanced_rect =
-            create_instanced_rect_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_rect_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
         let instanced_rect_unclipped = create_unit_quad_pipeline(
             gpu,
             surface_format,
@@ -446,7 +476,7 @@ impl PipelineSet {
             },
         );
         let instanced_circle =
-            create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
         let instanced_circle_unclipped = create_unit_quad_pipeline(
             gpu,
             surface_format,
@@ -511,10 +541,20 @@ impl PipelineSet {
                 ],
                 immediate_size: 0,
             });
+        let glyph_clipped_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Instanced Glyph Clipped Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&glyph_atlas_bind_group_layout),
+                    Some(&clip_table_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
         let instanced_glyph = create_unit_quad_pipeline(
             gpu,
             surface_format,
-            &glyph_pipeline_layout,
+            &glyph_clipped_pipeline_layout,
             &QuadPipelineSpec {
                 shader_label: "Instanced Glyph Shader",
                 pipeline_label: "Instanced Glyph Pipeline",
@@ -667,6 +707,7 @@ impl PipelineSet {
             portable_coverage: None,
             image_isolation: None,
             filtered_image_isolation: None,
+            clip_table_bind_group_layout,
             image_filter_layout: crate::filters::image_source::layout(device),
             filtered_texture_composite_cache: FxHashMap::default(),
             texture_composite_cache: FxHashMap::default(),
