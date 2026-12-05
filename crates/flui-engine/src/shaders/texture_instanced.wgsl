@@ -6,18 +6,14 @@ struct VertexInput {
     @location(0) position: vec2<f32>,  // Quad corner [0 to 1]
 }
 
-// Instance input (per-image data)
+// Instance input (80 bytes per image quad)
 struct InstanceInput {
     @location(2) origin_and_x: vec4<f32>, // [ox, oy, xx, xy] device quad
     @location(3) src_uv: vec4<f32>,        // [u_min, v_min, u_max, v_max] in 0-1 range
     @location(4) tint: vec4<f32>,          // [r, g, b, a] in 0-1 range
-    @location(5) axis_y: vec4<f32>,       // [yx, yy, 0, 0] device quad
-    @location(6) clip_bounds: vec4<f32>,   // [x, y, width, height] of clip
-    @location(7) clip_radii: vec4<f32>,    // [tl, tr, br, bl] of clip
-    @location(8) clip_kind: vec4<u32>,           // [kind, source mode, hard clip, _]
-    @location(9) clip_device_to_local: vec4<f32>,  // [a, b, c, d], columns first
-    @location(10) clip_local_origin: vec4<f32>,    // [tx, ty, 0, 0]
-    @location(11) original_image_uv: vec4<f32>, // full image in atlas, not crop
+    @location(5) axis_y: vec2<f32>,        // [yx, yy] device quad
+    @location(6) clip_and_mode: vec2<u32>, // [clip_id, source_mode]
+    @location(7) original_image_uv: vec4<f32>, // full image in atlas, not crop
 }
 
 // Vertex output / Fragment input
@@ -26,13 +22,9 @@ struct VertexOutput {
     @location(0) uv: vec2<f32>,            // Texture coordinates
     @location(1) @interpolate(flat) tint: vec4<f32>,          // Tint color
     @location(2) world_pos: vec2<f32>,     // Device-pixel position for the clip SDF
-    @location(3) @interpolate(flat) clip_bounds: vec4<f32>,   // Clip rect bounds
-    @location(4) @interpolate(flat) clip_radii: vec4<f32>,    // Clip corner radii
-    @location(5) @interpolate(flat) clip_kind: u32, // 0=none, 1=rrect, 2=rsuperellipse
-    @location(6) @interpolate(flat) clip_device_to_local: vec4<f32>,
-    @location(7) @interpolate(flat) clip_local_origin: vec4<f32>,
-    @location(8) @interpolate(flat) source_mode: u32,
-    @location(9) @interpolate(flat) original_image_uv: vec4<f32>,
+    @location(3) @interpolate(flat) clip_id: u32,
+    @location(4) @interpolate(flat) source_mode: u32,
+    @location(5) @interpolate(flat) original_image_uv: vec4<f32>,
 }
 
 // =============================================================================
@@ -100,7 +92,7 @@ fn vertexStage(
 
     let world_pos = instance.origin_and_x.xy
         + vertex.position.x * instance.origin_and_x.zw
-        + vertex.position.y * instance.axis_y.xy;
+        + vertex.position.y * instance.axis_y;
 
     // Convert to clip space [-1, 1]
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
@@ -124,13 +116,8 @@ fn vertexStage(
     // The clip is evaluated in device pixels, so hand the fragment the same
     // world position the vertex was placed at, before viewport projection.
     out.world_pos = world_pos;
-    out.clip_bounds = instance.clip_bounds;
-    out.clip_radii = instance.clip_radii;
-    out.clip_device_to_local = instance.clip_device_to_local;
-    out.clip_local_origin = instance.clip_local_origin;
-    // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-    out.clip_kind = instance.clip_kind.x | (instance.clip_kind.z << 2u);
-    out.source_mode = instance.clip_kind.y;
+    out.clip_id = instance.clip_and_mode.x;
+    out.source_mode = instance.clip_and_mode.y;
     out.original_image_uv = instance.original_image_uv;
 
     return out;
@@ -183,15 +170,10 @@ fn sampledImage(in: VertexOutput) -> vec4<f32> {
 fn folded_image(in: VertexOutput) -> vec4<f32> {
     var tex_color = sampledImage(in);
 
-    // Clip coverage — see `clipAlpha` in `common/clip.wgsl`.
-    let clip_alpha = clipAlpha(
+    let clip_alpha = clipAlphaFromTable(
         in.position.xy,
         in.world_pos,
-        in.clip_bounds,
-        in.clip_radii,
-        in.clip_kind,
-        in.clip_device_to_local,
-        in.clip_local_origin,
+        in.clip_id,
     );
 
     // Premultiplied sources scale every channel by the coverage; straight-alpha

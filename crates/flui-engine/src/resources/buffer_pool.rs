@@ -28,11 +28,15 @@
 //! including multiple flushes recorded before one submission. Later frames reuse
 //! buffers through ordered queue writes. Eviction is the separate budget pass.
 
+use std::{num::NonZeroU64, sync::Arc};
 use wgpu::{Buffer, BufferDescriptor, BufferUsages, Device};
 
 /// Floor for bucket capacity. Requests below this round up to it, so tiny
 /// uniform-sized payloads don't each spawn their own bucket.
 const MIN_BUCKET_BYTES: usize = 256;
+
+/// Chunk size for [`wgpu::util::StagingBelt`] sub-allocations (64 KiB).
+const STAGING_BELT_CHUNK_BYTES: wgpu::BufferAddress = 64 * 1024;
 
 /// Default capacity budget for [`BufferPool::evict_over_budget`].
 ///
@@ -93,8 +97,9 @@ impl KindPool {
 /// Maintains separate O(1) power-of-two bucketed pools for vertex, index, and
 /// uniform buffers; over-budget free buffers are evicted LRU-first by
 /// [`evict_over_budget`](BufferPool::evict_over_budget).
-#[derive(Default)]
 pub(crate) struct BufferPool {
+    device: Arc<Device>,
+    staging_belt: wgpu::util::StagingBelt,
     vertex_buffers: KindPool,
     index_buffers: KindPool,
     uniform_buffers: KindPool,
@@ -110,24 +115,150 @@ pub(crate) struct BufferPool {
 }
 
 impl BufferPool {
-    /// Create a new buffer pool
-    pub(crate) fn new() -> Self {
-        Self::default()
+    /// Create a new buffer pool backed by a [`wgpu::util::StagingBelt`].
+    pub(crate) fn new(device: Arc<Device>) -> Self {
+        let staging_belt =
+            wgpu::util::StagingBelt::new((*device).clone(), STAGING_BELT_CHUNK_BYTES);
+        Self {
+            device,
+            staging_belt,
+            vertex_buffers: KindPool::default(),
+            index_buffers: KindPool::default(),
+            uniform_buffers: KindPool::default(),
+            allocations: 0,
+            reuses: 0,
+            current_frame: 0,
+        }
     }
 
-    /// Get or create a vertex buffer
-    ///
-    /// Reuses a free buffer from the request's capacity bucket if available,
-    /// else allocates a fresh bucket-sized buffer.
-    ///
-    /// # Arguments
-    /// * `device` - WGPU device
-    /// * `queue` - WGPU queue (for zero-copy buffer updates)
-    /// * `label` - Debug label for the buffer
-    /// * `contents` - Buffer data
-    ///
-    /// # Returns
-    /// Reference to buffer (valid until next reset())
+    /// Acquire a pooled vertex buffer and stage `contents` into `encoder` via `StagingBelt`.
+    pub(crate) fn acquire_vertex_buffer_with_belt<'a>(
+        &'a mut self,
+        device: &Device,
+        encoder: &mut wgpu::CommandEncoder,
+        label: &str,
+        contents: &[u8],
+    ) -> &'a Buffer {
+        Self::get_buffer_internal_belt(
+            device,
+            encoder,
+            &mut self.staging_belt,
+            label,
+            contents,
+            BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            &mut self.vertex_buffers,
+            &mut self.allocations,
+            &mut self.reuses,
+            self.current_frame,
+        )
+    }
+
+    /// Acquire a pooled vertex buffer and index buffer simultaneously via `StagingBelt`.
+    pub(crate) fn acquire_vertex_and_index_buffers_with_belt<'a>(
+        &'a mut self,
+        device: &Device,
+        encoder: &mut wgpu::CommandEncoder,
+        vertex_label: &str,
+        vertex_contents: &[u8],
+        index_label: &str,
+        index_contents: &[u8],
+    ) -> (&'a Buffer, &'a Buffer) {
+        let current_frame = self.current_frame;
+        let vertex_buf = Self::get_buffer_internal_belt(
+            device,
+            encoder,
+            &mut self.staging_belt,
+            vertex_label,
+            vertex_contents,
+            BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            &mut self.vertex_buffers,
+            &mut self.allocations,
+            &mut self.reuses,
+            current_frame,
+        );
+        let index_buf = Self::get_buffer_internal_belt(
+            device,
+            encoder,
+            &mut self.staging_belt,
+            index_label,
+            index_contents,
+            BufferUsages::INDEX | BufferUsages::COPY_DST,
+            &mut self.index_buffers,
+            &mut self.allocations,
+            &mut self.reuses,
+            current_frame,
+        );
+        (vertex_buf, index_buf)
+    }
+
+    /// Unmaps active `StagingBelt` chunks before `encoder` is submitted to the queue.
+    pub(crate) fn finish_belt(&mut self) {
+        self.staging_belt.finish();
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pool, belt, and counters are disjoint fields of `self` borrowed separately"
+    )]
+    fn get_buffer_internal_belt<'a>(
+        device: &Device,
+        encoder: &mut wgpu::CommandEncoder,
+        staging_belt: &mut wgpu::util::StagingBelt,
+        label: &str,
+        contents: &[u8],
+        usage: BufferUsages,
+        pool: &'a mut KindPool,
+        allocations: &mut usize,
+        reuses: &mut usize,
+        current_frame: u64,
+    ) -> &'a Buffer {
+        debug_assert!(
+            contents.len().is_multiple_of(4),
+            "pooled buffer payload length {} must be 4-byte aligned (wgpu COPY_BUFFER_ALIGNMENT)",
+            contents.len()
+        );
+
+        let capacity = bucket_capacity(contents.len());
+        let bucket = &mut pool.buckets[bucket_index(capacity)];
+
+        let index = if bucket.next_free < bucket.entries.len() {
+            let idx = bucket.next_free;
+            bucket.next_free += 1;
+            let entry = &mut bucket.entries[idx];
+            entry.in_use = true;
+            entry.last_used_frame = current_frame;
+            *reuses += 1;
+            idx
+        } else {
+            *allocations += 1;
+            let buffer = device.create_buffer(&BufferDescriptor {
+                label: Some(label),
+                size: capacity as u64,
+                usage,
+                mapped_at_creation: false,
+            });
+            let idx = bucket.entries.len();
+            bucket.entries.push(PooledBuffer {
+                buffer,
+                capacity,
+                in_use: true,
+                last_used_frame: current_frame,
+            });
+            bucket.next_free = bucket.entries.len();
+            pool.total_capacity += capacity;
+            idx
+        };
+
+        let target_buffer = &bucket.entries[index].buffer;
+        if let Some(size) = NonZeroU64::new(contents.len() as u64) {
+            staging_belt
+                .write_buffer(encoder, target_buffer, 0, size)
+                .copy_from_slice(contents);
+        }
+        target_buffer
+    }
+
+    #[cfg(test)]
     pub(crate) fn acquire_vertex_buffer(
         &mut self,
         device: &Device,
@@ -164,6 +295,7 @@ impl BufferPool {
     /// `current_frame` is the recency-clock value stamped onto the acquired
     /// entry (taken by value, so the split-borrow accessor can hand it to both
     /// calls without an extra borrow).
+    #[cfg(test)]
     #[expect(
         clippy::too_many_arguments,
         reason = "the pool and both counters are disjoint fields of the caller, borrowed separately so that `self` is not borrowed whole"
@@ -222,66 +354,23 @@ impl BufferPool {
         &bucket.entries[index].buffer
     }
 
-    /// Get or create a vertex buffer AND an index buffer simultaneously.
-    ///
-    /// Both pools and both statistics counters are disjoint fields of `self`,
-    /// so the borrow checker splits them without help: the first call's
-    /// `&mut self.vertex_buffers` / `&mut self.allocations` / `&mut self.reuses`
-    /// are three disjoint field borrows, and the second call's
-    /// `&mut self.index_buffers` / `&mut self.allocations` / `&mut self.reuses`
-    /// are three more. Nothing here needs raw pointers.
-    pub(crate) fn acquire_vertex_and_index_buffers(
-        &mut self,
-        device: &Device,
-        queue: &wgpu::Queue,
-        vertex_label: &str,
-        vertex_contents: &[u8],
-        index_label: &str,
-        index_contents: &[u8],
-    ) -> (&Buffer, &Buffer) {
-        let current_frame = self.current_frame;
-
-        let vertex_buf = Self::get_buffer_internal(
-            device,
-            queue,
-            vertex_label,
-            vertex_contents,
-            BufferUsages::VERTEX | BufferUsages::COPY_DST,
-            &mut self.vertex_buffers,
-            &mut self.allocations,
-            &mut self.reuses,
-            current_frame,
-        );
-
-        let index_buf = Self::get_buffer_internal(
-            device,
-            queue,
-            index_label,
-            index_contents,
-            BufferUsages::INDEX | BufferUsages::COPY_DST,
-            &mut self.index_buffers,
-            &mut self.allocations,
-            &mut self.reuses,
-            current_frame,
-        );
-
-        (vertex_buf, index_buf)
-    }
-
-    /// Reset pool for next pass/frame.
-    ///
-    /// Marks all buffers available for reuse after the frame's encoders have been
-    /// submitted or discarded; only flips `in_use` flags and frees
-    /// nothing — see [`evict_over_budget`](Self::evict_over_budget) for reclaim.
+    /// Reset pool for next pass/frame and recall submitted `StagingBelt` chunks.
     pub(crate) fn reset(&mut self) {
         self.vertex_buffers.reset();
         self.index_buffers.reset();
         self.uniform_buffers.reset();
+        self.staging_belt.recall();
+        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
-    /// Drop least-recently-used free buffers until total capacity ≤ `budget_bytes`,
+    /// Drop least-recently-used free buffers until total capacity <= `budget_bytes`,
     /// then advance the recency clock for the next frame.
     pub(crate) fn evict_over_budget(&mut self, budget_bytes: usize) {
+        if budget_bytes == 0 {
+            self.staging_belt.recall();
+            self.staging_belt =
+                wgpu::util::StagingBelt::new((*self.device).clone(), STAGING_BELT_CHUNK_BYTES);
+        }
         while self.total_capacity_bytes() > budget_bytes {
             // Find the oldest free entry (`index >= bucket.next_free`) across all pools.
             let mut oldest: Option<(BufferKind, usize, usize, u64)> = None;

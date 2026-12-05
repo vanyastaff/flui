@@ -401,65 +401,49 @@ impl ArcInstance {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct TextureInstance {
-    /// Device origin and horizontal basis [ox, oy, xx, xy].
+    /// Device origin and horizontal basis `[ox, oy, xx, xy]`.
     pub origin_and_x: [f32; 4],
 
-    /// Source UV coordinates [u_min, v_min, u_max, v_max] in 0-1 range
-    /// For whole texture: [0.0, 0.0, 1.0, 1.0]
-    /// For atlas region: [u_start, v_start, u_end, v_end]
+    /// Source UV coordinates `[u_min, v_min, u_max, v_max]` in `0.0..=1.0`.
     pub src_uv: [f32; 4],
 
-    /// Color tint [r, g, b, a] in 0-1 range
-    /// Use [1.0, 1.0, 1.0, 1.0] for no tint
+    /// Color tint `[r, g, b, a]` in `0.0..=1.0`.
     pub tint: [f32; 4],
 
-    /// Vertical basis [yx, yy, 0, 0] in device pixels.
-    pub axis_y: [f32; 4],
+    /// Vertical basis `[yx, yy]` in device pixels.
+    pub axis_y: [f32; 2],
 
-    /// SDF clip rounded rectangle, same layout and sentinel as
-    /// [`RectInstance::clip_rrect`]: `[x, y, width, height, radius_tl,
-    /// radius_tr, radius_br, radius_bl]`, all zeros meaning no clip.
-    ///
-    /// A circular clip is this slot with every radius at half the shorter
-    /// side — and because the fragment shader evaluates it as a signed
-    /// distance rather than tessellating it, that is an exact circle, not a
-    /// Bézier approximation of one.
-    pub clip_rrect: [f32; 8],
+    /// `[clip_id, source_mode]` where `clip_id` indexes `@group(2)` `clip_table`
+    /// (`0` = unclipped) and `source_mode` is `0` (default), `1` (opaque), or
+    /// `2` (premultiply straight texels before bilinear filtering).
+    pub clip_and_mode: [u32; 2],
 
-    /// Clip-kind flag selecting which SDF to evaluate against `clip_rrect`.
-    /// `0` none, `1` rounded box, `2` rounded superellipse — identical
-    /// encoding to [`RectInstance::clip_kind`], including the `[u32; 4]`
-    /// padding for 16-byte vec4 alignment. Slot 1 is the texture source mode:
-    /// 0 unchanged, 1 ignore sampled alpha, 2 premultiply straight texel taps
-    /// before bilinear filtering. Slot 2 retains the clip hard-edge flag.
-    pub clip_kind: [u32; 4],
-    /// Device-to-clip-local linear part: `[a, b, c, d]`, columns first.
-    ///
-    /// The clip's bounds and radii are in the space the caller set them in;
-    /// this maps a device-space fragment position back there. Identity is
-    /// `[1, 0, 0, 1]`.
-    pub clip_device_to_local: [f32; 4],
-    /// Device-to-clip-local translation, padded to a `vec4` attribute:
-    /// `[tx, ty, 0, 0]`.
-    pub clip_local_origin: [f32; 4],
     /// Original decoded image region in texture UVs, independent of source crop.
     /// Bilinear taps clamp to this image's texels rather than atlas gutters.
     pub original_image_uv: [f32; 4],
 }
 
+static_assertions::const_assert_eq!(std::mem::size_of::<TextureInstance>(), 80);
+
 impl TextureInstance {
+    /// Attach a segment `ClipTable` slot index (`0` = unclipped).
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
+        self.clip_and_mode[0] = clip_id;
+        self
+    }
+
     /// Declare an opaque source whose sampled alpha channel is ignored.
-    /// Apply after recording the clip, which populates the same packed slot.
     pub(crate) fn with_opaque_source(mut self) -> Self {
-        self.clip_kind[1] = 1;
+        self.clip_and_mode[1] = 1;
         self
     }
 
     /// Bilinear straight sources interpolate premultiplied coverage, so the
     /// shader output and opacity tint must both use the premultiplied path.
-    /// Apply after recording the clip, which populates this packed slot.
     pub(crate) fn with_linear_straight_source(mut self) -> Self {
-        self.clip_kind[1] = 2;
+        self.clip_and_mode[1] = 2;
         let alpha = self.tint[3];
         self.tint = [
             self.tint[0] * alpha,
@@ -471,14 +455,10 @@ impl TextureInstance {
     }
 
     pub(crate) fn filters_straight_as_premultiplied(&self) -> bool {
-        self.clip_kind[1] == 2
+        self.clip_and_mode[1] == 2
     }
 
-    /// Create a simple textured quad instance
-    ///
-    /// # Arguments
-    /// * `dst_rect` - Destination rectangle in screen coordinates
-    /// * `tint` - Color tint (use Color::WHITE for no tint)
+    /// Create a simple textured quad instance.
     #[must_use]
     pub(crate) fn new(dst_rect: flui_foundation::geometry::Rect<f64>, tint: Color) -> Self {
         Self {
@@ -488,23 +468,15 @@ impl TextureInstance {
                 (dst_rect.width() as f32),
                 0.0,
             ],
-            src_uv: [0.0, 0.0, 1.0, 1.0], // Full texture
+            src_uv: [0.0, 0.0, 1.0, 1.0],
             tint: tint.to_rgba_f32_array(),
-            axis_y: [0.0, dst_rect.height() as f32, 0.0, 0.0], // No rotation
-            clip_rrect: [0.0; 8],
-            clip_kind: [0; 4],
-            clip_device_to_local: [1.0, 0.0, 0.0, 1.0],
-            clip_local_origin: [0.0; 4],
+            axis_y: [0.0, dst_rect.height() as f32],
+            clip_and_mode: [0; 2],
             original_image_uv: [0.0, 0.0, 1.0, 1.0],
         }
     }
 
-    /// Create a textured quad with custom UV coordinates (for texture atlas)
-    ///
-    /// # Arguments
-    /// * `dst_rect` - Destination rectangle in screen coordinates
-    /// * `src_uv` - Source UV rectangle [u_min, v_min, u_max, v_max]
-    /// * `tint` - Color tint
+    /// Create a textured quad with custom UV coordinates (for texture atlas).
     #[must_use]
     pub(crate) fn with_uv(
         dst_rect: flui_foundation::geometry::Rect<f64>,
@@ -520,20 +492,13 @@ impl TextureInstance {
             ],
             src_uv,
             tint: tint.to_rgba_f32_array(),
-            axis_y: [0.0, dst_rect.height() as f32, 0.0, 0.0],
-            clip_rrect: [0.0; 8],
-            clip_kind: [0; 4],
-            clip_device_to_local: [1.0, 0.0, 0.0, 1.0],
-            clip_local_origin: [0.0; 4],
+            axis_y: [0.0, dst_rect.height() as f32],
+            clip_and_mode: [0; 2],
             original_image_uv: [0.0, 0.0, 1.0, 1.0],
         }
     }
 
     /// Create a textured quad with custom UV and a raw `[f32; 4]` tint.
-    ///
-    /// Used by the offscreen-layer composite path, which needs a fractional
-    /// premultiplied tint `(C.r*O, C.g*O, C.b*O, O)`. The shader multiplies the sampled texel by
-    /// this tint (`tex_color * in.tint`).
     #[must_use]
     pub(crate) fn with_uv_tint_f32(
         dst_rect: flui_foundation::geometry::Rect<f64>,
@@ -549,11 +514,8 @@ impl TextureInstance {
             ],
             src_uv,
             tint,
-            axis_y: [0.0, dst_rect.height() as f32, 0.0, 0.0],
-            clip_rrect: [0.0; 8],
-            clip_kind: [0; 4],
-            clip_device_to_local: [1.0, 0.0, 0.0, 1.0],
-            clip_local_origin: [0.0; 4],
+            axis_y: [0.0, dst_rect.height() as f32],
+            clip_and_mode: [0; 2],
             original_image_uv: [0.0, 0.0, 1.0, 1.0],
         }
     }
@@ -561,7 +523,7 @@ impl TextureInstance {
     /// Set a validated device-space affine quad while preserving UV and clip.
     pub(crate) fn with_quad(mut self, origin: [f32; 2], x: [f32; 2], y: [f32; 2]) -> Self {
         self.origin_and_x = [origin[0], origin[1], x[0], x[1]];
-        self.axis_y = [y[0], y[1], 0.0, 0.0];
+        self.axis_y = y;
         self
     }
 
@@ -572,7 +534,7 @@ impl TextureInstance {
 
     pub(crate) fn corners(&self) -> [[f32; 2]; 4] {
         let [ox, oy, xx, xy] = self.origin_and_x;
-        let [yx, yy, _, _] = self.axis_y;
+        let [yx, yy] = self.axis_y;
         [
             [ox, oy],
             [ox + xx, oy + xy],
@@ -581,30 +543,16 @@ impl TextureInstance {
         ]
     }
 
-    /// Get wgpu vertex buffer layout for instance data
+    /// Get wgpu vertex buffer layout for instance data (80 bytes).
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-            // Device origin and x basis (location 2)
             2 => Float32x4,
-            // Source UV (location 3)
             3 => Float32x4,
-            // Tint color (location 4)
             4 => Float32x4,
-            // Device y basis (location 5)
-            5 => Float32x4,
-            // Clip rrect part 1: [x, y, width, height] (location 6)
-            6 => Float32x4,
-            // Clip rrect part 2: [radius_tl, radius_tr, radius_br, radius_bl] (location 7)
+            5 => Float32x2,
+            6 => Uint32x2,
             7 => Float32x4,
-            // Clip/source flags: [kind, source mode, hard, _pad] (location 8)
-            8 => Uint32x4,
-            // Device-to-clip-local linear part (location 9)
-            9 => Float32x4,
-            // Device-to-clip-local translation, padded (location 10)
-            10 => Float32x4,
-            // Original full image UV region (location 11)
-            11 => Float32x4,
         ];
 
         wgpu::VertexBufferLayout {
@@ -723,19 +671,9 @@ impl GlyphInstance {
     }
 }
 
-/// An instance type that can carry the active SDF clip.
-///
-/// Exists so [`GpuStateStack::apply_active_clip`] can decide *once* which of
-/// the two clip slots wins and hand the answer to any instance kind, instead
-/// of each batch re-deriving that branch order and drifting from the others.
-///
-/// [`GpuStateStack::apply_active_clip`]: crate::record::state_stack::GpuStateStack::apply_active_clip
-/// Reduce the 12-slot rounded-superellipse clip to the 8-slot form every
-/// clip-capable instance stores.
-///
-/// The 12-slot form carries `(rx, ry)` per corner; an instance slot holds one
-/// radius per corner, so each pair is averaged. This lived as six identical
-/// copies — one per `ClippableInstance` impl — before it was a function.
+/// Reduces the 12-slot rounded-superellipse clip (`(rx, ry)` per corner) to
+/// the 8-slot form stored by [`crate::record::state_stack::ResolvedClip`] and
+/// [`crate::record::clip_table::GpuClipEntry`], averaging each `(rx, ry)` pair.
 ///
 /// Returns the all-zero "no clip" sentinel unchanged.
 pub(crate) fn reduce_superellipse_clip(c: [f32; 12]) -> [f32; 8] {
@@ -755,82 +693,24 @@ pub(crate) fn reduce_superellipse_clip(c: [f32; 12]) -> [f32; 8] {
     ]
 }
 
-pub(crate) trait ClippableInstance {
-    /// Store the active clip, or clear the slot when no clip is active.
-    ///
-    /// One method rather than a per-kind pair: the clip slot has one layout
-    /// across every instance type, so a two-method form would make each
-    /// implementor re-derive the kind flag and the superellipse reduction.
-    ///
-    /// Every implementor but [`RectInstance`] writes the slot verbatim;
-    /// `impl_clippable_instance!` below holds that one body.
-    #[must_use]
-    fn with_clip(self, clip: crate::record::state_stack::ResolvedClip) -> Self;
-}
-
-/// Generate the verbatim `with_clip` body for instance types whose
-/// `clip_kind` has the clip as its only writer.
-///
-/// [`RectInstance`] is not in this list: it shares lane 1 of `clip_kind` with
-/// the paint's aliased flag and writes the slot by hand.
-macro_rules! impl_clippable_instance {
-    ($($instance:ty),* $(,)?) => {
-        $(
-            impl ClippableInstance for $instance {
-                fn with_clip(mut self, clip: crate::record::state_stack::ResolvedClip) -> Self {
-                    self.clip_rrect = clip.rrect;
-                    self.clip_kind = clip.kind;
-                    self.clip_device_to_local = [
-                        clip.device_to_local[0],
-                        clip.device_to_local[1],
-                        clip.device_to_local[2],
-                        clip.device_to_local[3],
-                    ];
-                    self.clip_local_origin =
-                        [clip.device_to_local[4], clip.device_to_local[5], 0.0, 0.0];
-                    self
-                }
-            }
-        )*
-    };
-}
-
-impl_clippable_instance!(
-    LinearGradientInstance,
-    RadialGradientInstance,
-    SweepGradientInstance,
-    TextureInstance,
-);
-
 // =============================================================================
 // Gradient instances (defined in `record/effects/`, re-exported here)
 // =============================================================================
 
-/// Linear gradient instance data for GPU instancing
-///
-/// See `crate::record::effects::LinearGradientInstance` for full
-/// documentation.
+/// Linear gradient instance data for GPU instancing (96 bytes).
 pub(crate) use crate::record::effects::LinearGradientInstance;
 
 impl LinearGradientInstance {
-    /// Get wgpu vertex buffer layout for instance data
+    /// Get wgpu vertex buffer layout for instance data.
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        // Adjacent geometry pairs share a vec4, and count/offset share a uvec2.
-        // This preserves the existing Rust byte layout while keeping the full
-        // unit-quad + instance input within 13 attributes (locations 0..12).
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // bounds
-            3 => Float32x4, // linear parameter / radial center-radius / sweep center-angles
+            3 => Float32x4, // linear parameter
             4 => Float32x4, // corner radii
-            5 => Uint32x2,  // stop count and offset
-            6 => Float32x4, // clip bounds
-            7 => Float32x4, // clip radii
-            8 => Uint32x4,  // clip kind
-            9 => Float32x4, // device-to-clip-local linear part
-            10 => Float32x4, // clip-local translation
-            11 => Float32x4, // local-to-device linear part
-            12 => Float32x4, // local-to-device translation
+            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, _pad]
+            6 => Float32x4, // local-to-device linear part
+            7 => Float32x4, // local-to-device translation
         ];
 
         wgpu::VertexBufferLayout {
@@ -841,29 +721,21 @@ impl LinearGradientInstance {
     }
 }
 
-/// Radial gradient instance data for GPU instancing
+/// Radial gradient instance data for GPU instancing (112 bytes).
 pub(crate) use crate::record::effects::RadialGradientInstance;
 
 impl RadialGradientInstance {
-    /// Get wgpu vertex buffer layout for instance data
+    /// Get wgpu vertex buffer layout for instance data.
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        // Adjacent geometry pairs share a vec4, and count/offset share a uvec2.
-        // This preserves the existing Rust byte layout while keeping the full
-        // unit-quad + instance input within 13 attributes (quad0, instances2..13).
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // bounds
-            3 => Float32x4, // linear parameter / radial center-radius / sweep center-angles
+            3 => Float32x4, // radial center, radius, tile mode
             4 => Float32x4, // corner radii
-            5 => Uint32x2,  // stop count and offset
-            6 => Float32x4, // clip bounds
-            7 => Float32x4, // clip radii
-            8 => Uint32x4,  // clip kind
-            9 => Float32x4, // device-to-clip-local linear part
-            10 => Float32x4, // clip-local translation
-            11 => Float32x4, // local-to-device linear part
-            12 => Float32x4, // local-to-device translation
-            13 => Float32x4, // focal centre, initial radius, inverse scale
+            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, _pad]
+            6 => Float32x4, // local-to-device linear part
+            7 => Float32x4, // local-to-device translation
+            8 => Float32x4, // focal centre, initial radius, inverse scale
         ];
 
         wgpu::VertexBufferLayout {
@@ -874,32 +746,20 @@ impl RadialGradientInstance {
     }
 }
 
-// =============================================================================
-// Sweep Gradient Instances
-// =============================================================================
-
-/// Sweep gradient instance data for GPU instancing
+/// Sweep gradient instance data for GPU instancing (96 bytes).
 pub(crate) use crate::record::effects::SweepGradientInstance;
 
 impl SweepGradientInstance {
-    /// Get wgpu vertex buffer layout for instance data
+    /// Get wgpu vertex buffer layout for instance data.
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
-        // Adjacent geometry pairs share a vec4, and count/offset share a uvec2.
-        // This preserves the existing Rust byte layout while keeping the full
-        // unit-quad + instance input within 13 attributes (locations 0..12).
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4, // bounds
-            3 => Float32x4, // linear parameter / radial center-radius / sweep center-angles
+            3 => Float32x4, // sweep center and angles
             4 => Float32x4, // corner radii
-            5 => Uint32x2,  // stop count and offset
-            6 => Float32x4, // clip bounds
-            7 => Float32x4, // clip radii
-            8 => Uint32x4,  // clip kind
-            9 => Float32x4, // device-to-clip-local linear part
-            10 => Float32x4, // clip-local translation
-            11 => Float32x4, // local-to-device linear part
-            12 => Float32x4, // local-to-device translation
+            5 => Uint32x4,  // [stop_count, stop_offset, clip_id, _pad]
+            6 => Float32x4, // local-to-device linear part
+            7 => Float32x4, // local-to-device translation
         ];
 
         wgpu::VertexBufferLayout {

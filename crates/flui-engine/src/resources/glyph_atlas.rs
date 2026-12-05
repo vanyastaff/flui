@@ -651,6 +651,20 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         self.slot_log.active = true;
     }
 
+    /// Maximum page occupancy across mask and colour pages, in permille (`0..=1000`).
+    #[must_use]
+    pub(crate) fn occupancy_permille(&self) -> u16 {
+        fn page_permille(page: &Page) -> u16 {
+            let total = u64::from(page.size) * u64::from(page.size);
+            if total == 0 {
+                return 0;
+            }
+            let used = u64::try_from(page.packer.allocated_space().max(0)).unwrap_or(0);
+            u16::try_from((used.saturating_mul(1000) / total).min(1000)).unwrap_or(1000)
+        }
+        page_permille(&self.mask).max(page_permille(&self.color))
+    }
+
     /// The distinct keys placed since [`Self::log_slots`], ending the log;
     /// `None` when a glyph asked for in that time missed because its page was
     /// full, so

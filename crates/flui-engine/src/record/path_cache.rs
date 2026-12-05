@@ -322,6 +322,21 @@ impl<S: BuildHasher> PathCache<S> {
             !evict
         });
     }
+
+    /// Trim cached tessellations according to `level`.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            let keep_target = self.max_entries / 2;
+            while self.entries.len() > keep_target {
+                self.evict_least_recently_used();
+            }
+        } else {
+            self.entries.clear();
+            self.entries.shrink_to_fit(|entry| entry.hash);
+            self.ptr_index.clear();
+            self.ptr_index.shrink_to_fit();
+        }
+    }
 }
 
 /// Quantize a world scale into a coarse bucket for cache keying.

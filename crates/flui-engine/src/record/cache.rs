@@ -43,8 +43,8 @@ use crate::record::command_ir::{
 };
 use crate::record::effects::GradientStop;
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, ClippableInstance, GlyphInstance, LinearGradientInstance,
-    RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
+    ArcInstance, CircleInstance, GlyphInstance, LinearGradientInstance, RadialGradientInstance,
+    RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift, split_translation};
 use crate::record::recency::{EntryId, RecencyList};
@@ -918,38 +918,27 @@ impl DrawSegment {
         }
         extend_moved(&mut self.arc_batch.instances, arcs, shift);
         extend_moved(&mut self.shadow_batch.instances, shadows, shift);
+        let _ = reclip;
         self.linear_gradient_batch
             .instances
             .extend(linear_gradients.iter().map(|&instance| {
-                let instance =
-                    moved(instance, shift).with_stop_offset(instance.stop_offset + stop_base);
-                if reclip {
-                    instance.with_clip(entry)
-                } else {
-                    instance
-                }
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
             }));
         self.radial_gradient_batch
             .instances
             .extend(radial_gradients.iter().map(|&instance| {
-                let instance =
-                    moved(instance, shift).with_stop_offset(instance.stop_offset + stop_base);
-                if reclip {
-                    instance.with_clip(entry)
-                } else {
-                    instance
-                }
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
             }));
         self.sweep_gradient_batch
             .instances
             .extend(sweep_gradients.iter().map(|&instance| {
-                let instance =
-                    moved(instance, shift).with_stop_offset(instance.stop_offset + stop_base);
-                if reclip {
-                    instance.with_clip(entry)
-                } else {
-                    instance
-                }
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
             }));
         // A recording holds every glyph its chunk placed; the ones wholly
         // outside the entry scissor are left out here, as recording the
@@ -995,11 +984,7 @@ impl DrawSegment {
         self.cached_images
             .extend(cached_images.iter().map(|draw| CachedImageDraw {
                 scissor: ambient.scissor,
-                instance: if reclip {
-                    moved(draw.instance, shift).with_clip(entry)
-                } else {
-                    moved(draw.instance, shift)
-                },
+                instance: moved(draw.instance, shift).with_clip_id(clip_id),
                 ..draw.clone()
             }));
 

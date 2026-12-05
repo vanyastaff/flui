@@ -98,9 +98,8 @@ pub(super) struct GpuReplay {
     // Reused across frames when `(uniform_size, attachment_origin)` matches;
     // cache hits allocate zero GPU bytes and zero GPU objects.
     unclipped_binding: Option<UnclippedBinding>,
-    /// Lazily-created static bind group for segments with a clip mask but no
-    /// SDF clip entries (`clip_table[0] = GpuClipEntry::NONE`).
-    identity_clip_table_bind_group: Option<wgpu::BindGroup>,
+    /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
+    pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
     /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
     /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
     gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
@@ -119,6 +118,24 @@ pub(super) struct GpuReplay {
     // clip can hold masks over different crops; a request reuses any whose
     // crop contains its own.
     clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
+    /// Reusable scratch tape for `ClipChain::lower_into`.
+    pub(super) clip_tape: crate::record::clip_chain::ClipTape,
+    /// Reusable scratch vector of per-run clip bind groups inside `flush_segment`.
+    pub(super) segment_clip_bindings: Vec<wgpu::BindGroup>,
+    /// Reusable scratch map of distinct `(ClipChain, scissor_covers_clip)` footprints inside `flush_segment`.
+    pub(super) segment_clip_uses: rustc_hash::FxHashMap<
+        (crate::record::clip_chain::ClipChain, bool),
+        flush::ordered::ClipUse,
+    >,
+    /// Last seen `TextureCache::bind_group_epoch()` for cached image bind groups.
+    pub(super) cached_image_bind_group_epoch: u64,
+    /// Cached shared atlas `wgpu::BindGroup` reused across steady frames.
+    pub(super) cached_atlas_bind_group: Option<wgpu::BindGroup>,
+    /// Cached standalone image `wgpu::BindGroup`s reused across steady frames.
+    pub(super) cached_standalone_bind_groups: rustc_hash::FxHashMap<
+        crate::resources::texture_cache::TextureKey,
+        flush::CachedImageBinding,
+    >,
     /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
     /// so no subsequent clip mask in the same frame can overwrite them.
     frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
@@ -153,6 +170,8 @@ pub(super) struct GpuReplay {
     /// submit with one of the `flush_texture_batch*` methods.
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
 
+    /// Per-frame declarative pass DAG used to fold initial clears and schedule passes.
+    render_graph: crate::graph::RenderGraph,
     /// The glyph atlas' bind group for the submit in progress, taken at
     /// the top of [`Self::submit`] so every `flush_segment` — including
     /// the ones an offscreen or SSAA path reaches — samples the same pages.
@@ -279,11 +298,27 @@ impl GpuReplay {
             border_color: None,
         });
 
+        let identity_clip_entries = [crate::record::clip_table::GpuClipEntry::NONE;
+            crate::record::clip_table::MAX_SEGMENT_CLIPS];
+        let identity_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Identity Segment Clip Table Buffer"),
+            contents: bytemuck::cast_slice(&identity_clip_entries),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let identity_clip_table_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Identity Segment Clip Table Bind Group"),
+            layout: &pipelines.clip_table_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: identity_clip_buffer.as_entire_binding(),
+            }],
+        });
+
         Self {
             viewport_bind_group,
             dummy_mask_view,
             unclipped_binding: None,
-            identity_clip_table_bind_group: None,
+            identity_clip_table_bind_group,
             gradient_stop_pool: Vec::new(),
             gradient_stop_cursor: 0,
             gradient_stop_scratch: Vec::new(),
@@ -294,6 +329,12 @@ impl GpuReplay {
             z_glyphs: Vec::new(),
             z_linear_gradients: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
+            clip_tape: crate::record::clip_chain::ClipTape::default(),
+            segment_clip_bindings: Vec::new(),
+            segment_clip_uses: rustc_hash::FxHashMap::default(),
+            cached_image_bind_group_epoch: u64::MAX,
+            cached_atlas_bind_group: None,
+            cached_standalone_bind_groups: rustc_hash::FxHashMap::default(),
             frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
@@ -320,6 +361,7 @@ impl GpuReplay {
             }),
             external_bindings: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
+            render_graph: crate::graph::RenderGraph::new(),
             glyph_bind_group: None,
         }
     }
@@ -402,14 +444,10 @@ impl GpuReplay {
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
     )]
-    #[expect(
-        clippy::vec_box,
-        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
-    )]
     pub(super) fn submit(
         &mut self,
         items: &mut Vec<DrawItem>,
-        recycled_segments: &mut Vec<Box<crate::record::command_ir::DrawSegment>>,
+        segment_pool: &mut crate::record::batches::SegmentPool,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -419,12 +457,94 @@ impl GpuReplay {
         glyphs: &TextAtlas,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
+        mut initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clip_bindings.clear();
         self.prepare_viewport_binding(device, pipelines, resources)?;
         // Recording is complete, so the atlas' pages are final for this
         // submit; every segment flushed below binds them.
         self.glyph_bind_group = Some(glyphs.bind_group().clone());
+        // Schedule top-level attachment operations through the declarative RenderGraph:
+        // folds an initial `ClearOnly` pass into the first `Segment` pass unless an
+        // earlier destination-reading item (`Backdrop` / `OpacityLayer` / `AdvancedShape`
+        // / `PathSsaa`) copies from `target` first or the frame has no items.
+        self.render_graph.reset();
+        let graph_target = self.render_graph.import_texture("frame_target", true);
+        if let wgpu::LoadOp::Clear(color) = initial_load {
+            self.render_graph.add_pass(
+                "FLUI Initial Clear Pass",
+                crate::graph::PassKind::ClearOnly,
+                |b| {
+                    b.write_color(graph_target, Some(color));
+                },
+            );
+        }
+        if let Some(first_item) = items.first() {
+            match first_item {
+                DrawItem::Segment(_) => {
+                    self.render_graph.add_pass(
+                        "Ordered Geometry Runs",
+                        crate::graph::PassKind::Render2d,
+                        |b| {
+                            b.write_color(graph_target, None);
+                        },
+                    );
+                }
+                DrawItem::Backdrop(_)
+                | DrawItem::OpacityLayer(_)
+                | DrawItem::AdvancedShape(_)
+                | DrawItem::SsaaPath(_)
+                | DrawItem::Filter(_) => {
+                    let snap = self.render_graph.create_transient(
+                        "backdrop_snapshot",
+                        crate::graph::TransientTextureDesc {
+                            width: viewport_size.0.max(1),
+                            height: viewport_size.1.max(1),
+                            format: surface_format,
+                            sample_count: 1,
+                        },
+                    );
+                    self.render_graph.add_pass(
+                        "Destination Snapshot",
+                        crate::graph::PassKind::Copy,
+                        |b| {
+                            b.read(graph_target).write_color(snap, None);
+                        },
+                    );
+                    self.render_graph.add_pass(
+                        "Composited Item",
+                        crate::graph::PassKind::Composite,
+                        |b| {
+                            b.read(snap).write_color(graph_target, None);
+                        },
+                    );
+                }
+            }
+        }
+        if let Ok(schedule) = self.render_graph.compile()
+            && schedule
+                .passes
+                .first()
+                .is_some_and(|p| p.kind == crate::graph::PassKind::ClearOnly)
+        {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("FLUI Initial Clear Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: initial_load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            initial_load = wgpu::LoadOp::Load;
+        }
         // Grouped backdrops share captures within this attachment only.
         let mut snapshots = crate::painter::BackdropSnapshots::default();
         // Item insertion order determines compositing order, independently of match arm order.
@@ -443,6 +563,7 @@ impl GpuReplay {
                     &mut snapshots,
                 )?,
                 DrawItem::Segment(seg) => {
+                    let seg_load = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
                     self.flush_segment(
                         &seg,
                         viewport_size,
@@ -452,15 +573,9 @@ impl GpuReplay {
                         resources,
                         encoder,
                         target,
-                        wgpu::LoadOp::Load,
+                        seg_load,
                     )?;
-                    if recycled_segments.len() < 4 {
-                        let mut boxed = seg.into_boxed();
-                        // Release external-image leases immediately after submission
-                        // rather than holding them while the segment sits parked.
-                        boxed.external_images.clear();
-                        recycled_segments.push(boxed);
-                    }
+                    segment_pool.park_segment(seg.into_boxed());
                 }
                 DrawItem::OpacityLayer(layer) => {
                     self.flush_opacity_layer(
@@ -577,6 +692,7 @@ impl GpuReplay {
                         bounds = ?op.device_bounds,
                         "GpuReplay: SSAA path tile composited"
                     );
+                    segment_pool.park_ssaa_buffers(op.vertices, op.indices);
                 }
                 // ── Bounds-growing image filter ─────────────────────────────
                 //

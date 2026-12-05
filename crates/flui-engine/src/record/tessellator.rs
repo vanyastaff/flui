@@ -160,6 +160,12 @@ pub(crate) struct Tessellator {
     /// Reusable geometry buffers
     geometry: VertexBuffers<Vertex, u32>,
 
+    /// Reusable scratch storage for normalized dash intervals.
+    scratch_dash_intervals: Vec<f32>,
+
+    /// Reusable scratch storage for dashed stroke sub-paths.
+    scratch_dash_paths: Vec<Path>,
+
     /// Maximum basis length of the world transform's 2D linear part.
     ///
     /// The painter bakes the world transform into vertices *after*
@@ -177,6 +183,8 @@ impl Default for Tessellator {
             fill_tessellator: FillTessellator::default(),
             stroke_tessellator: StrokeTessellator::default(),
             geometry: VertexBuffers::default(),
+            scratch_dash_intervals: Vec::new(),
+            scratch_dash_paths: Vec::new(),
             max_scale: 1.0,
         }
     }
@@ -234,7 +242,16 @@ impl Tessellator {
         path: &Path,
         paint: &Paint,
         fill_rule: FillRule,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
+        self.tessellate_fill_events(path.iter(), paint, fill_rule)
+    }
+
+    fn tessellate_fill_events(
+        &mut self,
+        events: impl IntoIterator<Item = lyon::path::PathEvent>,
+        paint: &Paint,
+        fill_rule: FillRule,
+    ) -> Result<(&[Vertex], &[u32])> {
         self.geometry.vertices.clear();
         self.geometry.indices.clear();
 
@@ -243,8 +260,8 @@ impl Tessellator {
             .with_tolerance(self.fill_tolerance());
 
         self.fill_tessellator
-            .tessellate_path(
-                path,
+            .tessellate(
+                events,
                 &options,
                 &mut BuffersBuilder::new(
                     &mut self.geometry,
@@ -253,34 +270,37 @@ impl Tessellator {
             )
             .map_err(|e| TessellationError::FillFailed(e.to_string()))?;
 
-        Ok((
-            self.geometry.vertices.clone(),
-            self.geometry.indices.clone(),
-        ))
+        Ok((&self.geometry.vertices, &self.geometry.indices))
     }
 
     /// Tessellate a stroked path
-    ///
-    /// # Arguments
-    /// * `path` - Lyon path to tessellate
-    /// * `paint` - Paint style (contains stroke information)
-    ///
-    /// # Returns
-    /// Tuple of (vertices, indices) ready for GPU upload
     pub(crate) fn tessellate_stroke(
         &mut self,
         path: &Path,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
+        self.tessellate_stroke_events(path.iter(), paint)
+    }
+
+    fn tessellate_stroke_events(
+        &mut self,
+        events: impl IntoIterator<Item = lyon::path::PathEvent>,
+        paint: &Paint,
+    ) -> Result<(&[Vertex], &[u32])> {
         use lyon::tessellation::{LineCap, LineJoin};
 
         self.geometry.vertices.clear();
         self.geometry.indices.clear();
 
-        // Extract stroke info from Paint
+        // Extract stroke info from Paint; width 0.0 is a 1-device-pixel hairline (ADR-0098 §6).
+        let effective_width = if paint.stroke_width <= 0.0 {
+            1.0 / self.max_scale.max(f32::EPSILON)
+        } else {
+            paint.stroke_width as f32
+        };
         let options = StrokeOptions::default()
             .with_tolerance(self.fill_tolerance())
-            .with_line_width(paint.stroke_width as f32)
+            .with_line_width(effective_width)
             .with_line_cap(match paint.stroke_cap {
                 StrokeCap::Butt => LineCap::Butt,
                 StrokeCap::Round => LineCap::Round,
@@ -294,8 +314,8 @@ impl Tessellator {
             .with_miter_limit(4.0);
 
         self.stroke_tessellator
-            .tessellate_path(
-                path,
+            .tessellate(
+                events,
                 &options,
                 &mut BuffersBuilder::new(
                     &mut self.geometry,
@@ -304,10 +324,7 @@ impl Tessellator {
             )
             .map_err(|e| TessellationError::StrokeFailed(e.to_string()))?;
 
-        Ok((
-            self.geometry.vertices.clone(),
-            self.geometry.indices.clone(),
-        ))
+        Ok((&self.geometry.vertices, &self.geometry.indices))
     }
 
     // `tessellate_rect` and `tessellate_rounded_rect` were removed. Both
@@ -328,7 +345,7 @@ impl Tessellator {
     /// *whether* a shape is tessellated at all (instanced SDF paths take
     /// filled `SrcOver` shapes); once it has decided to tessellate, the
     /// style must survive the trip.
-    fn dispatch_on_style(&mut self, path: &Path, paint: &Paint) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    fn dispatch_on_style(&mut self, path: &Path, paint: &Paint) -> Result<(&[Vertex], &[u32])> {
         if paint.style == flui_painting::paint::PaintStyle::Fill {
             self.tessellate_fill(path, paint, FillRule::NonZero)
         } else {
@@ -342,7 +359,7 @@ impl Tessellator {
         center: Point<f64>,
         radius: f32,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
 
         path_builder.add_circle(
@@ -362,7 +379,7 @@ impl Tessellator {
         center: Point<f64>,
         radii: Point<f64>,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
 
         path_builder.add_ellipse(
@@ -398,7 +415,7 @@ impl Tessellator {
         sweep_angle: f32,
         use_center: bool,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
 
         let center = rect.center();
@@ -484,7 +501,7 @@ impl Tessellator {
         outer: &RRect,
         inner: &RRect,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
 
         // Helper to add an RRect to the path builder with specified winding
@@ -605,29 +622,6 @@ impl Tessellator {
         self.tessellate_fill(&path, paint, FillRule::NonZero)
     }
 
-    /// Create a lyon path from points (polyline)
-    pub(crate) fn create_polyline_path(points: &[Point<f64>], closed: bool) -> Path {
-        if points.is_empty() {
-            return Path::builder().build();
-        }
-
-        let mut path_builder = Path::builder();
-
-        path_builder.begin(lyon::geom::point(points[0].x as f32, points[0].y as f32));
-
-        for point in &points[1..] {
-            path_builder.line_to(lyon::geom::point(point.x as f32, point.y as f32));
-        }
-
-        if closed {
-            path_builder.close();
-        } else {
-            path_builder.end(false);
-        }
-
-        path_builder.build()
-    }
-
     // ===== Additional methods for FramePainter =====
 
     /// Tessellate a rounded rectangle (RRect) with per-corner radii
@@ -638,7 +632,7 @@ impl Tessellator {
         &mut self,
         rrect: RRect,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
 
         let rect = rrect.rect;
@@ -702,31 +696,39 @@ impl Tessellator {
         self.dispatch_on_style(&path, paint)
     }
 
-    /// Tessellate a stroked rectangle
+    /// Tessellate a stroked rectangle without allocating an intermediate `lyon::Path`.
     pub(crate) fn tessellate_rect_stroke(
         &mut self,
         rect: Rect<f64>,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
-        let mut path_builder = Path::builder();
+    ) -> Result<(&[Vertex], &[u32])> {
+        use lyon::path::PathEvent;
 
-        path_builder.begin(lyon::geom::point(rect.left() as f32, rect.top() as f32));
-        path_builder.line_to(lyon::geom::point(rect.right() as f32, rect.top() as f32));
-        path_builder.line_to(lyon::geom::point(rect.right() as f32, rect.bottom() as f32));
-        path_builder.line_to(lyon::geom::point(rect.left() as f32, rect.bottom() as f32));
-        path_builder.close();
-
-        let path = path_builder.build();
-        self.tessellate_stroke(&path, paint)
+        let p0 = lyon::geom::point(rect.left() as f32, rect.top() as f32);
+        let p1 = lyon::geom::point(rect.right() as f32, rect.top() as f32);
+        let p2 = lyon::geom::point(rect.right() as f32, rect.bottom() as f32);
+        let p3 = lyon::geom::point(rect.left() as f32, rect.bottom() as f32);
+        let events = [
+            PathEvent::Begin { at: p0 },
+            PathEvent::Line { from: p0, to: p1 },
+            PathEvent::Line { from: p1, to: p2 },
+            PathEvent::Line { from: p2, to: p3 },
+            PathEvent::End {
+                last: p3,
+                first: p0,
+                close: true,
+            },
+        ];
+        self.tessellate_stroke_events(events, paint)
     }
 
-    /// Tessellate a line
+    /// Tessellate a line without allocating an intermediate `lyon::Path` for solid strokes.
     pub(crate) fn tessellate_line(
         &mut self,
         p1: Point<f64>,
         p2: Point<f64>,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])> {
         #[cfg(debug_assertions)]
         tracing::trace!(
             "Tessellator::tessellate_line: p1={:?}, p2={:?}, stroke_width={}",
@@ -735,12 +737,21 @@ impl Tessellator {
             paint.stroke_width
         );
 
-        let points = [p1, p2];
-        let path = Self::create_polyline_path(&points, false);
+        let a = lyon::geom::point(p1.x as f32, p1.y as f32);
+        let b = lyon::geom::point(p2.x as f32, p2.y as f32);
+        let events = [
+            lyon::path::PathEvent::Begin { at: a },
+            lyon::path::PathEvent::Line { from: a, to: b },
+            lyon::path::PathEvent::End {
+                last: b,
+                first: a,
+                close: false,
+            },
+        ];
         let result = if let Some(ref dash) = paint.dash_pattern {
-            self.tessellate_dashed_stroke(&path, paint, dash)
+            self.tessellate_dashed_stroke_events(events.into_iter(), paint, dash)
         } else {
-            self.tessellate_stroke(&path, paint)
+            self.tessellate_stroke_events(events, paint)
         };
 
         #[cfg(debug_assertions)]
@@ -757,19 +768,16 @@ impl Tessellator {
     }
 
     /// Tessellate a FLUI Path (filled), honoring the path's own fill rule.
-    ///
-    /// Unlike the convex-shape helpers, an arbitrary FLUI path can
-    /// self-intersect or overlap same-winding subpaths, so the winding rule is
-    /// observable: `PathFillType::NonZero` (the FLUI default) fills overlaps
-    /// solid, `EvenOdd` punches holes. This is the only fill entry point that
-    /// reads [`flui_painting::paint::Path::fill_type`].
     pub(crate) fn tessellate_flui_path_fill(
         &mut self,
         flui_path: &flui_painting::paint::Path,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
-        let lyon_path = flui_path.to_lyon_path();
-        self.tessellate_fill(&lyon_path, paint, fill_rule_for(flui_path.fill_type()))
+    ) -> Result<(&[Vertex], &[u32])> {
+        self.tessellate_fill_events(
+            FluiPathEvents::new(flui_path.commands()),
+            paint,
+            fill_rule_for(flui_path.fill_type()),
+        )
     }
 
     /// Tessellate a FLUI Path (stroked)
@@ -777,91 +785,73 @@ impl Tessellator {
         &mut self,
         flui_path: &flui_painting::paint::Path,
         paint: &Paint,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
-        let lyon_path = flui_path.to_lyon_path();
-        self.tessellate_stroke(&lyon_path, paint)
+    ) -> Result<(&[Vertex], &[u32])> {
+        self.tessellate_stroke_events(FluiPathEvents::new(flui_path.commands()), paint)
     }
 
     /// Tessellate a FLUI Path with a dash pattern (stroked).
-    ///
-    /// Converts the FLUI path to a Lyon path then delegates to
-    /// [`Self::tessellate_dashed_stroke`].  The caller is responsible for
-    /// verifying that `dash_pattern` is valid before calling this method;
-    /// an invalid pattern falls back to a solid stroke.
     pub(crate) fn tessellate_flui_path_dashed_stroke(
         &mut self,
         flui_path: &flui_painting::paint::Path,
         paint: &Paint,
         dash_pattern: &flui_painting::paint::DashPattern,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
-        let lyon_path = flui_path.to_lyon_path();
-        self.tessellate_dashed_stroke(&lyon_path, paint, dash_pattern)
+    ) -> Result<(&[Vertex], &[u32])> {
+        self.tessellate_dashed_stroke_events(
+            FluiPathEvents::new(flui_path.commands()),
+            paint,
+            dash_pattern,
+        )
     }
 
-    /// Tessellate a stroked lyon path with dash pattern.
-    ///
-    /// Splits the path into dash segments based on the pattern, then tessellates
-    /// each dash as a separate stroke sub-path.
-    ///
-    /// # Arguments
-    /// * `path` - Lyon path to tessellate
-    /// * `paint` - Paint style (must have stroke style and dash_pattern set)
-    /// * `dash_pattern` - The dash pattern (intervals and phase)
-    ///
-    /// # Returns
-    /// Tuple of (vertices, indices) ready for GPU upload
-    pub(crate) fn tessellate_dashed_stroke(
+    fn tessellate_dashed_stroke_events<I>(
         &mut self,
-        path: &Path,
+        events: I,
         paint: &Paint,
         dash_pattern: &flui_painting::paint::DashPattern,
-    ) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    ) -> Result<(&[Vertex], &[u32])>
+    where
+        I: Iterator<Item = lyon::path::PathEvent>,
+    {
         use lyon::path::PathEvent;
         use lyon::path::iterator::PathIterator;
         use lyon::tessellation::{LineCap, LineJoin};
 
         if !dash_pattern.is_valid() {
-            // Fallback to solid stroke if pattern is invalid
-            return self.tessellate_stroke(path, paint);
+            return self.tessellate_stroke_events(events, paint);
         }
 
         let intervals = &dash_pattern.intervals;
-        // Normalize: if odd number of intervals, conceptually double the array
-        // Dash intervals are logical f64; the dasher walks the f32 lyon path.
-        let effective_intervals: Vec<f32> = if intervals.len().is_multiple_of(2) {
-            intervals.iter().map(|&v| v as f32).collect()
+        self.scratch_dash_intervals.clear();
+        if intervals.len().is_multiple_of(2) {
+            self.scratch_dash_intervals
+                .extend(intervals.iter().map(|&v| v as f32));
         } else {
-            intervals
-                .iter()
-                .chain(intervals.iter())
-                .map(|&v| v as f32)
-                .collect()
-        };
-
-        let cycle_length: f32 = effective_intervals.iter().sum();
-        if cycle_length <= 0.0 {
-            return self.tessellate_stroke(path, paint);
+            self.scratch_dash_intervals
+                .extend(intervals.iter().chain(intervals.iter()).map(|&v| v as f32));
         }
 
-        // Walk the segments and generate dash sub-paths
-        let mut dash_paths: Vec<Path> = Vec::new();
+        let cycle_length: f32 = self.scratch_dash_intervals.iter().sum();
+        if cycle_length <= 0.0 {
+            return self.tessellate_stroke_events(events, paint);
+        }
+
+        self.scratch_dash_paths.clear();
         let mut phase = dash_pattern.phase as f32 % cycle_length;
         if phase < 0.0 {
             phase += cycle_length;
         }
 
-        // Find starting interval index and remaining distance in that interval
+        let interval_len = self.scratch_dash_intervals.len();
         let mut interval_idx = 0usize;
-        let mut remaining_in_interval = effective_intervals[0];
+        let mut remaining_in_interval = self.scratch_dash_intervals[0];
         let mut consumed = 0.0f32;
-        while consumed + remaining_in_interval <= phase && interval_idx < effective_intervals.len()
-        {
+        while consumed + remaining_in_interval <= phase && interval_idx < interval_len {
             consumed += remaining_in_interval;
-            interval_idx = (interval_idx + 1) % effective_intervals.len();
-            remaining_in_interval = effective_intervals[interval_idx];
+            interval_idx = (interval_idx + 1) % interval_len;
+            remaining_in_interval = self.scratch_dash_intervals[interval_idx];
         }
         remaining_in_interval -= phase - consumed;
-        let is_drawing = interval_idx.is_multiple_of(2); // Even indices are dashes, odd are gaps
+        let is_drawing = interval_idx.is_multiple_of(2);
 
         let mut drawing = is_drawing;
         let mut remaining = remaining_in_interval;
@@ -871,15 +861,12 @@ impl Tessellator {
         let mut contour_start = 0;
         let mut starts_on_dash = false;
         let mut ends_on_dash = false;
+        let dash_tol = self.dash_tolerance();
 
-        // Lyon lazily flattens curves while preserving contour events. Keep
-        // those events: End carries the implicit closing edge, and Begin must
-        // terminate a dash before a disconnected contour starts. Dash phase
-        // continues across contours, counting only their travelled lengths.
-        for event in path.iter().flattened(self.dash_tolerance()) {
+        for event in events.flattened(dash_tol) {
             let (from, to, closed) = match event {
                 PathEvent::Begin { .. } => {
-                    contour_start = dash_paths.len();
+                    contour_start = self.scratch_dash_paths.len();
                     starts_on_dash = drawing;
                     ends_on_dash = false;
                     current_builder = drawing.then(|| Path::builder_with_attributes(0));
@@ -893,7 +880,7 @@ impl Tessellator {
                 } => (last, first, true),
                 PathEvent::End { close: false, .. } => {
                     finish_dashed_contour(
-                        &mut dash_paths,
+                        &mut self.scratch_dash_paths,
                         &mut current_builder,
                         &mut started_subpath,
                         contour_start,
@@ -921,8 +908,6 @@ impl Tessellator {
                     let available = seg_length - offset;
                     let consume = remaining.min(available);
                     let next_offset = offset + consume;
-                    // A positive interval can still round back to the old offset.
-                    // Refuse before emitting geometry so the whole stroke is absent.
                     if !next_offset.is_finite() || next_offset <= offset {
                         return Err(TessellationError::StrokeFailed(
                             "dashed interval does not advance at raster precision".to_owned(),
@@ -947,17 +932,16 @@ impl Tessellator {
                     offset = next_offset;
 
                     if remaining <= f32::EPSILON {
-                        // Finished current interval, move to next
                         if drawing && started_subpath {
                             if let Some(mut builder) = current_builder.take() {
                                 builder.end(false);
-                                dash_paths.push(builder.build());
+                                self.scratch_dash_paths.push(builder.build());
                             }
                             started_subpath = false;
                         }
-                        interval_idx = (interval_idx + 1) % effective_intervals.len();
+                        interval_idx = (interval_idx + 1) % interval_len;
                         drawing = interval_idx.is_multiple_of(2);
-                        remaining = effective_intervals[interval_idx];
+                        remaining = self.scratch_dash_intervals[interval_idx];
                         if drawing {
                             current_builder = Some(Path::builder_with_attributes(0));
                         } else {
@@ -968,7 +952,7 @@ impl Tessellator {
             }
             if closed {
                 finish_dashed_contour(
-                    &mut dash_paths,
+                    &mut self.scratch_dash_paths,
                     &mut current_builder,
                     &mut started_subpath,
                     contour_start,
@@ -977,10 +961,14 @@ impl Tessellator {
             }
         }
 
-        // Now tessellate all dash sub-paths and combine the geometry
+        let effective_width = if paint.stroke_width <= 0.0 {
+            1.0 / self.max_scale.max(f32::EPSILON)
+        } else {
+            paint.stroke_width as f32
+        };
         let options = StrokeOptions::default()
             .with_tolerance(self.fill_tolerance())
-            .with_line_width(paint.stroke_width as f32)
+            .with_line_width(effective_width)
             .with_line_cap(match paint.stroke_cap {
                 StrokeCap::Butt => LineCap::Butt,
                 StrokeCap::Round => LineCap::Round,
@@ -993,13 +981,10 @@ impl Tessellator {
             })
             .with_miter_limit(4.0);
 
-        let mut all_vertices: Vec<Vertex> = Vec::new();
-        let mut all_indices: Vec<u32> = Vec::new();
+        self.geometry.vertices.clear();
+        self.geometry.indices.clear();
 
-        for dash_path in &dash_paths {
-            self.geometry.vertices.clear();
-            self.geometry.indices.clear();
-
+        for dash_path in &self.scratch_dash_paths {
             self.stroke_tessellator
                 .tessellate_path(
                     dash_path,
@@ -1010,105 +995,178 @@ impl Tessellator {
                     ),
                 )
                 .map_err(|e| TessellationError::StrokeFailed(e.to_string()))?;
-
-            // Offset indices for combined buffer
-            let base_vertex = all_vertices.len() as u32;
-            all_vertices.extend_from_slice(&self.geometry.vertices);
-            all_indices.extend(self.geometry.indices.iter().map(|i| i + base_vertex));
         }
 
-        Ok((all_vertices, all_indices))
+        Ok((&self.geometry.vertices, &self.geometry.indices))
     }
 }
 
-/// Helper trait for creating lyon paths from FLUI types
-pub(crate) trait IntoLyonPath {
-    /// Convert to lyon path
-    fn to_lyon_path(&self) -> Path;
+/// Stack-allocated zero-allocation adapter from [`flui_painting::paint::PathCommand`]
+/// streams to `lyon::path::PathEvent` streams (ADR-0098 §2, §7).
+struct FluiPathEvents<I> {
+    commands: I,
+    pending: Option<lyon::path::PathEvent>,
+    pen: lyon::math::Point,
+    contour_start: lyon::math::Point,
+    has_begun: bool,
 }
 
-impl IntoLyonPath for Rect<f64> {
-    fn to_lyon_path(&self) -> Path {
-        let mut builder = Path::builder();
-
-        builder.begin(lyon::geom::point(self.left() as f32, self.top() as f32));
-        builder.line_to(lyon::geom::point(self.right() as f32, self.top() as f32));
-        builder.line_to(lyon::geom::point(self.right() as f32, self.bottom() as f32));
-        builder.line_to(lyon::geom::point(self.left() as f32, self.bottom() as f32));
-        builder.close();
-
-        builder.build()
+impl<I> FluiPathEvents<I> {
+    fn new(commands: I) -> Self {
+        let origin = lyon::geom::point(0.0_f32, 0.0);
+        Self {
+            commands,
+            pending: None,
+            pen: origin,
+            contour_start: origin,
+            has_begun: false,
+        }
     }
 }
 
-impl IntoLyonPath for flui_painting::paint::Path {
-    /// The one kurbo-to-lyon adapter (ADR-0098 §7): a FLUI path's elements, whose curves
-    /// kurbo built, become a lyon path. It is also the one narrowing point from logical `f64`
-    /// path geometry to lyon's `f32` (ADR-0098 §2).
-    fn to_lyon_path(&self) -> Path {
+impl<I> Iterator for FluiPathEvents<I>
+where
+    I: Iterator<Item = flui_painting::paint::PathCommand>,
+{
+    type Item = lyon::path::PathEvent;
+
+    fn next(&mut self) -> Option<Self::Item> {
         use flui_painting::paint::PathCommand;
+        use lyon::path::PathEvent;
 
         let lyon_point = |p: Point<f64>| lyon::geom::point(p.x as f32, p.y as f32);
 
-        let mut builder = Path::builder();
-        let mut has_begun = false;
-        // `flui_painting::paint::Path` starts every contour with a `MoveTo`; the pen only
-        // matters if a segment ever arrives without one, and then it starts where Skia's pen
-        // would: the origin, or the start of the contour just closed.
-        let mut pen = lyon::geom::point(0.0_f32, 0.0);
-        let mut contour_start = pen;
-        let begin_at_pen = |builder: &mut lyon::path::path::Builder,
-                            has_begun: &mut bool,
-                            pen: lyon::math::Point,
-                            contour_start: &mut lyon::math::Point| {
-            if !*has_begun {
-                *contour_start = pen;
-                builder.begin(pen);
-                *has_begun = true;
-            }
-        };
+        if let Some(ev) = self.pending.take() {
+            return Some(ev);
+        }
 
-        for command in self.commands() {
+        for command in self.commands.by_ref() {
             match command {
                 PathCommand::MoveTo(point) => {
-                    if has_begun {
-                        builder.end(false);
+                    let next_pt = lyon_point(point);
+                    if self.has_begun {
+                        let end_ev = PathEvent::End {
+                            last: self.pen,
+                            first: self.contour_start,
+                            close: false,
+                        };
+                        self.pen = next_pt;
+                        self.contour_start = next_pt;
+                        self.pending = Some(PathEvent::Begin { at: next_pt });
+                        return Some(end_ev);
                     }
-                    pen = lyon_point(point);
-                    contour_start = pen;
-                    builder.begin(pen);
-                    has_begun = true;
+                    self.pen = next_pt;
+                    self.contour_start = next_pt;
+                    self.has_begun = true;
+                    return Some(PathEvent::Begin { at: next_pt });
                 }
                 PathCommand::LineTo(point) => {
-                    begin_at_pen(&mut builder, &mut has_begun, pen, &mut contour_start);
-                    pen = lyon_point(point);
-                    builder.line_to(pen);
+                    let to = lyon_point(point);
+                    let from = self.pen;
+                    self.pen = to;
+                    let line_ev = PathEvent::Line { from, to };
+                    if !self.has_begun {
+                        self.contour_start = from;
+                        self.has_begun = true;
+                        self.pending = Some(line_ev);
+                        return Some(PathEvent::Begin { at: from });
+                    }
+                    return Some(line_ev);
                 }
                 PathCommand::QuadraticTo(control, end) => {
-                    begin_at_pen(&mut builder, &mut has_begun, pen, &mut contour_start);
-                    pen = lyon_point(end);
-                    builder.quadratic_bezier_to(lyon_point(control), pen);
+                    let ctrl = lyon_point(control);
+                    let to = lyon_point(end);
+                    let from = self.pen;
+                    self.pen = to;
+                    let quad_ev = PathEvent::Quadratic { from, ctrl, to };
+                    if !self.has_begun {
+                        self.contour_start = from;
+                        self.has_begun = true;
+                        self.pending = Some(quad_ev);
+                        return Some(PathEvent::Begin { at: from });
+                    }
+                    return Some(quad_ev);
                 }
                 PathCommand::CubicTo(control1, control2, end) => {
-                    begin_at_pen(&mut builder, &mut has_begun, pen, &mut contour_start);
-                    pen = lyon_point(end);
-                    builder.cubic_bezier_to(lyon_point(control1), lyon_point(control2), pen);
+                    let ctrl1 = lyon_point(control1);
+                    let ctrl2 = lyon_point(control2);
+                    let to = lyon_point(end);
+                    let from = self.pen;
+                    self.pen = to;
+                    let cubic_ev = PathEvent::Cubic {
+                        from,
+                        ctrl1,
+                        ctrl2,
+                        to,
+                    };
+                    if !self.has_begun {
+                        self.contour_start = from;
+                        self.has_begun = true;
+                        self.pending = Some(cubic_ev);
+                        return Some(PathEvent::Begin { at: from });
+                    }
+                    return Some(cubic_ev);
                 }
                 PathCommand::Close => {
-                    if has_begun {
-                        builder.close();
-                        has_begun = false;
+                    if self.has_begun {
+                        self.has_begun = false;
+                        let last = self.pen;
+                        let first = self.contour_start;
+                        self.pen = first;
+                        return Some(PathEvent::End {
+                            last,
+                            first,
+                            close: true,
+                        });
                     }
-                    pen = contour_start;
+                    self.pen = self.contour_start;
                 }
             }
         }
 
-        // End the final subpath if not closed
-        if has_begun {
-            builder.end(false);
+        if self.has_begun {
+            self.has_begun = false;
+            return Some(PathEvent::End {
+                last: self.pen,
+                first: self.contour_start,
+                close: false,
+            });
         }
+        None
+    }
+}
 
-        builder.build()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flui_foundation::geometry::Point;
+    use flui_painting::{paint::Paint, styling::Color};
+
+    #[test]
+    fn hairline_stroke_width_scales_inversely_with_ctm_scale() {
+        let mut tessellator = Tessellator::new();
+        tessellator.set_max_scale(2.0);
+        let paint = Paint::stroke(Color::WHITE, 0.0);
+
+        let (vertices, indices) = tessellator
+            .tessellate_line(Point::new(0.0, 10.0), Point::new(20.0, 10.0), &paint)
+            .expect("hairline stroke tessellates");
+        assert!(!vertices.is_empty());
+        assert_ne!(indices, &[] as &[u32]);
+
+        let min_y = vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::INFINITY, f32::min);
+        let max_y = vertices
+            .iter()
+            .map(|v| v.position[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        // At 2x scale, a 1-device-pixel hairline is 0.5 logical px thick in local space.
+        assert!(
+            ((max_y - min_y) - 0.5).abs() < 1e-4,
+            "expected 0.5 logical width for 2x hairline, got {}",
+            max_y - min_y
+        );
     }
 }

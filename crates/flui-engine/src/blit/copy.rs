@@ -80,7 +80,7 @@ impl SurfaceBlitter {
     /// The pipeline samples the intermediate texture with nearest-neighbour
     /// filtering and overwrites the surface with no blend equation.  Calling
     /// this more than once is a no-op after the first build.
-    fn get_or_create_blit_pipeline(
+    pub(super) fn get_or_create_blit_pipeline(
         &mut self,
         surface_format: wgpu::TextureFormat,
     ) -> &mut BlitPipeline {

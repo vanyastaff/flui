@@ -108,7 +108,7 @@ impl GpuResources {
     pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
         let device = Arc::clone(domain.device());
         let queue = Arc::clone(domain.queue());
-        let buffer_pool = BufferPool::new();
+        let buffer_pool = BufferPool::new(Arc::clone(&device));
         // Built before `texture_cache` consumes `queue` (and `layer_texture_pool`
         // consumes `device`): the uniform pool keeps its own `Arc` clones.
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());

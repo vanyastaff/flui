@@ -406,35 +406,6 @@ pub(crate) struct SwapchainFrame<'a> {
 }
 
 impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
-    /// Encode before content so ordered backdrop copies see a cleared target.
-    fn clear(
-        &mut self,
-        render_view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<()> {
-        let clear_color_attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: render_view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let clear_pass_desc = wgpu::RenderPassDescriptor {
-            label: Some("FLUI Clear Pass"),
-            color_attachments: &clear_color_attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        };
-        {
-            let _pass = encoder.begin_render_pass(&clear_pass_desc);
-        }
-        Ok(())
-    }
-
     /// Walks the scene's version, once per pass of a partial frame,
     /// and flushes all painter batches to the GPU, reporting what the walk
     /// and recording did.
@@ -447,7 +418,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
-        let recorded =
+        let mut recorded =
             crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
         let painter = &mut *self.painter;
 
@@ -461,7 +432,15 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // is only reached from benches/tests that construct a bare TextureView
         // without a backing texture — see the reshaped fallback comments there.
         let frame_target = crate::frame::RenderTarget::sampleable(render_view, render_texture);
-        painter.render(frame_target, encoder)?;
+        let initial_load = if partial.is_none() {
+            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+        } else {
+            wgpu::LoadOp::Load
+        };
+        painter.render_with_load(frame_target, initial_load, encoder)?;
+        recorded.pipeline_builds = recorded
+            .pipeline_builds
+            .saturating_add(painter.take_pipeline_builds());
         Ok(recorded)
     }
 
@@ -488,6 +467,10 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
     fn recording_cache_counts(&mut self) -> (u64, u64) {
         self.painter.take_recording_cache_counts()
+    }
+
+    fn atlas_occupancies_permille(&self) -> (u16, u16) {
+        self.painter.atlas_occupancies_permille()
     }
 
     fn unwound(&mut self) {

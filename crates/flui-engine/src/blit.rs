@@ -67,6 +67,12 @@ impl SurfaceBlitter {
             driver_cache,
         }
     }
+
+    /// Pre-build both identity and colour-transform presentation pipelines for `format`.
+    pub(crate) fn warm_format(&mut self, format: wgpu::TextureFormat) {
+        let _ = self.get_or_create_blit_pipeline(format);
+        let _ = self.transform_pipeline(format);
+    }
 }
 /// Vertex for fullscreen quad rendering
 ///

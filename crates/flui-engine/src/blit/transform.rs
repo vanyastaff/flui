@@ -22,7 +22,7 @@ pub(super) struct TransformPipeline {
 }
 
 impl SurfaceBlitter {
-    fn transform_pipeline(&mut self, format: wgpu::TextureFormat) -> &TransformPipeline {
+    pub(super) fn transform_pipeline(&mut self, format: wgpu::TextureFormat) -> &TransformPipeline {
         let device = &self.device;
         let driver_cache = self.driver_cache.as_ref();
         self.transform_pipelines.entry(format).or_insert_with(|| {

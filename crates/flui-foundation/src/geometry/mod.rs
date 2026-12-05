@@ -72,7 +72,9 @@ pub const PRECISION_ERROR_TOLERANCE: f64 = 1e-10;
 /// Common imports.
 pub mod prelude {
     pub use super::axis::Axis;
-    pub use super::traits::{Along, FloatUnit, GeometryOps, Half, IsZero, NumericUnit, Sign, Unit};
+    pub use super::traits::{
+        Along, DeviceF64, FloatUnit, GeometryOps, Half, IsZero, NumericUnit, Sign, Unit,
+    };
     pub use super::{
         bounds::Bounds,
         circle::Circle,
@@ -124,11 +126,13 @@ pub use rrect::{RRect, Radius};
 pub use rsuperellipse::RSuperellipse;
 pub use size::{Size, size};
 pub use snap::{
-    DevicePixelRatio, cover, device_extent, device_rect_covering, device_size,
-    resolve_stroke_width, snap, snap_edges, snap_point,
+    DevicePixelRatio, cover, cover_device, device_extent, device_rect_covering, device_size,
+    resolve_stroke_width, snap, snap_device, snap_device_edges, snap_device_point, snap_edges,
+    snap_point,
 };
 pub use traits::{
-    Along, ApproxEq, Double, FloatUnit, GeometryOps, Half, IsZero, NumericUnit, Sign, Unit,
+    Along, ApproxEq, DeviceF64, Double, FloatUnit, GeometryOps, Half, IsZero, NumericUnit, Sign,
+    Unit,
 };
 pub use transform::Transform;
 pub use vector::{Vec2, vec2};

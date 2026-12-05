@@ -882,10 +882,7 @@ impl FramePainter {
         // Hand the current draw-record accumulators to the compositor; it wraps
         // them in a SavedLayer and resets current_opacity to 1.0 for the subtree.
         let saved_draw_order = std::mem::take(&mut self.draw_order);
-        let saved_segment = {
-            let replacement = Box::new(self.current_segment.empty_sibling());
-            std::mem::replace(&mut self.current_segment, replacement)
-        };
+        let saved_segment = self.take_current_segment();
         tracing::trace!(
             "FramePainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
@@ -942,10 +939,7 @@ impl FramePainter {
             return;
         }
         // Capture the offscreen content drawn since save_layer.
-        let offscreen_final_segment = {
-            let replacement = Box::new(self.current_segment.empty_sibling());
-            std::mem::replace(&mut self.current_segment, replacement)
-        };
+        let offscreen_final_segment = self.take_current_segment();
         let offscreen_items = std::mem::take(&mut self.draw_order);
 
         // Determine compositing bounds before calling pop_layer so the painter
@@ -999,11 +993,10 @@ impl FramePainter {
 
                 // Finalize the current parent segment so the new draw item is
                 // inserted at the correct Z-position in the draw order.
-                let parent_segment = {
-                    let replacement = Box::new(self.current_segment.empty_sibling());
-                    std::mem::replace(&mut self.current_segment, replacement)
-                };
-                if !parent_segment.is_empty() {
+                let parent_segment = self.take_current_segment();
+                if parent_segment.is_empty() {
+                    self.park_empty_segment(parent_segment);
+                } else {
                     self.draw_order
                         .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
@@ -1073,11 +1066,10 @@ impl FramePainter {
                 // Finalize the parent's pre-save content into the draw order
                 // BEFORE re-integrating the offscreen items so that parent
                 // content renders beneath the layer subtree (correct Z-order).
-                let parent_segment = {
-                    let replacement = Box::new(self.current_segment.empty_sibling());
-                    std::mem::replace(&mut self.current_segment, replacement)
-                };
-                if !parent_segment.is_empty() {
+                let parent_segment = self.take_current_segment();
+                if parent_segment.is_empty() {
+                    self.park_empty_segment(parent_segment);
+                } else {
                     self.draw_order
                         .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }

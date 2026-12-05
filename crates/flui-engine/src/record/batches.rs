@@ -57,6 +57,95 @@ mod paths;
 mod shapes;
 mod text;
 
+/// Pool of pre-allocated `DrawSegment` arenas and `SsaaPathOp` vertex/index
+/// buffers recycled across flushes and frames with zero heap allocations.
+pub(crate) struct SegmentPool {
+    #[expect(
+        clippy::vec_box,
+        reason = "DrawSegment is > 1 KiB and moves into SealedSegment without re-boxing on warm frames"
+    )]
+    pub(crate) segments: Vec<Box<DrawSegment>>,
+    pub(crate) ssaa_buffers: Vec<(
+        crate::record::budget::BudgetVec<Vertex>,
+        crate::record::budget::BudgetVec<u32>,
+    )>,
+    parked_budget: std::sync::Arc<crate::record::budget::RecordingBudget>,
+}
+
+impl SegmentPool {
+    pub(crate) fn new() -> Self {
+        Self {
+            segments: Vec::with_capacity(4),
+            ssaa_buffers: Vec::with_capacity(4),
+            parked_budget: crate::record::budget::RecordingBudget::default_frame(),
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.segments.clear();
+        self.segments.shrink_to_fit();
+        self.ssaa_buffers.clear();
+        self.ssaa_buffers.shrink_to_fit();
+    }
+
+    pub(crate) fn park_segment(&mut self, mut segment: Box<DrawSegment>) {
+        if self.segments.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
+            // Detach frame budget and external leases so `current_segment` retains
+            // sole ownership of its `RecordingBudget` at `finish_frame`.
+            segment.clear_for_reuse(std::sync::Arc::clone(&self.parked_budget));
+            self.segments.push(segment);
+        }
+    }
+
+    pub(crate) fn park_ssaa_buffers(
+        &mut self,
+        mut vertices: crate::record::budget::BudgetVec<Vertex>,
+        mut indices: crate::record::budget::BudgetVec<u32>,
+    ) {
+        if self.ssaa_buffers.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
+            vertices.reset_with_budget(&self.parked_budget);
+            indices.reset_with_budget(&self.parked_budget);
+            self.ssaa_buffers.push((vertices, indices));
+        }
+    }
+
+    pub(crate) fn finish_current_segment(
+        &mut self,
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+    ) {
+        if let Some(mut recycled) = self.segments.pop() {
+            recycled.clear_for_reuse(std::sync::Arc::clone(&segment.budget));
+            std::mem::swap(&mut *recycled, segment);
+            if recycled.is_empty() {
+                self.park_segment(recycled);
+            } else {
+                draw_order.push(DrawItem::Segment(recycled.seal_boxed()));
+            }
+        } else {
+            DrawBatcher::finish_current_segment(segment, draw_order);
+        }
+    }
+
+    pub(crate) fn finish_boxed_segment(
+        &mut self,
+        current_segment: &mut Box<DrawSegment>,
+        draw_order: &mut Vec<DrawItem>,
+    ) {
+        if let Some(mut replacement) = self.segments.pop() {
+            replacement.clear_for_reuse(std::sync::Arc::clone(&current_segment.budget));
+            let completed = std::mem::replace(current_segment, replacement);
+            if completed.is_empty() {
+                self.park_segment(completed);
+            } else {
+                draw_order.push(DrawItem::Segment(completed.seal_boxed()));
+            }
+        } else {
+            DrawBatcher::finish_current_segment(current_segment, draw_order);
+        }
+    }
+}
+
 /// Owns the tessellator and per-frame geometry caches used during draw recording.
 ///
 /// Separated from `FramePainter` so the record-side mutable state (`tessellator`,
@@ -71,6 +160,15 @@ pub(crate) struct DrawBatcher {
     /// Per-frame tessellation cache: avoids re-tessellating identical paths within
     /// a frame.
     pub(crate) path_cache: PathCache,
+
+    /// Recycled `DrawSegment` and `SsaaPathOp` arenas.
+    pub(crate) pool: SegmentPool,
+
+    /// Reusable scratch buffer for gradient-shaded mesh vertex positions.
+    pub(super) scratch_positions: Vec<[f32; 2]>,
+
+    /// Reusable scratch buffer for `u16 -> u32` widened vertex indices.
+    pub(super) scratch_indices: Vec<u32>,
 }
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -82,6 +180,9 @@ impl DrawBatcher {
         Self {
             tessellator: Tessellator::new(),
             path_cache: PathCache::new(512),
+            pool: SegmentPool::new(),
+            scratch_positions: Vec::new(),
+            scratch_indices: Vec::new(),
         }
     }
 
@@ -291,6 +392,7 @@ impl DrawBatcher {
     /// All GPU work (2× render + box downsample + composite) happens at replay
     /// time in `GpuReplay::render_ssaa_path`.
     pub(crate) fn divert_path_to_ssaa(
+        pool: &mut SegmentPool,
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
@@ -306,19 +408,25 @@ impl DrawBatcher {
             return;
         }
 
-        // Step 1: seal prior content so it appears below the SSAA tile.
-        Self::finish_current_segment(segment, draw_order);
+        // Step 1: seal prior content using the recycled segment pool so it
+        // appears below the SSAA tile with zero heap allocations.
+        pool.finish_current_segment(segment, draw_order);
 
-        // Build an isolated DrawSegment for this path only.
-        // The internal pipeline is always SrcOver (alpha-blend): the geometry is
-        // rendered into a transparent offscreen tile.  The SSAA blend mode is stored
-        // in `SsaaPathOp::blend` and applied at composite time, not at raster time.
         let clip_for_isolated = state.active_clip();
         let budget = std::sync::Arc::clone(&segment.budget);
-        let mut path_vertices = crate::record::budget::BudgetVec::with_budget(&budget);
+        let (mut path_vertices, mut path_indices) =
+            if let Some((mut v, mut i)) = pool.ssaa_buffers.pop() {
+                v.reset_with_budget(&budget);
+                i.reset_with_budget(&budget);
+                (v, i)
+            } else {
+                (
+                    crate::record::budget::BudgetVec::with_budget(&budget),
+                    crate::record::budget::BudgetVec::with_budget(&budget),
+                )
+            };
         path_vertices.extend(vertices);
         let device_bounds = vertices_aabb(&path_vertices);
-        let mut path_indices = crate::record::budget::BudgetVec::with_budget(&budget);
         path_indices.extend_from_slice(indices);
 
         draw_order.push(DrawItem::SsaaPath(SsaaPathOp {

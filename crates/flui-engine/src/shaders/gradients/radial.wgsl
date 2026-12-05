@@ -5,25 +5,16 @@ struct VertexInput {
     @location(0) position: vec2<f32>,
 }
 
-// Instance input
+// Instance input (112 bytes per radial gradient)
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,
-    // Adjacent Rust fields share one attribute without changing their byte ABI:
-    // radial second-circle centre/radius/tile mode.
     @location(3) geometry: vec4<f32>,
     @location(4) corner_radii: vec4<f32>,
-    @location(5) stops: vec2<u32>, // count, offset
-    @location(6) clip_bounds: vec4<f32>,
-    @location(7) clip_radii: vec4<f32>,
-    @location(8) clip_kind: vec4<u32>,
-    @location(9) clip_device_to_local: vec4<f32>,
-    @location(10) clip_local_origin: vec4<f32>,
-    @location(11) transform: vec4<f32>,
-    @location(12) transform_translate: vec4<f32>,
-    @location(13) focal: vec4<f32>,
+    @location(5) stops_and_clip: vec4<u32>, // [stop_count, stop_offset, clip_id, 0]
+    @location(6) transform: vec4<f32>,
+    @location(7) transform_translate: vec4<f32>,
+    @location(8) focal: vec4<f32>,
 }
-
-// Gradient stop (same as linear)
 
 // Vertex output
 struct VertexOutput {
@@ -35,16 +26,10 @@ struct VertexOutput {
     @location(4) corner_radii: vec4<f32>,
     @location(5) @interpolate(flat) stop_count: u32,
     @location(6) @interpolate(flat) stop_offset: u32,
-    // Device-space position, carried only for the clip SDF. Linear
-    // already had one at location 0; these two did not.
     @location(7) world_pos: vec2<f32>,
-    @location(8) clip_bounds: vec4<f32>,
-    @location(9) clip_radii: vec4<f32>,
-    @location(10) @interpolate(flat) clip_kind: u32,
-    @location(11) clip_device_to_local: vec4<f32>,
-    @location(12) clip_local_origin: vec4<f32>,
-    @location(13) @interpolate(flat) focal: vec4<f32>,
-    @location(14) @interpolate(flat) tile: f32,
+    @location(8) @interpolate(flat) clip_id: u32,
+    @location(9) @interpolate(flat) focal: vec4<f32>,
+    @location(10) @interpolate(flat) tile: f32,
 }
 
 // Uniforms
@@ -85,15 +70,10 @@ fn vertexStage(
     out.tile = instance.geometry.w;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
-    out.stop_count = instance.stops.x;
-    out.stop_offset = instance.stops.y;
+    out.stop_count = instance.stops_and_clip.x;
+    out.stop_offset = instance.stops_and_clip.y;
     out.world_pos = world_pos;
-    out.clip_bounds = instance.clip_bounds;
-    out.clip_radii = instance.clip_radii;
-    // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-    out.clip_kind = instance.clip_kind.x | (instance.clip_kind.z << 2u);
-    out.clip_device_to_local = instance.clip_device_to_local;
-    out.clip_local_origin = instance.clip_local_origin;
+    out.clip_id = instance.stops_and_clip.z;
 
     return out;
 }
@@ -165,15 +145,10 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         in.stop_count,
         sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
     );
-    // Clip coverage — see `clipAlpha` in `common/clip.wgsl`.
-    let clip_alpha = clipAlpha(
+    let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
-        in.clip_bounds,
-        in.clip_radii,
-        in.clip_kind,
-        in.clip_device_to_local,
-        in.clip_local_origin,
+        in.clip_id,
     );
 
     let parameter = radialParameter(in.local_pos, in.center, in.radius, in.focal);

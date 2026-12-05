@@ -405,8 +405,13 @@ impl DrawBatcher {
     /// * `stops`           — validated gradient color stops
     /// * `geometry`        — the rounded box or mesh the gradient covers
     /// * `blend`           — the paint's fixed-function blend mode (never advanced)
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "borrow-seam design: segment, optional draw_order, and state are disjoint fields"
+    )]
     pub(crate) fn draw_gradient_rect(
         segment: &mut DrawSegment,
+        draw_order: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         linear_parameter: [f32; 4],
@@ -420,6 +425,10 @@ impl DrawBatcher {
 
         use crate::record::instancing::LinearGradientInstance;
 
+        let clip_id = match draw_order {
+            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
+            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
+        };
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Linear, stops) else {
             return;
         };
@@ -441,11 +450,12 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
-        .with_stop_offset(stop_offset);
-        let instance = state.apply_active_clip(instance.with_transform(
+        .with_stop_offset(stop_offset)
+        .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
-        ));
+        )
+        .with_clip_id(clip_id);
 
         let _ = segment.linear_gradient_batch.add(instance);
         segment.record_run(
@@ -476,8 +486,13 @@ impl DrawBatcher {
     /// * `stops`          — validated gradient color stops
     /// * `geometry`       — the rounded box or mesh the gradient covers
     /// * `blend`          — the paint's fixed-function blend mode (never advanced)
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "borrow-seam design: segment, optional draw_order, and state are disjoint fields"
+    )]
     fn draw_radial_gradient_rect(
         segment: &mut DrawSegment,
+        draw_order: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         radial: PackedRadial,
@@ -491,6 +506,10 @@ impl DrawBatcher {
 
         use crate::record::instancing::RadialGradientInstance;
 
+        let clip_id = match draw_order {
+            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
+            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
+        };
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Radial, stops) else {
             return;
         };
@@ -514,11 +533,12 @@ impl DrawBatcher {
             stop_word,
         )
         .with_circles(radial.focal, radial.tile)
-        .with_stop_offset(stop_offset);
-        let instance = state.apply_active_clip(instance.with_transform(
+        .with_stop_offset(stop_offset)
+        .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
-        ));
+        )
+        .with_clip_id(clip_id);
 
         let _ = segment.radial_gradient_batch.add(instance);
         segment.record_run(
@@ -558,6 +578,7 @@ impl DrawBatcher {
     )]
     pub(crate) fn draw_sweep_gradient_rect(
         segment: &mut DrawSegment,
+        draw_order: Option<&mut Vec<crate::record::command_ir::DrawItem>>,
         state: &GpuStateStack,
         bounds: Rect<f64>,
         center: glam::Vec2,
@@ -573,6 +594,10 @@ impl DrawBatcher {
 
         use crate::record::instancing::SweepGradientInstance;
 
+        let clip_id = match draw_order {
+            Some(order) => Self::intern_clip(segment, order, state.active_clip()),
+            None => segment.clip_table.intern(state.active_clip()).unwrap_or(0),
+        };
         let Some(stop_offset) = reserve_gradient_stops(segment, GradientKind::Sweep, stops) else {
             return;
         };
@@ -596,11 +621,12 @@ impl DrawBatcher {
             corner_radii,
             stop_word,
         )
-        .with_stop_offset(stop_offset);
-        let instance = state.apply_active_clip(instance.with_transform(
+        .with_stop_offset(stop_offset)
+        .with_transform(
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
-        ));
+        )
+        .with_clip_id(clip_id);
 
         let _ = segment.sweep_gradient_batch.add(instance);
         segment.record_run(
@@ -800,25 +826,29 @@ impl DrawBatcher {
             Self::finish_current_segment(segment, draw_order);
             segment.empty_sibling()
         });
-        let (target, blend) = match isolated.as_mut() {
-            Some(isolated) => (isolated, BlendMode::SrcOver),
-            None => (&mut *segment, paint.blend_mode),
+        let (target, order_opt, blend) = match isolated.as_mut() {
+            Some(isolated) => (isolated, None, BlendMode::SrcOver),
+            None => (&mut *segment, Some(&mut *draw_order), paint.blend_mode),
         };
 
         match shader {
             Shader::Solid { .. } => {
-                Self::draw_gradient_rect(target, state, bounds, [0.0; 4], &stops, geometry, blend);
+                Self::draw_gradient_rect(
+                    target, order_opt, state, bounds, [0.0; 4], &stops, geometry, blend,
+                );
             }
             Shader::LinearGradient { from, to, .. } => {
                 let parameter = packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)
                     .expect("BUG: linear parameter validated before recording");
-                Self::draw_gradient_rect(target, state, bounds, parameter, &stops, geometry, blend);
+                Self::draw_gradient_rect(
+                    target, order_opt, state, bounds, parameter, &stops, geometry, blend,
+                );
             }
             Shader::RadialGradient { .. } => {
                 let radial = packed_radial(shader, bounds)
                     .expect("BUG: radial circles validated before recording");
                 Self::draw_radial_gradient_rect(
-                    target, state, bounds, radial, &stops, geometry, blend,
+                    target, order_opt, state, bounds, radial, &stops, geometry, blend,
                 );
             }
             Shader::SweepGradient {
@@ -833,6 +863,7 @@ impl DrawBatcher {
                 );
                 Self::draw_sweep_gradient_rect(
                     target,
+                    order_opt,
                     state,
                     bounds,
                     c,

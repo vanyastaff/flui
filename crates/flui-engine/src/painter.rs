@@ -22,6 +22,9 @@ use crate::{
     resources::glyph_atlas::{GlyphAtlas, TextAtlas},
 };
 
+/// Maximum number of parked `DrawSegment` arenas recycled across frames.
+pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
+
 /// GPU painter for wgpu-based rendering.
 ///
 /// Manages instanced batching, tessellation, text rendering, and offscreen compositing.
@@ -109,13 +112,6 @@ pub struct FramePainter {
 
     /// Ordered list of completed draw items (segments and offscreen textures)
     draw_order: Vec<DrawItem>,
-    /// Recycled `Box<DrawSegment>`s whose 25 arena buffers are reused across frames
-    /// and flushes with 8-byte pointer swaps and zero heap allocation.
-    #[expect(
-        clippy::vec_box,
-        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
-    )]
-    recycled_segments: Vec<Box<DrawSegment>>,
 
     /// The chunks' recordings kept past their frame. Beside the glyph atlas
     /// and the image cache whose texels they name: a new painter (device
@@ -219,7 +215,7 @@ impl FramePainter {
         self.retire_prepared_after_external_submit();
         self.replay.finish_external_frame();
         self.end_frame_maintenance();
-        if let Some(recycled) = self.recycled_segments.pop() {
+        if let Some(recycled) = self.batcher.pool.segments.pop() {
             self.current_segment = recycled;
         }
         self.current_segment.clear_for_new_frame();
@@ -342,7 +338,6 @@ impl FramePainter {
             region_pass: 0,
             current_segment: Box::new(DrawSegment::new()),
             draw_order: Vec::new(),
-            recycled_segments: Vec::with_capacity(4),
             recording_cache: crate::record::cache::RecordingCache::new(),
             capturing: false,
             splice_glyph_counts: Vec::new(),
@@ -411,16 +406,20 @@ impl FramePainter {
         self.pipelines.sets_built()
     }
 
-    /// Give back GPU memory the next frames can rebuild, for `level`.
+    /// Give back GPU and CPU cache memory the next frames can rebuild, for `level`.
     ///
-    /// [`Moderate`](MemoryPressureLevel::Moderate) evicts free buffers down to
-    /// half the pool's budget and the image textures the last frame did not
-    /// draw. [`Critical`](MemoryPressureLevel::Critical) evicts every free
-    /// buffer and every image texture, resets the glyph atlas and releases the image atlas texture.
+    /// [`Moderate`](MemoryPressureLevel::Moderate) trims free vertex/index
+    /// buffers, offscreen pool targets, cached paths, oversized uniform rings,
+    /// and image textures not drawn in the last frame.
+    /// [`Critical`](MemoryPressureLevel::Critical) empties every pool and cache,
+    /// resets the glyph atlas and releases the image atlas texture.
     /// Call between frames, after the last submit, when every pooled buffer is
     /// free.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
         self.resources.texture_cache_mut().reclaim(level);
+        self.resources.layer_texture_pool_mut().reclaim(level);
+        self.resources.uniform_pool_mut().reclaim(level);
+        self.batcher.path_cache.reclaim(level);
         if level == MemoryPressureLevel::Moderate {
             self.resources
                 .buffer_pool_mut()
@@ -428,10 +427,21 @@ impl FramePainter {
         } else {
             self.resources.buffer_pool_mut().evict_over_budget(0);
             self.glyph_atlas.reset();
+            self.state.clear_clip_pool();
+            self.batcher.pool.clear();
         }
         // Images and, at Critical, glyphs are placed anew: no kept recording
         // names their texels any more, and the memory goes with them.
         self.recording_cache.advance_epoch();
+    }
+
+    /// Current `(glyph_atlas, texture_atlas)` occupancy in permille (`0..=1000`).
+    #[must_use]
+    pub(crate) fn atlas_occupancies_permille(&self) -> (u16, u16) {
+        (
+            self.glyph_atlas.occupancy_permille(),
+            self.resources.texture_cache().atlas_occupancy_permille(),
+        )
     }
 
     // ===== Accessors =====
@@ -521,9 +531,24 @@ impl FramePainter {
     /// * `encoder` - Command encoder
     #[tracing::instrument(level = "trace", skip_all)]
     #[must_use = "errors must be propagated or handled"]
+    #[cfg(any(test, feature = "testing"))]
     pub(crate) fn render(
         &mut self,
         target: crate::frame::RenderTarget<'_>,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> crate::error::Result<()> {
+        self.render_with_load(target, wgpu::LoadOp::Load, encoder)
+    }
+
+    /// Renders all batched geometry to `target`, folding `initial_load` into
+    /// the first main-target render pass when the frame starts with ordinary
+    /// geometry.
+    #[tracing::instrument(level = "trace", skip_all)]
+    #[must_use = "errors must be propagated or handled"]
+    pub(crate) fn render_with_load(
+        &mut self,
+        target: crate::frame::RenderTarget<'_>,
+        initial_load: wgpu::LoadOp<wgpu::Color>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.current_segment.recording_result()?;
@@ -547,18 +572,13 @@ impl FramePainter {
             "Drawing commands"
         );
 
-        // Finalise the current segment and move the draw order into a local
-        // vec.  `mem::take` hands the record side's existing allocation
-        // straight to the replay side instead of copying it into a freshly
-        // allocated one, so the frame's items never get reallocated on the way
-        // out; `self.draw_order` is left empty for the next record pass.
         self.finish_current_segment();
         self.glyph_atlas.flush_uploads();
         let mut items: Vec<DrawItem> = std::mem::take(&mut self.draw_order);
 
         let result = self.replay.submit(
             &mut items,
-            &mut self.recycled_segments,
+            &mut self.batcher.pool,
             self.size,
             self.surface_format,
             &self.device,
@@ -568,19 +588,15 @@ impl FramePainter {
             &self.glyph_atlas,
             encoder,
             target,
+            initial_load,
         );
+        // Unmap active StagingBelt chunks before returning control to the submitter.
+        self.resources.buffer_pool_mut().finish_belt();
         // Restore the drained `draw_order` buffer so its capacity survives
         // across flushes and frames.
         items.clear();
         self.draw_order = items;
         result?;
-
-        // NOTE: texture-cache maintenance is intentionally NOT done here.
-        // `render` runs multiple times per frame, across each backdrop-filter flush
-        // plus the final flush, on the SAME cache.
-        // Resetting use-counters here would mis-classify textures used in an
-        // earlier pass as unused and evict / atlas-reset them mid-frame.
-        // `finish_frame` calls `end_frame_maintenance` exactly once per frame instead.
 
         Ok(())
     }
@@ -626,9 +642,20 @@ impl FramePainter {
     /// when `texture` violates the attachment contract, or any recording,
     /// resource-admission, or replay error.
     #[must_use = "errors must be propagated or handled"]
+    #[cfg(any(test, feature = "testing"))]
     pub fn render_to_texture(
         &mut self,
         texture: &wgpu::Texture,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> crate::error::Result<()> {
+        self.render_to_texture_with_load(texture, wgpu::LoadOp::Load, encoder)
+    }
+
+    #[must_use = "errors must be propagated or handled"]
+    pub(crate) fn render_to_texture_with_load(
+        &mut self,
+        texture: &wgpu::Texture,
+        initial_load: wgpu::LoadOp<wgpu::Color>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         let reason = if texture.dimension() != wgpu::TextureDimension::D2
@@ -656,8 +683,9 @@ impl FramePainter {
             mip_level_count: Some(1),
             ..Default::default()
         });
-        self.render(
+        self.render_with_load(
             crate::frame::RenderTarget::sampleable(&view, texture),
+            initial_load,
             encoder,
         )
     }
@@ -674,6 +702,7 @@ impl FramePainter {
         // Every encoded flush in this frame must retain distinct writable buffers
         // until the final submission. Resetting after a render aliases encoders.
         self.resources.buffer_pool_mut().reset();
+        self.state.recycle_frame_clips();
         // Close the glyph atlas' frame: slots this frame did not touch become
         // reclaimable. Must run here (the once-per-frame seam), not per
         // `render` pass: advancing mid-frame would let an earlier
@@ -802,22 +831,24 @@ impl FramePainter {
     ///
     /// Forwards to `DrawBatcher::finish_current_segment`.  Called explicitly
     /// by the flush path to finalize the last segment before GPU submission.
-    fn finish_current_segment(&mut self) {
-        if let Some(mut replacement) = self.recycled_segments.pop() {
-            replacement.clear_for_reuse(Arc::clone(&self.current_segment.budget));
-            let completed = std::mem::replace(&mut self.current_segment, replacement);
-            if !completed.is_empty() {
-                self.draw_order
-                    .push(DrawItem::Segment(completed.seal_boxed()));
-            } else if self.recycled_segments.len() < 4 {
-                self.recycled_segments.push(completed);
-            }
+    pub(super) fn take_current_segment(&mut self) -> Box<DrawSegment> {
+        let replacement = if let Some(mut recycled) = self.batcher.pool.segments.pop() {
+            recycled.clear_for_reuse(Arc::clone(&self.current_segment.budget));
+            recycled
         } else {
-            crate::record::batches::DrawBatcher::finish_current_segment(
-                &mut self.current_segment,
-                &mut self.draw_order,
-            );
-        }
+            Box::new(self.current_segment.empty_sibling())
+        };
+        std::mem::replace(&mut self.current_segment, replacement)
+    }
+
+    pub(super) fn park_empty_segment(&mut self, segment: Box<DrawSegment>) {
+        self.batcher.pool.park_segment(segment);
+    }
+
+    fn finish_current_segment(&mut self) {
+        self.batcher
+            .pool
+            .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
     }
 }
 
@@ -885,10 +916,9 @@ impl FramePainter {
             if self.glyph_atlas.retain(recording.glyph_keys()) {
                 let active_clip = self.state.active_clip();
                 if active_clip.kind[0] != 0 && !self.current_segment.clip_table.has_room_for(1) {
-                    crate::record::batches::DrawBatcher::finish_current_segment(
-                        &mut self.current_segment,
-                        &mut self.draw_order,
-                    );
+                    self.batcher
+                        .pool
+                        .finish_boxed_segment(&mut self.current_segment, &mut self.draw_order);
                 }
                 let chain = self.state.clip_chain();
                 self.current_segment.splice(
@@ -956,6 +986,19 @@ impl FramePainter {
     /// rastered first.
     pub(crate) fn settle_recording_cache(&mut self) {
         self.recording_cache.settle();
+    }
+
+    /// Take the count of fallback pipelines compiled since the previous frame.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(
+            unreachable_pub,
+            reason = "FramePainter is re-exported by flui_engine::testing"
+        )
+    )]
+    #[must_use]
+    pub fn take_pipeline_builds(&self) -> u32 {
+        self.pipelines.current().take_pipeline_builds()
     }
 
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).

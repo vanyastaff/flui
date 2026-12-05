@@ -135,8 +135,27 @@ impl DrawBatcher {
                     let top_left = state.apply_transform(Point::new(rect.left(), rect.top()));
                     let bottom_right =
                         state.apply_transform(Point::new(rect.right(), rect.bottom()));
-                    let device_rect =
-                        Rect::from_ltrb(top_left.x, top_left.y, bottom_right.x, bottom_right.y);
+                    let device_rect = if paint.anti_alias {
+                        Rect::from_ltrb(top_left.x, top_left.y, bottom_right.x, bottom_right.y)
+                    } else {
+                        let snapped =
+                            flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
+                                Point::new(
+                                    flui_foundation::geometry::DeviceF64::from_raw(top_left.x),
+                                    flui_foundation::geometry::DeviceF64::from_raw(top_left.y),
+                                ),
+                                Point::new(
+                                    flui_foundation::geometry::DeviceF64::from_raw(bottom_right.x),
+                                    flui_foundation::geometry::DeviceF64::from_raw(bottom_right.y),
+                                ),
+                            ));
+                        Rect::from_ltrb(
+                            snapped.left().get(),
+                            snapped.top().get(),
+                            snapped.right().get(),
+                            snapped.bottom().get(),
+                        )
+                    };
                     crate::record::instancing::RectInstance::rect(device_rect, color)
                 } else {
                     // Affine instanced path: rotated/skewed SrcOver rect.
@@ -211,7 +230,15 @@ impl DrawBatcher {
                 if variants::is_ssaa_eligible(mode, device_area as f32) {
                     // Vertices are already in device-pixel space (apply_transform was
                     // called above). Pass them directly to divert_path_to_ssaa.
-                    Self::divert_path_to_ssaa(segment, draw_order, state, vertices, &indices, mode);
+                    Self::divert_path_to_ssaa(
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices,
+                        &indices,
+                        mode,
+                    );
                 } else {
                     // Coverage-destructive modes or sub-threshold rects: tessellated path.
                     // Coverage-destructive: Clear/Src/SrcIn/DstIn/SrcOut/DstATop/Modulate
@@ -232,6 +259,7 @@ impl DrawBatcher {
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint);
                 Self::draw_shaded_tessellation(
+                    &mut self.scratch_positions,
                     segment,
                     draw_order,
                     state,
@@ -246,8 +274,8 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
+                    vertices.iter().copied(),
+                    indices,
                     PipelineKey::from_paint(paint),
                 );
             }
@@ -323,24 +351,24 @@ impl DrawBatcher {
                             * f64::from(state.area_scale());
                         let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
-                            // Bake current transform into vertices before divert.
-                            // `divert_path_to_ssaa` expects pre-transformed device-px coords.
-                            let transform = state.current_transform();
-                            let mut baked = vertices;
-                            for v in &mut baked {
-                                let p =
-                                    transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                                v.position = [p.x, p.y];
-                            }
-                            Self::divert_path_to_ssaa(
-                                segment, draw_order, state, baked, &indices, mode,
+                            Self::submit_transformed_and_divert_to_ssaa(
+                                &mut self.pool,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                mode,
                             );
                         } else {
-                            // Coverage-destructive or sub-threshold: tessellated path.
-                            // `submit_transformed_geometry` applies the CTM itself.
                             let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment, draw_order, state, vertices, &indices, key,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                key,
                             );
                         }
                     }
@@ -373,15 +401,38 @@ impl DrawBatcher {
                 radius_bottom_right as f32,
                 radius_bottom_left as f32,
             ];
-            let instance = if translation_only {
+            let mut instance = if translation_only {
                 let top_left =
                     state.apply_transform(Point::new(rrect.rect.left(), rrect.rect.top()));
-                let device_rect = Rect::from_xywh(
-                    top_left.x,
-                    top_left.y,
-                    rrect.rect.width(),
-                    rrect.rect.height(),
-                );
+                let device_rect = if paint.anti_alias {
+                    Rect::from_xywh(
+                        top_left.x,
+                        top_left.y,
+                        rrect.rect.width(),
+                        rrect.rect.height(),
+                    )
+                } else {
+                    let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
+                        Point::new(
+                            flui_foundation::geometry::DeviceF64::from_raw(top_left.x),
+                            flui_foundation::geometry::DeviceF64::from_raw(top_left.y),
+                        ),
+                        Point::new(
+                            flui_foundation::geometry::DeviceF64::from_raw(
+                                top_left.x + rrect.rect.width(),
+                            ),
+                            flui_foundation::geometry::DeviceF64::from_raw(
+                                top_left.y + rrect.rect.height(),
+                            ),
+                        ),
+                    ));
+                    Rect::from_ltrb(
+                        snapped.left().get(),
+                        snapped.top().get(),
+                        snapped.right().get(),
+                        snapped.bottom().get(),
+                    )
+                };
                 crate::record::instancing::RectInstance::rounded_rect_corners(
                     device_rect,
                     color,
@@ -397,6 +448,9 @@ impl DrawBatcher {
                 };
                 instance
             };
+            if !paint.anti_alias {
+                instance = instance.aliased();
+            }
             let clip_id = Self::intern_clip(segment, draw_order, state.active_clip());
             let instance = instance.with_clip_id(clip_id);
             let _ = segment.rect_batch.add(instance);
@@ -411,6 +465,7 @@ impl DrawBatcher {
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
                 Self::draw_shaded_tessellation(
+                    &mut self.scratch_positions,
                     segment,
                     draw_order,
                     state,
@@ -425,8 +480,8 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
+                    vertices.iter().copied(),
+                    indices,
                     PipelineKey::from_paint(paint),
                 );
             }
@@ -561,25 +616,28 @@ impl DrawBatcher {
                     .tessellate_circle(center, radius, &fill_paint)
                 {
                     Ok((vertices, indices)) => {
-                        // Circle local-space AABB: (2r)×(2r) = 4r²; area_scale converts to device px².
                         let local_area = (radius * 2.0) * (radius * 2.0);
                         let device_area = local_area * state.area_scale();
                         let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area);
                         if ssaa_eligible {
-                            let transform = state.current_transform();
-                            let mut baked = vertices;
-                            for v in &mut baked {
-                                let p =
-                                    transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                                v.position = [p.x, p.y];
-                            }
-                            Self::divert_path_to_ssaa(
-                                segment, draw_order, state, baked, &indices, mode,
+                            Self::submit_transformed_and_divert_to_ssaa(
+                                &mut self.pool,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                mode,
                             );
                         } else {
                             let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment, draw_order, state, vertices, &indices, key,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                key,
                             );
                         }
                     }
@@ -589,11 +647,11 @@ impl DrawBatcher {
                 }
             }
         } else {
-            // Stroked circle — tessellate (fallback).
             self.prime_tessellator_scale(state);
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_circle(center, radius, paint);
                 Self::draw_shaded_tessellation(
+                    &mut self.scratch_positions,
                     segment,
                     draw_order,
                     state,
@@ -610,8 +668,8 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
+                    vertices.iter().copied(),
+                    indices,
                     PipelineKey::from_paint(paint),
                 );
             }
@@ -659,7 +717,15 @@ impl DrawBatcher {
             let tessellated =
                 self.tessellator
                     .tessellate_ellipse(center, Point::new(rx, ry), paint);
-            Self::draw_shaded_tessellation(segment, draw_order, state, tessellated, paint, "oval");
+            Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
+                segment,
+                draw_order,
+                state,
+                tessellated,
+                paint,
+                "oval",
+            );
             return;
         }
 
@@ -721,26 +787,27 @@ impl DrawBatcher {
                 let device_area = rect.width() * rect.height() * f64::from(state.area_scale());
                 let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                 if ssaa_eligible {
-                    let transform = state.current_transform();
-                    let mut baked = vertices;
-                    for v in &mut baked {
-                        let p = transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                        v.position = [p.x, p.y];
-                    }
-                    Self::divert_path_to_ssaa(segment, draw_order, state, baked, &indices, mode);
+                    Self::submit_transformed_and_divert_to_ssaa(
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        mode,
+                    );
                 } else {
                     Self::submit_transformed_geometry(
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
+                        vertices.iter().copied(),
+                        indices,
                         PipelineKey::from_paint(&fill_paint),
                     );
                 }
             }
         } else {
-            // Stroked oval — tessellate (fallback), unchanged.
             let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
             self.prime_tessellator_scale(state);
             if let Ok((vertices, indices)) =
@@ -750,8 +817,8 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
+                    vertices.iter().copied(),
+                    indices,
                     PipelineKey::from_paint(paint),
                 );
             }
@@ -777,6 +844,7 @@ impl DrawBatcher {
         if Self::shades_with_gradient_pipeline(paint) {
             let tessellated = self.tessellator.tessellate_drrect(&outer, &inner, paint);
             Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
                 segment,
                 draw_order,
                 state,
@@ -788,30 +856,27 @@ impl DrawBatcher {
         }
         match self.tessellator.tessellate_drrect(&outer, &inner, paint) {
             Ok((vertices, indices)) => {
-                // drrect is a compound (outer minus inner) tessellated fill with no
-                // closed-form SDF, so, like arbitrary paths, SrcOver +
-                // tile-safe + advanced FILLS route to the SSAA tile for AA;
-                // coverage-destructive modes and strokes keep the coverage-correct
-                // tessellated (aliased) path. (Without this, a SrcOver ring/border —
-                // a common UI element — would render aliased.)
                 let mode = paint.blend_mode;
-                // `mode == BlendMode::SrcOver` prefix dropped: SrcOver is tile-safe by
-                // definition (`is_tile_safe_for_ssaa(SrcOver) == true`), so
-                // `is_ssaa_eligible` subsumes it.
                 let device_area = outer.width() * outer.height() * f64::from(state.area_scale());
                 if paint.style == PaintStyle::Fill
                     && variants::is_ssaa_eligible(mode, device_area as f32)
                 {
                     Self::submit_transformed_and_divert_to_ssaa(
-                        segment, draw_order, state, vertices, &indices, mode,
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        mode,
                     );
                 } else {
                     Self::submit_transformed_geometry(
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
+                        vertices.iter().copied(),
+                        indices,
                         PipelineKey::from_paint(paint),
                     );
                 }
@@ -872,7 +937,15 @@ impl DrawBatcher {
             let tessellated =
                 self.tessellator
                     .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint);
-            Self::draw_shaded_tessellation(segment, draw_order, state, tessellated, paint, "arc");
+            Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
+                segment,
+                draw_order,
+                state,
+                tessellated,
+                paint,
+                "arc",
+            );
             return;
         }
 
@@ -962,30 +1035,29 @@ impl DrawBatcher {
                     &fill_paint,
                 ) {
                     Ok((vertices, indices)) => {
-                        // Arc bounding area ≈ rect area (conservative upper bound).
                         let device_area =
                             rect.width() * rect.height() * f64::from(state.area_scale());
-                        // Only route to SSAA for non-SrcOver modes; SrcOver arcs that reach
-                        // this reflection-fallback branch are already tessellated — routing
-                        // them through SSAA again would be redundant. The `mode != SrcOver`
-                        // guard is load-bearing and must NOT be folded into is_ssaa_eligible.
                         let ssaa_eligible = mode != BlendMode::SrcOver
                             && variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
-                            let transform = state.current_transform();
-                            let mut baked = vertices;
-                            for v in &mut baked {
-                                let p =
-                                    transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                                v.position = [p.x, p.y];
-                            }
-                            Self::divert_path_to_ssaa(
-                                segment, draw_order, state, baked, &indices, mode,
+                            Self::submit_transformed_and_divert_to_ssaa(
+                                &mut self.pool,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                mode,
                             );
                         } else {
                             let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment, draw_order, state, vertices, &indices, key,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                key,
                             );
                         }
                     }
@@ -995,7 +1067,6 @@ impl DrawBatcher {
                 }
             }
         } else {
-            // Stroked arcs always tessellate (no instanced stroke pipeline).
             self.prime_tessellator_scale(state);
             match self
                 .tessellator
@@ -1006,8 +1077,8 @@ impl DrawBatcher {
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
+                        vertices.iter().copied(),
+                        indices,
                         PipelineKey::from_paint(paint),
                     );
                 }

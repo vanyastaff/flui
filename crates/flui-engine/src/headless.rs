@@ -332,33 +332,6 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
     })
 }
 
-/// Records a pass that clears `view` to the frame background into `encoder`,
-/// so the clear reaches the target with the frame it precedes, and a frame
-/// that is never submitted leaves the target as it was.
-pub(crate) fn record_background_clear(
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-    view: &wgpu::TextureView,
-) {
-    {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Slot Clear Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    }
-}
-
 /// Copies `texture` to a mappable buffer and de-pads the 256-byte-aligned
 /// rows into a tight `width * height * 4` RGBA8 buffer.
 ///
@@ -770,27 +743,6 @@ struct CaptureFrame<'a> {
 
 #[cfg(test)]
 impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
-    fn clear(
-        &mut self,
-        view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<()> {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Retained Capture Clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        Ok(())
-    }
-
     fn content(
         &mut self,
         _view: &wgpu::TextureView,
@@ -815,7 +767,13 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         if std::mem::take(self.fail_recorded) {
             return Err(Error::Timeout);
         }
-        self.painter.render_to_texture(texture, encoder)?;
+        let initial_load = if partial.is_none() {
+            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+        } else {
+            wgpu::LoadOp::Load
+        };
+        self.painter
+            .render_to_texture_with_load(texture, initial_load, encoder)?;
         Ok(recorded)
     }
 

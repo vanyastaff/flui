@@ -13,7 +13,6 @@ use crate::{
 };
 use flui_painting::paint::{BlendMode, CoverageClass};
 use std::sync::Arc;
-use wgpu::util::DeviceExt;
 
 /// Whether a tessellated draw with `mode` under anti-aliased coverage needs
 /// the portable compositor: `Plus` always, since no blend factor undoes its
@@ -145,6 +144,7 @@ fn mapping_binding(
     layout: &wgpu::BindGroupLayout,
     region: (u32, u32, u32, u32),
     viewport: (u32, u32),
+    resources: &mut GpuResources,
 ) -> wgpu::BindGroup {
     let data = [
         region.0 as f32,
@@ -156,18 +156,63 @@ fn mapping_binding(
         0.0,
         0.0,
     ];
-    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("Immutable primitive crop mapping"),
-        contents: bytemuck::cast_slice(&data),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
+    let slice = resources
+        .uniform_pool_mut()
+        .alloc(bytemuck::cast_slice(&data));
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("Primitive crop mapping"),
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: buffer.as_entire_binding(),
+            resource: slice.as_binding_resource(),
         }],
+    })
+}
+
+fn image_isolation_binding(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    clip_table: &crate::record::clip_table::ClipTable,
+    region: (u32, u32, u32, u32),
+    viewport: (u32, u32),
+    resources: &mut GpuResources,
+) -> wgpu::BindGroup {
+    let data = [
+        region.0 as f32,
+        region.1 as f32,
+        region.2 as f32,
+        region.3 as f32,
+        viewport.0 as f32,
+        viewport.1 as f32,
+        0.0,
+        0.0,
+    ];
+    let none_entry = crate::record::clip_table::GpuClipEntry::NONE;
+    let clip_bytes = if clip_table.is_unclipped_only() {
+        bytemuck::bytes_of(&none_entry)
+    } else {
+        clip_table.as_bytes()
+    };
+    let clip_slice = resources.uniform_pool_mut().alloc_padded(
+        clip_bytes,
+        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+    );
+    let mapping_slice = resources
+        .uniform_pool_mut()
+        .alloc_padded(bytemuck::cast_slice(&data), 32);
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Image isolation clip and crop mapping"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: clip_slice.as_binding_resource(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: mapping_slice.as_binding_resource(),
+            },
+        ],
     })
 }
 
@@ -225,6 +270,7 @@ impl GpuReplay {
         buffers: &[Option<wgpu::Buffer>; 8],
         gradient_mesh: Option<&GradientMesh>,
         stops: Option<&wgpu::BindGroup>,
+        clip_table_binding: &wgpu::BindGroup,
         viewport: (u32, u32),
         device: &Arc<wgpu::Device>,
         pipelines: &mut PipelineSet,
@@ -265,11 +311,15 @@ impl GpuReplay {
                     cpu_bytes: bytes.len(),
                     objects: 2,
                 })?;
-                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("Isolated image quad"),
-                    contents: bytes,
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
+                let buffer = resources
+                    .buffer_pool_mut()
+                    .acquire_vertex_buffer_with_belt(
+                        device,
+                        encoder.untallied(),
+                        "Isolated image quad",
+                        bytes,
+                    )
+                    .clone();
                 let texture_binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("Isolated image source"),
                     layout: &pipelines.texture_bind_group_layout,
@@ -291,7 +341,14 @@ impl GpuReplay {
                     .transpose()?;
                 let (mapping_layout, pipeline) =
                     pipelines.image_isolation(device, filter_binding.is_some());
-                let mapping = mapping_binding(device, mapping_layout, crop.region, viewport);
+                let mapping = image_isolation_binding(
+                    device,
+                    mapping_layout,
+                    &segment.clip_table,
+                    crop.region,
+                    viewport,
+                    resources,
+                );
                 {
                     let mut pass = isolation_pass(encoder, &scratch, &crop);
                     pass.set_pipeline(pipeline);
@@ -312,6 +369,7 @@ impl GpuReplay {
                 scratch.composite(
                     pipelines.portable_coverage(device),
                     device,
+                    resources,
                     encoder,
                     target,
                     *mode,
@@ -364,6 +422,7 @@ impl GpuReplay {
                     cache.isolation_bind_group_layout(),
                     region,
                     viewport,
+                    resources,
                 );
                 {
                     let mut pass = isolation_pass(encoder, &scratch, &crop);
@@ -382,6 +441,7 @@ impl GpuReplay {
                 scratch.composite(
                     pipelines.portable_coverage(device),
                     device,
+                    resources,
                     encoder,
                     target,
                     mode,
@@ -438,6 +498,7 @@ impl GpuReplay {
                 pass.set_pipeline(pipelines.gradients.get(kind, run.blend));
                 pass.set_bind_group(0, &self.viewport_bind_group, &[]);
                 pass.set_bind_group(1, stops, &[]);
+                pass.set_bind_group(2, clip_table_binding, &[]);
                 pass.set_vertex_buffer(1, buffer.slice(..));
                 let indices = self.bind_gradient_geometry(&mut pass, run, gradient_mesh);
                 pass.set_viewport(0.0, 0.0, viewport.0 as f32, viewport.1 as f32, 0.0, 1.0);
@@ -477,11 +538,13 @@ impl GpuReplay {
                 let scratch =
                     PreparedCoverage::prepare(device, resources, target, region, encoder)?;
                 pipelines.gradients.ensure_isolation(device, kind);
-                let mapping = mapping_binding(
+                let mapping = image_isolation_binding(
                     device,
                     pipelines.gradients.isolation_bind_group_layout(),
+                    &segment.clip_table,
                     region,
                     viewport,
+                    resources,
                 );
                 {
                     let mut pass = isolation_pass(encoder, &scratch, &crop);
@@ -496,6 +559,7 @@ impl GpuReplay {
                 scratch.composite(
                     pipelines.portable_coverage(device),
                     device,
+                    resources,
                     encoder,
                     target,
                     run.blend,

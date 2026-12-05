@@ -22,6 +22,7 @@ use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 pub(crate) struct GpuStateStack {
     saved: Vec<SavedState>,
     current_clip_chain: crate::record::clip_chain::ClipChain,
+    clip_pool: crate::record::clip_chain::ClipLinkPool,
     clip_groups: Vec<SavedState>,
 
     /// Current accumulated transform (CTM). Identity at frame start.
@@ -186,18 +187,34 @@ impl GpuStateStack {
         self.clip_opened = true;
         let affine = crate::record::clip_geometry::ValidatedAffine::try_new(self.current_transform)
             .map_err(crate::record::command_ir::RecordError::Geometry)?;
-        self.current_clip_chain = self
-            .current_clip_chain
-            .append(shape, affine, op, hard, budget)?;
+        self.current_clip_chain = self.current_clip_chain.append_pooled(
+            shape,
+            affine,
+            op,
+            hard,
+            budget,
+            &mut self.clip_pool,
+        )?;
         Ok(())
     }
 
-    /// Construct a pristine stack — identity transform, no scissor, no SDF
-    /// clips, all stacks empty. Equivalent to the post-`reset()` state.
+    pub(crate) fn recycle_frame_clips(&mut self) {
+        self.current_clip_chain = crate::record::clip_chain::ClipChain::default();
+        self.clip_groups.clear();
+        self.saved.clear();
+        self.clip_pool.recycle_frame();
+    }
+
+    pub(crate) fn clear_clip_pool(&mut self) {
+        self.clip_pool.clear();
+    }
+
+    /// Construct a pristine stack with identity transform, no scissor, and no SDF clips.
     pub(crate) fn new() -> Self {
         Self {
             saved: Vec::new(),
             current_clip_chain: crate::record::clip_chain::ClipChain::default(),
+            clip_pool: crate::record::clip_chain::ClipLinkPool::default(),
             clip_groups: Vec::new(),
             current_transform: glam::DMat4::IDENTITY,
             current_scissor: None,
@@ -582,16 +599,37 @@ impl GpuStateStack {
         )
     }
 
+    /// Device-space axis-aligned bounding box typed in [`geometry::DeviceF64`].
+    #[must_use]
+    pub(crate) fn device_bounds_typed(&self, rect: Rect<f64>) -> Rect<geometry::DeviceF64> {
+        let raw = self.device_bounds(rect);
+        Rect::from_min_max(
+            Point::new(
+                geometry::DeviceF64::from_raw(raw.left()),
+                geometry::DeviceF64::from_raw(raw.top()),
+            ),
+            Point::new(
+                geometry::DeviceF64::from_raw(raw.right()),
+                geometry::DeviceF64::from_raw(raw.bottom()),
+            ),
+        )
+    }
+
     /// The hard-edge scissor of [`Self::clip_rect`]: edges snapped under a
     /// translation plus a positive scale, the bounding box covered otherwise.
     fn scissor_of(&self, rect: Rect<f64>, _surface_size: (u32, u32)) -> (i64, i64, u32, u32) {
-        let device = self.device_bounds(rect);
+        let device = self.device_bounds_typed(rect);
         let aligned = if self.is_translate_scale() {
-            geometry::snap_edges(device)
+            geometry::snap_device_edges(device)
         } else {
-            geometry::cover(device)
+            geometry::cover_device(device)
         };
-        Self::recorded_scissor(aligned)
+        Self::recorded_scissor(Rect::from_ltrb(
+            aligned.left().get(),
+            aligned.top().get(),
+            aligned.right().get(),
+            aligned.bottom().get(),
+        ))
     }
 
     /// Intersect membership without clipping a foreground filter's input halo.
@@ -837,17 +875,6 @@ impl GpuStateStack {
         } else {
             ResolvedClip::NONE
         }
-    }
-
-    /// Apply the currently-active SDF clip to an instance.
-    ///
-    /// Delegates the selection to [`Self::active_clip`] so the instanced and
-    /// tessellated paths cannot disagree about which clip is in force.
-    pub(crate) fn apply_active_clip<I: crate::record::instancing::ClippableInstance>(
-        &self,
-        instance: I,
-    ) -> I {
-        instance.with_clip(self.active_clip())
     }
 }
 

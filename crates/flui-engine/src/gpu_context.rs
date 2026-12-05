@@ -256,9 +256,10 @@ pub struct GpuContext {
     /// When set, the next torn painter's drop panics.
     #[cfg(test)]
     panic_in_next_cleanup: bool,
-    /// What the last offscreen frame's walk and recording did.
-    #[cfg(test)]
+    /// Counters from the most recently rendered slot frame.
     slot_counters: crate::frame::protocol::RasterCounters,
+    /// Whether `slot_counters` holds an unread frame tally.
+    has_unread_counters: bool,
     /// How many of the next device rebuilds fail.
     #[cfg(test)]
     rebuilds_failing: u32,
@@ -423,8 +424,8 @@ impl GpuContext {
             panics_ahead: 0,
             #[cfg(test)]
             panic_in_next_cleanup: false,
-            #[cfg(test)]
             slot_counters: crate::frame::protocol::RasterCounters::default(),
+            has_unread_counters: false,
             #[cfg(test)]
             panic_in_next_setup: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -736,6 +737,13 @@ impl GpuContext {
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         if let Some(format) = format {
             self.warm_pipelines(format);
+            if self.blit.is_none() {
+                let cache = self.driver_cache().cloned();
+                self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+            }
+            if let Some(blit) = self.blit.as_mut() {
+                blit.warm_format(format);
+            }
         }
         Ok(())
     }
@@ -1036,12 +1044,14 @@ impl GpuContext {
                 let timed = timer
                     .as_mut()
                     .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
-                // The clear goes in the frame's own encoder, so a frame that
+                // The clear folds into the frame's own encoder, so a frame that
                 // fails or unwinds before its submission leaves the slot's
                 // committed image in place (ADR-0100).
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                crate::headless::record_background_clear(&mut encoder, &view);
-                painter.render_to_texture(&texture, &mut encoder)?;
+                painter.render_to_texture_with_load(
+                    &texture,
+                    wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
+                    &mut encoder,
+                )?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.end(encoder.untallied(), timed);
                 }
@@ -1055,7 +1065,18 @@ impl GpuContext {
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.submitted(timed);
                 }
-                Ok::<_, Error>(crate::frame::protocol::RasterCounters { gpu, ..counters })
+                let (evictions, bytes) = painter.take_recording_cache_counts();
+                let (glyph_occ, tex_occ) = painter.atlas_occupancies_permille();
+                let pipeline_builds = painter.take_pipeline_builds();
+                Ok::<_, Error>(crate::frame::protocol::RasterCounters {
+                    recording_cache_evictions: evictions,
+                    recording_cache_bytes: bytes,
+                    pipeline_builds,
+                    glyph_atlas_occupancy_permille: glyph_occ,
+                    texture_atlas_occupancy_permille: tex_occ,
+                    gpu,
+                    ..counters
+                })
             })();
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
@@ -1083,14 +1104,9 @@ impl GpuContext {
         if wrote && drawn.is_err() {
             self.flush_texture_writes();
         }
-        // A slot's frame reports no counters; a test reads them here.
         let counters = drawn?;
-        #[cfg(test)]
-        {
-            self.slot_counters = counters;
-        }
-        #[cfg(not(test))]
-        let _ = counters;
+        self.slot_counters = counters;
+        self.has_unread_counters = true;
         Ok(())
     }
 
@@ -1200,11 +1216,11 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    rendered
+                    rendered.map(|outcome| (outcome, Some(window.counters())))
                 }
-                WindowDraw::Immediate { font_reset } => {
-                    window.render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
-                }
+                WindowDraw::Immediate { font_reset } => window
+                    .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
+                    .map(|outcome| (outcome, None)),
             }
         });
         self.blit = Some(blit);
@@ -1222,10 +1238,15 @@ impl GpuContext {
         // closed by the frame protocol's cleanup.
         self.painter = Some(painter);
         // A presented frame submitted the texture writes made before it.
-        if wrote && !matches!(rendered, Ok(PresentOutcome::Presented)) {
+        if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
             self.flush_texture_writes();
         }
-        rendered
+        let (outcome, counters) = rendered?;
+        if let Some(counters) = counters {
+            self.slot_counters = counters;
+            self.has_unread_counters = true;
+        }
+        Ok(outcome)
     }
 
     /// Drop `painter`, whose frame unwound, and keep its pipelines for the
@@ -1693,6 +1714,14 @@ impl RasterBackend for GpuContext {
         }
     }
 
+    fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
+        if !visibility.is_shown()
+            && let Some((window, _)) = self.window_slot(slot)
+        {
+            window.release_retained_targets();
+        }
+    }
+
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         self.apply_slot_textures(slot, updates)
     }
@@ -1780,6 +1809,13 @@ impl RasterBackend for GpuContext {
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
         self.gpu_timers.get_mut(&slot)?.take()
+    }
+
+    fn take_last_counters(
+        &mut self,
+        _slot: SlotId,
+    ) -> Option<crate::frame::protocol::RasterCounters> {
+        std::mem::take(&mut self.has_unread_counters).then_some(self.slot_counters)
     }
 }
 

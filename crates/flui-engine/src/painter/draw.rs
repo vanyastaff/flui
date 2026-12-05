@@ -586,7 +586,7 @@ impl super::FramePainter {
         indices: &[u16],
         paint: &flui_painting::paint::Paint,
     ) {
-        crate::record::batches::DrawBatcher::draw_vertices(
+        self.batcher.draw_vertices(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
@@ -707,6 +707,7 @@ impl super::FramePainter {
         match result {
             Ok((lease, effective)) => crate::record::batches::DrawBatcher::draw_texture(
                 &mut self.current_segment,
+                &mut self.draw_order,
                 &self.state,
                 lease,
                 effective,

@@ -137,4 +137,70 @@ impl UniformPool {
         self.ring_cursor = 0;
         self.retired_rings.clear();
     }
+
+    /// Release retained uniform-ring capacity according to `level`.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        self.ring_cursor = 0;
+        self.retired_rings.clear();
+        self.retired_rings.shrink_to_fit();
+        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            if self.ring_capacity > INITIAL_RING_CAPACITY * 4 {
+                self.ring = None;
+                self.ring_capacity = 0;
+            }
+        } else {
+            self.ring = None;
+            self.ring_capacity = 0;
+        }
+    }
+
+    /// Capacity in bytes of the active uniform ring buffer.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn ring_capacity(&self) -> u64 {
+        self.ring_capacity
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+    use flui_foundation::memory::MemoryPressureLevel;
+
+    fn noop_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("noop adapter");
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("noop device");
+        (Arc::new(device), Arc::new(queue))
+    }
+
+    #[test]
+    fn reclaim_drops_oversized_and_critical_ring_buffers() {
+        let (device, queue) = noop_device_and_queue();
+        let mut pool = UniformPool::new(device, queue);
+        let payload = vec![0u8; 128 * 1024];
+        let _slice = pool.alloc(&payload);
+        assert!(pool.ring_capacity() >= 128 * 1024);
+
+        pool.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(pool.ring_capacity(), 0);
+
+        let _small = pool.alloc(&[1u8; 64]);
+        assert_eq!(pool.ring_capacity(), INITIAL_RING_CAPACITY);
+        pool.reclaim(MemoryPressureLevel::Moderate);
+        assert_eq!(pool.ring_capacity(), INITIAL_RING_CAPACITY);
+
+        pool.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(pool.ring_capacity(), 0);
+    }
 }

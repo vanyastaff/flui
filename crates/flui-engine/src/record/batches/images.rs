@@ -138,14 +138,12 @@ impl ImageQuad {
         uv: [f32; 4],
         original_image_uv: [f32; 4],
         tint: Color,
-        state: &GpuStateStack,
+        clip_id: u32,
     ) -> crate::record::instancing::TextureInstance {
-        state
-            .apply_active_clip(
-                crate::record::instancing::TextureInstance::with_uv(self.bounds, uv, tint)
-                    .with_quad(self.origin, self.x, self.y)
-                    .with_original_image_uv(original_image_uv),
-            )
+        crate::record::instancing::TextureInstance::with_uv(self.bounds, uv, tint)
+            .with_quad(self.origin, self.x, self.y)
+            .with_original_image_uv(original_image_uv)
+            .with_clip_id(clip_id)
             .with_linear_straight_source()
     }
 }
@@ -315,10 +313,11 @@ impl DrawBatcher {
             };
             // A single admitted quad has no unpublished prefix. Keep compatible
             // consecutive images in the current segment's texture batch.
+            let clip_id = Self::intern_clip(segment, order, state.active_clip());
             append_image(
                 segment,
                 key,
-                quad.instance(uv, atlas, tint, state),
+                quad.instance(uv, atlas, tint, clip_id),
                 state,
                 mode,
                 filter,
@@ -326,6 +325,7 @@ impl DrawBatcher {
             return;
         }
         let mut content = segment.empty_sibling();
+        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
         let mut bounds = None;
         if repeat == ImageRepeat::NoRepeat {
             let Some(quad) = ImageQuad::try_new(matrix, dst) else {
@@ -337,7 +337,7 @@ impl DrawBatcher {
             if !append_image(
                 &mut content,
                 key,
-                quad.instance(uv, atlas, tint, state),
+                quad.instance(uv, atlas, tint, content_clip_id),
                 state,
                 mode,
                 filter,
@@ -411,7 +411,7 @@ impl DrawBatcher {
                     if !append_image(
                         &mut content,
                         key.clone(),
-                        quad.instance(uv, atlas, tint, state),
+                        quad.instance(uv, atlas, tint, content_clip_id),
                         state,
                         mode,
                         filter,
@@ -562,6 +562,7 @@ impl DrawBatcher {
             dst.bottom(),
         ];
         let mut content = segment.empty_sibling();
+        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
         let mut bounds = None;
         for row in 0..3 {
             for col in 0..3 {
@@ -579,7 +580,7 @@ impl DrawBatcher {
                 if !append_image(
                     &mut content,
                     key.clone(),
-                    quad.instance(uv, atlas, tint, state),
+                    quad.instance(uv, atlas, tint, content_clip_id),
                     state,
                     mode,
                     None,
@@ -623,6 +624,7 @@ impl DrawBatcher {
                 }
             };
         let mut content = segment.empty_sibling();
+        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
         let mut bounds = None;
         for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
             let matrix = state.current_transform_matrix() * *transform;
@@ -642,7 +644,7 @@ impl DrawBatcher {
             if !append_image(
                 &mut content,
                 key.clone(),
-                quad.instance(uv, atlas, tint, state),
+                quad.instance(uv, atlas, tint, content_clip_id),
                 state,
                 mode,
                 None,
@@ -654,8 +656,13 @@ impl DrawBatcher {
         publish(segment, order, content, bounds, mode);
     }
     /// Record an already resolved allocation and effective sampling policy.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "borrows disjoint segment, draw_order, and state stack alongside resolved texture lease"
+    )]
     pub(crate) fn draw_texture(
         segment: &mut DrawSegment,
+        order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
         lease: crate::resources::external_textures::ExternalAllocationLease,
         sampling: crate::resources::external_textures::ExternalSampling,
@@ -683,14 +690,14 @@ impl DrawBatcher {
             segment.record_external_error(crate::error::ExternalTextureError::InvalidDestination);
             return;
         };
-        let instance = state.apply_active_clip(
-            crate::record::instancing::TextureInstance::with_uv_tint_f32(
-                quad.bounds,
-                src_uv.map(|v| v as f32),
-                tint,
-            )
-            .with_quad(quad.origin, quad.x, quad.y),
-        );
+        let clip_id = Self::intern_clip(segment, order, state.active_clip());
+        let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
+            quad.bounds,
+            src_uv.map(|v| v as f32),
+            tint,
+        )
+        .with_quad(quad.origin, quad.x, quad.y)
+        .with_clip_id(clip_id);
         let instance = match (lease.descriptor().alpha, sampling) {
             (crate::resources::external_textures::ExternalAlpha::Opaque, _) => {
                 instance.with_opaque_source()

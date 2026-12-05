@@ -702,7 +702,7 @@ fn every_canvas_clip_shape_refuses_difference_rather_than_inverting() {
 #[test]
 fn clip_layers_read_back_as_the_clip_contract_specifies() {
     #[cfg(feature = "testing")]
-    lazy_pipeline_admission_recovers();
+    clip_mask_admission_recovers();
     clip_failures_and_singular_membership_recover();
     grouped_clip_prefix_and_destructive_coverage();
     path_clip_fill_rules_and_implicit_close();
@@ -1535,7 +1535,7 @@ fn hard_clip_membership_scales_to_a_full_hd_frame() {
 // A private quota seam exercises failure before driver object creation; the
 // public painter intentionally does not expose device-domain limits.
 #[cfg(feature = "testing")]
-fn lazy_pipeline_admission_recovers() {
+fn clip_mask_admission_recovers() {
     use crate::device::domain::{DeviceDomain, PreparedCost, PreparedIrLimits};
     use crate::replay::clip_mask::{ClipMaskPipeline, MaskMapping, MaskNode};
     use crate::{Error, resources::GpuResources};
@@ -1551,14 +1551,13 @@ fn lazy_pipeline_admission_recovers() {
             Arc::clone(&queue),
             PreparedIrLimits {
                 cost: PreparedCost {
-                    objects: 7,
+                    objects: 6,
                     ..PreparedIrLimits::default().cost
                 },
                 ..Default::default()
             },
         );
-        let mut pipeline =
-            ClipMaskPipeline::new(crate::pipelines::PipelineDevice::uncached(&device));
+        let pipeline = ClipMaskPipeline::new(crate::pipelines::PipelineDevice::uncached(&device));
         let nodes = [MaskNode {
             bounds: [0.0, 0.0, 4.0, 4.0],
             radii_x: [1.0; 4],
@@ -1574,7 +1573,7 @@ fn lazy_pipeline_admission_recovers() {
             extent_counts: [4, 4, 0, 0],
             interior: [[0; 4]; 2],
         };
-        let prepare = |pipeline: &mut ClipMaskPipeline,
+        let prepare = |pipeline: &ClipMaskPipeline,
                        resources: &mut GpuResources,
                        encoder: &mut crate::frame::encoder::FrameEncoder| {
             pipeline.prepare(
@@ -1587,8 +1586,8 @@ fn lazy_pipeline_admission_recovers() {
                 usize::MAX,
             )
         };
-        // Leave room for the mask but not its first membership pipeline.
-        // Also exercise refusal of the mask allocation itself on the same owner.
+        // All three membership pipelines are pre-built AOT at construction, so
+        // mask preparation requires 6 prepared objects; competing occupancy rejects it.
         for occupied in [1, 2] {
             let blocker = domain
                 .reserve(PreparedCost {
@@ -1600,7 +1599,7 @@ fn lazy_pipeline_admission_recovers() {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
             assert!(
                 matches!(
-                    prepare(&mut pipeline, &mut resources, &mut encoder),
+                    prepare(&pipeline, &mut resources, &mut encoder),
                     Err(Error::PreparedResourceLimit { .. })
                 ),
                 "shape {shape} must reject preparation under competing occupancy {occupied}"
@@ -1610,10 +1609,10 @@ fn lazy_pipeline_admission_recovers() {
             drop(blocker);
         }
         // Recovery on the very same pipeline/domain must release failed work
-        // and leave a refused specialization available for first use.
+        // and prepare cleanly once the competing reservation drops.
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        let mask = prepare(&mut pipeline, &mut resources, &mut encoder)
+        let mask = prepare(&pipeline, &mut resources, &mut encoder)
             .expect("valid clip prepares after failed admission");
         let submission = queue.submit([encoder.finish()]);
         device
@@ -1624,20 +1623,13 @@ fn lazy_pipeline_admission_recovers() {
             .expect("recovered clip completes");
         drop(mask);
         drop(resources);
-        // A materialized pipeline requires no second creation charge.
-        let blocker = domain
-            .reserve(PreparedCost {
-                objects: 1,
-                ..Default::default()
-            })
-            .expect("competing allocation fits after completion");
+        // Repeat use fits within the exact same 6-object mask budget.
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        prepare(&mut pipeline, &mut resources, &mut encoder)
-            .expect("repeat use fits without another pipeline allocation");
+        prepare(&pipeline, &mut resources, &mut encoder)
+            .expect("repeat use fits within pre-built pipeline budget");
         drop(encoder);
         drop(resources);
-        drop(blocker);
     }
 }
 

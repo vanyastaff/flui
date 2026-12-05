@@ -1514,6 +1514,9 @@ fn a_frame_counts_the_chunks_it_records() {
             recording_cache_hits: 0,
             recording_cache_evictions: 0,
             recording_cache_bytes: 0,
+            pipeline_builds: counters.pipeline_builds,
+            glyph_atlas_occupancy_permille: counters.glyph_atlas_occupancy_permille,
+            texture_atlas_occupancy_permille: counters.texture_atlas_occupancy_permille,
             gpu: counters.gpu,
         },
         "a full frame walks the whole row, and keeps no chunk it drew once"
@@ -1545,6 +1548,9 @@ fn a_frame_counts_the_chunks_it_records() {
             recording_cache_hits: 0,
             recording_cache_evictions: 0,
             recording_cache_bytes: counters.recording_cache_bytes,
+            pipeline_builds: counters.pipeline_builds,
+            glyph_atlas_occupancy_permille: counters.glyph_atlas_occupancy_permille,
+            texture_atlas_occupancy_permille: counters.texture_atlas_occupancy_permille,
             gpu: counters.gpu,
         },
         "a partial frame over one box"
@@ -1563,11 +1569,11 @@ fn a_frame_counts_the_chunks_it_records() {
 
 /// A frame tallies what its encoding asks of the GPU (`GpuWork`). Four
 /// boxes of one colour are one instanced run: one pipeline, the viewport's
-/// and the run's bind groups, one draw. A direct frame adds its clear pass; a
-/// retained full frame also blits the target to the surface; a partial frame
-/// over one box clears inside the box within its one pass, and copies twice,
-/// seeding the target from the committed image and blitting it to the
-/// surface; a skipped frame asks nothing.
+/// and the run's bind groups, one draw. A direct frame folds its clear into
+/// that content pass; a retained full frame also blits the target to the
+/// surface; a partial frame over one box clears inside the box within its one
+/// pass, and copies twice, seeding the target from the committed image and
+/// blitting it to the surface; a skipped frame asks nothing.
 #[test]
 fn a_frame_counts_the_gpu_work_it_encodes() {
     use crate::frame::encoder::GpuWork;
@@ -1575,7 +1581,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         return;
     };
     let one_run = GpuWork {
-        render_passes: 2,
+        render_passes: 1,
         pipeline_binds: 1,
         bind_group_binds: 1,
         draws: 1,
@@ -2009,14 +2015,14 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
     assert_eq!(
         capture.counters().gpu,
         GpuWork {
-            render_passes: 2,
+            render_passes: 1,
             pipeline_binds: 2,
             bind_group_binds: 2,
             draws: 2,
             texture_copies: 0,
             clip_masks: 0,
         },
-        "a clear and one Early-Z content pass: all opaque row backgrounds in 1 draw + all labels in 1 draw"
+        "one Early-Z content pass with folded clear: all opaque row backgrounds in 1 draw + all labels in 1 draw"
     );
 }
 

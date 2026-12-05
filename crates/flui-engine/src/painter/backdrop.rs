@@ -70,10 +70,12 @@ impl FramePainter {
         }
         if !matches!(
             self.surface_format,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Bgra8Unorm
+                | wgpu::TextureFormat::Rgba16Float
         ) {
             return Err(Error::UnsupportedBackdropFilter {
-                reason: "a backdrop filter requires encoded SDR RGBA8/BGRA8 Unorm",
+                reason: "a backdrop filter requires RGBA8/BGRA8 Unorm or Rgba16Float",
             });
         }
         let effect = match filter {
@@ -452,8 +454,9 @@ impl GpuReplay {
                 .checked_mul(taps)
                 .ok_or(Error::PreparedResourceOverflow)?,
         )?;
+        let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
         let bytes = textures
-            .and_then(|texels| texels.checked_mul(4))
+            .and_then(|texels| texels.checked_mul(bpp))
             .and_then(|bytes| bytes.checked_add(64))
             .ok_or(Error::PreparedResourceOverflow)?;
         // Textures and views, the immutable uniforms, samplers, bindings and
@@ -646,9 +649,10 @@ impl BackdropSnapshots {
         {
             return Ok(self.captured[index].1.texture());
         }
+        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
         let bytes = (extent.0 as usize)
             .checked_mul(extent.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|pixels| pixels.checked_mul(bpp))
             .and_then(|bytes| bytes.checked_add(64))
             .ok_or(Error::PreparedResourceOverflow)?;
         resources.reserve_prepared(PreparedCost {

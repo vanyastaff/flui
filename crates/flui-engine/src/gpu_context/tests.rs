@@ -186,8 +186,8 @@ fn an_offscreen_frame_with_damage_off_records_every_chunk() {
     let gpu = context.slot_counters().gpu;
     assert_eq!(
         (gpu.render_passes, gpu.texture_copies),
-        (2, 0),
-        "a slot's frame is its clear and its content pass, and copies nothing: {gpu:?}"
+        (1, 0),
+        "a slot's frame folds its clear into its content pass, and copies nothing: {gpu:?}"
     );
     assert!(gpu.draws > 0 && gpu.pipeline_binds > 0, "{gpu:?}");
 }

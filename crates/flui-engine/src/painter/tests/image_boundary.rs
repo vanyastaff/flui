@@ -300,12 +300,7 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut FramePainter
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
-        READBACK_FORMAT,
-        (size, size),
-    );
+    let mut painter = super::new_test_painter(&device, &queue, READBACK_FORMAT, (size, size));
     let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     {
         let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -334,6 +329,7 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut FramePainter
         .submit_encoder(encoder)
         .expect("image submission completes");
     painter.finish_frame();
+    super::recycle_test_painter(&device, painter);
     crate::tests::support::readback_bytes(&device, &queue, &target, size, size)
 }
 fn image() -> Image {

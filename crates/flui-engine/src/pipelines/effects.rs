@@ -9,13 +9,20 @@
 //! All of them are specs over [`crate::pipelines::set::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
 
 use crate::pipelines::PipelineDevice;
-use crate::pipelines::set::{QuadPipelineSpec, create_unit_quad_pipeline};
-use crate::pipelines::variants::{CoverageShaderSources, select_coverage_blend};
+use crate::pipelines::set::{
+    QuadPipelineSpec, create_unit_quad_pipeline, create_unit_quad_pipeline_from_module,
+    create_unit_quad_pipeline_with_targets_from_module,
+};
+use crate::pipelines::variants::{
+    CoverageShaderSources, FIXED_FUNCTION_BLEND_MODES, select_coverage_blend,
+};
 
 /// Create bind group layout for gradient stops: the `rgba32float` texture
 /// `gradients/stops.wgsl` reads with `textureLoad`, which GLES 3.0 and WebGL2
@@ -40,29 +47,25 @@ pub(crate) fn create_gradient_bind_group_layout(device: &wgpu::Device) -> wgpu::
 ///
 /// Using the same `PipelineLayout` object ensures bind-group compatibility when
 /// switching pipelines within a render pass (a WebGPU requirement), which the
-/// per-blend-mode cache switches between constantly — hence
-/// [`GradientPipelines`] holding exactly one of these for its whole life.
+/// per-blend-mode cache switches between constantly.
 fn create_gradient_pipeline_layout(
     device: &wgpu::Device,
     viewport_bind_group_layout: &wgpu::BindGroupLayout,
     gradient_bind_group_layout: &wgpu::BindGroupLayout,
+    clip_table_bind_group_layout: &wgpu::BindGroupLayout,
 ) -> wgpu::PipelineLayout {
     device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("Shared Gradient Pipeline Layout"),
         bind_group_layouts: &[
             Some(viewport_bind_group_layout),
             Some(gradient_bind_group_layout),
+            Some(clip_table_bind_group_layout),
         ],
         immediate_size: 0,
     })
 }
 
 /// Which of the three instanced gradient shaders a draw uses.
-///
-/// They are separate modules with separate `VertexOutput` layouts, separate
-/// instance buffers, and — since the blend mode became part of the key —
-/// separate cache entries per mode. Naming the axis makes a pipeline lookup
-/// say which gradient it is asking about instead of which field it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum GradientKind {
     /// Colour interpolated along a line.
@@ -74,6 +77,8 @@ pub(crate) enum GradientKind {
 }
 
 impl GradientKind {
+    const ALL: [Self; 3] = [Self::Linear, Self::Radial, Self::Sweep];
+
     /// The folded, dual-source and isolation assemblies of this kind's shader.
     fn shader_sources(self) -> CoverageShaderSources {
         match self {
@@ -92,100 +97,189 @@ impl GradientKind {
         }
     }
 
-    /// The word this kind goes by in a GPU debug label.
-    fn label(self) -> &'static str {
+    /// Static pipeline label without heap formatting.
+    fn pipeline_label(self) -> &'static str {
         match self {
-            Self::Linear => "Linear",
-            Self::Radial => "Radial",
-            Self::Sweep => "Sweep",
+            Self::Linear => "Linear Gradient Pipeline",
+            Self::Radial => "Radial Gradient Pipeline",
+            Self::Sweep => "Sweep Gradient Pipeline",
         }
     }
 }
 
-/// The instanced gradient pipelines, one per (kind, blend mode) actually drawn.
-///
-/// Gradients are instanced rather than tessellated, so they never pass through
-/// `add_tessellated_with_key` and the blend funnel that keys the shape path's
-/// pipelines. Before this cache existed there were three gradient pipelines
-/// with a hard-coded `ALPHA_BLENDING` blend state, and a gradient paint's blend
-/// mode was accepted, carried, and dropped: every mode rendered as `SrcOver`.
-///
-/// The shape of the cache follows `PipelineVariants`, and the coverage decision is
-/// literally the same function ([`select_coverage_blend`]) — a gradient that
-/// honours `Clear` but folds coverage into the source alpha would feather its
-/// clip edge wrong, which is a subtler defect than the one this fixes.
-///
-/// Lazy rather than eager because the product is 3 kinds × 14 fixed-function
-/// modes and a frame draws a handful; the SSAA tile composite cache next door
-/// is built the same way for the same reason.
+struct CompiledGradientShaders {
+    folded: wgpu::ShaderModule,
+    second_source: Option<wgpu::ShaderModule>,
+    isolation: Option<wgpu::ShaderModule>,
+}
+
+fn create_clip_and_isolation_bind_group_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Gradient isolation clip and mapping layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(
+                        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+                    ),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(32),
+                },
+                count: None,
+            },
+        ],
+    })
+}
+
+/// Pre-compiled instanced gradient pipelines across all 3 kinds and 14 Porter-Duff modes.
 pub(crate) struct GradientPipelines {
-    /// Shared by every gradient pipeline, so switching between them inside one
-    /// render pass keeps the bind groups valid (a WebGPU requirement — see
-    /// [`create_gradient_pipeline_layout`]).
     layout: wgpu::PipelineLayout,
-
-    /// Format of the render target these pipelines were built for.
     surface_format: wgpu::TextureFormat,
-
-    /// Whether the device can compile the second-source assembly at all.
-    ///
-    /// `false` selects portable source/coverage isolation for destination-sensitive
-    /// primitives instead of the optional dual-source fast path.
-    second_source_available: bool,
-
-    /// One pipeline per (kind, mode) encountered, created on first use.
+    shaders: [CompiledGradientShaders; 3],
     cache: FxHashMap<(GradientKind, BlendMode), wgpu::RenderPipeline>,
     isolation_cache: FxHashMap<GradientKind, wgpu::RenderPipeline>,
     isolation_layout: Option<wgpu::PipelineLayout>,
     isolation_bind_group_layout: Option<wgpu::BindGroupLayout>,
     isolation_viewport_layout: wgpu::BindGroupLayout,
     isolation_stops_layout: wgpu::BindGroupLayout,
-    /// The driver's pipeline cache every gradient pipeline is created through.
     driver_cache: Option<wgpu::PipelineCache>,
+    mid_frame_builds: AtomicU32,
 }
 
 impl GradientPipelines {
-    /// Build the shared layout; the pipelines themselves wait for a draw.
+    /// Compile each gradient shader module once and pre-build all blend and isolation variants.
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         viewport_bind_group_layout: &wgpu::BindGroupLayout,
         gradient_bind_group_layout: &wgpu::BindGroupLayout,
+        clip_table_bind_group_layout: &wgpu::BindGroupLayout,
     ) -> Self {
         let device = gpu.device();
-        Self {
-            layout: create_gradient_pipeline_layout(
+        let second_source_available = device
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING);
+        let can_isolate =
+            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
                 device,
-                viewport_bind_group_layout,
-                gradient_bind_group_layout,
-            ),
+                surface_format,
+            )
+            .is_ok();
+
+        let compile_kind = |kind: GradientKind| {
+            let sources = kind.shader_sources();
+            let folded = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(kind.pipeline_label()),
+                source: wgpu::ShaderSource::Wgsl(sources.folded.into()),
+            });
+            let second_source = second_source_available.then(|| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(kind.pipeline_label()),
+                    source: wgpu::ShaderSource::Wgsl(sources.second_source.into()),
+                })
+            });
+            let isolation = can_isolate.then(|| {
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Gradient isolation shader"),
+                    source: wgpu::ShaderSource::Wgsl(sources.isolation.into()),
+                })
+            });
+            CompiledGradientShaders {
+                folded,
+                second_source,
+                isolation,
+            }
+        };
+
+        let shaders = GradientKind::ALL.map(compile_kind);
+        let layout = create_gradient_pipeline_layout(
+            device,
+            viewport_bind_group_layout,
+            gradient_bind_group_layout,
+            clip_table_bind_group_layout,
+        );
+        let (isolation_bind_group_layout, isolation_layout) = if can_isolate {
+            let bgl = create_clip_and_isolation_bind_group_layout(device);
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Gradient isolation layout"),
+                bind_group_layouts: &[
+                    Some(viewport_bind_group_layout),
+                    Some(gradient_bind_group_layout),
+                    Some(&bgl),
+                ],
+                immediate_size: 0,
+            });
+            (Some(bgl), Some(pl))
+        } else {
+            (None, None)
+        };
+
+        let mut pipelines = Self {
+            layout,
             surface_format,
-            second_source_available: device
-                .features()
-                .contains(wgpu::Features::DUAL_SOURCE_BLENDING),
-            cache: FxHashMap::default(),
-            isolation_cache: FxHashMap::default(),
-            isolation_layout: None,
-            isolation_bind_group_layout: None,
+            shaders,
+            cache: FxHashMap::with_capacity_and_hasher(48, rustc_hash::FxBuildHasher),
+            isolation_cache: FxHashMap::with_capacity_and_hasher(4, rustc_hash::FxBuildHasher),
+            isolation_layout,
+            isolation_bind_group_layout,
             isolation_viewport_layout: viewport_bind_group_layout.clone(),
             isolation_stops_layout: gradient_bind_group_layout.clone(),
             driver_cache: gpu.owned_cache(),
+            mid_frame_builds: AtomicU32::new(0),
+        };
+
+        let targets = crate::pipelines::variants::isolation_targets(surface_format);
+
+        for kind in GradientKind::ALL {
+            for mode in FIXED_FUNCTION_BLEND_MODES {
+                let p = pipelines.create(device, kind, mode);
+                pipelines.cache.insert((kind, mode), p);
+            }
+            if let Some(iso_layout) = pipelines.isolation_layout.as_ref()
+                && let Some(iso_shader) = pipelines.shaders_for(kind).isolation.as_ref()
+            {
+                let iso = create_unit_quad_pipeline_with_targets_from_module(
+                    PipelineDevice::new(device, pipelines.driver_cache.as_ref()),
+                    iso_layout,
+                    iso_shader,
+                    "Gradient isolation pipeline",
+                    kind.instance_layout(),
+                    &[],
+                    &targets,
+                    "vs_isolation",
+                );
+                pipelines.isolation_cache.insert(kind, iso);
+            }
+        }
+
+        pipelines
+    }
+
+    fn shaders_for(&self, kind: GradientKind) -> &CompiledGradientShaders {
+        match kind {
+            GradientKind::Linear => &self.shaders[0],
+            GradientKind::Radial => &self.shaders[1],
+            GradientKind::Sweep => &self.shaders[2],
         }
     }
 
-    /// Ensure the pipeline for `(kind, mode)` exists, creating it on first use.
-    ///
-    /// Split from [`Self::get`] so a caller can take the `&mut self` creation
-    /// borrow and the `&self` lookup borrow at different statements — the
-    /// render pass that draws the gradients holds `&PipelineSet` for the whole
-    /// of its life. Same split, same reason, as `ensure_ssaa_tile_composite`.
-    ///
-    /// # Panics (debug)
-    ///
-    /// Debug-panics on an advanced (dst-read) mode. Those cannot be expressed
-    /// as a fixed-function blend at all; `dispatch_shader` diverts them
-    /// into `DrawItem::AdvancedShape` for `flush_advanced_layer` before a
-    /// gradient run is ever recorded, so one arriving here is a routing error.
+    pub(crate) fn take_mid_frame_builds(&self) -> u32 {
+        self.mid_frame_builds.swap(0, Ordering::Relaxed)
+    }
+
+    /// Ensure the pipeline for `(kind, mode)` exists.
     pub(crate) fn ensure(&mut self, device: &wgpu::Device, kind: GradientKind, mode: BlendMode) {
         debug_assert!(
             !mode.is_advanced(),
@@ -197,13 +291,10 @@ impl GradientPipelines {
         }
         let pipeline = self.create(device, kind, mode);
         self.cache.insert((kind, mode), pipeline);
+        self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The pipeline for `(kind, mode)`.
-    ///
-    /// # Panics
-    ///
-    /// Panics if [`Self::ensure`] was not called for the same pair first.
     pub(crate) fn get(&self, kind: GradientKind, mode: BlendMode) -> &wgpu::RenderPipeline {
         self.cache.get(&(kind, mode)).unwrap_or_else(|| {
             panic!(
@@ -224,37 +315,49 @@ impl GradientPipelines {
             return;
         }
         if self.isolation_layout.is_none() {
-            let mapping = crate::pipelines::variants::create_isolation_bind_group_layout(device);
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let bgl = create_clip_and_isolation_bind_group_layout(device);
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Gradient isolation layout"),
                 bind_group_layouts: &[
                     Some(&self.isolation_viewport_layout),
                     Some(&self.isolation_stops_layout),
-                    Some(&mapping),
+                    Some(&bgl),
                 ],
                 immediate_size: 0,
             });
-            self.isolation_bind_group_layout = Some(mapping);
-            self.isolation_layout = Some(layout);
+            self.isolation_bind_group_layout = Some(bgl);
+            self.isolation_layout = Some(pl);
+        }
+        let idx = match kind {
+            GradientKind::Linear => 0,
+            GradientKind::Radial => 1,
+            GradientKind::Sweep => 2,
+        };
+        if self.shaders[idx].isolation.is_none() {
+            self.shaders[idx].isolation =
+                Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Gradient isolation shader"),
+                    source: wgpu::ShaderSource::Wgsl(kind.shader_sources().isolation.into()),
+                }));
         }
         let targets = crate::pipelines::variants::isolation_targets(self.surface_format);
-        let pipeline = crate::pipelines::set::create_unit_quad_pipeline_with_targets(
+        let pipeline = create_unit_quad_pipeline_with_targets_from_module(
             PipelineDevice::new(device, self.driver_cache.as_ref()),
             self.isolation_layout
                 .as_ref()
                 .expect("BUG: isolation layout created above"),
-            &QuadPipelineSpec {
-                shader_label: "Gradient isolation shader",
-                pipeline_label: "Gradient isolation pipeline",
-                shader_source: kind.shader_sources().isolation,
-                instance_layout: kind.instance_layout(),
-                blend: wgpu::BlendState::REPLACE,
-                constants: &[],
-            },
+            self.shaders_for(kind)
+                .isolation
+                .as_ref()
+                .expect("BUG: isolation shader created above"),
+            "Gradient isolation pipeline",
+            kind.instance_layout(),
+            &[],
             &targets,
             "vs_isolation",
         );
         self.isolation_cache.insert(kind, pipeline);
+        self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
     }
 
     pub(crate) fn isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
@@ -269,26 +372,18 @@ impl GradientPipelines {
         kind: GradientKind,
         mode: BlendMode,
     ) -> wgpu::RenderPipeline {
-        let sources = kind.shader_sources();
-        let selection = select_coverage_blend(
-            mode,
-            sources.folded,
-            self.second_source_available
-                .then_some(sources.second_source),
-        );
-        let kind_label = kind.label();
-        create_unit_quad_pipeline(
+        let compiled = self.shaders_for(kind);
+        let selection =
+            select_coverage_blend(mode, &compiled.folded, compiled.second_source.as_ref());
+        create_unit_quad_pipeline_from_module(
             PipelineDevice::new(device, self.driver_cache.as_ref()),
             self.surface_format,
             &self.layout,
-            &QuadPipelineSpec {
-                shader_label: &format!("{kind_label} Gradient Shader ({mode:?})"),
-                pipeline_label: &format!("{kind_label} Gradient Pipeline ({mode:?})"),
-                shader_source: selection.shader,
-                instance_layout: kind.instance_layout(),
-                blend: selection.blend_state,
-                constants: &selection.constants,
-            },
+            selection.shader,
+            kind.pipeline_label(),
+            kind.instance_layout(),
+            selection.blend_state,
+            selection.constants,
         )
     }
 }

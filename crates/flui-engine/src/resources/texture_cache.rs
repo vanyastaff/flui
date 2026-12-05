@@ -187,14 +187,13 @@ pub(crate) struct TextureCache {
     /// the frame boundary by [`Self::end_frame_maintenance`] to decide whether
     /// to reclaim the atlas; cleared once the atlas is reset.
     atlas_full: bool,
+    /// Incremented whenever textures or the shared atlas are evicted or reset,
+    /// allowing `GpuReplay` to cache `wgpu::BindGroup`s across steady frames.
+    bind_group_epoch: u64,
 }
 
 impl TextureCache {
     /// Create a new texture cache
-    ///
-    /// # Arguments
-    /// * `device` - WGPU device for creating textures (Arc for safe sharing)
-    /// * `queue` - WGPU queue for uploading texture data (Arc for safe sharing)
     pub(crate) fn new(device: Arc<Device>, queue: Arc<Queue>) -> Self {
         Self {
             textures: FxHashMap::default(),
@@ -205,7 +204,13 @@ impl TextureCache {
             max_memory_bytes: 100 * 1024 * 1024, // 100 MB default
             atlas: None,
             atlas_full: false,
+            bind_group_epoch: 0,
         }
+    }
+
+    #[inline]
+    pub(crate) fn bind_group_epoch(&self) -> u64 {
+        self.bind_group_epoch
     }
 
     /// The shared atlas in `slot`, created on first use. Takes the fields, not
@@ -292,7 +297,7 @@ impl TextureCache {
                         // NOTE: wgpu::Texture is not Clone, so we create a fresh
                         // view each time.  All atlas entries share the same
                         // underlying GPU allocation — the view is lightweight.
-                        let atlas_view = atlas.create_view();
+                        let atlas_view = atlas.shared_view();
 
                         let cached_texture =
                             CachedTexture::new_atlas(atlas_view, width, height, uv_rect);
@@ -415,6 +420,9 @@ impl TextureCache {
             }
         }
 
+        if evicted > 0 {
+            self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
+        }
         evicted
     }
 
@@ -441,6 +449,7 @@ impl TextureCache {
     /// on the next frame. Call between frames, after the last submit:
     /// submitted GPU work keeps the textures it reads alive.
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
+        self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
         if level == MemoryPressureLevel::Moderate {
             self.textures
                 .retain(|_, texture| texture.is_atlas_entry() || texture.drawn_last_frame);
@@ -492,6 +501,7 @@ impl TextureCache {
             atlas.reset();
         }
         self.atlas_full = false;
+        self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
         true
     }
 
@@ -510,6 +520,14 @@ impl TextureCache {
             evicted,
             atlas_reset,
         }
+    }
+
+    /// Occupancy of the shared image atlas in permille (`0..=1000`).
+    #[must_use]
+    pub(crate) fn atlas_occupancy_permille(&self) -> u16 {
+        self.atlas
+            .as_ref()
+            .map_or(0, super::atlas::TextureAtlas::occupancy_permille)
     }
 
     // ===== Asset Integration =====

@@ -12,11 +12,32 @@
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::CoverageClass;
 use flui_painting::{paint::BlendMode, paint::Paint};
 use wgpu::RenderPipeline;
+
+/// Every fixed-function Porter-Duff [`BlendMode`] pre-warmed at pipeline set
+/// construction so no frame compiles a blend variant at runtime.
+pub(crate) const FIXED_FUNCTION_BLEND_MODES: [BlendMode; 14] = [
+    BlendMode::Clear,
+    BlendMode::Src,
+    BlendMode::Dst,
+    BlendMode::SrcOver,
+    BlendMode::DstOver,
+    BlendMode::SrcIn,
+    BlendMode::DstIn,
+    BlendMode::SrcOut,
+    BlendMode::DstOut,
+    BlendMode::SrcATop,
+    BlendMode::DstATop,
+    BlendMode::Xor,
+    BlendMode::Plus,
+    BlendMode::Modulate,
+];
 
 /// Pipeline key identifying a specific pipeline variant
 ///
@@ -409,25 +430,19 @@ pub(crate) struct CoverageShaderSources {
 /// cache compiled up front, or the `&'static str` source a lazily-built
 /// pipeline still has to compile — because the DECISION is the same for both
 /// and only the representation differs.
+const DESTINATION_ALPHA_SCALE_ZERO: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_OVERRIDE, 0.0)];
+const DESTINATION_ALPHA_SCALE_ONE: &[(&str, f64)] = &[(DESTINATION_ALPHA_SCALE_OVERRIDE, 1.0)];
+
 pub(crate) struct CoverageBlendSelection<S> {
     /// The assembly to build the pipeline from.
     pub(crate) shader: S,
     /// The blend state that assembly's output is valid for.
     pub(crate) blend_state: wgpu::BlendState,
     /// Pipeline-override constants the assembly reads, empty for the folded one.
-    pub(crate) constants: Vec<(&'static str, f64)>,
+    pub(crate) constants: &'static [(&'static str, f64)],
 }
 
 /// Pick the assembly, blend state, and constants for `mode`.
-///
-/// Passing `second_source` as an `Option` rather than a `bool` is what makes
-/// the three parts inseparable: there is no way to select the second-source
-/// blend state on a device that has no second-source assembly to pair it with,
-/// because the value the caller would return is not there to return.
-///
-/// `None` for `second_source` therefore means the folded assembly and the
-/// UNCORRECTED factors — the documented fallback of ADR-0057, not a silent
-/// downgrade.
 pub(crate) fn select_coverage_blend<S>(
     mode: BlendMode,
     folded: S,
@@ -437,15 +452,16 @@ pub(crate) fn select_coverage_blend<S>(
         Some((destination_alpha_scale, shader)) => CoverageBlendSelection {
             shader,
             blend_state: coverage_blend_state_for(mode),
-            constants: vec![(
-                DESTINATION_ALPHA_SCALE_OVERRIDE,
-                f64::from(destination_alpha_scale),
-            )],
+            constants: if destination_alpha_scale == 0.0 {
+                DESTINATION_ALPHA_SCALE_ZERO
+            } else {
+                DESTINATION_ALPHA_SCALE_ONE
+            },
         },
         None => CoverageBlendSelection {
             shader: folded,
             blend_state: blend_state_for(mode),
-            constants: Vec::new(),
+            constants: &[],
         },
     }
 }
@@ -490,6 +506,9 @@ pub(crate) struct PipelineVariants {
 
     /// The driver's pipeline cache every pipeline here is created through.
     driver_cache: Option<wgpu::PipelineCache>,
+
+    /// Count of fallback pipelines compiled after [`Self::new`] completed.
+    mid_frame_builds: AtomicU32,
 }
 
 impl PipelineVariants {
@@ -542,10 +561,22 @@ impl PipelineVariants {
                 }],
             });
 
-        Self {
-            cache: FxHashMap::default(),
-            isolation_cache: FxHashMap::default(),
-            isolation_shader: None,
+        let can_isolate =
+            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
+                device, format,
+            )
+            .is_ok();
+        let isolation_shader = can_isolate.then(|| {
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Shape isolation shader"),
+                source: wgpu::ShaderSource::Wgsl(shader_sources.isolation.into()),
+            })
+        });
+
+        let mut variants = Self {
+            cache: FxHashMap::with_capacity_and_hasher(16, rustc_hash::FxBuildHasher),
+            isolation_cache: FxHashMap::with_capacity_and_hasher(2, rustc_hash::FxBuildHasher),
+            isolation_shader,
             isolation_source: shader_sources.isolation,
             isolation_bind_group_layout: create_isolation_bind_group_layout(device),
             shader,
@@ -554,7 +585,24 @@ impl PipelineVariants {
             viewport_bind_group_layout,
             clip_bind_group_layout,
             driver_cache: gpu.owned_cache(),
+            mid_frame_builds: AtomicU32::new(0),
+        };
+
+        // Pre-warm every 1x tessellated shape variant so frames never compile shaders.
+        let opaque_key = PipelineKey::opaque();
+        let opaque_pipeline = variants.create_pipeline(device, opaque_key);
+        variants.cache.insert(opaque_key, opaque_pipeline);
+        for mode in FIXED_FUNCTION_BLEND_MODES {
+            let key = PipelineKey::with_blend(mode);
+            let pipeline = variants.create_pipeline(device, key);
+            variants.cache.insert(key, pipeline);
         }
+        if can_isolate {
+            let iso = variants.create_pipeline_inner(device, opaque_key, true);
+            variants.isolation_cache.insert(1, iso);
+        }
+
+        variants
     }
 
     /// Get or create a pipeline for the given key
@@ -585,9 +633,14 @@ impl PipelineVariants {
         if !self.cache.contains_key(&key) {
             let pipeline = self.create_pipeline(device, key);
             self.cache.insert(key, pipeline);
+            self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
         }
         // Safety: just inserted above on miss path.
         &self.cache[&key]
+    }
+
+    pub(crate) fn take_mid_frame_builds(&self) -> u32 {
+        self.mid_frame_builds.swap(0, Ordering::Relaxed)
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -605,6 +658,7 @@ impl PipelineVariants {
         if !self.isolation_cache.contains_key(&key.msaa_samples()) {
             let pipeline = self.create_pipeline_inner(device, key, true);
             self.isolation_cache.insert(key.msaa_samples(), pipeline);
+            self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -658,13 +712,17 @@ impl PipelineVariants {
         // not exist, ordered replay isolates fractional coverage before this
         // native pipeline is selected; folded factors remain exact for binary
         // coverage. Fractional Plus is isolated on either device.
-        let (shader, blend_state, constants) = if isolation {
+        let (shader, blend_state, constants): (
+            &wgpu::ShaderModule,
+            Option<wgpu::BlendState>,
+            &[(&'static str, f64)],
+        ) = if isolation {
             (
                 self.isolation_shader
                     .as_ref()
                     .expect("BUG: isolation shader ensured before pipeline"),
                 None,
-                Vec::new(),
+                &[],
             )
         } else if key.is_alpha_blended() {
             let selection = select_coverage_blend(
@@ -679,7 +737,7 @@ impl PipelineVariants {
             )
         } else {
             // Opaque - no blending (faster!)
-            (&self.shader, None, Vec::new())
+            (&self.shader, None, &[])
         };
 
         let targets = if isolation {
@@ -710,7 +768,7 @@ impl PipelineVariants {
                 entry_point: Some("fs_main"),
                 targets: &targets,
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
+                    constants,
                     ..Default::default()
                 },
             }),

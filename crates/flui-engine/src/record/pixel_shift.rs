@@ -209,21 +209,16 @@ impl Shift for ShadowInstance {
 
 impl Shift for LinearGradientInstance {
     fn shifted(mut self, by: PixelShift) -> Self {
-        // `with_transform` keeps bounds and the gradient line local and puts
-        // the device placement in the translation.
         let Self {
             bounds: _,
             linear_parameter: _,
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            _pad: _,
             transform: _,
             transform_translate,
-            padding: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -240,14 +235,11 @@ impl Shift for RadialGradientInstance {
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            _pad: _,
             transform: _,
             transform_translate,
             focal: _,
-            padding2: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -263,13 +255,10 @@ impl Shift for SweepGradientInstance {
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            _pad: _,
             transform: _,
             transform_translate,
-            padding: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -295,17 +284,12 @@ impl Shift for GlyphInstance {
 
 impl Shift for TextureInstance {
     fn shifted(mut self, by: PixelShift) -> Self {
-        // The origin is a device position; the axes and texel coordinates
-        // are not.
         let Self {
             origin_and_x,
             src_uv: _,
             tint: _,
             axis_y: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_and_mode: _,
             original_image_uv: _,
         } = &mut self;
         by.apply(origin_and_x);

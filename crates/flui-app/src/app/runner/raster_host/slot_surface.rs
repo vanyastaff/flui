@@ -93,6 +93,19 @@ impl RasterHost {
         // no longer holds, draws nothing whatever the window's visibility.
         if let Err(error) = placed.sender.send(command) {
             tracing::warn!(%error, "raster host: a visibility change was refused");
+            return;
+        }
+        // When every attached window is hidden, trim idle GPU pools at once
+        // instead of holding peak VRAM until an OS memory-pressure notice.
+        if !visibility.is_shown()
+            && placed
+                .slots
+                .values()
+                .all(|entry| !entry.visibility.is_shown())
+        {
+            let _trimmed = placed.sender.send(RasterCommand::Trim(
+                flui_foundation::memory::MemoryPressureLevel::Moderate,
+            ));
         }
     }
 

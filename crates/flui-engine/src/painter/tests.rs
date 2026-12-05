@@ -10,9 +10,47 @@ mod image_boundary;
 mod solid_shader;
 mod vertex_alpha;
 
+static SHARED_TEST_DEVICE: std::sync::OnceLock<(Arc<wgpu::Device>, Arc<wgpu::Queue>)> =
+    std::sync::OnceLock::new();
+static SHARED_TEST_PIPELINES: parking_lot::Mutex<Vec<crate::pipelines::set::PipelineLibrary>> =
+    parking_lot::Mutex::new(Vec::new());
+
 /// Headless GPU device + queue for painter tests.
 fn test_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
-    crate::tests::support::test_device_and_queue("Painter Test Device")
+    let (device, queue) = SHARED_TEST_DEVICE
+        .get_or_init(|| crate::tests::support::test_device_and_queue("Painter Test Device"));
+    (Arc::clone(device), Arc::clone(queue))
+}
+
+fn new_test_painter(
+    device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
+    format: wgpu::TextureFormat,
+    size: (u32, u32),
+) -> FramePainter {
+    let (shared_device, _) = test_device_and_queue();
+    if Arc::ptr_eq(device, &shared_device) {
+        let mut library = SHARED_TEST_PIPELINES.lock().pop().or_else(|| {
+            Some(crate::pipelines::set::PipelineLibrary::new(
+                crate::pipelines::PipelineDevice::uncached(device),
+                format,
+            ))
+        });
+        let domain =
+            crate::device::domain::DeviceDomain::new(Arc::clone(device), Arc::clone(queue));
+        let mut painter = FramePainter::with_pipelines(domain, &mut library, size);
+        painter.retarget(format);
+        painter
+    } else {
+        FramePainter::with_shared_device(Arc::clone(device), Arc::clone(queue), format, size)
+    }
+}
+
+fn recycle_test_painter(device: &Arc<wgpu::Device>, painter: FramePainter) {
+    let (shared_device, _) = test_device_and_queue();
+    if Arc::ptr_eq(device, &shared_device) {
+        SHARED_TEST_PIPELINES.lock().push(painter.into_pipelines());
+    }
 }
 
 #[test]
@@ -512,12 +550,7 @@ fn render_to_rgba(
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
 
-    let mut painter = FramePainter::with_shared_device(
-        Arc::clone(device),
-        Arc::clone(queue),
-        READBACK_FORMAT,
-        (size, size),
-    );
+    let mut painter = new_test_painter(device, queue, READBACK_FORMAT, (size, size));
 
     let mut encoder = crate::frame::encoder::FrameEncoder::new(device, None);
     {
@@ -548,6 +581,7 @@ fn render_to_rgba(
         .submit_encoder(encoder)
         .expect("managed painter submission");
     painter.finish_frame();
+    recycle_test_painter(device, painter);
 
     crate::tests::support::readback_bytes(device, queue, &target, size, size)
 }

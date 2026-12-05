@@ -132,15 +132,32 @@ impl GpuReplay {
             uv,
             [tint[0] * o, tint[1] * o, tint[2] * o, o],
         );
-        if chain.is_unclipped()
+        let single_clip_binding = if chain.is_unclipped()
             && let Some(clip) = clip
+            && clip.legacy.kind[0] != 0
         {
-            use crate::record::instancing::ClippableInstance as _;
-            instance = instance.with_clip(clip.legacy);
-        }
+            let mut table = crate::record::clip_table::ClipTable::default();
+            let clip_id = table.intern(clip.legacy).unwrap_or(0);
+            instance = instance.with_clip_id(clip_id);
+            let slice = resources.uniform_pool_mut().alloc_padded(
+                table.as_bytes(),
+                crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+            );
+            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("Group Composite Clip Table Bind Group"),
+                layout: &pipelines.clip_table_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: slice.as_binding_resource(),
+                }],
+            }))
+        } else {
+            None
+        };
         let _ = self.texture_batch.add(instance);
-        self.flush_texture_batch_premultiplied_with_mode(
+        self.flush_texture_batch_premultiplied_with_mode_and_clip(
             mode,
+            single_clip_binding.as_ref(),
             device,
             queue,
             pipelines,

@@ -152,11 +152,13 @@ compile_error!(
 pub use ::wgpu;
 
 mod blit;
+pub mod coords;
 pub mod device;
 mod error;
 pub mod executor;
 mod filters;
 mod frame;
+mod graph;
 mod layers;
 mod painter;
 mod pipelines;
@@ -210,10 +212,11 @@ pub mod prelude {
         DeviceHealth, DeviceProbe, DeviceRetryStats, GpuBackend, GpuDevice, GpuInit,
     };
     pub use crate::executor::{
-        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, PainterEpoch, PresentOutcome,
-        RasterBackend, RasterCommand, RasterExecutor, RasterPlacement, RasterSendError,
-        RasterSender, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotSize, SlotStatus,
-        SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
+        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, GpuWork, PainterEpoch,
+        PresentOutcome, RasterBackend, RasterCommand, RasterCounters, RasterExecutor,
+        RasterPlacement, RasterSendError, RasterSender, SendOutcome, SlotChange, SlotConfig,
+        SlotId, SlotPhase, SlotSize, SlotStatus, SlotSurface, SlotTarget, SlotVisibility,
+        StepOutcome,
     };
     pub use crate::surface::{
         FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory, SurfaceState,

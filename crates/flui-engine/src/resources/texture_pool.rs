@@ -14,7 +14,12 @@
 
 use std::sync::{Arc, Weak};
 
+use flui_foundation::memory::MemoryPressureLevel;
 use parking_lot::Mutex;
+
+/// Maximum idle GPU memory retained by [`TexturePool`] before older attachments
+/// are evicted (64 MiB).
+pub(crate) const DEFAULT_IDLE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Texture descriptor key for matching pooled textures
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -139,6 +144,10 @@ struct TexturePoolInner {
     total_allocated: usize,
     /// Maximum number of idle textures to keep in the pool
     max_pool_size: usize,
+    /// Maximum byte footprint of idle textures kept in `available`
+    max_idle_bytes: usize,
+    /// Total memory used by idle textures currently in `available` (bytes)
+    idle_memory_bytes: usize,
     /// Total memory used by all allocated textures (bytes)
     total_memory_bytes: usize,
 }
@@ -150,6 +159,8 @@ impl std::fmt::Debug for TexturePoolInner {
             .field("available_count", &self.available.len())
             .field("total_allocated", &self.total_allocated)
             .field("max_pool_size", &self.max_pool_size)
+            .field("max_idle_bytes", &self.max_idle_bytes)
+            .field("idle_memory_bytes", &self.idle_memory_bytes)
             .field("total_memory_bytes", &self.total_memory_bytes)
             .finish()
     }
@@ -161,6 +172,8 @@ impl TexturePoolInner {
             available: Vec::new(),
             total_allocated: 0,
             max_pool_size,
+            max_idle_bytes: DEFAULT_IDLE_BUDGET_BYTES,
+            idle_memory_bytes: 0,
             total_memory_bytes: 0,
         }
     }
@@ -169,35 +182,54 @@ impl TexturePoolInner {
     fn take_matching(&mut self, desc: &TextureDesc) -> Option<GpuTexture> {
         if let Some(idx) = self.available.iter().position(|t| t.desc == *desc) {
             tracing::trace!("Texture pool hit: {:?}", desc);
-            Some(self.available.remove(idx))
+            let tex = self.available.remove(idx);
+            self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(tex.desc.size_bytes());
+            Some(tex)
         } else {
             None
         }
     }
 
+    fn drop_retired(&mut self, retired: GpuTexture) {
+        let bytes = retired.desc.size_bytes();
+        drop(retired);
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
+        self.total_allocated = self.total_allocated.saturating_sub(1);
+        self.total_memory_bytes = self.total_memory_bytes.saturating_sub(bytes);
+    }
+
     /// Return a texture to the pool for future reuse
     fn return_texture(&mut self, gpu_tex: GpuTexture) {
-        if self.max_pool_size > 0 {
-            if self.available.len() == self.max_pool_size {
+        let incoming_bytes = gpu_tex.desc.size_bytes();
+        if self.max_pool_size > 0 && incoming_bytes <= self.max_idle_bytes {
+            while (!self.available.is_empty())
+                && (self.available.len() >= self.max_pool_size
+                    || self.idle_memory_bytes.saturating_add(incoming_bytes) > self.max_idle_bytes)
+            {
                 // The front is the least recently returned idle allocation.
                 // Admit the new descriptor so a resized working set can warm
                 // up instead of allocating forever behind obsolete textures.
                 let retired = self.available.remove(0);
-                self.total_allocated = self.total_allocated.saturating_sub(1);
-                self.total_memory_bytes = self
-                    .total_memory_bytes
-                    .saturating_sub(retired.desc.size_bytes());
+                self.drop_retired(retired);
             }
             tracing::trace!("Texture returned to pool: {:?}", gpu_tex.desc);
+            self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(incoming_bytes);
             self.available.push(gpu_tex);
         } else {
-            // Pool full — discard the texture (GPU resource dropped)
+            // Pool full or texture exceeds idle byte cap: discard GPU resource.
             self.total_allocated = self.total_allocated.saturating_sub(1);
-            self.total_memory_bytes = self
-                .total_memory_bytes
-                .saturating_sub(gpu_tex.desc.size_bytes());
-            tracing::trace!("Texture pool full, discarding: {:?}", gpu_tex.desc);
-            // gpu_tex is dropped here, releasing the GPU resource
+            self.total_memory_bytes = self.total_memory_bytes.saturating_sub(incoming_bytes);
+            tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
+        }
+    }
+
+    fn trim_to_bytes(&mut self, target_bytes: usize) {
+        while !self.available.is_empty() && self.idle_memory_bytes > target_bytes {
+            let retired = self.available.remove(0);
+            self.drop_retired(retired);
+        }
+        if target_bytes == 0 {
+            self.available.shrink_to_fit();
         }
     }
 }
@@ -321,5 +353,72 @@ impl TexturePool {
             view,
             desc: *desc,
         }
+    }
+
+    /// Evict idle offscreen textures according to `level`.
+    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
+        self.drain_returns();
+        if level == MemoryPressureLevel::Moderate {
+            self.inventory
+                .trim_to_bytes(self.inventory.max_idle_bytes / 4);
+        } else {
+            self.inventory.trim_to_bytes(0);
+            self.return_queue.lock().shrink_to_fit();
+        }
+    }
+
+    /// Idle GPU bytes currently retained by the pool.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn idle_bytes(&mut self) -> usize {
+        self.drain_returns();
+        self.inventory.idle_memory_bytes
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    fn noop_device() -> Arc<wgpu::Device> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("noop adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("noop device");
+        Arc::new(device)
+    }
+
+    #[test]
+    fn idle_budget_caps_retained_bytes_and_reclaim_releases_memory() {
+        let device = noop_device();
+        let mut pool = TexturePool::with_capacity(device, 32);
+        // Each 2048x2048 RGBA8 texture is 16 MiB; 5 textures = 80 MiB > 64 MiB idle cap.
+        let mut held = Vec::new();
+        for _ in 0..5 {
+            held.push(pool.acquire(2048, 2048, wgpu::TextureFormat::Rgba8Unorm));
+        }
+        drop(held);
+        assert!(
+            pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES,
+            "idle bytes {} exceeded budget {}",
+            pool.idle_bytes(),
+            DEFAULT_IDLE_BUDGET_BYTES
+        );
+        assert_eq!(pool.idle_bytes(), 4 * 2048 * 2048 * 4);
+
+        pool.reclaim(MemoryPressureLevel::Moderate);
+        assert!(pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES / 4);
+
+        pool.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(pool.idle_bytes(), 0);
     }
 }

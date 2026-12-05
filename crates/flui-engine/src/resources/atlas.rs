@@ -119,6 +119,9 @@ pub(crate) struct TextureAtlas {
     /// GPU texture
     texture: Texture,
 
+    /// Shared default view covering the entire atlas texture
+    view: wgpu::TextureView,
+
     /// Atlas width
     width: u32,
 
@@ -166,8 +169,11 @@ impl TextureAtlas {
             view_formats: &[],
         });
 
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+
         Self {
             texture,
+            view,
             width,
             height,
             current_shelf_y: 0,
@@ -396,9 +402,8 @@ impl TextureAtlas {
     /// render pipeline so that all atlas-backed images can be drawn in a
     /// single instanced draw call.
     #[must_use]
-    pub(crate) fn create_view(&self) -> wgpu::TextureView {
-        self.texture
-            .create_view(&wgpu::TextureViewDescriptor::default())
+    pub(crate) fn shared_view(&self) -> wgpu::TextureView {
+        self.view.clone()
     }
 
     /// Get atlas dimensions
@@ -418,5 +423,20 @@ impl TextureAtlas {
 
         let total_pixels = self.width * self.height;
         used_pixels as f32 / total_pixels as f32
+    }
+
+    /// Calculate atlas occupancy in permille (`0..=1000`).
+    #[must_use]
+    pub(crate) fn occupancy_permille(&self) -> u16 {
+        let total_pixels = u64::from(self.width) * u64::from(self.height);
+        if total_pixels == 0 {
+            return 0;
+        }
+        let mut used_pixels = 0u64;
+        for entry in self.entries.values() {
+            used_pixels = used_pixels
+                .saturating_add(u64::from(entry.rect.width) * u64::from(entry.rect.height));
+        }
+        u16::try_from((used_pixels.saturating_mul(1000) / total_pixels).min(1000)).unwrap_or(1000)
     }
 }

@@ -18,9 +18,13 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         wgpu,
     };
     use flui_foundation::TextDirection;
-    use flui_foundation::geometry::{Offset, Point, Rect};
+    use flui_foundation::geometry::{Offset, Point, RRect, Radius, Rect};
     use flui_painting::parley_text::ParagraphSpec;
-    use flui_painting::{FontCollection, TextContext, paint::Paint, paint::Shader, styling::Color};
+    use flui_painting::{
+        FontCollection, TextContext,
+        paint::{Clip, Paint, Path, Shader},
+        styling::Color,
+    };
 
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
@@ -92,19 +96,44 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         Offset::new(800.0, 600.0),
         vec![Color::RED, Color::GREEN, Color::BLUE],
     ));
+    let stroke_rect_paint = Paint::stroke(Color::rgb(220, 180, 60), 2.0);
+    let mut star_path = Path::new();
+    star_path.move_to(Point::new(400.0, 120.0));
+    star_path.line_to(Point::new(440.0, 220.0));
+    star_path.line_to(Point::new(350.0, 160.0));
+    star_path.line_to(Point::new(450.0, 160.0));
+    star_path.line_to(Point::new(360.0, 220.0));
+    star_path.close();
+    let path_fill_paint = Paint::fill(Color::rgba(90, 200, 250, 220));
+    let clip_box = RRect::from_rect_and_radius(
+        Rect::from_xywh(16.0, 16.0, 768.0, 568.0),
+        Radius::circular(16.0),
+    );
+
+    // Clear startup counters if any before warming.
+    let _ = painter.take_pipeline_builds();
 
     let record_once = |painter: &mut FramePainter| {
+        painter.save();
+        painter.clip_rrect(clip_box, Clip::AntiAlias);
+        painter.clip_rect(Rect::from_xywh(8.0, 8.0, 784.0, 584.0), Clip::HardEdge);
         for i in 0_u32..50 {
             let col = f64::from(i % 10);
             let row = f64::from(i / 10);
             let rect = Rect::from_xywh(col * 80.0, row * 100.0, 70.0, 90.0);
             painter.draw_rect(rect, &Paint::fill(Color::rgb(40, 80, 120)));
         }
+        painter.draw_rect(
+            Rect::from_xywh(24.0, 24.0, 200.0, 120.0),
+            &stroke_rect_paint,
+        );
+        painter.draw_path(&star_path, &path_fill_paint);
         painter.draw_rect(Rect::from_xywh(0.0, 500.0, 800.0, 100.0), &gradient_paint);
         painter.draw_paragraph(&label, Point::new(10.0, 480.0), Color::WHITE);
+        painter.restore();
     };
 
-    // Warm up 2 frames so all arenas, pools, and glyph atlas slots are populated.
+    // Warm up 2 frames so all arenas, clip pools, path cache, StagingBelt, and glyph atlas settle.
     for _ in 0..2 {
         painter.begin_frame().expect("warmup begin");
         record_once(&mut painter);
@@ -116,14 +145,15 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         painter.finish_frame();
     }
+    let _ = painter.take_pipeline_builds();
 
-    // Measure ONLY the recording path of a warm frame.
+    // Measure ONLY the recording + tessellation + clip-chain path of a warm frame.
     painter.begin_frame().expect("measured begin");
     let before = HeapCounts::now();
     record_once(&mut painter);
     let spent = HeapCounts::now().since(before);
     eprintln!(
-        "warm frame recording (50 rects + gradient + text): {} allocations, {} bytes",
+        "warm frame recording (50 clipped rects + tessellated stroke + path + gradient + text): {} allocations, {} bytes",
         spent.allocations, spent.allocated_bytes
     );
     assert_eq!(
@@ -136,6 +166,11 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     painter
         .render_to_view(&view, &mut enc)
         .expect("measured encode");
+    assert_eq!(
+        painter.take_pipeline_builds(),
+        0,
+        "warm frame replay must compile 0 pipelines mid-frame"
+    );
     queue.submit([enc.finish()]);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();

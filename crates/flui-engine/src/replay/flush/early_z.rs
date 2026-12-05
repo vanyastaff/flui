@@ -299,9 +299,9 @@ impl super::GpuReplay {
         let rect_buffer = (!self.z_opaque_rects.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Opaque Rects",
                     bytemuck::cast_slice(&self.z_opaque_rects),
                 )
@@ -310,9 +310,9 @@ impl super::GpuReplay {
         let rounded_buffer = (!self.z_rounded_rects.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Rounded Rects",
                     bytemuck::cast_slice(&self.z_rounded_rects),
                 )
@@ -321,9 +321,9 @@ impl super::GpuReplay {
         let circle_buffer = (!self.z_circles.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Circles",
                     bytemuck::cast_slice(&self.z_circles),
                 )
@@ -332,9 +332,9 @@ impl super::GpuReplay {
         let glyph_buffer = (!self.z_glyphs.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Glyphs",
                     bytemuck::cast_slice(&self.z_glyphs),
                 )
@@ -343,9 +343,9 @@ impl super::GpuReplay {
         let linear_buffer = (!self.z_linear_gradients.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Linear Gradients",
                     bytemuck::cast_slice(&self.z_linear_gradients),
                 )

@@ -48,6 +48,7 @@ use flui_foundation::{
 };
 use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot};
 
+pub use crate::frame::{encoder::GpuWork, protocol::RasterCounters};
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
@@ -533,7 +534,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let extra = state.hold_failure(failure);
             let frame = state.frame.take();
             if let Some(frame) = frame.as_ref() {
-                state.settle(frame, FrameStatus::Failed);
+                state.settle(frame, FrameStatus::Failed, None);
             }
             drop(state);
             (frame, extra)
@@ -986,6 +987,15 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 slot.owe_full(RESET);
             }
             slot.visibility = visibility;
+            if !died() {
+                let mut caught = FirstPanic::new();
+                if caught
+                    .contain(|| backend.set_visibility(slot.id, visibility))
+                    .is_none()
+                {
+                    hold_panic(&slot.inbox, caught, first);
+                }
+            }
         }
         if let Some(latency) = latency
             && !died()
@@ -1103,8 +1113,8 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // A call before the render that the executor died during (a resize or a
         // texture upload that wedged) does not reach the window the owner gave
         // up: the frame settles failed, in its slot's order (ADR-0305 §9).
-        let (verdict, render_failure, surface_loss, render_report) = if died() {
-            (FrameStatus::Failed, None, SurfaceLoss::Kept, None)
+        let (verdict, render_failure, surface_loss, render_report, counters) = if died() {
+            (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
         } else {
             render(backend, slot, &frame)
         };
@@ -1154,7 +1164,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // Held before the settlement, which carries the mark of every
             // panic held since the slot's last one.
             let extra = failure.and_then(|failure| state.hold_failure(failure));
-            state.settle(&frame, verdict);
+            state.settle(&frame, verdict, counters);
             extra
         };
         retire(Some(frame), extra, first);
@@ -1234,11 +1244,12 @@ fn render<B: RasterBackend>(
     Option<SlotFailure>,
     SurfaceLoss,
     Option<Report>,
+    Option<RasterCounters>,
 ) {
     let stamped = frame.stamp.surface_generation;
     if !slot.visibility.is_shown() {
         slot.owe_full(RESET);
-        return (FrameStatus::NotShown, None, SurfaceLoss::Kept, None);
+        return (FrameStatus::NotShown, None, SurfaceLoss::Kept, None, None);
     }
     if stamped == SurfaceGeneration::ZERO || stamped != slot.applied {
         slot.owe_full(FullReason::SurfaceChanged);
@@ -1252,11 +1263,21 @@ fn render<B: RasterBackend>(
             None,
             SurfaceLoss::Kept,
             Some(report),
+            None,
         );
     }
     let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
     let mut caught = FirstPanic::new();
-    let rendered = caught.contain(|| backend.render(slot.id, frame.stamp, &frame.scene, damage));
+    let rendered = caught.contain(|| {
+        let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage)?;
+        let counters = matches!(
+            outcome,
+            PresentOutcome::Presented | PresentOutcome::NoDamage
+        )
+        .then(|| backend.take_last_counters(slot.id))
+        .flatten();
+        Ok::<_, Error>((outcome, counters))
+    });
     let Some(rendered) = rendered else {
         slot.owe_full(RESET);
         let payload = caught
@@ -1267,17 +1288,30 @@ fn render<B: RasterBackend>(
             Some(SlotFailure::Panicked(payload)),
             SurfaceLoss::Kept,
             None,
+            None,
         );
     };
     match rendered {
-        Ok(PresentOutcome::Presented) => {
+        Ok((PresentOutcome::Presented, counters)) => {
             slot.full_redraw = None;
-            (FrameStatus::Presented, None, SurfaceLoss::Kept, None)
+            (
+                FrameStatus::Presented,
+                None,
+                SurfaceLoss::Kept,
+                None,
+                counters,
+            )
         }
-        Ok(PresentOutcome::NoDamage) => (FrameStatus::NoPresent, None, SurfaceLoss::Kept, None),
-        Ok(PresentOutcome::NotShown) => {
+        Ok((PresentOutcome::NoDamage, counters)) => (
+            FrameStatus::NoPresent,
+            None,
+            SurfaceLoss::Kept,
+            None,
+            counters,
+        ),
+        Ok((PresentOutcome::NotShown, _)) => {
             slot.owe_full(RESET);
-            (FrameStatus::NotShown, None, SurfaceLoss::Kept, None)
+            (FrameStatus::NotShown, None, SurfaceLoss::Kept, None, None)
         }
         Err(error) => {
             slot.owe_full(RESET);
@@ -1287,7 +1321,7 @@ fn render<B: RasterBackend>(
                 error,
                 verdict,
             };
-            (verdict, None, surface_loss, Some(report))
+            (verdict, None, surface_loss, Some(report), None)
         }
     }
 }
@@ -1443,7 +1477,7 @@ fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
         state.phase = SlotPhase::Detached;
         let frame = state.frame.take();
         if let Some(frame) = frame.as_ref() {
-            state.settle(frame, FrameStatus::Failed);
+            state.settle(frame, FrameStatus::Failed, None);
         }
         state.in_flight = 0;
         frame

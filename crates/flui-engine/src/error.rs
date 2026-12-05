@@ -19,8 +19,8 @@
 //! wgpu shader and pipeline creation is **infallible at runtime** in this
 //! engine: a shader/pipeline that compiled once will keep compiling for the
 //! lifetime of the process, and validation failures surface through wgpu's
-//! `on_uncaptured_error` host-level handler (which logs and aborts) rather
-//! than a `Result` the engine propagates. There is therefore no typed
+//! `on_uncaptured_error` host-level handler (which logs via `tracing::error!`)
+//! rather than a `Result` the engine propagates. There is therefore no typed
 //! shader/pipeline error variant to wrap. The engine reads no files, so it has no
 //! I/O variant either; GPU-side init failures use
 //! [`Error::SurfaceCreation`] / [`Error::DeviceCreation`] /
