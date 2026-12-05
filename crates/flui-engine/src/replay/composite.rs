@@ -79,7 +79,7 @@ impl GpuReplay {
             context,
             chain,
             false,
-            super::clip::MaskFootprint::of_scissor(None, viewport_size, self.attachment_origin),
+            super::clip::MaskFootprint::from_scissor(None, viewport_size, self.attachment_origin),
             viewport_size,
             device,
             pipelines,

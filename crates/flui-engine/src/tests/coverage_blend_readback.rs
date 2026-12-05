@@ -52,8 +52,8 @@ use crate::{
     headless::HeadlessRenderer,
     tests::blend_oracle::{
         CLIP_HEIGHT, CLIP_LEFT, CLIP_RADIUS, CLIP_TOP, CLIP_WIDTH, EdgeSamples, FRINGE_COVERAGE,
-        SIDE, as_bytes, assert_pixel, coverage_correct as coverage_correct_for,
-        coverage_folded as coverage_folded_for, premultiplied, sample_the_clip_edge,
+        SIDE, assert_pixel, coverage_correct as coverage_correct_for,
+        coverage_folded as coverage_folded_for, premultiplied, sample_the_clip_edge, to_rgba8,
     },
 };
 
@@ -139,8 +139,8 @@ fn assert_partial_coverage_feathers(
     let feathered_fringe = coverage_correct(mode, FRINGE_COVERAGE);
     let folded_fringe = coverage_folded(mode, FRINGE_COVERAGE);
     assert_ne!(
-        as_bytes(feathered_fringe),
-        as_bytes(folded_fringe),
+        to_rgba8(feathered_fringe),
+        to_rgba8(folded_fringe),
         "{mode:?}: the corrected and folded predictions agree at coverage \
          {FRINGE_COVERAGE}, so this scene cannot tell them apart — pick a source \
          colour, destination, or coverage that separates them before trusting a \
@@ -230,7 +230,7 @@ fn modes_that_cannot_absorb_coverage_feather_their_partially_covered_edge(
 ///
 /// The assertion is that the two devices agree pixel-for-pixel, rather than a
 /// predicted value, because `DstOut` is tile-safe and therefore renders through
-/// the SSAA tile path (`pipelines::variants::ssaa_eligible_for`), whose 2× supersampled
+/// the SSAA tile path (`pipelines::variants::is_ssaa_eligible`), whose 2× supersampled
 /// edge reports a different coverage for the same column than the tessellated
 /// path does. Predicting that number would pin this test to the SSAA sample
 /// grid; agreeing across devices pins what actually matters — that nothing in
@@ -250,8 +250,8 @@ fn dst_out_renders_the_same_with_and_without_a_second_blend_source(
     // Premise: the sampled column really is a partially covered one. Between
     // the untouched destination and the mode at full strength, and equal to
     // neither — otherwise the equality below would hold trivially.
-    let untouched = as_bytes(premultiplied(DESTINATION, 1.0));
-    let at_full_coverage = as_bytes(coverage_correct(BlendMode::DstOut, 1.0));
+    let untouched = to_rgba8(premultiplied(DESTINATION, 1.0));
+    let at_full_coverage = to_rgba8(coverage_correct(BlendMode::DstOut, 1.0));
     let fringe = feathered_samples.partially_covered;
     assert!(
         (at_full_coverage[0]..untouched[0]).contains(&fringe[0]),

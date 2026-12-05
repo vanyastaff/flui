@@ -25,7 +25,7 @@ use flui_painting::{
 use crate::{
     headless::HeadlessRenderer,
     pipelines::effects::GradientKind,
-    tests::blend_oracle::{PORTER_DUFF_MODES, SIDE, as_bytes, assert_pixel, blend, premultiplied},
+    tests::blend_oracle::{PORTER_DUFF_MODES, SIDE, assert_pixel, blend, premultiplied, to_rgba8},
 };
 
 /// The destination every oracle blends into.
@@ -242,7 +242,7 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
 
     let destination = premultiplied(DESTINATION, 1.0);
     let source = premultiplied(SOURCE, 1.0);
-    let as_srcover = as_bytes(blend(BlendMode::SrcOver, source, destination));
+    let as_srcover = to_rgba8(blend(BlendMode::SrcOver, source, destination));
 
     for mode in PORTER_DUFF_MODES {
         if mode == BlendMode::SrcOver {
@@ -250,7 +250,7 @@ fn every_porter_duff_mode_renders_as_itself(kind: GradientKind) {
         }
         let expected = blend(mode, source, destination);
         assert_ne!(
-            as_bytes(expected),
+            to_rgba8(expected),
             as_srcover,
             "{kind:?}/{mode:?}: this mode's prediction equals SrcOver's, so the \
              scene cannot tell the fix from the defect — pick a source colour or \

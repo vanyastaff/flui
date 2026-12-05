@@ -249,6 +249,7 @@ impl FontSource {
 /// The texture a frame ends in: the surface's view and texture, and the
 /// working format and size its content renders in, which a retained frame's
 /// candidate takes.
+#[derive(Clone, Copy)]
 pub(crate) struct FrameTarget<'a> {
     pub(crate) view: &'a wgpu::TextureView,
     pub(crate) texture: &'a wgpu::Texture,

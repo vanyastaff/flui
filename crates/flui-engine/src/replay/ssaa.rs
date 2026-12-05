@@ -294,7 +294,7 @@ impl GpuReplay {
     /// dropped before the composite step; the 1× tile drops after the composite.
     pub(crate) fn render_ssaa_path(
         &mut self,
-        op: &mut SsaaPathOp,
+        op: &SsaaPathOp,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -842,7 +842,7 @@ impl GpuReplay {
     ///
     /// Returns the 1× [`PooledTexture`]; the caller composites then drops it.
     fn downsample_ssaa_tile(
-        &mut self,
+        &self,
         source_tex: &PooledTexture,
         supersample_w: u32,
         supersample_h: u32,

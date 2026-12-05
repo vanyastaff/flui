@@ -370,7 +370,7 @@ mod frame_tests {
             times.push(time.epoch.get());
         }
         let failed = u64::try_from(GPU_TIMER_RING).expect("a small ring") + 2;
-        if capture.times_frames() {
+        if capture.has_frame_timer() {
             assert_eq!(
                 times,
                 [1, 2, 3 + failed],

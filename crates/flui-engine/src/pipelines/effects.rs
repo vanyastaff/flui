@@ -86,9 +86,9 @@ impl GradientKind {
     /// This kind's per-instance vertex layout.
     fn instance_layout(self) -> wgpu::VertexBufferLayout<'static> {
         match self {
-            Self::Linear => crate::record::instancing::LinearGradientInstance::desc(),
-            Self::Radial => crate::record::instancing::RadialGradientInstance::desc(),
-            Self::Sweep => crate::record::instancing::SweepGradientInstance::desc(),
+            Self::Linear => crate::record::instancing::LinearGradientInstance::layout(),
+            Self::Radial => crate::record::instancing::RadialGradientInstance::layout(),
+            Self::Sweep => crate::record::instancing::SweepGradientInstance::layout(),
         }
     }
 
@@ -314,7 +314,7 @@ pub(crate) fn create_shadow_pipeline(
             shader_label: "Shadow Shader",
             pipeline_label: "Shadow Pipeline",
             shader_source: crate::shaders::SHADOW,
-            instance_layout: crate::record::instancing::ShadowInstance::desc(),
+            instance_layout: crate::record::instancing::ShadowInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },

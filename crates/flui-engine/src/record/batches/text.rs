@@ -240,6 +240,6 @@ pub(crate) fn outside_scissor(
     let Some((sx, sy, sw, sh)) = scissor else {
         return false;
     };
-    let (sr, sb) = (sx + sw as i64, sy + sh as i64);
+    let (sr, sb) = (sx + i64::from(sw), sy + i64::from(sh));
     x + w <= sx || y + h <= sy || x >= sr || y >= sb
 }

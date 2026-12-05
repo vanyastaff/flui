@@ -179,7 +179,7 @@ fn a_partial_frame_of_a_version_draws_as_its_flattened_tree() {
     );
 
     assert_eq!(
-        differing(&mut walked, &mut flattened),
+        differing(&walked, &flattened),
         0,
         "pixels the walk drew unlike the flattened tree"
     );
@@ -254,7 +254,7 @@ fn a_raster_panic_renders_the_next_frame_in_full() {
 }
 
 /// How many pixels of the two captures differ.
-fn differing(walked: &mut RetainedCapture, flattened: &mut RetainedCapture) -> usize {
+fn differing(walked: &RetainedCapture, flattened: &RetainedCapture) -> usize {
     let pixels = walked.read_rgba().expect("readback");
     let oracle = flattened.read_rgba().expect("readback");
     pixels
@@ -308,7 +308,7 @@ fn a_boundary_in_the_last_partly_damaged_pixel_draws_its_share() {
     let pixels = walked.read_rgba().expect("readback");
     assert_ne!(px(&pixels, 35, 16), WHITE, "box 1's share of pixel 35");
     assert_eq!(
-        differing(&mut walked, &mut flattened),
+        differing(&walked, &flattened),
         0,
         "pixels the walk drew unlike the flattened tree"
     );
@@ -390,7 +390,7 @@ fn a_clipped_destination_reading_chunk_redraws_inside_its_clip() {
         "{plan:?}"
     );
     assert_eq!(
-        differing(&mut walked, &mut flattened),
+        differing(&walked, &flattened),
         0,
         "pixels the walk drew unlike the flattened tree"
     );
@@ -535,7 +535,7 @@ fn region_frames_match_a_full_frame() {
         "a full frame has no region pass"
     );
     assert_eq!(
-        differing(&mut partial, &mut full),
+        differing(&partial, &full),
         0,
         "pixels the region frame drew unlike the full frame"
     );

@@ -223,7 +223,7 @@ pub enum SlotChange {
     DisplayColor(DisplayColor),
     /// How many frames the window's swapchain holds ahead of the display. An
     /// offscreen slot ignores it.
-    Latency(FrameLatency),
+    FrameLatency(FrameLatency),
 }
 
 /// Whether a slot's presentation reaches the screen: the window's visible,

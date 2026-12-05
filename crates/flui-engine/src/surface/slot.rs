@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The context's parts a window slot works with.
-pub(crate) struct Gpu<'a> {
+pub(crate) struct SlotDevice<'a> {
     pub(crate) adapter: &'a wgpu::Adapter,
     pub(crate) device: &'a wgpu::Device,
     pub(crate) queue: &'a wgpu::Queue,
@@ -47,7 +47,7 @@ struct Configured {
 }
 
 /// What a surface and its adapter report about what the surface can show.
-pub(crate) struct Offer {
+pub(crate) struct SurfaceOffer {
     pub(crate) capabilities: wgpu::SurfaceCapabilities,
     /// The surface's own report of its display's range.
     pub(crate) hdr: wgpu::DisplayHdrInfo,
@@ -77,7 +77,7 @@ pub(crate) struct WindowSlot {
     /// What the surface offers instead of what the adapter reports, in a test
     /// of a configuration the no-op adapter cannot offer (an HDR pair).
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) offered: Option<Arc<Offer>>,
+    pub(crate) offered: Option<Arc<SurfaceOffer>>,
     /// Make the next resize's configure panic, in a test.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) panic_in_next_configure: bool,
@@ -90,7 +90,7 @@ impl WindowSlot {
     /// [`Error::IncompatibleSurface`] when the adapter cannot present
     /// to `surface`.
     pub(crate) fn attach(
-        gpu: &Gpu<'_>,
+        gpu: &SlotDevice<'_>,
         surface: UnconfiguredSurface,
         color: SurfaceColor,
         display: Option<DisplayColor>,
@@ -187,7 +187,7 @@ impl WindowSlot {
     /// [`Error::InvalidTargetSize`] for a size outside the device's
     /// limit, which leaves the slot as it was; a configuration error of the
     /// surface.
-    pub(crate) fn resize(&mut self, gpu: &Gpu<'_>, size: (u32, u32)) -> Result<()> {
+    pub(crate) fn resize(&mut self, gpu: &SlotDevice<'_>, size: (u32, u32)) -> Result<()> {
         let max = gpu.device.limits().max_texture_dimension_2d;
         let (width, height) = size;
         if width == 0 || height == 0 || width > max || height > max {
@@ -251,7 +251,7 @@ impl WindowSlot {
     /// replace; [`Error::InvalidTargetSize`] when the slot's size is over
     /// the new device's limit, which leaves the surface unconfigured until a
     /// resize fits; a configuration error.
-    pub(crate) fn rebuild(&mut self, gpu: &Gpu<'_>) -> Result<()> {
+    pub(crate) fn rebuild(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
         self.configured = None;
         self.recovery.reset();
         self.frame.release_target();
@@ -271,7 +271,11 @@ impl WindowSlot {
     /// # Errors
     /// [`Error::IncompatibleSurface`] when the adapter cannot present
     /// to `surface`, which leaves the slot released; a configuration error.
-    pub(crate) fn restore(&mut self, gpu: &Gpu<'_>, surface: UnconfiguredSurface) -> Result<()> {
+    pub(crate) fn restore(
+        &mut self,
+        gpu: &SlotDevice<'_>,
+        surface: UnconfiguredSurface,
+    ) -> Result<()> {
         self.release();
         presentable(gpu, &surface.lease)?;
         self.adopt(gpu, surface)
@@ -279,7 +283,7 @@ impl WindowSlot {
 
     /// Hold `surface`, which the adapter presents to, configured at the
     /// slot's size for the colour the slot last resolved against.
-    fn adopt(&mut self, gpu: &Gpu<'_>, surface: UnconfiguredSurface) -> Result<()> {
+    fn adopt(&mut self, gpu: &SlotDevice<'_>, surface: UnconfiguredSurface) -> Result<()> {
         let UnconfiguredSurface { lease, target } = surface;
         self.lease = lease;
         self.target = target;
@@ -292,7 +296,11 @@ impl WindowSlot {
     /// # Errors
     /// The surface offers no configuration for the request; it keeps its old
     /// one.
-    pub(crate) fn set_display_color(&mut self, gpu: &Gpu<'_>, display: DisplayColor) -> Result<()> {
+    pub(crate) fn set_display_color(
+        &mut self,
+        gpu: &SlotDevice<'_>,
+        display: DisplayColor,
+    ) -> Result<()> {
         self.color.display = Some(display);
         if self
             .configured
@@ -306,7 +314,7 @@ impl WindowSlot {
 
     /// Hold `latency` frames ahead of the display from the next configuration,
     /// which happens now for a configured surface.
-    pub(crate) fn set_latency(&mut self, gpu: &Gpu<'_>, latency: FrameLatency) {
+    pub(crate) fn set_frame_latency(&mut self, gpu: &SlotDevice<'_>, latency: FrameLatency) {
         self.latency = latency;
         let Some(configured) = self.configured.as_ref() else {
             return;
@@ -345,7 +353,7 @@ impl WindowSlot {
     /// The frame's acquire, render or submission error.
     pub(crate) fn render(
         &mut self,
-        gpu: &Gpu<'_>,
+        gpu: &SlotDevice<'_>,
         (painter, offscreen): (&mut FramePainter, &mut SurfaceBlitter),
         scene: &Scene,
         damage: DamageRegion,
@@ -367,7 +375,7 @@ impl WindowSlot {
     /// As [`Self::render`].
     pub(crate) fn render_immediate(
         &mut self,
-        gpu: &Gpu<'_>,
+        gpu: &SlotDevice<'_>,
         painter: &mut FramePainter,
         offscreen: &mut SurfaceBlitter,
         scene: &Scene,
@@ -386,7 +394,7 @@ impl WindowSlot {
     /// present so the window's presentation report names it.
     fn present(
         &mut self,
-        gpu: &Gpu<'_>,
+        gpu: &SlotDevice<'_>,
         painter: &mut FramePainter,
         offscreen: &mut SurfaceBlitter,
         scene: &Scene,
@@ -485,7 +493,7 @@ impl WindowSlot {
     /// it holds no surface or its colour cannot be resolved. It resolves the
     /// colour as [`derive_surface_config`] does, without that
     /// function's warnings, which the first configure logs once (ADR-0256 §1).
-    pub(crate) fn expected_format(&self, gpu: &Gpu<'_>) -> Option<wgpu::TextureFormat> {
+    pub(crate) fn expected_format(&self, gpu: &SlotDevice<'_>) -> Option<wgpu::TextureFormat> {
         let surface = self.lease.surface()?;
         let offer = self.offer(surface, gpu.adapter);
         let color = ResolvedSurfaceColor::resolve(
@@ -507,12 +515,12 @@ impl WindowSlot {
             reason = "only a test's `offered` replaces what the adapter reports"
         )
     )]
-    fn offer(&self, surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter) -> Arc<Offer> {
+    fn offer(&self, surface: &wgpu::Surface<'_>, adapter: &wgpu::Adapter) -> Arc<SurfaceOffer> {
         #[cfg(all(test, feature = "testing"))]
         if let Some(offered) = &self.offered {
             return Arc::clone(offered);
         }
-        Arc::new(Offer {
+        Arc::new(SurfaceOffer {
             capabilities: surface.get_capabilities(adapter),
             hdr: surface.display_hdr_info(adapter),
             working_renderable: crate::surface::color::is_working_format_renderable(adapter),
@@ -525,7 +533,7 @@ impl WindowSlot {
     /// # Errors
     /// [`Error::InvalidTargetSize`] when the size is over the device's
     /// limit, which leaves the slot unconfigured; a configuration error.
-    fn configure(&mut self, gpu: &Gpu<'_>) -> Result<()> {
+    fn configure(&mut self, gpu: &SlotDevice<'_>) -> Result<()> {
         let (Some(surface), Some((width, height))) = (self.lease.surface(), self.size) else {
             return Ok(());
         };
@@ -573,7 +581,7 @@ impl WindowSlot {
 /// `present_mode`/`alpha_mode` (see its own `# Panics` list), so every one of
 /// those is re-derived here rather than carried over.
 fn derive_surface_config(
-    offer: &Offer,
+    offer: &SurfaceOffer,
     pacing: FramePacing,
     width: u32,
     height: u32,
@@ -625,7 +633,7 @@ fn derive_surface_config(
         view_formats: vec![],
         // The window's `FrameLatency` (ADR-0347), `Balanced` unless the window asked for
         // `Low`. The value only takes effect at `Surface::configure`: a configuration is
-        // derived here from the slot's stored setting, and `WindowSlot::set_latency`
+        // derived here from the slot's stored setting, and `WindowSlot::set_frame_latency`
         // configures the held surface again with only this field changed. It is the only
         // in-flight bound FLUI sets: the frame clock throttles by interval, never by frames in
         // flight, and wgpu ignores it on GL, where the driver queue is the only bound.
@@ -670,7 +678,7 @@ fn select_present_mode(
     crate::surface::pacing::present_mode(pacing, &surface_caps.present_modes)
 }
 /// Whether the context's adapter presents to the surface `lease` holds.
-fn presentable(gpu: &Gpu<'_>, lease: &SurfaceLease<wgpu::Surface<'static>>) -> Result<()> {
+fn presentable(gpu: &SlotDevice<'_>, lease: &SurfaceLease<wgpu::Surface<'static>>) -> Result<()> {
     match lease.surface() {
         Some(surface) if gpu.adapter.is_surface_supported(surface) => Ok(()),
         Some(_) | None => Err(Error::IncompatibleSurface),
@@ -680,7 +688,7 @@ fn presentable(gpu: &Gpu<'_>, lease: &SurfaceLease<wgpu::Surface<'static>>) -> R
 /// The acquire path's view of a slot.
 struct Acquire<'a, 'g> {
     slot: &'a mut WindowSlot,
-    gpu: &'a Gpu<'g>,
+    gpu: &'a SlotDevice<'g>,
 }
 
 impl SurfaceAcquireBackend for Acquire<'_, '_> {
@@ -736,13 +744,13 @@ impl WindowSlot {
     }
 
     /// Ask for `color` from the next configuration on.
-    pub(crate) fn ask_for(&mut self, color: SurfaceColor) {
+    pub(crate) fn set_surface_color(&mut self, color: SurfaceColor) {
         self.color.requested = color;
     }
 
     /// The colour the held configuration delivers; `None` while the slot is
     /// unconfigured.
-    pub(crate) fn granted(&self) -> Option<SurfaceColor> {
+    pub(crate) fn granted_color(&self) -> Option<SurfaceColor> {
         self.configured
             .as_ref()
             .map(|configured| configured.color.granted())
@@ -752,7 +760,7 @@ impl WindowSlot {
     /// adapter fails for every surface.
     pub(crate) fn restore_unchecked(
         &mut self,
-        gpu: &Gpu<'_>,
+        gpu: &SlotDevice<'_>,
         surface: UnconfiguredSurface,
     ) -> Result<()> {
         self.release();

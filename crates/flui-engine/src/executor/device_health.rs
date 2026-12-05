@@ -158,7 +158,7 @@ impl DeviceRebuilds {
     }
 
     /// Whether a rebuild may start at `now`: never while one is under way.
-    pub(crate) fn due(&self, now: Instant) -> bool {
+    pub(crate) fn is_due(&self, now: Instant) -> bool {
         self.lost
             && !self.given_up
             && self.requested.is_none()
@@ -236,7 +236,7 @@ mod tests {
         let mut rebuilds = DeviceRebuilds::default();
         let now = Instant::now();
         rebuilds.note_lost();
-        assert!(rebuilds.due(now), "the first rebuild runs at once");
+        assert!(rebuilds.is_due(now), "the first rebuild runs at once");
         assert_eq!(
             rebuilds.next_attempt_at(now),
             Some(now),
@@ -247,7 +247,10 @@ mod tests {
             assert!(outcomes.len() < 100, "the rebuild is given up");
             outcomes.push(rebuilds.record_failure(now));
             if let Some(at) = rebuilds.next_attempt_at(now) {
-                assert!(!rebuilds.due(now), "the next rebuild waits out the backoff");
+                assert!(
+                    !rebuilds.is_due(now),
+                    "the next rebuild waits out the backoff"
+                );
                 assert!(
                     at.duration_since(now) <= REBUILD_CAP,
                     "never past the ceiling"
@@ -275,7 +278,7 @@ mod tests {
             None,
             "a given-up rebuild needs no wake"
         );
-        assert!(!rebuilds.due(now + REBUILD_CAP * 100));
+        assert!(!rebuilds.is_due(now + REBUILD_CAP * 100));
 
         rebuilds.recovered();
         assert_eq!(

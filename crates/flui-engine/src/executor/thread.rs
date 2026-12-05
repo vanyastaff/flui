@@ -30,7 +30,7 @@ use flui_foundation::{
 use super::{
     DETACH_DEADLINE, DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY,
     RasterBackend, RasterCommand, RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase,
-    shared::Shared,
+    shared::SharedState,
 };
 
 /// The name the raster thread carries in debuggers and profilers.
@@ -40,7 +40,7 @@ const THREAD_NAME: &str = "flui-raster";
 /// slot's detach, each within a deadline. Dropping it stops the thread within
 /// [`DETACH_DEADLINE`], or at once once the executor died.
 pub struct ExecutorHandle {
-    shared: Arc<Shared>,
+    shared: Arc<SharedState>,
     /// Answers once the thread finished stopping.
     stopped: Receiver<()>,
     thread: Option<JoinHandle<()>>,
@@ -77,7 +77,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
         owner_wait: Option<Arc<dyn flui_platform::OwnerWait>>,
     ) -> std::io::Result<(ExecutorHandle, RasterSender)> {
         let (lifecycle_tx, lifecycle) = bounded(LIFECYCLE_CAPACITY);
-        let shared = Arc::new(Shared::threaded(lifecycle_tx, owner_wait));
+        let shared = Arc::new(SharedState::threaded(lifecycle_tx, owner_wait));
         let sender = RasterSender::new(Arc::clone(&shared));
         let (stopped_tx, stopped) = bounded(1);
         let served = Arc::clone(&shared);
@@ -153,14 +153,14 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
 /// platform's wait is notified.
 struct StopTold {
     stopped: crossbeam_channel::Sender<()>,
-    shared: Arc<Shared>,
+    shared: Arc<SharedState>,
 }
 
 impl Drop for StopTold {
     fn drop(&mut self) {
         // The owner may have stopped waiting; nobody to tell then.
         let _told = self.stopped.send(());
-        let _held = self.shared.note_turn();
+        let _held = self.shared.note_step();
     }
 }
 
@@ -172,7 +172,7 @@ impl Drop for StopTold {
 /// owner is woken once it is there to take.
 fn serve<B: RasterBackend>(
     mut executor: RasterExecutor<B>,
-    shared: &Shared,
+    shared: &SharedState,
     wake: &dyn Fn(),
     mut owed: bool,
 ) {
@@ -180,7 +180,7 @@ fn serve<B: RasterBackend>(
         let mut caught = FirstPanic::new();
         let _outcome = caught.contain(|| executor.step());
         owed |= hand_over(caught, shared);
-        owed |= shared.note_turn();
+        owed |= shared.note_step();
         let due = rebuild_due_in(&executor, shared, &mut owed);
         if std::mem::take(&mut owed) {
             wake_owner(wake, shared);
@@ -188,26 +188,26 @@ fn serve<B: RasterBackend>(
         shared.wait_for_ring(due);
     }
     let mut caught = FirstPanic::new();
-    caught.contain(|| executor.shut_down());
+    caught.contain(|| executor.shutdown());
     caught.contain(|| drop(executor));
     // A failure owed from before a stop that came ahead of the first turn is
     // woken for here, and so is a panic of the platform's wait the last
     // notification raised.
     let owed = hand_over(caught, shared) || owed;
-    if shared.note_turn() || owed {
+    if shared.note_step() || owed {
         wake_owner(wake, shared);
     }
 }
 
 /// Give a contained panic to the owner as its text; answers whether it is
 /// newly held, so the owner is owed a wake.
-fn hand_over(caught: FirstPanic, shared: &Shared) -> bool {
+fn hand_over(caught: FirstPanic, shared: &SharedState) -> bool {
     turn_panicked(caught).is_some_and(|failure| shared.hold_failure(failure))
 }
 
 /// Wake the owner for a failure it has to take, contained. A wake that panics
 /// is held behind the failure it woke for, and not woken for again.
-fn wake_owner(wake: &dyn Fn(), shared: &Shared) {
+fn wake_owner(wake: &dyn Fn(), shared: &SharedState) {
     let mut caught = FirstPanic::new();
     caught.contain(wake);
     let _behind = hand_over(caught, shared);
@@ -233,7 +233,7 @@ fn turn_panicked(caught: FirstPanic) -> Option<ExecutorFailure> {
 /// panic newly held sets `owed`, so the owner is woken to take it.
 fn rebuild_due_in<B: RasterBackend>(
     executor: &RasterExecutor<B>,
-    shared: &Shared,
+    shared: &SharedState,
     owed: &mut bool,
 ) -> Option<Duration> {
     let due = shared.device().next_attempt_at?;
@@ -277,7 +277,7 @@ impl ExecutorHandle {
         loop {
             // Read before the record, so a turn that ends between the check
             // and the wait is not missed.
-            let seen = self.shared.turns();
+            let seen = self.shared.steps();
             // The record before the death: a slot the thread took down before
             // it died has its surface back.
             let detached = sender
@@ -305,7 +305,7 @@ impl ExecutorHandle {
                 return Err(self.die(timeout));
             }
             self.shared
-                .wait_for_turn(seen, timeout.saturating_sub(waited));
+                .wait_for_step(seen, timeout.saturating_sub(waited));
         }
     }
     /// Wait until the thread answered `slot`'s attach, at most `timeout`, so
@@ -332,7 +332,7 @@ impl ExecutorHandle {
         loop {
             // Read before the record, so a turn that ends between the check
             // and the wait is not missed.
-            let seen = self.shared.turns();
+            let seen = self.shared.steps();
             let answered = sender
                 .slot_status(slot)
                 .is_none_or(|record| record.phase != SlotPhase::Attaching);
@@ -347,7 +347,7 @@ impl ExecutorHandle {
                 return Err(self.die(timeout));
             }
             self.shared
-                .wait_for_turn(seen, timeout.saturating_sub(waited));
+                .wait_for_step(seen, timeout.saturating_sub(waited));
         }
     }
 
@@ -363,20 +363,20 @@ impl ExecutorHandle {
     /// executor is then [`ExecutorHealth::Died`], and the thread is left to
     /// the process. The cause the executor died of, at once and without a
     /// wait, when it was dead already.
-    pub fn shut_down(&mut self, timeout: Duration) -> Result<(), ExecutorFailure> {
+    pub fn shutdown(&mut self, timeout: Duration) -> Result<(), ExecutorFailure> {
         let thread = self.thread.take();
         // A dead executor is not waited for again: its thread is left to the
         // process, and a thread that is only slow still stops, since a dead
         // executor's loop ends.
         if let Some(death) = self.shared.death() {
-            self.shared.shut_down();
+            self.shared.shutdown();
             drop(thread);
             return Err(death);
         }
         let Some(thread) = thread else {
             return Ok(());
         };
-        self.shared.shut_down();
+        self.shared.shutdown();
         match self.await_stop(timeout) {
             Ok(()) | Err(RecvTimeoutError::Disconnected) => {
                 // The thread ran its last line or unwound past it; either way
@@ -431,7 +431,7 @@ impl Drop for ExecutorHandle {
     fn drop(&mut self) {
         // A death is in the shared record for any sender still held, and was
         // logged when it began.
-        let _stopped = self.shut_down(DETACH_DEADLINE);
+        let _stopped = self.shutdown(DETACH_DEADLINE);
     }
 }
 

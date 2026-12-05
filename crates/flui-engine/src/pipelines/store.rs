@@ -272,7 +272,7 @@ impl PipelineStore {
 
     /// Whether wgpu took the stored data the cache was created from.
     #[cfg(test)]
-    pub(crate) fn seeded(&self) -> bool {
+    pub(crate) const fn is_seeded(&self) -> bool {
         self.seeded
     }
 

@@ -3174,7 +3174,7 @@ fn a_windows_sink_hands_back_the_gpu_times_of_its_frames() {
         })
         .flatten()
         .expect("the window holds a slot");
-    slots.time_frame(slot, first, std::time::Duration::from_micros(300));
+    slots.push_gpu_time(slot, first, std::time::Duration::from_micros(300));
 
     scene.republish_child(AT, 3);
     let (_, verdict) = submit_threaded(&shared, &mut scene);

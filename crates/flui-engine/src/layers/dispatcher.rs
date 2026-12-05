@@ -1150,7 +1150,7 @@ fn transform_pass(
     matrix: &[f64; 16],
 ) -> Result<ImageFilterPass, crate::record::command_ir::RecordError> {
     use crate::record::command_ir::RecordError;
-    let filter = crate::filters::resample::ResampleFilter::of(sampling).ok_or(
+    let filter = crate::filters::resample::ResampleFilter::from_sampling(sampling).ok_or(
         RecordError::ImageFilter("a transform image filter has no lowering for this sampling"),
     )?;
     let map =

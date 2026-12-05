@@ -311,7 +311,7 @@ impl RasterBackend for StandInBackend {
         Ok(())
     }
 
-    fn set_latency(&mut self, _slot: SlotId, _latency: FrameLatency) {}
+    fn set_frame_latency(&mut self, _slot: SlotId, _latency: FrameLatency) {}
 
     fn apply_textures(&mut self, _slot: SlotId, _updates: TextureUpdates) -> EngineResult<()> {
         Ok(())
@@ -356,10 +356,10 @@ impl RasterBackend for StandInBackend {
 
     fn request_device(
         &mut self,
-        ticket: flui_engine::DeviceRequestId,
-        _answered: flui_engine::DeviceWaker,
+        request_id: flui_engine::DeviceRequestId,
+        _waker: flui_engine::DeviceWaker,
     ) -> EngineResult<()> {
-        self.requested = Some(ticket);
+        self.requested = Some(request_id);
         Ok(())
     }
 
@@ -369,9 +369,9 @@ impl RasterBackend for StandInBackend {
     /// dropped instead.
     fn install_requested_device(
         &mut self,
-        ticket: flui_engine::DeviceRequestId,
+        request_id: flui_engine::DeviceRequestId,
     ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
-        if self.requested.take() != Some(ticket) {
+        if self.requested.take() != Some(request_id) {
             return Some(Err(EngineError::GpuUnavailable));
         }
         let shared = &mut *self.shared.lock();

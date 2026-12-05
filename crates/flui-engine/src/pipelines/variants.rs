@@ -4,11 +4,11 @@
 //! [`PipelineVariants`] creates a variant the first time a key is asked for and
 //! keeps it for the life of the device, so a draw never builds a pipeline it
 //! has built before; it also owns the viewport and clip bind-group layouts
-//! every variant is created against. The free functions are the mode tables
-//! that decide which variant a [`Paint`] needs (`pipeline_key_from_paint`), how
+//! every variant is created against. [`PipelineKey::from_paint`] decides which
+//! variant a [`Paint`] needs, and the free functions are the mode tables for how
 //! a mode blends (`blend_state_for`, `coverage_blend_state_for`) and whether it
 //! can draw into a supersampled tile (`is_tile_safe_for_ssaa`,
-//! `ssaa_eligible_for`). The name is `Variants`, not `Cache`, because
+//! `is_ssaa_eligible`). The name is `Variants`, not `Cache`, because
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
@@ -368,7 +368,7 @@ pub(crate) const SSAA_AREA_THRESHOLD_PX_SQ: f32 = 256.0;
 ///   must stay on the tessellated path.
 /// - **drrect** (`batches/shapes.rs`): the `mode == BlendMode::SrcOver ||`
 ///   prefix was dropped (it is subsumed by `is_tile_safe_for_ssaa(SrcOver)` == `true`).
-pub(crate) fn ssaa_eligible_for(mode: BlendMode, device_area: f32) -> bool {
+pub(crate) fn is_ssaa_eligible(mode: BlendMode, device_area: f32) -> bool {
     (is_tile_safe_for_ssaa(mode) || mode.is_advanced()) && device_area >= SSAA_AREA_THRESHOLD_PX_SQ
 }
 
@@ -702,7 +702,7 @@ impl PipelineVariants {
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some(if isolation { "vs_isolation" } else { "vs_main" }),
-                buffers: &[Some(crate::record::vertex::Vertex::desc())],
+                buffers: &[Some(crate::record::vertex::Vertex::layout())],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -764,39 +764,27 @@ impl PipelineVariants {
 ///   [`PipelineVariants::get_or_create`] debug-asserts against it.
 /// - `SrcOver` keeps the legacy fast heuristic: opaque source (`alpha == 1`) skips
 ///   the blend stage entirely; translucent source uses the SrcOver blend.
-pub(crate) fn pipeline_key_from_paint(paint: &Paint) -> PipelineKey {
-    let mode = paint.blend_mode;
-
-    if mode == BlendMode::SrcOver {
-        // Legacy fast path: opaque SrcOver skips blending.
-        return if paint.color.is_opaque() {
-            PipelineKey::opaque()
-        } else {
-            PipelineKey::alpha_blend()
-        };
-    }
-
-    if mode.is_porter_duff() {
-        // Fixed-function Porter-Duff: dedicated blended pipeline for this mode.
-        PipelineKey::with_blend(mode)
-    } else {
-        // Advanced / dst-read mode: carry the original mode in the key so that
-        // `DrawBatcher::add_tessellated_with_key` can detect `is_advanced()` and
-        // divert the shape into `DrawItem::AdvancedShape` before the key is ever
-        // used for pipeline-cache lookup.
-        //
-        // The advanced key MUST NOT reach `PipelineVariants::get_or_create` — the
-        // diversion in `add_tessellated_with_key` fires unconditionally for
-        // `is_advanced()` keys, so the cache never sees them for tessellated shapes.
-        //
-        // Non-tessellated callers (gradients, images) that reach
-        // `flush_tessellated_geometry` with an advanced key would hit a pipeline-cache
-        // miss or produce incorrect output; they are guarded by their own routing —
-        // `dispatch_shader` (batches/gradients.rs) diverts advanced shader/gradient
-        // rects, and the `is_advanced()` branches in the image/atlas draw entry points
-        // (batches/images.rs) divert advanced image draws — each into isolated
-        // `DrawItem::AdvancedShape` segments before the key reaches the cache.
-        PipelineKey::with_blend(mode)
+impl PipelineKey {
+    /// Select the pipeline variant key for `paint`.
+    ///
+    /// - `SrcOver` skips blending when `paint.color` is opaque (`alpha == 1`)
+    ///   and uses `SrcOver` alpha blending otherwise.
+    /// - Fixed-function Porter-Duff modes select their dedicated blended
+    ///   pipeline (`Self::with_blend(mode)`).
+    /// - Advanced / dst-read modes also carry `mode` in `Self::with_blend(mode)`
+    ///   so `DrawBatcher::add_tessellated_with_key`, `dispatch_shader`, and the
+    ///   image draw entry points detect `mode.is_advanced()` and divert into
+    ///   `DrawItem::AdvancedShape` before the key reaches [`PipelineVariants`].
+    pub(crate) fn from_paint(paint: &Paint) -> Self {
+        let mode = paint.blend_mode;
+        if mode == BlendMode::SrcOver {
+            return if paint.color.is_opaque() {
+                Self::opaque()
+            } else {
+                Self::alpha_blend()
+            };
+        }
+        Self::with_blend(mode)
     }
 }
 

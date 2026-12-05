@@ -41,7 +41,7 @@ use crate::{
     pipelines::set::PipelineLibrary,
     resources::external_textures::{ExternalTextureRegistry, KeptTextures},
     surface::factory::{SurfaceFactory, UnconfiguredSurface},
-    surface::slot::{Gpu, WindowSlot},
+    surface::slot::{SlotDevice, WindowSlot},
 };
 
 #[cfg(test)]
@@ -633,7 +633,7 @@ impl GpuContext {
             refusals,
             ..
         } = self;
-        let gpu = gpu_of(adapter, domain);
+        let gpu = slot_device(adapter, domain);
         for (id, slot) in slots.iter_mut() {
             let rebuilt = match slot {
                 ContextSlot::Offscreen(entry) => {
@@ -770,7 +770,7 @@ impl GpuContext {
                 entry.size = size;
                 Ok(())
             }
-            Some(ContextSlot::Window(window)) => window.resize(&gpu_of(adapter, domain), size),
+            Some(ContextSlot::Window(window)) => window.resize(&slot_device(adapter, domain), size),
             None => Err(not_attached()),
         }
     }
@@ -816,8 +816,8 @@ impl GpuContext {
     /// Whether wgpu created the pipeline cache from stored data; `None`
     /// without a cache.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn pipeline_cache_seeded(&self) -> Option<bool> {
-        self.pipeline_store.as_ref().map(PipelineStore::seeded)
+    pub(crate) fn is_pipeline_cache_seeded(&self) -> Option<bool> {
+        self.pipeline_store.as_ref().map(PipelineStore::is_seeded)
     }
 
     /// The device, and the pipeline cache its pipelines are created through.
@@ -1150,7 +1150,7 @@ impl GpuContext {
         if self
             .textures
             .get(&slot)
-            .is_some_and(|kept| kept.would_write(&self.domain))
+            .is_some_and(|kept| kept.has_pending_writes(&self.domain))
         {
             self.domain.admits_frame()?;
         }
@@ -1183,7 +1183,7 @@ impl GpuContext {
         let mut caught = FirstPanic::new();
         let rendered = caught.contain(|| {
             painter.resize(size.0, size.1);
-            let gpu = gpu_of(adapter, domain);
+            let gpu = slot_device(adapter, domain);
             match draw {
                 WindowDraw::Frame { damage, frame } => {
                     let mut timer = frame_timer(gpu_timers, slot, domain);
@@ -1521,8 +1521,8 @@ impl GpuContext {
             .expect("BUG: the painter was put in place above")
     }
 
-    fn gpu(&self) -> Gpu<'_> {
-        gpu_of(&self.adapter, &self.domain)
+    fn gpu(&self) -> SlotDevice<'_> {
+        slot_device(&self.adapter, &self.domain)
     }
 
     fn offscreen_slot(&self, slot: SlotId) -> Result<&OffscreenSlot> {
@@ -1535,7 +1535,7 @@ impl GpuContext {
         }
     }
 
-    fn window_slot(&mut self, slot: SlotId) -> Option<(&mut WindowSlot, Gpu<'_>)> {
+    fn window_slot(&mut self, slot: SlotId) -> Option<(&mut WindowSlot, SlotDevice<'_>)> {
         let Self {
             adapter,
             domain,
@@ -1543,7 +1543,7 @@ impl GpuContext {
             ..
         } = self;
         match slots.get_mut(slot) {
-            Some(ContextSlot::Window(window)) => Some((window, gpu_of(adapter, domain))),
+            Some(ContextSlot::Window(window)) => Some((window, slot_device(adapter, domain))),
             Some(ContextSlot::Offscreen(_)) | None => None,
         }
     }
@@ -1554,8 +1554,8 @@ impl GpuContext {
     }
 }
 
-fn gpu_of<'a>(adapter: &'a wgpu::Adapter, domain: &'a DeviceDomain) -> Gpu<'a> {
-    Gpu {
+fn slot_device<'a>(adapter: &'a wgpu::Adapter, domain: &'a DeviceDomain) -> SlotDevice<'a> {
+    SlotDevice {
         adapter,
         device: domain.device(),
         queue: domain.queue(),
@@ -1687,9 +1687,9 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn set_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         if let Some((window, gpu)) = self.window_slot(slot) {
-            window.set_latency(&gpu, latency);
+            window.set_frame_latency(&gpu, latency);
         }
     }
 
@@ -1759,15 +1759,15 @@ impl RasterBackend for GpuContext {
         self.rebuilding || self.domain.is_lost()
     }
 
-    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
-        self.request(ticket, answered)
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
+        self.request(request_id, waker)
     }
 
     fn install_requested_device(
         &mut self,
-        ticket: DeviceRequestId,
+        request_id: DeviceRequestId,
     ) -> Option<Result<Vec<(SlotId, Error)>>> {
-        self.install_requested(ticket)
+        self.install_requested(request_id)
     }
 
     fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)> {

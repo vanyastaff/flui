@@ -449,7 +449,7 @@ fn a_stopped_executor_settles_every_pending_frame_failed() {
     let _ = rig.sender.send(frame(shown, 1)).expect("accepted");
     let _ = rig.sender.send(frame(queued, 1)).expect("accepted");
 
-    rig.executor.shut_down();
+    rig.executor.shutdown();
     assert_eq!(rig.executor.health(), ExecutorHealth::ShutDown);
     assert_eq!(rig.sender.health(), ExecutorHealth::ShutDown);
     for at in [shown, queued] {
@@ -532,7 +532,7 @@ fn a_command_sent_during_the_stop_comes_back_gone() {
         .expect("accepted");
     assert!(owner.set(sender).is_ok());
 
-    executor.shut_down();
+    executor.shutdown();
     let answers = answers.borrow();
     assert_eq!(answers.len(), 1, "the stop woke the host once");
     assert!(
@@ -1613,7 +1613,7 @@ impl flui_engine::RasterBackend for PanicsAtAttach {
         Ok(())
     }
 
-    fn set_latency(&mut self, _: SlotId, _: flui_engine::FrameLatency) {}
+    fn set_frame_latency(&mut self, _: SlotId, _: flui_engine::FrameLatency) {}
 
     fn apply_textures(
         &mut self,
@@ -2046,7 +2046,7 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
     let _at = attached(&mut rig, 1);
     rig.backend.lose_device();
     rig.backend
-        .rebuilds_take(&rig.clock, Duration::from_millis(500));
+        .set_rebuild_duration(&rig.clock, Duration::from_millis(500));
     rig.backend
         .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     let _ = rig.executor.step();
@@ -2693,7 +2693,7 @@ fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
     assert_eq!(rig.sender.drain_gpu_times(at.slot, &mut times), 0);
 
     for epoch in 1..=10 {
-        rig.backend.time_frame(
+        rig.backend.push_gpu_time(
             at.slot,
             FrameEpoch::from_raw(epoch),
             Duration::from_micros(epoch * 100),
@@ -2730,7 +2730,7 @@ fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
     // Across turns the record keeps the eight newest too.
     for (frame_epoch, timed) in [(12, 21..=25), (13, 26..=30)] {
         for epoch in timed {
-            rig.backend.time_frame(
+            rig.backend.push_gpu_time(
                 at.slot,
                 FrameEpoch::from_raw(epoch),
                 Duration::from_micros(epoch),
@@ -2764,7 +2764,7 @@ fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     rig.backend
-        .time_frame(at.slot, FrameEpoch::from_raw(1), Duration::from_micros(5));
+        .push_gpu_time(at.slot, FrameEpoch::from_raw(1), Duration::from_micros(5));
     rig.backend.panic_taking_gpu_time(at.slot);
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
     let _ = rig.executor.step();
@@ -2787,7 +2787,7 @@ fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     );
 
     rig.backend
-        .time_frame(at.slot, FrameEpoch::from_raw(2), Duration::from_micros(6));
+        .push_gpu_time(at.slot, FrameEpoch::from_raw(2), Duration::from_micros(6));
     let _ = rig.sender.send(frame(at, 3)).expect("accepted");
     let _ = rig.executor.step();
     assert_eq!(

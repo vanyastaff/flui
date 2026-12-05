@@ -617,7 +617,7 @@ fn atlas_image_is_sharp_at_one_to_one() {
 //
 // These tests exercise the TESSELLATED path: a filled `Path` and stroked
 // shapes always tessellate (never the instanced fast path), so they go
-// through `pipeline_key_from_paint` → the blend pipeline keyed by
+// through `PipelineKey::from_paint` -> the blend pipeline keyed by
 // `PipelineKey::blend_mode`. All values are premultiplied-alpha results on
 // the UNorm readback target.
 

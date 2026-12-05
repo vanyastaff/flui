@@ -17,12 +17,12 @@ fn shape_scene(matrix: Matrix4, bounds: Rect<f64>, radii: Option<[f64; 4]>) -> L
 }
 fn matches_baked(
     renderer: &HeadlessRenderer,
-    source: LayerTree,
-    reference: LayerTree,
+    source: &LayerTree,
+    reference: &LayerTree,
     centre: (u32, u32),
 ) {
-    let expected = capture(renderer, &reference);
-    let actual = capture(renderer, &source);
+    let expected = capture(renderer, reference);
+    let actual = capture(renderer, source);
     expect_pixel(&expected, centre, [255, 0, 0, 255]);
     assert!(
         actual
@@ -38,8 +38,8 @@ pub(super) fn reflected_shapes_and_scaled_radii_match_baked(renderer: &HeadlessR
     let baked = Rect::from_xywh(24.0, 14.0, 30.0, 24.0);
     matches_baked(
         renderer,
-        shape_scene(flip, bounds, None),
-        shape_scene(Matrix4::IDENTITY, baked, None),
+        &shape_scene(flip, bounds, None),
+        &shape_scene(Matrix4::IDENTITY, baked, None),
         (35, 25),
     );
     let corners = [10.0, 2.0, 6.0, 0.0];
@@ -48,8 +48,8 @@ pub(super) fn reflected_shapes_and_scaled_radii_match_baked(renderer: &HeadlessR
     expect_pixel(&capture(renderer, &reference), (52, 16), [255; 4]);
     matches_baked(
         renderer,
-        shape_scene(flip, bounds, Some(corners)),
-        reference,
+        &shape_scene(flip, bounds, Some(corners)),
+        &reference,
         (35, 25),
     );
     let scaled = Matrix4::scaling(2.0, 2.0, 1.0);
@@ -62,20 +62,20 @@ pub(super) fn reflected_shapes_and_scaled_radii_match_baked(renderer: &HeadlessR
     expect_pixel(&capture(renderer, &reference), (17, 15), [255; 4]);
     matches_baked(
         renderer,
-        shape_scene(scaled, local, Some([6.0, 2.0, 4.0, 0.0])),
-        reference,
+        &shape_scene(scaled, local, Some([6.0, 2.0, 4.0, 0.0])),
+        &reference,
         (30, 30),
     );
     // Affine reflections rebase the large local origin before packing f32.
     let far = Matrix4::translation(1_000_000_064.0, 0.0, 0.0) * Matrix4::scaling(-1.0, 1.0, 1.0);
     matches_baked(
         renderer,
-        shape_scene(
+        &shape_scene(
             far,
             Rect::from_xywh(1_000_000_010.0, 14.0, 30.0, 24.0),
             None,
         ),
-        shape_scene(Matrix4::IDENTITY, baked, None),
+        &shape_scene(Matrix4::IDENTITY, baked, None),
         (35, 25),
     );
 }

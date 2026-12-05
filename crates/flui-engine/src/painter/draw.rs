@@ -572,7 +572,7 @@ impl super::FramePainter {
     /// `tex_coords` slice is consumed at the per-vertex loop, copied into
     /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
     /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `pipeline_key_from_paint(paint)` returns a solid-color pipeline today,
+    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
     /// so the uv values reach the vertex shader but the fragment shader has no
     /// texture to sample.  A textured pipeline-key variant is tracked as
     /// follow-up work; until then `tex_coords` callers pre-populate the vertex
@@ -669,7 +669,7 @@ impl super::FramePainter {
                 .unwrap_or_else(|| self.resources.external_texture_registry())
                 .get(texture_id)
                 .map(|entry| entry.lease().clone())
-                .ok_or(ExternalTextureError::Unknown {
+                .ok_or_else(|| ExternalTextureError::Unknown {
                     id: texture_id.get(),
                 })?;
             if !lease.is_for_domain(&self.domain) {
@@ -701,7 +701,7 @@ impl super::FramePainter {
                     return Err(ExternalTextureError::InvalidSourceRect);
                 }
             }
-            let effective = sampling.unwrap_or(lease.descriptor().sampling);
+            let effective = sampling.unwrap_or_else(|| lease.descriptor().sampling);
             Ok((lease, effective))
         })();
         match result {

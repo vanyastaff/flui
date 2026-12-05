@@ -216,7 +216,7 @@ impl GpuReplay {
         reason = "device, pipelines and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
     )]
     fn flush_tessellated_geometry(
-        &mut self,
+        &self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
         prepared: Option<&PreparedTess>,

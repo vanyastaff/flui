@@ -160,7 +160,7 @@ impl DrawBatcher {
     ///    Z-order correctness.
     /// 2. The new shape's geometry is isolated into a fresh `DrawSegment` inside
     ///    an `AdvancedShapeOp` and pushed as `DrawItem::AdvancedShape`.
-    /// 3. `pipeline_key_from_paint` returns a `with_blend(mode)` key for
+    /// 3. `PipelineKey::from_paint` returns a `with_blend(mode)` key for
     ///    advanced modes (carrying the original mode), so `key.blend_mode().is_advanced()`
     ///    fires here and the key never reaches `PipelineVariants::get_or_create`.
     ///
@@ -254,7 +254,7 @@ impl DrawBatcher {
                 index_count,
                 clip: state.active_clip(),
             },
-            state.clip_chain(),
+            &state.clip_chain(),
         );
 
         // Draw-order contract: close the segment after any non-SrcOver blend.

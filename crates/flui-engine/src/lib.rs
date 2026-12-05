@@ -14,7 +14,7 @@
 // an `unsafe fn`; each carries its own `expect`. `deny` rather than `forbid` because
 // wgsl_bindgen's generated wrappers (`*/generated.rs`) declare an
 // `unsafe fn from_raw` this crate never calls and `allow` it locally.
-// `surface::fake_target` uses test-only raw-handle borrows for synthetic window
+// `surface::target` uses test-only raw-handle borrows for synthetic window
 // and display handles, gated on `cfg(test)`.
 #![cfg_attr(not(test), deny(unsafe_code))]
 // `unreachable_pub` is a warning, not an error, because the workspace lint set
@@ -24,7 +24,22 @@
 // root or carries a scoped `#[cfg_attr(..., expect(unreachable_pub))]` naming
 // the feature that makes it reachable. Keep it on: the next one is a warning,
 // not a discovery.
-#![warn(unreachable_pub)]
+#![warn(
+    unreachable_pub,
+    clippy::branches_sharing_code,
+    clippy::cast_lossless,
+    clippy::equatable_if_let,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    clippy::must_use_candidate,
+    clippy::needless_pass_by_ref_mut,
+    clippy::needless_pass_by_value,
+    clippy::or_fun_call,
+    clippy::significant_drop_tightening,
+    clippy::tuple_array_conversions,
+    clippy::unused_peekable,
+    clippy::useless_let_if_seq
+)]
 // The next-generation trait solver counts auto-trait proof depth honestly,
 // and proving that the raster thread's closure is `Send` (its lifecycle
 // channel carries a `ProbedDevice`, a wgpu device and queue) descends

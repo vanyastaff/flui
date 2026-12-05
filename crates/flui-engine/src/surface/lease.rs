@@ -168,7 +168,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::surface::target::fake_target::FakeTarget;
+    use crate::surface::target::FakeTarget;
 
     /// Where the recording fixtures below write the order in which they are
     /// dropped.

@@ -219,13 +219,13 @@ pub(crate) fn coverage_folded(
 }
 
 /// Quantise a linear-space RGBA quadruple the way an `Rgba8Unorm` target does.
-pub(crate) fn as_bytes(channels: [f32; 4]) -> [u8; 4] {
+pub(crate) fn to_rgba8(channels: [f32; 4]) -> [u8; 4] {
     channels.map(|channel| (channel.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// Assert one readback pixel against a predicted value, within [`TOLERANCE`].
 pub(crate) fn assert_pixel(actual: [u8; 4], expected: [f32; 4], what: &str) {
-    let expected = as_bytes(expected);
+    let expected = to_rgba8(expected);
     let within_tolerance = actual
         .iter()
         .zip(expected)

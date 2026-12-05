@@ -246,9 +246,9 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     let latest = DisplayColor::Standard(ColorGamut::DisplayP3);
     for change in [
         SlotChange::DisplayColor(first),
-        SlotChange::Latency(FrameLatency::Low),
+        SlotChange::FrameLatency(FrameLatency::Low),
         SlotChange::DisplayColor(latest),
-        SlotChange::Latency(FrameLatency::Balanced),
+        SlotChange::FrameLatency(FrameLatency::Balanced),
     ] {
         assert_eq!(
             rig.send(RasterCommand::Configure { slot, change }),
@@ -262,7 +262,7 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     assert_eq!(
         rig.backend.calls()[before..],
         [
-            SlotCall::Latency(slot, FrameLatency::Balanced),
+            SlotCall::FrameLatency(slot, FrameLatency::Balanced),
             SlotCall::DisplayColor(slot, latest),
             SlotCall::Render(slot, DamageRegion::Full(FullReason::SurfaceChanged)),
         ]
@@ -400,8 +400,8 @@ impl flui_engine::RasterBackend for ReentersOwner {
         self.inner.set_display_color(slot, color)
     }
 
-    fn set_latency(&mut self, slot: SlotId, latency: FrameLatency) {
-        self.inner.set_latency(slot, latency);
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+        self.inner.set_frame_latency(slot, latency);
     }
 
     fn apply_textures(
@@ -903,7 +903,7 @@ fn a_rebuild_refusal_is_committed_before_the_clock_is_read_again() {
     let (slot, _) = rig.sized_window();
     rig.backend.lose_device();
     rig.backend
-        .rebuilds_take(&clock, std::time::Duration::from_secs(2));
+        .set_rebuild_duration(&clock, std::time::Duration::from_secs(2));
     rig.backend
         .refuse_on_rebuild(slot, Error::IncompatibleSurface);
     let mut caught = flui_foundation::panic::FirstPanic::new();

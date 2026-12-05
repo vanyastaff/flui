@@ -162,7 +162,7 @@ fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
     assert_eq!(
         thread
             .handle
-            .shut_down(DETACH_DEADLINE)
+            .shutdown(DETACH_DEADLINE)
             .map(|()| thread.handle.health()),
         Ok(ExecutorHealth::ShutDown)
     );
@@ -756,7 +756,7 @@ fn a_panic_in_the_stop_wakes_the_owner_and_reaches_it() {
     let mut thread = spawn();
     let _at = attach(&thread.sender);
     thread.backend.script_detach(ScriptedAnswer::Panic);
-    assert_eq!(thread.handle.shut_down(DETACH_DEADLINE), Ok(()));
+    assert_eq!(thread.handle.shutdown(DETACH_DEADLINE), Ok(()));
     thread
         .woken
         .recv_timeout(PATIENCE)
@@ -805,7 +805,7 @@ fn a_failure_held_before_a_stop_that_comes_first_wakes_the_owner() {
         None,
     )
     .expect("the raster thread starts");
-    let stopping = std::thread::spawn(move || handle.shut_down(DETACH_DEADLINE));
+    let stopping = std::thread::spawn(move || handle.shutdown(DETACH_DEADLINE));
     eventually("saw the stop", || {
         sender.health() == ExecutorHealth::ShutDown
     });
@@ -854,7 +854,7 @@ fn a_wake_whose_destructor_blocks_does_not_hold_the_stop_past_its_deadline() {
     let waited = Duration::from_millis(50);
     let asked = Instant::now();
     assert_eq!(
-        handle.shut_down(waited),
+        handle.shutdown(waited),
         Err(ExecutorFailure::Wedged { waited })
     );
     assert!(
@@ -1098,7 +1098,7 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
 /// where a plain wait would hold the two threads on each other until the
 /// deadline (ADR-0305 §9).
 ///
-/// Red-check: have `Shared::wait_for_turn` wait on the turns' condition
+/// Red-check: have `SharedState::wait_for_step` wait on the turns' condition
 /// variable whatever the platform's wait, and the detach dies `Wedged`; have
 /// `ExecutorHandle::await_stop` wait on the stop channel alone, and the stop
 /// answers `Wedged`.
@@ -1139,7 +1139,7 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
         "the thread starts the render"
     );
     owner_wait.serve_next_wait(move || render.release());
-    assert_eq!(handle.shut_down(DETACH_DEADLINE), Ok(()));
+    assert_eq!(handle.shutdown(DETACH_DEADLINE), Ok(()));
     assert!(
         owner_wait.notifications() > notified,
         "the stop is told through the platform's wait"
@@ -1150,7 +1150,7 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
 /// take the thread down: the panic is held for the owner as a turn's, and the
 /// owner is woken to take it.
 ///
-/// Red-check: drop the wake `serve` owes for a panic `Shared::note_turn`
+/// Red-check: drop the wake `serve` owes for a panic `SharedState::note_step`
 /// held, and the owner is never woken.
 #[test]
 fn a_panic_in_the_platforms_wait_reaches_the_owner() {

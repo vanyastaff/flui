@@ -13,7 +13,7 @@ use super::{
         SlotChange, SlotConfig, SlotSettlement, SlotTarget,
     },
     inbox::{SlotFailure, SlotInbox, SlotPhase, SlotStatus},
-    shared::{Lifecycle, Shared},
+    shared::{Lifecycle, SharedState},
     slot::SlotMint,
 };
 use crate::{
@@ -119,7 +119,7 @@ impl OwnerSlots {
 /// a destructor the owner runs can send again.
 #[derive(Clone)]
 pub struct RasterSender {
-    shared: Arc<Shared>,
+    shared: Arc<SharedState>,
     slots: Rc<RefCell<OwnerSlots>>,
 }
 
@@ -132,7 +132,7 @@ impl std::fmt::Debug for RasterSender {
 }
 
 impl RasterSender {
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+    pub(crate) fn new(shared: Arc<SharedState>) -> Self {
         Self {
             shared,
             slots: Rc::new(RefCell::new(OwnerSlots::default())),
@@ -380,8 +380,10 @@ impl RasterSender {
                 if behind_a_render {
                     continue;
                 }
-                if let Some(frame) = state.frame.take() {
+                let frame = state.frame.take();
+                if let Some(frame) = frame {
                     state.settle(&frame, super::RasterVerdict::Failed);
+                    drop(state);
                     failed.push((Arc::clone(&owned.inbox), frame));
                 }
             }
@@ -707,7 +709,7 @@ impl RasterSender {
                 state.color = Some(color);
                 SendReceipt::Accepted
             }
-            SlotChange::Latency(latency) => {
+            SlotChange::FrameLatency(latency) => {
                 state.latency = Some(latency);
                 SendReceipt::Accepted
             }
@@ -734,7 +736,7 @@ mod speculation {
     use crossbeam_channel::bounded;
     use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId, geometry::DeviceSize};
 
-    use super::{Lifecycle, RasterSender, Shared};
+    use super::{Lifecycle, RasterSender, SharedState};
     use crate::executor::{
         LIFECYCLE_CAPACITY, RasterCommand, RasterSendError, SlotConfig, SlotTarget, SurfaceEvent,
         SurfaceState,
@@ -750,7 +752,7 @@ mod speculation {
     #[test]
     fn a_surface_drop_during_a_refused_release_still_asks_for_a_new_surface() {
         let (queue, _drain) = bounded(LIFECYCLE_CAPACITY);
-        let shared = Arc::new(Shared::new(queue));
+        let shared = Arc::new(SharedState::new(queue));
         let sender = RasterSender::new(Arc::clone(&shared));
         let slot = sender.mint_slot().expect("a slot id is left");
         sender

@@ -91,7 +91,7 @@ fn context_or_skip() -> Option<GpuContext> {
         Err(error) => {
             crate::tests::support::resolve_unavailable_gpu(
                 &error.to_string(),
-                crate::tests::support::require_gpu(),
+                crate::tests::support::is_gpu_required(),
             );
             None
         }
@@ -1144,14 +1144,14 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
     for shade in 20..=23 {
         assert_eq!(draw(&mut executor, shade), RasterVerdict::NotShown);
         assert_eq!(
-            executor.backend().textures[&slot].waiting(),
+            executor.backend().textures[&slot].pending_count(),
             1,
             "the hidden slot keeps one image per texture off the queue"
         );
     }
     show(&mut executor, SlotVisibility::Shown);
     assert_eq!(draw(&mut executor, 30), RasterVerdict::Presented);
-    assert_eq!(executor.backend().textures[&slot].waiting(), 0);
+    assert_eq!(executor.backend().textures[&slot].pending_count(), 0);
     let pixels = executor
         .backend()
         .read_slot(slot)
@@ -1763,7 +1763,7 @@ fn a_resize_whose_configure_panics_leaves_the_old_size() {
 /// the pixels shown, so the next frame of an unchanged scene repaints in
 /// full instead of skipping.
 ///
-/// Red-check: drop the `surface_changed` from `WindowSlot::set_latency`
+/// Red-check: drop the `surface_changed` from `WindowSlot::set_frame_latency`
 /// and the unchanged frame is skipped.
 #[cfg(feature = "testing")]
 #[test]
@@ -1780,7 +1780,7 @@ fn a_latency_change_repaints_the_next_frame() {
         WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Timeout);
     window.settle_presented();
     assert!(!window.needs_frame(), "a presented slot owes nothing");
-    window.set_latency(&context.gpu(), crate::FrameLatency::Low);
+    window.set_frame_latency(&context.gpu(), crate::FrameLatency::Low);
     assert!(
         window.needs_frame(),
         "the reconfigured swapchain is repainted"
@@ -1804,7 +1804,7 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
 
     use crate::{
         SurfaceColor,
-        surface::slot::{Offer, WindowSlot},
+        surface::slot::{SurfaceOffer, WindowSlot},
         testing::ScriptedAcquire,
     };
 
@@ -1845,29 +1845,29 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
         (32, 16),
         ScriptedAcquire::Timeout,
     );
-    window.offered = Some(Arc::new(Offer {
+    window.offered = Some(Arc::new(SurfaceOffer {
         capabilities: offered,
         hdr: wgpu::DisplayHdrInfo::default(),
         working_renderable: true,
     }));
-    window.ask_for(SurfaceColor::Hdr);
+    window.set_surface_color(SurfaceColor::Hdr);
     let gpu = context.gpu();
 
     window
         .set_display_color(&gpu, hdr_display)
         .expect("the surface offers an HDR pair");
-    assert_eq!(window.granted(), Some(SurfaceColor::Hdr));
+    assert_eq!(window.granted_color(), Some(SurfaceColor::Hdr));
 
     window.settle_presented();
     window
         .set_display_color(&gpu, sdr_display)
         .expect("the surface offers an SDR pair");
     assert_ne!(
-        window.granted(),
+        window.granted_color(),
         Some(SurfaceColor::Hdr),
         "the SDR display's range is resolved at the next configuration"
     );
-    assert!(window.granted().is_some(), "the slot is configured");
+    assert!(window.granted_color().is_some(), "the slot is configured");
     assert!(window.needs_frame(), "the surface was configured again");
 
     window.settle_presented();
@@ -1883,12 +1883,16 @@ fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
     window
         .set_display_color(&gpu, hdr_display)
         .expect("a released slot takes the report");
-    assert_eq!(window.granted(), None, "a released slot configures nothing");
+    assert_eq!(
+        window.granted_color(),
+        None,
+        "a released slot configures nothing"
+    );
     window
         .restore_unchecked(&gpu, new_surface(8))
         .expect("the restored surface is configured");
     assert_eq!(
-        window.granted(),
+        window.granted_color(),
         Some(SurfaceColor::Hdr),
         "the restore configures for the display reported while released"
     );
@@ -2092,7 +2096,7 @@ fn cached_context_or_skip(
     }
     pollster::block_on(context.load_pipeline_cache(std::sync::Arc::new(storage.clone())));
     assert!(
-        context.pipeline_cache_seeded().is_some(),
+        context.is_pipeline_cache_seeded().is_some(),
         "a device on an adapter that offers PIPELINE_CACHE asks for it and keeps a cache"
     );
     Some((context, key))
@@ -2133,7 +2137,7 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
         panic!("the context is on the probe's adapter");
     };
     assert_eq!(
-        context.pipeline_cache_seeded(),
+        context.is_pipeline_cache_seeded(),
         Some(false),
         "it starts cold"
     );
@@ -2213,7 +2217,7 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
         return;
     };
     assert_eq!(
-        first.pipeline_cache_seeded(),
+        first.is_pipeline_cache_seeded(),
         Some(false),
         "nothing stored yet"
     );
@@ -2233,7 +2237,7 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
     let Some((next, _)) = cached_context_or_skip(&storage) else {
         panic!("the second context is on the same adapter as the first");
     };
-    assert_eq!(next.pipeline_cache_seeded(), Some(true));
+    assert_eq!(next.is_pipeline_cache_seeded(), Some(true));
 }
 
 /// A device rebuild leaves the lost device's cache and starts a cold one
@@ -2256,7 +2260,7 @@ fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
     let Some((context, _)) = cached_context_or_skip(&storage) else {
         panic!("the second context is on the same adapter as the first");
     };
-    assert_eq!(context.pipeline_cache_seeded(), Some(true));
+    assert_eq!(context.is_pipeline_cache_seeded(), Some(true));
     let (mut executor, sender) = RasterExecutor::new(
         context,
         std::rc::Rc::new(flui_foundation::SystemClock),
@@ -2270,7 +2274,7 @@ fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
     executor.backend_mut().await_device_request();
     let _ = executor.step();
     assert_eq!(
-        executor.backend().pipeline_cache_seeded(),
+        executor.backend().is_pipeline_cache_seeded(),
         Some(false),
         "the new device's cache starts cold"
     );

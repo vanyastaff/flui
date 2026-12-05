@@ -96,22 +96,35 @@ impl RasterPlacement {
     /// settlement ring (ADR-0305 §5).
     #[must_use]
     pub const fn depth(self) -> std::num::NonZeroUsize {
-        let depth = match self {
-            Self::Inline => inbox::INLINE_DEPTH,
+        match self {
+            Self::Inline => {
+                const {
+                    std::num::NonZeroUsize::new(inbox::INLINE_DEPTH)
+                        .expect("INLINE_DEPTH must be non-zero")
+                }
+            }
             #[cfg(not(target_arch = "wasm32"))]
-            Self::Threaded => inbox::THREADED_DEPTH,
+            Self::Threaded => {
+                const {
+                    std::num::NonZeroUsize::new(inbox::THREADED_DEPTH)
+                        .expect("THREADED_DEPTH must be non-zero")
+                }
+            }
             #[cfg(target_arch = "wasm32")]
-            Self::Threaded => inbox::INLINE_DEPTH,
-        };
-        std::num::NonZeroUsize::new(depth)
-            .expect("BUG: a slot's ring holds at least one settlement")
+            Self::Threaded => {
+                const {
+                    std::num::NonZeroUsize::new(inbox::INLINE_DEPTH)
+                        .expect("INLINE_DEPTH must be non-zero")
+                }
+            }
+        }
     }
 }
 
 use self::{
     device_health::{DeviceRebuilds, FailedRebuild},
     inbox::{InboxState, SlotInbox},
-    shared::{Lifecycle, Shared},
+    shared::{Lifecycle, SharedState},
 };
 use crate::error::{Error, Recoverability};
 
@@ -126,7 +139,7 @@ pub struct StepOutcome {
 }
 
 /// One attached slot, as the executor holds it.
-struct ExecSlot {
+struct ExecutorSlot {
     id: SlotId,
     inbox: Arc<SlotInbox>,
     /// The generation of the configuration the backend has; a frame renders
@@ -153,7 +166,7 @@ struct ExecSlot {
 /// executor shuts it down.
 pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     backend: B,
-    shared: Arc<Shared>,
+    shared: Arc<SharedState>,
     /// The lifecycle queue; dropped once the executor stopped and drained it.
     lifecycle: Option<Receiver<Lifecycle>>,
     /// The host's wake: called once a turn wrote a settlement or moved the
@@ -174,7 +187,7 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     device_answered: DeviceWaker,
     /// One request ID per device request, never reissued.
     request_ids: IdMint<NonZeroU64>,
-    slots: Vec<Option<ExecSlot>>,
+    slots: Vec<Option<ExecutorSlot>>,
 }
 
 impl<B: RasterBackend> std::fmt::Debug for RasterExecutor<B> {
@@ -204,7 +217,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         device_answered: impl Fn() + Send + Sync + 'static,
     ) -> (Self, RasterSender) {
         let (lifecycle_tx, lifecycle) = bounded(LIFECYCLE_CAPACITY);
-        let shared = Arc::new(Shared::new(lifecycle_tx));
+        let shared = Arc::new(SharedState::new(lifecycle_tx));
         let sender = RasterSender::new(Arc::clone(&shared));
         (
             Self::assemble(
@@ -229,7 +242,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         clock: Rc<dyn MonotonicClock>,
         wake: Box<dyn Fn()>,
         device_answered: DeviceWaker,
-        shared: Arc<Shared>,
+        shared: Arc<SharedState>,
         lifecycle: Receiver<Lifecycle>,
     ) -> Self {
         Self {
@@ -420,14 +433,14 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// slot is taken down, and every frame still pending settles
     /// [`RasterVerdict::Failed`], those of slots whose attach was still
     /// queued included. Called by `Drop`; a second call does nothing.
-    pub fn shut_down(&mut self) {
+    pub fn shutdown(&mut self) {
         // The queue goes at the first stop. A raster thread's owner marks the
         // shared state stopped before the thread drains, so the state alone
         // does not say whether this executor drained.
         if self.lifecycle.is_none() {
             return;
         }
-        self.shared.shut_down();
+        self.shared.shutdown();
         let mut first = FirstPanic::new();
         let mut settled = 0;
         // Every send that saw the executor running has queued its command by
@@ -500,7 +513,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if self.slots.len() <= index {
                 self.slots.resize_with(index + 1, || None);
             }
-            self.slots[index] = Some(ExecSlot {
+            self.slots[index] = Some(ExecutorSlot {
                 id: slot,
                 inbox,
                 applied: generation,
@@ -522,6 +535,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             if let Some(frame) = frame.as_ref() {
                 state.settle(frame, RasterVerdict::Failed);
             }
+            drop(state);
             (frame, extra)
         };
         let settled = usize::from(frame.is_some());
@@ -609,7 +623,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let mut failure = None;
         let mut failed = None;
         let mut now = self.now(first);
-        if self.rebuilds.due(now) {
+        if self.rebuilds.is_due(now) {
             if !self.backend.can_request_devices() {
                 // No request can be answered here: give up at once instead of
                 // walking the backoff (the web, ADR-0305 §8).
@@ -727,17 +741,23 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// record the owner reads; answers the health written. The failure it
     /// replaces is dropped outside the lock and contained.
     fn publish_device(
-        &mut self,
+        &self,
         failure: Option<Error>,
         now: web_time::Instant,
         first: &mut FirstPanic,
     ) -> DeviceHealth {
         let health = self.rebuilds.health();
+        let next_attempt_at = self.rebuilds.next_attempt_at(now);
         let replaced = {
             let mut record = self.shared.device();
             record.health = health;
-            record.next_attempt_at = self.rebuilds.next_attempt_at(now);
-            failure.and_then(|error| record.failure.replace(error))
+            record.next_attempt_at = next_attempt_at;
+            let replaced = match failure {
+                Some(error) => record.failure.replace(error),
+                None => None,
+            };
+            drop(record);
+            replaced
         };
         if let Some(error) = replaced {
             let _dropped = first.contain(move || drop(error));
@@ -827,7 +847,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     }
 
     /// The attached slot `slot` names; `None` for a stale or refused one.
-    fn attached(&mut self, slot: SlotId) -> Option<&mut ExecSlot> {
+    fn attached(&mut self, slot: SlotId) -> Option<&mut ExecutorSlot> {
         self.slots
             .get_mut(slot.index() as usize)
             .and_then(Option::as_mut)
@@ -894,14 +914,20 @@ impl<B: RasterBackend> RasterExecutor<B> {
             // a surface.
             None => (SurfaceEvent::RestorePanicked, None),
         };
-        let extra = {
+        let (settled, extra) = {
             let mut state = held.inbox.lock();
             state.surface = state.surface.on(event);
-            if state.generation == generation && state.surface.size.is_settled() {
-                held.applied = generation;
-            }
-            failure.and_then(|error| state.hold_failure(SlotFailure::Refused(error)))
+            let settled = state.generation == generation && state.surface.size.is_settled();
+            let extra = match failure {
+                Some(error) => state.hold_failure(SlotFailure::Refused(error)),
+                None => None,
+            };
+            drop(state);
+            (settled, extra)
         };
+        if settled {
+            held.applied = generation;
+        }
         if event == SurfaceEvent::RestorePanicked {
             hold_panic(&held.inbox, caught, first);
             return;
@@ -966,7 +992,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         {
             let mut caught = FirstPanic::new();
             if caught
-                .contain(|| backend.set_latency(slot.id, latency))
+                .contain(|| backend.set_frame_latency(slot.id, latency))
                 .is_none()
             {
                 hold_panic(&slot.inbox, caught, first);
@@ -1062,7 +1088,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 {
                     state.surface = state.surface.on(answer);
                 }
-                failure.and_then(|failure| state.hold_failure(failure))
+                let extra = match failure {
+                    Some(failure) => state.hold_failure(failure),
+                    None => None,
+                };
+                drop(state);
+                extra
             };
             retire(None, extra, first);
             retire(None, discarded, first);
@@ -1179,7 +1210,7 @@ const GPU_TIMES_PER_FRAME: usize = 4 * inbox::UNDRAINED_GPU_TIMES;
 /// The full repaint a slot owes after the raster side lost what it showed.
 const RESET: FullReason = FullReason::Resync(ResyncReason::RasterReset);
 
-impl ExecSlot {
+impl ExecutorSlot {
     /// Owe a full repaint for `reason`, unless one is owed already.
     fn owe_full(&mut self, reason: FullReason) {
         let _owed = self.full_redraw.get_or_insert(reason);
@@ -1188,7 +1219,7 @@ impl ExecSlot {
 
 impl<B: RasterBackend> Drop for RasterExecutor<B> {
     fn drop(&mut self) {
-        self.shut_down();
+        self.shutdown();
     }
 }
 
@@ -1196,7 +1227,7 @@ impl<B: RasterBackend> Drop for RasterExecutor<B> {
 /// what it did to the surface, and what to report once the frame settled.
 fn render<B: RasterBackend>(
     backend: &mut B,
-    slot: &mut ExecSlot,
+    slot: &mut ExecutorSlot,
     frame: &SceneSnapshot,
 ) -> (
     RasterVerdict,

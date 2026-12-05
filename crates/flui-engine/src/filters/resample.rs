@@ -120,7 +120,7 @@ pub(crate) enum ResampleFilter {
 
 impl ResampleFilter {
     /// The filter `sampling` asks for, if it has one.
-    pub(crate) fn of(sampling: ImageSampling) -> Option<Self> {
+    pub(crate) fn from_sampling(sampling: ImageSampling) -> Option<Self> {
         match sampling {
             ImageSampling::Nearest => Some(Self::Nearest),
             ImageSampling::Linear => Some(Self::Linear),

@@ -218,7 +218,7 @@ impl GpuReplay {
         reason = "Shares frame-owned buffers and mutable GPU resources with the ordered replay visitor"
     )]
     pub(super) fn flush_coverage_run(
-        &mut self,
+        &self,
         segment: &DrawSegment,
         run: &DrawRun,
         tess: Option<&PreparedTess>,

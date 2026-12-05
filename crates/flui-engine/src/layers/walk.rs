@@ -390,7 +390,7 @@ pub(crate) fn record_scene(
                                 self.backend,
                             );
                             if let Some(entry) = entry {
-                                self.backend.painter_mut().end_chunk(entry);
+                                self.backend.painter_mut().end_chunk(&entry);
                             }
                         }
                     }
@@ -654,7 +654,7 @@ mod tests {
             let mut content = BoundaryContent::builder();
             let mut ordinal = 0;
             let children: Vec<usize> = (1..count).filter(|&c| parents[c] == index).collect();
-            let mut pending = children.iter().copied().peekable();
+            let mut pending = children.iter().copied();
             for _ in 0..rng.below(10) {
                 match rng.below(4) {
                     0 => {

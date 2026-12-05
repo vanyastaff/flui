@@ -75,7 +75,7 @@ pub(crate) fn try_test_device_and_queue(
         Err(reason) => {
             // Same rule as `renderer_or_skip`: a self-skipping test is
             // reported PASSED, so a GPU-demanding run fails loudly instead.
-            resolve_unavailable_gpu(&reason, require_gpu());
+            resolve_unavailable_gpu(&reason, is_gpu_required());
             None
         }
     }
@@ -279,7 +279,7 @@ pub(crate) fn readback_pixels(
 /// device initialization failures cannot turn the GPU readbacks into successful
 /// skips. Direct test runs may leave it unset, as `FLUI_REQUIRE_EMOJI_FONT`
 /// does for the font-fallback fixture.
-pub(crate) fn require_gpu() -> bool {
+pub(crate) fn is_gpu_required() -> bool {
     demanded_by(std::env::var_os("FLUI_REQUIRE_GPU").as_deref())
 }
 
@@ -344,7 +344,7 @@ pub(crate) fn renderer_or_skip() -> Option<crate::headless::HeadlessRenderer> {
             Some(renderer)
         }
         Err(error) => {
-            resolve_unavailable_gpu(&error.to_string(), require_gpu());
+            resolve_unavailable_gpu(&error.to_string(), is_gpu_required());
             None
         }
     }

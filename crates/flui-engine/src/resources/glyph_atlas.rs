@@ -741,8 +741,8 @@ mod rasterizer_tests {
             wgpu::TextureFormat::Rgba8Unorm,
         );
         GlyphAtlas::new(
-            Arc::clone(&device),
-            Arc::clone(&queue),
+            device,
+            queue,
             &pipelines.glyph_atlas_bind_group_layout,
             rasterizer,
         )

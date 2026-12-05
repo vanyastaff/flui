@@ -465,7 +465,7 @@ impl GpuReplay {
         for item in layer.items.drain(..) {
             match item {
                 DrawItem::Backdrop(op) => self.replay_backdrop(
-                    op,
+                    &op,
                     viewport_size,
                     surface_format,
                     device,
@@ -626,7 +626,7 @@ impl GpuReplay {
                     );
                 }
                 // ── SSAA-supersampled path nested inside a layer ───────────────
-                DrawItem::SsaaPath(mut op) => {
+                DrawItem::SsaaPath(op) => {
                     // Composite the SSAA tile onto the layer's offscreen texture
                     // at the correct Z position (R1 arm order).
                     //
@@ -643,7 +643,7 @@ impl GpuReplay {
                     // tile is written to the same offscreen via `offscreen_view`
                     // only AFTER the copy completes (sequential encoder commands).
                     self.render_ssaa_path(
-                        &mut op,
+                        &op,
                         viewport_size,
                         surface_format,
                         device,
@@ -856,7 +856,7 @@ fn fold_layer_filter_chain(
     input_tex: PooledTexture,
     viewport_size: (u32, u32),
     surface_format: wgpu::TextureFormat,
-    pipelines: &mut crate::pipelines::set::PipelineSet,
+    pipelines: &crate::pipelines::set::PipelineSet,
     resources: &mut crate::resources::GpuResources,
     device: &std::sync::Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
@@ -958,7 +958,7 @@ pub(crate) fn apply_image_filter_passes(
     fb_origin: (i64, i64),
     fb_dim: (u32, u32),
     surface_format: wgpu::TextureFormat,
-    pipelines: &mut PipelineSet,
+    pipelines: &PipelineSet,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,

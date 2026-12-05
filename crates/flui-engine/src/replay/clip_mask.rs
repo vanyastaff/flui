@@ -793,7 +793,7 @@ impl ClipMaskPipeline {
         }
         Ok(PreparedClipMask {
             texture,
-            origin: (origin[0], origin[1]),
+            origin: origin.into(),
         })
     }
 }

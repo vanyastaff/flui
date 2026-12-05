@@ -111,10 +111,13 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     // are valid; nonfinite, unrepresentable or decreasing effective stops are not.
     let mut previous = f32::NEG_INFINITY;
     for index in 0..colors.len() {
-        let position = stops.as_ref().and_then(|values| values.get(index)).map_or(
-            index as f32 / colors.len().saturating_sub(1).max(1) as f32,
-            |value| *value as f32,
-        );
+        let position = stops
+            .as_ref()
+            .and_then(|values| values.get(index))
+            .map_or_else(
+                || index as f32 / colors.len().saturating_sub(1).max(1) as f32,
+                |value| *value as f32,
+            );
         if !position.is_finite() {
             return false;
         }
@@ -185,11 +188,11 @@ impl FramePainter {
     }
 
     /// Fail the frame for a layer filter that cannot be recorded.
-    pub(crate) fn reject_image_filter(&mut self, error: crate::record::command_ir::RecordError) {
+    pub(crate) fn reject_image_filter(&self, error: crate::record::command_ir::RecordError) {
         self.current_segment.budget.record_error(error);
     }
 
-    pub(crate) fn reject_image_filter_parameter(&mut self, error: crate::error::GeometryError) {
+    pub(crate) fn reject_image_filter_parameter(&self, error: crate::error::GeometryError) {
         self.current_segment
             .budget
             .record_error(crate::record::command_ir::RecordError::Geometry(error));
@@ -533,7 +536,7 @@ impl FramePainter {
     /// Children record only their local suffix; inherited coverage is applied
     /// once to the finished group, after its effects.
     pub(super) fn composite_clip(
-        &mut self,
+        &self,
         local_bounds: Option<Rect<f64>>,
         _blend: flui_painting::paint::BlendMode,
         _content_was_clipped: bool,

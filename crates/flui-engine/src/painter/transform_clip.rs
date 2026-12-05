@@ -17,7 +17,7 @@ use super::FramePainter;
     )
 )]
 impl FramePainter {
-    fn validate_current_transform(&mut self) {
+    fn validate_current_transform(&self) {
         if let Err(error) = crate::record::clip_geometry::ValidatedAffine::try_new(
             glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m),
         ) {

@@ -252,7 +252,7 @@ impl<T> BudgetVec<T> {
             self.values.extend_from_slice(values);
         }
     }
-    pub(crate) fn failed(&self) -> bool {
+    pub(crate) fn has_failed(&self) -> bool {
         self.budget.as_ref().is_some_and(|b| b.error().is_some())
     }
     pub(crate) fn clear(&mut self) {
@@ -344,7 +344,7 @@ impl<T> Extend<T> for BudgetVec<T> {
         // Unknown-length sources remain bounded; exact-size tessellation/index
         // iterators above charge and reserve once for their whole batch.
         for value in values {
-            if self.failed() {
+            if self.has_failed() {
                 break;
             }
             self.push(value);

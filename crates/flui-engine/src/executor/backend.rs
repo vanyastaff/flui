@@ -60,7 +60,7 @@ pub trait RasterBackend {
     fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()>;
 
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.
-    fn set_latency(&mut self, slot: SlotId, latency: FrameLatency);
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency);
 
     /// Apply `updates` to `slot`'s external textures before its next frame:
     /// keep each frame as its texture's newest image, uploaded when the
@@ -124,21 +124,21 @@ pub trait RasterBackend {
     fn is_device_lost(&self) -> bool;
 
     /// Start asking for a new device on the instance every surface was made
-    /// on, off the executor's thread, under `ticket` (ADR-0305 §8). The
+    /// on, off the executor's thread, under `request_id` (ADR-0305 §8). The
     /// executor calls it only while [`is_device_lost`](Self::is_device_lost)
     /// answers `true`, paced by the context's backoff, and only while it
-    /// waits for no other request: a request under an earlier ticket is
+    /// waits for no other request: a request under an earlier ID is
     /// dropped. Once the answer can be installed, the backend calls
-    /// `answered`, from whichever thread answered.
+    /// `waker`, from whichever thread answered.
     ///
     /// # Errors
     /// No request could start (no adapter presents to the slots' surfaces,
     /// the operating system refused the worker): the attempt failed.
-    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()>;
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()>;
 
-    /// Install the device the request under `ticket` answered, keeping every
+    /// Install the device the request under `request_id` answered, keeping every
     /// slot's target, and configure each slot on it again; `None` while the
-    /// request is still asking. An answer under another ticket is dropped.
+    /// request is still asking. An answer under another ID is dropped.
     ///
     /// Answers the slots the new device cannot serve, each with why: a window
     /// whose surface was dropped or failed to configure, for which the owner
@@ -147,11 +147,11 @@ pub trait RasterBackend {
     /// the new device's size limit, which waits for a size that fits.
     ///
     /// # Errors
-    /// The request answered no device, or no request under `ticket` is held:
+    /// The request answered no device, or no request under `request_id` is held:
     /// the device stays lost.
     fn install_requested_device(
         &mut self,
-        ticket: DeviceRequestId,
+        request_id: DeviceRequestId,
     ) -> Option<Result<Vec<(SlotId, Error)>>>;
 
     /// Adopt `device`, which the owner's probe answered in an instance of
@@ -202,8 +202,8 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).set_display_color(slot, color)
     }
 
-    fn set_latency(&mut self, slot: SlotId, latency: FrameLatency) {
-        (**self).set_latency(slot, latency);
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+        (**self).set_frame_latency(slot, latency);
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
@@ -245,15 +245,15 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).is_device_lost()
     }
 
-    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
-        (**self).request_device(ticket, answered)
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
+        (**self).request_device(request_id, waker)
     }
 
     fn install_requested_device(
         &mut self,
-        ticket: DeviceRequestId,
+        request_id: DeviceRequestId,
     ) -> Option<Result<Vec<(SlotId, Error)>>> {
-        (**self).install_requested_device(ticket)
+        (**self).install_requested_device(request_id)
     }
 
     fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)> {

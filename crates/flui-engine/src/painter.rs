@@ -236,6 +236,7 @@ impl FramePainter {
     ///
     /// Use this when the device/queue are already wrapped in Arc
     /// (e.g., shared with another painter on the same device).
+    #[must_use]
     #[cfg(feature = "testing")]
     pub fn with_shared_device(
         device: Arc<wgpu::Device>,
@@ -598,6 +599,10 @@ impl FramePainter {
     /// Use this for benchmarks and callers that do not own a backing
     /// `wgpu::Texture` to supply. Call [`Self::render_to_texture`] when the
     /// backing texture is available, so blend passes can read its destination.
+    /// # Errors
+    ///
+    /// Returns an [`Error`](crate::Error) when recording validation, resource
+    /// admission, or replay encoding fails.
     #[must_use = "errors must be propagated or handled"]
     #[cfg(feature = "testing")]
     pub fn render_to_view(
@@ -615,6 +620,11 @@ impl FramePainter {
     /// The texture and encoder must belong to this painter's device. Only mip
     /// level zero is rendered. Validation precedes encoding. The managed lifecycle
     /// is the same as `render_to_view`.
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidRenderTarget`](crate::Error::InvalidRenderTarget)
+    /// when `texture` violates the attachment contract, or any recording,
+    /// resource-admission, or replay error.
     #[must_use = "errors must be propagated or handled"]
     pub fn render_to_texture(
         &mut self,
@@ -857,15 +867,16 @@ impl FramePainter {
         }
         self.sync_resource_epoch();
         let ctm = self.state.current_transform_matrix();
-        let (Some(epoch), Some((raster, origin))) =
-            (self.recording_cache.epoch(), RasterKey::of(&ctm))
-        else {
+        let (Some(epoch), Some((raster, origin))) = (
+            self.recording_cache.epoch(),
+            RasterKey::from_transform(&ctm),
+        ) else {
             return ChunkStart::Record(None);
         };
         let key = RecordingKey {
             content: chunk.version(),
             raster,
-            ambient: AmbientKey::of(self.compositor.current_opacity(), self.size),
+            ambient: AmbientKey::new(self.compositor.current_opacity(), self.size),
             epoch,
         };
         if let Some(recording) = self.recording_cache.get(&key) {
@@ -915,7 +926,7 @@ impl FramePainter {
     /// segment: no clip of its own, no draw item or layer, no refusal, every
     /// glyph it asked for placed, and the resources it names unchanged since
     /// it began.
-    pub(crate) fn end_chunk(&mut self, entry: ChunkEntry) {
+    pub(crate) fn end_chunk(&mut self, entry: &ChunkEntry) {
         self.capturing = false;
         let glyph_keys = self.glyph_atlas.take_slot_log();
         let clip_opened = self.state.take_clip_opened();

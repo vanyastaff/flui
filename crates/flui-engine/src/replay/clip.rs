@@ -35,7 +35,7 @@ impl MaskFootprint {
     /// pixel (0, 0) is root pixel `origin`, clamped exactly as replay clamps
     /// it; `None` when the draw is skipped. A `None` scissor is the whole
     /// attachment.
-    pub(crate) fn of_scissor(
+    pub(crate) fn from_scissor(
         scissor: ScissorRect,
         attachment: (u32, u32),
         origin: (i64, i64),
@@ -62,7 +62,7 @@ impl MaskFootprint {
     }
 
     /// The pixels every piece of `run` that replay draws can write.
-    pub(crate) fn of_run(
+    pub(crate) fn from_run(
         segment: &DrawSegment,
         run: &DrawRun,
         attachment: (u32, u32),
@@ -70,7 +70,7 @@ impl MaskFootprint {
     ) -> Option<Self> {
         let mut footprint = None;
         segment.visit_scissors(run, &mut |scissor| {
-            footprint = Self::union(footprint, Self::of_scissor(scissor, attachment, origin));
+            footprint = Self::union(footprint, Self::from_scissor(scissor, attachment, origin));
         });
         footprint
     }
@@ -476,9 +476,10 @@ mod tests {
     #[test]
     fn mask_crop_is_cut_to_the_consumer_footprint() {
         let window = (6016, 3384);
-        let full = |size| MaskFootprint::of_scissor(None, size, (0, 0));
-        let damage =
-            |x, y, w, h, size, origin| MaskFootprint::of_scissor(Some((x, y, w, h)), size, origin);
+        let full = |size| MaskFootprint::from_scissor(None, size, (0, 0));
+        let damage = |x, y, w, h, size, origin| {
+            MaskFootprint::from_scissor(Some((x, y, w, h)), size, origin)
+        };
         /// The row, the clip's root bounds, the attachment-to-root mapping,
         /// the footprint and the crop expected.
         type Row = (
@@ -592,20 +593,20 @@ mod tests {
     #[test]
     fn footprints_clamp_like_replay_and_crops_contain_their_requests() {
         assert_eq!(
-            MaskFootprint::of_scissor(Some((2000, 0, 8, 8)), (1024, 1024), (0, 0)),
+            MaskFootprint::from_scissor(Some((2000, 0, 8, 8)), (1024, 1024), (0, 0)),
             None,
             "a scissor off the attachment is a skipped draw"
         );
         assert_eq!(
-            MaskFootprint::of_scissor(Some((0, 0, 8, 8)), (0, 1024), (0, 0)),
+            MaskFootprint::from_scissor(Some((0, 0, 8, 8)), (0, 1024), (0, 0)),
             None
         );
-        assert_eq!(MaskFootprint::of_scissor(None, (0, 16), (0, 0)), None);
-        let a = MaskFootprint::of_scissor(Some((0, 0, 4, 4)), (64, 64), (0, 0));
-        let b = MaskFootprint::of_scissor(Some((10, 20, 4, 4)), (64, 64), (0, 0));
+        assert_eq!(MaskFootprint::from_scissor(None, (0, 16), (0, 0)), None);
+        let a = MaskFootprint::from_scissor(Some((0, 0, 4, 4)), (64, 64), (0, 0));
+        let b = MaskFootprint::from_scissor(Some((10, 20, 4, 4)), (64, 64), (0, 0));
         assert_eq!(
             MaskFootprint::union(a, b),
-            MaskFootprint::of_scissor(Some((0, 0, 14, 24)), (64, 64), (0, 0))
+            MaskFootprint::from_scissor(Some((0, 0, 14, 24)), (64, 64), (0, 0))
         );
         assert_eq!(MaskFootprint::union(a, None), a);
         assert_eq!(MaskFootprint::union(None, b), b);

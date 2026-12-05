@@ -286,7 +286,7 @@ impl super::GpuReplay {
             // this attachment, never over pixels no draw reaches (a partial frame's
             // damage, a clip's enclosing rectangle).
             for run in &segment.runs {
-                let footprint = MaskFootprint::of_run(
+                let footprint = MaskFootprint::from_run(
                     segment,
                     &run.kind,
                     viewport_size,

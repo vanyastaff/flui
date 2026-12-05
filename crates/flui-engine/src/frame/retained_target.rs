@@ -100,7 +100,7 @@ impl RetainedTarget {
     ) -> Result<CandidateTarget> {
         domain.poll()?;
         let limit = domain.device().limits().max_texture_dimension_2d;
-        for dimension in [size.0, size.1] {
+        for dimension in <[u32; 2]>::from(size) {
             if dimension == 0 || dimension > limit {
                 return Err(Error::PreparedResourceLimit {
                     resource: "retained target dimension",

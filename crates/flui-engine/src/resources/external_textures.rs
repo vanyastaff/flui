@@ -323,7 +323,7 @@ impl ExternalTextureRegistry {
         let previous = self
             .textures
             .get(&id.get())
-            .ok_or(ExternalTextureError::Unknown { id: id.get() })?;
+            .ok_or_else(|| ExternalTextureError::Unknown { id: id.get() })?;
         self.validate(&texture, previous.descriptor().color)?;
         let size = (texture.width(), texture.height());
         let format = texture.format();
@@ -546,7 +546,7 @@ impl KeptTextures {
 
     /// Whether [`Self::prepare`] would write to `domain`'s queue: there are
     /// allocations to make on this device or waiting images to upload.
-    pub(crate) fn would_write(&self, domain: &Arc<DeviceDomain>) -> bool {
+    pub(crate) fn has_pending_writes(&self, domain: &Arc<DeviceDomain>) -> bool {
         let on_device = self
             .registry
             .as_ref()
@@ -563,7 +563,7 @@ impl KeptTextures {
     /// refuses (one past a new device's texture limit) leaves its texture's
     /// previous image, reported as a warning.
     pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>) -> bool {
-        if !self.would_write(domain) {
+        if !self.has_pending_writes(domain) {
             return false;
         }
         let fresh = !self
@@ -645,7 +645,7 @@ impl KeptTextures {
 
     /// How many textures have an image waiting for the device.
     #[cfg(test)]
-    pub(crate) fn waiting(&self) -> usize {
+    pub(crate) fn pending_count(&self) -> usize {
         self.waiting.len()
     }
 }
@@ -722,7 +722,11 @@ mod tests {
 
         kept.apply(&domain, updates(4)).expect("the frame fits");
         assert!(kept.prepare(&domain));
-        assert_eq!(kept.waiting(), 0, "a refused frame does not wait again");
+        assert_eq!(
+            kept.pending_count(),
+            0,
+            "a refused frame does not wait again"
+        );
         assert_eq!(
             kept.registry
                 .as_ref()

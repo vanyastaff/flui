@@ -65,8 +65,8 @@ pub enum SlotCall {
     Restore(SlotId),
     /// `set_display_color`.
     DisplayColor(SlotId, DisplayColor),
-    /// `set_latency`.
-    Latency(SlotId, FrameLatency),
+    /// `set_frame_latency`.
+    FrameLatency(SlotId, FrameLatency),
     /// `apply_textures`; [`ScriptedSlots::textures`] holds what it applied.
     Textures(SlotId),
     /// `render`, with the damage it was asked to repaint.
@@ -291,11 +291,12 @@ impl ScriptedSlots {
     pub fn probe(&self) -> bool {
         let mut script = self.script.lock();
         script.probes += 1;
-        if script.refused_probes > 0 {
+        let allowed = script.refused_probes == 0;
+        if !allowed {
             script.refused_probes -= 1;
-            return false;
         }
-        true
+        drop(script);
+        allowed
     }
 
     /// The owner's probes for a retried device run so far.
@@ -306,7 +307,7 @@ impl ScriptedSlots {
 
     /// Hand out `gpu` as the GPU time of `slot`'s frame `epoch`, as a GPU
     /// context does once it read the frame's timestamps back (ADR-0388).
-    pub fn time_frame(
+    pub fn push_gpu_time(
         &self,
         slot: SlotId,
         epoch: flui_foundation::FrameEpoch,
@@ -348,6 +349,7 @@ impl ScriptedSlots {
     /// Answer the oldest held device request and call its wake, as its
     /// worker does once the driver answered; the install is answered from
     /// the rebuild script. Answers whether a request was held.
+    #[must_use]
     pub fn answer_device_request(&self) -> bool {
         let answered = {
             let mut script = self.script.lock();
@@ -373,10 +375,10 @@ impl ScriptedSlots {
         self.script.lock().device_lost = false;
     }
 
-    /// Every device install from now on advances `clock` by `took`, as an
+    /// Every device install from now on advances `clock` by `duration`, as an
     /// install that takes the answer late does.
-    pub fn rebuilds_take(&self, clock: &ManualClock, took: Duration) {
-        self.script.lock().rebuild_takes = Some((clock.clone(), took));
+    pub fn set_rebuild_duration(&self, clock: &ManualClock, duration: Duration) {
+        self.script.lock().rebuild_takes = Some((clock.clone(), duration));
     }
 
     /// Answer the next unanswered detach with `answer`: a
@@ -442,7 +444,7 @@ impl ScriptedSlots {
             SlotCall::Textures(_) => script.texture_answers.pop_front(),
             SlotCall::Resize(..) => script.resizes.pop_front(),
             SlotCall::Restore(_) => script.restores.pop_front(),
-            SlotCall::Release(_) | SlotCall::DisplayColor(..) | SlotCall::Latency(..) => None,
+            SlotCall::Release(_) | SlotCall::DisplayColor(..) | SlotCall::FrameLatency(..) => None,
             SlotCall::Detach(_) => script.detaches.pop_front(),
             SlotCall::Reclaim(_) => script.reclaims.pop_front(),
             SlotCall::RebuildDevice | SlotCall::AdoptDevice => script.rebuilds.pop_front(),
@@ -491,8 +493,8 @@ impl RasterBackend for ScriptedSlots {
         Ok(())
     }
 
-    fn set_latency(&mut self, slot: SlotId, latency: FrameLatency) {
-        let _none = self.answer(SlotCall::Latency(slot, latency));
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+        let _none = self.answer(SlotCall::FrameLatency(slot, latency));
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
@@ -540,6 +542,7 @@ impl RasterBackend for ScriptedSlots {
             }
             if script.device_lost {
                 script.calls.push(SlotCall::Render(slot, damage));
+                drop(script);
                 return Err(Error::DeviceLost);
             }
         }
@@ -578,9 +581,10 @@ impl RasterBackend for ScriptedSlots {
             .lock()
             .kept
             .retain(|(kept_slot, _, _)| *kept_slot != slot);
-        if let Some(ScriptedAnswer::Panic) = answer {
-            panic!("scripted detach panic");
-        }
+        assert!(
+            !matches!(answer, Some(ScriptedAnswer::Panic)),
+            "scripted detach panic"
+        );
     }
 
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates {
@@ -596,42 +600,53 @@ impl RasterBackend for ScriptedSlots {
     }
 
     fn reclaim(&mut self, level: MemoryPressureLevel) {
-        if let Some(ScriptedAnswer::Panic) = self.answer(SlotCall::Reclaim(level)) {
-            panic!("scripted reclaim panic");
-        }
+        assert!(
+            !matches!(
+                self.answer(SlotCall::Reclaim(level)),
+                Some(ScriptedAnswer::Panic)
+            ),
+            "scripted reclaim panic"
+        );
     }
 
     fn is_device_lost(&self) -> bool {
         self.script.lock().device_lost
     }
 
-    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
         let mut script = self.script.lock();
-        // A request under an earlier ticket is dropped, as a context drops
+        // A request under an earlier ID is dropped, as a context drops
         // its worker's.
         script.held_requests.clear();
         script.answered_requests.clear();
         if script.hold_device_requests {
-            script.held_requests.push_back((ticket, answered));
+            script.held_requests.push_back((request_id, waker));
         } else {
-            script.answered_requests.push(ticket);
+            script.answered_requests.push(request_id);
         }
+        drop(script);
         Ok(())
     }
 
     fn install_requested_device(
         &mut self,
-        ticket: DeviceRequestId,
+        request_id: DeviceRequestId,
     ) -> Option<Result<Vec<(SlotId, Error)>>> {
         {
             let mut script = self.script.lock();
-            if script.held_requests.iter().any(|(held, _)| *held == ticket) {
+            if script
+                .held_requests
+                .iter()
+                .any(|(held, _)| *held == request_id)
+            {
+                drop(script);
                 return None;
             }
-            let answered = script.answered_requests.contains(&ticket);
+            let answered = script.answered_requests.contains(&request_id);
             // Any other answer is one nobody waits for.
             script.held_requests.clear();
             script.answered_requests.clear();
+            drop(script);
             if !answered {
                 return Some(Err(Error::GpuUnavailable));
             }
@@ -659,9 +674,13 @@ impl RasterBackend for ScriptedSlots {
         drop(device);
         // A scripted panic unwinds before the device is in place: the
         // adoption the owner's retry must answer leaves the device lost.
-        if let Some(ScriptedAnswer::Panic) = self.answer(SlotCall::AdoptDevice) {
-            panic!("scripted device adoption panic");
-        }
+        assert!(
+            !matches!(
+                self.answer(SlotCall::AdoptDevice),
+                Some(ScriptedAnswer::Panic)
+            ),
+            "scripted device adoption panic"
+        );
         let mut script = self.script.lock();
         script.device_lost = false;
         std::mem::take(&mut script.rebuild_refusals)

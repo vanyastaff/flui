@@ -431,7 +431,7 @@ impl GpuReplay {
         for item in items.drain(..) {
             match item {
                 DrawItem::Backdrop(op) => self.replay_backdrop(
-                    op,
+                    &op,
                     viewport_size,
                     surface_format,
                     device,
@@ -559,9 +559,9 @@ impl GpuReplay {
                 // surface required by flush_advanced_layer for the backdrop copy.
                 // View-only targets pass `None` → advanced falls back to SrcOver
                 // (same fallback as AdvancedShape; warns once in that case).
-                DrawItem::SsaaPath(mut op) => {
+                DrawItem::SsaaPath(op) => {
                     self.render_ssaa_path(
-                        &mut op,
+                        &op,
                         viewport_size,
                         surface_format,
                         device,

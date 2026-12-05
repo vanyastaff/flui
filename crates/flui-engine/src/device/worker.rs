@@ -85,6 +85,13 @@ impl<T: Send + 'static> DeviceWorker<T> {
     /// The request's answer, once the worker gave it; `None` while it is
     /// still asking. A panic in the request resumes here, on the executor's
     /// thread, which counts it as a failed attempt.
+    #[cfg_attr(
+        not(test),
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "test builds drain `self.waited` before polling the channel"
+        )
+    )]
     pub(crate) fn try_answer(&mut self) -> Option<Result<T>> {
         #[cfg(test)]
         let received = match self.waited.take() {

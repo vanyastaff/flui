@@ -866,10 +866,7 @@ impl Tessellator {
         let mut drawing = is_drawing;
         let mut remaining = remaining_in_interval;
 
-        let mut current_builder: Option<lyon::path::BuilderWithAttributes> = None;
-        if drawing {
-            current_builder = Some(Path::builder_with_attributes(0));
-        }
+        let mut current_builder = drawing.then(|| Path::builder_with_attributes(0));
         let mut started_subpath = false;
         let mut contour_start = 0;
         let mut starts_on_dash = false;

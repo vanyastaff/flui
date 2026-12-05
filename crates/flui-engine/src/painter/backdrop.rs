@@ -185,9 +185,10 @@ fn resample_effect(
     sampling: ImageSampling,
     matrix: &[f64; 16],
 ) -> Result<BackdropEffect> {
-    let filter = ResampleFilter::of(sampling).ok_or(Error::UnsupportedBackdropFilter {
-        reason: "a backdrop transform has no lowering for this sampling",
-    })?;
+    let filter =
+        ResampleFilter::from_sampling(sampling).ok_or(Error::UnsupportedBackdropFilter {
+            reason: "a backdrop transform has no lowering for this sampling",
+        })?;
     let map = crate::filters::resample::device_map(transform, matrix)?;
     Ok(BackdropEffect::Resample { map, filter })
 }
@@ -204,7 +205,7 @@ impl GpuReplay {
     )]
     pub(crate) fn replay_backdrop(
         &mut self,
-        op: BackdropOp,
+        op: &BackdropOp,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,

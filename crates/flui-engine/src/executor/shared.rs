@@ -97,7 +97,7 @@ pub(crate) struct DeviceRecord {
 /// trim, the executor's health and the device's. The queue is a bounded
 /// channel and the executor's state atomics; the device's record has a lock,
 /// held only to swap values, since its failure is an error value.
-pub(crate) struct Shared {
+pub(crate) struct SharedState {
     lifecycle: Sender<Lifecycle>,
     health: AtomicU8,
     /// Lifecycle sends under way: each saw the executor running, and its
@@ -149,7 +149,7 @@ const SHUT_DOWN: u8 = 1;
 )]
 const DIED: u8 = 2;
 
-impl Shared {
+impl SharedState {
     /// The state of an inline executor, which its owner turns.
     pub(crate) fn new(lifecycle: Sender<Lifecycle>) -> Self {
         Self::with_placement(lifecycle, INLINE_DEPTH, None)
@@ -239,7 +239,7 @@ impl Shared {
     /// then wakes the owner for.
     #[cfg(not(target_arch = "wasm32"))]
     #[must_use = "a panic it held is owed a wake of the owner"]
-    pub(crate) fn note_turn(&self) -> bool {
+    pub(crate) fn note_step(&self) -> bool {
         let Some(doorbell) = &self.doorbell else {
             return false;
         };
@@ -261,7 +261,7 @@ impl Shared {
 
     /// How many turns the raster thread finished.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn turns(&self) -> u64 {
+    pub(crate) fn steps(&self) -> u64 {
         self.doorbell
             .as_ref()
             .map_or(0, |doorbell| *doorbell.turns.lock())
@@ -271,7 +271,7 @@ impl Shared {
     /// less: through the platform's wait, which serves what the owner thread
     /// owes meanwhile and may return early, where it has one.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn wait_for_turn(&self, seen: u64, timeout: std::time::Duration) {
+    pub(crate) fn wait_for_step(&self, seen: u64, timeout: std::time::Duration) {
         let Some(doorbell) = &self.doorbell else {
             return;
         };
@@ -348,7 +348,7 @@ impl Shared {
     pub(crate) fn die(&self, failure: ExecutorFailure) {
         let first = self.death.set(failure).is_ok();
         self.health.store(DIED, Ordering::SeqCst);
-        let _held = self.note_turn();
+        let _held = self.note_step();
         if first && let Some(cause) = self.death.get() {
             let mut logged = FirstPanic::new();
             logged.contain(|| {
@@ -374,7 +374,7 @@ impl Shared {
     /// executor running has queued its message, so the queue the stop then
     /// drains holds every command a send accepted, and every later send
     /// answers `Gone` (ADR-0305 §9).
-    pub(crate) fn shut_down(&self) {
+    pub(crate) fn shutdown(&self) {
         let _was_running =
             self.health
                 .compare_exchange(RUNNING, SHUT_DOWN, Ordering::SeqCst, Ordering::SeqCst);
@@ -491,14 +491,14 @@ mod tests {
 
     use crossbeam_channel::bounded;
 
-    use super::{Lifecycle, Shared};
+    use super::{Lifecycle, SharedState};
     use crate::executor::{LIFECYCLE_CAPACITY, SlotMint};
 
     #[test]
     fn a_send_racing_the_stop_is_drained_or_handed_back() {
         let slot = SlotMint::default().mint().expect("an index is left");
         let (queue, drain) = bounded(LIFECYCLE_CAPACITY);
-        let shared = Arc::new(Shared::new(queue));
+        let shared = Arc::new(SharedState::new(queue));
         shared.sending.fetch_add(1, Ordering::SeqCst);
         assert_eq!(shared.health.load(Ordering::SeqCst), super::RUNNING);
         let stopped = Arc::new(AtomicBool::new(false));
@@ -506,7 +506,7 @@ mod tests {
             let shared = Arc::clone(&shared);
             let stopped = Arc::clone(&stopped);
             std::thread::spawn(move || {
-                shared.shut_down();
+                shared.shutdown();
                 stopped.store(true, Ordering::SeqCst);
             })
         };
@@ -548,7 +548,7 @@ mod death_log {
         span::{Attributes, Id, Record},
     };
 
-    use super::Shared;
+    use super::SharedState;
     use crate::executor::{ExecutorFailure, LIFECYCLE_CAPACITY};
 
     struct PanickingSubscriber;
@@ -578,7 +578,7 @@ mod death_log {
     #[test]
     fn a_subscriber_that_panics_on_the_deaths_log_is_held_for_the_owner() {
         let (lifecycle, _queue) = bounded(LIFECYCLE_CAPACITY);
-        let shared = Shared::threaded(lifecycle, None);
+        let shared = SharedState::threaded(lifecycle, None);
         let waited = Duration::from_millis(50);
         tracing::subscriber::with_default(PanickingSubscriber, || {
             shared.die(ExecutorFailure::Wedged { waited });

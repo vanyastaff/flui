@@ -428,7 +428,7 @@ pub(crate) fn readback_rgba(
     staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     // Wait for THIS copy, not the whole queue: the renderer is `&self`, so
     // another thread's slow capture must not run this one out of time.
-    readback_wait_outcome(device.poll(readback_wait(copied)), READBACK_TIMEOUT)?;
+    readback_wait_outcome(&device.poll(readback_wait(copied)), READBACK_TIMEOUT)?;
 
     let mapped = staging.slice(..).get_mapped_range().expect(
         "BUG: readback staging buffer must be mapped — the poll above waited for the \
@@ -585,7 +585,7 @@ impl RetainedCapture {
 
     /// Whether the capture's device writes timestamps, so its frames are
     /// timed.
-    pub(crate) fn times_frames(&self) -> bool {
+    pub(crate) const fn has_frame_timer(&self) -> bool {
         self.timer.is_some()
     }
 
@@ -983,7 +983,7 @@ const fn drain_wait() -> wgpu::wgt::PollType<wgpu::SubmissionIndex> {
 /// Waits for every submission on `context`'s device and retires what it held.
 fn drain(context: &GpuContext) -> Result<()> {
     readback_wait_outcome(
-        context.domain().device().poll(drain_wait()),
+        &context.domain().device().poll(drain_wait()),
         READBACK_TIMEOUT,
     )?;
     context.domain().poll()?;
@@ -994,7 +994,7 @@ fn drain(context: &GpuContext) -> Result<()> {
 /// is [`Error::ReadbackTimedOut`]; a wrong submission index cannot
 /// happen, because the index is the one the copy's own submit returned.
 fn readback_wait_outcome(
-    polled: Result<wgpu::PollStatus, wgpu::PollError>,
+    polled: &Result<wgpu::PollStatus, wgpu::PollError>,
     waited: std::time::Duration,
 ) -> Result<()> {
     match polled {
@@ -1064,7 +1064,7 @@ mod warmup_readback_tests {
             Err(error) => {
                 crate::tests::support::resolve_unavailable_gpu(
                     &error.to_string(),
-                    crate::tests::support::require_gpu(),
+                    crate::tests::support::is_gpu_required(),
                 );
                 return;
             }
