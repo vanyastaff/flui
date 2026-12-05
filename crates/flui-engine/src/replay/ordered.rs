@@ -355,20 +355,20 @@ impl super::GpuReplay {
             initial_load = wgpu::LoadOp::Load;
         }
         let clip_table_binding = if segment.clip_table.is_unclipped_only() {
-            self.identity_clip_table_bind_group.clone()
+            None
         } else {
             let uniform_slice = resources.uniform_pool_mut().alloc_padded(
                 segment.clip_table.as_bytes(),
                 crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
             );
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
+            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Segment Clip Table Bind Group"),
                 layout: &pipelines.clip_table_bind_group_layout,
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
                     resource: uniform_slice.as_binding_resource(),
                 }],
-            })
+            }))
         };
         let mut cursor = 0;
         while cursor < segment.runs.len() {
@@ -527,7 +527,8 @@ impl super::GpuReplay {
                                     run,
                                     segment.runs[cursor].clip.is_empty()
                                         && segment.clip_table.is_unclipped_only(),
-                                    &clip_table_binding,
+                                    clip_table_binding.as_ref(),
+                                    device,
                                     viewport_size,
                                     pipelines,
                                     &mut pass,
@@ -622,11 +623,12 @@ impl super::GpuReplay {
         reason = "segment, run, unclipped flag, viewport, pipelines, pass and state are disjoint borrows"
     )]
     fn replay_instanced_run(
-        &self,
+        &mut self,
         segment: &DrawSegment,
         run: &DrawRun,
         unclipped: bool,
-        clip_table_binding: &wgpu::BindGroup,
+        clip_table_binding: Option<&wgpu::BindGroup>,
+        device: &wgpu::Device,
         viewport_size: (u32, u32),
         pipelines: &PipelineSet,
         pass: &mut crate::frame::encoder::CountedPass<'_>,
@@ -679,7 +681,28 @@ impl super::GpuReplay {
             )
             && !state.clip_table_bound
         {
-            pass.set_bind_group(2, clip_table_binding, &[]);
+            let binding = match clip_table_binding {
+                Some(b) => b,
+                None => self.identity_clip_table_bind_group.get_or_insert_with(|| {
+                    use wgpu::util::DeviceExt as _;
+                    let entries = [crate::record::clip_table::GpuClipEntry::NONE;
+                        crate::record::clip_table::MAX_SEGMENT_CLIPS];
+                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("Identity Segment Clip Table Buffer"),
+                        contents: bytemuck::cast_slice(&entries),
+                        usage: wgpu::BufferUsages::UNIFORM,
+                    });
+                    device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("Identity Segment Clip Table Bind Group"),
+                        layout: &pipelines.clip_table_bind_group_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buffer.as_entire_binding(),
+                        }],
+                    })
+                }),
+            };
+            pass.set_bind_group(2, binding, &[]);
             state.clip_table_bound = true;
         }
         if matches!(run, DrawRun::Glyph(_)) {

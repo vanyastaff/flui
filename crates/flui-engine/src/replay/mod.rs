@@ -98,8 +98,9 @@ pub(super) struct GpuReplay {
     // Reused across frames when `(uniform_size, attachment_origin)` matches;
     // cache hits allocate zero GPU bytes and zero GPU objects.
     unclipped_binding: Option<UnclippedBinding>,
-    /// Static bind group for unclipped segments (`clip_table[0] = GpuClipEntry::NONE`).
-    identity_clip_table_bind_group: wgpu::BindGroup,
+    /// Lazily-created static bind group for segments with a clip mask but no
+    /// SDF clip entries (`clip_table[0] = GpuClipEntry::NONE`).
+    identity_clip_table_bind_group: Option<wgpu::BindGroup>,
     /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
     /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
     gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
@@ -278,29 +279,11 @@ impl GpuReplay {
             border_color: None,
         });
 
-        let identity_clip_entries = vec![
-            crate::record::clip_table::GpuClipEntry::NONE;
-            crate::record::clip_table::MAX_SEGMENT_CLIPS
-        ];
-        let identity_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Identity Segment Clip Table Buffer"),
-            contents: bytemuck::cast_slice(&identity_clip_entries),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let identity_clip_table_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Identity Segment Clip Table Bind Group"),
-            layout: &pipelines.clip_table_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: identity_clip_buffer.as_entire_binding(),
-            }],
-        });
-
         Self {
             viewport_bind_group,
             dummy_mask_view,
             unclipped_binding: None,
-            identity_clip_table_bind_group,
+            identity_clip_table_bind_group: None,
             gradient_stop_pool: Vec::new(),
             gradient_stop_cursor: 0,
             gradient_stop_scratch: Vec::new(),
