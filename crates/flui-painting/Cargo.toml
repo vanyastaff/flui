@@ -48,8 +48,11 @@ icu_properties = { workspace = true, optional = true }
 # the segmenters Parley marks its clusters with.
 icu_segmenter = { workspace = true }
 # The Parley path (`parley_text`, `TextContext`): Parley shapes and measures
-# over fontique's shared collection, swash rasterizes.
-swash = { workspace = true }
+# over fontique's shared collection; `FontRasterizer` draws outlines, COLRv0/v1,
+# bitmap strikes, and MSDF fields directly from the same skrifa 0.49.
+skrifa = { workspace = true }
+zeno = { workspace = true }
+yazi = { workspace = true }
 parley = { workspace = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).

@@ -276,18 +276,13 @@ fn canonical(path: &std::path::Path) -> std::path::PathBuf {
 /// Whether `font` has colour glyph tables. A face that cannot be read
 /// answers no.
 fn has_colour_tables(font: &parley::fontique::FontInfo) -> bool {
-    use swash::tag_from_bytes;
-
     let Some(blob) = font.load(None) else {
         return false;
     };
-    let Ok(index) = usize::try_from(font.index()) else {
-        return false;
-    };
-    swash::FontRef::from_index(blob.as_ref(), index).is_some_and(|face| {
+    skrifa::FontRef::from_index(blob.as_ref(), font.index()).is_ok_and(|face| {
         [b"COLR", b"CBDT", b"sbix"]
             .into_iter()
-            .any(|tag| face.table(tag_from_bytes(tag)).is_some())
+            .any(|tag| face.table_data(skrifa::Tag::new(tag)).is_some())
     })
 }
 

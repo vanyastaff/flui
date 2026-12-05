@@ -38,6 +38,7 @@ mod atlas;
 pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
+mod mipmap;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
 pub(crate) mod uniform_pool;
@@ -97,6 +98,12 @@ pub(crate) struct GpuResources {
     /// `buffer_pool` reset, which would alias a backdrop-flush uniform with a
     /// final-render uniform in the same frame. See [`UniformPool`].
     uniform_pool: UniformPool,
+
+    /// Reusable render-graph scratch for multi-pass filter subtrees (Dual Kawase, Gaussian).
+    filter_graph: crate::graph::RenderGraph,
+
+    /// Cached 1D and 3D GPU color lookup textures keyed by `ColorLut::id()`.
+    lut_cache: rustc_hash::FxHashMap<u64, crate::filters::lut::CachedLutGpu>,
 }
 
 impl GpuResources {
@@ -126,6 +133,8 @@ impl GpuResources {
             layer_texture_pool,
             external_texture_registry,
             uniform_pool,
+            filter_graph: crate::graph::RenderGraph::new(),
+            lut_cache: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -178,7 +187,7 @@ impl GpuResources {
                         .ok_or_else(overflow)?;
                     (taps, 2)
                 }
-                ImageFilterPass::ColorMatrix(_) => (1, 1),
+                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (1, 1),
                 ImageFilterPass::Resample { filter, .. } => (filter.taps(), 1),
                 ImageFilterPass::Identity => (0, 0),
             };
@@ -398,6 +407,28 @@ impl GpuResources {
     /// Exclusive reference to the reusable filter/composite uniform-buffer pool.
     pub(crate) fn uniform_pool_mut(&mut self) -> &mut UniformPool {
         &mut self.uniform_pool
+    }
+
+    /// Exclusive reference to the reusable filter pass [`crate::graph::RenderGraph`].
+    pub(crate) fn filter_graph_mut(&mut self) -> &mut crate::graph::RenderGraph {
+        &mut self.filter_graph
+    }
+
+    /// Fetch or upload the GPU texture for `lut`.
+    pub(crate) fn get_or_upload_lut(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lut: &flui_painting::paint::ColorLut,
+    ) -> &crate::filters::lut::CachedLutGpu {
+        self.lut_cache
+            .entry(lut.id().get())
+            .or_insert_with(|| crate::filters::lut::upload_lut(device, queue, lut))
+    }
+
+    /// Evict cached LUT GPU textures under critical memory pressure.
+    pub(crate) fn clear_lut_cache(&mut self) {
+        self.lut_cache.clear();
     }
 
     // -------------------------------------------------------------------------

@@ -513,7 +513,7 @@ fn gradient_stops_past_the_first_texture_row_read_back() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let full = crate::record::batches::MAX_GRADIENT_STOPS;
+    let full = 256_usize;
     let column = |index: u32| Rect::from_xywh(f64::from(index * 20), 0.0, 20.0, f64::from(SIDE));
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();

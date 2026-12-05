@@ -258,7 +258,7 @@ impl BufferPool {
         target_buffer
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn acquire_vertex_buffer(
         &mut self,
         device: &Device,
@@ -295,7 +295,7 @@ impl BufferPool {
     /// `current_frame` is the recency-clock value stamped onto the acquired
     /// entry (taken by value, so the split-borrow accessor can hand it to both
     /// calls without an extra borrow).
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     #[expect(
         clippy::too_many_arguments,
         reason = "the pool and both counters are disjoint fields of the caller, borrowed separately so that `self` is not borrowed whole"

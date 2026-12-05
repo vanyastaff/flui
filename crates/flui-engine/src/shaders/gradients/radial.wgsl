@@ -27,7 +27,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) stop_count: u32,
     @location(6) @interpolate(flat) stop_offset: u32,
     @location(7) world_pos: vec2<f32>,
-    @location(8) @interpolate(flat) clip_id: u32,
+    @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
     @location(9) @interpolate(flat) focal: vec4<f32>,
     @location(10) @interpolate(flat) tile: f32,
 }
@@ -73,7 +73,7 @@ fn vertexStage(
     out.stop_count = instance.stops_and_clip.x;
     out.stop_offset = instance.stops_and_clip.y;
     out.world_pos = world_pos;
-    out.clip_id = instance.stops_and_clip.z;
+    out.clip_and_flags = instance.stops_and_clip.zw;
 
     return out;
 }
@@ -148,7 +148,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
-        in.clip_id,
+        in.clip_and_flags.x,
     );
 
     let parameter = radialParameter(in.local_pos, in.center, in.radius, in.focal);
@@ -162,8 +162,14 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     } else if (in.tile == 3.0 && (t < 0.0 || t > 1.0)) {
         valid = 0.0;
     }
+    let color_space = (in.clip_and_flags.y >> 2u) & 3u;
     // Invalid roots must not reach stop interpolation with a NaN parameter.
-    let color = interpolateGradient(select(0.0, t, valid != 0.0), gradientStopCount(in.stop_count), in.stop_offset);
+    let color = interpolateGradientInSpace(
+        select(0.0, t, valid != 0.0),
+        gradientStopCount(in.stop_count),
+        in.stop_offset,
+        color_space,
+    );
 
     var shaded: ShadedFragment;
     shaded.color = color;

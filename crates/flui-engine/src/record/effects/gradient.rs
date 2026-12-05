@@ -24,10 +24,42 @@ pub(crate) struct GradientStop {
 }
 
 impl GradientStop {
-    /// Create a new gradient stop. `position` is clamped to `0.0..=1.0`.
+    /// Create a new gradient stop in straight sRGB. `position` is clamped to `0.0..=1.0`.
     #[must_use]
     pub(crate) fn new(color: Color, position: f32) -> Self {
         Self::from_rgba(color.to_rgba_f32_array(), position)
+    }
+
+    /// Create a new gradient stop encoded for `color_space`.
+    #[must_use]
+    pub(crate) fn new_in_space(
+        color: Color,
+        position: f32,
+        color_space: flui_painting::paint::GradientColorSpace,
+    ) -> Self {
+        use flui_painting::paint::GradientColorSpace;
+        let [red, green, blue, alpha] = color.to_rgba_f32_array();
+        match color_space {
+            GradientColorSpace::Srgb => Self::from_rgba([red, green, blue, alpha], position),
+            GradientColorSpace::LinearSrgb => {
+                let rl = flui_painting::styling::srgb_to_linear(red);
+                let gl = flui_painting::styling::srgb_to_linear(green);
+                let bl = flui_painting::styling::srgb_to_linear(blue);
+                Self::from_rgba([rl * alpha, gl * alpha, bl * alpha, alpha], position)
+            }
+            GradientColorSpace::Oklab => {
+                let rl = flui_painting::styling::srgb_to_linear(red);
+                let gl = flui_painting::styling::srgb_to_linear(green);
+                let bl = flui_painting::styling::srgb_to_linear(blue);
+                let lms_l = (0.412_221_46 * rl + 0.536_332_55 * gl + 0.051_445_995 * bl).cbrt();
+                let lms_m = (0.211_903_5 * rl + 0.680_699_5 * gl + 0.107_396_96 * bl).cbrt();
+                let lms_s = (0.088_302_46 * rl + 0.281_718_85 * gl + 0.629_978_7 * bl).cbrt();
+                let ok_l = 0.210_454_26 * lms_l + 0.793_617_8 * lms_m - 0.004_072_047 * lms_s;
+                let ok_a = 1.977_998_5 * lms_l - 2.428_592_2 * lms_m + 0.450_593_7 * lms_s;
+                let ok_b = 0.025_904_037 * lms_l + 0.782_771_77 * lms_m - 0.808_675_77 * lms_s;
+                Self::from_rgba([ok_l * alpha, ok_a * alpha, ok_b * alpha, alpha], position)
+            }
+        }
     }
 
     /// Create a stop from straight RGBA channels, each in `0.0..=1.0`.
@@ -39,6 +71,28 @@ impl GradientStop {
             padding: [0.0; 3],
         }
     }
+}
+
+/// Pack `TileMode` (`bits 0..2`) and `GradientColorSpace` (`bits 2..4`) into `@location(5).w`.
+#[must_use]
+#[inline]
+pub(crate) const fn pack_gradient_flags(
+    tile_mode: flui_painting::paint::TileMode,
+    color_space: flui_painting::paint::GradientColorSpace,
+) -> u32 {
+    use flui_painting::paint::{GradientColorSpace, TileMode};
+    let tile_bits = match tile_mode {
+        TileMode::Clamp => 0,
+        TileMode::Repeat => 1,
+        TileMode::Mirror => 2,
+        TileMode::Decal => 3,
+    };
+    let space_bits = match color_space {
+        GradientColorSpace::Srgb => 0,
+        GradientColorSpace::LinearSrgb => 1,
+        GradientColorSpace::Oklab => 2,
+    };
+    tile_bits | (space_bits << 2)
 }
 
 /// Linear gradient instance data for GPU instancing (96 bytes).
@@ -57,8 +111,8 @@ pub(crate) struct LinearGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Alignment slot completing `@location(5) vec4<u32>`.
-    pub _pad: u32,
+    /// Packed `tile_mode | (color_space << 2)` flags in `@location(5).w`.
+    pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
     /// Local-to-device translation and Early-Z depth `[tx, ty, z, 0]`.
@@ -82,7 +136,7 @@ impl LinearGradientInstance {
             stop_count,
             stop_offset: 0,
             clip_id: 0,
-            _pad: 0,
+            flags: 0,
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 4],
         }
@@ -125,6 +179,14 @@ impl LinearGradientInstance {
         self.clip_id = clip_id;
         self
     }
+
+    /// Attach packed `tile_mode | (color_space << 2)` flags in `stops_and_clip.w`.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
+        self.flags = flags;
+        self
+    }
 }
 
 /// Radial gradient instance data for GPU instancing (112 bytes).
@@ -147,8 +209,8 @@ pub(crate) struct RadialGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Alignment slot completing `@location(5) vec4<u32>`.
-    pub _pad: u32,
+    /// Packed `tile_mode | (color_space << 2)` flags in `@location(5).w`.
+    pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
     /// Local-to-device translation, padded for the vertex attribute.
@@ -177,7 +239,7 @@ impl RadialGradientInstance {
             stop_count,
             stop_offset: 0,
             clip_id: 0,
-            _pad: 0,
+            flags: 0,
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 4],
             focal: [center.x, center.y, 0.0, 1.0],
@@ -227,6 +289,14 @@ impl RadialGradientInstance {
         self.clip_id = clip_id;
         self
     }
+
+    /// Attach packed `tile_mode | (color_space << 2)` flags in `stops_and_clip.w`.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
+        self.flags = flags;
+        self
+    }
 }
 
 /// Sweep (angular/conic) gradient instance data for GPU instancing (96 bytes).
@@ -247,8 +317,8 @@ pub(crate) struct SweepGradientInstance {
     pub stop_offset: u32,
     /// Index into `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
-    /// Alignment slot completing `@location(5) vec4<u32>`.
-    pub _pad: u32,
+    /// Packed `tile_mode | (color_space << 2)` flags in `@location(5).w`.
+    pub flags: u32,
     /// Local-to-device affine columns.
     pub transform: [f32; 4],
     /// Local-to-device translation, padded for the vertex attribute.
@@ -275,7 +345,7 @@ impl SweepGradientInstance {
             stop_count,
             stop_offset: 0,
             clip_id: 0,
-            _pad: 0,
+            flags: 0,
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 4],
         }
@@ -316,6 +386,14 @@ impl SweepGradientInstance {
     #[inline]
     pub(crate) const fn with_clip_id(mut self, clip_id: u32) -> Self {
         self.clip_id = clip_id;
+        self
+    }
+
+    /// Attach packed `tile_mode | (color_space << 2)` flags in `stops_and_clip.w`.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn with_flags(mut self, flags: u32) -> Self {
+        self.flags = flags;
         self
     }
 }

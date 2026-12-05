@@ -129,7 +129,7 @@ fn backdrop(tree: &mut LayerTree, parent: LayerId) {
         tree.push_child(
             parent,
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::Blur { sigma_x, sigma_y },
+                ImageFilter::blur_directional(sigma_x, sigma_y),
                 BlendMode::Src,
                 bounds,
             )),

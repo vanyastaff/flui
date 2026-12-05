@@ -1060,6 +1060,28 @@ pub(crate) enum DrawItem {
         )
     )]
     Filter(Box<FilterOp>),
+    /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
+    CustomShader(Box<CustomShaderOp>),
+}
+
+/// Specific shader payload carried by [`CustomShaderOp`].
+pub(crate) enum CustomShaderPayload {
+    Image(flui_painting::paint::ImageShader),
+    Fragment(flui_painting::paint::FragmentShader),
+}
+
+/// Ordered draw operation for `Shader::Image` and `Shader::Fragment`.
+pub(crate) struct CustomShaderOp {
+    pub(crate) payload: CustomShaderPayload,
+    pub(crate) bounds: [f32; 4],
+    pub(crate) corner_radii: [f32; 4],
+    pub(crate) transform: [f32; 4],
+    pub(crate) transform_translate: [f32; 4],
+    pub(crate) opacity: f32,
+    pub(crate) blend: flui_painting::paint::BlendMode,
+    pub(crate) scissor: ScissorRect,
+    pub(crate) clip_table: crate::record::clip_table::ClipTable,
+    pub(crate) clip_id: u32,
 }
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
@@ -1070,8 +1092,11 @@ const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 /// What a backdrop read does to the pixels under it, in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum BackdropEffect {
-    /// A separable Gaussian blur with these sigmas.
-    Blur([f32; 2]),
+    /// A Gaussian or Dual Kawase blur with device sigmas and boundary tiling.
+    Blur {
+        sigma: [f32; 2],
+        tile_mode: flui_painting::paint::TileMode,
+    },
     /// The backdrop resampled through an affine map: the output pixel
     /// centred at `p` shows the backdrop at `map · p`, read through `filter`.
     Resample {

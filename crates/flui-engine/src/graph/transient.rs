@@ -61,7 +61,7 @@ impl TransientBindings {
     }
 
     /// Number of physical `PooledTexture`s acquired for the current schedule.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn physical_count(&self) -> usize {
         self.physical.len()
     }

@@ -139,12 +139,17 @@ impl ImageQuad {
         original_image_uv: [f32; 4],
         tint: Color,
         clip_id: u32,
+        hardware_sampled: bool,
     ) -> crate::record::instancing::TextureInstance {
-        crate::record::instancing::TextureInstance::with_uv(self.bounds, uv, tint)
+        let base = crate::record::instancing::TextureInstance::with_uv(self.bounds, uv, tint)
             .with_quad(self.origin, self.x, self.y)
             .with_original_image_uv(original_image_uv)
-            .with_clip_id(clip_id)
-            .with_linear_straight_source()
+            .with_clip_id(clip_id);
+        if hardware_sampled {
+            base
+        } else {
+            base.with_linear_straight_source()
+        }
     }
 }
 fn valid_affine(matrix: Matrix4) -> bool {
@@ -296,14 +301,16 @@ impl DrawBatcher {
         let key = TextureKey::from_image(image);
         let mode = paint.map_or(BlendMode::SrcOver, |paint| paint.blend_mode);
         let tint = paint.map_or(Color::WHITE, |paint| paint.color);
-        let atlas =
-            match cache.load_from_rgba(key.clone(), image.width(), image.height(), image.data()) {
-                Ok(cached) => cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                Err(error) => {
-                    tracing::error!("Failed to load image texture: {error}");
-                    return;
-                }
-            };
+        let (atlas, hardware_sampled) = match cache.load_image(image) {
+            Ok(cached) => (
+                cached.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                cached.hardware_sampled,
+            ),
+            Err(error) => {
+                tracing::error!("Failed to load image texture: {error}");
+                return;
+            }
+        };
         if repeat == ImageRepeat::NoRepeat && !mode.is_advanced() {
             let Some(quad) = ImageQuad::try_new(matrix, dst) else {
                 return;
@@ -317,7 +324,7 @@ impl DrawBatcher {
             append_image(
                 segment,
                 key,
-                quad.instance(uv, atlas, tint, clip_id),
+                quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
                 state,
                 mode,
                 filter,
@@ -337,7 +344,7 @@ impl DrawBatcher {
             if !append_image(
                 &mut content,
                 key,
-                quad.instance(uv, atlas, tint, content_clip_id),
+                quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
                 state,
                 mode,
                 filter,
@@ -411,7 +418,7 @@ impl DrawBatcher {
                     if !append_image(
                         &mut content,
                         key.clone(),
-                        quad.instance(uv, atlas, tint, content_clip_id),
+                        quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
                         state,
                         mode,
                         filter,
@@ -532,14 +539,16 @@ impl DrawBatcher {
         let mode = paint.map_or(BlendMode::SrcOver, |p| p.blend_mode);
         let tint = paint.map_or(Color::WHITE, |p| p.color);
         let key = TextureKey::from_image(image);
-        let atlas =
-            match cache.load_from_rgba(key.clone(), image.width(), image.height(), image.data()) {
-                Ok(c) => c.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                Err(error) => {
-                    tracing::error!("Failed to load slice texture: {error}");
-                    return;
-                }
-            };
+        let (atlas, hardware_sampled) = match cache.load_image(image) {
+            Ok(c) => (
+                c.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                c.hardware_sampled,
+            ),
+            Err(error) => {
+                tracing::error!("Failed to load slice texture: {error}");
+                return;
+            }
+        };
         let xs = [0.0, centre.left(), centre.right(), f64::from(image.width())];
         let ys = [
             0.0,
@@ -561,9 +570,12 @@ impl DrawBatcher {
             (dst.bottom() - (f64::from(image.height()) - centre.bottom())).max(inner_top),
             dst.bottom(),
         ];
-        let mut content = segment.empty_sibling();
-        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
-        let mut bounds = None;
+
+        // Validate all 9 slice quads on the stack first so a standard `SrcOver`
+        // 9-patch appends directly into `segment` (1 GPU draw call across buttons/icons!)
+        // without splitting the segment, while still rejecting partial prefixes on overflow.
+        let mut validated: [Option<(ImageQuad, [f32; 4])>; 9] = std::array::from_fn(|_| None);
+        let mut count = 0usize;
         for row in 0..3 {
             for col in 0..3 {
                 let tile = Rect::from_ltrb(dx[col], dy[row], dx[col + 1], dy[row + 1]);
@@ -577,18 +589,45 @@ impl DrawBatcher {
                 let Some(uv) = source_uv(src, image, atlas) else {
                     return;
                 };
+                validated[count] = Some((quad, uv));
+                count += 1;
+            }
+        }
+        if count == 0 {
+            return;
+        }
+        if !mode.is_advanced() {
+            let clip_id = Self::intern_clip(segment, order, state.active_clip());
+            for (quad, uv) in validated[..count].iter().flatten() {
                 if !append_image(
-                    &mut content,
+                    segment,
                     key.clone(),
-                    quad.instance(uv, atlas, tint, content_clip_id),
+                    quad.instance(*uv, atlas, tint, clip_id, hardware_sampled),
                     state,
                     mode,
                     None,
                 ) {
                     return;
                 }
-                union(&mut bounds, quad.bounds);
             }
+            return;
+        }
+
+        let mut content = segment.empty_sibling();
+        let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
+        let mut bounds = None;
+        for (quad, uv) in validated[..count].iter().flatten() {
+            if !append_image(
+                &mut content,
+                key.clone(),
+                quad.instance(*uv, atlas, tint, content_clip_id, hardware_sampled),
+                state,
+                mode,
+                None,
+            ) {
+                return;
+            }
+            union(&mut bounds, quad.bounds);
         }
         publish(segment, order, content, bounds, mode);
     }
@@ -615,14 +654,63 @@ impl DrawBatcher {
             return;
         }
         let key = TextureKey::from_image(image);
-        let atlas =
-            match cache.load_from_rgba(key.clone(), image.width(), image.height(), image.data()) {
-                Ok(c) => c.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
-                Err(error) => {
-                    tracing::error!("Failed to load atlas image: {error}");
+        let (atlas, hardware_sampled) = match cache.load_image(image) {
+            Ok(c) => (
+                c.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                c.hardware_sampled,
+            ),
+            Err(error) => {
+                tracing::error!("Failed to load atlas image: {error}");
+                return;
+            }
+        };
+        if !mode.is_advanced() && !sprites.is_empty() {
+            // Validate all sprite quads before mutating `segment` so an invalid
+            // trailing sprite still drops the whole `draw_atlas` op atomically.
+            let mut valid_all = true;
+            for (src, transform) in sprites.iter().zip(transforms) {
+                let matrix = state.current_transform_matrix() * *transform;
+                if ImageQuad::try_new(matrix, Rect::from_xywh(0.0, 0.0, src.width(), src.height()))
+                    .is_none()
+                    || source_uv(*src, image, atlas).is_none()
+                {
+                    valid_all = false;
+                    break;
+                }
+            }
+            if !valid_all {
+                return;
+            }
+            let clip_id = Self::intern_clip(segment, order, state.active_clip());
+            for (index, (src, transform)) in sprites.iter().zip(transforms).enumerate() {
+                let matrix = state.current_transform_matrix() * *transform;
+                let Some(quad) = ImageQuad::try_new(
+                    matrix,
+                    Rect::from_xywh(0.0, 0.0, src.width(), src.height()),
+                ) else {
+                    return;
+                };
+                let Some(uv) = source_uv(*src, image, atlas) else {
+                    return;
+                };
+                let tint = colors
+                    .and_then(|c| c.get(index))
+                    .copied()
+                    .unwrap_or(Color::WHITE);
+                let tint = paint.map_or(tint, |p| tint.multiply(p.color));
+                if !append_image(
+                    segment,
+                    key.clone(),
+                    quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                    state,
+                    mode,
+                    None,
+                ) {
                     return;
                 }
-            };
+            }
+            return;
+        }
         let mut content = segment.empty_sibling();
         let content_clip_id = content.clip_table.intern(state.active_clip()).unwrap_or(0);
         let mut bounds = None;
@@ -644,7 +732,7 @@ impl DrawBatcher {
             if !append_image(
                 &mut content,
                 key.clone(),
-                quad.instance(uv, atlas, tint, content_clip_id),
+                quad.instance(uv, atlas, tint, content_clip_id, hardware_sampled),
                 state,
                 mode,
                 None,

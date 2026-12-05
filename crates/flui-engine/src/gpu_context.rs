@@ -678,7 +678,7 @@ impl GpuContext {
     }
 
     /// Attach an offscreen slot under `slot`, of `size` device pixels in
-    /// `format`, an encoded RGBA8 or BGRA8 colour format.
+    /// `format`, an RGBA8, BGRA8, or `Rgba16Float` colour format.
     ///
     /// # Errors
     /// [`Error::InvalidTargetSize`] for a zero or over-limit side;
@@ -696,9 +696,10 @@ impl GpuContext {
                 | wgpu::TextureFormat::Rgba8UnormSrgb
                 | wgpu::TextureFormat::Bgra8Unorm
                 | wgpu::TextureFormat::Bgra8UnormSrgb
+                | wgpu::TextureFormat::Rgba16Float
         ) {
             return Err(Error::InvalidRenderTarget {
-                reason: "an offscreen slot is RGBA8 or BGRA8",
+                reason: "an offscreen slot is RGBA8, BGRA8, or Rgba16Float",
             });
         }
         let texture = self.slot_texture(size, format)?;
@@ -1267,6 +1268,21 @@ impl GpuContext {
         });
     }
 
+    /// Validate and pre-compile `program` into this context's AOT pipeline
+    /// library ahead of frame execution.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`] when `naga` validation rejects `program`.
+    pub fn precompile_fragment_program(
+        &mut self,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> Result<()> {
+        let mut painter = self.take_painter(wgpu::TextureFormat::Rgba8Unorm, (1, 1));
+        let result = painter.precompile_fragment_program(program);
+        self.painter = Some(painter);
+        result
+    }
+
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     ///
@@ -1276,6 +1292,18 @@ impl GpuContext {
     pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
         let entry = self.offscreen_slot(slot)?;
         crate::headless::readback_rgba(&self.domain, entry.target()?, entry.size.0, entry.size.1)
+    }
+
+    /// Reads tightly-packed texels of `bytes_per_pixel` width from offscreen `slot`.
+    pub(crate) fn read_slot_bytes(&self, slot: SlotId, bytes_per_pixel: u64) -> Result<Vec<u8>> {
+        let entry = self.offscreen_slot(slot)?;
+        crate::headless::readback_texels(
+            &self.domain,
+            entry.target()?,
+            entry.size.0,
+            entry.size.1,
+            bytes_per_pixel,
+        )
     }
 
     /// What this context has built over its life.

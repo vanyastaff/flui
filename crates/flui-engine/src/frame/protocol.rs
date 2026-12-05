@@ -249,10 +249,10 @@ pub(crate) enum FontSource {
 }
 
 impl FontSource {
-    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::SwashRasterizer {
+    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::FontRasterizer {
         match self {
-            Self::Ordinary => flui_painting::glyphs::SwashRasterizer::new(),
-            Self::Plugin => flui_painting::glyphs::SwashRasterizer::with_owned_fonts(),
+            Self::Ordinary => flui_painting::glyphs::FontRasterizer::new(),
+            Self::Plugin => flui_painting::glyphs::FontRasterizer::with_owned_fonts(),
         }
     }
 }

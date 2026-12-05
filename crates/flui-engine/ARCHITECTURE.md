@@ -1019,7 +1019,7 @@ A paragraph arrives as the `ShapedParagraph` its recorder measured
 face goes into the atlas rasterizer's registry (`FontRegistry::prepare_run`;
 a run whose blob holds no face is warned and skipped), each glyph the run
 places (`ShapedRun::placed_glyphs`, a `GlyphKey` per glyph) is looked up in
-the atlas, rasterised on first use through `SwashRasterizer`, and pushed as a
+the atlas, rasterised on first use through `FontRasterizer`, and pushed as a
 `GlyphInstance` into
 `DrawSegment::glyph_batch` under the same scissor run, immutable clip expression, and layer
 opacity every other instance gets. `DrawRun::Glyph` preserves its recorded
@@ -1053,7 +1053,7 @@ shadow sharp. A style value never becomes a recording error
 
 `GlyphAtlas<R: GlyphRasterizer>` is generic over where bitmaps come from: it
 hashes `R::Key` and owns `R`, taking it by `&mut` on a miss and on a grow. The
-painter's is a `TextAtlas`, `GlyphAtlas<SwashRasterizer>`: the rasterizer owns
+painter's is a `TextAtlas`, `GlyphAtlas<FontRasterizer>`: the rasterizer owns
 the registry of every face a paragraph drawn through it named, so a key stays
 valid while the atlas lives, and rasterization takes no lock and shares no
 font state with any UI runtime. A window slot's lent render (`WindowSlot::render_lent`) selects a plugin
@@ -1076,7 +1076,7 @@ captures. Each transition starts with `NoDamage`. The private retained capture
 uses the production source selector and frame protocol; painting's
 `testing::paragraph_with_font_ids` models image-local counters restarting, which
 cannot be injected through the production paragraph constructors. Plugin atlases
-use `SwashRasterizer::with_owned_fonts` to copy a newly admitted font into
+use `FontRasterizer::with_owned_fonts` to copy a newly admitted font into
 host-owned bytes (painting's decision 18); ordinary atlases retain shared sources
 to preserve their weak source-cache identity. Switching sources
 also allocates a fresh atlas, while frames within one source retain it.
@@ -1113,7 +1113,7 @@ size and content kind its slot was given. A glyph that fails the grow
 check is dropped from the cache, as after a `None`, so its next use asks
 again; its allocation is freed at the end of the frame if the frame already
 drew from it, so no other glyph is packed into a region a recorded draw
-samples. `swash_glyphs_land_and_equal_keys_share_a_slot` pins the placement
+samples. `rasterized_glyphs_land_and_equal_keys_share_a_slot` pins the placement
 path a real rasterizer takes.
 `failed_glyph_replay_retries_without_reusing_recorded_regions` models a missing
 bitmap, valid bitmaps with changed size or content, and competing failures on independent keys through the private

@@ -211,7 +211,7 @@ pub(crate) fn invalid_font_variations_do_not_replace_valid_settings() {
 
 pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights() {
     use flui_painting::typography::{FontWeight, TextPosition};
-    use flui_painting::{glyphs::GlyphContent, glyphs::GlyphRasterizer, glyphs::SwashRasterizer};
+    use flui_painting::{glyphs::FontRasterizer, glyphs::GlyphContent, glyphs::GlyphRasterizer};
 
     const ROBOTO: &[u8] = include_bytes!("../assets/fonts/Roboto-Regular.ttf");
     let real_fonts = FontCollection::new();
@@ -228,7 +228,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
     );
     let raster = |painter: &TextPainter| {
         let paragraph = painted_style_paragraph(painter);
-        let mut rasterizer = SwashRasterizer::new();
+        let mut rasterizer = FontRasterizer::new();
         let mut images = Vec::new();
         for run in paragraph.runs() {
             assert_eq!(run.face().blob().bytes().as_ref().as_ref(), ROBOTO);

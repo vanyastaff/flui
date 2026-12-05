@@ -31,7 +31,7 @@
 //! the shape a `RenderParagraph` drives. It shapes on Parley through the
 //! UI runtime's [`TextContext`], paints the layout that measured as a
 //! [`ShapedParagraph`], whose glyphs the engine rasterizes through
-//! [`glyphs::SwashRasterizer`], and answers carets, selection, hit-testing
+//! [`glyphs::FontRasterizer`], and answers carets, selection, hit-testing
 //! and line metrics from that same layout. A face registered through
 //! [`FontCollection::register_font`] reaches measurement, paint and carets
 //! alike.

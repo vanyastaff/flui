@@ -561,6 +561,18 @@ impl GpuReplay {
                 //
                 // Deliberately no `_` arm: a new `Slice` variant must fail to
                 // compile here rather than be silently skipped during folding.
+                DrawItem::CustomShader(op) => {
+                    self.replay_custom_shader(
+                        &op,
+                        viewport_size,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
+                    )?;
+                }
                 DrawItem::Filter(mut op) => {
                     // 1. Render content to the grown-bounds intermediate.
                     let content_tex = self.render_filter_input(
@@ -584,6 +596,7 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         device,
+                        queue,
                         encoder,
                     )?;
                     // Restrict the final composite, independently of the wider
@@ -961,6 +974,7 @@ pub(crate) fn apply_image_filter_passes(
     pipelines: &PipelineSet,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
+    queue: &Arc<wgpu::Queue>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> Result<PooledTexture> {
     // Each pass consumes the preceding intermediate support, not the original
@@ -998,27 +1012,36 @@ pub(crate) fn apply_image_filter_passes(
                 // the prior intermediate to the pool.
             }
 
-            ImageFilterPass::Blur { sigma_x, sigma_y } => {
-                // Two separable sub-passes (H then V) inside apply_blur.
-                // The H pass decals at current intermediate support in fb-local UV
-                // (fb-local, not full-frame): samples outside contribute transparent black.
-                // The V pass decals at the texture edge [0,1] to read the full H halo.
-                apply_blur(
-                    *sigma_x,
-                    *sigma_y,
-                    &acc,
-                    support,
-                    fb_origin,
-                    fb_dim,
-                    surface_format,
-                    &pipelines.blur,
-                    resources,
-                    device,
-                    encoder,
-                )
-                // `acc` drops here after `apply_blur` returns, returning the
-                // prior intermediate (the content offscreen) to the pool.
-            }
+            ImageFilterPass::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => apply_blur(
+                *sigma_x,
+                *sigma_y,
+                *tile_mode,
+                &acc,
+                support,
+                fb_origin,
+                fb_dim,
+                surface_format,
+                &pipelines.blur,
+                resources,
+                device,
+                encoder,
+            ),
+
+            ImageFilterPass::Lut(lut) => crate::filters::lut::apply_lut(
+                lut,
+                &acc,
+                fb_dim,
+                surface_format,
+                &pipelines.lut,
+                resources,
+                device,
+                queue,
+                encoder,
+            ),
 
             ImageFilterPass::ColorMatrix(matrix) => {
                 // Bounds-PRESERVING color-matrix pass (grows 0 px).
@@ -1077,7 +1100,14 @@ pub(crate) fn apply_image_filter_passes(
             .output_support(support)?
             .intersect(&frame)
             .unwrap_or_default();
-        if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0) {
+        if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
+            || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
+            || matches!(
+                pass,
+                ImageFilterPass::Blur { tile_mode, .. }
+                    if *tile_mode != flui_painting::paint::TileMode::Decal
+            )
+        {
             support = frame;
         }
     }

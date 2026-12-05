@@ -7,6 +7,7 @@ pub(crate) mod blur;
 pub(crate) mod color_matrix;
 pub(crate) mod gamma;
 pub(crate) mod image_source;
+pub(crate) mod lut;
 pub(crate) mod mode;
 pub(crate) mod morphology;
 pub(crate) mod resample;

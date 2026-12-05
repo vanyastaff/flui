@@ -1,7 +1,31 @@
 //! Shader types for painting.
 
-use crate::{paint::TileMode, styling::Color};
-use flui_foundation::geometry::Offset;
+use std::{num::NonZeroU64, sync::Arc};
+
+use crate::{
+    paint::{Image, TileMode},
+    styling::Color,
+};
+use flui_foundation::{AtomicIdMint, geometry::Offset};
+
+static FRAGMENT_PROGRAM_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+
+/// Interpolation color space for multi-stop gradients.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every shader backend encodes each gradient interpolation space"
+)]
+pub enum GradientColorSpace {
+    /// Gamma-encoded sRGB interpolation (legacy CSS / Skia default).
+    #[default]
+    Srgb,
+    /// Physically linear sRGB light interpolation (premultiplied alpha).
+    LinearSrgb,
+    /// Perceptually uniform Oklab interpolation (CSS Color 4, premultiplied alpha).
+    Oklab,
+}
 
 /// A shader (or gradient) to use when filling a shape.
 ///
@@ -78,6 +102,17 @@ pub enum Shader {
 
     /// An image shader.
     Image(ImageShader),
+
+    /// A gradient evaluated in an explicit perceptual or linear color space.
+    InColorSpace {
+        /// Underlying linear, radial, or sweep gradient.
+        shader: Box<Shader>,
+        /// Interpolation space for stop blending.
+        color_space: GradientColorSpace,
+    },
+
+    /// A validated user-supplied WGSL fragment shader with typed uniform data.
+    Fragment(FragmentShader),
 }
 
 impl Shader {
@@ -248,8 +283,49 @@ impl Shader {
             | Shader::RadialGradient { colors, .. }
             | Shader::SweepGradient { colors, .. } => colors.len(),
             Shader::Solid { .. } => 1,
-            Shader::Image(_) => 0,
+            Shader::Image(_) | Shader::Fragment(_) => 0,
+            Shader::InColorSpace { shader, .. } => shader.color_count(),
         }
+    }
+
+    /// Evaluate a gradient's color stops in `color_space` (`Srgb`, `LinearSrgb`, or `Oklab`).
+    #[must_use]
+    pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
+        let base = match self {
+            Shader::InColorSpace { shader, .. } => *shader,
+            other => other,
+        };
+        if color_space == GradientColorSpace::Srgb {
+            return base;
+        }
+        match base {
+            Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => Shader::InColorSpace {
+                shader: Box::new(base),
+                color_space,
+            },
+            other => other,
+        }
+    }
+
+    /// Unwrap an optional [`Shader::InColorSpace`] wrapper into `(inner_shader, color_space)`.
+    #[must_use]
+    pub fn unwrap_color_space(&self) -> (&Self, GradientColorSpace) {
+        match self {
+            Shader::InColorSpace {
+                shader,
+                color_space,
+            } => (shader.as_ref(), *color_space),
+            other => (other, GradientColorSpace::Srgb),
+        }
+    }
+
+    /// Creates a custom WGSL fragment shader.
+    #[inline]
+    #[must_use]
+    pub fn fragment(shader: FragmentShader) -> Self {
+        Shader::Fragment(shader)
     }
 }
 
@@ -265,6 +341,10 @@ impl Shader {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImageShader {
+    /// Optional image tiled by this shader.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub image: Option<Image>,
+
     /// How to tile the image in the x direction.
     pub tile_mode_x: TileMode,
 
@@ -284,11 +364,33 @@ impl ImageShader {
     #[must_use]
     pub const fn new(tile_mode_x: TileMode, tile_mode_y: TileMode) -> Self {
         Self {
+            image: None,
             tile_mode_x,
             tile_mode_y,
             transform: None,
             filter_quality: None,
         }
+    }
+
+    /// Creates a new image shader bound to `image`.
+    #[inline]
+    #[must_use]
+    pub fn from_image(image: Image, tile_mode_x: TileMode, tile_mode_y: TileMode) -> Self {
+        Self {
+            image: Some(image),
+            tile_mode_x,
+            tile_mode_y,
+            transform: None,
+            filter_quality: None,
+        }
+    }
+
+    /// Binds `image` to this image shader.
+    #[inline]
+    #[must_use]
+    pub fn with_image(mut self, image: Image) -> Self {
+        self.image = Some(image);
+        self
     }
 
     /// Creates a new image shader with a transformation matrix.
@@ -312,5 +414,251 @@ impl ImageShader {
     #[must_use]
     pub const fn has_transform(&self) -> bool {
         self.transform.is_some()
+    }
+}
+
+/// Maximum uniform block size (in bytes) accepted by [`FragmentProgram`].
+pub const MAX_FRAGMENT_UNIFORM_BYTES: usize = 4096;
+
+/// Admission error returned when constructing a [`FragmentProgram`] or [`FragmentShader`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FragmentShaderError {
+    /// Source is empty or missing `fn flui_fragment(`.
+    #[error(
+        "fragment program must define `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`"
+    )]
+    MissingEntryFunction,
+    /// Source declares its own pipeline entry point (`@vertex`, `@fragment`, `@compute`).
+    #[error("fragment program must not declare `@vertex`, `@fragment`, or `@compute` entry points")]
+    ForbiddenStageAttribute,
+    /// Source contains an unbounded `loop` construct.
+    #[error("fragment program must not contain unbounded `loop` statements")]
+    UnboundedLoop,
+    /// Uniform byte size exceeds [`MAX_FRAGMENT_UNIFORM_BYTES`] or is not 16-byte aligned.
+    #[error(
+        "fragment uniform size ({requested} bytes) must be 16-byte aligned and at most {MAX_FRAGMENT_UNIFORM_BYTES}"
+    )]
+    InvalidUniformLayout {
+        /// Requested uniform block byte size.
+        requested: usize,
+    },
+    /// Supplied uniform slice length does not match the program's `uniform_bytes`.
+    #[error(
+        "fragment uniform byte slice ({provided} bytes) does not match program layout ({expected} bytes)"
+    )]
+    UniformSizeMismatch {
+        /// Expected byte count declared on the program.
+        expected: usize,
+        /// Provided byte count.
+        provided: usize,
+    },
+    /// Program identity counter exhausted.
+    #[error("fragment program identity space exhausted")]
+    IdExhausted,
+}
+
+#[derive(Debug)]
+struct FragmentProgramInner {
+    id: NonZeroU64,
+    label: Arc<str>,
+    wgsl_source: Arc<str>,
+    uniform_bytes: usize,
+}
+
+/// Reusable custom WGSL fragment program definition.
+///
+/// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
+/// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
+/// `flui_uniform(index: u32) -> vec4<f32>`. The engine wraps the function with
+/// rounded-box analytic coverage and `@group(2)` clip evaluation, validates it
+/// through `naga`, and caches compiled GPU pipelines by `id()`.
+#[derive(Debug, Clone)]
+pub struct FragmentProgram {
+    inner: Arc<FragmentProgramInner>,
+}
+
+impl PartialEq for FragmentProgram {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.id == other.inner.id
+    }
+}
+
+impl Eq for FragmentProgram {}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for FragmentProgram {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("FragmentProgram", 3)?;
+        s.serialize_field("label", &*self.inner.label)?;
+        s.serialize_field("wgsl_source", &*self.inner.wgsl_source)?;
+        s.serialize_field("uniform_bytes", &self.inner.uniform_bytes)?;
+        s.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for FragmentProgram {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            label: String,
+            wgsl_source: String,
+            uniform_bytes: usize,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        Self::try_new(repr.label, repr.wgsl_source, repr.uniform_bytes)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl FragmentProgram {
+    /// Validate and register a custom WGSL fragment program.
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError`] if the source omits `fn flui_fragment`,
+    /// declares stage attributes, contains an unbounded `loop`, or requests an
+    /// unaligned/oversized uniform buffer.
+    pub fn try_new(
+        label: impl Into<Arc<str>>,
+        wgsl_source: impl Into<Arc<str>>,
+        uniform_bytes: usize,
+    ) -> Result<Self, FragmentShaderError> {
+        if uniform_bytes > MAX_FRAGMENT_UNIFORM_BYTES || !uniform_bytes.is_multiple_of(16) {
+            return Err(FragmentShaderError::InvalidUniformLayout {
+                requested: uniform_bytes,
+            });
+        }
+        let wgsl_source = wgsl_source.into();
+        if !wgsl_source.contains("fn flui_fragment") {
+            return Err(FragmentShaderError::MissingEntryFunction);
+        }
+        if wgsl_source.contains("@vertex")
+            || wgsl_source.contains("@fragment")
+            || wgsl_source.contains("@compute")
+        {
+            return Err(FragmentShaderError::ForbiddenStageAttribute);
+        }
+        if contains_wgsl_keyword(&wgsl_source, "loop") {
+            return Err(FragmentShaderError::UnboundedLoop);
+        }
+        let id = FRAGMENT_PROGRAM_MINT
+            .next()
+            .map_err(|_| FragmentShaderError::IdExhausted)?;
+        Ok(Self {
+            inner: Arc::new(FragmentProgramInner {
+                id,
+                label: label.into(),
+                wgsl_source,
+                uniform_bytes,
+            }),
+        })
+    }
+
+    /// Unique process-wide identity for caching compiled GPU pipelines.
+    #[inline]
+    #[must_use]
+    pub fn id(&self) -> NonZeroU64 {
+        self.inner.id
+    }
+
+    /// Diagnostic label of this program.
+    #[inline]
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    /// Validated WGSL body defining `flui_fragment`.
+    #[inline]
+    #[must_use]
+    pub fn wgsl_source(&self) -> &str {
+        &self.inner.wgsl_source
+    }
+
+    /// Declared uniform byte size (multiple of 16, `0..=4096`).
+    #[inline]
+    #[must_use]
+    pub fn uniform_bytes(&self) -> usize {
+        self.inner.uniform_bytes
+    }
+
+    /// Instantiate a [`FragmentShader`] with zero-initialized uniforms.
+    #[must_use]
+    pub fn shader(&self) -> FragmentShader {
+        FragmentShader {
+            program: self.clone(),
+            uniforms: vec![0_u8; self.inner.uniform_bytes],
+        }
+    }
+}
+
+fn contains_wgsl_keyword(source: &str, keyword: &str) -> bool {
+    source
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .any(|token| token == keyword)
+}
+
+/// Bound instance of a [`FragmentProgram`] with typed uniform payload bytes.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FragmentShader {
+    program: FragmentProgram,
+    uniforms: Vec<u8>,
+}
+
+impl FragmentShader {
+    /// Construct a shader instance from validated raw uniform bytes.
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError::UniformSizeMismatch`] if `uniforms.len()`
+    /// differs from `program.uniform_bytes()`.
+    pub fn try_with_uniform_bytes(
+        program: FragmentProgram,
+        uniforms: Vec<u8>,
+    ) -> Result<Self, FragmentShaderError> {
+        if uniforms.len() != program.uniform_bytes() {
+            return Err(FragmentShaderError::UniformSizeMismatch {
+                expected: program.uniform_bytes(),
+                provided: uniforms.len(),
+            });
+        }
+        Ok(Self { program, uniforms })
+    }
+
+    /// Write one `f32` scalar at `byte_offset` (`byte_offset + 4 <= uniform_bytes`).
+    #[must_use]
+    pub fn with_f32(mut self, byte_offset: usize, value: f32) -> Self {
+        if let Some(slot) = self.uniforms.get_mut(byte_offset..byte_offset + 4) {
+            slot.copy_from_slice(&value.to_ne_bytes());
+        }
+        self
+    }
+
+    /// Write a `vec4<f32>` at `vec4_index * 16` (`(vec4_index + 1) * 16 <= uniform_bytes`).
+    #[must_use]
+    pub fn with_vec4(mut self, vec4_index: usize, values: [f32; 4]) -> Self {
+        let base = vec4_index.saturating_mul(16);
+        if let Some(slot) = self.uniforms.get_mut(base..base + 16) {
+            for (chunk, v) in slot.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                *chunk = v.to_ne_bytes();
+            }
+        }
+        self
+    }
+
+    /// Borrow the underlying [`FragmentProgram`].
+    #[inline]
+    #[must_use]
+    pub fn program(&self) -> &FragmentProgram {
+        &self.program
+    }
+
+    /// Borrow the packed uniform bytes (`len() == program.uniform_bytes()`).
+    #[inline]
+    #[must_use]
+    pub fn uniform_bytes(&self) -> &[u8] {
+        &self.uniforms
     }
 }

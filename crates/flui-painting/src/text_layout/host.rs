@@ -259,9 +259,14 @@ impl HostFonts {
 
     /// Whether `face` maps `c` to a glyph.
     fn face_maps(&self, face: &fontdb::FaceInfo, c: char) -> bool {
+        use skrifa::MetadataProvider;
+
         self.db.with_face_data(face.id, |data, index| {
-            swash::FontRef::from_index(data, usize::try_from(index).ok()?)
-                .map(|font| font.charmap().map(c) != 0)
+            skrifa::FontRef::from_index(data, index).ok().map(|font| {
+                font.charmap()
+                    .map(c)
+                    .is_some_and(|gid| gid != skrifa::GlyphId::NOTDEF)
+            })
         }) == Some(Some(true))
     }
 }
@@ -269,8 +274,13 @@ impl HostFonts {
 /// Whether the bundled Roboto, a bundled build's sans-serif family, maps `c`.
 #[cfg(all(any(test, feature = "testing"), feature = "bundled-fonts"))]
 fn bundled_sans_serif_maps(c: char) -> bool {
-    swash::FontRef::from_index(crate::fonts::ROBOTO_REGULAR, 0)
-        .is_some_and(|font| font.charmap().map(c) != 0)
+    use skrifa::MetadataProvider;
+
+    skrifa::FontRef::from_index(crate::fonts::ROBOTO_REGULAR, 0).is_ok_and(|font| {
+        font.charmap()
+            .map(c)
+            .is_some_and(|gid| gid != skrifa::GlyphId::NOTDEF)
+    })
 }
 
 /// Without bundled faces the host's sans-serif family is the one asked.

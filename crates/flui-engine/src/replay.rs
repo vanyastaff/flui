@@ -129,8 +129,8 @@ pub(super) struct GpuReplay {
     >,
     /// Last seen `TextureCache::bind_group_epoch()` for cached image bind groups.
     pub(super) cached_image_bind_group_epoch: u64,
-    /// Cached shared atlas `wgpu::BindGroup` reused across steady frames.
-    pub(super) cached_atlas_bind_group: Option<wgpu::BindGroup>,
+    /// Cached shared atlas `wgpu::BindGroup`s per atlas page reused across steady frames.
+    pub(super) cached_atlas_bind_groups: Vec<Option<wgpu::BindGroup>>,
     /// Cached standalone image `wgpu::BindGroup`s reused across steady frames.
     pub(super) cached_standalone_bind_groups: rustc_hash::FxHashMap<
         crate::resources::texture_cache::TextureKey,
@@ -333,7 +333,7 @@ impl GpuReplay {
             segment_clip_bindings: Vec::new(),
             segment_clip_uses: rustc_hash::FxHashMap::default(),
             cached_image_bind_group_epoch: u64::MAX,
-            cached_atlas_bind_group: None,
+            cached_atlas_bind_groups: Vec::new(),
             cached_standalone_bind_groups: rustc_hash::FxHashMap::default(),
             frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
@@ -494,7 +494,8 @@ impl GpuReplay {
                 | DrawItem::OpacityLayer(_)
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::SsaaPath(_)
-                | DrawItem::Filter(_) => {
+                | DrawItem::Filter(_)
+                | DrawItem::CustomShader(_) => {
                     let snap = self.render_graph.create_transient(
                         "backdrop_snapshot",
                         crate::graph::TransientTextureDesc {
@@ -707,6 +708,19 @@ impl GpuReplay {
                 // replay time, never held in the IR. Both drop at arm end, returning
                 // to the pool. A growing pass holds source/H/V concurrently;
                 // chain length does not increase that per-operation peak.
+                DrawItem::CustomShader(op) => {
+                    let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
+                    self.replay_custom_shader(
+                        &op,
+                        viewport_size,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                    )?;
+                }
                 DrawItem::Filter(mut op) => {
                     // 1. Render the isolated input segment to a grown-bounds offscreen,
                     //    sized to fb_dim instead of the full viewport.
@@ -737,6 +751,7 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         device,
+                        queue,
                         encoder,
                     )?;
 
@@ -811,6 +826,241 @@ impl GpuReplay {
             draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
         }
     }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "GPU replay passes device, queue, pipelines, resources, encoder, and target as disjoint borrows"
+    )]
+    pub(crate) fn replay_custom_shader(
+        &self,
+        op: &crate::record::command_ir::CustomShaderOp,
+        viewport_size: (u32, u32),
+        device: &std::sync::Arc<wgpu::Device>,
+        _queue: &std::sync::Arc<wgpu::Queue>,
+        pipelines: &mut crate::pipelines::set::PipelineSet,
+        resources: &mut crate::resources::GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        target: crate::frame::RenderTarget<'_>,
+    ) -> crate::error::Result<()> {
+        use bytemuck::cast_slice;
+        use flui_painting::paint::{FilterQuality, TileMode};
+
+        let owned_clip_bg = (!op.clip_table.is_unclipped_only()).then(|| {
+            let clip_slice = resources.uniform_pool_mut().alloc_padded(
+                op.clip_table.as_bytes(),
+                crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+            );
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("FLUI CustomShader ClipTable"),
+                layout: &pipelines.clip_table_bind_group_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: clip_slice.as_binding_resource(),
+                }],
+            })
+        });
+        let clip_bg = owned_clip_bg
+            .as_ref()
+            .unwrap_or(&self.identity_clip_table_bind_group);
+
+        let gpu_dev = crate::pipelines::PipelineDevice::new(device, None);
+        let Some(custom_pipes) = pipelines.custom_shaders.as_mut() else {
+            return Err(crate::error::Error::UnsupportedMaskShader);
+        };
+
+        let encode_tile = |m: TileMode| -> u32 {
+            match m {
+                TileMode::Clamp => 0,
+                TileMode::Repeat => 1,
+                TileMode::Mirror => 2,
+                TileMode::Decal => 3,
+            }
+        };
+
+        match &op.payload {
+            crate::record::command_ir::CustomShaderPayload::Image(img_shader) => {
+                let Some(image) = &img_shader.image else {
+                    return Ok(());
+                };
+                let wants_mips = matches!(
+                    img_shader.filter_quality,
+                    Some(FilterQuality::Medium | FilterQuality::High)
+                );
+                let (view, atlas_uv, mip_count) = match resources
+                    .texture_cache_mut()
+                    .load_image_with_options(image, wants_mips)
+                {
+                    Ok(entry) => (
+                        entry.view.clone(),
+                        entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                        entry.mip_count,
+                    ),
+                    Err(_) => return Ok(()),
+                };
+
+                let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
+                let use_mip_lod = !use_nearest && mip_count > 1;
+                let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
+                let u = crate::pipelines::custom_shader::ImageShaderUniforms {
+                    bounds: op.bounds,
+                    corner_radii: op.corner_radii,
+                    transform: op.transform,
+                    transform_translate: op.transform_translate,
+                    inv_row0,
+                    inv_row1,
+                    image_meta: [image.width() as f32, image.height() as f32, op.opacity, 0.0],
+                    atlas_uv,
+                    flags: [
+                        encode_tile(img_shader.tile_mode_x),
+                        encode_tile(img_shader.tile_mode_y),
+                        op.clip_id,
+                        u32::from(use_mip_lod),
+                    ],
+                };
+                let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
+                let sampler = if use_nearest {
+                    &custom_pipes.nearest_sampler
+                } else {
+                    &custom_pipes.linear_sampler
+                };
+                let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("FLUI ImageShader BindGroup"),
+                    layout: &custom_pipes.image_shader_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_slice.as_binding_resource(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
+                    ],
+                });
+                let render_pipe = custom_pipes.get_or_build_image_shader(gpu_dev, op.blend);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FLUI ImageShader Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if !flush::set_clamped_scissor(
+                    &mut pass,
+                    op.scissor,
+                    viewport_size.0,
+                    viewport_size.1,
+                    self.attachment_origin,
+                ) {
+                    return Ok(());
+                }
+                pass.set_pipeline(render_pipe);
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                pass.set_bind_group(1, &bg1, &[]);
+                pass.set_bind_group(2, clip_bg, &[]);
+                pass.draw(0..6, 0..1);
+            }
+            crate::record::command_ir::CustomShaderPayload::Fragment(frag) => {
+                let mut host = crate::pipelines::custom_shader::CustomFragmentHostUniforms {
+                    bounds: op.bounds,
+                    corner_radii: op.corner_radii,
+                    transform: op.transform,
+                    transform_translate: op.transform_translate,
+                    paint_meta: [op.opacity, 0.0, 0.0, 0.0],
+                    flags: [op.clip_id, (frag.uniform_bytes().len() / 16) as u32, 0, 0],
+                    user_vec4s: [[0.0; 4]; 256],
+                };
+                let user_bytes = frag.uniform_bytes();
+                if !user_bytes.is_empty() {
+                    let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut host.user_vec4s);
+                    let copy_len = user_bytes.len().min(dst_bytes.len());
+                    dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
+                }
+                let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
+                let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("FLUI CustomFragment BindGroup"),
+                    layout: &custom_pipes.custom_host_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_slice.as_binding_resource(),
+                    }],
+                });
+                let render_pipe =
+                    custom_pipes.ensure_custom_fragment(gpu_dev, frag.program(), op.blend)?;
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FLUI CustomFragment Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target.view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if !flush::set_clamped_scissor(
+                    &mut pass,
+                    op.scissor,
+                    viewport_size.0,
+                    viewport_size.1,
+                    self.attachment_origin,
+                ) {
+                    return Ok(());
+                }
+                pass.set_pipeline(render_pipe);
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                pass.set_bind_group(1, &bg1, &[]);
+                pass.set_bind_group(2, clip_bg, &[]);
+                pass.draw(0..6, 0..1);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
+    let Some(rows) = matrix else {
+        return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
+    };
+    let m00 = rows[0][0];
+    let m01 = rows[0][1];
+    let tx = rows[0][2];
+    let m10 = rows[1][0];
+    let m11 = rows[1][1];
+    let ty = rows[1][2];
+    let det = m00 * m11 - m01 * m10;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
+    }
+    let inv_det = 1.0 / det;
+    let ia = m11 * inv_det;
+    let ib = -m01 * inv_det;
+    let ic = -m10 * inv_det;
+    let id = m00 * inv_det;
+    let itx = -(ia * tx + ib * ty);
+    let ity = -(ic * tx + id * ty);
+    (
+        [ia as f32, ib as f32, itx as f32, 0.0],
+        [ic as f32, id as f32, ity as f32, 0.0],
+    )
 }
 
 mod clip;

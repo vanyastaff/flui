@@ -28,7 +28,7 @@ struct PreparedTess {
 
 #[derive(Clone)]
 pub(crate) enum CachedImageBinding {
-    Atlas,
+    Atlas(usize),
     Standalone(wgpu::BindGroup),
 }
 
@@ -129,7 +129,7 @@ pub(super) fn clamp_scissor_to_attachment(
 ///
 /// Texture and tessellation replay use this helper directly; ordered quad
 /// replay caches the same normalized rectangle within its render pass.
-fn set_clamped_scissor(
+pub(super) fn set_clamped_scissor(
     render_pass: &mut crate::frame::encoder::CountedPass<'_>,
     scissor: ScissorRect,
     full_w: u32,
@@ -346,7 +346,7 @@ impl GpuReplay {
         let cache_epoch = resources.texture_cache().bind_group_epoch();
         if self.cached_image_bind_group_epoch != cache_epoch {
             self.cached_image_bind_group_epoch = cache_epoch;
-            self.cached_atlas_bind_group = None;
+            self.cached_atlas_bind_groups.clear();
             self.cached_standalone_bind_groups.clear();
         }
         self.texture_batch.clear();
@@ -358,9 +358,13 @@ impl GpuReplay {
             if let Some(cached) = resources.texture_cache_mut().get(&draw.key)
                 && !self.cached_standalone_bind_groups.contains_key(&draw.key)
             {
-                if cached.is_atlas_entry() {
-                    if self.cached_atlas_bind_group.is_none() {
-                        self.cached_atlas_bind_group =
+                if let Some(page_idx) = cached.atlas_page() {
+                    if self.cached_atlas_bind_groups.len() <= page_idx {
+                        self.cached_atlas_bind_groups
+                            .resize_with(page_idx + 1, || None);
+                    }
+                    if self.cached_atlas_bind_groups[page_idx].is_none() {
+                        self.cached_atlas_bind_groups[page_idx] =
                             Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                                 label: Some("Shared Atlas Texture Bind Group"),
                                 layout: &pipelines.texture_bind_group_layout,
@@ -379,7 +383,7 @@ impl GpuReplay {
                             }));
                     }
                     self.cached_standalone_bind_groups
-                        .insert(draw.key.clone(), CachedImageBinding::Atlas);
+                        .insert(draw.key.clone(), CachedImageBinding::Atlas(page_idx));
                 } else {
                     let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("Cached Texture Bind Group"),
@@ -431,7 +435,7 @@ impl GpuReplay {
     ) {
         enum BoundTexture<'a> {
             None,
-            Atlas,
+            Atlas(usize),
             Standalone(&'a crate::resources::texture_cache::TextureKey),
         }
 
@@ -447,18 +451,16 @@ impl GpuReplay {
                 idx += 1;
                 continue;
             };
-            let first_in_atlas = matches!(first_binding, CachedImageBinding::Atlas);
 
             let mut end = idx + 1;
             while end < range.end {
                 let next = &segment.cached_images[end];
-                let same_source = if first_in_atlas {
-                    matches!(
+                let same_source = match first_binding {
+                    CachedImageBinding::Atlas(page_idx) => matches!(
                         self.cached_standalone_bind_groups.get(&next.key),
-                        Some(CachedImageBinding::Atlas)
-                    )
-                } else {
-                    next.key == first.key
+                        Some(CachedImageBinding::Atlas(p)) if p == page_idx
+                    ),
+                    CachedImageBinding::Standalone(_) => next.key == first.key,
                 };
                 if same_source
                     && next.scissor == first.scissor
@@ -482,16 +484,17 @@ impl GpuReplay {
                     render_pass.set_pipeline(pipelines.texture_composite_for(first.mode));
                     active_mode = Some(first.mode);
                 }
-                match first_binding {
-                    CachedImageBinding::Atlas => {
-                        if !matches!(bound_texture, BoundTexture::Atlas)
-                            && let Some(atlas_bg) = &self.cached_atlas_bind_group
+                match *first_binding {
+                    CachedImageBinding::Atlas(page_idx) => {
+                        if !matches!(bound_texture, BoundTexture::Atlas(p) if p == page_idx)
+                            && let Some(Some(atlas_bg)) =
+                                self.cached_atlas_bind_groups.get(page_idx)
                         {
                             render_pass.set_bind_group(1, atlas_bg, &[]);
-                            bound_texture = BoundTexture::Atlas;
+                            bound_texture = BoundTexture::Atlas(page_idx);
                         }
                     }
-                    CachedImageBinding::Standalone(binding) => {
+                    CachedImageBinding::Standalone(ref binding) => {
                         if !matches!(bound_texture, BoundTexture::Standalone(k) if k == &first.key)
                         {
                             render_pass.set_bind_group(1, binding, &[]);

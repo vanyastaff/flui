@@ -25,3 +25,7 @@ mod color_matrix_filter;
 mod compositing_readback;
 #[cfg(feature = "testing")]
 mod morphology_filter;
+#[cfg(feature = "testing")]
+mod p1_shaders_and_luts;
+#[cfg(feature = "testing")]
+mod p1_textures_and_hdr;

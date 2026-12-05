@@ -305,8 +305,20 @@ shader_texts! {
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");
-    /// Separable Gaussian blur (`filters::blur`).
+    /// Separable Gaussian and Dual Kawase blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
+    /// 1D per-channel RGBA8 lookup table filter (`filters::lut`).
+    LUT_1D = wgsl_source!("effects/lut_1d.wgsl");
+    /// 3D trilinear RGBA8 lookup cube filter (`filters::lut`).
+    LUT_3D = wgsl_source!("effects/lut_3d.wgsl");
+    /// Tiled and transformed `Shader::Image` rounded quad (`pipelines::custom_shader`).
+    IMAGE_SHADER = concat!(
+        wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("common/coverage.wgsl"),
+        wgsl_source!("image_shader.wgsl"),
+        wgsl_source!("common/fragment_folded.wgsl"),
+    );
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine map (`filters::resample`).
@@ -320,6 +332,17 @@ shader_texts! {
     /// Per-pixel `ColorFilter::Mode` (`filters::mode`).
     MODE = composed_wgsl!("effects/mode");
 }
+
+/// Stripped host prefix prepended before a custom `FragmentProgram`'s WGSL body.
+pub(crate) const CUSTOM_FRAGMENT_PREFIX: &str = concat!(
+    wgsl_source!("common/clip.wgsl"),
+    wgsl_source!("common/clip_table.wgsl"),
+    wgsl_source!("common/coverage.wgsl"),
+    wgsl_source!("custom_fragment_host.wgsl"),
+);
+
+/// Stripped fragment entry suffix appended after a custom `FragmentProgram`'s WGSL body.
+pub(crate) const CUSTOM_FRAGMENT_SUFFIX: &str = wgsl_source!("common/fragment_folded.wgsl");
 
 #[cfg(test)]
 mod tests {

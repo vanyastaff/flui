@@ -1,56 +1,25 @@
-//! Separable Gaussian blur filter: two sub-passes (H then V) over a
-//! premultiplied RGBA offscreen.
+//! Separable Gaussian and Dual Kawase pyramid blur filters with `TileMode`
+//! boundary addressing (`Decal`, `Clamp`, `Repeat`, `Mirror`).
 //!
-//! The only public entry point is `apply_blur`, called by
-//! `apply_image_filter_passes` when an `ImageFilterPass::Blur` is in the
-//! pass chain.
-//!
-//! ## Two-sub-pass design
-//!
-//! A separable Gaussian blur is O(N) per pixel rather than O(N²):
-//!
-//! 1. **H pass** (`direction = 0`): read `source_tex`, write `h_tex` — horizontal scan.
-//! 2. **V pass** (`direction = 1`): read `h_tex`,     write `v_tex` — vertical scan.
-//!
-//! At most **two** pooled textures are live simultaneously (source is
-//! caller-owned, `h_tex` lives only between the two sub-passes and is dropped
-//! before returning).
-//!
-//! ## Premultiplied-direct invariant
-//!
-//! The Gaussian kernel operates directly on premultiplied RGBA in
-//! sRGB-encoded space — NO unpremultiply step, NO sRGB→linear conversion.
-//! This matches Impeller `gaussian_blur_filter_contents.cc:935`
-//! (`apply_unpremultiply=false`).  The CPU oracle in `blur_filter_tests.rs`
-//! follows the same contract.
-//!
-//! ## √3·sigma kernel extent
-//!
-//! The kernel half-radius is `kernel_radius(sigma) = ceil(sigma × √3)`, matching
-//! Impeller's `kKernelRadiusPerSigma = √3` (`sigma.h:24`).  Running-sum
-//! renormalisation in the shader compensates for the truncated tails.
-//!
-//! ## Decal semantics
-//!
-//! wgpu has no `AddressMode::Decal`.  The H pass decals in-shader:
-//! samples outside `content_bounds` return `vec4(0.0)`.  The V pass decals
-//! at the texture edge `[0,1]` so it reads the full H-pass halo — identical
-//! to the morphology filter's V-pass strategy.
-//!
-//! ## Anisotropic
-//!
-//! `sigma_x` drives the H pass, `sigma_y` drives the V pass.  The passes
-//! are independent, producing a true anisotropic Gaussian blur.
+//! Small radii (`sigma <= 12.0`), strongly anisotropic kernels, and periodic
+//! sub-rect tilings (`Repeat`, `Mirror`) execute the two-pass separable
+//! Gaussian shader (`fs_main`). Large isotropic and near-isotropic radii
+//! (`sigma > 12.0` with `Decal` or `Clamp`) execute a multi-level Dual Kawase
+//! downsample/upsample pyramid (`fs_kawase_down` + `fs_kawase_up`) scheduled
+//! through [`crate::graph::RenderGraph`].
 
 use std::sync::Arc;
 
 use bytemuck::cast_slice;
 use flui_foundation::geometry::Rect;
+use flui_painting::paint::TileMode;
 
 pub(crate) use pipeline::BlurPipeline;
 
 use crate::{
-    resources::GpuResources, resources::texture_pool::PooledTexture,
+    graph::{PassKind, TransientTextureDesc},
+    resources::GpuResources,
+    resources::texture_pool::PooledTexture,
     resources::uniform_pool::UniformPool,
 };
 
@@ -59,39 +28,86 @@ mod pipeline;
 
 use generated::blur;
 
-/// Apply a Gaussian blur to `source_tex` via two separable sub-passes
-/// (H then V), returning the filtered texture.
-///
-/// ## Premultiplied-direct
-///
-/// The Gaussian kernel operates on premultiplied sRGB-encoded RGBA — no
-/// unpremultiply step, no linearisation.  Matching Impeller.
-///
-/// ## Parameters
-///
-/// - `sigma_x` — Gaussian sigma for the horizontal pass.
-/// - `sigma_y` — Gaussian sigma for the vertical pass.
-/// - `source_tex` — premultiplied RGBA offscreen from `render_filter_input`.
-/// - `content_bounds` — AABB of the content in **full-frame** physical pixels; rebased
-///   to fb-local UV by subtracting `fb_origin` before dividing by `fb_dim`.
-/// - `fb_origin` — integer-aligned top-left of the offscreen frame in device pixels
-///   (computed in `painter::layer`). Used to rebase `content_bounds` to fb-local UV
-///   (`content_rect_uv = (content_bounds - fb_origin) / fb_dim`).
-/// - `fb_dim` — integer dimensions `(width, height)` of the source texture and all
-///   intermediate textures acquired here. The blur shader's `texture_size` uniform
-///   MUST be `fb_dim`, not `viewport_size` (the denominator is integer fb_dim,
-///   avoiding the SSAA-tile-denominator bug class).
-/// - `surface_format` — texture format of the render target.
-/// - `pipeline` — the blur pipeline (render pipeline + generated bind-group helpers).
-/// - `resources` — mutable GPU resource manager (texture pool).
-/// - `device` — wgpu device for buffer and bind-group creation.
-/// - `encoder` — command encoder that both sub-passes are recorded into.
-///
-/// ## Pool discipline (≤ 2 live textures)
-///
-/// - `h_tex` is acquired before the H pass and dropped immediately after the V
-///   pass starts reading it, so only `h_tex` + `v_tex` are simultaneously live.
-/// - `source_tex` is a caller-owned borrow — not counted against this limit.
+/// Threshold above which isotropic and near-isotropic blurs switch from full
+/// 1D separable Gaussian convolution to the Dual Kawase mip pyramid.
+pub(crate) const DUAL_KAWASE_MIN_SIGMA: f32 = 12.0;
+
+/// Encode [`TileMode`] into the shader's `u.tile_mode` discriminant.
+#[inline]
+#[must_use]
+pub(crate) const fn encode_tile_mode(tile_mode: TileMode) -> u32 {
+    match tile_mode {
+        TileMode::Decal => 0,
+        TileMode::Clamp => 1,
+        TileMode::Repeat => 2,
+        TileMode::Mirror => 3,
+    }
+}
+
+/// Grid alignment (in device pixels) that keeps pyramid downsample texel
+/// centers invariant under viewport cropping and integer scene translation.
+#[must_use]
+pub(crate) fn blur_grid_alignment(sigma_x: f32, sigma_y: f32, tile_mode: TileMode) -> f64 {
+    let Some(levels) = desired_kawase_levels(sigma_x, sigma_y, tile_mode) else {
+        return 2.0;
+    };
+    f64::from(1_u32 << levels)
+}
+
+fn desired_kawase_levels(sigma_x: f32, sigma_y: f32, tile_mode: TileMode) -> Option<u32> {
+    if sigma_x <= DUAL_KAWASE_MIN_SIGMA
+        || sigma_y <= DUAL_KAWASE_MIN_SIGMA
+        || sigma_x.max(sigma_y) > 1.5 * sigma_x.min(sigma_y)
+        || !matches!(tile_mode, TileMode::Decal | TileMode::Clamp)
+    {
+        return None;
+    }
+    let max_sigma = sigma_x.max(sigma_y);
+    let levels = if max_sigma <= 17.0 {
+        3
+    } else if max_sigma <= 35.0 {
+        4
+    } else {
+        5
+    };
+    Some(levels)
+}
+
+/// Select pyramid depth `L` (`1..=5`) and variance-matched Kawase tap offsets
+/// `[offset_x, offset_y]` for `fb_dim`, or `None` when separable Gaussian is
+/// preferred.
+#[must_use]
+pub(crate) fn kawase_pyramid_plan(
+    sigma_x: f32,
+    sigma_y: f32,
+    tile_mode: TileMode,
+    fb_dim: (u32, u32),
+) -> Option<(u32, [f32; 2])> {
+    let desired = desired_kawase_levels(sigma_x, sigma_y, tile_mode)?;
+    let (fb_w, fb_h) = fb_dim;
+    let mut levels = desired;
+    while levels > 0 && ((fb_w >> levels) < 4 || (fb_h >> levels) < 4) {
+        levels -= 1;
+    }
+    if levels == 0 {
+        return None;
+    }
+    let variance_scale = ((1_u32 << (2 * levels)) - 1) as f32 / 3.0;
+    let solve_offset = |sigma: f32| -> f32 {
+        let raw = ((sigma * sigma / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0);
+        raw.sqrt()
+    };
+    let offset_x = solve_offset(sigma_x);
+    let offset_y = solve_offset(sigma_y);
+    // Keep tap distance bounded so bilinear fetches never separate into visible ghosts.
+    if offset_x > 2.6 || offset_y > 2.6 {
+        return None;
+    }
+    Some((levels, [offset_x.max(0.35), offset_y.max(0.35)]))
+}
+
+/// Apply a blur to `source_tex` (Dual Kawase pyramid for large radii, separable
+/// H+V Gaussian otherwise) with `tile_mode` boundary semantics.
 #[expect(
     clippy::too_many_arguments,
     reason = "GPU pass functions require device/encoder/pipeline/resources plus the operation inputs"
@@ -99,6 +115,7 @@ use generated::blur;
 pub(crate) fn apply_blur(
     sigma_x: f32,
     sigma_y: f32,
+    tile_mode: TileMode,
     source_tex: &PooledTexture,
     content_bounds: Rect<f64>,
     fb_origin: (i64, i64),
@@ -111,163 +128,66 @@ pub(crate) fn apply_blur(
 ) -> PooledTexture {
     let (fb_w, fb_h) = fb_dim;
     let (fb_origin_x, fb_origin_y) = fb_origin;
+    let tile_code = encode_tile_mode(tile_mode);
 
-    // Rebase the content AABB to fb-local UV coordinates.
-    //
-    // The source texture is fb_dim-sized, with pixel (0,0) = fb_origin in device
-    // space. The H-pass decal guard compares sample UV against content_rect_uv;
-    // without subtracting fb_origin the guard is in viewport UV space, which is
-    // correct for a full-viewport source but WRONG for a fb_dim-sized source —
-    // every content UV would be shifted by fb_origin/viewport, landing outside [0,1]
-    // for off-origin content and clipping the blur decal to the wrong region.
     let content_rect_uv_h = [
-        (content_bounds.left() - fb_origin_x as f64) / f64::from(fb_w as f32),
-        (content_bounds.top() - fb_origin_y as f64) / f64::from(fb_h as f32),
-        (content_bounds.right() - fb_origin_x as f64) / f64::from(fb_w as f32),
-        (content_bounds.bottom() - fb_origin_y as f64) / f64::from(fb_h as f32),
+        ((content_bounds.left() - fb_origin_x as f64) / f64::from(fb_w as f32)) as f32,
+        ((content_bounds.top() - fb_origin_y as f64) / f64::from(fb_h as f32)) as f32,
+        ((content_bounds.right() - fb_origin_x as f64) / f64::from(fb_w as f32)) as f32,
+        ((content_bounds.bottom() - fb_origin_y as f64) / f64::from(fb_h as f32)) as f32,
     ];
-    // The V pass reads the H-pass output whose content extent has already grown
-    // horizontally into the halo. Decaling the V pass at the original content
-    // rect would clip that halo and drop diagonal/corner blur, so the V pass
-    // decals only at the texture edge ([0,1]) — the H output is already
-    // transparent outside its (grown) content.  Matches the morphology V-pass
-    // strategy and Impeller's grown-target-per-pass decal.
-    let content_rect_uv_v = [0.0_f32, 0.0, 1.0, 1.0];
-
-    // Impeller-style mip-downsampled Gaussian blur for large sigmas:
-    // At σ >= 10 (2×) or σ >= 20 (4×) on evenly divisible dimensions,
-    // downsampling with hardware bilinear filtering before running H+V passes
-    // reduces fragment count by 4×–16× and kernel taps by 2×–4× while keeping
-    // full-vs-partial damage phase error below 1/255.
-    let scale: u32 = if sigma_x >= 20.0
-        && sigma_y >= 20.0
-        && fb_w >= 128
-        && fb_h >= 128
-        && fb_w.is_multiple_of(4)
-        && fb_h.is_multiple_of(4)
-    {
-        4
-    } else if sigma_x >= 10.0
-        && sigma_y >= 10.0
-        && fb_w >= 64
-        && fb_h >= 64
-        && fb_w.is_multiple_of(2)
-        && fb_h.is_multiple_of(2)
-    {
-        2
+    let content_rect_uv_v = if tile_mode == TileMode::Decal {
+        [0.0_f32, 0.0, 1.0, 1.0]
     } else {
-        1
+        [0.0_f32, content_rect_uv_h[1], 1.0, content_rect_uv_h[3]]
     };
 
-    if scale > 1 {
-        let half_w = (fb_w / 2).max(1);
-        let half_h = (fb_h / 2).max(1);
-        let down1 = resources
-            .layer_texture_pool_mut()
-            .acquire(half_w, half_h, surface_format);
-        run_blur_sub_pass(
-            blur::BlurUniforms::new(
-                [half_w as f32, half_h as f32],
-                0.0,
-                0.0,
-                content_rect_uv_h.map(|v| v as f32),
-            ),
-            source_tex.view(),
-            down1.view(),
+    if let Some((levels, kawase_offset)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
+    {
+        return apply_dual_kawase_pyramid(
+            levels,
+            kawase_offset,
+            tile_code,
+            content_rect_uv_h,
+            source_tex,
+            fb_dim,
+            surface_format,
             pipeline,
-            resources.uniform_pool_mut(),
+            resources,
             device,
             encoder,
-            "Blur Downsample 2x",
         );
-
-        let (work_tex, work_w, work_h) = if scale == 4 {
-            let q_w = (half_w / 2).max(1);
-            let q_h = (half_h / 2).max(1);
-            let down2 = resources
-                .layer_texture_pool_mut()
-                .acquire(q_w, q_h, surface_format);
-            run_blur_sub_pass(
-                blur::BlurUniforms::new([q_w as f32, q_h as f32], 0.0, 0.0, content_rect_uv_v),
-                down1.view(),
-                down2.view(),
-                pipeline,
-                resources.uniform_pool_mut(),
-                device,
-                encoder,
-                "Blur Downsample 4x",
-            );
-            drop(down1);
-            (down2, q_w, q_h)
-        } else {
-            (down1, half_w, half_h)
-        };
-
-        let scale_f = scale as f32;
-        let h_tex = resources
-            .layer_texture_pool_mut()
-            .acquire(work_w, work_h, surface_format);
-        run_blur_sub_pass(
-            blur::BlurUniforms::new(
-                [work_w as f32, work_h as f32],
-                sigma_x / scale_f,
-                0.0,
-                content_rect_uv_v,
-            ),
-            work_tex.view(),
-            h_tex.view(),
-            pipeline,
-            resources.uniform_pool_mut(),
-            device,
-            encoder,
-            "Blur H Pass (Downsampled)",
-        );
-        drop(work_tex);
-
-        let v_tex = resources
-            .layer_texture_pool_mut()
-            .acquire(work_w, work_h, surface_format);
-        run_blur_sub_pass(
-            blur::BlurUniforms::new(
-                [work_w as f32, work_h as f32],
-                sigma_y / scale_f,
-                1.0,
-                content_rect_uv_v,
-            ),
-            h_tex.view(),
-            v_tex.view(),
-            pipeline,
-            resources.uniform_pool_mut(),
-            device,
-            encoder,
-            "Blur V Pass (Downsampled)",
-        );
-        drop(h_tex);
-
-        let out_tex = resources
-            .layer_texture_pool_mut()
-            .acquire(fb_w, fb_h, surface_format);
-        run_blur_sub_pass(
-            blur::BlurUniforms::new([fb_w as f32, fb_h as f32], 0.0, 0.0, content_rect_uv_v),
-            v_tex.view(),
-            out_tex.view(),
-            pipeline,
-            resources.uniform_pool_mut(),
-            device,
-            encoder,
-            "Blur Upsample Pass",
-        );
-        drop(v_tex);
-        return out_tex;
     }
 
-    // ── H pass: source_tex → h_tex ──────────────────────────────────────────
-    //
-    // texture_size = fb_dim, NOT viewport_size:
-    // The blur shader divides sample offsets by texture_size to get UV steps.
-    // Using the full viewport size for a fb_dim-sized texture scales the kernel
-    // offsets down by (fb/vp), effectively widening the blur to (sigma * vp/fb)
-    // texels — incorrect. The shader must see the actual texture dimensions.
+    // Build and compile the 2-pass Gaussian DAG in the reusable `RenderGraph`.
+    {
+        let graph = resources.filter_graph_mut();
+        graph.reset();
+        let src_handle = graph.import_texture("Blur Source", false);
+        let h_handle = graph.create_transient(
+            "Blur H Intermediate",
+            TransientTextureDesc {
+                width: fb_w,
+                height: fb_h,
+                format: surface_format,
+                sample_count: 1,
+            },
+        );
+        let v_handle = graph.import_texture("Blur V Output", true);
+        graph.add_pass("Blur H Pass", PassKind::Filter, |b| {
+            b.read(src_handle)
+                .write_color(h_handle, Some(wgpu::Color::TRANSPARENT));
+        });
+        graph.add_pass("Blur V Pass", PassKind::Filter, |b| {
+            b.read(h_handle)
+                .write_color(v_handle, Some(wgpu::Color::TRANSPARENT));
+        });
+        let schedule = graph
+            .compile()
+            .expect("BUG: 2-pass Gaussian blur RenderGraph must be acyclic");
+        debug_assert_eq!(schedule.passes.len(), 2);
+    }
+
     let h_tex = resources
         .layer_texture_pool_mut()
         .acquire(fb_w, fb_h, surface_format);
@@ -275,11 +195,15 @@ pub(crate) fn apply_blur(
         blur::BlurUniforms::new(
             [fb_w as f32, fb_h as f32],
             sigma_x,
-            0.0, // horizontal
-            (content_rect_uv_h).map(|v| v as f32),
+            0.0,
+            content_rect_uv_h,
+            [0.0, 0.0],
+            tile_code,
+            0,
         ),
         source_tex.view(),
         h_tex.view(),
+        &pipeline.pipeline,
         pipeline,
         resources.uniform_pool_mut(),
         device,
@@ -287,7 +211,6 @@ pub(crate) fn apply_blur(
         "Blur H Pass",
     );
 
-    // ── V pass: h_tex → v_tex ───────────────────────────────────────────────
     let v_tex = resources
         .layer_texture_pool_mut()
         .acquire(fb_w, fb_h, surface_format);
@@ -295,30 +218,196 @@ pub(crate) fn apply_blur(
         blur::BlurUniforms::new(
             [fb_w as f32, fb_h as f32],
             sigma_y,
-            1.0, // vertical
+            1.0,
             content_rect_uv_v,
+            [0.0, 0.0],
+            tile_code,
+            0,
         ),
         h_tex.view(),
         v_tex.view(),
+        &pipeline.pipeline,
         pipeline,
         resources.uniform_pool_mut(),
         device,
         encoder,
         "Blur V Pass",
     );
-    // `h_tex` drops here, returning to the pool.  Only `v_tex` remains live.
     drop(h_tex);
 
     v_tex
 }
 
-// ── Sub-pass helper ───────────────────────────────────────────────────────────
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Dual Kawase pyramid threads pyramid parameters alongside pooled GPU state"
+)]
+fn apply_dual_kawase_pyramid(
+    levels: u32,
+    kawase_offset: [f32; 2],
+    tile_code: u32,
+    content_rect_uv_0: [f32; 4],
+    source_tex: &PooledTexture,
+    fb_dim: (u32, u32),
+    surface_format: wgpu::TextureFormat,
+    pipeline: &BlurPipeline,
+    resources: &mut GpuResources,
+    device: &Arc<wgpu::Device>,
+    encoder: &mut crate::frame::encoder::FrameEncoder,
+) -> PooledTexture {
+    let (fb_w, fb_h) = fb_dim;
+    let pass_count = (levels as usize) * 2;
+    let mut mip_dims: [(u32, u32); 5] = [(1, 1); 5];
+    {
+        let graph = resources.filter_graph_mut();
+        graph.reset();
+        let mut prev_handle = graph.import_texture("Kawase Source", false);
 
-/// Record one H or V Gaussian blur render pass into `encoder`.
-///
-/// Writes into `dst_view` using `LoadOp::Clear(TRANSPARENT)` so pixels outside
-/// the viewport are transparent (R3 invariant). `REPLACE` blend prevents the
-/// GPU from re-blending the premultiplied output.
+        for (level, slot) in mip_dims.iter_mut().enumerate().take(levels as usize) {
+            let shift = (level + 1) as u32;
+            let mip_w = (fb_w >> shift).max(1);
+            let mip_h = (fb_h >> shift).max(1);
+            *slot = (mip_w, mip_h);
+            let next_handle = graph.create_transient(
+                "Kawase Down Mip",
+                TransientTextureDesc {
+                    width: mip_w,
+                    height: mip_h,
+                    format: surface_format,
+                    sample_count: 1,
+                },
+            );
+            graph.add_pass("Blur Kawase Down", PassKind::Filter, |b| {
+                b.read(prev_handle)
+                    .write_color(next_handle, Some(wgpu::Color::TRANSPARENT));
+            });
+            prev_handle = next_handle;
+        }
+
+        for level in (0..(levels as usize)).rev() {
+            let (dst_w, dst_h) = if level == 0 {
+                (fb_w, fb_h)
+            } else {
+                mip_dims[level - 1]
+            };
+            let next_handle = if level == 0 {
+                graph.import_texture("Kawase Final Output", true)
+            } else {
+                graph.create_transient(
+                    "Kawase Up Mip",
+                    TransientTextureDesc {
+                        width: dst_w,
+                        height: dst_h,
+                        format: surface_format,
+                        sample_count: 1,
+                    },
+                )
+            };
+            graph.add_pass("Blur Kawase Up", PassKind::Filter, |b| {
+                b.read(prev_handle)
+                    .write_color(next_handle, Some(wgpu::Color::TRANSPARENT));
+            });
+            prev_handle = next_handle;
+        }
+
+        let schedule = graph
+            .compile()
+            .expect("BUG: Dual Kawase pyramid RenderGraph must be acyclic");
+        debug_assert_eq!(schedule.passes.len(), pass_count);
+    }
+
+    let full_uv = [0.0_f32, 0.0, 1.0, 1.0];
+
+    // Walk down the pyramid while keeping at most two pooled mips alive at once.
+    let (mip0_w, mip0_h) = mip_dims[0];
+    let mut current_tex =
+        resources
+            .layer_texture_pool_mut()
+            .acquire(mip0_w, mip0_h, surface_format);
+    run_blur_sub_pass(
+        blur::BlurUniforms::new(
+            [fb_w as f32, fb_h as f32],
+            0.0,
+            0.0,
+            content_rect_uv_0,
+            kawase_offset,
+            tile_code,
+            0,
+        ),
+        source_tex.view(),
+        current_tex.view(),
+        &pipeline.kawase_down_pipeline,
+        pipeline,
+        resources.uniform_pool_mut(),
+        device,
+        encoder,
+        "Blur Kawase Down 0",
+    );
+    let mut current_dim = (mip0_w, mip0_h);
+
+    for &(mip_w, mip_h) in &mip_dims[1..(levels as usize)] {
+        let next_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(mip_w, mip_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [current_dim.0 as f32, current_dim.1 as f32],
+                0.0,
+                0.0,
+                full_uv,
+                kawase_offset,
+                tile_code,
+                0,
+            ),
+            current_tex.view(),
+            next_tex.view(),
+            &pipeline.kawase_down_pipeline,
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur Kawase Down",
+        );
+        current_tex = next_tex;
+        current_dim = (mip_w, mip_h);
+    }
+
+    // Walk back up the pyramid to full `fb_dim`.
+    for level in (0..(levels as usize)).rev() {
+        let (dst_w, dst_h) = if level == 0 {
+            (fb_w, fb_h)
+        } else {
+            mip_dims[level - 1]
+        };
+        let next_tex = resources
+            .layer_texture_pool_mut()
+            .acquire(dst_w, dst_h, surface_format);
+        run_blur_sub_pass(
+            blur::BlurUniforms::new(
+                [current_dim.0 as f32, current_dim.1 as f32],
+                0.0,
+                0.0,
+                full_uv,
+                kawase_offset,
+                tile_code,
+                0,
+            ),
+            current_tex.view(),
+            next_tex.view(),
+            &pipeline.kawase_up_pipeline,
+            pipeline,
+            resources.uniform_pool_mut(),
+            device,
+            encoder,
+            "Blur Kawase Up",
+        );
+        current_tex = next_tex;
+        current_dim = (dst_w, dst_h);
+    }
+
+    current_tex
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "GPU sub-pass needs the uniform, src/dst views, pipeline, pool, device, encoder, and label"
@@ -327,14 +416,13 @@ fn run_blur_sub_pass(
     uniform: blur::BlurUniforms,
     src_view: &wgpu::TextureView,
     dst_view: &wgpu::TextureView,
+    render_pipeline: &wgpu::RenderPipeline,
     pipeline: &BlurPipeline,
     uniform_pool: &mut UniformPool,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
     pass_label: &str,
 ) {
-    // Uniform (32 bytes) written into a frame-distinct buffer from the reusable
-    // pool — no per-pass allocation; each pass still binds its own buffer.
     let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -356,29 +444,24 @@ fn run_blur_sub_pass(
         ],
     });
 
-    {
-        let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(pass_label),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: dst_view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    // R3: clear to TRANSPARENT so pixels outside the content
-                    // area are transparent — matching the offscreen invariant.
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(pass_label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: dst_view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
 
-        render_pass.set_pipeline(&pipeline.pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
-        // 6 vertices synthesised in the VS — no vertex buffer.
-        render_pass.draw(0..6, 0..1);
-    }
+    pass.set_pipeline(render_pipeline);
+    pass.set_bind_group(0, &bind_group, &[]);
+    pass.draw(0..6, 0..1);
 }

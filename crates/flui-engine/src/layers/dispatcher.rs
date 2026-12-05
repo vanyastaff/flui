@@ -932,18 +932,22 @@ impl LayerStateStack for LayerDispatcher<'_> {
         let matrix = self.painter.current_transform_matrix().m;
 
         match filter {
-            ImageFilter::Blur { sigma_x, sigma_y } => {
-                // Full GPU separable Gaussian blur via two H/V sub-passes
-                // (premultiplied-direct, sRGB-encoded, √3·σ kernel).
+            ImageFilter::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
                 self.painter
                     .save_layer_with_image_filter(ImageFilterSpec::Blur {
                         sigma_x: (*sigma_x as f32),
                         sigma_y: (*sigma_y as f32),
+                        tile_mode: *tile_mode,
                     });
                 tracing::trace!(
                     sigma_x,
                     sigma_y,
-                    "push_image_filter(Blur): GPU Gaussian blur layer opened"
+                    ?tile_mode,
+                    "push_image_filter(Blur): GPU blur layer opened"
                 );
             }
             ImageFilter::Dilate { radius } => {
@@ -978,7 +982,6 @@ impl LayerStateStack for LayerDispatcher<'_> {
                 );
             }
             ImageFilter::ColorAdjust(adjustment) => {
-                // Promote to a color matrix so the same GPU pass handles it.
                 let matrix = adjustment.to_color_matrix();
                 self.painter
                     .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
@@ -986,6 +989,10 @@ impl LayerStateStack for LayerDispatcher<'_> {
                     ?adjustment,
                     "push_image_filter(ColorAdjust): GPU color-matrix filter layer"
                 );
+            }
+            ImageFilter::ColorLut(lut) => {
+                self.painter
+                    .save_layer_with_image_filter(ImageFilterSpec::Lut(lut.clone()));
             }
             ImageFilter::Compose(filters) => {
                 // Flatten the AST at record time (depth-first, left-to-right =
@@ -1087,10 +1094,15 @@ pub(crate) fn flatten_compose(
     use flui_painting::paint::ImageFilter;
     for filter in filters {
         match filter {
-            ImageFilter::Blur { sigma_x, sigma_y } => {
+            ImageFilter::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
                 out.push(ImageFilterPass::Blur {
                     sigma_x: (*sigma_x as f32),
                     sigma_y: (*sigma_y as f32),
+                    tile_mode: *tile_mode,
                 });
             }
             ImageFilter::Dilate { radius } => {
@@ -1112,6 +1124,9 @@ pub(crate) fn flatten_compose(
                 out.push(ImageFilterPass::ColorMatrix(
                     adjustment.to_color_matrix().values,
                 ));
+            }
+            ImageFilter::ColorLut(lut) => {
+                out.push(ImageFilterPass::Lut(lut.clone()));
             }
             ImageFilter::Compose(inner_filters) => {
                 // Depth-first recursion: inner_filters[0] is innermost at this level.
@@ -1180,7 +1195,9 @@ fn validate_image_filter_parameters(
         Ok(())
     };
     match filter {
-        ImageFilter::Blur { sigma_x, sigma_y } => {
+        ImageFilter::Blur {
+            sigma_x, sigma_y, ..
+        } => {
             validate(*sigma_x)?;
             validate(*sigma_y)?;
         }

@@ -67,6 +67,27 @@ impl GpuCapabilities {
     pub(crate) fn supports_dual_source_blending(&self) -> bool {
         self.features.contains(wgpu::Features::DUAL_SOURCE_BLENDING)
     }
+
+    /// Hardware `BC1`..`BC7` block texture compression (`DXT` / `BCn`).
+    #[must_use]
+    pub(crate) fn supports_bc_compression(&self) -> bool {
+        self.features
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    }
+
+    /// Hardware `ETC2` / `EAC` block texture compression.
+    #[must_use]
+    pub(crate) fn supports_etc2_compression(&self) -> bool {
+        self.features
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2)
+    }
+
+    /// Hardware `ASTC` LDR block texture compression.
+    #[must_use]
+    pub(crate) fn supports_astc_compression(&self) -> bool {
+        self.features
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+    }
 }
 
 /// The one `RequestAdapterOptions` policy for this engine.
@@ -198,6 +219,18 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     // keeps between runs; wgpu offers it on Vulkan alone.
     features |= capabilities.features & wgpu::Features::PIPELINE_CACHE;
 
+    // Hardware block-compressed texture formats (`KTX2` zero-copy upload),
+    // negotiated opportunistically wherever the adapter advertises them.
+    if capabilities.supports_bc_compression() {
+        features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+    }
+    if capabilities.supports_etc2_compression() {
+        features |= wgpu::Features::TEXTURE_COMPRESSION_ETC2;
+    }
+    if capabilities.supports_astc_compression() {
+        features |= wgpu::Features::TEXTURE_COMPRESSION_ASTC;
+    }
+
     features
 }
 
@@ -254,6 +287,9 @@ mod tests {
             wgpu::Features::TIMESTAMP_QUERY,
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
             wgpu::Features::PIPELINE_CACHE,
+            wgpu::Features::TEXTURE_COMPRESSION_BC,
+            wgpu::Features::TEXTURE_COMPRESSION_ETC2,
+            wgpu::Features::TEXTURE_COMPRESSION_ASTC,
         ] {
             let capabilities = GpuCapabilities {
                 features,

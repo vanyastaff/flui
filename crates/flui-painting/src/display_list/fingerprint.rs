@@ -264,11 +264,16 @@ impl Fingerprint {
             }
             Shader::Solid { color } => self.color(*color),
             Shader::Image(ImageShader {
+                image,
                 tile_mode_x,
                 tile_mode_y,
                 transform,
                 filter_quality,
             }) => {
+                self.tag(image);
+                if let Some(image) = image {
+                    self.image(image);
+                }
                 self.tag(tile_mode_x);
                 self.tag(tile_mode_y);
                 self.tag(transform);
@@ -281,6 +286,17 @@ impl Fingerprint {
                 if let Some(filter_quality) = filter_quality {
                     self.tag(filter_quality);
                 }
+            }
+            Shader::InColorSpace {
+                shader,
+                color_space,
+            } => {
+                self.tag(color_space);
+                self.shader(shader);
+            }
+            Shader::Fragment(fragment) => {
+                self.0.write_u64(fragment.program().id().get());
+                self.bytes(fragment.uniform_bytes());
             }
         }
     }

@@ -160,6 +160,7 @@ pub struct GlyphKey {
     variation: Option<VariationId>,
     x_bin: SubpixelBin,
     hinted: bool,
+    msdf: bool,
     synthesis: Synthesis,
 }
 
@@ -177,6 +178,7 @@ impl GlyphKey {
             variation: None,
             x_bin,
             hinted: true,
+            msdf: false,
             synthesis: Synthesis {
                 embolden: false,
                 skew_degrees: 0,
@@ -195,6 +197,18 @@ impl GlyphKey {
     #[must_use]
     pub const fn with_synthesis(mut self, synthesis: Synthesis) -> Self {
         self.synthesis = synthesis;
+        self
+    }
+
+    /// Requests a multi-channel signed distance field (`MSDF`) when `msdf` is
+    /// `true`. MSDF glyphs are always unhinted and subpixel-origin invariant.
+    #[must_use]
+    pub const fn with_msdf(mut self, msdf: bool) -> Self {
+        self.msdf = msdf;
+        if msdf {
+            self.hinted = false;
+            self.x_bin = SubpixelBin::Zero;
+        }
         self
     }
 
@@ -232,6 +246,12 @@ impl GlyphKey {
     #[must_use]
     pub const fn hinted(self) -> bool {
         self.hinted
+    }
+
+    /// Whether the key requests a multi-channel signed distance field (`MSDF`).
+    #[must_use]
+    pub const fn msdf(self) -> bool {
+        self.msdf
     }
 
     /// The synthetic styling.

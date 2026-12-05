@@ -394,6 +394,7 @@ mod gpu_tests {
         painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: SIGMA,
             sigma_y: SIGMA,
+            tile_mode: flui_painting::paint::TileMode::Decal,
         });
         painter.draw_rect(content_rect, &Paint::fill(source_color));
         painter.restore_layer();
@@ -471,6 +472,166 @@ mod gpu_tests {
             fail_count, 0,
             "B3: {fail_count} pixels exceeded ±3 u8 oracle tolerance; \
              max diff = {max_diff}. GPU and CPU oracle must agree within ±3 u8."
+        );
+    }
+
+    #[test]
+    fn dual_kawase_large_sigma_preserves_energy_and_monotone_falloff() {
+        use flui_painting::paint::{ImageFilter, TileMode};
+
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+            return;
+        };
+
+        // 256x256 surface with sigma=20 activates a 3-level Dual Kawase pyramid.
+        let plan =
+            crate::filters::blur::kawase_pyramid_plan(20.0, 20.0, TileMode::Decal, (256, 256));
+        assert!(
+            plan.is_some(),
+            "sigma=20 on 256x256 must select Dual Kawase"
+        );
+
+        // 1. Clamp mode over a full-bleed opaque rect preserves exact interior luminance (energy = 1.0).
+        let mut clamp_builder = flui_layer::SceneBuilder::new();
+        clamp_builder.push_image_filter(ImageFilter::blur_with_tile_mode(
+            20.0,
+            20.0,
+            TileMode::Clamp,
+        ));
+        let mut canvas = flui_painting::Canvas::new();
+        canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 256.0, 256.0),
+            &Paint::fill(Color::rgba(180, 120, 60, 255)),
+        );
+        clamp_builder.add_picture(canvas.finish());
+        clamp_builder.pop();
+        let clamp_bytes = renderer
+            .render_scene(&clamp_builder.build(), (256, 256))
+            .expect("Dual Kawase Clamp scene renders");
+        let center_idx = (128 * 256 + 128) * 4;
+        let edge_idx = (4 * 256 + 4) * 4;
+        for idx in [center_idx, edge_idx] {
+            let px = &clamp_bytes[idx..idx + 4];
+            assert!(
+                px[0].abs_diff(180) <= 2
+                    && px[1].abs_diff(120) <= 2
+                    && px[2].abs_diff(60) <= 2
+                    && px[3].abs_diff(255) <= 2,
+                "Dual Kawase Clamp must preserve uniform energy at byte {idx}: {px:?}"
+            );
+        }
+
+        // 2. Decal mode over a centered 96x96 white square on a black ground produces a smooth radial falloff.
+        let mut decal_builder = flui_layer::SceneBuilder::new();
+        let mut bg_canvas = flui_painting::Canvas::new();
+        bg_canvas.draw_rect(
+            Rect::from_xywh(0.0, 0.0, 256.0, 256.0),
+            &Paint::fill(Color::BLACK),
+        );
+        decal_builder.add_picture(bg_canvas.finish());
+        decal_builder.push_image_filter(ImageFilter::blur(20.0));
+        let mut sq_canvas = flui_painting::Canvas::new();
+        sq_canvas.draw_rect(
+            Rect::from_xywh(80.0, 80.0, 96.0, 96.0),
+            &Paint::fill(Color::WHITE),
+        );
+        decal_builder.add_picture(sq_canvas.finish());
+        decal_builder.pop();
+        let decal_bytes = renderer
+            .render_scene(&decal_builder.build(), (256, 256))
+            .expect("Dual Kawase Decal scene renders");
+        let luma_at = |x: usize, y: usize| decal_bytes[(y * 256 + x) * 4];
+        let l_center = luma_at(128, 128);
+        let l_border = luma_at(80, 128);
+        let l_halo = luma_at(64, 128);
+        let l_far = luma_at(16, 128);
+        assert!(
+            l_center > l_border && l_border > l_halo && l_halo > l_far && l_halo > 10 && l_far < 5,
+            "Dual Kawase Decal falloff must be monotone: center={l_center}, border={l_border}, halo={l_halo}, far={l_far}"
+        );
+    }
+
+    #[test]
+    fn blur_tile_modes_address_backdrop_and_foreground_edges_distinctly() {
+        use flui_layer::{BackdropFilterLayer, Layer, LayerTree};
+        use flui_painting::paint::{BlendMode, ImageFilter, TileMode};
+
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+            return;
+        };
+
+        // Backdrop at x=0 with a 4px white bar at x=0..4 over transparent ground:
+        // Decal attenuates x=0 because negative taps read 0, whereas Clamp repeats x=0..3.
+        let run_backdrop = |mode: TileMode| -> [u8; 4] {
+            let mut root_canvas = flui_painting::Canvas::new();
+            root_canvas.draw_rect(
+                Rect::from_xywh(0.0, 0.0, 4.0, 64.0),
+                &Paint::fill(Color::WHITE),
+            );
+            let mut tree = LayerTree::new(Layer::from(flui_layer::PictureLayer::new(
+                root_canvas.finish(),
+            )));
+            tree.push_child(
+                tree.root(),
+                Layer::from(BackdropFilterLayer::new(
+                    ImageFilter::blur_with_tile_mode(4.0, 0.0, mode),
+                    BlendMode::Src,
+                    Rect::from_xywh(0.0, 0.0, 32.0, 64.0),
+                )),
+            );
+            let bytes = renderer
+                .render_layer_tree(&tree, (64, 64))
+                .expect("backdrop tile mode renders");
+            let off = (32 * 64) * 4;
+            [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]
+        };
+
+        let decal_edge = run_backdrop(TileMode::Decal);
+        let clamp_edge = run_backdrop(TileMode::Clamp);
+        assert!(
+            u16::from(clamp_edge[3]) > u16::from(decal_edge[3]) + 60,
+            "Clamp must preserve edge alpha where Decal fades at viewport border: clamp={clamp_edge:?}, decal={decal_edge:?}"
+        );
+
+        // Foreground Repeat vs Mirror on an asymmetric two-color 16px block (left=Red, right=Blue) at x=16..32:
+        // Just left of x=16 (at x=14):
+        // - Repeat wraps to the right side of the block (Blue dominant).
+        // - Mirror reflects across x=16 to the left side of the block (Red dominant).
+        let run_foreground = |mode: TileMode| -> [u8; 4] {
+            let mut builder = flui_layer::SceneBuilder::new();
+            builder.push_clip_rect(
+                Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+                flui_painting::paint::Clip::HardEdge,
+            );
+            builder.push_image_filter(ImageFilter::blur_with_tile_mode(2.0, 0.0, mode));
+            let mut canvas = flui_painting::Canvas::new();
+            canvas.draw_rect(
+                Rect::from_xywh(16.0, 16.0, 8.0, 32.0),
+                &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
+            );
+            canvas.draw_rect(
+                Rect::from_xywh(24.0, 16.0, 8.0, 32.0),
+                &Paint::fill(Color::rgb(0, 0, 255)).with_anti_alias(false),
+            );
+            builder.add_picture(canvas.finish());
+            builder.pop();
+            builder.pop();
+            let bytes = renderer
+                .render_scene(&builder.build(), (64, 64))
+                .expect("foreground tiled blur renders");
+            let off = (32 * 64 + 13) * 4;
+            [bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]
+        };
+
+        let repeat_px = run_foreground(TileMode::Repeat);
+        let mirror_px = run_foreground(TileMode::Mirror);
+        assert!(
+            u16::from(repeat_px[2]) > u16::from(repeat_px[0]) + 80,
+            "Repeat just left of x=16 must wrap to the right (blue) half: {repeat_px:?}"
+        );
+        assert!(
+            u16::from(mirror_px[0]) > u16::from(mirror_px[2]) + 80,
+            "Mirror just left of x=16 must reflect the left (red) half: {mirror_px:?}"
         );
     }
 

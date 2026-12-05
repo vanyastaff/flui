@@ -1777,6 +1777,7 @@ fn foreground_filter_renders_within_recording_allowance() {
     painter.save_layer_with_image_filter(crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: 1.0,
         sigma_y: 1.0,
+        tile_mode: flui_painting::paint::TileMode::Decal,
     });
     painter.draw_rect(
         Rect::from_xywh(16.0, 16.0, 24.0, 24.0),
@@ -3321,7 +3322,7 @@ fn extreme_glyph_bearings_do_not_overflow_before_clipping(
 ) {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::{Offset, Point};
-    use flui_painting::glyphs::SwashRasterizer;
+    use flui_painting::glyphs::FontRasterizer;
     use flui_painting::styling::Color;
     use flui_painting::typography::{TextSpan, TextStyle};
     use flui_painting::{
@@ -3348,7 +3349,7 @@ fn extreme_glyph_bearings_do_not_overflow_before_clipping(
         })
         .expect("public paint records the paragraph");
     let run = paragraph.runs().next().expect("bundled glyph run");
-    let mut rasterizer = SwashRasterizer::new();
+    let mut rasterizer = FontRasterizer::new();
     let key = rasterizer
         .fonts_mut()
         .prepare_run(&run)
@@ -3403,7 +3404,7 @@ fn window_keeps_its_font_policy(
     displaced: FontsDisplaced,
 ) {
     use flui_painting::glyphs::GlyphRasterizer;
-    use flui_painting::glyphs::{FaceKey, GlyphKey, SubpixelBin, SwashRasterizer};
+    use flui_painting::glyphs::{FaceKey, FontRasterizer, GlyphKey, SubpixelBin};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     struct Source {
@@ -3491,7 +3492,7 @@ fn window_keeps_its_font_policy(
     drop(backing);
     reads.store(0, Ordering::Relaxed);
     let key = GlyphKey::new(face, 36, 18.0, SubpixelBin::Zero);
-    let mut reference = SwashRasterizer::new();
+    let mut reference = FontRasterizer::new();
     reference
         .fonts_mut()
         .register_face(face, Arc::new(flui_painting::fonts::ROBOTO_REGULAR))

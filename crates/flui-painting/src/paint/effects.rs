@@ -3,6 +3,180 @@
 //! This module provides types for blur effects and color filters,
 //! similar to CSS filter and backdrop-filter properties.
 
+use std::{num::NonZeroU64, sync::Arc};
+
+use flui_foundation::AtomicIdMint;
+
+static COLOR_LUT_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+
+/// Error returned when constructing an invalid [`ColorLut`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidColorLut {
+    /// 3D LUT cube dimension must lie within `2..=64`.
+    #[error("3D color LUT dimension ({dimension}) must be in 2..=64")]
+    DimensionOutOfRange {
+        /// Supplied cube edge length.
+        dimension: u8,
+    },
+    /// Supplied RGBA8 byte length does not match `dimension^3 * 4`.
+    #[error("3D color LUT byte length ({provided}) does not match expected {expected} bytes")]
+    ByteLengthMismatch {
+        /// Expected `dimension^3 * 4` byte count.
+        expected: usize,
+        /// Supplied byte count.
+        provided: usize,
+    },
+    /// LUT identity space exhausted.
+    #[error("color LUT identity space exhausted")]
+    IdExhausted,
+}
+
+/// Backing storage of a [`ColorLut`].
+#[derive(Debug, Clone)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "closed 1D/3D LUT representation matched exhaustively by flui-engine"
+)]
+pub enum ColorLutKind {
+    /// 1D per-channel RGBA8 transfer curve (`256` entries x 4 bytes = `1024` bytes).
+    Lut1d(Arc<[u8; 1024]>),
+    /// 3D trilinear RGBA8 color cube (`dimension^3 * 4` bytes, R fastest, then G, then B).
+    Lut3d {
+        /// Cube edge size (`2..=64`, typically `16`, `32`, or `64`).
+        dimension: u8,
+        /// Tightly packed RGBA8 texels (`dimension^3 * 4` bytes).
+        texels: Arc<[u8]>,
+    },
+}
+
+/// Immutable 1D or 3D RGBA8 color lookup table for [`ImageFilter::ColorLut`].
+#[derive(Debug, Clone)]
+pub struct ColorLut {
+    id: NonZeroU64,
+    kind: ColorLutKind,
+    modifies_transparent: bool,
+}
+
+impl PartialEq for ColorLut {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+
+impl Eq for ColorLut {}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for ColorLut {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("ColorLut", 2)?;
+        match &self.kind {
+            ColorLutKind::Lut1d(bytes) => {
+                state.serialize_field("dimension", &0_u8)?;
+                state.serialize_field("texels", bytes.as_slice())?;
+            }
+            ColorLutKind::Lut3d { dimension, texels } => {
+                state.serialize_field("dimension", dimension)?;
+                state.serialize_field("texels", texels.as_ref())?;
+            }
+        }
+        state.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColorLut {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            dimension: u8,
+            texels: Vec<u8>,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        if repr.dimension == 0 {
+            let array: [u8; 1024] = repr.texels.try_into().map_err(|v: Vec<u8>| {
+                serde::de::Error::custom(format!("1D LUT requires 1024 bytes, got {}", v.len()))
+            })?;
+            Self::try_from_1d_rgba8(array).map_err(serde::de::Error::custom)
+        } else {
+            Self::try_from_3d_rgba8(repr.dimension, repr.texels).map_err(serde::de::Error::custom)
+        }
+    }
+}
+
+impl ColorLut {
+    /// Construct a 1D 256-entry per-channel RGBA8 lookup table.
+    ///
+    /// # Errors
+    /// Returns [`InvalidColorLut::IdExhausted`] only if the 64-bit mint is exhausted.
+    pub fn try_from_1d_rgba8(rgba: [u8; 1024]) -> Result<Self, InvalidColorLut> {
+        let id = COLOR_LUT_MINT
+            .next()
+            .map_err(|_| InvalidColorLut::IdExhausted)?;
+        let modifies_transparent = rgba[3] > 0;
+        Ok(Self {
+            id,
+            kind: ColorLutKind::Lut1d(Arc::new(rgba)),
+            modifies_transparent,
+        })
+    }
+
+    /// Construct a 3D `dimension x dimension x dimension` RGBA8 lookup cube (`2..=64`).
+    ///
+    /// Texel `(r, g, b)` sits at byte offset `((b * dim + g) * dim + r) * 4`.
+    /// Alpha of input pixels is preserved; the cube's RGB maps unpremultiplied `(R, G, B)`.
+    ///
+    /// # Errors
+    /// Returns [`InvalidColorLut`] when `dimension` is outside `2..=64` or `rgba.len()`
+    /// differs from `dimension^3 * 4`.
+    pub fn try_from_3d_rgba8(dimension: u8, rgba: Vec<u8>) -> Result<Self, InvalidColorLut> {
+        if !(2..=64).contains(&dimension) {
+            return Err(InvalidColorLut::DimensionOutOfRange { dimension });
+        }
+        let dim = dimension as usize;
+        let expected = dim * dim * dim * 4;
+        if rgba.len() != expected {
+            return Err(InvalidColorLut::ByteLengthMismatch {
+                expected,
+                provided: rgba.len(),
+            });
+        }
+        let id = COLOR_LUT_MINT
+            .next()
+            .map_err(|_| InvalidColorLut::IdExhausted)?;
+        Ok(Self {
+            id,
+            kind: ColorLutKind::Lut3d {
+                dimension,
+                texels: Arc::from(rgba),
+            },
+            modifies_transparent: false,
+        })
+    }
+
+    /// Unique process-wide identity for GPU texture caching.
+    #[inline]
+    #[must_use]
+    pub fn id(&self) -> NonZeroU64 {
+        self.id
+    }
+
+    /// Borrow the LUT payload.
+    #[inline]
+    #[must_use]
+    pub fn kind(&self) -> &ColorLutKind {
+        &self.kind
+    }
+
+    /// Whether transparent black (`rgba = 0`) maps to non-zero alpha.
+    #[inline]
+    #[must_use]
+    pub fn modifies_transparent_black(&self) -> bool {
+        self.modifies_transparent
+    }
+}
+
 /// Color adjustment types for image and content manipulation.
 ///
 /// Similar to CSS filter functions and SVG color matrix filters.
@@ -385,6 +559,11 @@ impl ColorAdjustment {
     }
 }
 
+#[cfg(feature = "serde")]
+const fn default_blur_tile_mode() -> super::TileMode {
+    super::TileMode::Decal
+}
+
 /// Image filter for backdrop and content effects.
 ///
 /// Combines blur and color filters into a single enum for use with
@@ -393,12 +572,13 @@ impl ColorAdjustment {
 /// # Examples
 ///
 /// ```rust,ignore
-/// use flui_painting::paint::{ImageFilter, ColorAdjustment};
+/// use flui_painting::paint::{ColorAdjustment, ImageFilter, TileMode};
 ///
 /// // Blur filter
 /// let blur = ImageFilter::Blur {
 ///     sigma_x: 5.0,
 ///     sigma_y: 5.0,
+///     tile_mode: TileMode::Decal,
 /// };
 ///
 /// // Color adjustment
@@ -406,7 +586,11 @@ impl ColorAdjustment {
 ///
 /// // Combined filters
 /// let filters = vec![
-///     ImageFilter::Blur { sigma_x: 3.0, sigma_y: 3.0 },
+///     ImageFilter::Blur {
+///         sigma_x: 3.0,
+///         sigma_y: 3.0,
+///         tile_mode: TileMode::Decal,
+///     },
 ///     ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.1)),
 /// ];
 /// ```
@@ -417,7 +601,7 @@ impl ColorAdjustment {
     reason = "every backend lowers each filter, and a `_` arm would draw a new one unfiltered"
 )]
 pub enum ImageFilter {
-    /// Gaussian blur with horizontal and vertical sigma.
+    /// Gaussian blur with horizontal and vertical sigma and boundary tile mode.
     ///
     /// Similar to CSS `blur()` function.
     Blur {
@@ -425,6 +609,9 @@ pub enum ImageFilter {
         sigma_x: f64,
         /// Vertical blur radius (sigma)
         sigma_y: f64,
+        /// How samples past the source bounds are addressed.
+        #[cfg_attr(feature = "serde", serde(default = "default_blur_tile_mode"))]
+        tile_mode: super::TileMode,
     },
 
     /// Dilate (expand bright areas) with specified radius.
@@ -452,6 +639,9 @@ pub enum ImageFilter {
     ///
     /// Applies brightness, contrast, saturation, or other color adjustments.
     ColorAdjust(ColorAdjustment),
+
+    /// 1D per-channel curve or 3D trilinear cube color lookup table.
+    ColorLut(ColorLut),
 
     /// Combined filters (applied in order).
     ///
@@ -542,21 +732,37 @@ impl ImageFilter {
         })
     }
 
-    /// Create a blur filter with the same sigma for both axes.
+    /// Create a blur filter with the same sigma for both axes and decal edges.
     #[inline]
     #[must_use]
     pub fn blur(sigma: f64) -> Self {
         Self::Blur {
             sigma_x: sigma,
             sigma_y: sigma,
+            tile_mode: super::TileMode::Decal,
         }
     }
 
-    /// Create a blur filter with different horizontal and vertical sigma.
+    /// Create a blur filter with different horizontal and vertical sigma and decal edges.
     #[inline]
     #[must_use]
     pub fn blur_directional(sigma_x: f64, sigma_y: f64) -> Self {
-        Self::Blur { sigma_x, sigma_y }
+        Self::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode: super::TileMode::Decal,
+        }
+    }
+
+    /// Create a blur filter with per-axis sigma and an explicit boundary [`super::TileMode`].
+    #[inline]
+    #[must_use]
+    pub fn blur_with_tile_mode(sigma_x: f64, sigma_y: f64, tile_mode: super::TileMode) -> Self {
+        Self::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode,
+        }
     }
 
     /// Create a dilate filter with specified radius.
@@ -587,6 +793,7 @@ impl ImageFilter {
             Self::ColorAdjust(adjustment) => {
                 adjustment.to_color_matrix().modifies_transparent_black()
             }
+            Self::ColorLut(lut) => lut.modifies_transparent_black(),
             Self::Compose(filters) => filters.iter().any(Self::modifies_transparent_black),
             Self::Blur { .. }
             | Self::Dilate { .. }
@@ -609,6 +816,13 @@ impl ImageFilter {
     #[must_use]
     pub fn color_adjust(adjustment: ColorAdjustment) -> Self {
         Self::ColorAdjust(adjustment)
+    }
+
+    /// Create a 1D or 3D color lookup table filter.
+    #[inline]
+    #[must_use]
+    pub fn color_lut(lut: ColorLut) -> Self {
+        Self::ColorLut(lut)
     }
 }
 

@@ -582,8 +582,8 @@ pub(crate) struct GlyphInstance {
     /// Quad rectangle `[x, y, width, height]` in the space `transform` maps
     /// from.
     pub dst_rect: [f32; 4],
-    /// Atlas texel origin `[u, v]` and the page kind in lane 2 (`0` mask,
-    /// `1` colour, `2` colour page as coverage); lane 3 unused.
+    /// Atlas texel origin `[u, v]`, page mode in lane 2 (`0` mask, `1` colour,
+    /// `2` colour silhouette, `3` MSDF), and MSDF `px_range` in lane 3.
     pub atlas: [f32; 4],
     /// Straight-alpha colour `[r, g, b, a]`, opacity already folded into
     /// `a`. A colour-page glyph uses only `a`.
@@ -623,12 +623,33 @@ impl GlyphInstance {
         }
     }
 
+    /// A glyph quad sampled from an MSDF slot (`page = 3`, `px_range` in texels)
+    /// on the `Rgba8Unorm` atlas page.
+    #[must_use]
+    #[inline]
+    pub(crate) fn with_msdf(
+        dst_rect: [f32; 4],
+        atlas_texel: [u32; 2],
+        px_range: f32,
+        color: [f32; 4],
+    ) -> Self {
+        Self {
+            dst_rect,
+            atlas: [atlas_texel[0] as f32, atlas_texel[1] as f32, 3.0, px_range],
+            color,
+            transform: [1.0, 0.0, 0.0, 1.0],
+            origin: [0.0; 3],
+            clip_id: 0,
+        }
+    }
+
     /// The quad drawn as a silhouette (ADR-0309 §3): a colour-page glyph's
     /// coverage, its alpha, tinted by the instance colour (page kind `2`),
-    /// as a text shadow inks an emoji. A mask glyph is a silhouette already.
+    /// as a text shadow inks an emoji. Mask (`0`) and MSDF (`3`) glyphs already
+    /// tint by `color`.
     #[must_use]
-    pub(crate) fn silhouette(mut self, color_page: bool) -> Self {
-        if color_page {
+    pub(crate) fn silhouette(mut self, is_color_bitmap: bool) -> Self {
+        if is_color_bitmap {
             self.atlas[2] = 2.0;
         }
         self

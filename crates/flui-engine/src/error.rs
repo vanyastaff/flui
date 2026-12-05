@@ -177,6 +177,14 @@ pub enum Error {
     /// The mask shader has no admitted shader lowering.
     #[error("unsupported shader mask shader")]
     UnsupportedMaskShader,
+    /// A custom `FragmentProgram` failed `naga` WGSL parsing or validation.
+    #[error("invalid fragment shader `{label}`: {reason}")]
+    InvalidFragmentShader {
+        /// Program diagnostic label.
+        label: String,
+        /// `naga` parse or validation diagnostic.
+        reason: String,
+    },
     /// The backdrop operation cannot be represented by this device effect path.
     #[error("unsupported backdrop filter: {reason}")]
     UnsupportedBackdropFilter {
@@ -514,6 +522,7 @@ impl Error {
             | Self::ReadbackTimedOut { .. }
             | Self::SlotIdentityExhausted => Recoverability::Fatal,
             Self::UnsupportedMaskShader
+            | Self::InvalidFragmentShader { .. }
             | Self::UnsupportedBackdropFilter { .. }
             | Self::UnsupportedImageFilter { .. }
             | Self::UnsupportedCoverageBlend { .. }

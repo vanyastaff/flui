@@ -248,6 +248,13 @@ fn shader_finite(shader: &Shader) -> bool {
         Shader::Image(ImageShader { transform, .. }) => transform
             .as_ref()
             .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite())),
+        Shader::InColorSpace { shader, .. } => shader_finite(shader),
+        Shader::Fragment(fragment) => fragment
+            .uniform_bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&bytes| f32::from_ne_bytes(bytes).is_finite()),
     }
 }
 

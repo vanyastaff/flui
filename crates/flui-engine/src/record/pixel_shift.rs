@@ -216,7 +216,7 @@ impl Shift for LinearGradientInstance {
             stop_count: _,
             stop_offset: _,
             clip_id: _,
-            _pad: _,
+            flags: _,
             transform: _,
             transform_translate,
         } = &mut self;
@@ -236,7 +236,7 @@ impl Shift for RadialGradientInstance {
             stop_count: _,
             stop_offset: _,
             clip_id: _,
-            _pad: _,
+            flags: _,
             transform: _,
             transform_translate,
             focal: _,
@@ -256,7 +256,7 @@ impl Shift for SweepGradientInstance {
             stop_count: _,
             stop_offset: _,
             clip_id: _,
-            _pad: _,
+            flags: _,
             transform: _,
             transform_translate,
         } = &mut self;

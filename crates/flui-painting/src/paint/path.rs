@@ -14,6 +14,12 @@ use crate::display_list::fingerprint::Fingerprint;
 use crate::paint::PathFillType;
 use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 
+mod measure;
+mod ops;
+
+pub use measure::{ContourMeasure, PathMeasure};
+pub use ops::PathOp;
+
 /// How close the curves built for an oval or an arc stay to the true ellipse, in logical
 /// pixels. Tight enough that at an 8x device scale the error is still a hundredth of a
 /// device pixel.
@@ -620,8 +626,18 @@ impl Path {
     /// is contained as the curve it draws.
     #[must_use]
     pub fn contains(&self, point: Point<f64>) -> bool {
+        self.hit_test(point, self.fill_type)
+    }
+
+    /// Geometric hit-test of `point` under an explicit `fill_type` (`NonZero` or `EvenOdd`),
+    /// without mutating or cloning this path.
+    #[must_use]
+    pub fn hit_test(&self, point: Point<f64>, fill_type: PathFillType) -> bool {
+        if !point.x.is_finite() || !point.y.is_finite() || !self.finite {
+            return false;
+        }
         let winding = self.winding(to_kurbo(point));
-        match self.fill_type {
+        match fill_type {
             PathFillType::NonZero => winding != 0,
             PathFillType::EvenOdd => winding % 2 != 0,
         }
@@ -630,7 +646,8 @@ impl Path {
     /// The winding number of `point` with every open contour closed.
     fn winding(&self, point: kurbo::Point) -> i32 {
         let elements = self.geometry().elements();
-        let mut closed = Vec::with_capacity(elements.len() + 1);
+        let mut closed: smallvec::SmallVec<[PathEl; 32]> =
+            smallvec::SmallVec::with_capacity(elements.len() + 1);
         let mut open = false;
         for &element in elements {
             match element {
@@ -737,6 +754,17 @@ impl Path {
     pub fn cubic_to(&mut self, control1: Point<f64>, control2: Point<f64>, end: Point<f64>) {
         self.begin_at_pen();
         self.edit(|path| path.curve_to(to_kurbo(control1), to_kurbo(control2), to_kurbo(end)));
+    }
+
+    /// Adds a rational quadratic Bézier (conic) curve from the pen to `end` with `control`
+    /// and rational weight `weight` (`weight == 1.0` is an ordinary quadratic; `weight == cos(θ/2)`
+    /// traces an exact circular/elliptical arc of sweep `θ`).
+    pub fn conic_to(&mut self, control: Point<f64>, end: Point<f64>, weight: f64) {
+        self.begin_at_pen();
+        let p0 = self.pen();
+        let p1 = to_kurbo(control);
+        let p2 = to_kurbo(end);
+        self.edit(|path| append_conic(path, p0, p1, p2, weight, 0));
     }
 
     /// Closes the current contour with a line back to its start. Does nothing when no contour
@@ -915,13 +943,30 @@ impl Path {
 
     /// A path with this geometry and fill type and no shape hint.
     fn derived(&self, geometry: kurbo::BezPath) -> Self {
+        Self::from_bezpath_internal(geometry, self.fill_type)
+    }
+
+    pub(super) fn from_bezpath_internal(geometry: kurbo::BezPath, fill_type: PathFillType) -> Self {
         Self {
             finite: elements_are_finite(geometry.elements()),
             curves: OnceLock::from(Arc::new(geometry)),
             hint: ShapeHint::None,
             offset: Offset::ZERO,
-            fill_type: self.fill_type,
+            fill_type,
         }
+    }
+
+    /// Build a [`PathMeasure`] table for arc-length queries (`position_and_tangent_at`, `extract`).
+    #[must_use]
+    pub fn measure(&self) -> PathMeasure {
+        PathMeasure::new(self)
+    }
+
+    /// Combine `self` and `other` with boolean set operation `op`, returning `None` if either
+    /// path contains non-finite coordinates.
+    #[must_use]
+    pub fn op(&self, other: &Self, op: PathOp) -> Option<Self> {
+        ops::compute_path_op(self, other, op)
     }
 
     /// The path's segments in order.
@@ -1315,6 +1360,63 @@ impl Path {
     }
 }
 
+/// Subdivide rational quadratic `(p0, p1, p2, weight)` into ordinary quadratics within `CURVE_TOLERANCE`.
+fn append_conic(
+    path: &mut kurbo::BezPath,
+    p0: kurbo::Point,
+    p1: kurbo::Point,
+    p2: kurbo::Point,
+    weight: f64,
+    depth: u8,
+) {
+    if !weight.is_finite()
+        || !p0.x.is_finite()
+        || !p0.y.is_finite()
+        || !p1.x.is_finite()
+        || !p1.y.is_finite()
+        || !p2.x.is_finite()
+        || !p2.y.is_finite()
+    {
+        path.line_to((f64::NAN, f64::NAN));
+        return;
+    }
+    if weight <= 0.0 {
+        path.line_to(p2);
+        return;
+    }
+    if (weight - 1.0).abs() <= 1e-9 {
+        path.quad_to(p1, p2);
+        return;
+    }
+
+    let inv_denom = 1.0 / (1.0 + weight);
+    let mid = kurbo::Point::new(
+        (p0.x + 2.0 * weight * p1.x + p2.x) * 0.5 * inv_denom,
+        (p0.y + 2.0 * weight * p1.y + p2.y) * 0.5 * inv_denom,
+    );
+    let chord_mid = kurbo::Point::new(f64::midpoint(p0.x, p2.x), f64::midpoint(p0.y, p2.y));
+    let dx = p0.x - 2.0 * p1.x + p2.x;
+    let dy = p0.y - 2.0 * p1.y + p2.y;
+    let err = ((weight - 1.0).abs() * 0.125 * inv_denom) * dx.hypot(dy);
+    if err <= CURVE_TOLERANCE || depth >= 8 {
+        let q_ctrl = kurbo::Point::new(2.0 * mid.x - chord_mid.x, 2.0 * mid.y - chord_mid.y);
+        path.quad_to(q_ctrl, p2);
+        return;
+    }
+
+    let sub_weight = f64::midpoint(1.0, weight).sqrt();
+    let left_ctrl = kurbo::Point::new(
+        (p0.x + weight * p1.x) * inv_denom,
+        (p0.y + weight * p1.y) * inv_denom,
+    );
+    let right_ctrl = kurbo::Point::new(
+        (weight * p1.x + p2.x) * inv_denom,
+        (weight * p1.y + p2.y) * inv_denom,
+    );
+    append_conic(path, p0, left_ctrl, mid, sub_weight, depth + 1);
+    append_conic(path, mid, right_ctrl, p2, sub_weight, depth + 1);
+}
+
 /// Whether every point of `elements` is finite.
 fn elements_are_finite(elements: &[PathEl]) -> bool {
     elements.iter().all(|element| {
@@ -1476,5 +1578,86 @@ mod tests {
         let built = Path::from_rrect(rrect).translate(Offset::new(0.0, 20.0));
         let _ = built.commands().len();
         assert_eq!(built, this_frame);
+    }
+
+    #[test]
+    fn conic_quadrant_circle_and_path_measure_and_boolean_ops_are_exact() {
+        // 1. Unit circle of radius 100 built from 4 rational quadratic conics (`w = sqrt(2)/2`).
+        let r = 100.0;
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut conic_circle = Path::new();
+        conic_circle.move_to(Point::new(r, 0.0));
+        conic_circle.conic_to(Point::new(r, r), Point::new(0.0, r), w);
+        conic_circle.conic_to(Point::new(-r, r), Point::new(-r, 0.0), w);
+        conic_circle.conic_to(Point::new(-r, -r), Point::new(0.0, -r), w);
+        conic_circle.conic_to(Point::new(r, -r), Point::new(r, 0.0), w);
+        conic_circle.close();
+
+        let measure = conic_circle.measure();
+        let circumference = std::f64::consts::TAU * r;
+        assert!(
+            (measure.total_length() - circumference).abs() < 0.05,
+            "conic circle circumference: got {}, expected {circumference}",
+            measure.total_length()
+        );
+        let (pos_quarter, tan_quarter) = measure
+            .position_and_tangent_at(circumference * 0.25)
+            .expect("quarter arc query");
+        assert!(
+            pos_quarter.x.abs() < 0.1 && (pos_quarter.y - r).abs() < 0.1,
+            "quarter circle position: {pos_quarter:?}"
+        );
+        assert!(
+            (tan_quarter.x + 1.0).abs() < 0.02 && tan_quarter.y.abs() < 0.02,
+            "quarter circle tangent (-1, 0): {tan_quarter:?}"
+        );
+
+        let half_arc = measure.extract(0.0, circumference * 0.5);
+        assert!(
+            (half_arc.length() - circumference * 0.5).abs() < 0.05,
+            "extracted half-circle length: {}",
+            half_arc.length()
+        );
+
+        // 2. Hit-testing NonZero vs EvenOdd on concentric same-winding squares.
+        let mut concentric = Path::new();
+        concentric.add_rect(Rect::from_xywh(0.0, 0.0, 100.0, 100.0));
+        concentric.add_rect(Rect::from_xywh(25.0, 25.0, 50.0, 50.0));
+        assert!(concentric.hit_test(Point::new(50.0, 50.0), PathFillType::NonZero));
+        assert!(!concentric.hit_test(Point::new(50.0, 50.0), PathFillType::EvenOdd));
+        assert!(concentric.hit_test(Point::new(10.0, 50.0), PathFillType::EvenOdd));
+
+        // 3. Boolean PathOps: Union, Intersect, Difference (overlapping + donut hole), Xor.
+        let rect_a = Path::rectangle(Rect::from_xywh(0.0, 0.0, 60.0, 60.0));
+        let rect_b = Path::rectangle(Rect::from_xywh(30.0, 30.0, 60.0, 60.0));
+
+        let union = rect_a.op(&rect_b, PathOp::Union).expect("union");
+        assert!(union.contains(Point::new(10.0, 10.0)));
+        assert!(union.contains(Point::new(45.0, 45.0)));
+        assert!(union.contains(Point::new(80.0, 80.0)));
+        assert!(!union.contains(Point::new(80.0, 10.0)));
+
+        let inter = rect_a.op(&rect_b, PathOp::Intersect).expect("intersect");
+        assert!(!inter.contains(Point::new(10.0, 10.0)));
+        assert!(inter.contains(Point::new(45.0, 45.0)));
+        assert!(!inter.contains(Point::new(80.0, 80.0)));
+
+        let xor = rect_a.op(&rect_b, PathOp::Xor).expect("xor");
+        assert!(xor.contains(Point::new(10.0, 10.0)));
+        assert!(!xor.contains(Point::new(45.0, 45.0)));
+        assert!(xor.contains(Point::new(80.0, 80.0)));
+
+        // Disconnected concentric Difference (donut with hole).
+        let outer = Path::rectangle(Rect::from_xywh(0.0, 0.0, 100.0, 100.0));
+        let inner = Path::oval(Rect::from_xywh(25.0, 25.0, 50.0, 50.0));
+        let donut = outer.op(&inner, PathOp::Difference).expect("donut");
+        assert!(
+            donut.contains(Point::new(10.0, 50.0)),
+            "donut ring is inside"
+        );
+        assert!(
+            !donut.contains(Point::new(50.0, 50.0)),
+            "donut center hole is outside"
+        );
     }
 }

@@ -491,7 +491,8 @@ impl DrawBatcher {
     pub(crate) fn shader_to_gradient_stops(
         shader: &flui_painting::paint::Shader,
     ) -> smallvec::SmallVec<[crate::record::effects::GradientStop; 8]> {
-        let (colors, stops) = match shader {
+        let (base, color_space) = shader.unwrap_color_space();
+        let (colors, stops) = match base {
             flui_painting::paint::Shader::LinearGradient { colors, stops, .. }
             | flui_painting::paint::Shader::RadialGradient { colors, stops, .. }
             | flui_painting::paint::Shader::SweepGradient { colors, stops, .. } => {
@@ -512,11 +513,10 @@ impl DrawBatcher {
         let mut values = smallvec::SmallVec::with_capacity(count);
         values.extend((0..count).map(|i| {
             let even = i as f32 / (count - 1).max(1) as f32;
-            // Stop positions are logical f64; the GPU stop is f32.
             let position = stops
                 .and_then(|s| s.get(i).copied())
                 .map_or(even, |p| p as f32);
-            crate::record::effects::GradientStop::new(colors[i], position)
+            crate::record::effects::GradientStop::new_in_space(colors[i], position, color_space)
         }));
         values
     }

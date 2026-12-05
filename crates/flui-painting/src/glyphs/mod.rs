@@ -8,23 +8,25 @@
 //! id and face index, never by a process table; a [`FontRegistry`] holds the
 //! blob for as long as a key may name it.
 //!
-//! - `key` — [`GlyphKey`] and its parts.
-//! - `registry` — [`FontRegistry`]: faces and interned variation instances.
-//! - `swash` — [`SwashRasterizer`], swash's scaler with the sources, format
-//!   and offsets cosmic-text's rasterizer drew with (`parley_oracle` holds
-//!   the recorded bitmaps).
+//! - `key` - [`GlyphKey`] and its parts.
+//! - `registry` - [`FontRegistry`]: faces and interned variation instances.
+//! - `rasterizer` - [`FontRasterizer`], unified `skrifa` scaler for outlines,
+//!   `COLRv0`/`COLRv1` paint graphs, embedded bitmap strikes, and `MSDF` fields.
 //!
 //! Everything here is owned and used through `&mut`: no `static`, no lock.
 
+mod bitmap;
+mod colr;
 mod key;
+mod msdf;
+mod rasterizer;
 mod registry;
-mod swash;
 
 pub use crate::error::RegisterFaceError;
 pub use key::{FaceKey, GlyphKey, SubpixelBin, Synthesis, VariationId};
+pub use rasterizer::FontRasterizer;
+pub(crate) use rasterizer::fake_bold_width;
 pub use registry::{FontBytes, FontRegistry, RunKey};
-pub use swash::SwashRasterizer;
-pub(crate) use swash::fake_bold_width;
 
 use crate::styling::Color;
 
@@ -48,23 +50,35 @@ pub struct PlacedGlyph {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
-    reason = "a glyph is a coverage mask or a colour image, and each rasterizer draws each differently"
+    reason = "a glyph is a coverage mask, a colour image, or an MSDF distance field"
 )]
 pub enum GlyphContent {
     /// One byte per texel: coverage, to be tinted by the glyph's colour.
     Mask,
     /// Four bytes per texel: straight-alpha RGBA in the paragraph's colour
-    /// space (an emoji, a colour bitmap face), drawn as-is.
+    /// space (an emoji, a colour bitmap face, or a `COLRv0`/`COLRv1` glyph),
+    /// drawn as-is.
     Color,
+    /// Four bytes per texel: 3-channel edge-coloured signed distance field in
+    /// RGB plus true signed distance in alpha, normalized over
+    /// `[-Self::MSDF_PX_RANGE / 2, +Self::MSDF_PX_RANGE / 2]` around `0.5`.
+    Msdf,
 }
 
 impl GlyphContent {
+    /// Distance-field spread in texels encoded into [`Self::Msdf`] channels.
+    pub const MSDF_PX_RANGE: f32 = 4.0;
+
+    /// Canonical font size in texels per em used when caching reusable MSDF
+    /// slots for transformed or 3D-projected text.
+    pub const MSDF_CANONICAL_SIZE: f32 = 48.0;
+
     /// Bytes per texel in [`GlyphImage::data`].
     #[must_use]
     pub const fn bytes_per_texel(self) -> u32 {
         match self {
             Self::Mask => 1,
-            Self::Color => 4,
+            Self::Color | Self::Msdf => 4,
         }
     }
 }

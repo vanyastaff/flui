@@ -58,15 +58,21 @@ impl Filter {
 
     fn direct(self) -> ImageFilterSpec {
         match self {
-            Self::Blur(sigma_x, sigma_y) => ImageFilterSpec::Blur { sigma_x, sigma_y },
+            Self::Blur(sigma_x, sigma_y) => ImageFilterSpec::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode: TileMode::Decal,
+            },
             Self::DoubleBlur => ImageFilterSpec::Chain(smallvec::smallvec![
                 ImageFilterPass::Blur {
                     sigma_x: 4.0,
-                    sigma_y: 4.0
+                    sigma_y: 4.0,
+                    tile_mode: TileMode::Decal,
                 },
                 ImageFilterPass::Blur {
                     sigma_x: 4.0,
-                    sigma_y: 4.0
+                    sigma_y: 4.0,
+                    tile_mode: TileMode::Decal,
                 },
             ]),
             Self::Dilate => ImageFilterSpec::Morph {
@@ -84,21 +90,25 @@ impl Filter {
             Self::PublicSigma(sigma) => ImageFilterSpec::Blur {
                 sigma_x: sigma as f32,
                 sigma_y: sigma as f32,
+                tile_mode: TileMode::Decal,
             },
             Self::ChainSigma(sigma) => ImageFilterSpec::Chain(smallvec::smallvec![
                 ImageFilterPass::Blur {
                     sigma_x: 1.0,
-                    sigma_y: 1.0
+                    sigma_y: 1.0,
+                    tile_mode: TileMode::Decal,
                 },
                 ImageFilterPass::Blur {
                     sigma_x: sigma,
-                    sigma_y: sigma
+                    sigma_y: sigma,
+                    tile_mode: TileMode::Decal,
                 }
             ]),
             Self::Mixed => ImageFilterSpec::Chain(smallvec::smallvec![
                 ImageFilterPass::Blur {
                     sigma_x: 3.0,
-                    sigma_y: 2.0
+                    sigma_y: 2.0,
+                    tile_mode: TileMode::Decal,
                 },
                 ImageFilterPass::Morph {
                     radius: 2.0,
@@ -110,7 +120,8 @@ impl Filter {
                 },
                 ImageFilterPass::Blur {
                     sigma_x: 2.0,
-                    sigma_y: 3.0
+                    sigma_y: 3.0,
+                    tile_mode: TileMode::Decal,
                 },
             ]),
         }
@@ -651,6 +662,7 @@ fn render_direct(
         Scope::NestedFilter => painter.save_layer_with_image_filter(ImageFilterSpec::Blur {
             sigma_x: 1.0,
             sigma_y: 1.0,
+            tile_mode: TileMode::Decal,
         }),
         Scope::Plain | Scope::InnerClip | Scope::RoundedClip | Scope::PathClip => {}
     }

@@ -63,8 +63,8 @@ wgpu = { workspace = true, default-features = false }
 # `#[source] Box<dyn Error + Send + Sync + 'static>` ctor instead of stringifying.
 raw-window-handle = { version = "0.6", features = ["std"] }
 # Glyph atlas packer (`crate::resources::glyph_atlas`): the bucketed shelf allocator
-# glyphon used, now driven directly — the engine rasterises through
-# `flui_painting::glyphs::SwashRasterizer` and owns the atlas (ADR-0067).
+# glyphon used, now driven directly. The engine rasterises through
+# `flui_painting::glyphs::FontRasterizer` and owns the atlas (ADR-0067).
 etagere = "0.3"
 # Glyph-key hashing in the atlas: a `GlyphKey` is five small integers, where
 # SipHash costs more than the lookup it guards (measured: ~20% of a

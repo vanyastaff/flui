@@ -36,7 +36,7 @@ struct VertexOutput {
     @location(5) @interpolate(flat) stop_count: u32,
     @location(6) @interpolate(flat) stop_offset: u32,
     @location(7) world_pos: vec2<f32>,
-    @location(8) @interpolate(flat) clip_id: u32,
+    @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
 }
 
 // Uniforms
@@ -78,7 +78,7 @@ fn vertexStage(
     out.stop_count = instance.stops_and_clip.x;
     out.stop_offset = instance.stops_and_clip.y;
     out.world_pos = world_pos;
-    out.clip_id = instance.stops_and_clip.z;
+    out.clip_and_flags = instance.stops_and_clip.zw;
 
     return out;
 }
@@ -123,16 +123,27 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         t = 0.0;
     }
 
+    var valid: f32 = 1.0;
+    let tile_mode = in.clip_and_flags.y & 3u;
+    let color_space = (in.clip_and_flags.y >> 2u) & 3u;
+    if (tile_mode == 1u) {
+        t = t - floor(t);
+    } else if (tile_mode == 2u) {
+        let repeated = t - 2.0 * floor(t * 0.5);
+        t = 1.0 - abs(repeated - 1.0);
+    } else if (tile_mode == 3u && (t < 0.0 || t > 1.0)) {
+        valid = 0.0;
+    }
     t = clamp(t, 0.0, 1.0);
 
     // Interpolate color from gradient stops
-    var color = interpolateGradient(t, gradientStopCount(in.stop_count), in.stop_offset);
+    var color = interpolateGradientInSpace(
+        select(0.0, t, valid != 0.0),
+        gradientStopCount(in.stop_count),
+        in.stop_offset,
+        color_space,
+    );
 
-    // The gradient's own rounded-box edge and the clip's edge are both partial
-    // coverage, and both belong on the coverage channel rather than folded into
-    // the paint's alpha — see `common/coverage.wgsl`.
-    // (`sdfToAlpha` takes derivatives, so it must be reached from uniform
-    // control flow.)
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
         sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
@@ -140,12 +151,12 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
-        in.clip_id,
+        in.clip_and_flags.x,
     );
 
     var shaded: ShadedFragment;
     shaded.color = color;
-    shaded.coverage = edge_alpha * clip_alpha;
+    shaded.coverage = edge_alpha * clip_alpha * valid;
     return shaded;
 }
 

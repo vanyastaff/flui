@@ -1297,6 +1297,157 @@ impl std::error::Error for ParseColorError {}
 
 // ===== Tests =====
 
+// ===== Wide-Gamut (Display P3) & Extended Linear HDR =====
+
+/// Extended-range linear-light RGBA color (`1.0` = SDR reference white; values
+/// above `1.0` represent HDR specular or emissive headroom).
+#[derive(Copy, Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct HdrColor {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+}
+
+impl HdrColor {
+    /// Creates an extended-range linear-light sRGB color, clamping non-finite
+    /// values to `0.0` and alpha to `0.0..=1.0`.
+    #[must_use]
+    pub fn from_linear_rgba(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let clean = |v: f32| if v.is_finite() { v + 0.0 } else { 0.0 };
+        Self {
+            r: clean(r),
+            g: clean(g),
+            b: clean(b),
+            a: normalized(a),
+        }
+    }
+
+    /// Creates an `HdrColor` from sRGB-encoded [`Color`] scaled by linear `exposure`
+    /// (`1.0` = SDR white, `> 1.0` = HDR boost).
+    #[must_use]
+    pub fn from_srgb(color: Color, exposure: f32) -> Self {
+        let exp = if exposure.is_finite() && exposure > 0.0 {
+            exposure
+        } else {
+            0.0
+        };
+        let [r, g, b, a] = color.to_rgba_f32_array();
+        Self::from_linear_rgba(
+            srgb_to_linear(r) * exp,
+            srgb_to_linear(g) * exp,
+            srgb_to_linear(b) * exp,
+            a,
+        )
+    }
+
+    /// Creates an `HdrColor` from sRGB-transfer `Display P3` components, keeping
+    /// out-of-sRGB-gamut negative/super-unity linear sRGB primaries intact for
+    /// `Rgba16Float` wide-gamut / HDR surfaces.
+    #[must_use]
+    pub fn from_display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let clean = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let decode_signed = |v: f32| srgb_to_linear(v.abs()).copysign(v);
+        let lp = [
+            decode_signed(clean(r)),
+            decode_signed(clean(g)),
+            decode_signed(clean(b)),
+        ];
+        // Linear Display P3 (D65) -> Linear sRGB (D65).
+        let lsrgb = [
+            1.224_940_2 * lp[0] - 0.224_940_2 * lp[1],
+            -0.042_056_9 * lp[0] + 1.042_057 * lp[1],
+            -0.019_637_6 * lp[0] - 0.078_636_1 * lp[1] + 1.098_273_6 * lp[2],
+        ];
+        Self::from_linear_rgba(lsrgb[0], lsrgb[1], lsrgb[2], a)
+    }
+
+    /// Straight-alpha linear-light sRGB components `[r, g, b, a]`.
+    #[must_use]
+    #[inline]
+    pub const fn to_linear_rgba(self) -> [f32; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
+    /// Extended-range sRGB-transfer components `[r, g, b, a]` suitable for FLUI's
+    /// `Rgba16Float` working target before `present_transform` tone/gamut mapping.
+    #[must_use]
+    pub fn to_extended_srgb_rgba(self) -> [f32; 4] {
+        let encode_signed = |v: f32| linear_to_srgb(v.abs()).copysign(v);
+        [
+            encode_signed(self.r),
+            encode_signed(self.g),
+            encode_signed(self.b),
+            self.a,
+        ]
+    }
+
+    /// Tone-maps highlights above `1.0` toward `headroom` and clamps into SDR [`Color`].
+    #[must_use]
+    pub fn tone_map_to_sdr(self, headroom: f32) -> Color {
+        let peak = self.r.max(self.g).max(self.b);
+        let mapped = if peak <= 1.0 {
+            [self.r, self.g, self.b]
+        } else {
+            let room = headroom - 1.0;
+            let target = if room <= 0.0 {
+                1.0
+            } else {
+                let x = (peak - 1.0) / room;
+                1.0 + room * x / (1.0 + x)
+            };
+            let s = target / peak;
+            [self.r * s, self.g * s, self.b * s]
+        };
+        Color::from_rgba_f32_array([
+            normalized(linear_to_srgb(mapped[0].max(0.0))),
+            normalized(linear_to_srgb(mapped[1].max(0.0))),
+            normalized(linear_to_srgb(mapped[2].max(0.0))),
+            self.a,
+        ])
+    }
+}
+
+impl Color {
+    /// Converts a `Display P3` (sRGB transfer, D65 white) color into normalized
+    /// sRGB [`Color`], clamping out-of-gamut channels to `0.0..=1.0`.
+    /// For lossless wide-gamut / HDR preservation use [`HdrColor::from_display_p3`].
+    #[must_use]
+    pub fn from_display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
+        let hdr = HdrColor::from_display_p3(r, g, b, a);
+        let [lr, lg, lb, alpha] = hdr.to_linear_rgba();
+        Self::from_rgba_f32_array([
+            normalized(linear_to_srgb(lr.max(0.0))),
+            normalized(linear_to_srgb(lg.max(0.0))),
+            normalized(linear_to_srgb(lb.max(0.0))),
+            alpha,
+        ])
+    }
+
+    /// Converts this sRGB color into `Display P3` (sRGB transfer, D65 white) `[r, g, b, a]`.
+    #[must_use]
+    pub fn to_display_p3(self) -> [f32; 4] {
+        let ls = [
+            srgb_to_linear(self.r),
+            srgb_to_linear(self.g),
+            srgb_to_linear(self.b),
+        ];
+        // Linear sRGB (D65) -> Linear Display P3 (D65).
+        let lp = [
+            0.822_462_1 * ls[0] + 0.177_538 * ls[1],
+            0.033_194_1 * ls[0] + 0.966_805_8 * ls[1],
+            0.017_082_7 * ls[0] + 0.072_397_4 * ls[1] + 0.910_519_9 * ls[2],
+        ];
+        [
+            normalized(linear_to_srgb(lp[0].max(0.0))),
+            normalized(linear_to_srgb(lp[1].max(0.0))),
+            normalized(linear_to_srgb(lp[2].max(0.0))),
+            self.a,
+        ]
+    }
+}
+
 // ===== Inspection =====
 
 /// A colour describes itself by its channels (ADR-0242), and prints as `#RRGGBB[AA]`.

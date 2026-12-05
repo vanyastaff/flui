@@ -302,7 +302,7 @@ impl FramePainter {
         // entries, so it binds under their pipelines too (group equivalence).
         let replay = GpuReplay::new(&device, library.current(), size.0, size.1);
 
-        // Glyph bitmaps come from swash over the faces each paragraph's
+        // Glyph bitmaps come from `FontRasterizer` over the faces each paragraph's
         // runs carry (ADR-0092 §5): the atlas owns its rasterizer and the
         // registry of faces it has drawn, and shares no font state.
         let font_source = crate::frame::protocol::FontSource::Ordinary;
@@ -426,6 +426,7 @@ impl FramePainter {
                 .evict_over_budget(crate::resources::buffer_pool::DEFAULT_BUDGET_BYTES / 2);
         } else {
             self.resources.buffer_pool_mut().evict_over_budget(0);
+            self.resources.clear_lut_cache();
             self.glyph_atlas.reset();
             self.state.clear_clip_pool();
             self.batcher.pool.clear();
@@ -531,7 +532,7 @@ impl FramePainter {
     /// * `encoder` - Command encoder
     #[tracing::instrument(level = "trace", skip_all)]
     #[must_use = "errors must be propagated or handled"]
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub(crate) fn render(
         &mut self,
         target: crate::frame::RenderTarget<'_>,
@@ -642,7 +643,7 @@ impl FramePainter {
     /// when `texture` violates the attachment contract, or any recording,
     /// resource-admission, or replay error.
     #[must_use = "errors must be propagated or handled"]
-    #[cfg(any(test, feature = "testing"))]
+    #[cfg(feature = "testing")]
     pub fn render_to_texture(
         &mut self,
         texture: &wgpu::Texture,
@@ -1001,6 +1002,33 @@ impl FramePainter {
         self.pipelines.current().take_pipeline_builds()
     }
 
+    /// Validate and pre-compile `program` into this painter's AOT pipeline set.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`](crate::Error::InvalidFragmentShader)
+    /// when `naga` rejects `program`.
+    #[cfg_attr(
+        not(feature = "testing"),
+        expect(
+            unreachable_pub,
+            reason = "FramePainter is re-exported by flui_engine::testing"
+        )
+    )]
+    pub fn precompile_fragment_program(
+        &mut self,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> crate::error::Result<()> {
+        let gpu = self.pipelines.current().pipeline_device(&self.device);
+        // Copy the cache clone if needed without borrowing `self.pipelines` twice.
+        let cache = gpu.owned_cache();
+        let gpu = crate::pipelines::PipelineDevice::new(&self.device, cache.as_ref());
+        let Some(custom) = self.pipelines.current_mut().custom_shaders.as_mut() else {
+            return Err(crate::error::Error::UnsupportedMaskShader);
+        };
+        custom.ensure_custom_fragment(gpu, program, flui_painting::paint::BlendMode::SrcOver)?;
+        Ok(())
+    }
+
     /// Drops every kept recording, as a raster panic does (ADR-0304 §10).
     pub(crate) fn drop_recordings(&mut self) {
         self.recording_cache.advance_epoch();
@@ -1048,11 +1076,24 @@ impl FramePainter {
                 | DrawItem::OpacityLayer(_)
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::SsaaPath(_)
-                | DrawItem::Filter(_) => out.extend_from_slice(b"<item>"),
+                | DrawItem::Filter(_)
+                | DrawItem::CustomShader(_) => out.extend_from_slice(b"<item>"),
             }
         }
         self.current_segment.ir_bytes(&mut out);
         out
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn draw_order_len(&self) -> usize {
+        self.draw_order.len()
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn texture_cache_mut(
+        &mut self,
+    ) -> &mut crate::resources::texture_cache::TextureCache {
+        self.resources.texture_cache_mut()
     }
 
     pub(crate) fn domain(&self) -> &Arc<crate::device::domain::DeviceDomain> {

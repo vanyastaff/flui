@@ -24,7 +24,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0092 §6); each query segments from the start of its line |
-| Raster side | `glyphs/{mod,key,registry,swash}.rs` | `GlyphKey` (a face named by font blob), `FontRegistry` (faces and interned variation instances), `SwashRasterizer` (the engine's atlas draws through it), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
+| Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
 | Paint values | `paint/{style,path,shader,effects,image,clipping,blend_mode,canvas}.rs` | `Paint`, `Path` (with its shape hint), shaders, filters, images, clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
 | Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), borders, radii, decorations, gradients, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
@@ -259,14 +259,14 @@ position these are the rules cosmic-text placed glyphs with; cosmic-text
 truncated, which placed a glyph differently on each side of 0. The atlas draws through the `GlyphRasterizer` trait: a key type
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
-use). `SwashRasterizer` implements it with `GlyphKey`: blob id and face index,
+use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
 glyph id, exact size bits, an interned variation instance, a horizontal
-quarter-pixel bin, hinting and synthesis. A `VariationId` carries the random
+quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
 identity of the `FontRegistry` that minted it, so a rasterizer over another
 registry refuses it instead of drawing its own instance at the same index. It
-drives swash with the sources, format and offsets cosmic-text's rasterizer
-used, so for the same face bytes, glyph, size and bin it draws the bitmap
-cosmic-text drew; `tests/parley_oracle.rs` checks that bit for bit on
+drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs and embedded
+bitmap strikes with `zeno`'s analytic scanline coverage, matching the recorded
+bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed
 (`tests/support/raster_recorded.rs`), on vendored faces only so the result
@@ -283,7 +283,7 @@ unrepresentable size or incomplete buffer cannot cross the rasterizer boundary.
 Either zero dimension requires zero bytes before any dimension conversion or
 multiplication. Immutable getters expose placement, format and `&[u8]`, with
 no dimension setter, mutable buffer or serialization constructor bypass.
-`SwashRasterizer` admits its scaler output through the same constructor and
+`FontRasterizer` admits its scaler output through the same constructor and
 returns `None` when that output cannot form an image. Deterministic output per
 key remains a rasterizer obligation: validation proves a complete bitmap, not
 that a later rasterization has the same dimensions or texels.
@@ -294,7 +294,7 @@ format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
 passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The existing Swash bitmap oracle continues to
+illustrate these restrictions. The bitmap oracle continues to
 pin actual producer output.
 
 ---
@@ -319,7 +319,7 @@ OS scheduling or wall-clock overlap. The
 `FontCollection` they share is fontique's shared mode: a registration takes
 fontique's mutex and bumps a version, and each context re-reads the collection
 under that mutex once, on its next shape; otherwise a shape costs one atomic
-load (ADR-0092 §3 cites the fontique lines). `SwashRasterizer` takes no lock
+load (ADR-0092 §3 cites the fontique lines). `FontRasterizer` takes no lock
 either: it owns its `FontRegistry` and scaler, is `Send`, and is used through
 `&mut` by whoever owns the atlas, so it can rasterize on another thread while
 shaping continues. A `ShapedParagraph` is immutable and `Send + Sync`; its
@@ -587,13 +587,13 @@ style asks for bold. cosmic-text has no fake bold at all (its swash call sets
 no `embolden`, only a 14° skew for `FAKE_ITALIC`), so there is no in-repo
 reference.
 
-**Choice:** `SwashRasterizer` grows the
-outline by `size × ratio` in total, the ratio interpolated linearly from 1/24
+**Choice:** `FontRasterizer` grows the
+outline by `size * ratio` in total, the ratio interpolated linearly from 1/24
 at 9 px to 1/32 at 36 px and clamped outside. The constants are the
 interpolation `SkScalerContext` uses (`kStdFakeBoldInterpKeys` `{9, 36}`,
 `kStdFakeBoldInterpValues` `{1/24, 1/32}`), recalled from Skia source and not
 checked against a clone. Skia's FreeType backend may embolden in the font host
-instead, with a different strength, so the result is not known to match Skia's on Android and Linux. swash moves each point by its strength on each side,
+instead, with a different strength, so the result is not known to match Skia's on Android and Linux. The contour emboldener moves each point by its strength on each side,
 so the strength passed is half the width.
 
 **Why:** the growth stays a moderate share of the stem at large sizes, where
@@ -1037,7 +1037,7 @@ paragraph. Holding the handle also keeps fontique's weakly cached blob, and so
 its id, alive while a paragraph or an ordinary raster registry names it.
 The default registry retains the shared source, preserving fontique's weak
 source-cache identity across pruning. A plugin rasterizer instead uses
-`FontRegistry::with_owned_sources` through `SwashRasterizer::with_owned_fonts`:
+`FontRegistry::with_owned_sources` through `FontRasterizer::with_owned_fonts`:
 it copies each newly registered face into concrete `Arc<[u8]>` storage, retaining
 neither the source's erased `AsRef` vtable nor a borrowed slice into an unloadable
 image. The plugin source can retire after registration.

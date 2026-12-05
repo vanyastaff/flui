@@ -247,6 +247,8 @@ pub(crate) struct PipelineSet {
     /// Uses `FilterMode::Linear` + `SamplerBindingType::Filtering` (bilinear),
     /// distinct from the morphology pipeline (`NonFiltering` nearest).
     pub(crate) blur: BlurPipeline,
+    pub(crate) lut: crate::filters::lut::LutPipeline,
+    pub(crate) custom_shaders: Option<crate::pipelines::custom_shader::CustomShaderPipelines>,
 
     // ── SSAA tile composite pipeline cache ───────────────────────────────────
     //
@@ -784,6 +786,17 @@ impl PipelineSet {
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
             .is_ok()
             .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(gpu));
+        let lut = crate::filters::lut::LutPipeline::new(gpu, surface_format);
+        let can_custom_shader = device.limits().max_bind_groups >= 3
+            && device.limits().max_uniform_buffers_per_shader_stage >= 3;
+        let custom_shaders = can_custom_shader.then(|| {
+            crate::pipelines::custom_shader::CustomShaderPipelines::new(
+                gpu,
+                surface_format,
+                shape_cache.viewport_bind_group_layout(),
+                &clip_table_bind_group_layout,
+            )
+        });
 
         Self {
             shape_cache,
@@ -811,6 +824,8 @@ impl PipelineSet {
             morphology,
             resample,
             blur,
+            lut,
+            custom_shaders,
             mode,
             gamma,
             ssaa_downsample,

@@ -38,9 +38,9 @@ impl GradientKind {
     }
 }
 
-// The fragment shaders scan stops linearly. Bound per-pixel work independently
-// of frame storage admission; retain gradients beyond the former eight-stop cap.
-pub(crate) const MAX_GRADIENT_STOPS: usize = 256;
+// The fragment shaders binary-search stops in O(log N). Allow rich multi-stop
+// LUT/Oklab ramps (up to 8 stop-texture rows per draw) while bounding abuse.
+pub(crate) const MAX_GRADIENT_STOPS: usize = 4096;
 
 // Reduce only the phase in f64. The signed span is independent: reducing
 // a complete turn modulo TAU would turn a real gradient into a solid stop.
@@ -416,6 +416,7 @@ impl DrawBatcher {
         bounds: Rect<f64>,
         linear_parameter: [f32; 4],
         stops: &[GradientStop],
+        flags: u32,
         geometry: ShaderGeometry<'_>,
         blend: BlendMode,
     ) {
@@ -455,7 +456,8 @@ impl DrawBatcher {
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
         )
-        .with_clip_id(clip_id);
+        .with_clip_id(clip_id)
+        .with_flags(flags);
 
         let _ = segment.linear_gradient_batch.add(instance);
         segment.record_run(
@@ -497,6 +499,7 @@ impl DrawBatcher {
         bounds: Rect<f64>,
         radial: PackedRadial,
         stops: &[GradientStop],
+        flags: u32,
         geometry: ShaderGeometry<'_>,
         blend: BlendMode,
     ) {
@@ -538,7 +541,8 @@ impl DrawBatcher {
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
         )
-        .with_clip_id(clip_id);
+        .with_clip_id(clip_id)
+        .with_flags(flags);
 
         let _ = segment.radial_gradient_batch.add(instance);
         segment.record_run(
@@ -585,6 +589,7 @@ impl DrawBatcher {
         start_angle: f32,
         end_angle: f32,
         stops: &[GradientStop],
+        flags: u32,
         geometry: ShaderGeometry<'_>,
         blend: BlendMode,
     ) {
@@ -626,7 +631,8 @@ impl DrawBatcher {
             glam::DMat4::from_cols_array(&state.current_transform_matrix().m),
             [bounds.left(), bounds.top()],
         )
-        .with_clip_id(clip_id);
+        .with_clip_id(clip_id)
+        .with_flags(flags);
 
         let _ = segment.sweep_gradient_batch.add(instance);
         segment.record_run(
@@ -729,14 +735,41 @@ impl DrawBatcher {
             return true;
         }
 
-        let Some(shader) = &paint.shader else {
+        let Some(raw_shader) = &paint.shader else {
             return false;
         };
+        let (shader, color_space) = raw_shader.unwrap_color_space();
         if let ShaderGeometry::Mesh { indices, .. } = geometry
             && (indices.is_empty() || bounds.width() <= 0.0 || bounds.height() <= 0.0)
         {
             // No triangle has area: nothing to paint, and nothing to fall back to.
             return Self::shades_with_gradient_pipeline(paint);
+        }
+
+        if let Shader::Image(img_shader) = shader {
+            if img_shader.image.is_none() {
+                return false;
+            }
+            return Self::dispatch_custom_or_image_shader(
+                segment,
+                draw_order,
+                state,
+                bounds,
+                paint,
+                geometry,
+                crate::record::command_ir::CustomShaderPayload::Image(img_shader.clone()),
+            );
+        }
+        if let Shader::Fragment(frag_shader) = shader {
+            return Self::dispatch_custom_or_image_shader(
+                segment,
+                draw_order,
+                state,
+                bounds,
+                paint,
+                geometry,
+                crate::record::command_ir::CustomShaderPayload::Fragment(frag_shader.clone()),
+            );
         }
 
         let color_count = match shader {
@@ -755,7 +788,7 @@ impl DrawBatcher {
                 .record_error(crate::record::command_ir::RecordError::Geometry(error));
             return true;
         }
-        let stops = Self::shader_to_gradient_stops(shader);
+        let stops = Self::shader_to_gradient_stops(raw_shader);
         if stops.is_empty() {
             return false;
         }
@@ -834,33 +867,45 @@ impl DrawBatcher {
         match shader {
             Shader::Solid { .. } => {
                 Self::draw_gradient_rect(
-                    target, order_opt, state, bounds, [0.0; 4], &stops, geometry, blend,
+                    target, order_opt, state, bounds, [0.0; 4], &stops, 0, geometry, blend,
                 );
             }
-            Shader::LinearGradient { from, to, .. } => {
+            Shader::LinearGradient {
+                from,
+                to,
+                tile_mode,
+                ..
+            } => {
                 let parameter = packed_linear_parameter([from.dx, from.dy], [to.dx, to.dy], bounds)
                     .expect("BUG: linear parameter validated before recording");
+                let flags =
+                    crate::record::effects::gradient::pack_gradient_flags(*tile_mode, color_space);
                 Self::draw_gradient_rect(
-                    target, order_opt, state, bounds, parameter, &stops, geometry, blend,
+                    target, order_opt, state, bounds, parameter, &stops, flags, geometry, blend,
                 );
             }
-            Shader::RadialGradient { .. } => {
+            Shader::RadialGradient { tile_mode, .. } => {
                 let radial = packed_radial(shader, bounds)
                     .expect("BUG: radial circles validated before recording");
+                let flags =
+                    crate::record::effects::gradient::pack_gradient_flags(*tile_mode, color_space);
                 Self::draw_radial_gradient_rect(
-                    target, order_opt, state, bounds, radial, &stops, geometry, blend,
+                    target, order_opt, state, bounds, radial, &stops, flags, geometry, blend,
                 );
             }
             Shader::SweepGradient {
                 center,
                 start_angle,
                 end_angle,
+                tile_mode,
                 ..
             } => {
                 let c = glam::Vec2::new(
                     (center.dx - bounds.left()) as f32,
                     (center.dy - bounds.top()) as f32,
                 );
+                let flags =
+                    crate::record::effects::gradient::pack_gradient_flags(*tile_mode, color_space);
                 Self::draw_sweep_gradient_rect(
                     target,
                     order_opt,
@@ -872,6 +917,7 @@ impl DrawBatcher {
                     packed_sweep_angles(*start_angle, *end_angle)
                         .expect("BUG: sweep angles validated before recording")[1],
                     &stops,
+                    flags,
                     geometry,
                     blend,
                 );
@@ -896,14 +942,60 @@ impl DrawBatcher {
     /// decide before tessellating for it. A gradient without colors has no
     /// stops, so it declines like an image shader does.
     pub(super) fn shades_with_gradient_pipeline(paint: &Paint) -> bool {
-        match &paint.shader {
-            Some(Shader::Solid { .. }) => true,
-            Some(
-                Shader::LinearGradient { colors, .. }
-                | Shader::RadialGradient { colors, .. }
-                | Shader::SweepGradient { colors, .. },
-            ) => !colors.is_empty(),
+        let Some(raw) = &paint.shader else {
+            return false;
+        };
+        match raw.unwrap_color_space().0 {
+            Shader::Solid { .. } | Shader::Fragment(_) => true,
+            Shader::Image(img) => img.image.is_some(),
+            Shader::LinearGradient { colors, .. }
+            | Shader::RadialGradient { colors, .. }
+            | Shader::SweepGradient { colors, .. } => !colors.is_empty(),
             _ => false,
         }
+    }
+
+    fn dispatch_custom_or_image_shader(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<crate::record::command_ir::DrawItem>,
+        state: &GpuStateStack,
+        bounds: Rect<f64>,
+        paint: &Paint,
+        geometry: ShaderGeometry<'_>,
+        payload: crate::record::command_ir::CustomShaderPayload,
+    ) -> bool {
+        if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            return true;
+        }
+        let corner_radii = match geometry {
+            ShaderGeometry::RoundedBox(radii) => radii,
+            ShaderGeometry::Mesh { .. } => [0.0; 4],
+        };
+        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        let mapped = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
+        let mut clip_table = crate::record::clip_table::ClipTable::default();
+        let clip_id = clip_table.intern(state.active_clip()).unwrap_or(0);
+
+        Self::finish_current_segment(segment, draw_order);
+        draw_order.push(crate::record::command_ir::DrawItem::CustomShader(Box::new(
+            crate::record::command_ir::CustomShaderOp {
+                payload,
+                bounds: [0.0, 0.0, bounds.width() as f32, bounds.height() as f32],
+                corner_radii,
+                transform: [
+                    matrix.x_axis.x as f32,
+                    matrix.x_axis.y as f32,
+                    matrix.y_axis.x as f32,
+                    matrix.y_axis.y as f32,
+                ],
+                transform_translate: [mapped.x as f32, mapped.y as f32, 0.0, 0.0],
+                opacity: paint.color.alpha_f32(),
+                blend: paint.blend_mode,
+                scissor: state.current_scissor(),
+                clip_table,
+                clip_id,
+            },
+        )));
+        true
     }
 }

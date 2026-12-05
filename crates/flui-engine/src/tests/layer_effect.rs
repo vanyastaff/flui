@@ -277,7 +277,7 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::Blur { sigma_x, sigma_y },
+                ImageFilter::blur_directional(sigma_x, sigma_y),
                 BlendMode::SrcOver,
                 Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
             )),
@@ -310,10 +310,7 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
     tree.push_child(
         child,
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::Blur {
-                sigma_x: 4.0,
-                sigma_y: 0.0,
-            },
+            ImageFilter::blur_directional(4.0, 0.0),
             BlendMode::Src,
             Rect::from_xywh(0.0, 8.0, 48.0, 48.0),
         )),
@@ -1424,10 +1421,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             painter
                 .record_backdrop_filter(
                     bounds,
-                    &ImageFilter::Blur {
-                        sigma_x: 2.0,
-                        sigma_y: 0.0,
-                    },
+                    &ImageFilter::blur_directional(2.0, 0.0),
                     mode,
                     None,
                 )
@@ -1492,15 +1486,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         }
         painter.begin_frame().expect("begin view-only refusal");
         painter
-            .record_backdrop_filter(
-                output,
-                &ImageFilter::Blur {
-                    sigma_x: 2.0,
-                    sigma_y: 0.0,
-                },
-                mode,
-                None,
-            )
+            .record_backdrop_filter(output, &ImageFilter::blur_directional(2.0, 0.0), mode, None)
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
