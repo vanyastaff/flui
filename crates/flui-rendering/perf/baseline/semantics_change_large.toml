@@ -5,5 +5,5 @@
 [semantics_change_large]
 allocated_bytes = 15248
 allocations = 152
-instructions = 160831
+instructions = 164091
 reallocations = 0

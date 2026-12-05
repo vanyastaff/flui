@@ -248,6 +248,9 @@ impl PipelineOwner {
     /// not present (defensive — every call site holds a freshly-inserted id).
     #[inline]
     pub(super) fn attach_inserted_node(&mut self, id: RenderId) {
+        // Every insertion path comes through here once per node it inserts.
+        #[cfg(any(test, feature = "testing"))]
+        self.probes.render_object_created();
         let Some(epoch) = self
             .render_tree
             .get(id)

@@ -66,9 +66,8 @@ raw-window-handle = { workspace = true }
 # Canonical hit-test positions accepted by the production input pipeline.
 # The element tree + build owner the widget harness probes (`build_scope`
 # drains the external inbox an animation/listenable tick fills).
-# `testing` for `clear_frame_build_report_for_test`, which `LaidOut::pump_report`
-# runs before its frame so a frame that builds nothing reports nothing, and for
-# `register_layout_builder_for_test`, which the layout-builder seam test plants.
+# `testing` for `register_layout_builder_for_test`, which the layout-builder
+# seam test plants.
 flui-view = { workspace = true, features = ["testing"] }
 # The pipeline owner the frame loop lays out / paints / composites (`run_frame`).
 # `testing` for `inspect`, the committed-geometry and layer accessors the
@@ -96,8 +95,9 @@ parking_lot = { workspace = true }
 web-time = { workspace = true }
 # The font collection a headless UI runtime shapes on (bundled faces only, so text
 # measures alike on every host) and the painting values the widget harness
-# reads.
-flui-painting = { workspace = true }
+# reads. `testing` for `text_context_shapings`, the count of paragraphs shaped
+# a frame's report reads.
+flui-painting = { workspace = true, features = ["testing"] }
 # The `Vsync` registries the widget harness adopts and ticks at the UI runtime's
 # frame time.
 flui-animation = { workspace = true }

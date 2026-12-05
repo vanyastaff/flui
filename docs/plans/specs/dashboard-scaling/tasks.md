@@ -1,7 +1,7 @@
 # dashboard-scaling: задачи
 
 - **Статус:** утверждена владельцем 2026-12-02 вместе с рамкой `testing` для счётчиков.
-  Сделано: спека, DS1, DS10. Следующая задача: DS2.
+  Сделано: спека, DS1, DS2, DS10. Следующие задачи: DS3, DS4, DS5, DS8, DS9.
 - **Дизайн:** [design.md](design.md); требования: [requirements.md](requirements.md)
 - **База:** `main` @ `085d8ab`. Имена сняты поиском; перед правкой сверить.
 
@@ -23,7 +23,7 @@
 | Задача | Состояние | Зависит от |
 |---|---|---|
 | DS1. Страница-дашборд и пример | сделана | нет |
-| DS2. Отчёт окна и счётчики D7 | не начата | нет |
+| DS2. Отчёт окна и счётчики D7 | сделана | нет |
 | DS10. Изменение размера окна в сценарном тестере | сделана | нет |
 | DS3. Плоские взаимодействия | не начата | DS1, DS2 |
 | DS4. Линейные по смыслу взаимодействия | не начата | DS1, DS2; DS10 для `resize` и `messages_resize` |
@@ -77,6 +77,24 @@
 Готово, когда: тесты крейтов зелёные; release-сборка `flui-rendering` и `flui-painting` без
 `testing` не меняется (W4); bless новых ключей в файлах существующих сценариев и сдвиг их
 строк `instructions` объяснены в теле PR.
+
+Проверка:
+
+- тесты: `build_totals::replacing_three_children_with_three_others_mounts_three_and_unmounts_three`
+  и `build_totals::a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals` (`flui-view`,
+  второй проход через `WidgetsBinding::rebuild_within_frame`, тот же, что у возврата фокуса);
+  `hit_test_matrix::a_hit_test_counts_the_nodes_it_enters` (`flui-rendering`: 2 узла в
+  последнем ребёнке, 11 в первом и при промахе);
+  `a_frame_counts_the_paragraphs_it_shapes` (2, затем 1, затем 0) и
+  `a_measured_window_reports_the_frames_and_hit_tests_of_its_steps` (`flui-testing`);
+  каждый падает, если убрать его код;
+- W4: `libflui_painting.rlib` 9 955 636 байт до и после. В `libflui_rendering.rlib` объектный
+  член того же размера, `lib.rmeta` +14 байт: по байту таблицы строк на каждую из 14 строк,
+  добавленных в разбираемые файлы. Пробы живут в `testing`, который сборка без этой фичи не
+  разбирает, поэтому ни `PipelineProbes`, ни `ProbeTotals`, ни их методов в rlib нет (rustc
+  пишет в метаданные имена элементов, снятых `cfg`, и раньше они давали +146 байт);
+- базы: десять файлов существующих сценариев получили по пять новых строк, ни одно прежнее
+  значение не сдвинулось; строки `instructions` не переписаны, их даёт полная полоса.
 
 ### DS10. Изменение размера окна в сценарном тестере
 

@@ -101,8 +101,8 @@ pub struct ScrollNotification {
 ///     })
 /// ```
 ///
-/// See the [module docs](self) for which scroll views it hears and when the
-/// callback runs.
+/// The documentation of its module says which scroll views it hears and when
+/// the callback runs.
 #[derive(Clone, StatefulView)]
 pub struct ScrollListener {
     child: BoxedView,

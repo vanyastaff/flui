@@ -324,6 +324,61 @@ pub(crate) fn flex_lays_out_and_hits_children_at_layout_offsets() {
     );
 }
 
+/// The render nodes one mouse hit test at `(x, y)` enters, read from the
+/// owner's probes.
+fn nodes_visited(owner: &PipelineOwner, x: f64, y: f64) -> u64 {
+    let before = owner.probes();
+    let mut result = flui_interaction::pointer::HitTestResult::new();
+    owner.hit_test(
+        Offset::new(x, y),
+        flui_interaction::events::PointerKind::Mouse,
+        &mut result,
+    );
+    owner.probes().since(before).hit_test_nodes_visited
+}
+
+/// A hit test counts each node it enters: a row tests its children from the
+/// last painted, so a hit on the last of ten children enters the row and that
+/// child, a hit on the first enters the row and all ten, and a point past the
+/// children enters them all and hits none. Each of the row's insertions
+/// counts as one render object created.
+///
+/// Fails if the walk counts a node it does not enter, misses the children it
+/// does, or counts the hit test as a whole rather than per node; or if an
+/// insertion path does not count the node it inserts.
+pub(crate) fn a_hit_test_counts_the_nodes_it_enters() {
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let created = owner.probes();
+    let row = owner.insert(Box::new(RenderFlex::row()) as BoxedRenderObject);
+    for child in 0..10 {
+        owner
+            .insert_child_render_object(row, Box::new(RenderColoredBox::red(10.0, 10.0)))
+            .unwrap_or_else(|| panic!("child {child} inserted"));
+    }
+    assert_eq!(
+        owner.probes().since(created).render_objects_created,
+        11,
+        "the row and its ten children"
+    );
+    let owner = laid_out(owner, row);
+
+    assert_eq!(
+        nodes_visited(&owner, 95.0, 5.0),
+        2,
+        "the row and its last child"
+    );
+    assert_eq!(
+        nodes_visited(&owner, 5.0, 5.0),
+        11,
+        "the row and all ten children"
+    );
+    assert_eq!(
+        nodes_visited(&owner, 150.0, 5.0),
+        11,
+        "a miss past the children"
+    );
+}
+
 // ============================================================================
 // 5. Sliver subtree hit-testing through a Box host
 // ============================================================================

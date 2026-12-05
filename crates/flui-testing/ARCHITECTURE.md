@@ -365,7 +365,14 @@ Its frame driver is `HeadlessHost`, which pumps a
   to `Tester::measure` keeps its baseline's frame counters
   (`measure_unobserved_matches_pump_report`); `Frame::report` reads the
   frames of the tester's last move of its clock (`pump`, `pump_for`,
-  `freeze_at`) or the frame of its last `replace_root`.
+  `freeze_at`) or the frame of its last `replace_root`. A frame and a
+  measured window are reported the same way: `WorkTotals`
+  (`src/host/work_totals.rs`) reads every running total of the window (build,
+  pipeline, probes, shaping, scene) and a report is the difference of two
+  readings. `Tester::measure` reads them as its window opens and closes,
+  outside the counted window, so `Measured::report` holds every frame its
+  steps ran and the hit test of input delivered outside a frame
+  (`a_measured_window_reports_the_frames_and_hit_tests_of_its_steps`).
 - **A root replacement is a rebuild of a root no read sees.** `Headless`
   attaches a slot root (`src/scenario/root.rs`) around the test's view: a stateful
   view that builds the view its slot holds and forms no render object and no

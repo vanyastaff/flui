@@ -518,12 +518,12 @@ fn measure_counts_no_capture() {
     };
     let mut t = Tester::mount_unobserved(Text::new("Hello"), TestWindow::default());
     t.pump();
-    let cost = t.measure(|t| {
+    let measured = t.measure(|t| {
         t.replace_root(Text::new("World"));
         t.pump();
     });
     t.pump();
-    println!("window: {:?}", cost.heap());
+    println!("window: {:?}", measured.cost().heap());
     let tester = test_directory(&root, test).join("1");
     if std::env::var_os("FLUI_TEST_CAPTURE_EVERY").is_some() {
         assert_eq!(

@@ -52,8 +52,9 @@ mod layout_scopes;
 mod presentation_handles;
 
 use build_pass::MAX_MID_DRAIN_ABSORBS;
+pub(crate) use build_report::ElementCounts;
 use build_report::FrameBuildCounts;
-pub use build_report::FrameBuildReport;
+pub use build_report::{BuildTotals, FrameBuildReport};
 pub(crate) use external_scheduler::ExternalBuildScheduler;
 pub(crate) use inactive_elements::InactiveElement;
 pub(crate) use layout_scopes::{BuildScopeQueues, BuildScopeTarget};
@@ -244,10 +245,13 @@ pub struct BuildOwner {
     pub(crate) built_this_frame: SlotSet<ElementId>,
     /// How many elements this frame's drain rebuilt for each cause — the
     /// per-frame telemetry ADR-0074 §8 measures against (`FrameStats` has no
-    /// rebuild figure). Reset with `built_this_frame` at every `build_scope`.
-    /// Boxed so the owner grows by one pointer, not by a counter table
-    /// (`build_owner_tests::test_build_owner_memory_size` budgets this struct).
+    /// rebuild figure). Reset with `built_this_frame` at every `build_scope`,
+    /// beside the running totals ([`BuildTotals`]) no reset touches.
+    /// Boxed so the owner grows by one pointer, not by a counter table.
     frame_builds: Box<FrameBuildCounts>,
+    /// The elements the tree has mounted and unmounted, bumped at its slab
+    /// through the `ElementOwner` every insert and removal takes.
+    element_counts: ElementCounts,
 
     /// Registry of live lazy-sliver [`ChildManager`](crate::element::child_manager::ChildManager)s, one per live adaptor
     /// element. Keyed by the sliver's `RenderId`; populated at mount and
@@ -427,6 +431,7 @@ impl BuildOwner {
             mid_drain_cap_streak: false,
             built_this_frame: SlotSet::new(),
             frame_builds: Box::default(),
+            element_counts: ElementCounts::default(),
             child_manager_registry: RefCell::new(FxHashMap::default()),
             frame_arena: flui_foundation::arena::FrameArena::new(),
             layout_builder_registry: LayoutBuilderRegistry::default(),
@@ -537,6 +542,7 @@ impl BuildOwner {
             owner_tag: self.owner_tag,
             tree_observer: &mut self.tree_observer,
             recovered_panics: &mut self.recovered_panics,
+            element_counts: &self.element_counts,
             #[cfg(any(flui_dev_reload, feature = "testing"))]
             kept_image: &mut self.kept_image,
             build_recovered: None,

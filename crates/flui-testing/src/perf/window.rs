@@ -15,6 +15,7 @@ use flui_foundation::IdMint;
 use flui_foundation::testing::heap::HeapCounts;
 
 use super::instructions;
+use crate::FrameReport;
 
 thread_local! {
     /// The numbers of the windows this thread opens, from 1. libtest runs
@@ -44,6 +45,40 @@ impl Cost {
     /// The number of the window the steps ran in.
     pub(super) fn window(&self) -> NonZeroU32 {
         self.window
+    }
+}
+
+/// What a scenario tester's measured window cost and did, as
+/// [`Tester::measure`](crate::scenario::Tester::measure) returns it: its
+/// [`Cost`], and its [`FrameReport`], the work of everything its steps ran.
+#[derive(Clone, Debug)]
+pub struct Measured {
+    cost: Cost,
+    report: Option<FrameReport>,
+}
+
+impl Measured {
+    pub(crate) fn new(cost: Cost, report: Option<FrameReport>) -> Self {
+        Self { cost, report }
+    }
+
+    /// What the window's steps asked of the heap and which window they ran
+    /// in, for a [`Baselines`](super::Baselines) hold.
+    #[must_use]
+    pub fn cost(&self) -> Cost {
+        self.cost
+    }
+
+    /// What the window's steps did, phase by phase: the difference of the
+    /// window's running totals at its two ends. Every frame a step ran counts,
+    /// a frame of an action, an `expect` or a settle as much as one of a pump,
+    /// and so does work outside any frame, such as the hit test of a
+    /// delivered input. The scene's damage is the last patch's, as a frame's
+    /// report gives it. `None` when the host had no window at either end, so a
+    /// window that read no totals never reports zero work.
+    #[must_use]
+    pub fn report(&self) -> Option<&FrameReport> {
+        self.report.as_ref()
     }
 }
 
