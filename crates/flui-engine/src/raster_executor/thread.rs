@@ -28,9 +28,9 @@ use flui_foundation::{
 };
 
 use super::{
-    DETACH_DEADLINE, DeviceAnswered, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY,
+    DETACH_DEADLINE, DeviceWaker, ExecutorFailure, ExecutorHealth, LIFECYCLE_CAPACITY,
     RasterBackend, RasterCommand, RasterExecutor, RasterSendError, RasterSender, SlotId, SlotPhase,
-    sender::Shared,
+    shared::Shared,
 };
 
 /// The name the raster thread carries in debuggers and profilers.
@@ -113,7 +113,7 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
                         read_at,
                         clock,
                         Box::new(move || turned()),
-                        DeviceAnswered::new(Arc::new(move || {
+                        DeviceWaker::new(Arc::new(move || {
                             if let Some(shared) = rung.upgrade() {
                                 shared.ring();
                             }
@@ -178,7 +178,7 @@ fn serve<B: RasterBackend>(
 ) {
     while shared.health() == ExecutorHealth::Running {
         let mut caught = FirstPanic::new();
-        let _outcome = caught.contain(|| executor.turn());
+        let _outcome = caught.contain(|| executor.step());
         owed |= hand_over(caught, shared);
         owed |= shared.note_turn();
         let due = rebuild_due_in(&executor, shared, &mut owed);
@@ -281,7 +281,7 @@ impl ExecutorHandle {
             // The record before the death: a slot the thread took down before
             // it died has its surface back.
             let detached = sender
-                .record(slot)
+                .slot_status(slot)
                 .is_none_or(|record| record.phase == SlotPhase::Detached);
             if detached {
                 return Ok(());
@@ -289,7 +289,7 @@ impl ExecutorHandle {
             if let Some(death) = self.shared.death() {
                 return Err(death);
             }
-            if !sender.detach_sent(slot) {
+            if !sender.is_detach_sent(slot) {
                 // Accepted, or refused because the queue is full (the thread's
                 // next turn makes room) or the executor stops (the stop takes
                 // every slot down; a death is read above): wait for the record.
@@ -334,7 +334,7 @@ impl ExecutorHandle {
             // and the wait is not missed.
             let seen = self.shared.turns();
             let answered = sender
-                .record(slot)
+                .slot_status(slot)
                 .is_none_or(|record| record.phase != SlotPhase::Attaching);
             if answered {
                 return Ok(());

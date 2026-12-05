@@ -628,7 +628,7 @@ impl Tessellator {
         path_builder.build()
     }
 
-    // ===== Additional methods for WgpuPainter =====
+    // ===== Additional methods for FramePainter =====
 
     /// Tessellate a rounded rectangle (RRect) with per-corner radii
     ///

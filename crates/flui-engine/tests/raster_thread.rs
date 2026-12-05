@@ -11,7 +11,7 @@ use std::{
 };
 
 use flui_engine::{
-    DETACH_DEADLINE, DeviceHealth, EngineError, ExecutorFailure, ExecutorHandle, ExecutorHealth,
+    DETACH_DEADLINE, DeviceHealth, Error, ExecutorFailure, ExecutorHandle, ExecutorHealth,
     RasterCommand, RasterExecutor, RasterSendError, RasterSender, RasterVerdict, SendReceipt,
     SlotChange, SlotConfig, SlotId, SlotPhase, SlotSettlement, SlotTarget,
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
@@ -99,7 +99,7 @@ fn attach(sender: &RasterSender) -> Attached {
     };
     eventually("attached the slot", || {
         sender
-            .record(slot)
+            .slot_status(slot)
             .is_some_and(|record| record.phase == SlotPhase::Attached)
     });
     Attached {
@@ -167,7 +167,10 @@ fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
         Ok(ExecutorHealth::ShutDown)
     );
     assert_eq!(
-        thread.sender.record(at.slot).map(|record| record.phase),
+        thread
+            .sender
+            .slot_status(at.slot)
+            .map(|record| record.phase),
         Some(SlotPhase::Detached),
         "the stop takes every slot down"
     );
@@ -193,7 +196,7 @@ fn a_raster_thread_slot_renders_two_frames_before_the_owner_drains() {
     let undrained = |count: usize| {
         thread
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .is_some_and(|record| record.undrained == count)
     };
     thread.sender.send(frame(at, 1)).expect("accepted");
@@ -254,7 +257,7 @@ fn a_raster_thread_rebuilds_a_lost_device_when_its_backoff_ends() {
     let at = attach(&thread.sender);
     thread
         .backend
-        .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     thread.backend.lose_device();
     // One send, so the thread turns and meets the loss.
     thread.sender.send(frame(at, 1)).expect("accepted");
@@ -287,7 +290,10 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     let at = attach(&thread.sender);
     let hold = thread.backend.hold_next_render();
     thread.sender.send(frame(at, 1)).expect("accepted");
-    assert!(hold.began_within(PATIENCE), "the thread starts the render");
+    assert!(
+        hold.has_begun_within(PATIENCE),
+        "the thread starts the render"
+    );
     // Pending behind the held render, in the slot's inbox.
     thread.sender.send(frame(at, 2)).expect("accepted");
     let waited = Duration::from_millis(50);
@@ -337,7 +343,7 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     eventually("settled the render", || {
         sender.drain_settlements(at.slot, &mut settled);
         sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .is_none_or(|record| record.in_flight == 0)
     });
     assert_eq!(
@@ -368,7 +374,10 @@ fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
     let idle = attach(&thread.sender);
     let hold = thread.backend.hold_next_render();
     thread.sender.send(frame(wedged, 1)).expect("accepted");
-    assert!(hold.began_within(PATIENCE), "the thread starts the render");
+    assert!(
+        hold.has_begun_within(PATIENCE),
+        "the thread starts the render"
+    );
     thread.sender.send(frame(wedged, 2)).expect("accepted");
     thread.sender.send(frame(idle, 1)).expect("accepted");
     thread.sender.send(frame(other, 1)).expect("accepted");
@@ -426,7 +435,7 @@ fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
     eventually("detached the given-up slot", || {
         thread
             .sender
-            .record(other.slot)
+            .slot_status(other.slot)
             .is_none_or(|record| record.phase == SlotPhase::Detached)
     });
     thread
@@ -456,7 +465,7 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
     let render = thread.backend.hold_next_render();
     thread.sender.send(frame(busy, 1)).expect("accepted");
     assert!(
-        render.began_within(PATIENCE),
+        render.has_begun_within(PATIENCE),
         "the thread starts the render"
     );
     let SendReceipt::Configured(generation) = thread
@@ -494,7 +503,7 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
     let resize = thread.backend.hold_next_resize();
     render.release();
     assert!(
-        resize.began_within(PATIENCE),
+        resize.has_begun_within(PATIENCE),
         "the thread starts the resize"
     );
     let waited = Duration::from_millis(50);
@@ -675,7 +684,7 @@ fn a_clock_that_panics_is_reported_and_does_not_spin_the_raster_thread() {
     // would pace.
     thread
         .backend
-        .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     thread.backend.lose_device();
     thread.sender.send(frame(at, 1)).expect("accepted");
     eventually("published the loss", || {
@@ -714,7 +723,10 @@ fn a_held_panic_does_not_hide_the_executors_death() {
         .expect("the owner is woken for the turn's panic");
     let hold = thread.backend.hold_next_render();
     thread.sender.send(frame(at, 1)).expect("accepted");
-    assert!(hold.began_within(PATIENCE), "the thread starts the render");
+    assert!(
+        hold.has_begun_within(PATIENCE),
+        "the thread starts the render"
+    );
     let waited = Duration::from_millis(50);
     assert_eq!(
         thread.handle.detach(&thread.sender, at.slot, waited),
@@ -869,11 +881,11 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
             .sender
             .send(frame(first, 1))
             .expect("the frame is accepted");
-        assert!(held.began_within(PATIENCE), "the thread renders");
+        assert!(held.has_begun_within(PATIENCE), "the thread renders");
         if refused {
             thread
                 .backend
-                .script_attach(ScriptedAnswer::Fail(EngineError::surface_creation(
+                .script_attach(ScriptedAnswer::Fail(Error::surface_creation(
                     std::io::Error::other("scripted refusal"),
                 )));
         }
@@ -901,7 +913,7 @@ fn the_owner_waits_for_the_threads_answer_to_an_attach() {
             .handle
             .await_attach(&thread.sender, slot, DETACH_DEADLINE)
             .expect("the thread answers within the deadline");
-        let phase = thread.sender.record(slot).expect("held").phase;
+        let phase = thread.sender.slot_status(slot).expect("held").phase;
         assert_eq!(
             phase,
             if refused {
@@ -971,7 +983,7 @@ fn a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline() {
         .sender
         .send(frame(first, 1))
         .expect("the frame is accepted");
-    assert!(held.began_within(PATIENCE), "the thread renders");
+    assert!(held.has_begun_within(PATIENCE), "the thread renders");
     let slot = thread.sender.mint_slot().expect("a slot id is left");
     thread
         .sender
@@ -1022,7 +1034,10 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     let idle = attach(&thread.sender);
     let hold = thread.backend.hold_next_render();
     thread.sender.send(frame(wedged, 1)).expect("accepted");
-    assert!(hold.began_within(PATIENCE), "the thread starts the render");
+    assert!(
+        hold.has_begun_within(PATIENCE),
+        "the thread starts the render"
+    );
     let panicking = Scene::new(LayerTree::new(Layer::from(
         flui_layer::AnnotatedRegionLayer::new(
             flui_foundation::geometry::Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
@@ -1102,7 +1117,7 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
     let render = backend.hold_next_render();
     sender.send(frame(at, 1)).expect("accepted");
     assert!(
-        render.began_within(PATIENCE),
+        render.has_begun_within(PATIENCE),
         "the thread starts the render"
     );
     // The render answers only once the owner thread serves it.
@@ -1120,7 +1135,7 @@ fn an_owner_that_waits_through_its_platforms_wait_serves_the_raster_thread() {
     let render = backend.hold_next_render();
     sender.send(frame(other, 1)).expect("accepted");
     assert!(
-        render.began_within(PATIENCE),
+        render.has_begun_within(PATIENCE),
         "the thread starts the render"
     );
     owner_wait.serve_next_wait(move || render.release());

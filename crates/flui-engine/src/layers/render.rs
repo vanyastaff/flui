@@ -10,7 +10,7 @@ use flui_layer::{
 };
 
 use crate::{
-    layers::command_renderer::CommandRenderer, layers::dispatch::dispatch_commands,
+    layers::command_renderer::CommandRenderer, layers::routing::dispatch_commands,
     layers::state_stack::LayerStateStack,
 };
 
@@ -62,33 +62,33 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Layer {
     fn render(&self, renderer: &mut R) {
         match self {
             // Leaf layers
-            Layer::Picture(layer) => layer.render(renderer),
+            Self::Picture(layer) => layer.render(renderer),
 
             // Clip layers
-            Layer::ClipRect(layer) => layer.render(renderer),
-            Layer::ClipRRect(layer) => layer.render(renderer),
-            Layer::ClipPath(layer) => layer.render(renderer),
-            Layer::ClipSuperellipse(layer) => layer.render(renderer),
+            Self::ClipRect(layer) => layer.render(renderer),
+            Self::ClipRRect(layer) => layer.render(renderer),
+            Self::ClipPath(layer) => layer.render(renderer),
+            Self::ClipSuperellipse(layer) => layer.render(renderer),
 
             // Transform layers
-            Layer::Offset(layer) => layer.render(renderer),
-            Layer::Transform(layer) => layer.render(renderer),
+            Self::Offset(layer) => layer.render(renderer),
+            Self::Transform(layer) => layer.render(renderer),
 
             // Effect layers
-            Layer::Opacity(layer) => layer.render(renderer),
-            Layer::ColorFilter(layer) => layer.render(renderer),
-            Layer::ImageFilter(layer) => layer.render(renderer),
-            Layer::ShaderMask(layer) => layer.render(renderer),
-            Layer::BackdropFilter(layer) => layer.render(renderer),
+            Self::Opacity(layer) => layer.render(renderer),
+            Self::ColorFilter(layer) => layer.render(renderer),
+            Self::ImageFilter(layer) => layer.render(renderer),
+            Self::ShaderMask(layer) => layer.render(renderer),
+            Self::BackdropFilter(layer) => layer.render(renderer),
 
             // Leaf layers (external content)
 
             // Linking layers
-            Layer::Leader(layer) => layer.render(renderer),
-            Layer::Follower(layer) => layer.render(renderer),
+            Self::Leader(layer) => layer.render(renderer),
+            Self::Follower(layer) => layer.render(renderer),
 
             // Annotation layers (metadata only, no visual rendering)
-            Layer::AnnotatedRegion(_) => {
+            Self::AnnotatedRegion(_) => {
                 // AnnotatedRegion is metadata-only, no visual rendering needed
             } // Debug/Performance layers
         }
@@ -97,33 +97,33 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for Layer {
     fn cleanup(&self, renderer: &mut R) {
         match self {
             // Leaf layers - no cleanup needed
-            Layer::Picture(layer) => layer.cleanup(renderer),
+            Self::Picture(layer) => layer.cleanup(renderer),
 
             // Clip layers
-            Layer::ClipRect(layer) => layer.cleanup(renderer),
-            Layer::ClipRRect(layer) => layer.cleanup(renderer),
-            Layer::ClipPath(layer) => layer.cleanup(renderer),
-            Layer::ClipSuperellipse(layer) => layer.cleanup(renderer),
+            Self::ClipRect(layer) => layer.cleanup(renderer),
+            Self::ClipRRect(layer) => layer.cleanup(renderer),
+            Self::ClipPath(layer) => layer.cleanup(renderer),
+            Self::ClipSuperellipse(layer) => layer.cleanup(renderer),
 
             // Transform layers
-            Layer::Offset(layer) => layer.cleanup(renderer),
-            Layer::Transform(layer) => layer.cleanup(renderer),
+            Self::Offset(layer) => layer.cleanup(renderer),
+            Self::Transform(layer) => layer.cleanup(renderer),
 
             // Effect layers
-            Layer::Opacity(layer) => layer.cleanup(renderer),
-            Layer::ColorFilter(layer) => layer.cleanup(renderer),
-            Layer::ImageFilter(layer) => layer.cleanup(renderer),
-            Layer::ShaderMask(layer) => layer.cleanup(renderer),
-            Layer::BackdropFilter(layer) => layer.cleanup(renderer),
+            Self::Opacity(layer) => layer.cleanup(renderer),
+            Self::ColorFilter(layer) => layer.cleanup(renderer),
+            Self::ImageFilter(layer) => layer.cleanup(renderer),
+            Self::ShaderMask(layer) => layer.cleanup(renderer),
+            Self::BackdropFilter(layer) => layer.cleanup(renderer),
 
             // Leaf layers (external content)
 
             // Linking layers
-            Layer::Leader(layer) => layer.cleanup(renderer),
-            Layer::Follower(layer) => layer.cleanup(renderer),
+            Self::Leader(layer) => layer.cleanup(renderer),
+            Self::Follower(layer) => layer.cleanup(renderer),
 
             // Annotation layers (metadata only, no cleanup needed)
-            Layer::AnnotatedRegion(_) => {} // Debug/Performance layers
+            Self::AnnotatedRegion(_) => {} // Debug/Performance layers
         }
     }
 }

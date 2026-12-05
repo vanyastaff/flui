@@ -44,8 +44,9 @@ impl GradientMesh {
         if segment.gradient_mesh_indices.is_empty() {
             return None;
         }
-        let (vertex_buffer, index_buffer) =
-            resources.buffer_pool_mut().get_vertex_and_index_buffers(
+        let (vertex_buffer, index_buffer) = resources
+            .buffer_pool_mut()
+            .acquire_vertex_and_index_buffers(
                 device,
                 queue,
                 "Gradient Mesh Vertex Buffer",
@@ -154,7 +155,7 @@ impl GpuReplay {
         queue: &Arc<wgpu::Queue>,
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
-    ) -> crate::error::EngineResult<Option<PreparedTess>> {
+    ) -> crate::error::Result<Option<PreparedTess>> {
         if segment.vertices.is_empty() || segment.tess_batches.is_empty() {
             return Ok(None);
         }
@@ -192,8 +193,9 @@ impl GpuReplay {
             })
             .collect();
 
-        let (vertex_buffer, index_buffer) =
-            resources.buffer_pool_mut().get_vertex_and_index_buffers(
+        let (vertex_buffer, index_buffer) = resources
+            .buffer_pool_mut()
+            .acquire_vertex_and_index_buffers(
                 device,
                 queue,
                 "Shape Vertex Buffer",
@@ -336,7 +338,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
-    ) -> crate::error::EngineResult<()> {
+    ) -> crate::error::Result<()> {
         let pending_images = &segment.cached_images[range];
 
         if pending_images.is_empty() {
@@ -378,7 +380,7 @@ impl GpuReplay {
             if instance_bytes.is_empty() {
                 return Ok(());
             }
-            let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+            let instance_buffer = resources.buffer_pool_mut().acquire_vertex_buffer(
                 device,
                 queue,
                 "Cached Texture Instance Buffer",
@@ -565,7 +567,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
-    ) -> crate::error::EngineResult<()> {
+    ) -> crate::error::Result<()> {
         let draws = &segment.external_images[range];
         if draws.is_empty() {
             return Ok(());
@@ -592,7 +594,7 @@ impl GpuReplay {
                         objects: 1,
                     })?;
                 self.external_bindings.try_reserve(1).map_err(|source| {
-                    crate::error::EngineError::PreparedResourceAllocation {
+                    crate::error::Error::PreparedResourceAllocation {
                         resource: "external binding cache",
                         source,
                     }
@@ -649,7 +651,7 @@ impl GpuReplay {
         if instance_bytes.is_empty() {
             return Ok(());
         }
-        let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+        let instance_buffer = resources.buffer_pool_mut().acquire_vertex_buffer(
             device,
             queue,
             "External Texture Instance Buffer",
@@ -835,7 +837,7 @@ impl GpuReplay {
             })
         });
 
-        let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+        let instance_buffer = resources.buffer_pool_mut().acquire_vertex_buffer(
             device,
             queue,
             "Texture Instance Buffer",
@@ -948,7 +950,7 @@ impl GpuReplay {
         view: &wgpu::TextureView,
         texture_view: &wgpu::TextureView,
         scissor: ScissorRect,
-    ) -> crate::error::EngineResult<()> {
+    ) -> crate::error::Result<()> {
         let binding = match filter
             .map(|filter| {
                 filter.prepare_bind_group(device, &pipelines.image_filter_layout, resources)
@@ -1030,7 +1032,7 @@ impl GpuReplay {
             ],
         });
 
-        let instance_buffer = resources.buffer_pool_mut().get_vertex_buffer(
+        let instance_buffer = resources.buffer_pool_mut().acquire_vertex_buffer(
             device,
             queue,
             "SSAA Tile Composite Instance Buffer",
@@ -1087,11 +1089,6 @@ impl GpuReplay {
     }
 }
 
-#[path = "early_z.rs"]
-mod early_z;
-
-#[path = "ordered.rs"]
-mod ordered;
-
-#[path = "coverage.rs"]
 mod coverage;
+mod early_z;
+mod ordered;

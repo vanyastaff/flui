@@ -102,7 +102,10 @@ pub(crate) fn decode<'a>(key: &str, envelope: &'a [u8]) -> Result<Option<&'a [u8
     if envelope.is_empty() {
         return Ok(None);
     }
-    if u64::try_from(envelope.len()).map_or(true, |len| len > MAX_ENVELOPE_BYTES) {
+    if u64::try_from(envelope.len())
+        .ok()
+        .is_none_or(|len| len > MAX_ENVELOPE_BYTES)
+    {
         return Err(Refusal::TooLarge);
     }
     let mut rest = envelope;

@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    EngineError, EngineResult, FrameLatency, PresentDisposition, RasterBackend, SlotConfig, SlotId,
-    SlotTarget, UnconfiguredSurface,
+    Error as EngineError, FrameLatency, PresentOutcome, RasterBackend, Result as EngineResult,
+    SlotConfig, SlotId, SlotTarget, UnconfiguredSurface,
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::memory::MemoryPressureLevel;
@@ -223,12 +223,12 @@ pub(super) struct StandInBackend {
     shared: Arc<Mutex<Shared>>,
     /// The device request the executor waits for: answered at once, and
     /// installed by the turn that started it.
-    requested: Option<flui_engine::DeviceTicket>,
+    requested: Option<flui_engine::DeviceRequestId>,
 }
 
 impl StandInBackend {
     /// A present into `slot`: counted, or the fault the test asked for.
-    fn present(&mut self, slot: SlotId) -> EngineResult<PresentDisposition> {
+    fn present(&mut self, slot: SlotId) -> EngineResult<PresentOutcome> {
         let mut shared = self.shared.lock();
         if shared.device.lost {
             return Err(EngineError::DeviceLost);
@@ -246,7 +246,7 @@ impl StandInBackend {
             .presented
             .checked_add(1)
             .expect("BUG: a stand-in window presented u64::MAX frames");
-        Ok(PresentDisposition::Presented)
+        Ok(PresentOutcome::Presented)
     }
 }
 
@@ -323,17 +323,17 @@ impl RasterBackend for StandInBackend {
         _frame: flui_foundation::FrameStamp,
         _scene: &Scene,
         _damage: DamageRegion,
-    ) -> EngineResult<PresentDisposition> {
+    ) -> EngineResult<PresentOutcome> {
         self.present(slot)
     }
 
     /// A lent scene counts as a presented frame, as the stand-in draws none.
-    fn render_lent(
+    fn render_immediate(
         &mut self,
         slot: SlotId,
         _scene: &Scene,
-        _reset_fonts: bool,
-    ) -> EngineResult<PresentDisposition> {
+        _font_reset: flui_engine::FontReset,
+    ) -> EngineResult<PresentOutcome> {
         self.present(slot)
     }
     fn detach(&mut self, slot: SlotId) {
@@ -350,14 +350,14 @@ impl RasterBackend for StandInBackend {
 
     fn reclaim(&mut self, _level: MemoryPressureLevel) {}
 
-    fn device_lost(&self) -> bool {
+    fn is_device_lost(&self) -> bool {
         self.shared.lock().device.lost
     }
 
     fn request_device(
         &mut self,
-        ticket: flui_engine::DeviceTicket,
-        _answered: flui_engine::DeviceAnswered,
+        ticket: flui_engine::DeviceRequestId,
+        _answered: flui_engine::DeviceWaker,
     ) -> EngineResult<()> {
         self.requested = Some(ticket);
         Ok(())
@@ -369,7 +369,7 @@ impl RasterBackend for StandInBackend {
     /// dropped instead.
     fn install_requested_device(
         &mut self,
-        ticket: flui_engine::DeviceTicket,
+        ticket: flui_engine::DeviceRequestId,
     ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
         if self.requested.take() != Some(ticket) {
             return Some(Err(EngineError::GpuUnavailable));
@@ -416,7 +416,7 @@ impl RasterBackend for StandInBackend {
             .collect::<Vec<(SlotId, EngineError)>>()
     }
 
-    fn requests_devices(&self) -> bool {
+    fn can_request_devices(&self) -> bool {
         true
     }
 

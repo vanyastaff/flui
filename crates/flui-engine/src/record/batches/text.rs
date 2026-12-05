@@ -48,7 +48,7 @@ impl DrawBatcher {
     /// its placement walk and nothing on the GPU.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint WgpuPainter fields"
+        reason = "borrow-seam design: segment/draw_order/state/atlas are disjoint FramePainter fields"
     )]
     pub(crate) fn draw_paragraph(
         segment: &mut DrawSegment,

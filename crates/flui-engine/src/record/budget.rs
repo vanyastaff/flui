@@ -111,28 +111,28 @@ impl RecordingBudget {
             .is_ok()
     }
     /// Work is cumulative for a frame: restore and dropping masks do not refund it.
-    pub(crate) fn admit_clip_work(&self, work: usize) -> crate::error::EngineResult<()> {
+    pub(crate) fn admit_clip_work(&self, work: usize) -> crate::error::Result<()> {
         const LIMIT: usize = 1_000_000_000;
         self.clip_work
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(work).filter(|next| *next <= LIMIT)
             })
             .map(|_| ())
-            .map_err(|used| crate::error::EngineError::PreparedResourceLimit {
+            .map_err(|used| crate::error::Error::PreparedResourceLimit {
                 resource: "cumulative clip membership work",
                 requested: used.saturating_add(work),
                 limit: LIMIT,
             })
     }
     /// Bound cumulative texture sampling work before encoding filter passes.
-    pub(crate) fn admit_effect_work(&self, work: usize) -> crate::error::EngineResult<()> {
+    pub(crate) fn admit_effect_work(&self, work: usize) -> crate::error::Result<()> {
         const LIMIT: usize = 1_000_000_000;
         self.effect_work
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
                 used.checked_add(work).filter(|next| *next <= LIMIT)
             })
             .map(|_| ())
-            .map_err(|used| crate::error::EngineError::PreparedResourceLimit {
+            .map_err(|used| crate::error::Error::PreparedResourceLimit {
                 resource: "cumulative effect sampling work",
                 requested: used.saturating_add(work),
                 limit: LIMIT,

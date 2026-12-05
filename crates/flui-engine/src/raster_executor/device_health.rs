@@ -9,14 +9,22 @@
 
 use web_time::{Duration, Instant};
 
-use super::DeviceTicket;
+use super::DeviceRequestId;
 
 /// Where the context's device stands, as the owner reads it from
 /// [`RasterSender::device_health`](super::RasterSender::device_health).
 ///
 /// While the device is lost every frame settles
 /// [`RasterVerdict::DeviceLost`](super::RasterVerdict::DeviceLost).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::DeviceHealth;
+///
+/// assert!(!DeviceHealth::Healthy.is_lost());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum DeviceHealth {
     /// The device renders.
@@ -41,7 +49,7 @@ pub enum DeviceHealth {
 impl DeviceHealth {
     /// Whether the device is lost: rebuilding or given up.
     #[must_use]
-    pub fn is_lost(self) -> bool {
+    pub const fn is_lost(self) -> bool {
         match self {
             Self::Healthy => false,
             Self::Rebuilding { .. } | Self::GivenUp { .. } => true,
@@ -100,7 +108,7 @@ pub(crate) struct DeviceRebuilds {
     /// The request the executor waits for, and when it started: no other
     /// starts meanwhile, and one unanswered past [`DEVICE_REQUEST_DEADLINE`]
     /// fails its attempt.
-    requested: Option<(DeviceTicket, Instant)>,
+    requested: Option<(DeviceRequestId, Instant)>,
 }
 
 impl DeviceRebuilds {
@@ -159,18 +167,18 @@ impl DeviceRebuilds {
 
     /// A request started under `ticket` at `now`; the executor waits for its
     /// answer.
-    pub(crate) fn note_requested(&mut self, ticket: DeviceTicket, now: Instant) {
+    pub(crate) fn note_requested(&mut self, ticket: DeviceRequestId, now: Instant) {
         self.requested = Some((ticket, now));
     }
 
     /// The request the executor waits for, if one is under way.
-    pub(crate) fn requested(&self) -> Option<DeviceTicket> {
+    pub(crate) fn requested(&self) -> Option<DeviceRequestId> {
         self.requested.map(|(ticket, _)| ticket)
     }
 
     /// Whether the request under way is unanswered past its deadline at
     /// `now`: the driver hangs, and the attempt fails.
-    pub(crate) fn request_overdue(&self, now: Instant) -> bool {
+    pub(crate) fn is_request_overdue(&self, now: Instant) -> bool {
         self.requested.is_some_and(|(_, started)| {
             now.saturating_duration_since(started) >= DEVICE_REQUEST_DEADLINE
         })

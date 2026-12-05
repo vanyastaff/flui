@@ -1,6 +1,6 @@
 //! `LayerDispatcher`, the engine's one implementation of `CommandRenderer` and
 //! `LayerStateStack`: it forwards each `DrawCommand` and each layer push/pop of
-//! the walk to a [`WgpuPainter`], which records it. Nothing is drawn here; the
+//! the walk to a [`FramePainter`], which records it. Nothing is drawn here; the
 //! GPU target and effects are chosen later, at replay.
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::{layers::command_renderer::CommandRenderer, layers::state_stack::LayerStateStack};
 use crate::{
-    painter::WgpuPainter,
+    painter::FramePainter,
     record::command_ir::GroupClip,
     record::command_ir::{GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp},
 };
@@ -24,7 +24,7 @@ use crate::{
 ///
 /// Borrows the recorder only. GPU target and effects are selected during replay.
 pub(crate) struct LayerDispatcher<'frame> {
-    painter: &'frame mut WgpuPainter,
+    painter: &'frame mut FramePainter,
     /// Cached command matrix and the ambient CTM it temporarily replaces.
     /// Switching commands restores only the CTM: clips captured by commands
     /// remain active until an explicit scope restore. Layer boundaries flush
@@ -76,7 +76,7 @@ enum ClipFrame {
 impl<'frame> LayerDispatcher<'frame> {
     /// Create a new LayerDispatcher that borrows the given painter for the frame.
     ///
-    pub(crate) fn new(painter: &'frame mut WgpuPainter) -> Self {
+    pub(crate) fn new(painter: &'frame mut FramePainter) -> Self {
         Self {
             painter,
             active_transform: None,
@@ -87,12 +87,12 @@ impl<'frame> LayerDispatcher<'frame> {
     }
 
     /// Get a reference to the underlying painter.
-    pub(crate) fn painter(&self) -> &WgpuPainter {
+    pub(crate) fn painter(&self) -> &FramePainter {
         self.painter
     }
 
     /// Get a mutable reference to the underlying painter.
-    pub(crate) fn painter_mut(&mut self) -> &mut WgpuPainter {
+    pub(crate) fn painter_mut(&mut self) -> &mut FramePainter {
         &mut *self.painter
     }
 
@@ -123,7 +123,7 @@ impl<'frame> LayerDispatcher<'frame> {
     ///
     /// `Some(clip)` means the push wants the offscreen and `clip` is the
     /// coverage its group composite applies — see
-    /// [`WgpuPainter::save_layer_clipped`]. The group's complete inherited
+    /// [`FramePainter::save_layer_clipped`]. The group's complete inherited
     /// expression applies at composite; child runs carry their local suffix.
     /// `None` means the push installed its clip per draw and wants no layer.
     ///
@@ -151,7 +151,7 @@ impl<'frame> LayerDispatcher<'frame> {
     /// independently of transforms used by subsequent drawing commands.
     fn with_transform<F>(&mut self, transform: &Matrix4, draw_fn: F)
     where
-        F: FnOnce(&mut WgpuPainter),
+        F: FnOnce(&mut FramePainter),
     {
         if transform.is_identity() {
             self.flush_active_transform();
@@ -583,7 +583,7 @@ impl CommandRenderer for LayerDispatcher<'_> {
             return;
         }
         // The `Clip` MODE rides through; the painter decides how each shape
-        // honours it (see `WgpuPainter::clip_rect` for the one that cannot).
+        // honours it (see `FramePainter::clip_rect` for the one that cannot).
         self.with_transform(transform, |painter| {
             painter.clip_rect_operation(rect, clip_behavior, recorded_clip_op(clip_op));
         });
@@ -792,7 +792,7 @@ impl LayerStateStack for LayerDispatcher<'_> {
             None => {
                 // An unmatched pop, and it must NOT reach the painter.
                 //
-                // `WgpuPainter::restore` leaves state unchanged only when its
+                // `FramePainter::restore` leaves state unchanged only when its
                 // own stack is EMPTY. Here the clip stack ran out while the
                 // painter's may not have: an enclosing `push_offset` or
                 // `push_transform` has a save on it, and restoring would pop

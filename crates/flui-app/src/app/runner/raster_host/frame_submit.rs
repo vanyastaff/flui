@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 
 use super::{PendingFrame, Placed, RasterHost, SlotTurn};
 
-use flui_engine::{RasterCommand, RasterVerdict, SendReceipt, SlotSettlement, SurfaceHold};
+use flui_engine::{RasterCommand, RasterVerdict, SendReceipt, SlotSettlement, SurfaceState};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress};
 use flui_layer::{DamageRegion, RasterBase, ScenePublication, SceneSnapshot, SurfaceKey};
@@ -202,8 +202,8 @@ impl RasterHost {
         let stuck = settled != Some(RasterVerdict::Presented)
             && (placed
                 .sender
-                .record(id)
-                .is_some_and(|record| record.surface.hold == SurfaceHold::Refused)
+                .slot_status(id)
+                .is_some_and(|record| record.surface.hold == SurfaceState::Refused)
                 || Self::size_refused(placed, address, key.size));
         let slot = placed.slots.get_mut(&address)?;
         if turned == SlotTurn::Panicked {

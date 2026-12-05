@@ -332,7 +332,7 @@ mod frame_tests {
     /// and, after a ring's worth of failed frames, no frame is timed again.
     #[test]
     fn frames_that_never_submit_give_their_entries_back() {
-        let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
         };
         let mut capture = renderer.retained_capture((16, 16)).expect("capture");

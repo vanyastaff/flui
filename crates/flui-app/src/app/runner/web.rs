@@ -485,8 +485,8 @@ impl WebFrameDriver {
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());
             let config = flui_engine::SlotConfig::new()
-                .color(surface_color, display)
-                .latency(frame_latency);
+                .with_color(surface_color, display)
+                .with_latency(frame_latency);
             let attached = host
                 .try_with(|host| {
                     host.attach_bootstrapped(
@@ -518,11 +518,8 @@ impl WebFrameDriver {
 }
 
 /// Log a GPU context build that failed and is retried at the next frame.
-fn log_failed_build(error: &flui_engine::EngineError) {
-    if matches!(
-        error,
-        flui_engine::EngineError::SurfaceTargetUnavailable { .. }
-    ) {
+fn log_failed_build(error: &flui_engine::Error) {
+    if matches!(error, flui_engine::Error::SurfaceTargetUnavailable { .. }) {
         // A backgrounded tab's canvas can report its target gone
         // transiently, so the log is a warning.
         tracing::warn!(%error, "GPU build failed — canvas unavailable; retried at the next frame");

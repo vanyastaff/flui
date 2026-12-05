@@ -458,7 +458,7 @@ impl DrawBatcher {
     /// returns early. A gradient stroke paints its tessellated outline.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/opacity are disjoint WgpuPainter \
+        reason = "borrow-seam design: segment/draw_order/state/opacity are disjoint FramePainter \
                   fields passed as separate borrows; merging them into a context struct defeats \
                   the disjoint-field borrow split"
     )]
@@ -880,7 +880,7 @@ impl DrawBatcher {
     /// (the instanced pipeline has no opacity uniform), mirroring `oval`/`circle`.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state are disjoint WgpuPainter fields \
+        reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
                   passed as separate borrows; arc geometry parameters are all necessary"
     )]
     pub(crate) fn draw_arc(

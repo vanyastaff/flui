@@ -1,4 +1,4 @@
-//! Opacity/layer save-state machine: the book-keeping half of `WgpuPainter`.
+//! Opacity/layer save-state machine: the book-keeping half of `FramePainter`.
 //!
 //! `LayerCompositor` owns the three parallel stacks that track group-opacity
 //! layer state between `save_layer` and `restore_layer`:
@@ -10,13 +10,13 @@
 //! | `layer_stack`     | Save-state for each open opacity layer          |
 //!
 //! All GPU emission stays in `GpuReplay::submit` / `GpuReplay::flush_opacity_layer`;
-//! draw-record mutation (`draw_order`, `current_segment`) stays on `WgpuPainter`.
+//! draw-record mutation (`draw_order`, `current_segment`) stays on `FramePainter`.
 //! The compositor only performs the book-keeping half: snapshot on push,
 //! restore + branch decision on pop.
 //!
 //! # Balance assertion
 //!
-//! `WgpuPainter::reset_frame_state` calls `debug_assert_balanced()` BEFORE
+//! `FramePainter::reset_frame_state` calls `debug_assert_balanced()` BEFORE
 //! `reset()`, mirroring `GpuStateStack`'s frame-boundary pattern exactly.
 //! No `Drop` impl: a `Drop`-based assertion would false-positive-panic during
 //! unwind and abort the process.
@@ -161,7 +161,7 @@ impl LayerCompositor {
 
     /// Reset to identity state.
     ///
-    /// Called by `WgpuPainter::reset_frame_state` AFTER `debug_assert_balanced`.
+    /// Called by `FramePainter::reset_frame_state` AFTER `debug_assert_balanced`.
     /// Clears both stacks and restores `current_opacity` to `1.0`.
     pub(crate) fn reset(&mut self) {
         self.layer_stack.clear();
@@ -275,7 +275,7 @@ impl LayerCompositor {
     /// out before the next meets it: two layers whose exact clips do not meet
     /// can both show, in part, the pixel their edges share. `None` when no such clip
     /// encloses the scope.
-    pub(crate) fn composite_clip_bounds(&self) -> crate::EngineResult<Option<Rect<f64>>> {
+    pub(crate) fn composite_clip_bounds(&self) -> crate::Result<Option<Rect<f64>>> {
         let mut bounds: Option<Rect<f64>> = None;
         for layer in &self.layer_stack {
             if let Some(rect) = match &layer.composite_clip {
@@ -318,7 +318,7 @@ impl LayerCompositor {
 
     /// Mark the top-of-stack `SavedLayer` with an image filter spec.
     ///
-    /// Called by `WgpuPainter::save_layer_impl` immediately after it
+    /// Called by `FramePainter::save_layer_impl` immediately after it
     /// pushes the new entry.  Panics in debug mode if the stack
     /// is empty (which would indicate a caller ordering bug — `push_layer` must
     /// precede this call).

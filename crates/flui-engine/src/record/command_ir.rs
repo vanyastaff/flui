@@ -1,4 +1,4 @@
-//! Command IR data types for the `WgpuPainter` draw-record pipeline.
+//! Command IR data types for the `FramePainter` draw-record pipeline.
 //!
 //! This module owns the type definitions for the per-frame record-side IR:
 //! the batching/segment/layer types that accumulate draw commands before
@@ -1027,21 +1027,21 @@ impl DrawSegment {
             yx * x + yy * y + ty,
         ];
     }
-    pub(crate) fn recording_result(&self) -> crate::error::EngineResult<()> {
+    pub(crate) fn recording_result(&self) -> crate::error::Result<()> {
         match self.record_error.clone().or_else(|| self.budget.error()) {
             Some(RecordError::External(error)) => Err(error.into()),
             Some(RecordError::Geometry(error)) => Err(error.into()),
             Some(RecordError::ImageFilter(reason)) => {
-                Err(crate::error::EngineError::UnsupportedImageFilter { reason })
+                Err(crate::error::Error::UnsupportedImageFilter { reason })
             }
             Some(RecordError::Backdrop(reason)) => {
-                Err(crate::error::EngineError::UnsupportedBackdropFilter { reason })
+                Err(crate::error::Error::UnsupportedBackdropFilter { reason })
             }
             Some(RecordError::Limit {
                 resource,
                 requested,
                 limit,
-            }) => Err(crate::error::EngineError::PreparedResourceLimit {
+            }) => Err(crate::error::Error::PreparedResourceLimit {
                 resource,
                 requested,
                 limit,
@@ -1103,7 +1103,7 @@ impl DrawSegment {
             }
         }
     }
-    pub(crate) fn try_clone_for_remap(&self) -> crate::error::EngineResult<Self> {
+    pub(crate) fn try_clone_for_remap(&self) -> crate::error::Result<Self> {
         self.recording_result()?;
         let cloned = self.clone();
         cloned.recording_result()?;
@@ -1449,7 +1449,7 @@ pub(crate) struct SsaaPathOp {
 impl SsaaPathOp {
     /// Materialize a `DrawSegment` for GPU replay, propagating any recording
     /// budget exhaustion on the shared frame budget.
-    pub(crate) fn try_to_segment(&self) -> crate::error::EngineResult<DrawSegment> {
+    pub(crate) fn try_to_segment(&self) -> crate::error::Result<DrawSegment> {
         let mut seg = DrawSegment::with_budget(std::sync::Arc::clone(&self.budget));
         seg.vertices.extend_from_slice(&self.vertices);
         seg.indices.extend_from_slice(&self.indices);
@@ -1508,7 +1508,7 @@ pub(crate) enum DrawItem {
 }
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
-// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `WgpuPainter::recycled_segments`
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
 // reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
@@ -1540,7 +1540,7 @@ pub(crate) struct BackdropOp {
     /// Grouped filters read one backdrop snapshot per item list and pass.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
     /// The pass of a partial frame the filter was recorded in
-    /// (`WgpuPainter::begin_region_pass`); `0` in a frame of one pass.
+    /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.
     pub(crate) region_pass: u32,
 }
 
@@ -1554,8 +1554,8 @@ impl Drop for BackdropOp {
 
 /// A pending opacity layer waiting to be rendered offscreen and composited.
 ///
-/// Created by [`crate::painter::WgpuPainter::restore_layer`] when opacity < 1.0.
-/// During [`crate::painter::WgpuPainter::render`], the contained segments are
+/// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
+/// During [`crate::painter::FramePainter::render`], the contained segments are
 /// flushed to a pooled offscreen texture, then that texture is composited onto
 /// the main surface with the layer opacity applied as tint alpha.
 // Nested draw payloads are not debug-derived.

@@ -5,7 +5,7 @@
 //! after a reset, and an inline executor runs on the owner thread, where no
 //! window is served meanwhile. So the executor asks its backend to start a
 //! request, carries on turning, and installs the device on the turn after
-//! the request answered. Each request carries the [`DeviceTicket`] the
+//! the request answered. Each request carries the [`DeviceRequestId`] the
 //! executor minted for it: an answer is installed only while the executor
 //! still waits for that ticket, so a request overtaken by a recovery, an
 //! adoption or the context's retirement installs nothing.
@@ -16,12 +16,18 @@ use std::{num::NonZeroU64, sync::Arc};
 ///
 /// Minted by the executor, once per request, and never reissued: a backend
 /// installs the answer to the ticket the executor names and drops any other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DeviceTicket(NonZeroU64);
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DeviceRequestId(NonZeroU64);
 
-impl DeviceTicket {
+impl DeviceRequestId {
     pub(crate) const fn new(raw: NonZeroU64) -> Self {
         Self(raw)
+    }
+}
+
+impl std::fmt::Display for DeviceRequestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
@@ -33,9 +39,9 @@ impl DeviceTicket {
 /// panics is contained, its text logged on `flui.gpu` and its payload
 /// discarded, since the thread that answered has nobody to hand it to.
 #[derive(Clone)]
-pub struct DeviceAnswered(Arc<dyn Fn() + Send + Sync>);
+pub struct DeviceWaker(Arc<dyn Fn() + Send + Sync>);
 
-impl DeviceAnswered {
+impl DeviceWaker {
     pub(crate) fn new(wake: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self(wake)
     }
@@ -61,8 +67,8 @@ impl DeviceAnswered {
     }
 }
 
-impl std::fmt::Debug for DeviceAnswered {
+impl std::fmt::Debug for DeviceWaker {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DeviceAnswered").finish_non_exhaustive()
+        f.debug_struct("DeviceWaker").finish_non_exhaustive()
     }
 }

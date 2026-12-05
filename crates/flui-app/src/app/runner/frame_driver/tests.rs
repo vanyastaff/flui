@@ -1398,7 +1398,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     // The second window's frame stays on the thread.
     let render = slots.hold_next_render();
     frame_now(drawn_window, &drawn_frame);
-    let rendering = render.began_within(THREAD_WAIT);
+    let rendering = render.has_begun_within(THREAD_WAIT);
     // Each window's floor, read with every floor counted: while the raster
     // host is turning, its rule cannot read it and owes every floor.
     let floor_of = |dispatcher| {
@@ -1743,7 +1743,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
             lent: slots
                 .calls()
                 .iter()
-                .filter(|call| matches!(call, SlotCall::Lent(..)))
+                .filter(|call| matches!(call, SlotCall::Immediate(..)))
                 .count(),
             rendered: (placement == inline).then(|| slots.renders().len()),
             scheduled: scheduled.get(),

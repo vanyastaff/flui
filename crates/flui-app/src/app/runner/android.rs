@@ -421,7 +421,7 @@ where
             bootstrap_android(root, config, hot_reload).inspect_err(|error| {
                 refusal.set(
                     error
-                        .downcast_ref::<flui_engine::EngineError>()
+                        .downcast_ref::<flui_engine::Error>()
                         .and_then(|error| crate::app::UnsupportedSystem::from_renderer(error)),
                 );
             })?;

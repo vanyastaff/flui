@@ -1,4 +1,4 @@
-//! Warm-frame CPU allocation gate for `WgpuPainter`: recording a warm UI frame
+//! Warm-frame CPU allocation gate for `FramePainter`: recording a warm UI frame
 //! (50 rects + 1 linear gradient + 1 shaped paragraph) must allocate ZERO times
 //! on the CPU heap during recording.
 
@@ -13,7 +13,10 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn warm_rect_gradient_text_record_allocates_nothing() {
     use std::sync::Arc;
 
-    use flui_engine::{WgpuPainter, wgpu};
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter},
+        wgpu,
+    };
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::{Offset, Point, Rect};
     use flui_painting::parley_text::ParagraphSpec;
@@ -58,7 +61,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         view_formats: &[],
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,
@@ -90,7 +93,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         vec![Color::RED, Color::GREEN, Color::BLUE],
     ));
 
-    let record_once = |painter: &mut WgpuPainter| {
+    let record_once = |painter: &mut FramePainter| {
         for i in 0_u32..50 {
             let col = f64::from(i % 10);
             let row = f64::from(i / 10);
@@ -105,7 +108,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     for _ in 0..2 {
         painter.begin_frame().expect("warmup begin");
         record_once(&mut painter);
-        let mut enc = flui_engine::FrameEncoder::new(&device, Some("warmup"));
+        let mut enc = FrameEncoder::new(&device, Some("warmup"));
         painter
             .render_to_view(&view, &mut enc)
             .expect("warmup encode");
@@ -129,7 +132,7 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         spent.allocations, spent.allocated_bytes
     );
 
-    let mut enc = flui_engine::FrameEncoder::new(&device, Some("measured"));
+    let mut enc = FrameEncoder::new(&device, Some("measured"));
     painter
         .render_to_view(&view, &mut enc)
         .expect("measured encode");

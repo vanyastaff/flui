@@ -5,13 +5,13 @@ use flui_layer::{DamageRegion, Scene, TextureUpdates};
 use flui_platform::DisplayColor;
 
 use super::{
-    DeviceAnswered, DeviceTicket, GpuFrameTime, SlotId,
+    DeviceRequestId, DeviceWaker, GpuFrameTime, SlotId,
     command::{SlotConfig, SlotTarget},
 };
 use crate::{
     FrameLatency, ProbedDevice, UnconfiguredSurface,
-    error::{EngineError, EngineResult},
-    raster::PresentDisposition,
+    error::{Error, Result},
+    raster_executor::{FontReset, PresentOutcome},
 };
 
 /// What the raster executor drives: the slots of one GPU context, or a
@@ -28,7 +28,7 @@ pub trait RasterBackend {
     /// The target cannot be made (an over-limit size, a format the backend
     /// does not render, a surface the adapter cannot present to); the slot is
     /// refused.
-    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> EngineResult<()>;
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()>;
 
     /// Give `slot` a target of `size`, a size of positive sides.
     ///
@@ -37,7 +37,7 @@ pub trait RasterBackend {
     /// executor retries a transient refusal on its next turn
     /// ([`Recoverability::Recoverable`](crate::error::Recoverability::Recoverable)),
     /// and holds any other until the owner sends another size.
-    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> EngineResult<()>;
+    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()>;
 
     /// Drop the surface of window slot `slot`; its frames render nothing
     /// until a [`restore`](Self::restore). Nothing for an offscreen slot.
@@ -46,18 +46,18 @@ pub trait RasterBackend {
     /// Give window slot `slot` a new surface, configured at its size.
     ///
     /// # Errors
-    /// [`EngineError::InvalidTargetSize`]
+    /// [`Error::InvalidTargetSize`]
     /// when the slot's size is over the device's limit: the surface is kept,
     /// unconfigured, until a resize fits. Any other error: the surface cannot
     /// be used (the adapter cannot present to it, it cannot be configured),
     /// and the slot stays released.
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> EngineResult<()>;
+    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()>;
 
     /// Window slot `slot`'s display now reports `color`.
     ///
     /// # Errors
     /// The surface offers no configuration for it; it keeps its old one.
-    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> EngineResult<()>;
+    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()>;
 
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.
     fn set_latency(&mut self, slot: SlotId, latency: FrameLatency);
@@ -72,7 +72,7 @@ pub trait RasterBackend {
     /// The first frame refused (an empty image, one past the device's
     /// texture limit); the texture keeps its previous image, and every
     /// other frame and retirement is still applied.
-    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> EngineResult<()>;
+    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()>;
 
     /// Render `scene`, the frame `frame` stamps, into `slot`, repainting at
     /// least `damage`. A window slot hands `frame` to its surface target with
@@ -89,21 +89,21 @@ pub trait RasterBackend {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
-    ) -> EngineResult<PresentDisposition>;
+    ) -> Result<PresentOutcome>;
 
     /// Render `scene`, which the caller lends for this call alone, into
     /// window slot `slot` in full, with the fonts it carries: the development
-    /// reload plugin's scene, drawn outside the slot's frames. `reset_fonts`
-    /// drops the fonts an earlier lent scene registered.
+    /// reload plugin's scene, drawn outside the slot's frames. `font_reset`
+    /// selects whether to drop fonts an earlier lent scene registered.
     ///
     /// # Errors
     /// As [`render`](Self::render).
-    fn render_lent(
+    fn render_immediate(
         &mut self,
         slot: SlotId,
         scene: &Scene,
-        reset_fonts: bool,
-    ) -> EngineResult<PresentDisposition>;
+        font_reset: FontReset,
+    ) -> Result<PresentOutcome>;
 
     /// Take `slot` down; a slot the backend does not hold is ignored.
     fn detach(&mut self, slot: SlotId);
@@ -119,13 +119,13 @@ pub trait RasterBackend {
     fn reclaim(&mut self, level: MemoryPressureLevel);
 
     /// Whether the device is lost: every frame fails
-    /// [`EngineError::DeviceLost`] until a requested device is installed
+    /// [`Error::DeviceLost`] until a requested device is installed
     /// ([`install_requested_device`](Self::install_requested_device)).
-    fn device_lost(&self) -> bool;
+    fn is_device_lost(&self) -> bool;
 
     /// Start asking for a new device on the instance every surface was made
     /// on, off the executor's thread, under `ticket` (ADR-0305 §8). The
-    /// executor calls it only while [`device_lost`](Self::device_lost)
+    /// executor calls it only while [`is_device_lost`](Self::is_device_lost)
     /// answers `true`, paced by the context's backoff, and only while it
     /// waits for no other request: a request under an earlier ticket is
     /// dropped. Once the answer can be installed, the backend calls
@@ -134,11 +134,7 @@ pub trait RasterBackend {
     /// # Errors
     /// No request could start (no adapter presents to the slots' surfaces,
     /// the operating system refused the worker): the attempt failed.
-    fn request_device(
-        &mut self,
-        ticket: DeviceTicket,
-        answered: DeviceAnswered,
-    ) -> EngineResult<()>;
+    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()>;
 
     /// Install the device the request under `ticket` answered, keeping every
     /// slot's target, and configure each slot on it again; `None` while the
@@ -155,8 +151,8 @@ pub trait RasterBackend {
     /// the device stays lost.
     fn install_requested_device(
         &mut self,
-        ticket: DeviceTicket,
-    ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>>;
+        ticket: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>>;
 
     /// Adopt `device`, which the owner's probe answered in an instance of
     /// its own, in place of a device whose rebuilds were given up, and
@@ -168,13 +164,13 @@ pub trait RasterBackend {
     /// [`RasterCommand::Restore`](super::RasterCommand::Restore).
     ///
     /// Answers the slots the new device cannot serve otherwise, each with why.
-    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, EngineError)>;
+    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)>;
 
     /// Whether [`request_device`](Self::request_device) can be answered
     /// where the executor runs. One that cannot (the web, whose device
     /// request is a future the owner spawns) is given up at the first due
     /// attempt instead of walking the backoff.
-    fn requests_devices(&self) -> bool;
+    fn can_request_devices(&self) -> bool;
 
     /// The oldest GPU time of `slot`'s frames that was read back and not
     /// taken yet; `None` once none is left, or for a backend that times
@@ -186,11 +182,11 @@ pub trait RasterBackend {
 /// A boxed backend is one, so a host that picks its backend at run time (a
 /// GPU context, or a testing stand-in) keeps one executor type.
 impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
-    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> EngineResult<()> {
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
         (**self).attach(slot, target, config)
     }
 
-    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> EngineResult<()> {
+    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
         (**self).resize(slot, size)
     }
 
@@ -198,11 +194,11 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).release(slot);
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> EngineResult<()> {
+    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()> {
         (**self).restore(slot, surface)
     }
 
-    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> EngineResult<()> {
+    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
         (**self).set_display_color(slot, color)
     }
 
@@ -210,7 +206,7 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).set_latency(slot, latency);
     }
 
-    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> EngineResult<()> {
+    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         (**self).apply_textures(slot, updates)
     }
 
@@ -220,17 +216,17 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
-    ) -> EngineResult<PresentDisposition> {
+    ) -> Result<PresentOutcome> {
         (**self).render(slot, frame, scene, damage)
     }
 
-    fn render_lent(
+    fn render_immediate(
         &mut self,
         slot: SlotId,
         scene: &Scene,
-        reset_fonts: bool,
-    ) -> EngineResult<PresentDisposition> {
-        (**self).render_lent(slot, scene, reset_fonts)
+        font_reset: FontReset,
+    ) -> Result<PresentOutcome> {
+        (**self).render_immediate(slot, scene, font_reset)
     }
 
     fn detach(&mut self, slot: SlotId) {
@@ -245,31 +241,27 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).reclaim(level);
     }
 
-    fn device_lost(&self) -> bool {
-        (**self).device_lost()
+    fn is_device_lost(&self) -> bool {
+        (**self).is_device_lost()
     }
 
-    fn request_device(
-        &mut self,
-        ticket: DeviceTicket,
-        answered: DeviceAnswered,
-    ) -> EngineResult<()> {
+    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
         (**self).request_device(ticket, answered)
     }
 
     fn install_requested_device(
         &mut self,
-        ticket: DeviceTicket,
-    ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
+        ticket: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>> {
         (**self).install_requested_device(ticket)
     }
 
-    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, EngineError)> {
+    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)> {
         (**self).adopt_device(device)
     }
 
-    fn requests_devices(&self) -> bool {
-        (**self).requests_devices()
+    fn can_request_devices(&self) -> bool {
+        (**self).can_request_devices()
     }
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {

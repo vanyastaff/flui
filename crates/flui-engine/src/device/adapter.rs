@@ -16,7 +16,7 @@
 //! negotiated device: capture wants wgpu's default (downlevel-friendly)
 //! device instead.
 
-use crate::error::{EngineError, EngineResult};
+use crate::error::{Error, Result};
 
 /// What the GPU adapter reports, which the device request is negotiated from.
 ///
@@ -98,7 +98,7 @@ pub(crate) async fn adapter_and_device(
     instance: &wgpu::Instance,
     attempt: crate::device::backend::Attempt,
     surface: Option<&wgpu::Surface<'static>>,
-) -> EngineResult<(wgpu::Adapter, GpuCapabilities, wgpu::Device, wgpu::Queue)> {
+) -> Result<(wgpu::Adapter, GpuCapabilities, wgpu::Device, wgpu::Queue)> {
     let adapter = adapter_for(instance, attempt, surface).await?;
     let (capabilities, device, queue) = device_on(&adapter).await?;
     Ok((adapter, capabilities, device, queue))
@@ -110,7 +110,7 @@ pub(crate) async fn adapter_for(
     instance: &wgpu::Instance,
     attempt: crate::device::backend::Attempt,
     surface: Option<&wgpu::Surface<'static>>,
-) -> EngineResult<wgpu::Adapter> {
+) -> Result<wgpu::Adapter> {
     instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             // WARP is asked for by name: the software adapter is this
@@ -119,14 +119,14 @@ pub(crate) async fn adapter_for(
             ..trusted_adapter_options(wgpu::PowerPreference::HighPerformance, surface)
         })
         .await
-        .map_err(EngineError::adapter_request)
+        .map_err(Error::adapter_request)
 }
 
 /// The capability-negotiated device on `adapter`, and the capabilities
 /// it was negotiated from.
 pub(crate) async fn device_on(
     adapter: &wgpu::Adapter,
-) -> EngineResult<(GpuCapabilities, wgpu::Device, wgpu::Queue)> {
+) -> Result<(GpuCapabilities, wgpu::Device, wgpu::Queue)> {
     let capabilities = GpuCapabilities::detect(adapter);
     let (device, queue) = request_flui_device(adapter, &capabilities, "FLUI GPU Device").await?;
     Ok((capabilities, device, queue))
@@ -137,13 +137,13 @@ pub(crate) async fn device_on(
 ///
 /// # Errors
 ///
-/// Returns [`EngineError::DeviceCreation`] when the driver rejects the
+/// Returns [`Error::DeviceCreation`] when the driver rejects the
 /// requested device.
 pub(crate) async fn request_flui_device(
     adapter: &wgpu::Adapter,
     capabilities: &GpuCapabilities,
     label: &str,
-) -> EngineResult<(wgpu::Device, wgpu::Queue)> {
+) -> Result<(wgpu::Device, wgpu::Queue)> {
     let adapter_limits = adapter.limits();
     adapter
         .request_device(&wgpu::DeviceDescriptor {
@@ -156,7 +156,7 @@ pub(crate) async fn request_flui_device(
             trace: wgpu::Trace::Off,
         })
         .await
-        .map_err(EngineError::device_creation)
+        .map_err(Error::device_creation)
 }
 
 /// Required GPU features based on capabilities and adapter support.

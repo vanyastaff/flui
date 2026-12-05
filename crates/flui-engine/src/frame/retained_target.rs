@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use crate::device::domain::{DeviceDomain, PreparedCost, PreparedPermit};
-use crate::error::{EngineError, EngineResult};
+use crate::error::{Error, Result};
 
 #[derive(Default)]
 pub(crate) struct RetainedTarget {
@@ -80,7 +80,7 @@ impl RetainedTarget {
         size: (u32, u32),
         format: wgpu::TextureFormat,
         partial: bool,
-    ) -> EngineResult<CandidateTarget> {
+    ) -> Result<CandidateTarget> {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(domain.device(), None);
         let candidate = self.begin_encoded(domain, size, format, partial, &mut encoder)?;
         if partial {
@@ -97,12 +97,12 @@ impl RetainedTarget {
         format: wgpu::TextureFormat,
         partial: bool,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<CandidateTarget> {
+    ) -> Result<CandidateTarget> {
         domain.poll()?;
         let limit = domain.device().limits().max_texture_dimension_2d;
         for dimension in [size.0, size.1] {
             if dimension == 0 || dimension > limit {
-                return Err(EngineError::PreparedResourceLimit {
+                return Err(Error::PreparedResourceLimit {
                     resource: "retained target dimension",
                     requested: dimension as usize,
                     limit: limit as usize,
@@ -112,23 +112,20 @@ impl RetainedTarget {
         let (block_width, block_height) = format.block_dimensions();
         let block_bytes = format
             .block_copy_size(None)
-            .ok_or(EngineError::PreparedResourceOverflow)? as usize;
+            .ok_or(Error::PreparedResourceOverflow)? as usize;
         let bytes = (size.0.div_ceil(block_width) as usize)
             .checked_mul(size.1.div_ceil(block_height) as usize)
             .and_then(|blocks| blocks.checked_mul(block_bytes))
-            .ok_or(EngineError::PreparedResourceOverflow)?;
+            .ok_or(Error::PreparedResourceOverflow)?;
         // Validate the committed source before taking ownership of the spare:
         // a stale partial plan must leave both live allocations intact for retry.
         let source = if partial {
-            let source = self
-                .slot
-                .as_ref()
-                .ok_or(EngineError::MissingRetainedSource)?;
+            let source = self.slot.as_ref().ok_or(Error::MissingRetainedSource)?;
             if !Arc::ptr_eq(&source.domain, domain) {
-                return Err(EngineError::DeviceDomainMismatch);
+                return Err(Error::DeviceDomainMismatch);
             }
             if !self.valid || source.size != size || source.format != format {
-                return Err(EngineError::MissingRetainedSource);
+                return Err(Error::MissingRetainedSource);
             }
             Some(source)
         } else {
@@ -152,7 +149,7 @@ impl RetainedTarget {
         domain.check_footprint(PreparedCost {
             gpu_bytes: bytes
                 .checked_add(previous_bytes)
-                .ok_or(EngineError::PreparedResourceOverflow)?,
+                .ok_or(Error::PreparedResourceOverflow)?,
             cpu_bytes: 0,
             objects: if previous_bytes == 0 { 2 } else { 4 },
         })?;

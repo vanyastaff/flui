@@ -54,6 +54,47 @@ impl<T> WindowTarget for T where
 {
 }
 
+/// A GPU-free [`WindowTarget`] test double for unit tests.
+#[cfg(test)]
+pub(crate) mod fake_target {
+    use std::ffi::c_ulong;
+
+    use raw_window_handle::{
+        DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawDisplayHandle,
+        RawWindowHandle, WindowHandle, XlibDisplayHandle, XlibWindowHandle,
+    };
+
+    pub(crate) struct FakeTarget {
+        window_id: c_ulong,
+    }
+
+    impl FakeTarget {
+        pub(crate) fn new(window_id: c_ulong) -> Self {
+            Self { window_id }
+        }
+    }
+
+    impl HasWindowHandle for FakeTarget {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            let raw = RawWindowHandle::Xlib(XlibWindowHandle::new(self.window_id));
+            #[expect(unsafe_code, reason = "test double, no FFI island")]
+            // SAFETY: an Xlib window handle is an integer ID (`c_ulong`), not a pointer.
+            let handle = unsafe { WindowHandle::borrow_raw(raw) };
+            Ok(handle)
+        }
+    }
+
+    impl HasDisplayHandle for FakeTarget {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            let raw = RawDisplayHandle::Xlib(XlibDisplayHandle::new(None, 0));
+            #[expect(unsafe_code, reason = "test double, no FFI island")]
+            // SAFETY: `display: None` carries no pointer.
+            let handle = unsafe { DisplayHandle::borrow_raw(raw) };
+            Ok(handle)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

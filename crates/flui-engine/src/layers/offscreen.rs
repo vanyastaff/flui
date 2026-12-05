@@ -31,7 +31,7 @@
 
 use std::sync::Arc;
 
-use crate::error::EngineResult;
+use crate::error::Result;
 
 use crate::{
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
@@ -68,7 +68,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<PooledTexture> {
+    ) -> Result<PooledTexture> {
         resources.admit_foreground_filter(
             op.fb_dim,
             surface_format,
@@ -175,7 +175,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let Some((tight_origin, tight_dim)) =
             Self::tight_attachment_bounds(op.device_bounds, self.attachment_origin, viewport_size)
         else {
@@ -268,7 +268,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<PooledTexture> {
+    ) -> Result<PooledTexture> {
         let (vp_w, vp_h) = viewport_size;
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target(viewport_size, surface_format, 1)?;
@@ -413,7 +413,7 @@ impl GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<PooledTexture> {
+    ) -> Result<PooledTexture> {
         let (vp_w, vp_h) = viewport_size;
         if self.filter_attachment_depth != 0 {
             resources.admit_foreground_target(viewport_size, surface_format, 1)?;
@@ -722,7 +722,7 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         main_target: RenderTarget<'_>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         // Zero-size viewports produce no visible pixels; skip GPU work entirely.
         // The UV composite below divides by vp_w/vp_h, so proceeding would push
         // inf/NaN into texture instances.  The pool clamps acquire to 1×1 but
@@ -756,14 +756,14 @@ impl GpuReplay {
             let work = (tight_dim.0 as usize)
                 .checked_mul(tight_dim.1 as usize)
                 .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
-                .ok_or(crate::error::EngineError::PreparedResourceOverflow)?;
+                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
             layer.final_segment.budget.admit_effect_work(work)?;
             resources.admit_foreground_target(tight_dim, surface_format, layer.filters.len())?;
             let metadata = layer
                 .filters
                 .len()
                 .checked_mul(80)
-                .ok_or(crate::error::EngineError::PreparedResourceOverflow)?;
+                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost {
                 gpu_bytes: metadata,
                 cpu_bytes: metadata,
@@ -771,7 +771,7 @@ impl GpuReplay {
                     .filters
                     .len()
                     .checked_mul(6)
-                    .ok_or(crate::error::EngineError::PreparedResourceOverflow)?,
+                    .ok_or(crate::error::Error::PreparedResourceOverflow)?,
             })?;
         }
 
@@ -962,7 +962,7 @@ pub(crate) fn apply_image_filter_passes(
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-) -> EngineResult<PooledTexture> {
+) -> Result<PooledTexture> {
     // Each pass consumes the preceding intermediate support, not the original
     // source bounds. The working frame is the bounded backwards dependency.
     let frame = flui_foundation::geometry::Rect::from_xywh(

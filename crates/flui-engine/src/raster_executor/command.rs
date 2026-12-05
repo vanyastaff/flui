@@ -97,7 +97,7 @@ pub enum RasterCommand {
 impl RasterCommand {
     /// The slot the command names; `None` for one addressed to the executor.
     #[must_use]
-    pub fn slot(&self) -> Option<SlotId> {
+    pub const fn slot(&self) -> Option<SlotId> {
         match self {
             Self::Attach { slot, .. }
             | Self::Release { slot }
@@ -130,7 +130,7 @@ impl SlotTarget {
     /// The size the target is attached at; `None` for a window, which gets
     /// its size from the slot's first [`SlotChange::Size`].
     #[must_use]
-    pub fn size(&self) -> Option<DeviceSize> {
+    pub const fn size(&self) -> Option<DeviceSize> {
         match *self {
             Self::Window(_) => None,
             Self::Offscreen { size, .. } => Some(size),
@@ -139,6 +139,18 @@ impl SlotTarget {
 }
 
 /// A slot's starting configuration, given at [`RasterCommand::Attach`].
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::{FrameLatency, SlotConfig, SlotVisibility, SurfaceColor};
+///
+/// let config = SlotConfig::new()
+///     .with_visibility(SlotVisibility::Shown)
+///     .with_color(SurfaceColor::Srgb8, None)
+///     .with_latency(FrameLatency::Low);
+/// assert_eq!(config.latency, FrameLatency::Low);
+/// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SlotConfig {
@@ -157,20 +169,25 @@ pub struct SlotConfig {
 impl SlotConfig {
     /// A slot that starts shown, in sRGB, at balanced latency.
     #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    pub const fn new() -> Self {
+        Self {
+            visibility: SlotVisibility::Shown,
+            color: SurfaceColor::Srgb8,
+            display: None,
+            latency: FrameLatency::Balanced,
+        }
     }
 
     /// The configuration with `visibility`.
     #[must_use]
-    pub fn visibility(mut self, visibility: SlotVisibility) -> Self {
+    pub const fn with_visibility(mut self, visibility: SlotVisibility) -> Self {
         self.visibility = visibility;
         self
     }
 
     /// The configuration asking for `color`, on a display reporting `display`.
     #[must_use]
-    pub fn color(mut self, color: SurfaceColor, display: Option<DisplayColor>) -> Self {
+    pub const fn with_color(mut self, color: SurfaceColor, display: Option<DisplayColor>) -> Self {
         self.color = color;
         self.display = display;
         self
@@ -178,7 +195,7 @@ impl SlotConfig {
 
     /// The configuration with `latency`.
     #[must_use]
-    pub fn latency(mut self, latency: FrameLatency) -> Self {
+    pub const fn with_latency(mut self, latency: FrameLatency) -> Self {
         self.latency = latency;
         self
     }
@@ -192,11 +209,11 @@ pub enum SlotChange {
     /// slot's configuration as it is and mints no generation.
     Size(DeviceSize),
     /// Whether the presentation reaches the screen.
-    Shown(SlotVisibility),
+    Visibility(SlotVisibility),
     /// The window's display now reports this colour: its profile changed, or
     /// the window moved to another display (ADR-0256 §6). An offscreen slot
     /// ignores it.
-    Color(DisplayColor),
+    DisplayColor(DisplayColor),
     /// How many frames the window's swapchain holds ahead of the display. An
     /// offscreen slot ignores it.
     Latency(FrameLatency),
@@ -208,7 +225,15 @@ pub enum SlotChange {
 /// A frame for a slot that is not shown is not rendered and settles
 /// [`RasterVerdict::NotShown`]; the slot redraws in full once it is shown
 /// again (ADR-0305 §5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// # Examples
+///
+/// ```
+/// use flui_engine::SlotVisibility;
+///
+/// assert!(SlotVisibility::Shown.is_shown());
+/// assert!(!SlotVisibility::Hidden.is_shown());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum SlotVisibility {
     /// Shown and not covered.
@@ -225,7 +250,7 @@ pub enum SlotVisibility {
 impl SlotVisibility {
     /// Whether frames of the slot are rendered.
     #[must_use]
-    pub fn is_shown(self) -> bool {
+    pub const fn is_shown(self) -> bool {
         match self {
             Self::Shown => true,
             Self::Hidden | Self::Minimized | Self::Occluded => false,
@@ -234,7 +259,7 @@ impl SlotVisibility {
 }
 
 /// What an accepted [`RasterCommand`] answered.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "the owner stamps the next frame from a changed configuration and folds a replaced frame's record, and a `_` arm would drop the generation or the fold"
@@ -323,11 +348,13 @@ impl fmt::Display for RasterSendError {
 
 impl std::error::Error for RasterSendError {}
 
+static_assertions::assert_impl_all!(RasterSendError: std::error::Error, Send, Sync, std::any::Any);
+
 /// What became of a frame, as the executor settles it.
 ///
 /// The UI runtime's submit verdict without its `Queued` answer, which only a
 /// send gives: the host maps one to the other.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "the host maps each verdict to the one its submit gives, and a `_` arm would misreport a frame"
@@ -357,7 +384,8 @@ pub enum RasterVerdict {
 ///
 /// A frame superseded in the inbox gets none of its own: the settlement of
 /// the frame that superseded it settles it too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SlotSettlement {
     /// The presentation the frame was stamped for.
     pub address: PresentationAddress,
@@ -382,7 +410,7 @@ pub(crate) use flui_foundation::GpuFrameTime;
 ///
 /// An inline executor stops only by shutting down; a raster thread also
 /// dies, when it does not answer within [`DETACH_DEADLINE`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExecutorHealth {
     /// It takes commands.
@@ -433,4 +461,86 @@ pub enum ExecutorFailure {
         /// The panic's text, or a placeholder for a payload that has none.
         message: String,
     },
+}
+
+static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sync, std::any::Any);
+
+/// What a backend did with the frame it was handed.
+///
+/// A three-state answer rather than a `bool`, because the two ways a frame
+/// fails to reach `present()` are not the same event and have opposite
+/// consequences for the caller's pacing:
+///
+/// - [`NoDamage`](Self::NoDamage): nothing was owed, so the loop may park.
+/// - [`NotShown`](Self::NotShown): content was owed and could not be put on
+///   screen, so the caller retries rather than counting the frame done.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::PresentOutcome;
+///
+/// assert!(PresentOutcome::Presented.is_presented());
+/// assert!(!PresentOutcome::NoDamage.is_withheld());
+/// assert!(PresentOutcome::NotShown.is_withheld());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every site that classifies a frame names each disposition, and a new one must not compile until each does"
+)]
+pub enum PresentOutcome {
+    /// The frame reached `present()`.
+    Presented,
+    /// Nothing was owed: the backend had no damage to paint.
+    NoDamage,
+    /// Content was owed and could not be shown (occluded, released, or unwound).
+    NotShown,
+}
+
+impl PresentOutcome {
+    /// Whether the frame reached the screen.
+    #[must_use]
+    pub const fn is_presented(self) -> bool {
+        matches!(self, Self::Presented)
+    }
+
+    /// Whether the frame owed content it never managed to show, and so
+    /// needs a retry rather than being counted as finished.
+    #[must_use]
+    pub const fn is_withheld(self) -> bool {
+        matches!(self, Self::NotShown)
+    }
+}
+
+/// Whether a lent render keeps or clears fonts registered by earlier lent scenes.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::FontReset;
+///
+/// assert_eq!(FontReset::default(), FontReset::Keep);
+/// assert!(!FontReset::Keep.should_reset());
+/// assert!(FontReset::Reset.should_reset());
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "font state on a lent render is either kept or reset"
+)]
+pub enum FontReset {
+    /// Retain fonts registered by earlier lent scenes.
+    #[default]
+    Keep,
+    /// Clear fonts registered by earlier lent scenes before rendering.
+    Reset,
+}
+
+impl FontReset {
+    /// Whether fonts from earlier lent scenes should be cleared.
+    #[must_use]
+    pub const fn should_reset(self) -> bool {
+        matches!(self, Self::Reset)
+    }
 }

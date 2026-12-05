@@ -1,7 +1,7 @@
 //! Group coverage belongs to the finished effect, not its isolated input.
 use super::GpuReplay;
 use crate::{
-    error::{EngineError, EngineResult},
+    error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
     frame::render_target::RenderTarget,
     pipelines::set::PipelineSet,
@@ -39,7 +39,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         scissor: crate::record::command_ir::ScissorRect,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let (bounds, uv) = if let Some((x, y, w, h)) = scissor {
             let cut = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
@@ -95,9 +95,7 @@ impl GpuReplay {
         let reads_destination = mode.is_advanced()
             || (chain.has_antialias() && crate::pipelines::variants::coverage_must_not_fold(mode));
         if reads_destination {
-            let destination = target
-                .texture
-                .ok_or(EngineError::CompositeBackdropUnavailable)?;
+            let destination = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
             let op = AdvancedBlendOp {
                 foreground: texture,
                 foreground_sampling,
@@ -166,14 +164,14 @@ fn admit_destination_copy(
     destination: &wgpu::Texture,
     format: wgpu::TextureFormat,
     resources: &mut GpuResources,
-) -> EngineResult<()> {
+) -> Result<()> {
     let size = destination.size();
     let covered = flui_foundation::geometry::cover(bounds);
     let span = |low: f64, high: f64, end: u32| {
         let end = f64::from(end);
         (high.clamp(0.0, end) - low.clamp(0.0, end)).max(1.0) as usize
     };
-    let overflow = || EngineError::PreparedResourceOverflow;
+    let overflow = || Error::PreparedResourceOverflow;
     let texel = format.block_copy_size(None).ok_or_else(overflow)? as usize;
     let bytes = span(covered.left(), covered.right(), size.width)
         .checked_mul(span(covered.top(), covered.bottom(), size.height))

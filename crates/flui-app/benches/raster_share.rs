@@ -82,8 +82,8 @@ mod grid {
     use std::time::{Duration, Instant};
 
     use flui_engine::{
-        EngineError, GpuContext, RasterCommand, RasterExecutor, RasterSender, RasterVerdict,
-        SendReceipt, SlotChange, SlotConfig, SlotId, SlotSettlement, SlotTarget,
+        Error as EngineError, GpuContext, RasterCommand, RasterExecutor, RasterSender,
+        RasterVerdict, SendReceipt, SlotChange, SlotConfig, SlotId, SlotSettlement, SlotTarget,
     };
     use flui_foundation::geometry::{DeviceSize, Size};
     use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
@@ -716,7 +716,7 @@ mod grid {
 
     impl GpuSink {
         fn attach(
-            bootstrap: flui_engine::GpuBootstrap,
+            bootstrap: flui_engine::BootstrappedGpu,
             target: Arc<TimedTarget>,
             counts: Arc<Mutex<Option<FrameCounts>>>,
         ) -> Self {
@@ -743,9 +743,9 @@ mod grid {
                     change: SlotChange::Size(DeviceSize::new(side, side)),
                 })
                 .expect("the size is accepted");
-            executor.turn();
+            executor.step();
             let generation = sender
-                .record(slot)
+                .slot_status(slot)
                 .map_or(SurfaceGeneration::ZERO, |record| record.required_generation);
             assert!(
                 matches!(receipt, SendReceipt::Configured(_))
@@ -809,7 +809,7 @@ mod grid {
                     snapshot,
                 })
                 .expect("the frame is accepted");
-            self.executor.turn();
+            self.executor.step();
             self.settlements.clear();
             self.sender
                 .drain_settlements(self.slot, &mut self.settlements);

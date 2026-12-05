@@ -23,15 +23,13 @@
 //! than a `Result` the engine propagates. There is therefore no typed
 //! shader/pipeline error variant to wrap. The engine reads no files, so it has no
 //! I/O variant either; GPU-side init failures use
-//! [`EngineError::SurfaceCreation`] / [`EngineError::DeviceCreation`] /
-//! [`EngineError::AdapterRequest`].
+//! [`Error::SurfaceCreation`] / [`Error::DeviceCreation`] /
+//! [`Error::AdapterRequest`].
 
-use std::error::Error;
-
-use thiserror::Error;
+use std::error::Error as StdError;
 
 /// Geometry rejected before recording or GPU packing.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum GeometryError {
     /// A geometry input or accumulated result is not finite.
@@ -69,51 +67,51 @@ pub enum GeometryError {
 }
 
 /// Typed failures of trusted external registration and draw validation.
-#[derive(Debug, Clone, Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExternalTextureError {
     /// The logical ID is not registered.
     #[error("external texture {id} is not registered")]
-    UnknownTexture {
+    Unknown {
         /// Logical texture ID.
         id: u64,
     },
     /// Register cannot implicitly replace a live allocation.
     #[error("external texture {id} is already registered")]
-    DuplicateTexture {
+    Duplicate {
         /// Logical texture ID.
         id: u64,
     },
     /// Only two-dimensional textures are supported.
     #[error("external texture dimension {actual:?} is unsupported")]
-    InvalidTextureDimension {
+    InvalidDimension {
         /// Actual texture dimension.
         actual: wgpu::TextureDimension,
     },
     /// Array/cube allocations are unsupported.
     #[error("external texture has {actual} layers; one required")]
-    InvalidTextureLayers {
+    InvalidLayers {
         /// Actual layer count.
         actual: u32,
     },
     /// Multisampled sampling is unsupported.
     #[error("external texture has {actual} samples; one required")]
-    InvalidTextureSamples {
+    InvalidSamples {
         /// Actual sample count.
         actual: u32,
     },
     /// The allocation must be sampleable.
     #[error("external texture lacks TEXTURE_BINDING usage")]
-    MissingTextureBindingUsage,
+    MissingBindingUsage,
     /// Only encoded-SDR RGBA8/BGRA8 unorm views are supported.
     #[error("external texture format {format:?} is unsupported")]
-    UnsupportedTextureFormat {
+    UnsupportedFormat {
         /// Actual format, without reinterpretation.
         format: wgpu::TextureFormat,
     },
     /// Dimensions exceed the receiving device's supported extent.
     #[error("external texture size {width}x{height} is invalid")]
-    InvalidTextureSize {
+    InvalidSize {
         /// Actual width in device pixels.
         width: u32,
         /// Actual height in device pixels.
@@ -158,24 +156,24 @@ pub enum ExternalTextureError {
 /// # Example
 ///
 /// ```rust,no_run
-/// use flui_engine::EngineError;
+/// use flui_engine::Error;
 ///
-/// fn render_frame() -> Result<(), EngineError> {
+/// fn render_frame() -> flui_engine::Result<()> {
 ///     // ... rendering code ...
-///     Err(EngineError::SurfaceLost)
+///     Err(Error::SurfaceLost)
 /// }
 ///
 /// match render_frame() {
 ///     Ok(()) => println!("Frame rendered"),
-///     Err(EngineError::SurfaceLost) => {
+///     Err(Error::SurfaceLost) => {
 ///         println!("Surface lost, will recover on next frame");
 ///     }
 ///     Err(e) => eprintln!("Render error: {}", e),
 /// }
 /// ```
-#[derive(Debug, Error)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-pub enum EngineError {
+pub enum Error {
     /// The mask shader has no admitted shader lowering.
     #[error("unsupported shader mask shader")]
     UnsupportedMaskShader,
@@ -266,7 +264,7 @@ pub enum EngineError {
     /// This typically happens when the window is minimized or the GPU driver
     /// is reset. The surface will be reconfigured automatically on the next
     /// frame.
-    #[error("Surface was lost")]
+    #[error("surface was lost")]
     SurfaceLost,
 
     /// GPU device was lost and cannot be recovered by surface reconfiguration.
@@ -281,7 +279,7 @@ pub enum EngineError {
     ///
     /// The GPU took too long to provide a new frame buffer.
     /// This is usually transient and resolves on the next frame.
-    #[error("Surface acquisition timed out")]
+    #[error("surface acquisition timed out")]
     Timeout,
 
     /// Surface texture acquisition failed wgpu validation.
@@ -291,13 +289,13 @@ pub enum EngineError {
     /// returning this error. A repeated validation failure is classified
     /// [`Recoverability::Unrecoverable`], so the caller logs and drops the
     /// frame instead of entering an unbounded retry loop.
-    #[error("Surface texture validation error")]
+    #[error("surface texture validation error")]
     SurfaceValidation,
 
     /// No advertised format/color-space pair accepts encoded sRGB shader output.
     /// Retrying the same surface cannot repair this unsupported configuration.
     #[error(
-        "Surface offers no sRGB presentation pair the renderer can paint into; advertised: {supported:?}"
+        "surface offers no sRGB presentation pair the renderer can paint into; advertised: {supported:?}"
     )]
     UnsupportedSurfaceColorConfiguration {
         /// Per-format presentation color spaces reported by the adapter.
@@ -311,15 +309,15 @@ pub enum EngineError {
     ///
     /// The rendering backend couldn't create a surface from the provided
     /// window. Contains backend-specific error as source.
-    #[error("Failed to create surface: {0}")]
-    SurfaceCreation(#[source] Box<dyn Error + Send + Sync>),
+    #[error("failed to create surface: {0}")]
+    SurfaceCreation(#[source] Box<dyn StdError + Send + Sync>),
 
     /// The window target's owner reports its native handle is gone or
     /// suspended (a destroyed window, a torn-down Wayland surface, an
     /// Android window between `MainEvent::TerminateWindow` and the next
     /// `MainEvent::InitWindow`).
     ///
-    /// Distinguished from [`EngineError::SurfaceCreation`] on purpose: wgpu's
+    /// Distinguished from [`Error::SurfaceCreation`] on purpose: wgpu's
     /// `CreateSurfaceError` boxes the `raw_window_handle::HandleError` it
     /// hits internally but does not expose it via `source()` — only the
     /// formatted `Display` text survives. Verified against
@@ -337,7 +335,7 @@ pub enum EngineError {
     /// into one undifferentiated variant that a caller cannot tell apart —
     /// which matters because the first is often transient (wait for the next
     /// resume) and the second usually is not. Use
-    /// [`EngineError::surface_target_unavailable`] to construct this from the
+    /// [`Error::surface_target_unavailable`] to construct this from the
     /// original, typed [`raw_window_handle::HandleError`].
     #[error(
         "surface target unavailable: the window owner reports its native handle is gone or \
@@ -386,7 +384,7 @@ pub enum EngineError {
     /// `Result` whose error names which backends were tried and why each was
     /// rejected.
     #[error("GPU adapter request failed: {0}")]
-    AdapterRequest(#[source] Box<dyn Error + Send + Sync>),
+    AdapterRequest(#[source] Box<dyn StdError + Send + Sync>),
 
     /// No backend this target tries gave the renderer a device: neither the
     /// preferred one nor its fallback (ADR-0244 §1). The system is below
@@ -404,8 +402,8 @@ pub enum EngineError {
     ///
     /// The GPU adapter was found but device creation failed.
     /// Contains backend-specific error as source.
-    #[error("Failed to create GPU device: {0}")]
-    DeviceCreation(#[source] Box<dyn Error + Send + Sync>),
+    #[error("failed to create GPU device: {0}")]
+    DeviceCreation(#[source] Box<dyn StdError + Send + Sync>),
 
     // ========================================================================
     // State errors
@@ -447,7 +445,7 @@ pub enum EngineError {
 // Recoverability classification
 // ============================================================================
 
-/// Coarse recovery classification for an [`EngineError`].
+/// Coarse recovery classification for an [`Error`].
 ///
 /// Three postures, each a different caller action; the enum is closed (no
 /// `#[non_exhaustive]`) so every consumer's `match` stays exhaustive and a
@@ -474,14 +472,14 @@ pub enum Recoverability {
     Unrecoverable,
 }
 
-impl EngineError {
+impl Error {
     /// Classify this error's recovery posture.
     ///
     /// The internal `match` is exhaustive — a future variant added to
-    /// [`EngineError`] cannot compile without a classification arm here, so
+    /// [`Error`] cannot compile without a classification arm here, so
     /// no variant can silently fall into an undocumented bucket.
     #[must_use]
-    pub fn recoverability(&self) -> Recoverability {
+    pub const fn recoverability(&self) -> Recoverability {
         match self {
             Self::SurfaceLost
             | Self::Timeout
@@ -538,30 +536,30 @@ impl EngineError {
 // Convenience constructors
 // ============================================================================
 
-impl EngineError {
+impl Error {
     /// Create a surface creation error from any error type
     #[must_use]
     pub fn surface_creation<E>(error: E) -> Self
     where
-        E: Error + Send + Sync + 'static,
+        E: StdError + Send + Sync + 'static,
     {
-        EngineError::SurfaceCreation(Box::new(error))
+        Self::SurfaceCreation(Box::new(error))
     }
 
     /// Create a device creation error from any error type
     #[must_use]
     pub fn device_creation<E>(error: E) -> Self
     where
-        E: Error + Send + Sync + 'static,
+        E: StdError + Send + Sync + 'static,
     {
-        EngineError::DeviceCreation(Box::new(error))
+        Self::DeviceCreation(Box::new(error))
     }
 
     /// Create a surface-target-unavailable error from the window owner's
     /// reported [`raw_window_handle::HandleError`].
     #[must_use]
-    pub fn surface_target_unavailable(source: raw_window_handle::HandleError) -> Self {
-        EngineError::SurfaceTargetUnavailable { source }
+    pub const fn surface_target_unavailable(source: raw_window_handle::HandleError) -> Self {
+        Self::SurfaceTargetUnavailable { source }
     }
 
     /// Create an adapter-request error from any error type.
@@ -571,9 +569,9 @@ impl EngineError {
     #[must_use]
     pub fn adapter_request<E>(error: E) -> Self
     where
-        E: Error + Send + Sync + 'static,
+        E: StdError + Send + Sync + 'static,
     {
-        EngineError::AdapterRequest(Box::new(error))
+        Self::AdapterRequest(Box::new(error))
     }
 }
 
@@ -582,9 +580,13 @@ impl EngineError {
 // ============================================================================
 
 /// A Result type alias for engine operations.
-pub type EngineResult<T> = Result<T, EngineError>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-impl From<crate::device::domain::DomainError> for EngineError {
+static_assertions::assert_impl_all!(GeometryError: StdError, Send, Sync, std::any::Any);
+static_assertions::assert_impl_all!(ExternalTextureError: StdError, Send, Sync, std::any::Any);
+static_assertions::assert_impl_all!(Error: StdError, Send, Sync, std::any::Any);
+
+impl From<crate::device::domain::DomainError> for Error {
     fn from(error: crate::device::domain::DomainError) -> Self {
         use crate::device::domain::DomainError;
         match error {

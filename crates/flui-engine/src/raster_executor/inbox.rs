@@ -20,7 +20,7 @@ use flui_platform::DisplayColor;
 
 use super::command::{GpuFrameTime, RasterVerdict, SlotSettlement, SlotVisibility};
 use super::surface::SlotSurface;
-use crate::{FrameLatency, error::EngineError};
+use crate::{FrameLatency, error::Error};
 
 /// How many settlements an inline slot holds undrained: the executor starts
 /// no frame of a slot whose ring is full (ADR-0305 §4, §5).
@@ -36,7 +36,7 @@ pub(crate) const THREADED_DEPTH: usize = 2;
 pub(crate) const UNDRAINED_GPU_TIMES: usize = 8;
 
 /// Where a slot is in its life, as its record reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SlotPhase {
     /// Sent to the executor and not attached by it yet.
@@ -56,7 +56,7 @@ pub enum SlotPhase {
 impl SlotPhase {
     /// Whether a slot in this phase takes commands: one attaching or
     /// attached, not one refused or detached.
-    pub(crate) fn takes_commands(self) -> bool {
+    pub(crate) fn can_accept_commands(self) -> bool {
         match self {
             Self::Attaching | Self::Attached => true,
             Self::Refused | Self::Detached => false,
@@ -71,7 +71,7 @@ pub enum SlotFailure {
     /// The backend refused a command on the slot: its attach, a restore, a
     /// colour change, or a resize (which the executor retries on its next turn
     /// only when the refusal is transient).
-    Refused(EngineError),
+    Refused(Error),
     /// A command on the slot panicked. The owner reports the payload where
     /// the slot's presentation is (ADR-0258 §1) and resumes or discards it.
     Panicked(Box<dyn Any + Send>),
@@ -92,7 +92,7 @@ impl fmt::Debug for SlotFailure {
 /// A slot's record as the owner reads it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SlotRecord {
+pub struct SlotStatus {
     /// Where the slot is in its life.
     pub phase: SlotPhase,
     /// Frames accepted and not settled yet. The slot carries the count for the
@@ -189,9 +189,9 @@ impl SlotInbox {
         self.state.lock()
     }
 
-    pub(crate) fn record(&self) -> SlotRecord {
+    pub(crate) fn status(&self) -> SlotStatus {
         let state = self.lock();
-        SlotRecord {
+        SlotStatus {
             phase: state.phase,
             in_flight: state.in_flight,
             undrained: state.settlements.len(),

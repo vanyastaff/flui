@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    DeviceHealth, EngineError, RasterPlacement, SurfaceHold,
+    DeviceHealth, Error as EngineError, RasterPlacement, SurfaceState,
     testing::{FakeWindow, ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
@@ -48,10 +48,15 @@ fn host() -> (RasterHost, ScriptedSlots) {
 }
 
 /// The record's surface state of the window's slot.
-fn hold(host: &RasterHost) -> SurfaceHold {
+fn hold(host: &RasterHost) -> SurfaceState {
     let placed = host.placed.as_ref().expect("placed");
     let slot = placed.slots.get(&address()).expect("attached");
-    placed.sender.record(slot.slot).expect("held").surface.hold
+    placed
+        .sender
+        .slot_status(slot.slot)
+        .expect("held")
+        .surface
+        .hold
 }
 
 fn restores(slots: &ScriptedSlots) -> usize {
@@ -613,7 +618,7 @@ fn a_replaced_texture_frame_still_damages_its_users() {
     scene.republish_plain(4);
     assert_eq!(scene.send(&shared).1, SubmitVerdict::Queued);
     assert!(
-        held.began_within(THREAD_WAIT),
+        held.has_begun_within(THREAD_WAIT),
         "the thread renders the second frame"
     );
     texture.submit_frame(pixel());
@@ -734,7 +739,7 @@ fn a_released_surface_waits_for_the_platform_and_comes_back_when_it_does() {
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
 
     assert!(!host.set_surface(address(), false));
-    assert_eq!(hold(&host), SurfaceHold::Released);
+    assert_eq!(hold(&host), SurfaceState::Released);
     assert!(
         slots
             .calls()
@@ -756,7 +761,7 @@ fn a_released_surface_waits_for_the_platform_and_comes_back_when_it_does() {
         "a surface given back is on its way"
     );
     assert_eq!(restores(&slots), 1);
-    assert_eq!(hold(&host), SurfaceHold::Held);
+    assert_eq!(hold(&host), SurfaceState::Held);
     scene.republish_child(AT, 5);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
 }
@@ -799,7 +804,7 @@ fn a_window_with_no_native_surface_waits_for_the_platform() {
     }
     assert_eq!(target.asked(), asked, "frames do not ask the window again");
     assert_eq!(restores(&slots), 0);
-    assert_eq!(hold(&host), SurfaceHold::Released);
+    assert_eq!(hold(&host), SurfaceState::Released);
     assert_eq!(owed_surface(&host), None, "nothing to wake for");
 }
 
@@ -817,7 +822,7 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
     slots.script_restore(ScriptedAnswer::Fail(EngineError::IncompatibleSurface));
     let refused_at = web_time::Instant::now();
     assert!(!host.set_surface(address(), true));
-    assert_eq!(hold(&host), SurfaceHold::Refused);
+    assert_eq!(hold(&host), SurfaceState::Refused);
     assert_eq!(restores(&slots), 1);
 
     scene.republish_child(AT, 7);
@@ -840,13 +845,13 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
     scene.republish_child(AT, 8);
     let _ = scene.submit(&mut host);
     assert_eq!(restores(&slots), 2);
-    assert_eq!(hold(&host), SurfaceHold::Held);
+    assert_eq!(hold(&host), SurfaceState::Held);
 }
 
 /// Give the scripted device up: lost, with a backend that cannot rebuild
 /// where the executor runs.
 fn give_device_up(host: &mut RasterHost, slots: &ScriptedSlots) {
-    slots.cannot_request_devices();
+    slots.disallow_device_requests();
     slots.lose_device();
     host.service(address());
     let placed = host.placed.as_ref().expect("placed");
@@ -894,7 +899,7 @@ fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
         .expect("the window's return made its surface");
     assert!(adopted < restored, "{calls:?}");
     assert_eq!(rebuilds(&calls), rebuilt_before, "nothing rebuilt in place");
-    assert_eq!(hold(&host), SurfaceHold::Held);
+    assert_eq!(hold(&host), SurfaceState::Held);
     assert_eq!(
         host.placed.as_ref().expect("placed").sender.device_health(),
         DeviceHealth::Healthy
@@ -944,7 +949,7 @@ fn a_device_retry_replaces_only_a_given_up_device() {
     );
     assert_eq!(
         hold(&host),
-        SurfaceHold::Wanted,
+        SurfaceState::Wanted,
         "the old instance's surface went with the old device"
     );
 }
@@ -987,10 +992,10 @@ fn window_over_a_given_up_device() -> (crate::app::ui_runtime::UiRuntime, Raster
     // The executor gives the device up at once where it cannot rebuild; the
     // backend then answers that it could, so the give-up is the
     // application's to retry rather than the owner's to replace.
-    slots.cannot_request_devices();
+    slots.disallow_device_requests();
     slots.lose_device();
     let _ = window_frame(&mut slot, &mut ui_runtime);
-    slots.can_request_devices();
+    slots.allow_device_requests();
     let _ = window_frame(&mut slot, &mut ui_runtime);
     assert!(matches!(slot.device, DeviceHealth::GivenUp { .. }));
     assert!(
@@ -1019,7 +1024,7 @@ fn window_with_a_withheld_frame() -> (
 ) {
     let (mut ui_runtime, mut slot, slots) = window_shown();
     slots.script_render(ScriptedAnswer::Answer(
-        flui_engine::PresentDisposition::NotShown,
+        flui_engine::PresentOutcome::NotShown,
     ));
     assert!(
         !window_frame(&mut slot, &mut ui_runtime),
@@ -1413,7 +1418,7 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
     let wake = second + std::time::Duration::from_millis(1);
     assert!(host.before_frame(address(), wake, None, false).repaint);
     assert_eq!(restores(&slots), 3);
-    assert_eq!(hold(&host), SurfaceHold::Held);
+    assert_eq!(hold(&host), SurfaceState::Held);
     assert_eq!(owed_surface(&host), None);
 }
 
@@ -1431,10 +1436,10 @@ fn a_lent_scene_draws_and_the_next_frame_draws_in_full() {
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
     let lent = flui_layer::Scene::of_version(scene.publication().scene);
-    assert!(host.render_lent(address(), SIZE, &lent, true));
-    assert!(slots.calls().contains(&SlotCall::Lent(
+    assert!(host.render_lent(address(), SIZE, &lent, flui_engine::FontReset::Reset));
+    assert!(slots.calls().contains(&SlotCall::Immediate(
         host.placed.as_ref().expect("placed").slots[&address()].slot,
-        true
+        flui_engine::FontReset::Reset
     )));
     scene.republish_child(AT, 9);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
@@ -1514,7 +1519,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     // so its pace, armed at the refusal, is not due by the clock alone.
     let before_refusal = web_time::Instant::now();
     assert!(!host.set_surface(address(), true));
-    assert_eq!(hold(&host), SurfaceHold::Refused);
+    assert_eq!(hold(&host), SurfaceState::Refused);
     assert_eq!(
         owed_surface(&host),
         None,
@@ -1540,7 +1545,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
             .repaint
     );
     assert_eq!(restores(&slots), tried + 1);
-    assert_eq!(hold(&host), SurfaceHold::Held);
+    assert_eq!(hold(&host), SurfaceState::Held);
 }
 
 /// Fill the executor's lifecycle queue with releases of a second window's
@@ -1588,13 +1593,13 @@ fn what_the_full_queue_refused_is_sent_again() {
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
     fill_the_lifecycle_queue(&mut host);
     assert!(!host.set_surface(address(), false));
-    assert_eq!(hold(&host), SurfaceHold::Released);
+    assert_eq!(hold(&host), SurfaceState::Released);
 
     // A device retry when the window comes back.
     let (mut host, slots) = self::host();
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    slots.cannot_request_devices();
+    slots.disallow_device_requests();
     slots.lose_device();
     host.service(address());
     let _ = host.set_surface(address(), false);
@@ -1604,7 +1609,7 @@ fn what_the_full_queue_refused_is_sent_again() {
         .expect("placed")
         .sender
         .take_device_failure();
-    slots.can_request_devices();
+    slots.allow_device_requests();
     fill_the_lifecycle_queue(&mut host);
     let _ = host.set_surface(address(), true);
     assert_eq!(
@@ -1872,7 +1877,7 @@ fn an_owner_replaced_device_is_never_given_up_to_the_application() {
     let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    slots.cannot_request_devices();
+    slots.disallow_device_requests();
     slots.lose_device();
     assert_eq!(
         host.device_health(),
@@ -2041,7 +2046,7 @@ fn a_threaded_frame_replaces_the_one_waiting_behind_a_render() {
     let (first, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
     assert!(
-        held.began_within(THREAD_WAIT),
+        held.has_begun_within(THREAD_WAIT),
         "the thread renders the first frame"
     );
     scene.republish_child(AT, 3);
@@ -2080,7 +2085,7 @@ fn a_threaded_windows_detach_returns_once_its_slot_is_down() {
         let held = slots.hold_next_render();
         let (_, verdict) = submit_threaded(&shared, &mut scene);
         assert_eq!(verdict, SubmitVerdict::Queued);
-        assert!(held.began_within(THREAD_WAIT), "the thread renders");
+        assert!(held.has_begun_within(THREAD_WAIT), "the thread renders");
         let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let releaser = {
             let released = Arc::clone(&released);
@@ -2167,7 +2172,7 @@ fn a_window_whose_attach_the_raster_thread_does_not_answer_is_kept() {
     let mut scene = TestScene::new(AT);
     let (_epoch, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
-    assert!(render.began_within(THREAD_WAIT), "the thread renders");
+    assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
     let other = PresentationAddress {
         ui_runtime_id: UiRuntimeId::new(1),
         presentation_id: PresentationId::new(2),
@@ -2233,7 +2238,7 @@ fn a_frame_held_when_its_slots_panic_was_taken_does_not_move_the_base() {
         let mut scene = TestScene::new(AT);
         let (_first, verdict) = submit_threaded(&shared, &mut scene);
         assert_eq!(verdict, SubmitVerdict::Queued);
-        assert!(render.began_within(THREAD_WAIT), "the thread renders");
+        assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
         let taint = |shared: &SharedRasterHost| {
             shared
                 .try_with(|host| {
@@ -2321,7 +2326,7 @@ fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
     let mut scene = TestScene::new(AT);
     let (_first, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
-    assert!(render.began_within(THREAD_WAIT), "the thread renders");
+    assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
     let (_second, verdict) = submit_threaded(&shared, &mut scene);
     assert_eq!(verdict, SubmitVerdict::Queued);
     render.release();
@@ -2333,7 +2338,7 @@ fn a_frame_drawn_after_a_panicked_upload_does_not_move_the_base() {
                 let slot = placed.slots.get(&address()).expect("attached").slot;
                 placed
                     .sender
-                    .record(slot)
+                    .slot_status(slot)
                     .map_or(0, |record| record.undrained)
             })
             .expect("the host is idle")
@@ -2427,7 +2432,7 @@ fn a_window_wake_settles_what_the_raster_thread_finished() {
     };
     frame(&mut slot, &mut ui_runtime);
     assert!(
-        render.began_within(THREAD_WAIT),
+        render.has_begun_within(THREAD_WAIT),
         "the thread renders the first frame"
     );
     frame(&mut slot, &mut ui_runtime);
@@ -2527,7 +2532,10 @@ fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
     // The second window's frame stays on the thread.
     let render = slots.hold_next_render();
     frame(&mut drawn_slot, &mut drawn);
-    assert!(render.began_within(THREAD_WAIT), "the thread renders it");
+    assert!(
+        render.has_begun_within(THREAD_WAIT),
+        "the thread renders it"
+    );
     // Each runtime's wake while the raster host turns, when every floor is
     // owed, and as the loop reads it, with the floors the host owes.
     let wakes_of = |ui_runtime: &crate::app::ui_runtime::UiRuntime| {
@@ -2693,7 +2701,7 @@ fn a_compositor_paced_window_holds_one_frame_on_a_raster_thread() {
     };
     frame(&mut slot, &mut ui_runtime);
     assert!(
-        render.began_within(THREAD_WAIT),
+        render.has_begun_within(THREAD_WAIT),
         "the thread renders the first frame"
     );
     frame(&mut slot, &mut ui_runtime);
@@ -2900,12 +2908,12 @@ fn quarantine_one_window(wedged_here: bool, busy: bool) {
             .expect("the scripted backend attaches any window");
         let (_, verdict) = submit_threaded(&shared, &mut TestScene::new(AT));
         assert_eq!(verdict, SubmitVerdict::Queued);
-        assert!(render.began_within(THREAD_WAIT), "the thread renders");
+        assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
     }
     ui_runtime.mark_primary_needs_full_repaint();
     let _ = slot.pump(&mut ui_runtime, web_time::Instant::now(), None);
     if wedged_here {
-        assert!(render.began_within(THREAD_WAIT), "the thread renders");
+        assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
     }
     let id = at.presentation_id;
     let down = |ui_runtime: &mut crate::app::ui_runtime::UiRuntime| {

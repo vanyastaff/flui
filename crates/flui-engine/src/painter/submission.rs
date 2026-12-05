@@ -3,13 +3,13 @@
 
 use std::sync::Arc;
 
-use super::WgpuPainter;
+use super::FramePainter;
 use crate::{
     device::domain::{DeviceDomain, PreparedPermit},
-    error::EngineResult,
+    error::Result,
 };
 
-impl WgpuPainter {
+impl FramePainter {
     pub(crate) fn domain(&self) -> &Arc<DeviceDomain> {
         &self.domain
     }
@@ -32,7 +32,7 @@ impl WgpuPainter {
     pub(crate) fn submit_encoder(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<wgpu::SubmissionIndex> {
+    ) -> Result<wgpu::SubmissionIndex> {
         self.submit_frame_encoder(encoder, Vec::new())
     }
 
@@ -40,7 +40,7 @@ impl WgpuPainter {
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
         mut permits: Vec<Arc<PreparedPermit>>,
-    ) -> EngineResult<wgpu::SubmissionIndex> {
+    ) -> Result<wgpu::SubmissionIndex> {
         self.domain.poll()?;
         permits.extend(self.resources.take_prepared_permits());
         let leases = self.resources.take_external_leases();

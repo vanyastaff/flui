@@ -3,7 +3,7 @@ use std::sync::Arc;
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
 
-use super::WgpuPainter;
+use super::FramePainter;
 
 mod command_transform;
 mod image_boundary;
@@ -12,7 +12,7 @@ mod vertex_alpha;
 
 /// Headless GPU device + queue for painter tests.
 fn test_device_and_queue() -> (Arc<wgpu::Device>, Arc<wgpu::Queue>) {
-    crate::test_support::test_device_and_queue("Painter Test Device")
+    crate::tests::support::test_device_and_queue("Painter Test Device")
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
             ..Default::default()
         },
     );
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "hard rectangle clip",
         64,
@@ -58,7 +58,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
             ..Default::default()
         });
     }
-    let mut painter = WgpuPainter::with_domain(domain, READBACK_FORMAT, (64, 64));
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame().expect("unrepresentable clip frame");
     painter.clip_rect(
         Rect::from_ltrb(-1.0e20, -1.0e20, 1.0e20, 1.0e20),
@@ -73,7 +73,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
     assert!(
         matches!(
             refusal,
-            Err(crate::error::EngineError::InvalidGeometry(
+            Err(crate::error::Error::InvalidGeometry(
                 crate::error::GeometryError::Unrepresentable { .. }
             ))
         ),
@@ -110,7 +110,7 @@ fn integral_hard_rect_clip_needs_no_mask_texture() {
         .expect("integral hard rectangles share one disabled mask binding within the attachment");
     painter.submit_encoder(encoder).expect("submit");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
     assert_eq!(pixel_at(&pixels, 64, 8, 32), [0, 0, 0, 255]);
     assert_eq!(
@@ -143,7 +143,7 @@ fn closed_form_path_fill_fits_without_ssaa_attachments() {
             ..Default::default()
         },
     );
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "closed form path",
         64,
@@ -166,7 +166,7 @@ fn closed_form_path_fill_fits_without_ssaa_attachments() {
             ..Default::default()
         });
     }
-    let mut painter = WgpuPainter::with_domain(domain, READBACK_FORMAT, (64, 64));
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame().expect("closed form path frame");
     painter.clip_rect(Rect::from_xywh(0.0, 0.0, 64.0, 64.0), Clip::HardEdge);
     let rounded = RRect::from_rect_and_radius(
@@ -182,7 +182,7 @@ fn closed_form_path_fill_fits_without_ssaa_attachments() {
         .submit_encoder(encoder)
         .expect("submit closed form path");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
     assert_eq!(
         pixel_at(&pixels, 64, 16, 16),
@@ -289,7 +289,7 @@ fn rounded_rect_route_quality() {
         ("transparent", 1.5, 1.5, 0.21, 128),
     ] {
         const SIZE: u32 = 96;
-        let draw = |painter: &mut WgpuPainter, path: &Path| {
+        let draw = |painter: &mut FramePainter, path: &Path| {
             painter.translate(Offset::new(48.375, 48.125));
             painter.rotate(angle);
             painter.scale(sx, sy);
@@ -378,7 +378,7 @@ fn clipped_out_ssaa_path_needs_no_tile_or_mask_allocation() {
             ..Default::default()
         },
     );
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "invisible SSAA path",
         64,
@@ -401,7 +401,7 @@ fn clipped_out_ssaa_path_needs_no_tile_or_mask_allocation() {
             ..Default::default()
         });
     }
-    let mut painter = WgpuPainter::with_domain(domain, READBACK_FORMAT, (64, 64));
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame().expect("clipped path frame");
     painter.clip_rect(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), Clip::HardEdge);
     let mut path = Path::new();
@@ -414,7 +414,7 @@ fn clipped_out_ssaa_path_needs_no_tile_or_mask_allocation() {
         .submit_encoder(encoder)
         .expect("submit invisible path");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert!(
         pixels
             .as_chunks::<4>()
@@ -441,7 +441,7 @@ fn shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget() {
             ..Default::default()
         },
     );
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "shared mask",
         64,
@@ -464,7 +464,7 @@ fn shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget() {
             ..Default::default()
         });
     }
-    let mut painter = WgpuPainter::with_domain(domain, READBACK_FORMAT, (64, 64));
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame().expect("mask frame");
     painter.clip_rect(Rect::from_xywh(16.0, 16.0, 32.0, 32.0), Clip::AntiAlias);
     for _ in 0..16 {
@@ -481,7 +481,7 @@ fn shared_clip_snapshot_survives_segment_barriers_with_one_mask_budget() {
         .expect("one immutable clip snapshot fits its mask budget across segment barriers");
     painter.submit_encoder(encoder).expect("submit masks");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(pixel_at(&pixels, 64, 32, 32), [255, 0, 0, 255]);
     assert_eq!(pixel_at(&pixels, 64, 8, 32), [0, 0, 0, 255]);
 }
@@ -501,9 +501,9 @@ fn render_to_rgba(
     queue: &Arc<wgpu::Queue>,
     size: u32,
     clear: wgpu::Color,
-    draw: impl FnOnce(&mut WgpuPainter),
+    draw: impl FnOnce(&mut FramePainter),
 ) -> Vec<u8> {
-    let (target, target_view) = crate::test_support::create_target(
+    let (target, target_view) = crate::tests::support::create_target(
         device,
         "readback target",
         size,
@@ -512,7 +512,7 @@ fn render_to_rgba(
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
 
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(device),
         Arc::clone(queue),
         READBACK_FORMAT,
@@ -549,7 +549,7 @@ fn render_to_rgba(
         .expect("managed painter submission");
     painter.finish_frame();
 
-    crate::test_support::readback_bytes(device, queue, &target, size, size)
+    crate::tests::support::readback_bytes(device, queue, &target, size, size)
 }
 
 /// Sample one RGBA texel from a tightly-packed buffer produced by
@@ -688,7 +688,7 @@ fn clear_offscreen_result(nested: bool) {
 }
 
 fn retained_presentation_preserves_bytes_and_fallbacks() {
-    use crate::test_support::{create_target, readback_bytes};
+    use crate::tests::support::{create_target, readback_bytes};
     use wgpu::{TextureFormat as Format, TextureUsages as Usage};
     let (device, queue) = test_device_and_queue();
     for format in [
@@ -763,7 +763,7 @@ fn retained_presentation_preserves_bytes_and_fallbacks() {
                 destination_usage,
             );
             let mut presenter =
-                crate::offscreen::OffscreenRenderer::new(Arc::clone(&device), Arc::clone(&queue));
+                crate::blit::SurfaceBlitter::new(Arc::clone(&device), Arc::clone(&queue));
             presenter
                 .present_to_surface(
                     &source,
@@ -1507,7 +1507,7 @@ fn transient_images_keep_their_own_pixels() {
 fn viewport_bindings_survive_resize_before_submit() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
-    let (first, first_view) = crate::test_support::create_target(
+    let (first, first_view) = crate::tests::support::create_target(
         &device,
         "first viewport",
         64,
@@ -1515,7 +1515,7 @@ fn viewport_bindings_survive_resize_before_submit() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let (second, second_view) = crate::test_support::create_target(
+    let (second, second_view) = crate::tests::support::create_target(
         &device,
         "second viewport",
         128,
@@ -1523,9 +1523,9 @@ fn viewport_bindings_survive_resize_before_submit() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &first_view, wgpu::Color::BLACK);
-    crate::test_support::clear_target(&device, &queue, &second_view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &first_view, wgpu::Color::BLACK);
+    crate::tests::support::clear_target(&device, &queue, &second_view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -1552,8 +1552,8 @@ fn viewport_bindings_survive_resize_before_submit() {
         .submit_encoder(encoder)
         .expect("both viewport flushes submit together");
     painter.finish_frame();
-    let first_pixels = crate::test_support::readback_bytes(&device, &queue, &first, 64, 64);
-    let second_pixels = crate::test_support::readback_bytes(&device, &queue, &second, 128, 128);
+    let first_pixels = crate::tests::support::readback_bytes(&device, &queue, &first, 64, 64);
+    let second_pixels = crate::tests::support::readback_bytes(&device, &queue, &second, 128, 128);
     assert_eq!(
         pixel_at(&first_pixels, 64, 48, 16),
         [255, 0, 0, 255],
@@ -1614,7 +1614,7 @@ fn cached_image_draws_keep_their_own_scissors() {
     );
 }
 
-fn recording_quota_case(bytes: usize, elements: usize, draw: fn(&mut WgpuPainter)) {
+fn recording_quota_case(bytes: usize, elements: usize, draw: fn(&mut FramePainter)) {
     recording_failure_case(bytes, elements, false, draw);
 }
 
@@ -1622,11 +1622,11 @@ fn recording_failure_case(
     bytes: usize,
     elements: usize,
     external_first: bool,
-    draw: fn(&mut WgpuPainter),
+    draw: fn(&mut FramePainter),
 ) {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "recording recovery",
         64,
@@ -1634,8 +1634,8 @@ fn recording_failure_case(
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -1655,21 +1655,19 @@ fn recording_failure_case(
         assert!(
             matches!(
                 error,
-                crate::EngineError::ExternalTexture(crate::ExternalTextureError::UnknownTexture {
-                    id: 99
-                })
+                crate::Error::ExternalTexture(crate::ExternalTextureError::Unknown { id: 99 })
             ),
             "first missing resource remains authoritative: {error:?}"
         );
     } else {
         assert!(
-            matches!(error, crate::EngineError::PreparedResourceLimit { .. }),
+            matches!(error, crate::Error::PreparedResourceLimit { .. }),
             "first quota refusal remains authoritative: {error:?}"
         );
     }
     drop(failed);
     painter.finish_frame();
-    let unchanged = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let unchanged = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(
         pixel_at(&unchanged, 64, 32, 32),
         [0, 0, 0, 255],
@@ -1688,7 +1686,7 @@ fn recording_failure_case(
         .submit_encoder(encoder)
         .expect("next admitted frame submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(
         pixel_at(&pixels, 64, 32, 32),
         [0, 255, 0, 255],
@@ -1722,15 +1720,15 @@ fn recording_quota_is_shared_by_isolated_layers() {
 fn foreground_filter_renders_within_recording_allowance() {
     use flui_painting::{paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_sampleable_target(
+    let (target, view) = crate::tests::support::create_sampleable_target(
         &device,
         "bounded foreground recording",
         64,
         64,
         READBACK_FORMAT,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -1759,7 +1757,7 @@ fn foreground_filter_renders_within_recording_allowance() {
         .submit_encoder(encoder)
         .expect("bounded filter submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(
         pixel_at(&pixels, 64, 28, 28),
         [255, 0, 0, 255],
@@ -1778,7 +1776,7 @@ fn foreground_filter_renders_within_recording_allowance() {
         .submit_encoder(next)
         .expect("following frame submits");
     painter.finish_frame();
-    let next_pixels = crate::test_support::readback_bytes(&device, &queue, &target, 64, 64);
+    let next_pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 64, 64);
     assert_eq!(
         pixel_at(&next_pixels, 64, 28, 28),
         [0, 255, 0, 255],
@@ -1802,7 +1800,7 @@ fn recording_quota_charges_live_ssaa_clone() {
 fn offscreen_only_flushes_freeze_viewport_after_resize() {
     use flui_painting::paint::Paint;
     let (device, queue) = test_device_and_queue();
-    let (first, first_view) = crate::test_support::create_target(
+    let (first, first_view) = crate::tests::support::create_target(
         &device,
         "first offscreen viewport",
         64,
@@ -1810,7 +1808,7 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let (second, second_view) = crate::test_support::create_target(
+    let (second, second_view) = crate::tests::support::create_target(
         &device,
         "second offscreen viewport",
         128,
@@ -1818,9 +1816,9 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &first_view, wgpu::Color::BLACK);
-    crate::test_support::clear_target(&device, &queue, &second_view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &first_view, wgpu::Color::BLACK);
+    crate::tests::support::clear_target(&device, &queue, &second_view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -1861,8 +1859,8 @@ fn offscreen_only_flushes_freeze_viewport_after_resize() {
         .submit_encoder(encoder)
         .expect("both offscreen flushes submit together");
     painter.finish_frame();
-    let first = crate::test_support::readback_bytes(&device, &queue, &first, 64, 64);
-    let second = crate::test_support::readback_bytes(&device, &queue, &second, 128, 128);
+    let first = crate::tests::support::readback_bytes(&device, &queue, &first, 64, 64);
+    let second = crate::tests::support::readback_bytes(&device, &queue, &second, 128, 128);
     assert_eq!(
         pixel_at(&first, 64, 48, 16),
         [255, 0, 0, 255],
@@ -1895,13 +1893,10 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
             ..Default::default()
         },
     );
-    let mut painter = WgpuPainter::with_domain(domain, READBACK_FORMAT, (64, 64));
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (64, 64));
     painter.begin_frame().expect("first frame begins");
     assert!(
-        matches!(
-            painter.begin_frame(),
-            Err(crate::EngineError::FrameAlreadyActive)
-        ),
+        matches!(painter.begin_frame(), Err(crate::Error::FrameAlreadyActive)),
         "nested begin cannot reset an active frame's submission allowance"
     );
     for _ in 0..64 {
@@ -1917,7 +1912,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
     assert!(
         matches!(
             painter.submit_encoder(encoder),
-            Err(crate::EngineError::PreparedResourceLimit {
+            Err(crate::Error::PreparedResourceLimit {
                 resource: "frame submissions",
                 ..
             })
@@ -1938,7 +1933,7 @@ fn cumulative_frame_submit_limit_survives_gpu_retirement() {
         .expect("recovered frame retires");
 }
 
-fn tess_quad(painter: &mut WgpuPainter, rect: Rect<f64>, color: flui_painting::styling::Color) {
+fn tess_quad(painter: &mut FramePainter, rect: Rect<f64>, color: flui_painting::styling::Color) {
     use flui_foundation::geometry::Point;
     painter.draw_vertices(
         &[
@@ -2342,7 +2337,7 @@ fn external_alpha_contract_scales_opacity() {
 }
 
 fn external_invalid_registration_and_update_preserve_old_resource() {
-    use crate::{EngineError, ExternalTextureError};
+    use crate::{Error, ExternalTextureError};
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
     let descriptor = external_descriptor(
@@ -2364,8 +2359,8 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
                 external_pixels(&device, &queue, 2, &[0, 0, 255, 255, 0, 0, 255, 255]),
                 descriptor
             ),
-            Err(EngineError::ExternalTexture(
-                ExternalTextureError::DuplicateTexture { .. }
+            Err(Error::ExternalTexture(
+                ExternalTextureError::Duplicate { .. }
             ))
         ));
         assert!(matches!(
@@ -2373,7 +2368,7 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
                 TextureId::new(14),
                 external_pixels(&device, &queue, 1, &[0, 0, 255, 255])
             ),
-            Err(EngineError::ExternalTexture(
+            Err(Error::ExternalTexture(
                 ExternalTextureError::IncompatibleReplacement { .. }
             ))
         ));
@@ -2382,9 +2377,7 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
                 TextureId::new(99),
                 external_pixels(&device, &queue, 1, &[0, 0, 255, 255])
             ),
-            Err(EngineError::ExternalTexture(
-                ExternalTextureError::UnknownTexture { .. }
-            ))
+            Err(Error::ExternalTexture(ExternalTextureError::Unknown { .. }))
         ));
         for (dimension, layers, samples, format, usage) in [
             (
@@ -2443,7 +2436,7 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
                 .register(TextureId::new(15), make_texture(), descriptor)
                 .expect_err("unsupported import must be rejected before binding");
             assert_eq!(error.recoverability(), crate::Recoverability::Unrecoverable);
-            assert!(matches!(error, EngineError::ExternalTexture(_)));
+            assert!(matches!(error, Error::ExternalTexture(_)));
             registry
                 .update(TextureId::new(14), make_texture())
                 .expect_err("invalid update cannot replace original source");
@@ -2461,10 +2454,10 @@ fn external_invalid_registration_and_update_preserve_old_resource() {
 }
 
 fn external_missing_id_and_unregister_recover() {
-    use crate::{EngineError, ExternalTextureError};
+    use crate::{Error, ExternalTextureError};
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "External failure recovery",
         32,
@@ -2472,7 +2465,7 @@ fn external_missing_id_and_unregister_recover() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -2502,7 +2495,7 @@ fn external_missing_id_and_unregister_recover() {
             .external_texture_registry_mut()
             .unregister(TextureId::new(16))
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
     let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
@@ -2513,7 +2506,7 @@ fn external_missing_id_and_unregister_recover() {
     painter.finish_frame();
     assert_eq!(
         pixel_at(
-            &crate::test_support::readback_bytes(&device, &queue, &target, 32, 32),
+            &crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32),
             32,
             16,
             16
@@ -2531,9 +2524,7 @@ fn external_missing_id_and_unregister_recover() {
     let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
     assert!(matches!(
         painter.render_to_view(&view, &mut encoder),
-        Err(EngineError::ExternalTexture(
-            ExternalTextureError::UnknownTexture { .. }
-        ))
+        Err(Error::ExternalTexture(ExternalTextureError::Unknown { .. }))
     ));
     drop(encoder);
     painter.finish_frame();
@@ -2568,7 +2559,7 @@ fn external_missing_id_and_unregister_recover() {
     painter.finish_frame();
     assert_eq!(
         pixel_at(
-            &crate::test_support::readback_bytes(&device, &queue, &target, 32, 32),
+            &crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32),
             32,
             16,
             16
@@ -2674,7 +2665,7 @@ fn external_competing_recording_failures() {
         paint::{FilterQuality, TextureId},
         styling::Color,
     };
-    fn missing(painter: &mut WgpuPainter) {
+    fn missing(painter: &mut FramePainter) {
         painter.draw_texture(
             TextureId::new(99),
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
@@ -2683,7 +2674,7 @@ fn external_competing_recording_failures() {
             1.0,
         );
     }
-    fn exceed(painter: &mut WgpuPainter) {
+    fn exceed(painter: &mut FramePainter) {
         painter.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
             &Paint::fill(Color::RED),
@@ -2697,7 +2688,7 @@ fn external_competing_recording_failures() {
         missing(painter);
         exceed(painter);
     });
-    fn excessive_gradient(painter: &mut WgpuPainter) {
+    fn excessive_gradient(painter: &mut FramePainter) {
         use flui_painting::paint::{Shader, TileMode};
         painter.draw_rect(
             Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
@@ -2710,7 +2701,7 @@ fn external_competing_recording_failures() {
             }),
         );
     }
-    fn isolate(painter: &mut WgpuPainter) {
+    fn isolate(painter: &mut FramePainter) {
         // The preceding recorder is sealed before subsequent recording begins.
         painter.save_layer(None, &Paint::fill(Color::rgba(255, 255, 255, 128)));
     }
@@ -2733,7 +2724,7 @@ fn external_competing_recording_failures() {
 fn external_repeated_submission_keeps_allocation() {
     use flui_painting::paint::{FilterQuality, TextureId};
     let (device, queue) = test_device_and_queue();
-    let (_, view) = crate::test_support::create_target(
+    let (_, view) = crate::tests::support::create_target(
         &device,
         "Repeated external submit",
         32,
@@ -2741,7 +2732,7 @@ fn external_repeated_submission_keeps_allocation() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT,
     );
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -2887,7 +2878,7 @@ fn featureless_direct_aa_refusal_recovers() {
             .contains(wgpu::Features::DUAL_SOURCE_BLENDING),
         "fixture requests no optional features"
     );
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "featureless coverage recovery",
         32,
@@ -2895,8 +2886,8 @@ fn featureless_direct_aa_refusal_recovers() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::RED);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::RED);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -2916,7 +2907,7 @@ fn featureless_direct_aa_refusal_recovers() {
         .expect_err("direct soft Clear has no capability");
     assert!(matches!(
         error,
-        crate::EngineError::UnsupportedCoverageBlend {
+        crate::Error::UnsupportedCoverageBlend {
             mode: BlendMode::Clear
         }
     ));
@@ -2926,7 +2917,7 @@ fn featureless_direct_aa_refusal_recovers() {
     );
     drop(encoder);
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     assert_eq!(
         pixel_at(&pixels, 32, 8, 16),
         [255, 0, 0, 255],
@@ -2943,7 +2934,7 @@ fn featureless_direct_aa_refusal_recovers() {
         .expect("next frame encodes");
     painter.submit_encoder(next).expect("next frame submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     assert_eq!(pixel_at(&pixels, 32, 8, 16), [0, 255, 0, 255]);
 }
 
@@ -2974,7 +2965,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
     .expect("custom device with legal uniform count");
     let device = Arc::new(device);
     let queue = Arc::new(queue);
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "limited uniform recovery",
         32,
@@ -2982,8 +2973,8 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -3003,7 +2994,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
             .submit_encoder(encoder)
             .expect("ordinary frame submits");
         painter.finish_frame();
-        let frame = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+        let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
         let expected = if color == Color::RED {
             [255, 0, 0, 255]
         } else {
@@ -3021,7 +3012,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
             assert!(
                 matches!(
                     painter.render_to_view(&view, &mut failed),
-                    Err(crate::EngineError::PreparedResourceLimit {
+                    Err(crate::Error::PreparedResourceLimit {
                         resource: "clip fragment uniform buffers",
                         requested: 3,
                         limit: 2
@@ -3031,7 +3022,7 @@ fn limited_fragment_uniforms_clip_refusal_recovers() {
             );
             drop(failed);
             painter.finish_frame();
-            let frame = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+            let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
             assert_eq!(
                 pixel_at(&frame, 32, 16, 16),
                 [255, 0, 0, 255],
@@ -3098,7 +3089,7 @@ fn limited_mrt_coverage_refusal_recovers() {
     .expect("custom device with legal uniform count");
     let device = Arc::new(device);
     let queue = Arc::new(queue);
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "limited uniform recovery",
         32,
@@ -3106,8 +3097,8 @@ fn limited_mrt_coverage_refusal_recovers() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -3127,7 +3118,7 @@ fn limited_mrt_coverage_refusal_recovers() {
             .submit_encoder(encoder)
             .expect("ordinary frame submits");
         painter.finish_frame();
-        let frame = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+        let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
         let expected = if color == Color::RED {
             [255, 0, 0, 255]
         } else {
@@ -3147,7 +3138,7 @@ fn limited_mrt_coverage_refusal_recovers() {
             assert!(
                 matches!(
                     painter.render_to_texture(&target, &mut failed),
-                    Err(crate::EngineError::PreparedResourceLimit {
+                    Err(crate::Error::PreparedResourceLimit {
                         requested: 2,
                         limit: 1,
                         ..
@@ -3157,7 +3148,7 @@ fn limited_mrt_coverage_refusal_recovers() {
             );
             drop(failed);
             painter.finish_frame();
-            let frame = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+            let frame = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
             assert_eq!(
                 pixel_at(&frame, 32, 16, 16),
                 [255, 0, 0, 255],
@@ -3188,8 +3179,8 @@ fn invalid_texture_target_recovers() {
         mip_level_count: Some(1),
         ..wgpu::TextureViewDescriptor::default()
     });
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::RED);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::RED);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -3202,7 +3193,7 @@ fn invalid_texture_target_recovers() {
         ),
         (32, wgpu::TextureUsages::RENDER_ATTACHMENT),
     ] {
-        let (invalid, _) = crate::test_support::create_target(
+        let (invalid, _) = crate::tests::support::create_target(
             &device,
             "invalid target",
             width,
@@ -3218,11 +3209,11 @@ fn invalid_texture_target_recovers() {
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
         assert!(matches!(
             painter.render_to_texture(&invalid, &mut encoder),
-            Err(crate::EngineError::InvalidRenderTarget { .. })
+            Err(crate::Error::InvalidRenderTarget { .. })
         ));
         drop(encoder);
         painter.finish_frame();
-        let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+        let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
         assert_eq!(pixel_at(&pixels, 32, 16, 16), [255, 0, 0, 255]);
     }
     painter.begin_frame().expect("valid frame begins");
@@ -3238,7 +3229,7 @@ fn invalid_texture_target_recovers() {
         .submit_encoder(encoder)
         .expect("valid target submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     assert_eq!(pixel_at(&pixels, 32, 16, 16), [0, 255, 0, 255]);
 }
 
@@ -3401,7 +3392,7 @@ fn window_keeps_its_font_policy(
     let (device, queue) = test_device_and_queue();
     let domain = crate::device::domain::DeviceDomain::new(Arc::clone(&device), Arc::clone(&queue));
     let mut frame = crate::frame::protocol::FrameProtocol::new();
-    let mut painter = WgpuPainter::with_domain(Arc::clone(&domain), READBACK_FORMAT, (32, 32));
+    let mut painter = FramePainter::with_domain(Arc::clone(&domain), READBACK_FORMAT, (32, 32));
     frame.select_font_source(&mut painter, source, false);
     let face = FaceKey {
         blob_id: 1,
@@ -3427,7 +3418,7 @@ fn window_keeps_its_font_policy(
             } else {
                 (domain, wgpu::TextureFormat::Bgra8Unorm)
             };
-            painter = WgpuPainter::with_domain(replacement_domain, format, (32, 32));
+            painter = FramePainter::with_domain(replacement_domain, format, (32, 32));
         }
         // Another window of the context draws a scene of the other namespace
         // through the same painter.
@@ -3553,7 +3544,7 @@ fn repeat_crop(repeat: flui_painting::paint::ImageRepeat, mode: BlendMode) {
         ImageRepeat::RepeatY => (4.0, 6.0, 9, 13, 9, 11),
         _ => (6.0, 6.0, 13, 13, 11, 11),
     };
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "repeat cropped source",
         32,
@@ -3561,8 +3552,8 @@ fn repeat_crop(repeat: flui_painting::paint::ImageRepeat, mode: BlendMode) {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -3595,7 +3586,7 @@ fn repeat_crop(repeat: flui_painting::paint::ImageRepeat, mode: BlendMode) {
         .submit_encoder(encoder)
         .expect("repeat crop submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     assert_eq!(
         pixel_at(&pixels, 32, 8, 8),
         [0, 255, 0, 255],
@@ -3696,7 +3687,7 @@ fn repeat_refusal(
     use flui_foundation::geometry::Offset;
     use flui_painting::{paint::Image, paint::Paint, styling::Color};
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "repeat recovery",
         32,
@@ -3704,8 +3695,8 @@ fn repeat_refusal(
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -3758,11 +3749,11 @@ fn repeat_refusal(
     if matches!(input, RepeatInput::Quota) {
         assert!(matches!(
             painter.render_to_view(&view, &mut encoder),
-            Err(crate::EngineError::PreparedResourceLimit { .. })
+            Err(crate::Error::PreparedResourceLimit { .. })
         ));
         drop(encoder);
         painter.finish_frame();
-        let old = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+        let old = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
         assert_eq!(
             pixel_at(&old, 32, 12, 12),
             [0, 0, 0, 255],
@@ -3782,7 +3773,7 @@ fn repeat_refusal(
         .submit_encoder(encoder)
         .expect("repeat recovery submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     let untouched = if matches!(input, RepeatInput::Quota) {
         [0, 0, 0, 255]
     } else {
@@ -3996,7 +3987,7 @@ fn trim_evicts_free_buffers_by_level() {
         (MemoryPressureLevel::Critical, 0),
     ] {
         let (device, queue) = test_device_and_queue();
-        let mut painter = WgpuPainter::with_shared_device(
+        let mut painter = FramePainter::with_shared_device(
             Arc::clone(&device),
             Arc::clone(&queue),
             wgpu::TextureFormat::Rgba8Unorm,
@@ -4008,7 +3999,7 @@ fn trim_evicts_free_buffers_by_level() {
             painter
                 .resources
                 .buffer_pool_mut()
-                .get_vertex_buffer(&device, &queue, "trim", &payload);
+                .acquire_vertex_buffer(&device, &queue, "trim", &payload);
         }
         painter.resources.buffer_pool_mut().reset();
         assert_eq!(
@@ -4048,7 +4039,7 @@ fn trim_evicts_image_textures_by_level() {
         (MemoryPressureLevel::Critical, 0),
     ] {
         let (device, queue) = test_device_and_queue();
-        let mut painter = WgpuPainter::with_shared_device(
+        let mut painter = FramePainter::with_shared_device(
             Arc::clone(&device),
             Arc::clone(&queue),
             wgpu::TextureFormat::Rgba8Unorm,
@@ -4086,7 +4077,7 @@ fn trim_evicts_image_textures_by_level() {
             "{level:?} evicts a texture the last frame did not draw"
         );
         assert_eq!(
-            cache.holds_atlas_texture(),
+            cache.has_atlas_texture(),
             level == MemoryPressureLevel::Moderate,
             "{level:?}: the atlas texture is released under critical pressure only"
         );
@@ -4095,7 +4086,7 @@ fn trim_evicts_image_textures_by_level() {
                 .load_from_rgba(TextureKey::from_image(&icon), 8, 8, icon.data())
                 .expect("the icon uploads again");
             assert!(
-                cache.holds_atlas_texture(),
+                cache.has_atlas_texture(),
                 "the next small image allocates a fresh atlas"
             );
         }

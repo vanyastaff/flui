@@ -4,7 +4,7 @@
 //!
 //! # Balance assertion
 //!
-//! The frame boundary (`WgpuPainter::reset_frame_state`) calls
+//! The frame boundary (`FramePainter::reset_frame_state`) calls
 //! `self.state.debug_assert_balanced()` **before** calling `self.state.reset()`.
 //! The assertion logic lives in `GpuStateStack::debug_assert_balanced` so it
 //! can be exercised in unit tests without a GPU.
@@ -14,7 +14,7 @@ use flui_foundation::geometry::{self, Offset, Point, RRect, Rect};
 
 /// GPU draw state and complete snapshots for nested save/restore scopes.
 ///
-/// `WgpuPainter` holds one `GpuStateStack` and delegates all
+/// `FramePainter` holds one `GpuStateStack` and delegates all
 /// transform/scissor/clip mutation through it, keeping every draw method free
 /// to read the current values without a whole-struct borrow conflict (all
 /// accessors return owned values, never a borrow of the mutable stack).
@@ -215,7 +215,7 @@ impl GpuStateStack {
 
     /// Reset all stacks and cached values to the pristine frame-start state.
     ///
-    /// The caller (`WgpuPainter::reset_frame_state`) is responsible for
+    /// The caller (`FramePainter::reset_frame_state`) is responsible for
     /// asserting `depth() == 0` **before** calling this method.
     pub(crate) fn reset(&mut self) {
         self.current_clip_chain = crate::record::clip_chain::ClipChain::default();
@@ -244,7 +244,7 @@ impl GpuStateStack {
 
     /// Assert that the save/restore stack is balanced (depth == 0).
     ///
-    /// Called by `WgpuPainter::reset_frame_state` at the frame boundary,
+    /// Called by `FramePainter::reset_frame_state` at the frame boundary,
     /// **before** `reset()`, to catch mismatched save/restore pairs.
     ///
     /// The logic lives here (rather than inline in `reset_frame_state`) so
@@ -474,7 +474,7 @@ impl GpuStateStack {
     /// Set an axis-aligned scissor clip rounded OUTWARD to the pixel grid.
     ///
     /// The sibling of [`Self::clip_rect`] for a clip that is the whole of its
-    /// own enforcement. `WgpuPainter::clip_path` approximates an arbitrary path
+    /// own enforcement. `FramePainter::clip_path` approximates an arbitrary path
     /// by its bounding box, and the property that makes that safe is that the
     /// box is a SUPERSET of the shape — truncating its right and bottom edges
     /// takes the superset away and with it up to a column and a row of content

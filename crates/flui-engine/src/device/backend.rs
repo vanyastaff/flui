@@ -16,7 +16,7 @@ use std::fmt;
 /// A GPU backend the renderer can draw with.
 ///
 /// FLUI's own name for it, so the renderer's public surface does not carry
-/// wgpu's (ADR-0089). [`EngineError::NoSupportedGpu`](crate::EngineError::NoSupportedGpu)
+/// wgpu's (ADR-0089). [`Error::NoSupportedGpu`](crate::Error::NoSupportedGpu)
 /// says why each one the renderer tried failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -53,7 +53,7 @@ impl fmt::Display for GpuBackend {
 }
 
 /// Why one backend the renderer tried gave it no device.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub struct BackendFailure {
     /// The backend tried.

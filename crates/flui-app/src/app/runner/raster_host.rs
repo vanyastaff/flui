@@ -29,8 +29,9 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use flui_engine::{
-    EngineError, PainterResets, RasterBackend, RasterExecutor, RasterPlacement, RasterSendError,
-    RasterSender, SlotId, SlotSettlement, SlotSize, SlotVisibility, SurfaceFactory, SurfaceHold,
+    Error as EngineError, PainterResets, RasterBackend, RasterExecutor, RasterPlacement,
+    RasterSendError, RasterSender, SlotId, SlotSettlement, SlotSize, SlotVisibility,
+    SurfaceFactory, SurfaceState,
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
@@ -153,7 +154,7 @@ impl Executor {
     fn turn(&mut self) {
         match self {
             Self::Inline(executor) => {
-                let _outcome = executor.turn();
+                let _outcome = executor.step();
             }
             #[cfg(not(target_arch = "wasm32"))]
             Self::Threaded(_) => {}
@@ -300,11 +301,11 @@ impl HostSlot {
     /// Whether the window is owed a surface it can be given now: one the
     /// executor dropped or refused, or one the platform released and gave
     /// back.
-    fn needs_surface(&self, hold: SurfaceHold) -> bool {
+    fn needs_surface(&self, hold: SurfaceState) -> bool {
         self.available
             && matches!(
                 hold,
-                SurfaceHold::Wanted | SurfaceHold::Refused | SurfaceHold::Released
+                SurfaceState::Wanted | SurfaceState::Refused | SurfaceState::Released
             )
     }
 

@@ -9,7 +9,7 @@
 use super::GpuReplay;
 use crate::{
     device::domain::PreparedCost,
-    error::{EngineResult, GeometryError},
+    error::{GeometryError, Result},
     pipelines::set::PipelineSet,
     record::clip_chain::ClipChain,
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
@@ -217,7 +217,7 @@ impl GpuReplay {
         device: &wgpu::Device,
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
-    ) -> EngineResult<wgpu::BindGroup> {
+    ) -> Result<wgpu::BindGroup> {
         if let Some(cached) = &self.unclipped_binding
             && cached.size == self.uniform_size
             && cached.origin == self.attachment_origin
@@ -248,7 +248,7 @@ impl GpuReplay {
         mask: &wgpu::TextureView,
         origin: (i32, i32),
         enabled: bool,
-    ) -> EngineResult<wgpu::BindGroup> {
+    ) -> Result<wgpu::BindGroup> {
         resources.reserve_prepared(PreparedCost {
             gpu_bytes: 32,
             cpu_bytes: 32,
@@ -309,7 +309,7 @@ impl GpuReplay {
         pipelines: &PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<wgpu::BindGroup> {
+    ) -> Result<wgpu::BindGroup> {
         if clip.is_unclipped()
             || (scissor_covers_clip
                 && segment.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
@@ -411,7 +411,7 @@ impl GpuReplay {
                 + 4 * std::mem::size_of::<(MaskCrop, wgpu::BindGroup)>(),
             objects: 0,
         })?;
-        let reserve_failed = |source| crate::error::EngineError::PreparedResourceAllocation {
+        let reserve_failed = |source| crate::error::Error::PreparedResourceAllocation {
             resource: "attachment clip bindings",
             source,
         };

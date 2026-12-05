@@ -10,7 +10,7 @@
 use bytemuck::{Pod, Zeroable};
 use flui_platform::{ColorGamut, DisplayColor, DynamicRange, Headroom};
 
-use crate::error::{EngineError, EngineResult};
+use crate::error::{Error, Result};
 
 /// The headroom assumed for an HDR display whose peak the platform does not
 /// report, as a multiple of SDR white.
@@ -25,6 +25,14 @@ const PQ_REFERENCE_WHITE_NITS: f32 = 203.0;
 /// A request, not a promise: the surface's capabilities decide, a request the
 /// surface cannot meet falls back down the chain `Hdr` → `WideGamut` →
 /// `Srgb8`, and the slot's `ResolvedSurfaceColor` holds what was granted.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::SurfaceColor;
+///
+/// assert_eq!(SurfaceColor::default(), SurfaceColor::Srgb8);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum SurfaceColor {
@@ -180,7 +188,7 @@ impl ResolvedSurfaceColor {
     /// non-`Srgb8` configuration.
     ///
     /// # Errors
-    /// [`EngineError::UnsupportedSurfaceColorConfiguration`] when the surface
+    /// [`Error::UnsupportedSurfaceColorConfiguration`] when the surface
     /// offers no 8-bit sRGB pair, the one every request can fall back to.
     pub(crate) fn resolve(
         requested: SurfaceColor,
@@ -188,7 +196,7 @@ impl ResolvedSurfaceColor {
         display: Option<DisplayColor>,
         hdr: &wgpu::DisplayHdrInfo,
         working_renderable: bool,
-    ) -> EngineResult<Self> {
+    ) -> Result<Self> {
         let sdr = select_sdr(caps)?;
         let request = ColorRequest { requested, display };
         let (display_is_hdr, headroom) = display_range(display, hdr);
@@ -375,7 +383,7 @@ pub(crate) struct SdrChoice {
 ///
 /// An FP16/Auto surface can instead select `ExtendedSrgbLinear` and brighten
 /// the same values, which is why an HDR surface is only ever chosen on request.
-pub(crate) fn select_sdr(caps: &wgpu::SurfaceCapabilities) -> EngineResult<SdrChoice> {
+pub(crate) fn select_sdr(caps: &wgpu::SurfaceCapabilities) -> Result<SdrChoice> {
     use wgpu::TextureFormat as Format;
     let srgb = |format| {
         caps.color_spaces(format)
@@ -403,14 +411,14 @@ pub(crate) fn select_sdr(caps: &wgpu::SurfaceCapabilities) -> EngineResult<SdrCh
             });
         }
     }
-    Err(EngineError::UnsupportedSurfaceColorConfiguration {
+    Err(Error::UnsupportedSurfaceColorConfiguration {
         supported: caps.format_capabilities.clone(),
     })
 }
 
 /// Whether `adapter` can render to and blend the working format, which the
 /// retained target also copies from and to.
-pub(crate) fn working_format_renderable(adapter: &wgpu::Adapter) -> bool {
+pub(crate) fn is_working_format_renderable(adapter: &wgpu::Adapter) -> bool {
     let features = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Float);
     features.allowed_usages.contains(
         wgpu::TextureUsages::RENDER_ATTACHMENT
@@ -896,7 +904,7 @@ mod tests {
     #[test]
     fn an_srgb_format_surface_stores_the_bytes_the_painter_wrote() {
         let Some((device, queue)) =
-            crate::test_support::try_test_device_and_queue("srgb format surface")
+            crate::tests::support::try_test_device_and_queue("srgb format surface")
         else {
             return;
         };
@@ -909,7 +917,7 @@ mod tests {
             panic!("an sRGB-format surface is converted");
         };
         let width = 256u32;
-        let (source, _) = crate::test_support::create_sampleable_target(
+        let (source, _) = crate::tests::support::create_sampleable_target(
             &device,
             "working",
             width,
@@ -929,14 +937,14 @@ mod tests {
             },
             source.size(),
         );
-        let (target, view) = crate::test_support::create_sampleable_target(
+        let (target, view) = crate::tests::support::create_sampleable_target(
             &device,
             "surface",
             width,
             1,
             resolved.format(),
         );
-        crate::offscreen::OffscreenRenderer::new(
+        crate::blit::SurfaceBlitter::new(
             std::sync::Arc::clone(&device),
             std::sync::Arc::clone(&queue),
         )
@@ -947,7 +955,7 @@ mod tests {
             OutputEncoding::Transform(transform),
         )
         .expect("presentation submits");
-        let stored = crate::test_support::readback_bytes(&device, &queue, &target, width, 1);
+        let stored = crate::tests::support::readback_bytes(&device, &queue, &target, width, 1);
         for (index, (stored, wrote)) in stored.iter().zip(&texels).enumerate() {
             assert!(
                 stored.abs_diff(*wrote) <= 1,
@@ -968,7 +976,7 @@ mod tests {
                     .expect_err("no SDR pair");
             assert!(matches!(
                 error,
-                EngineError::UnsupportedSurfaceColorConfiguration { .. }
+                Error::UnsupportedSurfaceColorConfiguration { .. }
             ));
         }
     }
@@ -1060,7 +1068,7 @@ mod tests {
     #[test]
     fn the_presentation_blit_matches_the_reference_conversion() {
         let Some((device, queue)) =
-            crate::test_support::try_test_device_and_queue("present transform")
+            crate::tests::support::try_test_device_and_queue("present transform")
         else {
             return;
         };
@@ -1076,7 +1084,7 @@ mod tests {
         ];
         let width = samples.len() as u32;
         let format = wgpu::TextureFormat::Rgba16Float;
-        let (source, _) = crate::test_support::create_sampleable_target(
+        let (source, _) = crate::tests::support::create_sampleable_target(
             &device,
             "present source",
             width,
@@ -1094,7 +1102,7 @@ mod tests {
             },
             source.size(),
         );
-        let mut presenter = crate::offscreen::OffscreenRenderer::new(
+        let mut presenter = crate::blit::SurfaceBlitter::new(
             std::sync::Arc::clone(&device),
             std::sync::Arc::clone(&queue),
         );
@@ -1126,7 +1134,7 @@ mod tests {
             },
         ];
         for transform in transforms {
-            let (target, view) = crate::test_support::create_sampleable_target(
+            let (target, view) = crate::tests::support::create_sampleable_target(
                 &device,
                 "present target",
                 width,
@@ -1141,7 +1149,8 @@ mod tests {
                     OutputEncoding::Transform(transform),
                 )
                 .expect("presentation submits");
-            let bytes = crate::test_support::readback_texels(&device, &queue, &target, width, 1, 8);
+            let bytes =
+                crate::tests::support::readback_texels(&device, &queue, &target, width, 1, 8);
             let (halves, _) = bytes.as_chunks::<2>();
             for (index, sample) in samples.iter().enumerate() {
                 let expected = convert_pixel(transform, *sample);
@@ -1169,17 +1178,18 @@ mod tests {
         use flui_painting::styling::Color;
 
         let Some((device, queue)) =
-            crate::test_support::try_test_device_and_queue("wide gamut frame")
+            crate::tests::support::try_test_device_and_queue("wide gamut frame")
         else {
             return;
         };
         let size = 64;
         let working = wgpu::TextureFormat::Rgba16Float;
         let surface_format = wgpu::TextureFormat::Rgba8Unorm;
-        let (source, view) =
-            crate::test_support::create_sampleable_target(&device, "working", size, size, working);
-        crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-        let mut painter = crate::painter::WgpuPainter::with_shared_device(
+        let (source, view) = crate::tests::support::create_sampleable_target(
+            &device, "working", size, size, working,
+        );
+        crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+        let mut painter = crate::painter::FramePainter::with_shared_device(
             std::sync::Arc::clone(&device),
             std::sync::Arc::clone(&queue),
             working,
@@ -1210,7 +1220,7 @@ mod tests {
             .expect("paint swatches");
         queue.submit([encoder.finish()]);
 
-        let (target, target_view) = crate::test_support::create_sampleable_target(
+        let (target, target_view) = crate::tests::support::create_sampleable_target(
             &device,
             "surface",
             size,
@@ -1222,7 +1232,7 @@ mod tests {
             transfer: Transfer::Srgb,
             headroom: 1.0,
         };
-        crate::offscreen::OffscreenRenderer::new(
+        crate::blit::SurfaceBlitter::new(
             std::sync::Arc::clone(&device),
             std::sync::Arc::clone(&queue),
         )
@@ -1233,7 +1243,7 @@ mod tests {
             OutputEncoding::Transform(transform),
         )
         .expect("presentation submits");
-        let bytes = crate::test_support::readback_bytes(&device, &queue, &target, size, size);
+        let bytes = crate::tests::support::readback_bytes(&device, &queue, &target, size, size);
         for (index, (_, painted)) in swatches.iter().enumerate() {
             let expected = convert_pixel(transform, *painted);
             let offset = (32 * size as usize + index * 10 + 5) * 4;

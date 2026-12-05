@@ -1,5 +1,15 @@
-//! Test support for code that drives the raster executor without a GPU
-//! (ADR-0243: the fake sits beside its contract, [`RasterBackend`]).
+//! Test and benchmark support for code that drives the raster executor without
+//! a GPU (ADR-0243: the fake sits beside its contract, [`RasterBackend`]), plus
+//! internal renderer types re-exported strictly for benches and allocation tests.
+
+pub use crate::blit::SurfaceBlitter;
+pub use crate::frame::encoder::FrameEncoder;
+pub use crate::painter::FramePainter;
+pub use crate::record::path_cache::{PathCache, TessellationKey};
+pub use crate::resources::external_textures::{
+    ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
+    ExternalTextureEntry, ExternalTextureRegistry,
+};
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
@@ -12,10 +22,10 @@ use flui_platform::DisplayColor;
 
 use crate::{
     FrameLatency, UnconfiguredSurface,
-    error::{EngineError, EngineResult},
-    raster::PresentDisposition,
+    error::{Error, Result},
     raster_executor::{
-        DeviceAnswered, DeviceTicket, RasterBackend, SlotConfig, SlotId, SlotTarget,
+        DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, SlotConfig, SlotId,
+        SlotTarget,
     },
 };
 
@@ -24,9 +34,9 @@ use crate::{
 #[non_exhaustive]
 pub enum ScriptedAnswer {
     /// Return this disposition (a render) or succeed (any other call).
-    Answer(PresentDisposition),
+    Answer(PresentOutcome),
     /// Return this error.
-    Fail(EngineError),
+    Fail(Error),
     /// Panic.
     Panic,
 }
@@ -61,9 +71,9 @@ pub enum SlotCall {
     Textures(SlotId),
     /// `render`, with the damage it was asked to repaint.
     Render(SlotId, DamageRegion),
-    /// `render_lent`, with whether it dropped the earlier lent scene's
-    /// fonts; answered from the same script as `render`.
-    Lent(SlotId, bool),
+    /// `render_immediate`, with its font reset policy; answered from the same script
+    /// as `render`.
+    Immediate(SlotId, FontReset),
     /// `detach`.
     Detach(SlotId),
     /// `reclaim`.
@@ -107,7 +117,7 @@ struct Script {
     reclaims: VecDeque<ScriptedAnswer>,
     detaches: VecDeque<ScriptedAnswer>,
     /// The slots the next successful rebuild cannot present to.
-    rebuild_refusals: Vec<(SlotId, EngineError)>,
+    rebuild_refusals: Vec<(SlotId, Error)>,
     device_lost: bool,
     lose_in_next_render: bool,
     no_device_requests: bool,
@@ -117,9 +127,9 @@ struct Script {
     /// Whether device requests wait for [`ScriptedSlots::answer_device_request`].
     hold_device_requests: bool,
     /// The device requests still asking, oldest first, with their wakes.
-    held_requests: VecDeque<(DeviceTicket, DeviceAnswered)>,
+    held_requests: VecDeque<(DeviceRequestId, DeviceWaker)>,
     /// The device requests answered and not yet installed.
-    answered_requests: Vec<DeviceTicket>,
+    answered_requests: Vec<DeviceRequestId>,
     /// How many of the owner's next probes answer no device.
     refused_probes: u32,
     /// The owner's probes run so far.
@@ -161,7 +171,7 @@ pub struct CallHold {
 impl CallHold {
     /// Whether the held call began within `timeout`.
     #[must_use]
-    pub fn began_within(&self, timeout: Duration) -> bool {
+    pub fn has_begun_within(&self, timeout: Duration) -> bool {
         self.started.recv_timeout(timeout).is_ok()
     }
 
@@ -256,13 +266,13 @@ impl ScriptedSlots {
     }
 
     /// Lose the device: every render fails
-    /// [`EngineError::DeviceLost`] until a rebuild succeeds.
+    /// [`Error::DeviceLost`] until a rebuild succeeds.
     pub fn lose_device(&self) {
         self.script.lock().device_lost = true;
     }
 
     /// Lose the device inside the next render, which fails
-    /// [`EngineError::DeviceLost`], as wgpu's device-lost callback can fire
+    /// [`Error::DeviceLost`], as wgpu's device-lost callback can fire
     /// while a frame records.
     pub fn lose_device_in_next_render(&self) {
         self.script.lock().lose_in_next_render = true;
@@ -316,14 +326,14 @@ impl ScriptedSlots {
 
     /// Answer that no device request can be answered where the executor
     /// runs, as the web's context does.
-    pub fn cannot_request_devices(&self) {
+    pub fn disallow_device_requests(&self) {
         self.script.lock().no_device_requests = true;
     }
 
-    /// Undo [`cannot_request_devices`](Self::cannot_request_devices): device
+    /// Undo [`disallow_device_requests`](Self::disallow_device_requests): device
     /// requests can be answered where the executor runs again, as a driver
     /// that came back does.
-    pub fn can_request_devices(&self) {
+    pub fn allow_device_requests(&self) {
         self.script.lock().no_device_requests = false;
     }
 
@@ -392,7 +402,7 @@ impl ScriptedSlots {
 
     /// The next successful rebuild answers that the new device cannot
     /// present to `slot`, for `error`.
-    pub fn refuse_on_rebuild(&self, slot: SlotId, error: EngineError) {
+    pub fn refuse_on_rebuild(&self, slot: SlotId, error: Error) {
         self.script.lock().rebuild_refusals.push((slot, error));
     }
 
@@ -428,7 +438,7 @@ impl ScriptedSlots {
         script.calls.push(call);
         match call {
             SlotCall::Attach(..) => script.attaches.pop_front(),
-            SlotCall::Render(..) | SlotCall::Lent(..) => script.renders.pop_front(),
+            SlotCall::Render(..) | SlotCall::Immediate(..) => script.renders.pop_front(),
             SlotCall::Textures(_) => script.texture_answers.pop_front(),
             SlotCall::Resize(..) => script.resizes.pop_front(),
             SlotCall::Restore(_) => script.restores.pop_front(),
@@ -441,7 +451,7 @@ impl ScriptedSlots {
 
     /// Succeed, fail or panic as the next scripted answer of `call`'s kind
     /// says.
-    fn succeed(&self, call: SlotCall, what: &str) -> EngineResult<()> {
+    fn succeed(&self, call: SlotCall, what: &str) -> Result<()> {
         match self.answer(call) {
             None | Some(ScriptedAnswer::Answer(_)) => Ok(()),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
@@ -451,12 +461,7 @@ impl ScriptedSlots {
 }
 
 impl RasterBackend for ScriptedSlots {
-    fn attach(
-        &mut self,
-        slot: SlotId,
-        target: SlotTarget,
-        _config: SlotConfig,
-    ) -> EngineResult<()> {
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, _config: SlotConfig) -> Result<()> {
         let attached = match target {
             SlotTarget::Window(_) => AttachedTarget::Window,
             SlotTarget::Offscreen { size, format } => AttachedTarget::Offscreen(size, format),
@@ -465,7 +470,7 @@ impl RasterBackend for ScriptedSlots {
         self.succeed(SlotCall::Attach(slot, attached), "attach")
     }
 
-    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> EngineResult<()> {
+    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
         let hold = self.script.lock().resize_hold.take();
         wait_out(hold);
         self.succeed(SlotCall::Resize(slot, size), "resize")
@@ -475,13 +480,13 @@ impl RasterBackend for ScriptedSlots {
         let _none = self.answer(SlotCall::Release(slot));
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> EngineResult<()> {
+    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()> {
         let answer = self.succeed(SlotCall::Restore(slot), "restore");
         drop(surface);
         answer
     }
 
-    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> EngineResult<()> {
+    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
         let _none = self.answer(SlotCall::DisplayColor(slot, color));
         Ok(())
     }
@@ -490,7 +495,7 @@ impl RasterBackend for ScriptedSlots {
         let _none = self.answer(SlotCall::Latency(slot, latency));
     }
 
-    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> EngineResult<()> {
+    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         let applied = AppliedTextures {
             slot,
             frames: updates.frames.iter().map(|(id, _)| *id).collect(),
@@ -524,7 +529,7 @@ impl RasterBackend for ScriptedSlots {
         frame: flui_foundation::FrameStamp,
         _scene: &Scene,
         damage: DamageRegion,
-    ) -> EngineResult<PresentDisposition> {
+    ) -> Result<PresentOutcome> {
         let hold = self.script.lock().render_hold.take();
         wait_out(hold);
         {
@@ -535,32 +540,32 @@ impl RasterBackend for ScriptedSlots {
             }
             if script.device_lost {
                 script.calls.push(SlotCall::Render(slot, damage));
-                return Err(EngineError::DeviceLost);
+                return Err(Error::DeviceLost);
             }
         }
         match self.answer(SlotCall::Render(slot, damage)) {
-            None => Ok(PresentDisposition::Presented),
+            None => Ok(PresentOutcome::Presented),
             Some(ScriptedAnswer::Answer(disposition)) => Ok(disposition),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
             Some(ScriptedAnswer::Panic) => panic!("scripted render panic"),
         }
     }
 
-    fn render_lent(
+    fn render_immediate(
         &mut self,
         slot: SlotId,
         _scene: &Scene,
-        reset_fonts: bool,
-    ) -> EngineResult<PresentDisposition> {
+        font_reset: FontReset,
+    ) -> Result<PresentOutcome> {
         if self.script.lock().device_lost {
             self.script
                 .lock()
                 .calls
-                .push(SlotCall::Lent(slot, reset_fonts));
-            return Err(EngineError::DeviceLost);
+                .push(SlotCall::Immediate(slot, font_reset));
+            return Err(Error::DeviceLost);
         }
-        match self.answer(SlotCall::Lent(slot, reset_fonts)) {
-            None => Ok(PresentDisposition::Presented),
+        match self.answer(SlotCall::Immediate(slot, font_reset)) {
+            None => Ok(PresentOutcome::Presented),
             Some(ScriptedAnswer::Answer(disposition)) => Ok(disposition),
             Some(ScriptedAnswer::Fail(error)) => Err(error),
             Some(ScriptedAnswer::Panic) => panic!("scripted lent render panic"),
@@ -596,15 +601,11 @@ impl RasterBackend for ScriptedSlots {
         }
     }
 
-    fn device_lost(&self) -> bool {
+    fn is_device_lost(&self) -> bool {
         self.script.lock().device_lost
     }
 
-    fn request_device(
-        &mut self,
-        ticket: DeviceTicket,
-        answered: DeviceAnswered,
-    ) -> EngineResult<()> {
+    fn request_device(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
         let mut script = self.script.lock();
         // A request under an earlier ticket is dropped, as a context drops
         // its worker's.
@@ -620,8 +621,8 @@ impl RasterBackend for ScriptedSlots {
 
     fn install_requested_device(
         &mut self,
-        ticket: DeviceTicket,
-    ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
+        ticket: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>> {
         {
             let mut script = self.script.lock();
             if script.held_requests.iter().any(|(held, _)| *held == ticket) {
@@ -632,7 +633,7 @@ impl RasterBackend for ScriptedSlots {
             script.held_requests.clear();
             script.answered_requests.clear();
             if !answered {
-                return Some(Err(EngineError::GpuUnavailable));
+                return Some(Err(Error::GpuUnavailable));
             }
         }
         let takes = self.script.lock().rebuild_takes.clone();
@@ -654,7 +655,7 @@ impl RasterBackend for ScriptedSlots {
         })
     }
 
-    fn adopt_device(&mut self, device: crate::ProbedDevice) -> Vec<(SlotId, EngineError)> {
+    fn adopt_device(&mut self, device: crate::ProbedDevice) -> Vec<(SlotId, Error)> {
         drop(device);
         // A scripted panic unwinds before the device is in place: the
         // adoption the owner's retry must answer leaves the device lost.
@@ -666,7 +667,7 @@ impl RasterBackend for ScriptedSlots {
         std::mem::take(&mut script.rebuild_refusals)
     }
 
-    fn requests_devices(&self) -> bool {
+    fn can_request_devices(&self) -> bool {
         !self.script.lock().no_device_requests
     }
 
@@ -706,7 +707,7 @@ pub fn noop_surface_factory(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn noop_probe(
     display: std::sync::Arc<dyn flui_platform::DisplayConnection>,
-) -> crate::GpuProbe {
+) -> crate::ProbeOutput {
     let instance = noop_instance(&display);
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -714,7 +715,7 @@ pub fn noop_probe(
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("the no-op backend gives a device");
-    crate::GpuProbe {
+    crate::ProbeOutput {
         factory: crate::SurfaceFactory::new(instance.clone(), display),
         device: crate::ProbedDevice {
             instance,

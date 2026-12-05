@@ -1,4 +1,4 @@
-//! Device-scoped pipeline collection for `WgpuPainter`.
+//! Device-scoped pipeline collection for `FramePainter`.
 //!
 //! [`crate::pipelines::set::PipelineSet`] is the single owner of the named
 //! instanced and shadow `wgpu::RenderPipeline`s, plus the two on-demand caches
@@ -78,7 +78,7 @@ pub(crate) fn gradient_stop_rows(stops_bytes: usize, max_rows: u32) -> Option<u3
         .filter(|rows| *rows <= max_rows)
 }
 
-/// Device-scoped collection of all `wgpu::RenderPipeline`s used by [`crate::painter::WgpuPainter`].
+/// Device-scoped collection of all `wgpu::RenderPipeline`s used by [`crate::painter::FramePainter`].
 ///
 /// Construction: [`PipelineSet::new`] is format-parametric so a single call
 /// serves both windowed and offscreen painter paths.

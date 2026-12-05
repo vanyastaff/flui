@@ -1055,7 +1055,7 @@ mod tests {
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     fn real_gpu_completion_releases_charge() {
         let (device, queue) =
-            crate::test_support::test_device_and_queue("Prepared quota retirement");
+            crate::tests::support::test_device_and_queue("Prepared quota retirement");
         let cost = PreparedCost {
             gpu_bytes: 8,
             cpu_bytes: 0,

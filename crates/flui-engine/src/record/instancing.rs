@@ -153,7 +153,7 @@ impl RectInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RectInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -266,7 +266,7 @@ impl CircleInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<CircleInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -387,7 +387,7 @@ impl ArcInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ArcInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -608,7 +608,7 @@ impl TextureInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TextureInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -716,7 +716,7 @@ impl GlyphInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<GlyphInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -834,7 +834,7 @@ impl LinearGradientInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<LinearGradientInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -867,7 +867,7 @@ impl RadialGradientInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RadialGradientInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -903,7 +903,7 @@ impl SweepGradientInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<SweepGradientInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -939,7 +939,7 @@ impl ShadowInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ShadowInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }

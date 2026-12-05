@@ -3,7 +3,7 @@
 
 use flui_foundation::{GenId, Marker, generation::GenSlots};
 
-use crate::error::{EngineError, EngineResult};
+use crate::error::{Error, Result};
 
 /// The slot domain of [`SlotId`].
 #[derive(Debug)]
@@ -38,15 +38,15 @@ impl SlotMint {
     /// A new id: a released index at its next generation, else a fresh index.
     ///
     /// # Errors
-    /// [`EngineError::SlotIdentityExhausted`] when no index is left.
-    pub(crate) fn mint(&mut self) -> EngineResult<SlotId> {
+    /// [`Error::SlotIdentityExhausted`] when no index is left.
+    pub(crate) fn mint(&mut self) -> Result<SlotId> {
         if let Some(index) = self.free.pop() {
             let generation = self.generations.mint_recycled(index);
             self.issued[index as usize] = true;
             return Ok(SlotId::new_gen(index, generation));
         }
         let index = u32::try_from(self.generations.slot_count())
-            .map_err(|_overflow| EngineError::SlotIdentityExhausted)?;
+            .map_err(|_overflow| Error::SlotIdentityExhausted)?;
         let generation = self.generations.mint_fresh();
         self.issued.push(true);
         Ok(SlotId::new_gen(index, generation))

@@ -837,7 +837,12 @@ impl ScenePlugin {
         let (width, height) = raster.size;
         let rendered = reload.lend("scene_frame", |hook| {
             let mut render = |scene: &flui_layer::Scene, reset_fonts: bool| {
-                raster.render_lent(scene, reset_fonts)
+                let font_reset = if reset_fonts {
+                    flui_engine::FontReset::Reset
+                } else {
+                    flui_engine::FontReset::Keep
+                };
+                raster.render_lent(scene, font_reset)
             };
             // SAFETY: `render` lends the scene to the raster executor's
             // `render_lent`, which traverses it synchronously and keeps no

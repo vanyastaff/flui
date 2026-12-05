@@ -257,7 +257,7 @@ impl GradientPipelines {
         self.isolation_cache.insert(kind, pipeline);
     }
 
-    pub(crate) fn get_isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
+    pub(crate) fn isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
         self.isolation_cache
             .get(&kind)
             .expect("BUG: gradient isolation pipeline ensured before replay")

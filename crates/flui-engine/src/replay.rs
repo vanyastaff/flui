@@ -1,0 +1,705 @@
+//! Segment-flush, dispatch-loop, and GPU-plumbing component for `FramePainter`.
+//!
+//! `GpuReplay` owns the five static GPU plumbing fields shared by every flush
+//! method, the per-frame texture-instance scratch batch, all six segment
+//! flushers that submit recorded `DrawSegment` IR to the GPU, the top-level
+//! `submit` dispatch loop, and opacity-layer recursion. Record and replay
+//! ownership stay separate: the IR crosses between them and nothing else.
+//!
+//! ## Recorded order invariant
+//!
+//! Each sealed segment replays its typed ranges in insertion order. Contiguous
+//! geometry runs share a render pass; textures and destination reads remain barriers.
+//! Uploading arenas once does not regroup or reorder their recorded ranges.
+//!
+//! ## Viewport bind-group layout
+//!
+//! `viewport_bind_group` is created in `GpuReplay::new` against
+//! `pipelines.viewport_bind_group_layout()`, the layout every pipeline of
+//! that `PipelineSet` was built against. A bind group binds under any
+//! pipeline whose layout at its index is group-equivalent (the same entries),
+//! so it also binds under the sets the painter builds for other target
+//! formats; a layout with other entries is a validation error. See the
+//! `pipelines/set.rs` module doc.
+//!
+//! ## No `Matrix4` in this module
+//!
+//! This module is `Matrix4`-free (same rule as
+//! `record/batches/`).  Transforms live in `GpuStateStack` (glam internally) and cross
+//! the record/replay boundary as baked float arrays in the `DrawSegment` IR.
+
+use std::sync::Arc;
+
+use wgpu::util::DeviceExt;
+
+use crate::error::Result;
+
+use crate::{
+    frame::render_target::RenderTarget,
+    layers::offscreen::apply_image_filter_passes,
+    pipelines::set::PipelineSet,
+    record::command_ir::{DrawItem, DrawSegment},
+    record::instancing::{InstanceBatch, TextureInstance},
+    resources::GpuResources,
+    resources::glyph_atlas::TextAtlas,
+};
+
+struct CapturedExternalBinding {
+    // Strong identity prevents allocation-pointer ABA while the cache lives.
+    _lease: crate::resources::external_textures::ExternalAllocationLease,
+    binding: wgpu::BindGroup,
+    charge: Arc<crate::device::domain::PreparedPermit>,
+    last_enrolled_epoch: Option<u64>,
+}
+
+struct UnclippedBinding {
+    size: (u32, u32),
+    origin: (i64, i64),
+    binding: wgpu::BindGroup,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct ClipBindingKey {
+    // Strong clip identity prevents allocation-pointer ABA during replay.
+    clip: crate::record::clip_chain::ClipChain,
+    mapping: [u64; 6],
+    attachment_size: (u32, u32),
+    uniform_size: (u32, u32),
+    origin: (i64, i64),
+}
+
+/// Owns the five GPU plumbing fields, the per-frame texture-instance scratch
+/// batch, all segment-flush methods, the top-level `submit` dispatch loop,
+/// and opacity-layer recursion.
+///
+/// Created once per `FramePainter` via `GpuReplay::new` and stored as the
+/// `replay` field.  The painter retains `device`, `queue`, `pipelines`,
+/// `resources`, `surface_format`, and `size`; those are passed as borrowed
+/// parameters so that `&mut GpuReplay` and the painter's own fields can
+/// coexist in the same call without an `&mut self` on the painter.
+// `wgpu::Device` / `wgpu::Queue` / `wgpu::Buffer` / `wgpu::BindGroup` /
+// `wgpu::Sampler` are opaque GPU handles with no useful `Debug` impl.
+pub(super) struct GpuReplay {
+    // ── Static GPU plumbing moved from FramePainter ───────────────────────────
+    /// Viewport uniform buffer (updated on resize, read by all instanced
+    /// and gradient pipelines as group 0 binding 0).
+
+    /// Viewport bind group (group 0 for all instanced / gradient / shadow
+    /// pipelines).
+    ///
+    /// Created against `PipelineSet::viewport_bind_group_layout`, so it binds
+    /// under every pipeline whose group 0 layout has the same entries.
+    pub(super) uniform_size: (u32, u32),
+    /// Signed root-space pixel corresponding to attachment pixel (0, 0).
+    pub(super) attachment_origin: (i64, i64),
+    pub(super) filter_attachment_depth: usize,
+    pub(super) viewport_bind_group: wgpu::BindGroup,
+    dummy_mask_view: wgpu::TextureView,
+    // Reused across frames when `(uniform_size, attachment_origin)` matches;
+    // cache hits allocate zero GPU bytes and zero GPU objects.
+    unclipped_binding: Option<UnclippedBinding>,
+    /// Lazily-created static bind group for segments with a clip mask but no
+    /// SDF clip entries (`clip_table[0] = GpuClipEntry::NONE`).
+    identity_clip_table_bind_group: Option<wgpu::BindGroup>,
+    /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
+    /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
+    gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
+    gradient_stop_cursor: usize,
+    gradient_stop_scratch: Vec<u8>,
+    /// Cached `Depth32Float` attachment for Painter's-Order Early-Z passes
+    /// (`StoreOp::Discard` keeps it tile-local on TBDR GPUs).
+    pub(super) depth_texture: Option<((u32, u32), wgpu::Texture, wgpu::TextureView)>,
+    /// Reusable scratch buffers for Painter's-Order Z-Buffer compact instances.
+    pub(super) z_opaque_rects: Vec<crate::record::instancing::CompactOpaqueRectInstance>,
+    pub(super) z_rounded_rects: Vec<crate::record::instancing::CompactRoundedRectInstance>,
+    pub(super) z_circles: Vec<crate::record::instancing::CompactCircleInstance>,
+    pub(super) z_glyphs: Vec<crate::record::instancing::CompactGlyphInstance>,
+    pub(super) z_linear_gradients: Vec<crate::record::effects::LinearGradientInstance>,
+    // Every cached mask is produced earlier in the same submit encoder. One
+    // clip can hold masks over different crops; a request reuses any whose
+    // crop contains its own.
+    clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
+    /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
+    /// so no subsequent clip mask in the same frame can overwrite them.
+    frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
+    clip_mask_pipeline: Option<crate::replay::clip_mask::ClipMaskPipeline>,
+
+    /// Shared unit-quad vertex buffer (0,0 to 1,1) reused by all instanced
+    /// pipelines.
+    unit_quad_buffer: wgpu::Buffer,
+
+    /// Shared unit-quad index buffer (two triangles: 0,1,2 and 0,2,3).
+    unit_quad_index_buffer: wgpu::Buffer,
+
+    /// Default texture sampler (linear filtering, clamp-to-edge).
+    ///
+    /// `pub(super)` so the sibling `ssaa` module's `impl GpuReplay` block can
+    /// reuse this sampler for the box-downsample bind group without adding a
+    /// second sampler field.  The `wgpu` module boundary is `super` here.
+    pub(super) default_sampler: wgpu::Sampler,
+    nearest_sampler: wgpu::Sampler,
+    external_linear_sampler: wgpu::Sampler,
+    // Frame-local strong leases prevent pointer reuse while bindings are cached.
+    external_bindings: rustc_hash::FxHashMap<
+        (usize, crate::resources::external_textures::ExternalSampling),
+        CapturedExternalBinding,
+    >,
+
+    // ── Per-frame texture-instance scratch batch ─────────────────────────────
+    /// Per-frame scratch batch for texture instances.
+    ///
+    /// Allocated once at construction time (1 024-instance capacity) and
+    /// cleared after each flush.  Accumulate with `.texture_batch.add(instance)`;
+    /// submit with one of the `flush_texture_batch*` methods.
+    pub(super) texture_batch: InstanceBatch<TextureInstance>,
+
+    /// The glyph atlas' bind group for the submit in progress, taken at
+    /// the top of [`Self::submit`] so every `flush_segment` — including
+    /// the ones an offscreen or SSAA path reaches — samples the same pages.
+    pub(super) glyph_bind_group: Option<wgpu::BindGroup>,
+}
+
+// `submit` and all flush methods accept `device`, `queue`, `pipelines`,
+// `resources`, and `viewport_size` as borrowed parameters because those live
+// on `FramePainter`.  The painter retains `size` for record-side methods that
+// also need it; passing it explicitly keeps the borrow-seam clean.
+//
+// `cast_possible_truncation`, `cast_sign_loss`, and `cast_possible_wrap` are
+// suppressed for the same reason as in `painter.rs`: GPU rendering converts
+// between numeric types (pixel coords, buffer indices, instance counts)
+// intentionally.
+impl GpuReplay {
+    /// Construct a new [`GpuReplay`] with all five GPU plumbing fields initialised.
+    ///
+    /// `pipelines` must already be constructed (it owns the
+    /// `viewport_bind_group_layout`); the bind group created here is built
+    /// against that layout and binds under every set whose layout has its
+    /// entries.
+    ///
+    /// Mirrors the viewport-buffer / bind-group / unit-quad / sampler
+    /// construction a painter built over a shared device needs.
+    pub(super) fn new(
+        device: &wgpu::Device,
+        pipelines: &PipelineSet,
+        initial_width: u32,
+        initial_height: u32,
+    ) -> Self {
+        // ── Viewport uniform buffer ───────────────────────────────────────────
+        // [width, height, padding, padding] — matches the shader uniform layout.
+        let viewport_data = [
+            initial_width as f32,
+            initial_height as f32,
+            0.0_f32,
+            0.0_f32,
+        ];
+        let viewport_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Viewport Uniform Buffer"),
+            contents: bytemuck::cast_slice(&viewport_data),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        // ── Viewport bind group ───────────────────────────────────────────────
+        // Must be built against the layout from `PipelineSet` — see module doc.
+        let dummy_mask_view = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("Disabled clip placeholder"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let disabled_clip = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Disabled clip consumer"),
+            contents: bytemuck::cast_slice(&[0_i32; 4]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let viewport_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Viewport Bind Group"),
+            layout: pipelines.viewport_bind_group_layout(),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: viewport_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&dummy_mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: disabled_clip.as_entire_binding(),
+                },
+            ],
+        });
+
+        // ── Shared unit quad geometry ─────────────────────────────────────────
+        #[rustfmt::skip]
+        let unit_quad_vertices: &[f32] = &[
+            0.0, 0.0,  // Top-left
+            1.0, 0.0,  // Top-right
+            1.0, 1.0,  // Bottom-right
+            0.0, 1.0,  // Bottom-left
+        ];
+        let unit_quad_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Unit Quad Vertex Buffer"),
+            contents: bytemuck::cast_slice(unit_quad_vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let unit_quad_indices: &[u16] = &[
+            0, 1, 2, // Triangle 1
+            0, 2, 3, // Triangle 2
+        ];
+        let unit_quad_index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Unit Quad Index Buffer"),
+            contents: bytemuck::cast_slice(unit_quad_indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+
+        // ── Default texture sampler ───────────────────────────────────────────
+        let default_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Default Texture Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 100.0,
+            compare: None,
+            anisotropy_clamp: 1,
+            border_color: None,
+        });
+
+        Self {
+            viewport_bind_group,
+            dummy_mask_view,
+            unclipped_binding: None,
+            identity_clip_table_bind_group: None,
+            gradient_stop_pool: Vec::new(),
+            gradient_stop_cursor: 0,
+            gradient_stop_scratch: Vec::new(),
+            depth_texture: None,
+            z_opaque_rects: Vec::new(),
+            z_rounded_rects: Vec::new(),
+            z_circles: Vec::new(),
+            z_glyphs: Vec::new(),
+            z_linear_gradients: Vec::new(),
+            clip_bindings: rustc_hash::FxHashMap::default(),
+            frame_clip_masks: Vec::new(),
+            clip_mask_pipeline: None,
+            uniform_size: (initial_width, initial_height),
+            attachment_origin: (0, 0),
+            filter_attachment_depth: 0,
+            unit_quad_buffer,
+            unit_quad_index_buffer,
+            default_sampler,
+            nearest_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("Nearest Sampler"),
+                mag_filter: wgpu::FilterMode::Nearest,
+                min_filter: wgpu::FilterMode::Nearest,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                lod_max_clamp: 0.0,
+                ..Default::default()
+            }),
+            external_linear_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                label: Some("External Linear Mip-zero Sampler"),
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+                lod_max_clamp: 0.0,
+                ..Default::default()
+            }),
+            external_bindings: rustc_hash::FxHashMap::default(),
+            texture_batch: InstanceBatch::new(1024),
+            glyph_bind_group: None,
+        }
+    }
+
+    pub(super) fn finish_external_frame(&mut self) {
+        const MAX_RETAINED_GRADIENT_STOPS: usize = 16;
+        self.external_bindings.clear();
+        self.clip_bindings.clear();
+        self.frame_clip_masks.clear();
+        self.gradient_stop_cursor = 0;
+        if self.gradient_stop_pool.len() > MAX_RETAINED_GRADIENT_STOPS {
+            self.gradient_stop_pool
+                .truncate(MAX_RETAINED_GRADIENT_STOPS);
+        }
+    }
+
+    /// Update CPU target state; bindings already encoded remain immutable.
+    pub(super) fn update_viewport(&mut self, width: u32, height: u32) {
+        self.uniform_size = (width, height);
+        self.attachment_origin = (0, 0);
+        self.filter_attachment_depth = 0;
+    }
+
+    /// Extra destination-read storage inside a foreground attachment is admitted
+    /// with the same completion-owned permits as its source and filter passes.
+    pub(crate) fn admit_filter_composite(
+        &self,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+        resources: &mut GpuResources,
+    ) -> Result<()> {
+        if self.filter_attachment_depth == 0 {
+            return Ok(());
+        }
+        resources.admit_foreground_target(size, format, 1)?;
+        resources.reserve_prepared(crate::device::domain::PreparedCost {
+            gpu_bytes: 128,
+            cpu_bytes: 128,
+            objects: 6,
+        })
+    }
+
+    /// Freeze group zero before any kind of composite, including offscreen-only work.
+    pub(super) fn prepare_viewport_binding(
+        &mut self,
+        device: &Arc<wgpu::Device>,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+    ) -> Result<()> {
+        self.viewport_bind_group = self.prepare_unclipped_binding(device, pipelines, resources)?;
+        Ok(())
+    }
+
+    // =========================================================================
+    // Top-level dispatch loop
+    // =========================================================================
+
+    /// Consume the drained draw-item list and submit all recorded GPU work to
+    /// the encoder.
+    ///
+    /// ## Dispatch order — load-bearing
+    ///
+    /// Items are processed in the order they were drained from `draw_order`:
+    ///
+    /// - `DrawItem::Segment`          → `flush_segment` (recorded range order)
+    /// - `DrawItem::Backdrop`         → ordered attachment read and filter
+    /// - `DrawItem::OpacityLayer`     → `flush_opacity_layer` (recursive)
+    ///
+    /// Text is a batch of its segment (`glyph_batch`), so it renders wherever
+    /// the segment does — in draw order, into a layer's offscreen, inside an
+    /// advanced-shape or SSAA tile — with no separate pass.
+    ///
+    /// ## R2 — `texture_batch` drain invariant
+    ///
+    /// `texture_batch` is a single scratch buffer shared across the dispatch
+    /// loop and all `flush_opacity_layer` recursion.  Every `flush_texture_batch*`
+    /// call drains and clears it before returning, so depth-N+1 content cannot
+    /// leak into depth-N.  `&mut self` serializes the recursion.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
+    )]
+    #[expect(
+        clippy::vec_box,
+        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
+    )]
+    pub(super) fn submit(
+        &mut self,
+        items: &mut Vec<DrawItem>,
+        recycled_segments: &mut Vec<Box<crate::record::command_ir::DrawSegment>>,
+        viewport_size: (u32, u32),
+        surface_format: wgpu::TextureFormat,
+        device: &Arc<wgpu::Device>,
+        queue: &Arc<wgpu::Queue>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        glyphs: &TextAtlas,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        self.clip_bindings.clear();
+        self.prepare_viewport_binding(device, pipelines, resources)?;
+        // Recording is complete, so the atlas' pages are final for this
+        // submit; every segment flushed below binds them.
+        self.glyph_bind_group = Some(glyphs.bind_group().clone());
+        // Grouped backdrops share captures within this attachment only.
+        let mut snapshots = crate::painter::BackdropSnapshots::default();
+        // Item insertion order determines compositing order, independently of match arm order.
+        for item in items.drain(..) {
+            match item {
+                DrawItem::Backdrop(op) => self.replay_backdrop(
+                    op,
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                    target,
+                    &mut snapshots,
+                )?,
+                DrawItem::Segment(seg) => {
+                    self.flush_segment(
+                        &seg,
+                        viewport_size,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                        wgpu::LoadOp::Load,
+                    )?;
+                    if recycled_segments.len() < 4 {
+                        let mut boxed = seg.into_boxed();
+                        // Release external-image leases immediately after submission
+                        // rather than holding them while the segment sits parked.
+                        boxed.external_images.clear();
+                        recycled_segments.push(boxed);
+                    }
+                }
+                DrawItem::OpacityLayer(layer) => {
+                    self.flush_opacity_layer(
+                        layer,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                    )?;
+                }
+                // ── Advanced (dst-read) shape ──────────────────────────────
+                //
+                // Z-correctness: all prior draw_order items have been flushed to
+                // `target.view` earlier in this loop before this arm executes, so
+                // the backdrop copy in `flush_advanced_layer` reads the correct
+                // content-so-far from the surface.
+                //
+                // AA note: tessellated shapes run at sample_count=1 with no SDF
+                // anti-aliasing — edges are aliased, as documented on
+                // `AdvancedShapeOp`.
+                //
+                // Damage-straddle hazard: `flush_advanced_layer` issues its render
+                // pass with `LoadOp::Load` and NO scissor, writing the blend result
+                // to the full `op.device_bounds` on the surface.  If a partial
+                // damage scissor was applied at record time, the foreground texture
+                // is transparent OUTSIDE the scissor; the blend pass then computes
+                // `blend(transparent_fg, stale_backdrop)` there, potentially
+                // preserving prior-frame stale pixels in the out-of-damage slice.
+                //
+                // Self-healing: the frame protocol detects straddling advanced shapes
+                // after `render_layer_recursive` and sets
+                // `FrameProtocol::force_full_next_frame`, so the NEXT frame repaints the
+                // full `device_bounds` without scissor restriction. A partial
+                // frame renders into the retained target, so the backdrop
+                // outside the damage is the correct previous frame and the
+                // stale slice lasts one frame; a this-frame re-record or a
+                // precomputed Scene bit is the upgrade if that ever shows.
+                DrawItem::AdvancedShape(op) => {
+                    if let Some(surface_texture) = target.texture {
+                        self.flush_advanced_shape(
+                            &op,
+                            surface_texture,
+                            target.view,
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                        )?;
+                        tracing::trace!(
+                            mode = ?op.mode,
+                            bounds = ?op.device_bounds,
+                            "GpuReplay: advanced shape blended onto surface"
+                        );
+                    } else {
+                        // A `view_only` target has no sampleable backdrop; advanced
+                        // modes degrade to SrcOver here (warn once).  Production
+                        // producers pass a sampleable target — surface-with-COPY_SRC,
+                        // the COPY_SRC-less intermediate, or a pooled offscreen — so
+                        // this is only reached by genuinely view-only callers
+                        // (benches/headless/ShaderMask-style child rendering).
+                        tracing::warn!(
+                            mode = ?op.mode,
+                            "Advanced shape blend reached a view_only target; \
+                             falling back to SrcOver (caller must pass sampleable target)"
+                        );
+                        self.flush_segment(
+                            &op.segment,
+                            viewport_size,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                            target,
+                            wgpu::LoadOp::Load,
+                        )?;
+                    }
+                }
+                // ── SSAA-supersampled path, every blend mode ──
+                //
+                // Z-correctness: all prior draw_order items have been flushed
+                // before this arm executes (loop order), so the SSAA tile
+                // composites on top of prior content — correct stacking for all
+                // blend modes.
+                //
+                // Surface stays sample_count=1; the 2× texture is a normal texture.
+                //
+                // Advanced-blend composite: `target.texture` is the sampleable
+                // surface required by flush_advanced_layer for the backdrop copy.
+                // View-only targets pass `None` → advanced falls back to SrcOver
+                // (same fallback as AdvancedShape; warns once in that case).
+                DrawItem::SsaaPath(mut op) => {
+                    self.render_ssaa_path(
+                        &mut op,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target.view,
+                        target.texture,
+                    )?;
+                    tracing::trace!(
+                        mode = ?op.blend,
+                        bounds = ?op.device_bounds,
+                        "GpuReplay: SSAA path tile composited"
+                    );
+                }
+                // ── Bounds-growing image filter ─────────────────────────────
+                //
+                // Z-correctness: z-order is set by each item's position in
+                // `draw_order` and the `for item in items` replay loop — NOT by
+                // match-arm textual position (the match is pure dispatch). When this
+                // arm runs, every earlier draw-order item is already flushed to
+                // `target.view`, so the filter result composites on top
+                // (R1 z-order invariant; see `flush_segment`).
+                //
+                // Pool discipline: content_tex and filtered_tex are acquired at
+                // replay time, never held in the IR. Both drop at arm end, returning
+                // to the pool. A growing pass holds source/H/V concurrently;
+                // chain length does not increase that per-operation peak.
+                DrawItem::Filter(mut op) => {
+                    // 1. Render the isolated input segment to a grown-bounds offscreen,
+                    //    sized to fb_dim instead of the full viewport.
+                    //    Immutable bindings map root-space geometry into the signed
+                    //    attachment domain for flat and ordered nested content.
+                    let content_tex = self.render_filter_input(
+                        &mut op,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                    )?;
+
+                    // 2. Fold the pass chain over the grown-bounds intermediate.
+                    //    Identity returns content_tex unchanged.
+                    //    Blur/Morph: each sub-pass acquires a fb_dim texture and uses
+                    //    fb-local UV for the content_rect decal.
+                    let filtered_tex = apply_image_filter_passes(
+                        &op.passes,
+                        content_tex,
+                        op.input_support,
+                        op.fb_origin,
+                        op.fb_dim,
+                        surface_format,
+                        pipelines,
+                        resources,
+                        device,
+                        encoder,
+                    )?;
+
+                    // Restrict the final composite, independently of the wider
+                    // input/intermediate working frame. Integer texel-grid UVs
+                    // preserve a 1:1 sample at fractional source boundaries.
+                    let dst_rect = op.output_support;
+                    let uv = [
+                        ((dst_rect.left() - op.fb_origin.0 as f64) / f64::from(op.fb_dim.0)) as f32,
+                        ((dst_rect.top() - op.fb_origin.1 as f64) / f64::from(op.fb_dim.1)) as f32,
+                        ((dst_rect.right() - op.fb_origin.0 as f64) / f64::from(op.fb_dim.0))
+                            as f32,
+                        ((dst_rect.bottom() - op.fb_origin.1 as f64) / f64::from(op.fb_dim.1))
+                            as f32,
+                    ];
+                    self.composite_group_texture(
+                        filtered_tex,
+                        dst_rect,
+                        uv,
+                        wgpu::FilterMode::Nearest,
+                        1.0,
+                        [1.0; 3],
+                        flui_painting::paint::BlendMode::SrcOver,
+                        op.composite_clip.as_ref(),
+                        &op.input,
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                        target,
+                        None,
+                    )?;
+                    tracing::trace!(
+                        source_support = ?op.source_support,
+                        input_support = ?op.input_support,
+                        required_input_bounds = ?op.required_input_bounds,
+                        fb_origin = ?op.fb_origin,
+                        fb_dim = ?op.fb_dim,
+                        pass_count = op.passes.len(),
+                        "GpuReplay: image filter composited"
+                    );
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Re-integrate offscreen draw content back into the parent draw order.
+    ///
+    /// Fallback path used when full offscreen render-to-texture compositing is
+    /// not needed (opacity ≈ 1.0, white tint).  Appends the offscreen segments
+    /// and draw items into the provided target collections.
+    ///
+    /// When `_opacity` < 1.0 this produces incorrect results for overlapping
+    /// children (each child gets independent alpha instead of the group being
+    /// composited as a unit), but it preserves existing behavior until the full
+    /// offscreen path is wired for all cases.
+    pub(super) fn reintegrate_offscreen_content(
+        offscreen_segment: Box<DrawSegment>,
+        offscreen_order: Vec<DrawItem>,
+        _opacity: f32,
+        draw_order: &mut Vec<DrawItem>,
+    ) {
+        for item in offscreen_order {
+            draw_order.push(item);
+        }
+        if !offscreen_segment.is_empty() {
+            draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
+        }
+    }
+}
+
+mod clip;
+pub(crate) mod clip_mask;
+mod composite;
+mod flush;
+pub(crate) mod portable_coverage;
+pub(crate) mod ssaa;

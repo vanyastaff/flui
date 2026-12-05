@@ -8,7 +8,7 @@ use flui_painting::{Canvas, paint::Paint, styling::Color};
 #[test]
 fn commands_under_one_entry_reuse_the_installed_transform_by_address() {
     let (device, queue) = test_device_and_queue();
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         wgpu::TextureFormat::Rgba8Unorm,
@@ -25,7 +25,7 @@ fn commands_under_one_entry_reuse_the_installed_transform_by_address() {
     let list = canvas.finish();
 
     let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(&mut painter);
-    crate::layers::dispatch::dispatch_commands(&list, &mut dispatcher);
+    crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     // The second and third rectangles name the first one's entry; the fourth
     // names another entry and is compared by value once.
     assert_eq!(dispatcher.value_comparisons(), 1);

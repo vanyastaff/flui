@@ -5,17 +5,6 @@
         reason = "test code catches a panic to assert on it (ADR-0303 §5)"
     )
 )]
-// `missing_debug_implementations` is suppressed crate-wide for the public
-// types that hold `lyon`/atlas state or boxed closures with no `Debug`:
-// `GpuContext` (its painter, its device-loss wake) and, under `testing`, the
-// bench re-exports (`WgpuPainter`, `OffscreenRenderer`, `PathCache`). wgpu 30's
-// own handles (Device, Queue, Texture, Buffer, …) all derive `Debug`, so they
-// are not the reason. It is an `expect`, not an `allow`: if the last such
-// type gains `Debug`, the attribute must go with it.
-#![expect(
-    missing_debug_implementations,
-    reason = "`GpuContext` holds a painter with lyon and atlas state and a device-loss wake, a boxed closure, with no `Debug`"
-)]
 // No hand-written production `unsafe` in this crate but two: surfaces come from wgpu's safe
 // `create_surface` over an owned `WindowTarget` (ADR-0063), and every GPU
 // handle is a wgpu value type. The exceptions are the read of DXGI frame
@@ -87,7 +76,7 @@
 //! # Architecture
 //!
 //! Everything below [`Scene`](flui_layer::Scene) is this crate's internals
-//! (none of `LayerDispatcher`, `WgpuPainter` or `GpuReplay` is public),
+//! (none of `LayerDispatcher`, `FramePainter` or `GpuReplay` is public),
 //! reached through the entry point you picked above:
 //!
 //! ```text
@@ -100,7 +89,7 @@
 //! LayerDispatcher             routes each DrawCommand to the painter
 //!     │
 //!     ▼
-//! WgpuPainter                 record: batched Command IR
+//! FramePainter                 record: batched Command IR
 //!     │
 //!     ▼
 //! GpuReplay                   replay: Command IR → wgpu draw calls
@@ -147,15 +136,14 @@ compile_error!(
 /// version (device handoff, surface formats, `wgpu::Features` queries).
 pub use ::wgpu;
 
+mod blit;
 mod device;
 mod error;
 mod filters;
 mod frame;
 mod layers;
-mod offscreen;
 mod painter;
 mod pipelines;
-mod raster;
 mod raster_executor;
 mod record;
 mod replay;
@@ -164,52 +152,13 @@ mod shaders;
 mod surface;
 
 mod gpu_context;
-mod gpu_context_slots;
 mod headless;
-
-#[cfg(test)]
-mod superellipse;
 
 #[cfg(feature = "testing")]
 pub mod testing;
 
-#[cfg(all(test, feature = "testing"))]
-mod readback_dump;
-
 #[cfg(test)]
-mod test_support;
-
-#[cfg(test)]
-mod blend_oracle;
-
-#[cfg(test)]
-mod clip_layer_readback_tests;
-#[cfg(test)]
-mod coverage_blend_readback_tests;
-#[cfg(test)]
-mod damage_readback_tests;
-#[cfg(test)]
-mod gradient_blend_readback_tests;
-#[cfg(test)]
-mod layer_blend_tests;
-#[cfg(test)]
-#[path = "layer_effect_tests.rs"]
-mod layer_effect_readback_tests;
-#[cfg(test)]
-mod paragraph_readback_tests;
-#[cfg(test)]
-mod version_readback_tests;
-
-#[cfg(all(test, feature = "testing"))]
-mod aa_oracle_tests;
-#[cfg(all(test, feature = "testing"))]
-mod blur_filter_tests;
-#[cfg(all(test, feature = "testing"))]
-mod color_matrix_filter_tests;
-#[cfg(all(test, feature = "testing"))]
-mod compositing_readback_tests;
-#[cfg(all(test, feature = "testing"))]
-mod morphology_filter_tests;
+mod tests;
 
 // ============================================================================
 // RE-EXPORTS (convenience)
@@ -218,49 +167,51 @@ mod morphology_filter_tests;
 // Each public item has this one path; the modules that hold them are private.
 // `ExternalTextureError` is public as the payload of `EngineError::ExternalTexture`,
 // which a scene naming an unregistered texture returns.
-pub use error::{EngineError, EngineResult, ExternalTextureError, GeometryError, Recoverability};
-pub use raster::PresentDisposition;
+pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Result};
 // The raster executor and its commands (ADR-0305).
 // The threaded placement's handle (ADR-0305 §10); the web turns inline.
 #[cfg(not(target_arch = "wasm32"))]
 pub use raster_executor::ExecutorHandle;
 pub use raster_executor::{
-    DETACH_DEADLINE, DeviceAnswered, DeviceHealth, DeviceRetries, DeviceTicket, ExecutorFailure,
-    ExecutorHealth, LIFECYCLE_CAPACITY, PainterResets, RasterBackend, RasterCommand,
-    RasterExecutor, RasterPlacement, RasterSendError, RasterSender, RasterVerdict, SendReceipt,
-    SlotChange, SlotConfig, SlotDomain, SlotFailure, SlotId, SlotPhase, SlotRecord, SlotSettlement,
-    SlotSize, SlotSurface, SlotTarget, SlotVisibility, SurfaceHold, TurnOutcome,
+    DETACH_DEADLINE, DeviceHealth, DeviceRequestId, DeviceRetries, DeviceWaker, ExecutorFailure,
+    ExecutorHealth, FontReset, LIFECYCLE_CAPACITY, PainterResets, PresentOutcome, RasterBackend,
+    RasterCommand, RasterExecutor, RasterPlacement, RasterSendError, RasterSender, RasterVerdict,
+    SendReceipt, SlotChange, SlotConfig, SlotDomain, SlotFailure, SlotId, SlotPhase,
+    SlotSettlement, SlotSize, SlotStatus, SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
+    SurfaceState,
 };
 // Windowless capture (golden-image / screenshot tooling).
 pub use headless::HeadlessRenderer;
 // The one GPU context every slot renders through (ADR-0305 §1).
-pub use device::probe::{GpuProbe, ProbedDevice};
-pub use gpu_context::{GpuBootstrap, GpuContext};
+pub use device::probe::{ProbeOutput, ProbedDevice};
+pub use gpu_context::{BootstrappedGpu, GpuContext};
 pub use surface::factory::{SurfaceFactory, UnconfiguredSurface};
 // The swapchain latency a slot asks for, and the backend a context draws with.
 pub use device::backend::{BackendFailure, GpuBackend};
 pub use surface::color::SurfaceColor;
-pub use surface::latency::FrameLatency;
+pub use surface::pacing::FrameLatency;
 
-// The painter below the scene and its external-texture registry — re-exported
-// ONLY under the `testing` feature, for the engine's benches and its
-// warm-path allocation test, which drive draw calls directly. An application
-// draws through `flui_painting::Canvas` into a `flui_layer::Scene`.
-#[cfg(feature = "testing")]
-pub use painter::WgpuPainter;
-// The encoder the painter records a frame into, which tallies its GPU work.
-#[cfg(feature = "testing")]
-pub use frame::encoder::FrameEncoder;
-#[cfg(feature = "testing")]
-pub use resources::external_textures::{
-    ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
-    ExternalTextureEntry, ExternalTextureRegistry,
-};
-// Presentation blit helper — re-exported ONLY under the
-// `testing` feature for the retained-presentation blit benchmark.
-// Gated so benching does not widen the public surface.
-#[cfg(feature = "testing")]
-pub use offscreen::OffscreenRenderer;
-// The tessellation cache, for the `render_throughput` bench's warm-hit case.
-#[cfg(feature = "testing")]
-pub use record::path_cache::{PathCache, TessellationKey};
+/// Common entry points and protocol types for driving the GPU engine.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::prelude::*;
+///
+/// let config = SlotConfig::new()
+///     .with_visibility(SlotVisibility::Shown)
+///     .with_latency(FrameLatency::Balanced);
+/// assert!(config.visibility.is_shown());
+/// ```
+pub mod prelude {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::ExecutorHandle;
+    pub use crate::{
+        BootstrappedGpu, DeviceHealth, Error, ExecutorHealth, FontReset, FrameLatency, GpuBackend,
+        GpuContext, HeadlessRenderer, PresentOutcome, RasterBackend, RasterCommand, RasterExecutor,
+        RasterPlacement, RasterSendError, RasterSender, RasterVerdict, Recoverability, SendReceipt,
+        SlotChange, SlotConfig, SlotId, SlotPhase, SlotSettlement, SlotSize, SlotStatus,
+        SlotSurface, SlotTarget, SlotVisibility, StepOutcome, SurfaceColor, SurfaceFactory,
+        SurfaceState, UnconfiguredSurface,
+    };
+}

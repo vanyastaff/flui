@@ -3,7 +3,7 @@
 
 use crate::{
     device::domain::PreparedCost,
-    error::{EngineError, EngineResult, GeometryError},
+    error::{Error, GeometryError, Result},
     resources::{GpuResources, texture_pool::PooledTexture},
 };
 
@@ -364,8 +364,8 @@ pub(crate) struct ClipMaskPipeline {
     driver_cache: Option<wgpu::PipelineCache>,
 }
 
-fn limit(resource: &'static str, requested: usize, cap: usize) -> EngineError {
-    EngineError::PreparedResourceLimit {
+fn limit(resource: &'static str, requested: usize, cap: usize) -> Error {
+    Error::PreparedResourceLimit {
         resource,
         requested,
         limit: cap,
@@ -373,7 +373,7 @@ fn limit(resource: &'static str, requested: usize, cap: usize) -> EngineError {
 }
 
 /// Reject insufficient capabilities before creating the clip pipeline or buffers.
-pub(crate) fn validate_device_limits(device: &wgpu::Device) -> EngineResult<()> {
+pub(crate) fn validate_device_limits(device: &wgpu::Device) -> Result<()> {
     let limits = device.limits();
     if limits.max_uniform_buffers_per_shader_stage < 3 {
         return Err(limit(
@@ -410,7 +410,7 @@ pub(crate) fn work_units(
     nodes: usize,
     edges: usize,
     all_hard: bool,
-) -> EngineResult<usize> {
+) -> Result<usize> {
     (extent.0 as usize)
         .checked_mul(extent.1 as usize)
         .and_then(|area| area.checked_sub(interior))
@@ -431,7 +431,7 @@ pub(crate) fn work_units(
 pub(crate) fn membership_work(
     nodes: &[MaskNode],
     mapping: &MaskMapping,
-) -> EngineResult<(usize, Option<MaskInterior>)> {
+) -> Result<(usize, Option<MaskInterior>)> {
     // Ranges may share edges. Charge traversal, not just distinct storage.
     let edge_visits = nodes
         .iter()
@@ -561,7 +561,7 @@ impl ClipMaskPipeline {
         edges: &[MaskEdge],
         mut mapping: MaskMapping,
         admitted_work: usize,
-    ) -> EngineResult<PreparedClipMask> {
+    ) -> Result<PreparedClipMask> {
         validate_device_limits(device)?;
         if nodes.len() > 64 {
             return Err(limit("clip mask nodes", nodes.len(), 64));
@@ -571,7 +571,7 @@ impl ClipMaskPipeline {
         }
         let extent = (mapping.extent_counts[0], mapping.extent_counts[1]);
         if extent.0 == 0 || extent.1 == 0 {
-            return Err(EngineError::InvalidTargetSize {
+            return Err(Error::InvalidTargetSize {
                 width: extent.0,
                 height: extent.1,
             });

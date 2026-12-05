@@ -15,8 +15,8 @@ use super::{
 };
 
 use flui_engine::{
-    EngineError, RasterBackend, RasterCommand, RasterExecutor, RasterPlacement, RasterSendError,
-    SlotConfig, SlotFailure, SlotTarget, SlotVisibility,
+    Error as EngineError, RasterBackend, RasterCommand, RasterExecutor, RasterPlacement,
+    RasterSendError, SlotConfig, SlotFailure, SlotTarget, SlotVisibility,
 };
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
@@ -89,8 +89,8 @@ impl RasterHost {
         display: Option<DisplayColor>,
     ) -> Result<(), EngineError> {
         let slot_config = SlotConfig::new()
-            .color(config.surface_color, display)
-            .latency(config.frame_latency);
+            .with_color(config.surface_color, display)
+            .with_latency(config.frame_latency);
         self.attach_on(
             WindowHandles {
                 surface_target,
@@ -120,7 +120,7 @@ impl RasterHost {
     )]
     pub(crate) fn attach_bootstrapped(
         &mut self,
-        bootstrap: flui_engine::GpuBootstrap,
+        bootstrap: flui_engine::BootstrappedGpu,
         window: &dyn PlatformWindow,
         address: PresentationAddress,
         slot_config: SlotConfig,
@@ -165,7 +165,7 @@ impl RasterHost {
         slot_config: SlotConfig,
         textures: Option<flui_layer::TextureRegistry>,
         display: Option<DisplayColor>,
-        bootstrap: Option<flui_engine::GpuBootstrap>,
+        bootstrap: Option<flui_engine::BootstrappedGpu>,
     ) -> Result<(), EngineError> {
         let WindowHandles {
             surface_target,
@@ -226,7 +226,7 @@ impl RasterHost {
         };
         #[cfg(target_arch = "wasm32")]
         let unanswered = false;
-        let refusal = match placed.sender.record(slot).map(|record| record.phase) {
+        let refusal = match placed.sender.slot_status(slot).map(|record| record.phase) {
             _ if unanswered => None,
             // A panic of the turn alone (not of the slot's attach) leaves the
             // slot attached; the window reports it after its first frame.
@@ -304,7 +304,7 @@ impl RasterHost {
     fn place(
         &self,
         first: Arc<dyn SurfaceTarget>,
-        bootstrap: Option<flui_engine::GpuBootstrap>,
+        bootstrap: Option<flui_engine::BootstrappedGpu>,
     ) -> Result<(Placed, SlotTarget), EngineError> {
         let (backend, surfaces, target): (Box<dyn RasterBackend + Send>, _, _) = match &self.factory
         {
@@ -401,7 +401,7 @@ impl RasterHost {
     #[cfg(not(target_arch = "wasm32"))]
     fn bootstrap_now(
         first: Arc<dyn SurfaceTarget>,
-    ) -> Result<flui_engine::GpuBootstrap, EngineError> {
+    ) -> Result<flui_engine::BootstrappedGpu, EngineError> {
         let display =
             super::super::host::with_owner_platform(flui_native::OwnerPlatform::display_connection)
                 .ok_or_else(|| refused("no platform owns this thread"))?;
@@ -433,7 +433,7 @@ impl RasterHost {
     #[cfg(target_arch = "wasm32")]
     fn bootstrap_now(
         _first: Arc<dyn SurfaceTarget>,
-    ) -> Result<flui_engine::GpuBootstrap, EngineError> {
+    ) -> Result<flui_engine::BootstrappedGpu, EngineError> {
         Err(refused(
             "the web awaits its GPU context before its first window attaches",
         ))

@@ -387,8 +387,8 @@ impl UnsupportedSystem {
 
     /// The refusal a renderer failure is, when no GPU backend gave a device.
     pub(crate) fn from_renderer(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
-        if let flui_engine::EngineError::NoSupportedGpu { tried } =
-            error.downcast_ref::<flui_engine::EngineError>()?
+        if let flui_engine::Error::NoSupportedGpu { tried } =
+            error.downcast_ref::<flui_engine::Error>()?
         {
             Some(Self::NoSupportedGpu {
                 tried: tried.clone(),

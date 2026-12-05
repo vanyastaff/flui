@@ -7,7 +7,7 @@
 //! A failure the slot holds says what went wrong, for a report; the state
 //! says what the owner does next.
 //!
-//! | Event | [`SurfaceHold`] after | [`SlotSize`] after |
+//! | Event | [`SurfaceState`] after | [`SlotSize`] after |
 //! |-------|-----------------------|--------------------|
 //! | the owner sends size `s` | unchanged | `Pending(s)` |
 //! | the backend applies `s` | unchanged | `Applied(s)` if it was `Pending(s)` and no size was sent since |
@@ -34,8 +34,8 @@ use flui_foundation::geometry::DeviceSize;
 /// Whether a window slot has a surface to present to. An offscreen slot's
 /// target is always held.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SurfaceHold {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SurfaceState {
     /// The slot holds a surface.
     Held,
     /// The slot dropped its surface: the owner makes a new one with its
@@ -76,7 +76,7 @@ pub enum SlotSize {
 impl SlotSize {
     /// The newest size the slot was sent, whatever became of it.
     #[must_use]
-    pub fn newest(self) -> Option<DeviceSize> {
+    pub const fn latest(self) -> Option<DeviceSize> {
         match self {
             Self::Unsized => None,
             Self::Pending(size) | Self::Applied(size) | Self::Refused(size) => Some(size),
@@ -87,18 +87,18 @@ impl SlotSize {
     /// new surface generation then authorises frames at once, where a size
     /// pending or refused keeps its barrier until the backend takes one.
     #[must_use]
-    pub fn is_settled(self) -> bool {
+    pub const fn is_settled(self) -> bool {
         matches!(self, Self::Unsized | Self::Applied(_))
     }
 }
 
-/// A slot's surface state, as its [`SlotRecord`](super::SlotRecord)
+/// A slot's surface state, as its [`SlotStatus`](super::SlotStatus)
 /// publishes it.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotSurface {
     /// Whether the slot has a surface.
-    pub hold: SurfaceHold,
+    pub hold: SurfaceState,
     /// Its newest size and the backend's answer.
     pub size: SlotSize,
 }
@@ -115,11 +115,11 @@ pub(crate) enum SurfaceEvent {
     /// The owner sent a restore.
     RestoreSent,
     /// The restore's send failed: the hold goes back to what it was.
-    RestoreWithdrawn(SurfaceHold),
+    RestoreWithdrawn(SurfaceState),
     /// The owner sent a release.
     ReleaseSent,
     /// The release's send failed: the hold goes back to what it was.
-    ReleaseWithdrawn(SurfaceHold),
+    ReleaseWithdrawn(SurfaceState),
     /// The backend no longer presents to the window's surface.
     SurfaceDropped,
     /// The backend took a restored surface.
@@ -138,7 +138,7 @@ impl SlotSurface {
     /// A slot attached at `size`, or unsized.
     pub(crate) fn attached(size: Option<DeviceSize>) -> Self {
         Self {
-            hold: SurfaceHold::Held,
+            hold: SurfaceState::Held,
             size: size.map_or(SlotSize::Unsized, SlotSize::Applied),
         }
     }
@@ -169,17 +169,17 @@ impl SlotSurface {
                 },
             },
             SurfaceEvent::RestoreSent => Self {
-                hold: SurfaceHold::Restoring,
+                hold: SurfaceState::Restoring,
                 size,
             },
-            SurfaceEvent::RestoreWithdrawn(before) if hold == SurfaceHold::Restoring => {
+            SurfaceEvent::RestoreWithdrawn(before) if hold == SurfaceState::Restoring => {
                 Self { hold: before, size }
             }
             SurfaceEvent::ReleaseSent => Self {
-                hold: SurfaceHold::Released,
+                hold: SurfaceState::Released,
                 size,
             },
-            SurfaceEvent::ReleaseWithdrawn(before) if hold == SurfaceHold::Released => {
+            SurfaceEvent::ReleaseWithdrawn(before) if hold == SurfaceState::Released => {
                 Self { hold: before, size }
             }
             // A withdrawal the record has already moved past changes nothing.
@@ -191,11 +191,11 @@ impl SlotSurface {
             | SurfaceEvent::Restored
             | SurfaceEvent::RestoreRefused
             | SurfaceEvent::RestorePanicked
-                if hold == SurfaceHold::Released =>
+                if hold == SurfaceState::Released =>
             {
                 self
             }
-            SurfaceEvent::OverLimit(over) if hold == SurfaceHold::Released => Self {
+            SurfaceEvent::OverLimit(over) if hold == SurfaceState::Released => Self {
                 hold,
                 size: if size == SlotSize::Applied(over) {
                     SlotSize::Refused(over)
@@ -204,21 +204,21 @@ impl SlotSurface {
                 },
             },
             // The restore on its way replaces the dropped surface.
-            SurfaceEvent::SurfaceDropped if hold == SurfaceHold::Restoring => self,
+            SurfaceEvent::SurfaceDropped if hold == SurfaceState::Restoring => self,
             SurfaceEvent::SurfaceDropped | SurfaceEvent::RestorePanicked => Self {
-                hold: SurfaceHold::Wanted,
+                hold: SurfaceState::Wanted,
                 size,
             },
             SurfaceEvent::Restored => Self {
-                hold: SurfaceHold::Held,
+                hold: SurfaceState::Held,
                 size,
             },
             SurfaceEvent::RestoreRefused => Self {
-                hold: SurfaceHold::Refused,
+                hold: SurfaceState::Refused,
                 size,
             },
             SurfaceEvent::OverLimit(over) => Self {
-                hold: SurfaceHold::Held,
+                hold: SurfaceState::Held,
                 size: if size == SlotSize::Applied(over) {
                     SlotSize::Refused(over)
                 } else {
@@ -238,13 +238,13 @@ impl SlotSurface {
 
 #[cfg(test)]
 mod tests {
-    use super::{SlotSize, SlotSurface, SurfaceEvent, SurfaceHold};
+    use super::{SlotSize, SlotSurface, SurfaceEvent, SurfaceState};
     use flui_foundation::geometry::DeviceSize;
 
     const S: DeviceSize = DeviceSize::new(32, 16);
     const T: DeviceSize = DeviceSize::new(64, 32);
 
-    fn state(hold: SurfaceHold, size: SlotSize) -> SlotSurface {
+    fn state(hold: SurfaceState, size: SlotSize) -> SlotSurface {
         SlotSurface { hold, size }
     }
 
@@ -253,7 +253,7 @@ mod tests {
     fn every_transition_of_the_table() {
         use SlotSize::{Applied, Pending, Refused, Unsized};
         use SurfaceEvent as E;
-        use SurfaceHold::{Held, Refused as Gone, Released, Restoring, Wanted};
+        use SurfaceState::{Held, Refused as Gone, Released, Restoring, Wanted};
         let rows: [(SlotSurface, SurfaceEvent, SlotSurface); 38] = [
             // A size sent replaces whatever the newest was.
             (
@@ -461,7 +461,7 @@ mod tests {
         assert!(SlotSize::Applied(S).is_settled());
         assert!(!SlotSize::Pending(S).is_settled());
         assert!(!SlotSize::Refused(S).is_settled());
-        assert_eq!(SlotSize::Refused(S).newest(), Some(S));
-        assert_eq!(SlotSize::Unsized.newest(), None);
+        assert_eq!(SlotSize::Refused(S).latest(), Some(S));
+        assert_eq!(SlotSize::Unsized.latest(), None);
     }
 }

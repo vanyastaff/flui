@@ -284,12 +284,16 @@ impl RasterSlot {
     /// ([`RasterHost::render_lent`](super::RasterHost::render_lent)): the development reload plugin's scene.
     /// Answers whether it was shown; `false` while the host is turning.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn render_lent(&self, scene: &flui_layer::Scene, reset_fonts: bool) -> bool {
+    pub(crate) fn render_lent(
+        &self,
+        scene: &flui_layer::Scene,
+        font_reset: flui_engine::FontReset,
+    ) -> bool {
         // A window back from the background draws the plugin's scene first.
         self.show(true);
         let (address, size) = (self.address, self.size);
         self.host
-            .try_with(|host| host.render_lent(address, size, scene, reset_fonts))
+            .try_with(|host| host.render_lent(address, size, scene, font_reset))
             .unwrap_or(false)
     }
 

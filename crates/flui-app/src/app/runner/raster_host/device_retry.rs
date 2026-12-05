@@ -11,7 +11,7 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    DeviceHealth, EngineError, GpuProbe, RasterCommand, RasterSendError, SendReceipt,
+    DeviceHealth, Error as EngineError, ProbeOutput, RasterCommand, RasterSendError, SendReceipt,
 };
 use flui_platform::SurfaceTarget;
 
@@ -68,7 +68,7 @@ pub(super) fn retry_given_up(
         .values()
         .find(|slot| slot.available)
         .map(|slot| Arc::clone(&slot.surface_target));
-    let GpuProbe {
+    let ProbeOutput {
         device,
         factory: surfaces,
         first,
@@ -101,7 +101,7 @@ pub(super) fn retry_given_up(
 fn probe(
     factory: &RasterFactory,
     first: Option<Arc<dyn SurfaceTarget>>,
-) -> Result<GpuProbe, EngineError> {
+) -> Result<ProbeOutput, EngineError> {
     match factory {
         RasterFactory::Gpu => probe_gpu(first),
         #[cfg(all(
@@ -121,7 +121,7 @@ fn probe(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn probe_gpu(first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineError> {
+fn probe_gpu(first: Option<Arc<dyn SurfaceTarget>>) -> Result<ProbeOutput, EngineError> {
     let display =
         super::super::host::with_owner_platform(flui_native::OwnerPlatform::display_connection)
             .ok_or_else(|| super::refused("no platform owns this thread"))?;
@@ -131,7 +131,7 @@ fn probe_gpu(first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineEr
 /// The web cannot wait on its owner thread: its owner retires the executor
 /// and awaits a new context instead.
 #[cfg(target_arch = "wasm32")]
-fn probe_gpu(_first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineError> {
+fn probe_gpu(_first: Option<Arc<dyn SurfaceTarget>>) -> Result<ProbeOutput, EngineError> {
     Err(super::refused(
         "the web replaces a lost context instead of probing on its owner thread",
     ))
@@ -146,6 +146,6 @@ fn probe_gpu(_first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineE
         not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
     )
 ))]
-fn noop_probe() -> GpuProbe {
+fn noop_probe() -> ProbeOutput {
     flui_engine::testing::noop_probe(Arc::new(flui_engine::testing::FakeDisplay))
 }

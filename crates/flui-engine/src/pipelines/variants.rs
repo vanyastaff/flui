@@ -608,7 +608,7 @@ impl PipelineVariants {
         }
     }
 
-    pub(crate) fn get_isolation(&self, key: PipelineKey) -> &RenderPipeline {
+    pub(crate) fn isolation(&self, key: PipelineKey) -> &RenderPipeline {
         self.isolation_cache
             .get(&key.msaa_samples())
             .expect("BUG: isolation pipeline ensured before replay")
@@ -871,7 +871,7 @@ mod blend_logic {
     /// drift apart. Needs no GPU device.
     #[test]
     fn coverage_class_names_the_destination_factor_blend_state_for_uses() {
-        use crate::blend_oracle::{blend, premultiplied};
+        use crate::tests::blend_oracle::{blend, premultiplied};
         use flui_painting::styling::Color;
         use wgpu::BlendFactor;
 

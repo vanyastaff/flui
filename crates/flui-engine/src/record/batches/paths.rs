@@ -573,7 +573,7 @@ impl DrawBatcher {
     /// consistent with the other record methods in this module.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state are disjoint WgpuPainter fields \
+        reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
                   passed as separate borrows; vertex geometry slices are all necessary"
     )]
     pub(crate) fn draw_vertices(

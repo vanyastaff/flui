@@ -279,10 +279,10 @@ pub(crate) fn record_scene(
     cull: Option<Rect<f64>>,
     reads: crate::record::cache::CacheReads,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
-) -> crate::EngineResult<crate::frame::protocol::RasterCounters> {
+) -> crate::Result<crate::frame::protocol::RasterCounters> {
     struct Recorder<'a, 'b> {
         backend: &'a mut crate::layers::dispatcher::LayerDispatcher<'b>,
-        error: Option<crate::EngineError>,
+        error: Option<crate::Error>,
         followers: Vec<EntryAddress>,
         counters: crate::frame::protocol::RasterCounters,
         reads: crate::record::cache::CacheReads,
@@ -385,7 +385,7 @@ pub(crate) fn record_scene(
                         ChunkStart::Record(entry) => {
                             self.counters.chunks_recorded =
                                 self.counters.chunks_recorded.saturating_add(1);
-                            crate::layers::dispatch::dispatch_commands(
+                            crate::layers::routing::dispatch_commands(
                                 chunk.commands(),
                                 self.backend,
                             );
