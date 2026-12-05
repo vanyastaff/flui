@@ -23,7 +23,7 @@ use crate::{
     frame::protocol::{FontSource, FrameProtocol},
     painter::FramePainter,
     surface::color::{ColorRequest, OutputEncoding, ResolvedSurfaceColor, SurfaceColor},
-    surface::factory::UnconfiguredSurface,
+    surface::factory::PendingSurface,
     surface::lease::SurfaceLease,
     surface::pacing::FrameLatency,
     surface::present::{
@@ -91,12 +91,12 @@ impl WindowSlot {
     /// to `surface`.
     pub(crate) fn attach(
         gpu: &SlotDevice<'_>,
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
         color: SurfaceColor,
         display: Option<DisplayColor>,
         latency: FrameLatency,
     ) -> Result<Self> {
-        let UnconfiguredSurface { lease, target } = surface;
+        let PendingSurface { lease, target } = surface;
         presentable(gpu, &lease)?;
         Ok(Self {
             lease,
@@ -125,7 +125,7 @@ impl WindowSlot {
     /// every acquire answers `answers`.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn configured_without_capabilities(
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
         size: (u32, u32),
         answers: ScriptedAcquire,
     ) -> Self {
@@ -157,7 +157,7 @@ impl WindowSlot {
             view_formats: Vec::new(),
             color_space: color.color_space(),
         };
-        let UnconfiguredSurface { lease, target } = surface;
+        let PendingSurface { lease, target } = surface;
         Self {
             lease,
             target,
@@ -271,11 +271,7 @@ impl WindowSlot {
     /// # Errors
     /// [`Error::IncompatibleSurface`] when the adapter cannot present
     /// to `surface`, which leaves the slot released; a configuration error.
-    pub(crate) fn restore(
-        &mut self,
-        gpu: &SlotDevice<'_>,
-        surface: UnconfiguredSurface,
-    ) -> Result<()> {
+    pub(crate) fn restore(&mut self, gpu: &SlotDevice<'_>, surface: PendingSurface) -> Result<()> {
         self.release();
         presentable(gpu, &surface.lease)?;
         self.adopt(gpu, surface)
@@ -283,8 +279,8 @@ impl WindowSlot {
 
     /// Hold `surface`, which the adapter presents to, configured at the
     /// slot's size for the colour the slot last resolved against.
-    fn adopt(&mut self, gpu: &SlotDevice<'_>, surface: UnconfiguredSurface) -> Result<()> {
-        let UnconfiguredSurface { lease, target } = surface;
+    fn adopt(&mut self, gpu: &SlotDevice<'_>, surface: PendingSurface) -> Result<()> {
+        let PendingSurface { lease, target } = surface;
         self.lease = lease;
         self.target = target;
         self.configure(gpu)
@@ -379,7 +375,7 @@ impl WindowSlot {
         painter: &mut FramePainter,
         offscreen: &mut SurfaceBlitter,
         scene: &Scene,
-        font_reset: crate::FontReset,
+        font_reset: crate::executor::FontReset,
     ) -> Result<PresentOutcome> {
         self.frame
             .select_font_source(painter, FontSource::Plugin, font_reset.should_reset());
@@ -761,7 +757,7 @@ impl WindowSlot {
     pub(crate) fn restore_unchecked(
         &mut self,
         gpu: &SlotDevice<'_>,
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
     ) -> Result<()> {
         self.release();
         self.adopt(gpu, surface)

@@ -139,39 +139,39 @@ impl SurfaceFactory {
     /// - [`Error::SurfaceOnForeignDisplay`]: the target is on another
     ///   display than the context's, or the context has no display.
     /// - [`Error::SurfaceCreation`]: wgpu refused the surface.
-    pub fn create(&self, target: Arc<dyn SurfaceTarget>) -> Result<UnconfiguredSurface> {
+    pub fn create(&self, target: Arc<dyn SurfaceTarget>) -> Result<PendingSurface> {
         let leased = checked_target(&*self.parts.display, &target)?;
         let surface = self
             .parts
             .instance
             .create_surface(Arc::clone(&leased))
             .map_err(Error::surface_creation)?;
-        Ok(UnconfiguredSurface::new(leased, target, surface))
+        Ok(PendingSurface::new(leased, target, surface))
     }
 }
 
 /// A window's surface, made by the [`SurfaceFactory`] and not configured yet:
 /// it travels to the raster executor in a slot's
-/// [`RasterCommand::Attach`](crate::RasterCommand::Attach) or
-/// [`RasterCommand::Restore`](crate::RasterCommand::Restore).
-pub struct UnconfiguredSurface {
+/// [`RasterCommand::Attach`](crate::executor::RasterCommand::Attach) or
+/// [`RasterCommand::Restore`](crate::executor::RasterCommand::Restore).
+pub struct PendingSurface {
     /// The surface and the target it needs (ADR-0063): the surface drops first.
     pub(crate) lease: SurfaceLease<wgpu::Surface<'static>>,
     /// The same target, which the slot tells before each present.
     pub(crate) target: Arc<dyn SurfaceTarget>,
 }
 
-static_assertions::assert_impl_all!(UnconfiguredSurface: Send);
+static_assertions::assert_impl_all!(PendingSurface: Send);
 
-impl fmt::Debug for UnconfiguredSurface {
+impl fmt::Debug for PendingSurface {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("UnconfiguredSurface")
+            .debug_struct("PendingSurface")
             .finish_non_exhaustive()
     }
 }
 
-impl UnconfiguredSurface {
+impl PendingSurface {
     pub(crate) fn new(
         leased: Arc<dyn WindowTarget>,
         target: Arc<dyn SurfaceTarget>,

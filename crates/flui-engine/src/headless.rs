@@ -720,7 +720,7 @@ impl RetainedCapture {
     pub(crate) fn render_unmanaged(
         &mut self,
         scene: &flui_layer::Scene,
-    ) -> Result<crate::PresentOutcome, Error> {
+    ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.begin_unmanaged();
         let result = self.render_scene(scene);
         self.frame.end_unmanaged();
@@ -733,7 +733,7 @@ impl RetainedCapture {
         &mut self,
         scene: &flui_layer::Scene,
         reset_fonts: bool,
-    ) -> Result<crate::PresentOutcome, Error> {
+    ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.begin_unmanaged();
         let result = self.render_plugin_frame(scene, reset_fonts);
         self.frame.end_unmanaged();
@@ -745,7 +745,7 @@ impl RetainedCapture {
         &mut self,
         scene: &flui_layer::Scene,
         reset_fonts: bool,
-    ) -> Result<crate::PresentOutcome, Error> {
+    ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.select_font_source(
             &mut self.painter,
             crate::frame::protocol::FontSource::Plugin,
@@ -863,8 +863,8 @@ impl RetainedCapture {
     fn render_frame_inner(
         &mut self,
         scene: &flui_layer::Scene,
-    ) -> Result<crate::PresentOutcome, Error> {
-        use crate::PresentOutcome;
+    ) -> Result<crate::executor::PresentOutcome, Error> {
+        use crate::executor::PresentOutcome;
         use crate::frame::damage::FramePlan;
 
         let plan = self.frame.plan_scene(
@@ -917,7 +917,7 @@ impl RetainedCapture {
     pub(crate) fn render_scene(
         &mut self,
         scene: &flui_layer::Scene,
-    ) -> Result<crate::PresentOutcome, Error> {
+    ) -> Result<crate::executor::PresentOutcome, Error> {
         self.frame.select_font_source(
             &mut self.painter,
             crate::frame::protocol::FontSource::Ordinary,

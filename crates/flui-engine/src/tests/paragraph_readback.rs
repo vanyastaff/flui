@@ -654,7 +654,7 @@ enum FontTransition {
 }
 
 fn check_font_transition(renderer: &crate::headless::HeadlessRenderer, transition: FontTransition) {
-    use crate::PresentOutcome;
+    use crate::executor::PresentOutcome;
 
     let before = colliding_font_scene("?", "Roboto");
     let after = colliding_font_scene("w", "Material Icons");

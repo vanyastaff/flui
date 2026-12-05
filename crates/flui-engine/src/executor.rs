@@ -5,7 +5,7 @@
 //! slot, sends frames and configuration changes, and drains the slot's
 //! settlements. The [`RasterExecutor`] holds the backend (a
 //! [`GpuContext`](crate::GpuContext), or the testing stand-in) and applies
-//! what was sent in [`turns`](RasterExecutor::turn): first the lifecycle
+//! what was sent in [`step`](RasterExecutor::step): first the lifecycle
 //! queue in order, then each slot's inbox, where a later frame supersedes a
 //! pending one and each kind of change keeps its latest value.
 //!
@@ -16,7 +16,7 @@
 //! refused on a stale generation, not shown, failed, panicked, or still
 //! pending when the executor stops. A frame superseded in the inbox never
 //! renders and gets no settlement: the send that superseded it names its
-//! stamp ([`SendReceipt::Replaced`]); a detached slot's pending frame
+//! stamp ([`SendOutcome::Replaced`]); a detached slot's pending frame
 //! leaves with its presentation.
 //!
 //! The executor is inline, and the owner runs its turn, or on its own raster
@@ -51,14 +51,14 @@ use flui_layer::{DamageRegion, FullReason, ResyncReason, SceneSnapshot};
 pub use backend::RasterBackend;
 pub(crate) use command::GpuFrameTime;
 pub use command::{
-    DETACH_DEADLINE, ExecutorFailure, ExecutorHealth, FontReset, LIFECYCLE_CAPACITY,
-    PresentOutcome, RasterCommand, RasterSendError, RasterVerdict, SendReceipt, SlotChange,
-    SlotConfig, SlotSettlement, SlotTarget, SlotVisibility,
+    DETACH_DEADLINE, ExecutorFailure, ExecutorHealth, FontReset, FrameOutcome, FrameStatus,
+    LIFECYCLE_CAPACITY, PresentOutcome, RasterCommand, RasterSendError, SendOutcome, SlotChange,
+    SlotConfig, SlotTarget, SlotVisibility,
 };
 pub use device_health::DeviceHealth;
 pub use device_request::{DeviceRequestId, DeviceWaker};
 pub use inbox::{SlotFailure, SlotPhase, SlotStatus};
-pub use sender::{DeviceRetries, PainterResets, RasterSender};
+pub use sender::{DeviceRetryStats, PainterEpoch, RasterSender};
 pub(crate) use slot::SlotMint;
 pub use slot::{SlotDomain, SlotId};
 use surface::SurfaceEvent;
@@ -345,7 +345,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// lifecycle queue in order, then each slot's inbox.
     ///
     /// Every command runs contained. A panic in a slot's command settles its
-    /// frame [`RasterVerdict::Retry`] and goes into the slot's record; a
+    /// frame [`FrameStatus::Retry`] and goes into the slot's record; a
     /// panic in the trim, a destructor or the host's wake is resumed once the
     /// turn's state is committed.
     pub fn step(&mut self) -> StepOutcome {
@@ -431,7 +431,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
 
     /// Stop: every send answers [`RasterSendError::Gone`] from now on, every
     /// slot is taken down, and every frame still pending settles
-    /// [`RasterVerdict::Failed`], those of slots whose attach was still
+    /// [`FrameStatus::Failed`], those of slots whose attach was still
     /// queued included. Called by `Drop`; a second call does nothing.
     pub fn shutdown(&mut self) {
         // The queue goes at the first stop. A raster thread's owner marks the
@@ -533,7 +533,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let extra = state.hold_failure(failure);
             let frame = state.frame.take();
             if let Some(frame) = frame.as_ref() {
-                state.settle(frame, RasterVerdict::Failed);
+                state.settle(frame, FrameStatus::Failed);
             }
             drop(state);
             (frame, extra)
@@ -553,7 +553,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// the last device it sent, so the context's instance has to be that
     /// device's. The owner sends one only for a device it read given up and
     /// with no retry of its own still unserved (ADR-0267), which the
-    /// device's record counts ([`DeviceRetries`]).
+    /// device's record counts ([`DeviceRetryStats`]).
     ///
     /// Adopting drops every window's surface, made on the instance the
     /// device's replaces, so each window slot asks its owner for another;
@@ -562,7 +562,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     /// stays lost and the retry is counted unadopted: a streak given up
     /// stays given up, and the owner tells the application so, and any
     /// other is rebuilt on the backoff.
-    fn adopt_device(&mut self, device: crate::ProbedDevice, first: &mut FirstPanic) -> bool {
+    fn adopt_device(&mut self, device: crate::device::GpuDevice, first: &mut FirstPanic) -> bool {
         let adopted = first.contain(|| self.backend.adopt_device(device));
         let was_adopted = adopted.is_some();
         for slot in self.slots.iter().flatten().filter(|slot| slot.window) {
@@ -581,7 +581,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let now = self.now(first);
         let _published = self.publish_device(None, now, first);
         // Counted after the health is published, which an owner reading the
-        // count first then reads (`RasterSender::device_retries`).
+        // count first then reads (`RasterSender::device_retry_stats`).
         {
             let mut record = self.shared.device();
             record.retries.served += 1;
@@ -873,7 +873,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
     fn restore(
         &mut self,
         slot: SlotId,
-        surface: crate::UnconfiguredSurface,
+        surface: crate::PendingSurface,
         generation: SurfaceGeneration,
         first: &mut FirstPanic,
     ) {
@@ -1104,7 +1104,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // texture upload that wedged) does not reach the window the owner gave
         // up: the frame settles failed, in its slot's order (ADR-0305 §9).
         let (verdict, render_failure, surface_loss, render_report) = if died() {
-            (RasterVerdict::Failed, None, SurfaceLoss::Kept, None)
+            (FrameStatus::Failed, None, SurfaceLoss::Kept, None)
         } else {
             render(backend, slot, &frame)
         };
@@ -1230,7 +1230,7 @@ fn render<B: RasterBackend>(
     slot: &mut ExecutorSlot,
     frame: &SceneSnapshot,
 ) -> (
-    RasterVerdict,
+    FrameStatus,
     Option<SlotFailure>,
     SurfaceLoss,
     Option<Report>,
@@ -1238,7 +1238,7 @@ fn render<B: RasterBackend>(
     let stamped = frame.stamp.surface_generation;
     if !slot.visibility.is_shown() {
         slot.owe_full(RESET);
-        return (RasterVerdict::NotShown, None, SurfaceLoss::Kept, None);
+        return (FrameStatus::NotShown, None, SurfaceLoss::Kept, None);
     }
     if stamped == SurfaceGeneration::ZERO || stamped != slot.applied {
         slot.owe_full(FullReason::SurfaceChanged);
@@ -1248,7 +1248,7 @@ fn render<B: RasterBackend>(
             applied: slot.applied,
         };
         return (
-            RasterVerdict::SurfaceStale,
+            FrameStatus::SurfaceStale,
             None,
             SurfaceLoss::Kept,
             Some(report),
@@ -1263,7 +1263,7 @@ fn render<B: RasterBackend>(
             .into_payload()
             .expect("BUG: a contained call that did not return holds its panic");
         return (
-            RasterVerdict::Retry,
+            FrameStatus::Retry,
             Some(SlotFailure::Panicked(payload)),
             SurfaceLoss::Kept,
             None,
@@ -1272,12 +1272,12 @@ fn render<B: RasterBackend>(
     match rendered {
         Ok(PresentOutcome::Presented) => {
             slot.full_redraw = None;
-            (RasterVerdict::Presented, None, SurfaceLoss::Kept, None)
+            (FrameStatus::Presented, None, SurfaceLoss::Kept, None)
         }
-        Ok(PresentOutcome::NoDamage) => (RasterVerdict::NoPresent, None, SurfaceLoss::Kept, None),
+        Ok(PresentOutcome::NoDamage) => (FrameStatus::NoPresent, None, SurfaceLoss::Kept, None),
         Ok(PresentOutcome::NotShown) => {
             slot.owe_full(RESET);
-            (RasterVerdict::NotShown, None, SurfaceLoss::Kept, None)
+            (FrameStatus::NotShown, None, SurfaceLoss::Kept, None)
         }
         Err(error) => {
             slot.owe_full(RESET);
@@ -1318,7 +1318,7 @@ enum Report {
     FrameFailed {
         slot: SlotId,
         error: Error,
-        verdict: RasterVerdict,
+        verdict: FrameStatus,
     },
     /// The device was seen lost.
     DeviceLost,
@@ -1419,19 +1419,19 @@ enum SurfaceLoss {
 }
 
 /// A render error's verdict, and what it did to the surface.
-fn classify(error: &Error) -> (RasterVerdict, SurfaceLoss) {
+fn classify(error: &Error) -> (FrameStatus, SurfaceLoss) {
     match error {
-        Error::SurfaceReplacementNeeded => (RasterVerdict::NotShown, SurfaceLoss::Dropped),
+        Error::SurfaceReplacementNeeded => (FrameStatus::NotShown, SurfaceLoss::Dropped),
         Error::DeviceLost | Error::GpuUnavailable | Error::GpuProgress { .. } => {
-            (RasterVerdict::DeviceLost, SurfaceLoss::Kept)
+            (FrameStatus::DeviceLost, SurfaceLoss::Kept)
         }
         Error::SurfaceLost | Error::SurfaceValidation => {
-            (RasterVerdict::SurfaceStale, SurfaceLoss::Lost)
+            (FrameStatus::SurfaceStale, SurfaceLoss::Lost)
         }
         other if other.recoverability() == Recoverability::Recoverable => {
-            (RasterVerdict::Retry, SurfaceLoss::Kept)
+            (FrameStatus::Retry, SurfaceLoss::Kept)
         }
-        _ => (RasterVerdict::Failed, SurfaceLoss::Kept),
+        _ => (FrameStatus::Failed, SurfaceLoss::Kept),
     }
 }
 
@@ -1443,7 +1443,7 @@ fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
         state.phase = SlotPhase::Detached;
         let frame = state.frame.take();
         if let Some(frame) = frame.as_ref() {
-            state.settle(frame, RasterVerdict::Failed);
+            state.settle(frame, FrameStatus::Failed);
         }
         state.in_flight = 0;
         frame

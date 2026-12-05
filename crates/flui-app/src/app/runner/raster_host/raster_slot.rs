@@ -9,7 +9,7 @@ use super::BeforeFrame;
 
 use super::shared_host::SharedRasterHost;
 
-use flui_engine::{DeviceHealth, RasterPlacement, SlotVisibility};
+use flui_engine::{RasterPlacement, device::DeviceHealth, executor::SlotVisibility};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::ScenePublication;
@@ -287,7 +287,7 @@ impl RasterSlot {
     pub(crate) fn render_lent(
         &self,
         scene: &flui_layer::Scene,
-        font_reset: flui_engine::FontReset,
+        font_reset: flui_engine::executor::FontReset,
     ) -> bool {
         // A window back from the background draws the plugin's scene first.
         self.show(true);
@@ -437,7 +437,7 @@ impl RasterSlot {
             .host
             .try_read(|host| {
                 host.placed.as_ref().is_some_and(|placed| {
-                    placed.sender.health() == flui_engine::ExecutorHealth::Died
+                    placed.sender.health() == flui_engine::executor::ExecutorHealth::Died
                 })
             })
             .unwrap_or(false);

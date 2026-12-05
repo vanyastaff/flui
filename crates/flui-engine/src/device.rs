@@ -10,3 +10,8 @@ pub(crate) mod probe;
 pub(crate) mod timer;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod worker;
+
+pub use crate::executor::{DeviceHealth, DeviceRequestId, DeviceRetryStats, DeviceWaker};
+pub use crate::gpu_context::GpuInit;
+pub use backend::{BackendFailure, GpuBackend};
+pub use probe::{DeviceProbe, GpuDevice};

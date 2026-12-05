@@ -18,7 +18,7 @@ use parking_lot::{Mutex, MutexGuard};
 
 use flui_platform::DisplayColor;
 
-use super::command::{GpuFrameTime, RasterVerdict, SlotSettlement, SlotVisibility};
+use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, SlotVisibility};
 use super::surface::SlotSurface;
 use crate::{FrameLatency, error::Error};
 
@@ -129,7 +129,7 @@ pub(crate) struct InboxState {
     /// Frames accepted and not settled yet.
     pub(crate) in_flight: u32,
     /// Settlements not drained yet, oldest first.
-    pub(crate) settlements: VecDeque<SlotSettlement>,
+    pub(crate) settlements: VecDeque<FrameOutcome>,
     /// GPU frame times not drained yet, oldest first, at most
     /// [`UNDRAINED_GPU_TIMES`].
     pub(crate) gpu_times: VecDeque<GpuFrameTime>,
@@ -231,15 +231,15 @@ impl InboxState {
     /// settlement is marked when a panic of the slot was held since its last
     /// one: the owner tells the frame a slot's panic came with however late
     /// it drains.
-    pub(crate) fn settle(&mut self, frame: &SceneSnapshot, verdict: RasterVerdict) {
+    pub(crate) fn settle(&mut self, frame: &SceneSnapshot, status: FrameStatus) {
         debug_assert!(self.in_flight > 0, "BUG: a settled frame was in flight");
         self.in_flight = self.in_flight.saturating_sub(1);
         // A u64 count of frames does not wrap in any process lifetime.
         self.written = self.written.saturating_add(1);
-        self.settlements.push_back(SlotSettlement {
+        self.settlements.push_back(FrameOutcome {
             address: frame.stamp.address,
             epoch: frame.stamp.epoch,
-            verdict,
+            status,
             panicked: std::mem::take(&mut self.panicked),
         });
     }

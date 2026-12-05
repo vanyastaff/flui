@@ -21,7 +21,7 @@ use flui_painting::paint::TextureId;
 use flui_platform::DisplayColor;
 
 use crate::{
-    FrameLatency, UnconfiguredSurface,
+    FrameLatency, PendingSurface,
     error::{Error, Result},
     executor::{
         DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, SlotConfig, SlotId,
@@ -482,7 +482,7 @@ impl RasterBackend for ScriptedSlots {
         let _none = self.answer(SlotCall::Release(slot));
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()> {
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
         let answer = self.succeed(SlotCall::Restore(slot), "restore");
         drop(surface);
         answer
@@ -670,7 +670,7 @@ impl RasterBackend for ScriptedSlots {
         })
     }
 
-    fn adopt_device(&mut self, device: crate::ProbedDevice) -> Vec<(SlotId, Error)> {
+    fn adopt_device(&mut self, device: crate::device::GpuDevice) -> Vec<(SlotId, Error)> {
         drop(device);
         // A scripted panic unwinds before the device is in place: the
         // adoption the owner's retry must answer leaves the device lost.
@@ -726,7 +726,7 @@ pub fn noop_surface_factory(
 #[cfg(not(target_arch = "wasm32"))]
 pub fn noop_probe(
     display: std::sync::Arc<dyn flui_platform::DisplayConnection>,
-) -> crate::ProbeOutput {
+) -> crate::device::DeviceProbe {
     let instance = noop_instance(&display);
     let adapter =
         pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
@@ -734,16 +734,16 @@ pub fn noop_probe(
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
             .expect("the no-op backend gives a device");
-    crate::ProbeOutput {
+    crate::device::DeviceProbe {
         factory: crate::SurfaceFactory::new(instance.clone(), display),
-        device: crate::ProbedDevice {
+        device: crate::device::GpuDevice {
             instance,
             adapter,
             device,
             queue,
             recipe: crate::gpu_context::DeviceRecipe::Offscreen(wgpu::Features::empty()),
         },
-        first: None,
+        first_surface: None,
     }
 }
 

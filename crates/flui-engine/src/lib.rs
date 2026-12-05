@@ -42,7 +42,7 @@
 )]
 // The next-generation trait solver counts auto-trait proof depth honestly,
 // and proving that the raster thread's closure is `Send` (its lifecycle
-// channel carries a `ProbedDevice`, a wgpu device and queue) descends
+// channel carries a `GpuDevice`, a wgpu device and queue) descends
 // through wgpu-core (`wgpu::Queue -> Global -> Hub -> Registry ->
 // RwLock<Storage<..>>`) past the default limit of 128. On stable that is
 // invisible; on nightly it is the future-incompat lint
@@ -152,9 +152,9 @@ compile_error!(
 pub use ::wgpu;
 
 mod blit;
-mod device;
+pub mod device;
 mod error;
-mod executor;
+pub mod executor;
 mod filters;
 mod frame;
 mod layers;
@@ -164,7 +164,7 @@ mod record;
 mod replay;
 mod resources;
 mod shaders;
-mod surface;
+pub mod surface;
 
 mod gpu_context;
 mod headless;
@@ -176,35 +176,20 @@ pub mod testing;
 mod tests;
 
 // ============================================================================
-// RE-EXPORTS (convenience)
+// CORE ENTRY POINTS
 // ============================================================================
 
-// Each public item has this one path; the modules that hold them are private.
-// `ExternalTextureError` is public as the payload of `EngineError::ExternalTexture`,
-// which a scene naming an unregistered texture returns.
+// Primary embedder entry points and error types live at the crate root.
+// Protocol, device, and surface detail types live in `device`, `executor`,
+// and `surface`.
+pub use device::{GpuBackend, GpuInit};
 pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Result};
-// The raster executor and its commands (ADR-0305).
-// The threaded placement's handle (ADR-0305 §10); the web turns inline.
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;
-pub use executor::{
-    DETACH_DEADLINE, DeviceHealth, DeviceRequestId, DeviceRetries, DeviceWaker, ExecutorFailure,
-    ExecutorHealth, FontReset, LIFECYCLE_CAPACITY, PainterResets, PresentOutcome, RasterBackend,
-    RasterCommand, RasterExecutor, RasterPlacement, RasterSendError, RasterSender, RasterVerdict,
-    SendReceipt, SlotChange, SlotConfig, SlotDomain, SlotFailure, SlotId, SlotPhase,
-    SlotSettlement, SlotSize, SlotStatus, SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
-    SurfaceState,
-};
-// Windowless capture (golden-image / screenshot tooling).
+pub use executor::{RasterExecutor, RasterPlacement, RasterSender};
+pub use gpu_context::GpuContext;
 pub use headless::HeadlessRenderer;
-// The one GPU context every slot renders through (ADR-0305 §1).
-pub use device::probe::{ProbeOutput, ProbedDevice};
-pub use gpu_context::{BootstrappedGpu, GpuContext};
-pub use surface::factory::{SurfaceFactory, UnconfiguredSurface};
-// The swapchain latency a slot asks for, and the backend a context draws with.
-pub use device::backend::{BackendFailure, GpuBackend};
-pub use surface::color::SurfaceColor;
-pub use surface::pacing::FrameLatency;
+pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
 
 /// Common entry points and protocol types for driving the GPU engine.
 ///
@@ -221,12 +206,17 @@ pub use surface::pacing::FrameLatency;
 pub mod prelude {
     #[cfg(not(target_arch = "wasm32"))]
     pub use crate::ExecutorHandle;
-    pub use crate::{
-        BootstrappedGpu, DeviceHealth, Error, ExecutorHealth, FontReset, FrameLatency, GpuBackend,
-        GpuContext, HeadlessRenderer, PresentOutcome, RasterBackend, RasterCommand, RasterExecutor,
-        RasterPlacement, RasterSendError, RasterSender, RasterVerdict, Recoverability, SendReceipt,
-        SlotChange, SlotConfig, SlotId, SlotPhase, SlotSettlement, SlotSize, SlotStatus,
-        SlotSurface, SlotTarget, SlotVisibility, StepOutcome, SurfaceColor, SurfaceFactory,
-        SurfaceState, UnconfiguredSurface,
+    pub use crate::device::{
+        DeviceHealth, DeviceProbe, DeviceRetryStats, GpuBackend, GpuDevice, GpuInit,
     };
+    pub use crate::executor::{
+        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, PainterEpoch, PresentOutcome,
+        RasterBackend, RasterCommand, RasterExecutor, RasterPlacement, RasterSendError,
+        RasterSender, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotSize, SlotStatus,
+        SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
+    };
+    pub use crate::surface::{
+        FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory, SurfaceState,
+    };
+    pub use crate::{Error, GpuContext, HeadlessRenderer, Recoverability};
 }

@@ -9,7 +9,8 @@ use super::{
     command::{SlotConfig, SlotTarget},
 };
 use crate::{
-    FrameLatency, ProbedDevice, UnconfiguredSurface,
+    FrameLatency, PendingSurface,
+    device::GpuDevice,
     error::{Error, Result},
     executor::{FontReset, PresentOutcome},
 };
@@ -51,7 +52,7 @@ pub trait RasterBackend {
     /// unconfigured, until a resize fits. Any other error: the surface cannot
     /// be used (the adapter cannot present to it, it cannot be configured),
     /// and the slot stays released.
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()>;
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()>;
 
     /// Window slot `slot`'s display now reports `color`.
     ///
@@ -164,7 +165,7 @@ pub trait RasterBackend {
     /// [`RasterCommand::Restore`](super::RasterCommand::Restore).
     ///
     /// Answers the slots the new device cannot serve otherwise, each with why.
-    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)>;
+    fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)>;
 
     /// Whether [`request_device`](Self::request_device) can be answered
     /// where the executor runs. One that cannot (the web, whose device
@@ -194,7 +195,7 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).release(slot);
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()> {
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
         (**self).restore(slot, surface)
     }
 
@@ -256,7 +257,7 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
         (**self).install_requested_device(request_id)
     }
 
-    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)> {
+    fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
         (**self).adopt_device(device)
     }
 

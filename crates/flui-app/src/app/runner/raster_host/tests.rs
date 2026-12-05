@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    DeviceHealth, Error as EngineError, RasterPlacement, SurfaceState,
+    Error as EngineError, RasterPlacement,
+    device::DeviceHealth,
+    surface::SurfaceState,
     testing::{FakeWindow, ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
@@ -1024,7 +1026,7 @@ fn window_with_a_withheld_frame() -> (
 ) {
     let (mut ui_runtime, mut slot, slots) = window_shown();
     slots.script_render(ScriptedAnswer::Answer(
-        flui_engine::PresentOutcome::NotShown,
+        flui_engine::executor::PresentOutcome::NotShown,
     ));
     assert!(
         !window_frame(&mut slot, &mut ui_runtime),
@@ -1436,10 +1438,15 @@ fn a_lent_scene_draws_and_the_next_frame_draws_in_full() {
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
     let lent = flui_layer::Scene::of_version(scene.publication().scene);
-    assert!(host.render_lent(address(), SIZE, &lent, flui_engine::FontReset::Reset));
+    assert!(host.render_lent(
+        address(),
+        SIZE,
+        &lent,
+        flui_engine::executor::FontReset::Reset
+    ));
     assert!(slots.calls().contains(&SlotCall::Immediate(
         host.placed.as_ref().expect("placed").slots[&address()].slot,
-        flui_engine::FontReset::Reset
+        flui_engine::executor::FontReset::Reset
     )));
     scene.republish_child(AT, 9);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
@@ -1534,9 +1541,9 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
         "a surface at the new size is owed on the window's pace"
     );
 
-    host.set_visibility(address(), flui_engine::SlotVisibility::Hidden);
+    host.set_visibility(address(), flui_engine::executor::SlotVisibility::Hidden);
     assert_eq!(owed_surface(&host), None, "no frame would serve it");
-    host.set_visibility(address(), flui_engine::SlotVisibility::Shown);
+    host.set_visibility(address(), flui_engine::executor::SlotVisibility::Shown);
     // Shown again, the window tries at once, at an instant its old pace
     // would not admit: its first frame makes it.
     let tried = restores(&slots);
@@ -1569,7 +1576,7 @@ fn fill_the_lifecycle_queue(host: &mut RasterHost) {
     let mut sent = 0_usize;
     while placed
         .sender
-        .send(flui_engine::RasterCommand::Release { slot })
+        .send(flui_engine::executor::RasterCommand::Release { slot })
         .is_ok()
     {
         sent += 1;
@@ -1755,33 +1762,29 @@ fn owed_surface(host: &RasterHost) -> Option<web_time::Instant> {
 /// device takes the image with it, so the next frame draws in full.
 #[test]
 fn every_settled_verdict_maps_to_its_submit_verdict() {
-    use flui_engine::RasterVerdict;
+    use flui_engine::executor::FrameStatus;
     let earlier = TestScene::new(AT).publication().scene.id();
     let version = TestScene::new(AT).publication().scene.id();
     let rows = [
         (
-            RasterVerdict::Presented,
+            FrameStatus::Presented,
             SubmitVerdict::Presented,
             Some(version),
         ),
         (
-            RasterVerdict::NoPresent,
+            FrameStatus::NoPresent,
             SubmitVerdict::NoPresent,
             Some(version),
         ),
         (
-            RasterVerdict::NotShown,
+            FrameStatus::NotShown,
             SubmitVerdict::NotShown,
             Some(earlier),
         ),
-        (RasterVerdict::Retry, SubmitVerdict::Retry, Some(earlier)),
-        (
-            RasterVerdict::SurfaceStale,
-            SubmitVerdict::SurfaceStale,
-            None,
-        ),
-        (RasterVerdict::DeviceLost, SubmitVerdict::DeviceLost, None),
-        (RasterVerdict::Failed, SubmitVerdict::Failed, Some(earlier)),
+        (FrameStatus::Retry, SubmitVerdict::Retry, Some(earlier)),
+        (FrameStatus::SurfaceStale, SubmitVerdict::SurfaceStale, None),
+        (FrameStatus::DeviceLost, SubmitVerdict::DeviceLost, None),
+        (FrameStatus::Failed, SubmitVerdict::Failed, Some(earlier)),
     ];
     for (settled, submitted, kept) in rows {
         let mut base = flui_layer::RasterBase::new(DamageMode::Off);
@@ -2757,10 +2760,10 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         key: surface,
         tainted,
     };
-    let stale = Some(flui_engine::RasterVerdict::SurfaceStale);
+    let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
     let settle = |placed: &mut super::Placed,
                   epoch: u64,
-                  settled: Option<flui_engine::RasterVerdict>,
+                  settled: Option<flui_engine::executor::FrameStatus>,
                   tainted: bool,
                   turned: super::SlotTurn| {
         RasterHost::settle_one(placed, address(), frame(epoch, tainted), settled, turned)

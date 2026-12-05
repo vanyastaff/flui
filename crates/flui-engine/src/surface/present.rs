@@ -6,8 +6,8 @@
 use crate::error::Error;
 use std::sync::Arc;
 
-use crate::PresentOutcome;
 use crate::error::Result;
+use crate::executor::PresentOutcome;
 use crate::surface::color::OutputEncoding;
 
 /// `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`: the statistics broke off (a mode

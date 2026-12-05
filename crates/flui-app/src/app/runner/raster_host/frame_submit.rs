@@ -5,7 +5,10 @@ use std::num::NonZeroUsize;
 
 use super::{PendingFrame, Placed, RasterHost, SlotTurn};
 
-use flui_engine::{RasterCommand, RasterVerdict, SendReceipt, SlotSettlement, SurfaceState};
+use flui_engine::{
+    executor::{FrameOutcome, FrameStatus, RasterCommand, SendOutcome},
+    surface::SurfaceState,
+};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress};
 use flui_layer::{DamageRegion, RasterBase, ScenePublication, SceneSnapshot, SurfaceKey};
@@ -37,7 +40,7 @@ impl RasterHost {
         // updates are taken into the slot's carry, newest per id, which a
         // replacing executor receives: left in the registry they would keep
         // the window's texture frame owed, a frame every period.
-        if placed.sender.health() == flui_engine::ExecutorHealth::Died {
+        if placed.sender.health() == flui_engine::executor::ExecutorHealth::Died {
             if let Some(slot) = placed.slots.get_mut(&address)
                 && let Some(textures) = &slot.textures
             {
@@ -123,12 +126,12 @@ impl RasterHost {
         // for the window's report and does not change what the frame became.
         let turned = Self::turn_for(placed, address);
         placed.settlements.clear();
-        placed.sender.drain_settlements(id, &mut placed.settlements);
+        placed.sender.drain_outcomes(id, &mut placed.settlements);
         let settled = placed
             .settlements
             .iter()
             .find(|settlement| settlement.epoch == epoch)
-            .map(|settlement| settlement.verdict);
+            .map(|settlement| settlement.status);
         let Some(verdict) = Self::settle_one(placed, address, frame, settled, turned) else {
             let slot = placed
                 .slots
@@ -150,14 +153,14 @@ impl RasterHost {
         placed: &mut Placed,
         address: PresentationAddress,
         mut frame: PendingFrame,
-        receipt: SendReceipt,
+        receipt: SendOutcome,
     ) -> SubmitVerdict {
         let slot = placed
             .slots
             .get_mut(&address)
             .expect("BUG: `configure` found the slot");
         let verdict = match receipt {
-            SendReceipt::Replaced(replaced) => {
+            SendOutcome::Replaced(replaced) => {
                 // The replacement inherits the replaced frame's taint, as it
                 // inherits its damage.
                 if slot
@@ -170,7 +173,7 @@ impl RasterHost {
                 slot.pending.retain(|held| held.epoch != replaced);
                 SubmitVerdict::QueuedReplacing(replaced)
             }
-            SendReceipt::Accepted | SendReceipt::Configured(_) | SendReceipt::Unconfigured => {
+            SendOutcome::Accepted | SendOutcome::Configured(_) | SendOutcome::Unconfigured => {
                 SubmitVerdict::Queued
             }
         };
@@ -186,7 +189,7 @@ impl RasterHost {
         placed: &mut Placed,
         address: PresentationAddress,
         frame: PendingFrame,
-        settled: Option<RasterVerdict>,
+        settled: Option<FrameStatus>,
         turned: SlotTurn,
     ) -> Option<SubmitVerdict> {
         let PendingFrame {
@@ -199,7 +202,7 @@ impl RasterHost {
         // No surface the GPU takes, or no size it draws at: the frame is
         // refused, and nothing until the window's next change (or a rebuilt
         // device) asks again. Retried, the frame would meet the same refusal.
-        let stuck = settled != Some(RasterVerdict::Presented)
+        let stuck = settled != Some(FrameStatus::Presented)
             && (placed
                 .sender
                 .slot_status(id)
@@ -212,7 +215,7 @@ impl RasterHost {
                 // a retry. Refused: a renderer that panics on this scene
                 // panics on its retry too, and the window's next change
                 // draws again.
-                Some(RasterVerdict::Retry) | None => SubmitVerdict::Refused,
+                Some(FrameStatus::Retry) | None => SubmitVerdict::Refused,
                 // A command before the frame panicked (a resize, an upload)
                 // and the frame settled otherwise: what it became stands, so
                 // a stale surface is retried and applies what is still
@@ -220,7 +223,7 @@ impl RasterHost {
                 // the panic again (the retry, or one queued behind the first)
                 // is the size's or the driver's failure, not the moment's,
                 // and the window's next change tries it again.
-                Some(RasterVerdict::SurfaceStale) if slot.stale_panic == Some(key) => {
+                Some(FrameStatus::SurfaceStale) if slot.stale_panic == Some(key) => {
                     SubmitVerdict::Refused
                 }
                 Some(verdict) => {
@@ -240,7 +243,7 @@ impl RasterHost {
             // A frame held when its slot's panic was taken may have met the
             // panic and lost its mark: settled stale, it counts as the
             // panicked frame does.
-            Some(RasterVerdict::SurfaceStale) if tainted => {
+            Some(FrameStatus::SurfaceStale) if tainted => {
                 if slot.stale_panic == Some(key) {
                     slot.base.forget();
                     return Some(SubmitVerdict::Refused);
@@ -296,10 +299,10 @@ impl RasterHost {
         // and settled stale it counts toward the surface's retry.
         let failure = placed
             .sender
-            .drain_settlements_and_failure(id, &mut settlements);
+            .drain_outcomes_and_failure(id, &mut settlements);
         // Read after the drain, which settles what the death left in the
         // inboxes: a death the drain saw is seen here.
-        let died = placed.sender.health() == flui_engine::ExecutorHealth::Died;
+        let died = placed.sender.health() == flui_engine::executor::ExecutorHealth::Died;
         let slot = placed
             .slots
             .get_mut(&address)
@@ -308,7 +311,7 @@ impl RasterHost {
             slot,
             failure,
             FirstPanic::new(),
-            placed.sender.painter_resets(),
+            placed.sender.painter_epoch(),
         ) == SlotTurn::Panicked;
         if panicked {
             for held in &mut slot.pending {
@@ -317,7 +320,7 @@ impl RasterHost {
                     .any(|settlement| settlement.epoch == held.epoch);
             }
         }
-        let turned = |settlement: &SlotSettlement| {
+        let turned = |settlement: &FrameOutcome| {
             if settlement.panicked {
                 SlotTurn::Panicked
             } else {
@@ -354,7 +357,7 @@ impl RasterHost {
                 placed,
                 address,
                 frame,
-                Some(settlement.verdict),
+                Some(settlement.status),
                 turned(settlement),
             )
             .unwrap_or(SubmitVerdict::Failed);
@@ -457,8 +460,7 @@ impl RasterHost {
         let Some(slot) = placed.slots.get(&address) else {
             return true;
         };
-        slot.pending.is_empty()
-            || placed.sender.settlements_announced(slot.slot) < slot.pending.len()
+        slot.pending.is_empty() || placed.sender.announced_outcomes(slot.slot) < slot.pending.len()
     }
 
     /// Whether `address`'s window holds frames a raster thread has not
@@ -481,32 +483,32 @@ impl RasterHost {
     /// the slot's base moved to what the screen now holds.
     pub(super) fn verdict(
         base: &mut RasterBase,
-        verdict: RasterVerdict,
+        verdict: FrameStatus,
         version: flui_layer::SceneVersionId,
         surface: SurfaceKey,
     ) -> SubmitVerdict {
         match verdict {
-            RasterVerdict::Presented => {
+            FrameStatus::Presented => {
                 base.shown(version, surface);
                 SubmitVerdict::Presented
             }
-            RasterVerdict::NoPresent => {
+            FrameStatus::NoPresent => {
                 base.shown(version, surface);
                 SubmitVerdict::NoPresent
             }
-            RasterVerdict::NotShown => SubmitVerdict::NotShown,
-            RasterVerdict::Retry => SubmitVerdict::Retry,
-            RasterVerdict::SurfaceStale => {
+            FrameStatus::NotShown => SubmitVerdict::NotShown,
+            FrameStatus::Retry => SubmitVerdict::Retry,
+            FrameStatus::SurfaceStale => {
                 // The surface the image was on is gone.
                 base.forget();
                 SubmitVerdict::SurfaceStale
             }
-            RasterVerdict::DeviceLost => {
+            FrameStatus::DeviceLost => {
                 // The image went with the device: the next frame is drawn in full.
                 base.forget();
                 SubmitVerdict::DeviceLost
             }
-            RasterVerdict::Failed => SubmitVerdict::Failed,
+            FrameStatus::Failed => SubmitVerdict::Failed,
         }
     }
 }

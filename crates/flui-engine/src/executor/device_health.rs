@@ -15,12 +15,12 @@ use super::DeviceRequestId;
 /// [`RasterSender::device_health`](super::RasterSender::device_health).
 ///
 /// While the device is lost every frame settles
-/// [`RasterVerdict::DeviceLost`](super::RasterVerdict::DeviceLost).
+/// [`FrameStatus::DeviceLost`](super::FrameStatus::DeviceLost).
 ///
 /// # Examples
 ///
 /// ```
-/// use flui_engine::DeviceHealth;
+/// use flui_engine::device::DeviceHealth;
 ///
 /// assert!(!DeviceHealth::Healthy.is_lost());
 /// ```

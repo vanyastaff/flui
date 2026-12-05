@@ -9,8 +9,9 @@ use super::shared_host::resume_unless_unwinding;
 use super::{BeforeFrame, Placed, RasterHost, RestorePace, device_retry};
 
 use flui_engine::{
-    Error as EngineError, RasterCommand, SendReceipt, SlotChange, SlotSize, SlotVisibility,
-    SurfaceState,
+    Error as EngineError,
+    executor::{RasterCommand, SendOutcome, SlotChange, SlotSize, SlotVisibility},
+    surface::SurfaceState,
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
@@ -149,9 +150,9 @@ impl RasterHost {
                 slot: slot.slot,
                 change: SlotChange::Size(size),
             }) {
-                Ok(SendReceipt::Configured(_)) => {}
+                Ok(SendOutcome::Configured(_)) => {}
                 Ok(
-                    SendReceipt::Unconfigured | SendReceipt::Accepted | SendReceipt::Replaced(_),
+                    SendOutcome::Unconfigured | SendOutcome::Accepted | SendOutcome::Replaced(_),
                 ) => {
                     return None;
                 }
@@ -174,7 +175,7 @@ impl RasterHost {
         // A dead executor restores nothing, whoever asks (the restore pace, a
         // surface the platform gives back, a lent frame): a surface made for
         // it would only be refused and dropped again.
-        if placed.sender.health() == flui_engine::ExecutorHealth::Died {
+        if placed.sender.health() == flui_engine::executor::ExecutorHealth::Died {
             return false;
         }
         let Some(slot) = placed.slots.get_mut(&address) else {
@@ -292,7 +293,7 @@ impl RasterHost {
         address: PresentationAddress,
         size: (u32, u32),
         scene: &flui_layer::Scene,
-        font_reset: flui_engine::FontReset,
+        font_reset: flui_engine::executor::FontReset,
     ) -> bool {
         let Some(placed) = self.placed.as_mut() else {
             return false;
@@ -320,7 +321,7 @@ impl RasterHost {
         let rendered = caught.contain(|| executor.render_immediate(id, scene, font_reset));
         slot.panic.absorb(caught);
         match rendered {
-            Some(Ok(shown)) => shown == flui_engine::PresentOutcome::Presented,
+            Some(Ok(shown)) => shown == flui_engine::executor::PresentOutcome::Presented,
             Some(Err(error)) => {
                 tracing::error!(%error, "raster host: the plugin's scene failed to render");
                 false
@@ -391,7 +392,7 @@ impl RasterHost {
         let Some(placed) = self.placed.as_mut() else {
             return false;
         };
-        let now = placed.sender.painter_resets();
+        let now = placed.sender.painter_epoch();
         placed
             .slots
             .get_mut(&address)

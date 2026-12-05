@@ -1,7 +1,7 @@
 //! The application builder every platform starts a run from, and how starting
 //! fails.
 
-use flui_engine::BackendFailure;
+use flui_engine::device::BackendFailure;
 use flui_platform::capability::{Capability, CapabilityProvider, Plugin};
 use flui_platform::{Environment, OsRelease};
 use flui_view::View;

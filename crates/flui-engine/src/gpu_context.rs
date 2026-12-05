@@ -31,7 +31,7 @@ use crate::{
     blit::SurfaceBlitter,
     device::backend::Attempt,
     device::domain::DeviceDomain,
-    device::probe::{ProbeOutput, ProbedDevice},
+    device::probe::{DeviceProbe, GpuDevice},
     error::{Error, Result},
     executor::PresentOutcome,
     executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
@@ -40,7 +40,7 @@ use crate::{
     pipelines::PipelineDevice,
     pipelines::set::PipelineLibrary,
     resources::external_textures::{ExternalTextureRegistry, KeptTextures},
-    surface::factory::{SurfaceFactory, UnconfiguredSurface},
+    surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
 };
 
@@ -285,20 +285,20 @@ static_assertions::assert_not_impl_any!(GpuContext: Sync);
 /// made with, and the first window's surface when there was one
 /// ([`GpuContext::bootstrap`]).
 #[non_exhaustive]
-pub struct BootstrappedGpu {
+pub struct GpuInit {
     /// The context, for the raster executor.
     pub context: GpuContext,
     /// The owner's factory over the context's instance.
     pub factory: SurfaceFactory,
     /// The first window's surface, for its slot's attach.
-    pub first: Option<UnconfiguredSurface>,
+    pub first_surface: Option<PendingSurface>,
 }
 
-impl std::fmt::Debug for BootstrappedGpu {
+impl std::fmt::Debug for GpuInit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("BootstrappedGpu")
-            .field("first", &self.first.is_some())
+            .debug_struct("GpuInit")
+            .field("first_surface", &self.first_surface.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -318,13 +318,13 @@ impl GpuContext {
     pub async fn bootstrap(
         display: Arc<dyn DisplayConnection>,
         first: Option<Arc<dyn SurfaceTarget>>,
-    ) -> Result<BootstrappedGpu> {
-        let ProbeOutput {
+    ) -> Result<GpuInit> {
+        let DeviceProbe {
             device,
             factory,
-            first,
+            first_surface,
         } = Self::probe(display, first).await?;
-        let ProbedDevice {
+        let GpuDevice {
             instance,
             adapter,
             device,
@@ -332,10 +332,10 @@ impl GpuContext {
             recipe,
         } = device;
         let context = Self::from_device(instance, adapter, device, queue, recipe);
-        Ok(BootstrappedGpu {
+        Ok(GpuInit {
             context,
             factory,
-            first,
+            first_surface,
         })
     }
 
@@ -554,8 +554,8 @@ impl GpuContext {
     /// the probe's factory.
     ///
     /// Answers the slots the new device cannot serve, with why.
-    fn adopt(&mut self, probed: ProbedDevice) -> Vec<(SlotId, Error)> {
-        let ProbedDevice {
+    fn adopt(&mut self, probed: GpuDevice) -> Vec<(SlotId, Error)> {
+        let GpuDevice {
             instance,
             adapter,
             device,
@@ -722,7 +722,7 @@ impl GpuContext {
     fn attach_window(
         &mut self,
         slot: SlotId,
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
         config: SlotConfig,
     ) -> Result<()> {
         let window = WindowSlot::attach(
@@ -1671,7 +1671,7 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> Result<()> {
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
         let Some((window, gpu)) = self.window_slot(slot) else {
             return Err(Error::InvalidRenderTarget {
                 reason: "a surface is restored to an attached window slot",
@@ -1726,7 +1726,7 @@ impl RasterBackend for GpuContext {
         &mut self,
         slot: SlotId,
         scene: &Scene,
-        font_reset: crate::FontReset,
+        font_reset: crate::executor::FontReset,
     ) -> Result<PresentOutcome> {
         if self.rebuilding {
             return Err(Error::DeviceLost);
@@ -1770,7 +1770,7 @@ impl RasterBackend for GpuContext {
         self.install_requested(request_id)
     }
 
-    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, Error)> {
+    fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
         self.adopt(device)
     }
 
@@ -1793,7 +1793,9 @@ enum WindowDraw {
         frame: FrameStamp,
     },
     /// A lent scene, in full, with the fonts it carries.
-    Immediate { font_reset: crate::FontReset },
+    Immediate {
+        font_reset: crate::executor::FontReset,
+    },
 }
 
 /// `size` as a texture extent; a side of zero or less is refused.

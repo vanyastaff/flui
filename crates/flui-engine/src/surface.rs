@@ -9,3 +9,8 @@ pub(crate) mod pacing;
 pub(crate) mod present;
 pub(crate) mod slot;
 pub(crate) mod target;
+
+pub use crate::executor::SurfaceState;
+pub use color::SurfaceColor;
+pub use factory::{PendingSurface, SurfaceFactory};
+pub use pacing::FrameLatency;

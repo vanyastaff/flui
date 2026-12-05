@@ -29,9 +29,12 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use flui_engine::{
-    Error as EngineError, PainterResets, RasterBackend, RasterExecutor, RasterPlacement,
-    RasterSendError, RasterSender, SlotId, SlotSettlement, SlotSize, SlotVisibility,
-    SurfaceFactory, SurfaceState,
+    Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
+    executor::{
+        FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
+        SlotVisibility,
+    },
+    surface::SurfaceState,
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
@@ -121,7 +124,7 @@ struct Placed {
     surfaces: SurfaceFactory,
     slots: rustc_hash::FxHashMap<PresentationAddress, HostSlot>,
     /// Scratch for a slot's settlements, kept between frames.
-    settlements: Vec<SlotSettlement>,
+    settlements: Vec<FrameOutcome>,
     /// The windows a raster thread's settlement wakes: every attached
     /// window's redraw requester, read by the thread's wake.
     redraws: Redraws,
@@ -279,7 +282,7 @@ struct HostSlot {
     /// The executor's painter resets as the window's last frame found them:
     /// a frame that finds another count repaints in full
     /// ([`RasterHost::before_frame`]).
-    painters: PainterResets,
+    painters: PainterEpoch,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -318,7 +321,7 @@ impl HostSlot {
     /// every attempt. A hidden window runs no frame whose wake would make
     /// the attempt, so a deadline for it would be reported and never
     /// served; it is asked for when the window is shown again.
-    fn surface_on_pace(&self, surface: &flui_engine::SlotSurface) -> bool {
+    fn surface_on_pace(&self, surface: &flui_engine::executor::SlotSurface) -> bool {
         let at_refused_size =
             matches!(surface.size, SlotSize::Refused(refused) if Some(refused) == self.wanted);
         self.needs_surface(surface.state)

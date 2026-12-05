@@ -14,7 +14,7 @@ use flui_layer::SceneSnapshot;
 use flui_platform::DisplayColor;
 
 use super::SlotId;
-use crate::{FrameLatency, SurfaceColor, UnconfiguredSurface};
+use crate::{FrameLatency, PendingSurface, SurfaceColor};
 
 /// How many lifecycle commands wait for the executor before a send answers
 /// [`RasterSendError::Full`].
@@ -42,7 +42,7 @@ pub enum RasterCommand {
     },
     /// The window's surface goes away (a suspend, a window whose handle is
     /// about to die): the slot drops it, keeps everything else, and settles
-    /// its frames [`RasterVerdict::NotShown`] until a `Restore`.
+    /// its frames [`FrameStatus::NotShown`] until a `Restore`.
     Release {
         /// The window slot whose surface goes.
         slot: SlotId,
@@ -54,7 +54,7 @@ pub enum RasterCommand {
         slot: SlotId,
         /// The new surface, from the owner's
         /// [`SurfaceFactory`](crate::SurfaceFactory).
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
     },
     /// Take `slot` down; its pending frame leaves with it, unsettled.
     Detach {
@@ -90,7 +90,7 @@ pub enum RasterCommand {
     /// probe's factory.
     RetryDevice {
         /// The device the probe answered.
-        device: crate::ProbedDevice,
+        device: crate::device::GpuDevice,
     },
 }
 
@@ -116,7 +116,7 @@ impl RasterCommand {
 pub enum SlotTarget {
     /// A window's surface. It attaches without a size: the slot's first
     /// [`SlotChange::Size`] configures it.
-    Window(UnconfiguredSurface),
+    Window(PendingSurface),
     /// A texture the executor reads back: headless rendering and tests.
     Offscreen {
         /// The target's size in device pixels.
@@ -143,7 +143,8 @@ impl SlotTarget {
 /// # Examples
 ///
 /// ```
-/// use flui_engine::{FrameLatency, SlotConfig, SlotVisibility, SurfaceColor};
+/// use flui_engine::executor::{SlotConfig, SlotVisibility};
+/// use flui_engine::{FrameLatency, SurfaceColor};
 ///
 /// let config = SlotConfig::new()
 ///     .with_visibility(SlotVisibility::Shown)
@@ -230,12 +231,12 @@ pub enum SlotChange {
 /// minimised and occluded state.
 ///
 /// A frame for a slot that is not shown is not rendered and settles
-/// [`RasterVerdict::NotShown`]; the slot redraws in full once it is shown
+/// [`FrameStatus::NotShown`]; the slot redraws in full once it is shown
 /// again (ADR-0305 §5).
 /// # Examples
 ///
 /// ```
-/// use flui_engine::SlotVisibility;
+/// use flui_engine::executor::SlotVisibility;
 ///
 /// assert!(SlotVisibility::Shown.is_shown());
 /// assert!(!SlotVisibility::Hidden.is_shown());
@@ -271,7 +272,7 @@ impl SlotVisibility {
     clippy::exhaustive_enums,
     reason = "the owner stamps the next frame from a changed configuration and folds a replaced frame's record, and a `_` arm would drop the generation or the fold"
 )]
-pub enum SendReceipt {
+pub enum SendOutcome {
     /// Queued, or a change coalesced with one queued before it; nothing for
     /// the owner to stamp.
     Accepted,
@@ -366,7 +367,7 @@ static_assertions::assert_impl_all!(RasterSendError: std::error::Error, Send, Sy
     clippy::exhaustive_enums,
     reason = "the host maps each verdict to the one its submit gives, and a `_` arm would misreport a frame"
 )]
-pub enum RasterVerdict {
+pub enum FrameStatus {
     /// The frame rendered and reached its target.
     Presented,
     /// The frame rendered and had nothing to present.
@@ -393,13 +394,13 @@ pub enum RasterVerdict {
 /// the frame that superseded it settles it too.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SlotSettlement {
+pub struct FrameOutcome {
     /// The presentation the frame was stamped for.
     pub address: PresentationAddress,
     /// The frame's epoch.
     pub epoch: FrameEpoch,
     /// What became of it.
-    pub verdict: RasterVerdict,
+    pub status: FrameStatus,
     /// Whether a call on the slot panicked since its previous settlement and
     /// the owner has not taken the panic yet (a resize, a texture upload or
     /// the render of this frame's turn, or a configuration or surface
@@ -423,13 +424,13 @@ pub enum ExecutorHealth {
     /// It takes commands.
     Running,
     /// It was shut down or dropped; every frame still pending settled
-    /// [`RasterVerdict::Failed`], and every send answers
+    /// [`FrameStatus::Failed`], and every send answers
     /// [`RasterSendError::Gone`].
     ShutDown,
     /// Its raster thread did not answer within [`DETACH_DEADLINE`], or ended
     /// without an executor: every send answers [`RasterSendError::Gone`], and
     /// the owner's sender settles every frame still pending in an inbox
-    /// [`RasterVerdict::Failed`] at its next drain, since the thread no longer
+    /// [`FrameStatus::Failed`] at its next drain, since the thread no longer
     /// can; a frame queued behind a render the wedged thread holds settles
     /// after that render, and only if it returns, so a slot settles in order.
     /// Once the call it died during returns, it makes no backend call but its
@@ -485,7 +486,7 @@ static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sy
 /// # Examples
 ///
 /// ```
-/// use flui_engine::PresentOutcome;
+/// use flui_engine::executor::PresentOutcome;
 ///
 /// assert!(PresentOutcome::Presented.is_presented());
 /// assert!(!PresentOutcome::NoDamage.is_withheld());
@@ -525,7 +526,7 @@ impl PresentOutcome {
 /// # Examples
 ///
 /// ```
-/// use flui_engine::FontReset;
+/// use flui_engine::executor::FontReset;
 ///
 /// assert_eq!(FontReset::default(), FontReset::Keep);
 /// assert!(!FontReset::Keep.should_reset());

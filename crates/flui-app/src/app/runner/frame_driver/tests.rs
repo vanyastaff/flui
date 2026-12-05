@@ -1369,7 +1369,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
                 host: shared.clone(),
                 address: dispatcher.address,
                 size: (20, 20),
-                device: flui_engine::DeviceHealth::Healthy,
+                device: flui_engine::device::DeviceHealth::Healthy,
                 renderer_dead: false,
             }))
             .expect("the raster driver");
@@ -1705,7 +1705,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                     host: shared,
                     address: dispatcher.address,
                     size: SIZE,
-                    device: flui_engine::DeviceHealth::Healthy,
+                    device: flui_engine::device::DeviceHealth::Healthy,
                     renderer_dead: false,
                 },
                 scene_plugin: reload.scene_plugin(),

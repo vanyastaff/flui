@@ -9,15 +9,15 @@ use web_time::Instant;
 use super::{
     DeviceHealth, SlotId, SurfaceEvent,
     command::{
-        ExecutorFailure, ExecutorHealth, GpuFrameTime, RasterCommand, RasterSendError, SendReceipt,
-        SlotChange, SlotConfig, SlotSettlement, SlotTarget,
+        ExecutorFailure, ExecutorHealth, FrameOutcome, GpuFrameTime, RasterCommand,
+        RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotTarget,
     },
     inbox::{SlotFailure, SlotInbox, SlotPhase, SlotStatus},
     shared::{Lifecycle, SharedState},
     slot::SlotMint,
 };
 use crate::{
-    UnconfiguredSurface,
+    PendingSurface,
     error::{Error, Result},
 };
 
@@ -27,7 +27,7 @@ use crate::{
 /// (its adoption panicked) left the device given up.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
-pub struct DeviceRetries {
+pub struct DeviceRetryStats {
     /// Every retry served, adopted or not.
     pub served: u64,
     /// The retries served whose device was not adopted.
@@ -41,9 +41,9 @@ pub struct DeviceRetries {
 /// the recordings and caches the window's last scene was drawn from are
 /// gone, so a version held for a retry is not republished (ADR-0304 §7).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PainterResets(u64);
+pub struct PainterEpoch(u64);
 
-impl PainterResets {
+impl PainterEpoch {
     /// Total number of painter resets recorded so far.
     #[must_use]
     pub const fn count(self) -> u64 {
@@ -58,7 +58,7 @@ impl PainterResets {
     }
 }
 
-impl std::fmt::Display for PainterResets {
+impl std::fmt::Display for PainterEpoch {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.0)
     }
@@ -171,7 +171,7 @@ impl RasterSender {
     /// lifecycle queue is full, [`RasterSendError::StaleSlot`] for a slot that
     /// is not attached under that id (or a frame stamped for another
     /// presentation), [`RasterSendError::Gone`] once the executor stopped.
-    pub fn send(&self, command: RasterCommand) -> Result<SendReceipt, RasterSendError> {
+    pub fn send(&self, command: RasterCommand) -> Result<SendOutcome, RasterSendError> {
         if self.shared.health() != ExecutorHealth::Running {
             return Err(RasterSendError::gone(command));
         }
@@ -189,12 +189,12 @@ impl RasterSender {
             RasterCommand::Configure { slot, change } => self.configure(slot, change),
             RasterCommand::Trim(level) => {
                 self.shared.ask_trim(level);
-                Ok(SendReceipt::Accepted)
+                Ok(SendOutcome::Accepted)
             }
             RasterCommand::RetryDevice { device } => self
                 .shared
                 .send_lifecycle(Lifecycle::RetryDevice(device))
-                .map(|()| SendReceipt::Accepted),
+                .map(|()| SendOutcome::Accepted),
         };
         if sent.is_ok() {
             self.shared.ring();
@@ -229,16 +229,16 @@ impl RasterSender {
     /// it before [`Self::device_health`]: a retry it counts as served has
     /// published the health its adoption left.
     #[must_use]
-    pub fn device_retries(&self) -> DeviceRetries {
+    pub fn device_retry_stats(&self) -> DeviceRetryStats {
         self.shared.device().retries
     }
 
     /// How many times the executor let its painter go (ADR-0305 §7, §8). A
     /// window whose last frame was drawn before the count moved repaints in
-    /// full ([`PainterResets`]).
+    /// full ([`PainterEpoch`]).
     #[must_use]
-    pub fn painter_resets(&self) -> PainterResets {
-        self.shared.device().painter_resets
+    pub fn painter_epoch(&self) -> PainterEpoch {
+        self.shared.device().painter_epoch
     }
 
     /// Why the raster thread stopped serving, or a turn of it failed, once:
@@ -261,14 +261,14 @@ impl RasterSender {
     /// hold. A settlement whose wake has not run yet, or panicked, is not
     /// counted, so a count here means the window was asked for its frame.
     #[must_use]
-    pub fn settlements_announced(&self, slot: SlotId) -> usize {
+    pub fn announced_outcomes(&self, slot: SlotId) -> usize {
         self.inbox(slot)
             .map_or(0, |inbox| inbox.lock().announced_waiting())
     }
 
     /// Move `slot`'s undrained settlements, oldest first, into `into`, and
     /// answer how many moved.
-    pub fn drain_settlements(&self, slot: SlotId, into: &mut Vec<SlotSettlement>) -> usize {
+    pub fn drain_outcomes(&self, slot: SlotId, into: &mut Vec<FrameOutcome>) -> usize {
         self.drain(slot, into, false).0
     }
 
@@ -286,7 +286,7 @@ impl RasterSender {
         drained
     }
 
-    /// [`drain_settlements`](Self::drain_settlements) and
+    /// [`drain_outcomes`](Self::drain_outcomes) and
     /// [`take_failure`](Self::take_failure) under one lock. A panic taken
     /// here came with a settlement moved into `into`, marked; with a frame
     /// the slot has not settled yet, which will settle unmarked; or with a
@@ -295,10 +295,10 @@ impl RasterSender {
     /// drains a raster thread's slot while the thread runs uses this, so it
     /// can tell which of its frames may have lost their mark.
     #[must_use]
-    pub fn drain_settlements_and_failure(
+    pub fn drain_outcomes_and_failure(
         &self,
         slot: SlotId,
-        into: &mut Vec<SlotSettlement>,
+        into: &mut Vec<FrameOutcome>,
     ) -> Option<SlotFailure> {
         self.drain(slot, into, true).1
     }
@@ -308,7 +308,7 @@ impl RasterSender {
     fn drain(
         &self,
         slot: SlotId,
-        into: &mut Vec<SlotSettlement>,
+        into: &mut Vec<FrameOutcome>,
         take: bool,
     ) -> (usize, Option<SlotFailure>) {
         if self.shared.health() == ExecutorHealth::Died {
@@ -347,7 +347,7 @@ impl RasterSender {
     }
 
     /// The executor died: settle each frame still pending in an inbox
-    /// [`RasterVerdict::Failed`](super::RasterVerdict::Failed), since the
+    /// [`FrameStatus::Failed`](super::FrameStatus::Failed), since the
     /// thread no longer can (ADR-0305 §9). A slot keeps its phase: the wedged
     /// thread may still hold its surface, so the owner keeps the window.
     ///
@@ -382,7 +382,7 @@ impl RasterSender {
                 }
                 let frame = state.frame.take();
                 if let Some(frame) = frame {
-                    state.settle(&frame, super::RasterVerdict::Failed);
+                    state.settle(&frame, super::FrameStatus::Failed);
                     drop(state);
                     failed.push((Arc::clone(&owned.inbox), frame));
                 }
@@ -462,13 +462,13 @@ impl RasterSender {
         address: flui_foundation::PresentationAddress,
         target: SlotTarget,
         config: SlotConfig,
-    ) -> Result<SendReceipt, RasterSendError> {
+    ) -> Result<SendOutcome, RasterSendError> {
         let size = target.size().filter(|size| has_area(*size));
         let (generation, receipt) = if size.is_some() {
             let generation = SurfaceGeneration::ZERO.next();
-            (generation, SendReceipt::Configured(generation))
+            (generation, SendOutcome::Configured(generation))
         } else {
-            (SurfaceGeneration::ZERO, SendReceipt::Unconfigured)
+            (SurfaceGeneration::ZERO, SendOutcome::Unconfigured)
         };
         let inbox = {
             let mut slots = self.slots.borrow_mut();
@@ -521,7 +521,7 @@ impl RasterSender {
         sent.map(|()| receipt)
     }
 
-    fn release(&self, slot: SlotId) -> Result<SendReceipt, RasterSendError> {
+    fn release(&self, slot: SlotId) -> Result<SendOutcome, RasterSendError> {
         let Some(inbox) = self.commanded(slot) else {
             return Err(RasterSendError::stale_slot(RasterCommand::Release { slot }));
         };
@@ -544,14 +544,14 @@ impl RasterSender {
                 .on(SurfaceEvent::ReleaseWithdrawn(surface_state));
         }
         drop(state);
-        sent.map(|()| SendReceipt::Accepted)
+        sent.map(|()| SendOutcome::Accepted)
     }
 
     fn restore(
         &self,
         slot: SlotId,
-        surface: UnconfiguredSurface,
-    ) -> Result<SendReceipt, RasterSendError> {
+        surface: PendingSurface,
+    ) -> Result<SendOutcome, RasterSendError> {
         let Some(inbox) = self.commanded(slot) else {
             return Err(RasterSendError::stale_slot(RasterCommand::Restore {
                 slot,
@@ -589,8 +589,8 @@ impl RasterSender {
         // by the caller with no lock held.
         drop(state);
         match sent {
-            Ok(()) if generation == SurfaceGeneration::ZERO => Ok(SendReceipt::Unconfigured),
-            Ok(()) => Ok(SendReceipt::Configured(generation)),
+            Ok(()) if generation == SurfaceGeneration::ZERO => Ok(SendOutcome::Unconfigured),
+            Ok(()) => Ok(SendOutcome::Configured(generation)),
             Err(error) => Err(error),
         }
     }
@@ -604,7 +604,7 @@ impl RasterSender {
             RasterSendError::gone(command)
         }
     }
-    fn detach(&self, slot: SlotId) -> Result<SendReceipt, RasterSendError> {
+    fn detach(&self, slot: SlotId) -> Result<SendOutcome, RasterSendError> {
         let inbox = {
             let mut slots = self.slots.borrow_mut();
             let Some(owned) = slots.live_mut(slot).filter(|owned| !owned.detaching) else {
@@ -622,14 +622,14 @@ impl RasterSender {
         {
             owned.detaching = false;
         }
-        sent.map(|()| SendReceipt::Accepted)
+        sent.map(|()| SendOutcome::Accepted)
     }
 
     fn frame(
         &self,
         slot: SlotId,
         mut snapshot: flui_layer::SceneSnapshot,
-    ) -> Result<SendReceipt, RasterSendError> {
+    ) -> Result<SendOutcome, RasterSendError> {
         let inbox = match self.commanded(slot) {
             Some(inbox) if inbox.address == snapshot.stamp.address => inbox,
             Some(_) | None => {
@@ -672,8 +672,8 @@ impl RasterSender {
         // it folds is that frame's and never one the executor took.
         let receipt = superseded
             .as_ref()
-            .map_or(SendReceipt::Accepted, |replaced| {
-                SendReceipt::Replaced(replaced.stamp.epoch)
+            .map_or(SendOutcome::Accepted, |replaced| {
+                SendOutcome::Replaced(replaced.stamp.epoch)
             });
         // After the lock: a scene's destructor can be user code, and it may
         // send to this slot again.
@@ -681,7 +681,7 @@ impl RasterSender {
         Ok(receipt)
     }
 
-    fn configure(&self, slot: SlotId, change: SlotChange) -> Result<SendReceipt, RasterSendError> {
+    fn configure(&self, slot: SlotId, change: SlotChange) -> Result<SendOutcome, RasterSendError> {
         let Some(inbox) = self.commanded(slot) else {
             return Err(RasterSendError::stale_slot(RasterCommand::Configure {
                 slot,
@@ -702,20 +702,20 @@ impl RasterSender {
             SlotChange::Size(size) if has_area(size) => {
                 state.generation = state.generation.next();
                 state.surface = state.surface.on(SurfaceEvent::SizeSent(size));
-                SendReceipt::Configured(state.generation)
+                SendOutcome::Configured(state.generation)
             }
-            SlotChange::Size(_) => SendReceipt::Unconfigured,
+            SlotChange::Size(_) => SendOutcome::Unconfigured,
             SlotChange::DisplayColor(color) => {
                 state.color = Some(color);
-                SendReceipt::Accepted
+                SendOutcome::Accepted
             }
             SlotChange::FrameLatency(latency) => {
                 state.latency = Some(latency);
-                SendReceipt::Accepted
+                SendOutcome::Accepted
             }
             SlotChange::Visibility(visibility) => {
                 state.visibility = Some(visibility);
-                SendReceipt::Accepted
+                SendOutcome::Accepted
             }
         })
     }

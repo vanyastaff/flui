@@ -20,9 +20,9 @@ use super::{
         ExecutorFailure, ExecutorHealth, RasterCommand, RasterSendError, SlotConfig, SlotTarget,
     },
     inbox::{INLINE_DEPTH, SlotInbox},
-    sender::{DeviceRetries, PainterResets},
+    sender::{DeviceRetryStats, PainterEpoch},
 };
-use crate::{UnconfiguredSurface, error::Error};
+use crate::{PendingSurface, error::Error};
 
 /// A lifecycle command as it travels the queue: the owner's command plus the
 /// inbox it shares with the executor.
@@ -40,7 +40,7 @@ pub(crate) enum Lifecycle {
     },
     Restore {
         slot: SlotId,
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
         /// The generation the restore minted at send: frames stamped before
         /// it are refused.
         generation: SurfaceGeneration,
@@ -49,7 +49,7 @@ pub(crate) enum Lifecycle {
         slot: SlotId,
         inbox: Arc<SlotInbox>,
     },
-    RetryDevice(crate::ProbedDevice),
+    RetryDevice(crate::device::GpuDevice),
 }
 
 impl Lifecycle {
@@ -87,10 +87,10 @@ pub(crate) struct DeviceRecord {
     /// The `RetryDevice` commands the executor served, counted after the
     /// health their adoption left is published: an owner that reads these
     /// before the health never reads a served retry with the health before it.
-    pub(crate) retries: DeviceRetries,
+    pub(crate) retries: DeviceRetryStats,
     /// The painter resets so far, counted before the settlement of the
     /// frame that caused one is written.
-    pub(crate) painter_resets: PainterResets,
+    pub(crate) painter_epoch: PainterEpoch,
 }
 
 /// What the owner and the executor share: the lifecycle queue, the coalesced
@@ -200,10 +200,10 @@ impl SharedState {
     }
 
     /// The executor let its painter go: counted for every window's owner
-    /// ([`RasterSender::painter_resets`](super::RasterSender::painter_resets)).
+    /// ([`RasterSender::painter_epoch`](super::RasterSender::painter_epoch)).
     pub(crate) fn note_painter_reset(&self) {
         let mut record = self.device.lock();
-        record.painter_resets = record.painter_resets.next();
+        record.painter_epoch = record.painter_epoch.next();
     }
 
     pub(crate) fn health(&self) -> ExecutorHealth {

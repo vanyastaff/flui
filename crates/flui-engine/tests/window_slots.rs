@@ -4,9 +4,13 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    DeviceHealth, Error, FrameLatency, RasterCommand, RasterExecutor, RasterSender, RasterVerdict,
-    SendReceipt, SlotChange, SlotConfig, SlotFailure, SlotId, SlotPhase, SlotSize, SlotTarget,
-    SurfaceFactory, SurfaceState, UnconfiguredSurface,
+    Error, FrameLatency, PendingSurface, RasterExecutor, RasterSender, SurfaceFactory,
+    device::DeviceHealth,
+    executor::{
+        FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
+        SlotPhase, SlotSize, SlotTarget,
+    },
+    surface::SurfaceState,
     testing::{
         AttachedTarget, FakeDisplay, FakeWindow, ScriptedAnswer, ScriptedSlots, SlotCall,
         noop_probe, noop_surface_factory,
@@ -43,17 +47,17 @@ fn rig_on(clock: std::rc::Rc<dyn flui_foundation::MonotonicClock>) -> Rig {
 }
 
 impl Rig {
-    fn surface(&self) -> UnconfiguredSurface {
+    fn surface(&self) -> PendingSurface {
         self.factory
             .create(Arc::new(FakeWindow::new(7)))
             .expect("the no-op backend makes a surface for any window")
     }
 
-    fn send(&self, command: RasterCommand) -> SendReceipt {
+    fn send(&self, command: RasterCommand) -> SendOutcome {
         self.sender.send(command).expect("accepted")
     }
 
-    fn frame(&self, slot: SlotId, generation: SurfaceGeneration, epoch: u64) -> SendReceipt {
+    fn frame(&self, slot: SlotId, generation: SurfaceGeneration, epoch: u64) -> SendOutcome {
         let mut frame_epoch = FrameEpoch::ZERO;
         for _ in 0..epoch {
             frame_epoch = frame_epoch.next();
@@ -68,12 +72,12 @@ impl Rig {
         })
     }
 
-    fn verdicts(&self, slot: SlotId) -> Vec<(u64, RasterVerdict)> {
+    fn verdicts(&self, slot: SlotId) -> Vec<(u64, FrameStatus)> {
         let mut settled = Vec::new();
-        self.sender.drain_settlements(slot, &mut settled);
+        self.sender.drain_outcomes(slot, &mut settled);
         settled
             .into_iter()
-            .map(|settlement| (settlement.epoch.get(), settlement.verdict))
+            .map(|settlement| (settlement.epoch.get(), settlement.status))
             .collect()
     }
 
@@ -89,10 +93,10 @@ impl Rig {
         });
         assert_eq!(
             attached,
-            SendReceipt::Unconfigured,
+            SendOutcome::Unconfigured,
             "a window attaches without a size"
         );
-        let SendReceipt::Configured(generation) = self.send(RasterCommand::Configure {
+        let SendOutcome::Configured(generation) = self.send(RasterCommand::Configure {
             slot,
             change: SlotChange::Size(DeviceSize::new(32, 16)),
         }) else {
@@ -124,13 +128,13 @@ fn a_window_slot_attaches_unconfigured_and_its_first_size_configures_it() {
     let (slot, generation) = rig.sized_window();
     assert_eq!(
         rig.frame(slot, SurfaceGeneration::ZERO, 1),
-        SendReceipt::Accepted
+        SendOutcome::Accepted
     );
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::SurfaceStale)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::SurfaceStale)]);
     let _ = rig.frame(slot, generation, 2);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(2, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(2, FrameStatus::Presented)]);
     let calls = rig.backend.calls();
     assert_eq!(
         calls[..2],
@@ -163,12 +167,12 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     // The first frame pays the first frame's full repaint.
     let _ = rig.frame(slot, before, 0);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(0, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(0, FrameStatus::Presented)]);
     assert_eq!(
         rig.send(RasterCommand::Release { slot }),
-        SendReceipt::Accepted
+        SendOutcome::Accepted
     );
-    let SendReceipt::Configured(after) = rig.send(RasterCommand::Restore {
+    let SendOutcome::Configured(after) = rig.send(RasterCommand::Restore {
         slot,
         surface: rig.surface(),
     }) else {
@@ -184,10 +188,10 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     );
     let _ = rig.frame(slot, before, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::SurfaceStale)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::SurfaceStale)]);
     let _ = rig.frame(slot, after, 2);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(2, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(2, FrameStatus::Presented)]);
     let calls = rig.backend.calls();
     let release = calls
         .iter()
@@ -209,7 +213,7 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
 
     rig.backend
         .script_restore(ScriptedAnswer::Fail(Error::IncompatibleSurface));
-    let SendReceipt::Configured(refused) = rig.send(RasterCommand::Restore {
+    let SendOutcome::Configured(refused) = rig.send(RasterCommand::Restore {
         slot,
         surface: rig.surface(),
     }) else {
@@ -217,7 +221,7 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     };
     let _ = rig.frame(slot, after, 3);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(3, RasterVerdict::SurfaceStale)]);
+    assert_eq!(rig.verdicts(slot), [(3, FrameStatus::SurfaceStale)]);
     assert!(matches!(
         rig.sender.take_failure(slot),
         Some(SlotFailure::Refused(Error::IncompatibleSurface))
@@ -227,7 +231,7 @@ fn a_frame_stamped_before_a_restore_is_refused_on_its_generation() {
     let _ = rig.executor.step();
     assert_eq!(
         rig.verdicts(slot),
-        [(4, RasterVerdict::Presented)],
+        [(4, FrameStatus::Presented)],
         "a frame stamped after the refused restore reaches the backend, which answers for the released slot"
     );
 }
@@ -241,7 +245,7 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     let (slot, generation) = rig.sized_window();
     let _ = rig.frame(slot, generation, 0);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(0, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(0, FrameStatus::Presented)]);
     let first = DisplayColor::Standard(ColorGamut::Srgb);
     let latest = DisplayColor::Standard(ColorGamut::DisplayP3);
     for change in [
@@ -252,13 +256,13 @@ fn a_windows_colour_and_latency_reach_the_backend_once_a_turn() {
     ] {
         assert_eq!(
             rig.send(RasterCommand::Configure { slot, change }),
-            SendReceipt::Accepted
+            SendOutcome::Accepted
         );
     }
     let _ = rig.frame(slot, generation, 1);
     let before = rig.backend.calls().len();
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::Presented)]);
     assert_eq!(
         rig.backend.calls()[before..],
         [
@@ -284,7 +288,7 @@ fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
         .script_render(ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded));
     let _ = rig.frame(slot, before, 0);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(0, RasterVerdict::NotShown)]);
+    assert_eq!(rig.verdicts(slot), [(0, FrameStatus::NotShown)]);
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(
         record.surface.state,
@@ -294,9 +298,9 @@ fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
     assert_ne!(record.required_generation, before);
     let _ = rig.frame(slot, before, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::SurfaceStale)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::SurfaceStale)]);
 
-    let SendReceipt::Configured(restored) = rig.send(RasterCommand::Restore {
+    let SendOutcome::Configured(restored) = rig.send(RasterCommand::Restore {
         slot,
         surface: rig.surface(),
     }) else {
@@ -304,7 +308,7 @@ fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
     };
     let _ = rig.frame(slot, restored, 2);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(2, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(2, FrameStatus::Presented)]);
     assert_eq!(
         rig.sender.slot_status(slot).expect("held").surface.state,
         SurfaceState::Attached
@@ -327,7 +331,7 @@ fn a_restore_keeps_the_barrier_of_a_refused_size() {
             width: 1 << 20,
             height: 16,
         }));
-    let SendReceipt::Configured(refused) = rig.send(RasterCommand::Configure {
+    let SendOutcome::Configured(refused) = rig.send(RasterCommand::Configure {
         slot,
         change: SlotChange::Size(DeviceSize::new(1 << 20, 16)),
     }) else {
@@ -335,7 +339,7 @@ fn a_restore_keeps_the_barrier_of_a_refused_size() {
     };
     let _ = rig.executor.step();
     let _refusal = rig.sender.take_failure(slot);
-    let SendReceipt::Configured(restored) = rig.send(RasterCommand::Restore {
+    let SendOutcome::Configured(restored) = rig.send(RasterCommand::Restore {
         slot,
         surface: rig.surface(),
     }) else {
@@ -344,9 +348,9 @@ fn a_restore_keeps_the_barrier_of_a_refused_size() {
     assert_ne!(restored, refused);
     let _ = rig.frame(slot, restored, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::SurfaceStale)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::SurfaceStale)]);
 
-    let SendReceipt::Configured(accepted) = rig.send(RasterCommand::Configure {
+    let SendOutcome::Configured(accepted) = rig.send(RasterCommand::Configure {
         slot,
         change: SlotChange::Size(DeviceSize::new(64, 32)),
     }) else {
@@ -354,7 +358,7 @@ fn a_restore_keeps_the_barrier_of_a_refused_size() {
     };
     let _ = rig.frame(slot, accepted, 2);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(2, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(2, FrameStatus::Presented)]);
 }
 
 /// A [`ScriptedSlots`] whose next render sends a restore through the owner's
@@ -362,13 +366,13 @@ fn a_restore_keeps_the_barrier_of_a_refused_size() {
 /// woken inside the frame or the resize would.
 struct ReentersOwner {
     inner: ScriptedSlots,
-    restore: std::rc::Rc<std::cell::RefCell<Option<(RasterSender, UnconfiguredSurface)>>>,
+    restore: std::rc::Rc<std::cell::RefCell<Option<(RasterSender, PendingSurface)>>>,
     /// Sizes the next resize sends through the owner's sender before it
     /// answers.
     resizes: std::rc::Rc<std::cell::RefCell<Vec<(RasterSender, SlotChange)>>>,
 }
 
-impl flui_engine::RasterBackend for ReentersOwner {
+impl flui_engine::executor::RasterBackend for ReentersOwner {
     fn attach(
         &mut self,
         slot: SlotId,
@@ -392,7 +396,7 @@ impl flui_engine::RasterBackend for ReentersOwner {
         self.inner.release(slot);
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> flui_engine::Result<()> {
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> flui_engine::Result<()> {
         self.inner.restore(slot, surface)
     }
 
@@ -418,7 +422,7 @@ impl flui_engine::RasterBackend for ReentersOwner {
         frame: flui_foundation::FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
-    ) -> flui_engine::Result<flui_engine::PresentOutcome> {
+    ) -> flui_engine::Result<flui_engine::executor::PresentOutcome> {
         let queued = self.restore.borrow_mut().take();
         if let Some((sender, surface)) = queued {
             let _receipt = sender
@@ -432,8 +436,8 @@ impl flui_engine::RasterBackend for ReentersOwner {
         &mut self,
         slot: SlotId,
         scene: &Scene,
-        font_reset: flui_engine::FontReset,
-    ) -> flui_engine::Result<flui_engine::PresentOutcome> {
+        font_reset: flui_engine::executor::FontReset,
+    ) -> flui_engine::Result<flui_engine::executor::PresentOutcome> {
         self.inner.render_immediate(slot, scene, font_reset)
     }
 
@@ -455,23 +459,23 @@ impl flui_engine::RasterBackend for ReentersOwner {
 
     fn request_device(
         &mut self,
-        ticket: flui_engine::DeviceRequestId,
-        answered: flui_engine::DeviceWaker,
+        ticket: flui_engine::device::DeviceRequestId,
+        answered: flui_engine::device::DeviceWaker,
     ) -> flui_engine::Result<()> {
         self.inner.request_device(ticket, answered)
     }
 
     fn install_requested_device(
         &mut self,
-        ticket: flui_engine::DeviceRequestId,
-    ) -> Option<flui_engine::Result<Vec<(flui_engine::SlotId, flui_engine::Error)>>> {
+        ticket: flui_engine::device::DeviceRequestId,
+    ) -> Option<flui_engine::Result<Vec<(flui_engine::executor::SlotId, flui_engine::Error)>>> {
         self.inner.install_requested_device(ticket)
     }
 
     fn adopt_device(
         &mut self,
-        device: flui_engine::ProbedDevice,
-    ) -> Vec<(flui_engine::SlotId, flui_engine::Error)> {
+        device: flui_engine::device::GpuDevice,
+    ) -> Vec<(flui_engine::executor::SlotId, flui_engine::Error)> {
         self.inner.adopt_device(device)
     }
 
@@ -481,7 +485,7 @@ impl flui_engine::RasterBackend for ReentersOwner {
 
     fn take_gpu_time(
         &mut self,
-        slot: flui_engine::SlotId,
+        slot: flui_engine::executor::SlotId,
     ) -> Option<flui_foundation::GpuFrameTime> {
         self.inner.take_gpu_time(slot)
     }
@@ -527,7 +531,7 @@ fn a_restore_queued_before_a_surface_loss_does_not_rewind_the_generation() {
             config: SlotConfig::new(),
         })
         .expect("accepted");
-    let SendReceipt::Configured(sized) = sender
+    let SendOutcome::Configured(sized) = sender
         .send(RasterCommand::Configure {
             slot,
             change: SlotChange::Size(DeviceSize::new(32, 16)),
@@ -556,22 +560,22 @@ fn a_restore_queued_before_a_surface_loss_does_not_rewind_the_generation() {
     };
     let drain = || {
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
+        sender.drain_outcomes(slot, &mut settled);
         settled
             .into_iter()
-            .map(|settlement| (settlement.epoch.get(), settlement.verdict))
+            .map(|settlement| (settlement.epoch.get(), settlement.status))
             .collect::<Vec<_>>()
     };
     let _ = sender.send(frame(sized, 0)).expect("accepted");
     let _ = executor.step();
-    assert_eq!(drain(), [(0, RasterVerdict::SurfaceStale)]);
+    assert_eq!(drain(), [(0, FrameStatus::SurfaceStale)]);
 
     // The restore is applied this turn; the frame is stamped as the record
     // says, after the loss.
     let required = sender.slot_status(slot).expect("held").required_generation;
     let _ = sender.send(frame(required, 1)).expect("accepted");
     let _ = executor.step();
-    assert_eq!(drain(), [(1, RasterVerdict::Presented)]);
+    assert_eq!(drain(), [(1, FrameStatus::Presented)]);
 }
 
 /// A window the rebuilt device cannot present to drops its surface: its
@@ -593,7 +597,7 @@ fn a_window_the_rebuilt_device_cannot_present_to_asks_for_a_new_surface() {
         rig.sender.take_failure(slot),
         Some(SlotFailure::Refused(Error::IncompatibleSurface))
     ));
-    let SendReceipt::Configured(restored) = rig.send(RasterCommand::Restore {
+    let SendOutcome::Configured(restored) = rig.send(RasterCommand::Restore {
         slot,
         surface: rig.surface(),
     }) else {
@@ -601,7 +605,7 @@ fn a_window_the_rebuilt_device_cannot_present_to_asks_for_a_new_surface() {
     };
     let _ = rig.frame(slot, restored, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::Presented)]);
     assert_eq!(
         rig.sender.slot_status(slot).expect("held").surface.state,
         SurfaceState::Attached
@@ -647,13 +651,17 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
         });
         let _ = rig.executor.step();
         assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
-        assert_eq!(rig.sender.device_retries().served, 1, "the retry is served");
+        assert_eq!(
+            rig.sender.device_retry_stats().served,
+            1,
+            "the retry is served"
+        );
         assert!(
             rig.sender.take_failure(slot).is_none(),
             "a surface the retry dropped is no failure"
         );
         let restored = match behind {
-            Some(SendReceipt::Configured(_)) => {
+            Some(SendOutcome::Configured(_)) => {
                 let record = rig.sender.slot_status(slot).expect("held");
                 assert_eq!(
                     record.surface.state,
@@ -672,7 +680,7 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
                     SurfaceState::NeedsRestore,
                     "the owner makes a surface on the new instance"
                 );
-                let SendReceipt::Configured(restored) = rig.send(RasterCommand::Restore {
+                let SendOutcome::Configured(restored) = rig.send(RasterCommand::Restore {
                     slot,
                     surface: rig.surface(),
                 }) else {
@@ -685,7 +693,7 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
         let _ = rig.executor.step();
         assert_eq!(
             rig.verdicts(slot),
-            [(1, RasterVerdict::Presented)],
+            [(1, FrameStatus::Presented)],
             "restore behind the retry: {restore_behind_retry}"
         );
     }
@@ -702,7 +710,7 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
         .script_render(ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded));
     let _ = rig.frame(slot, before, 0);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(0, RasterVerdict::NotShown)]);
+    assert_eq!(rig.verdicts(slot), [(0, FrameStatus::NotShown)]);
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(record.surface.state, SurfaceState::NeedsRestore);
 
@@ -726,7 +734,7 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
 
     // The next restore is taken, and the frame of the same turn drops the
     // new surface again.
-    let SendReceipt::Configured(restored) = rig.send(RasterCommand::Restore {
+    let SendOutcome::Configured(restored) = rig.send(RasterCommand::Restore {
         slot,
         surface: rig.surface(),
     }) else {
@@ -816,8 +824,8 @@ fn a_restore_over_the_size_limit_keeps_its_surface() {
         .required_generation;
     let _ = rig.frame(slot, required, 9);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(9, RasterVerdict::SurfaceStale)]);
-    let SendReceipt::Configured(resized) = rig.send(RasterCommand::Configure {
+    assert_eq!(rig.verdicts(slot), [(9, FrameStatus::SurfaceStale)]);
+    let SendOutcome::Configured(resized) = rig.send(RasterCommand::Configure {
         slot,
         change: SlotChange::Size(DeviceSize::new(16, 8)),
     }) else {
@@ -825,7 +833,7 @@ fn a_restore_over_the_size_limit_keeps_its_surface() {
     };
     let _ = rig.frame(slot, resized, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::Presented)]);
 }
 
 /// A window over the rebuilt device's size limit keeps its surface: its
@@ -862,8 +870,8 @@ fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_that_fits() {
         .required_generation;
     let _ = rig.frame(slot, required, 9);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(9, RasterVerdict::SurfaceStale)]);
-    let SendReceipt::Configured(resized) = rig.send(RasterCommand::Configure {
+    assert_eq!(rig.verdicts(slot), [(9, FrameStatus::SurfaceStale)]);
+    let SendOutcome::Configured(resized) = rig.send(RasterCommand::Configure {
         slot,
         change: SlotChange::Size(DeviceSize::new(16, 8)),
     }) else {
@@ -871,7 +879,7 @@ fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_that_fits() {
     };
     let _ = rig.frame(slot, resized, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::Presented)]);
 }
 
 /// A clock that panics once its timeline passes `after`: the owner's code
@@ -958,7 +966,7 @@ fn a_size_the_lost_device_refused_is_tried_on_the_rebuilt_one() {
         .required_generation;
     let _ = rig.frame(slot, required, 1);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(1, FrameStatus::Presented)]);
 }
 
 /// Whether the device came back from a rebuild that configured every slot
@@ -1038,7 +1046,7 @@ fn a_panicked_adoption_still_asks_every_window_for_a_surface() {
         turn.is_none() && caught.into_payload().is_some(),
         "the adoption's panic is resumed"
     );
-    let retries = rig.sender.device_retries();
+    let retries = rig.sender.device_retry_stats();
     assert_eq!((retries.served, retries.unadopted), (1, 1));
     assert_eq!(
         rig.sender.slot_status(slot).expect("held").surface.state,
@@ -1150,7 +1158,7 @@ fn each_surface_event_reaches_the_record() {
             vec![
                 DropSurface,
                 Restore(ScriptedAnswer::Answer(
-                    flui_engine::PresentOutcome::Presented,
+                    flui_engine::executor::PresentOutcome::Presented,
                 )),
             ],
             SurfaceState::Attached,
@@ -1181,7 +1189,7 @@ fn each_surface_event_reaches_the_record() {
                 DropSurface,
                 Restore(ScriptedAnswer::Fail(Error::IncompatibleSurface)),
                 Restore(ScriptedAnswer::Answer(
-                    flui_engine::PresentOutcome::Presented,
+                    flui_engine::executor::PresentOutcome::Presented,
                 )),
                 DropSurface,
             ],
@@ -1420,13 +1428,13 @@ fn a_resize_answer_is_matched_to_its_send_by_generation() {
         .expect("accepted");
     let _ = executor.step();
     let mut settled = Vec::new();
-    sender.drain_settlements(slot, &mut settled);
+    sender.drain_outcomes(slot, &mut settled);
     assert_eq!(
         settled
             .iter()
-            .map(|settlement| settlement.verdict)
-            .collect::<Vec<RasterVerdict>>(),
-        [RasterVerdict::Presented]
+            .map(|settlement| settlement.status)
+            .collect::<Vec<FrameStatus>>(),
+        [FrameStatus::Presented]
     );
     assert_eq!(
         sender.slot_status(slot).expect("held").surface.size,
@@ -1447,18 +1455,18 @@ fn a_lent_scene_draws_once_and_the_next_frame_draws_in_full() {
     for epoch in 0..2 {
         let _ = rig.frame(slot, generation, epoch);
         let _ = rig.executor.step();
-        assert_eq!(rig.verdicts(slot), [(epoch, RasterVerdict::Presented)]);
+        assert_eq!(rig.verdicts(slot), [(epoch, FrameStatus::Presented)]);
     }
     let lent = Scene::default();
     assert_eq!(
         rig.executor
-            .render_immediate(slot, &lent, flui_engine::FontReset::Reset)
+            .render_immediate(slot, &lent, flui_engine::executor::FontReset::Reset)
             .ok(),
-        Some(flui_engine::PresentOutcome::Presented)
+        Some(flui_engine::executor::PresentOutcome::Presented)
     );
     let _ = rig.frame(slot, generation, 2);
     let _ = rig.executor.step();
-    assert_eq!(rig.verdicts(slot), [(2, RasterVerdict::Presented)]);
+    assert_eq!(rig.verdicts(slot), [(2, FrameStatus::Presented)]);
     let renders = rig.backend.renders();
     assert_eq!(
         renders[1].1,
@@ -1471,9 +1479,10 @@ fn a_lent_scene_draws_once_and_the_next_frame_draws_in_full() {
         renders[2].1
     );
     assert!(
-        rig.backend
-            .calls()
-            .contains(&SlotCall::Immediate(slot, flui_engine::FontReset::Reset)),
+        rig.backend.calls().contains(&SlotCall::Immediate(
+            slot,
+            flui_engine::executor::FontReset::Reset
+        )),
         "the lent render asked its fonts reset"
     );
 }
@@ -1495,7 +1504,7 @@ fn a_lent_render_commits_what_it_did_to_the_surface() {
         .script_render(ScriptedAnswer::Fail(Error::SurfaceReplacementNeeded));
     assert!(matches!(
         rig.executor
-            .render_immediate(slot, &lent, flui_engine::FontReset::Keep),
+            .render_immediate(slot, &lent, flui_engine::executor::FontReset::Keep),
         Err(Error::SurfaceReplacementNeeded)
     ));
     let record = rig.sender.slot_status(slot).expect("held");
@@ -1507,9 +1516,9 @@ fn a_lent_render_commits_what_it_did_to_the_surface() {
     rig.backend.script_render(ScriptedAnswer::Panic);
     assert_eq!(
         rig.executor
-            .render_immediate(slot, &lent, flui_engine::FontReset::Keep)
+            .render_immediate(slot, &lent, flui_engine::executor::FontReset::Keep)
             .ok(),
-        Some(flui_engine::PresentOutcome::NotShown)
+        Some(flui_engine::executor::PresentOutcome::NotShown)
     );
     assert!(matches!(
         rig.sender.take_failure(slot),
@@ -1520,14 +1529,14 @@ fn a_lent_render_commits_what_it_did_to_the_surface() {
     let (slot, _) = rig.sized_window();
     let _ = rig.send(RasterCommand::Configure {
         slot,
-        change: SlotChange::Visibility(flui_engine::SlotVisibility::Hidden),
+        change: SlotChange::Visibility(flui_engine::executor::SlotVisibility::Hidden),
     });
     let _ = rig.executor.step();
     assert_eq!(
         rig.executor
-            .render_immediate(slot, &lent, flui_engine::FontReset::Keep)
+            .render_immediate(slot, &lent, flui_engine::executor::FontReset::Keep)
             .ok(),
-        Some(flui_engine::PresentOutcome::NotShown)
+        Some(flui_engine::executor::PresentOutcome::NotShown)
     );
     assert!(
         !rig.backend

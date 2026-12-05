@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    Error as EngineError, FrameLatency, PresentOutcome, RasterBackend, Result as EngineResult,
-    SlotConfig, SlotId, SlotTarget, UnconfiguredSurface,
+    Error as EngineError, FrameLatency, PendingSurface, Result as EngineResult,
+    executor::{PresentOutcome, RasterBackend, SlotConfig, SlotId, SlotTarget},
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::memory::MemoryPressureLevel;
@@ -223,7 +223,7 @@ pub(super) struct StandInBackend {
     shared: Arc<Mutex<Shared>>,
     /// The device request the executor waits for: answered at once, and
     /// installed by the turn that started it.
-    requested: Option<flui_engine::DeviceRequestId>,
+    requested: Option<flui_engine::device::DeviceRequestId>,
 }
 
 impl StandInBackend {
@@ -294,7 +294,7 @@ impl RasterBackend for StandInBackend {
 
     /// Configured at the slot's size, as a GPU context's restore is: a size
     /// past the device's limit keeps the surface, unconfigured.
-    fn restore(&mut self, slot: SlotId, _surface: UnconfiguredSurface) -> EngineResult<()> {
+    fn restore(&mut self, slot: SlotId, _surface: PendingSurface) -> EngineResult<()> {
         let shared = &mut *self.shared.lock();
         if shared.device.refused_restores > 0 {
             shared.device.refused_restores -= 1;
@@ -332,7 +332,7 @@ impl RasterBackend for StandInBackend {
         &mut self,
         slot: SlotId,
         _scene: &Scene,
-        _font_reset: flui_engine::FontReset,
+        _font_reset: flui_engine::executor::FontReset,
     ) -> EngineResult<PresentOutcome> {
         self.present(slot)
     }
@@ -356,8 +356,8 @@ impl RasterBackend for StandInBackend {
 
     fn request_device(
         &mut self,
-        request_id: flui_engine::DeviceRequestId,
-        _waker: flui_engine::DeviceWaker,
+        request_id: flui_engine::device::DeviceRequestId,
+        _waker: flui_engine::device::DeviceWaker,
     ) -> EngineResult<()> {
         self.requested = Some(request_id);
         Ok(())
@@ -369,7 +369,7 @@ impl RasterBackend for StandInBackend {
     /// dropped instead.
     fn install_requested_device(
         &mut self,
-        request_id: flui_engine::DeviceRequestId,
+        request_id: flui_engine::device::DeviceRequestId,
     ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
         if self.requested.take() != Some(request_id) {
             return Some(Err(EngineError::GpuUnavailable));
@@ -399,7 +399,10 @@ impl RasterBackend for StandInBackend {
 
     /// The probed device takes the lost one's place; every window's surface
     /// goes with the old instance, which the executor tells each window.
-    fn adopt_device(&mut self, device: flui_engine::ProbedDevice) -> Vec<(SlotId, EngineError)> {
+    fn adopt_device(
+        &mut self,
+        device: flui_engine::device::GpuDevice,
+    ) -> Vec<(SlotId, EngineError)> {
         drop(device);
         let shared = &mut *self.shared.lock();
         shared.device.lost = false;

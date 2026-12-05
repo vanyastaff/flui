@@ -838,9 +838,9 @@ impl ScenePlugin {
         let rendered = reload.lend("scene_frame", |hook| {
             let mut render = |scene: &flui_layer::Scene, reset_fonts: bool| {
                 let font_reset = if reset_fonts {
-                    flui_engine::FontReset::Reset
+                    flui_engine::executor::FontReset::Reset
                 } else {
-                    flui_engine::FontReset::Keep
+                    flui_engine::executor::FontReset::Keep
                 };
                 raster.render_lent(scene, font_reset)
             };

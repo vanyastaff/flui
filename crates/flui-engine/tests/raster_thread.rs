@@ -11,9 +11,12 @@ use std::{
 };
 
 use flui_engine::{
-    DETACH_DEADLINE, DeviceHealth, Error, ExecutorFailure, ExecutorHandle, ExecutorHealth,
-    RasterCommand, RasterExecutor, RasterSendError, RasterSender, RasterVerdict, SendReceipt,
-    SlotChange, SlotConfig, SlotId, SlotPhase, SlotSettlement, SlotTarget,
+    Error, ExecutorHandle, RasterExecutor, RasterSender,
+    device::DeviceHealth,
+    executor::{
+        DETACH_DEADLINE, ExecutorFailure, ExecutorHealth, FrameOutcome, FrameStatus, RasterCommand,
+        RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotTarget,
+    },
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
@@ -94,7 +97,7 @@ fn attach(sender: &RasterSender) -> Attached {
             config: SlotConfig::new(),
         })
         .expect("the attach is accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("a positive size configures the slot: {receipt:?}");
     };
     eventually("attached the slot", || {
@@ -128,10 +131,10 @@ fn frame(at: Attached, epoch: u64) -> RasterCommand {
 
 /// The settlements the thread wrote for `slot`, waiting on the owner's wake
 /// for the first.
-fn settled(thread: &Thread, slot: SlotId) -> Vec<SlotSettlement> {
+fn settled(thread: &Thread, slot: SlotId) -> Vec<FrameOutcome> {
     let started = Instant::now();
     let mut settled = Vec::new();
-    while thread.sender.drain_settlements(slot, &mut settled) == 0 {
+    while thread.sender.drain_outcomes(slot, &mut settled) == 0 {
         let left = PATIENCE.saturating_sub(started.elapsed());
         thread
             .woken
@@ -157,7 +160,7 @@ fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
             .expect("the frame is accepted");
         let settled = settled(&thread, at.slot);
         assert_eq!(settled.len(), 1);
-        assert_eq!(settled[0].verdict, RasterVerdict::Presented);
+        assert_eq!(settled[0].status, FrameStatus::Presented);
     }
     assert_eq!(
         thread
@@ -185,7 +188,7 @@ fn a_send_wakes_the_raster_thread_and_its_frame_settles_for_the_owner() {
 /// the owner's drain, which wakes the thread to render it.
 ///
 /// Red-check: at the inline depth the second frame waits for a drain that
-/// never comes; without the ring in `drain_settlements` the third frame waits
+/// never comes; without the ring in `drain_outcomes` the third frame waits
 /// for a send that never comes. That red-check rests on the pause after the
 /// trim: a drain that lands inside the turn holding the third frame lets
 /// that turn render it; the assertions hold either way.
@@ -225,7 +228,7 @@ fn a_raster_thread_slot_renders_two_frames_before_the_owner_drains() {
         "a full ring holds the frame"
     );
     let mut drained = Vec::new();
-    assert_eq!(thread.sender.drain_settlements(at.slot, &mut drained), 2);
+    assert_eq!(thread.sender.drain_outcomes(at.slot, &mut drained), 2);
     eventually("rendered the held frame once drained", || undrained(1));
     assert_eq!(thread.backend.renders().len(), 3);
 }
@@ -308,7 +311,7 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
         Err(RasterSendError::Gone(_))
     ));
     let mut settled = Vec::new();
-    thread.sender.drain_settlements(at.slot, &mut settled);
+    thread.sender.drain_outcomes(at.slot, &mut settled);
     assert_eq!(
         settled,
         Vec::new(),
@@ -341,7 +344,7 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     // slot's detach, which needs no settlement (its presentation went).
     hold.release();
     eventually("settled the render", || {
-        sender.drain_settlements(at.slot, &mut settled);
+        sender.drain_outcomes(at.slot, &mut settled);
         sender
             .slot_status(at.slot)
             .is_none_or(|record| record.in_flight == 0)
@@ -349,9 +352,9 @@ fn a_raster_thread_that_does_not_answer_a_detach_dies_at_its_deadline() {
     assert_eq!(
         settled
             .iter()
-            .map(|settlement| (settlement.epoch, settlement.verdict))
+            .map(|settlement| (settlement.epoch, settlement.status))
             .collect::<Vec<_>>(),
-        vec![(epoch(1), RasterVerdict::Presented)],
+        vec![(epoch(1), FrameStatus::Presented)],
         "the render's answer is the slot's only settlement"
     );
 }
@@ -387,46 +390,42 @@ fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
         Err(ExecutorFailure::Wedged { waited })
     );
     let mut settled = Vec::new();
-    thread.sender.drain_settlements(wedged.slot, &mut settled);
+    thread.sender.drain_outcomes(wedged.slot, &mut settled);
     assert_eq!(
         settled,
         Vec::new(),
         "the queued frame waits for the render the wedged thread holds"
     );
     let mut other_settled = Vec::new();
-    thread
-        .sender
-        .drain_settlements(other.slot, &mut other_settled);
+    thread.sender.drain_outcomes(other.slot, &mut other_settled);
     assert_eq!(
         other_settled,
         Vec::new(),
         "the detached slot's frame leaves with its presentation, unsettled"
     );
     let mut idle_settled = Vec::new();
-    thread
-        .sender
-        .drain_settlements(idle.slot, &mut idle_settled);
+    thread.sender.drain_outcomes(idle.slot, &mut idle_settled);
     assert_eq!(
         idle_settled
             .iter()
-            .map(|settlement| (settlement.epoch, settlement.verdict))
+            .map(|settlement| (settlement.epoch, settlement.status))
             .collect::<Vec<_>>(),
-        vec![(epoch(1), RasterVerdict::Failed)],
+        vec![(epoch(1), FrameStatus::Failed)],
         "a frame no render holds settles failed at the death"
     );
     hold.release();
     eventually("settled both frames", || {
-        thread.sender.drain_settlements(wedged.slot, &mut settled);
+        thread.sender.drain_outcomes(wedged.slot, &mut settled);
         settled.len() >= 2
     });
     assert_eq!(
         settled
             .iter()
-            .map(|settlement| (settlement.epoch, settlement.verdict))
+            .map(|settlement| (settlement.epoch, settlement.status))
             .collect::<Vec<_>>(),
         vec![
-            (epoch(1), RasterVerdict::Presented),
-            (epoch(2), RasterVerdict::Failed),
+            (epoch(1), FrameStatus::Presented),
+            (epoch(2), FrameStatus::Failed),
         ],
         "the slot's frames settle in the order they were sent"
     );
@@ -438,9 +437,7 @@ fn a_frame_queued_behind_a_wedged_render_settles_after_it() {
             .slot_status(other.slot)
             .is_none_or(|record| record.phase == SlotPhase::Detached)
     });
-    thread
-        .sender
-        .drain_settlements(other.slot, &mut other_settled);
+    thread.sender.drain_outcomes(other.slot, &mut other_settled);
     assert_eq!(
         other_settled,
         Vec::new(),
@@ -468,7 +465,7 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
         render.has_begun_within(PATIENCE),
         "the thread starts the render"
     );
-    let SendReceipt::Configured(generation) = thread
+    let SendOutcome::Configured(generation) = thread
         .sender
         .send(RasterCommand::Configure {
             slot: resized.slot,
@@ -514,15 +511,15 @@ fn a_frame_whose_resize_the_executor_died_during_is_not_rendered() {
     resize.release();
     let mut settled = Vec::new();
     eventually("settled the resized slot's frame", || {
-        thread.sender.drain_settlements(resized.slot, &mut settled);
+        thread.sender.drain_outcomes(resized.slot, &mut settled);
         !settled.is_empty()
     });
     assert_eq!(
         settled
             .iter()
-            .map(|settlement| (settlement.epoch, settlement.verdict))
+            .map(|settlement| (settlement.epoch, settlement.status))
             .collect::<Vec<_>>(),
-        vec![(epoch(1), RasterVerdict::Failed)],
+        vec![(epoch(1), FrameStatus::Failed)],
         "the frame settles failed"
     );
     assert!(
@@ -590,9 +587,9 @@ fn a_panic_in_the_hosts_wake_reaches_the_owner_and_the_thread_serves_on() {
     assert_eq!(
         settled(&thread, at.slot)
             .iter()
-            .map(|settlement| settlement.verdict)
+            .map(|settlement| settlement.status)
             .collect::<Vec<_>>(),
-        vec![RasterVerdict::Presented]
+        vec![FrameStatus::Presented]
     );
 }
 
@@ -956,14 +953,11 @@ fn a_frame_that_panicked_settles_marked_so() {
     let marks: Vec<_> = first
         .iter()
         .chain(&second)
-        .map(|settlement| (settlement.verdict, settlement.panicked))
+        .map(|settlement| (settlement.status, settlement.panicked))
         .collect();
     assert_eq!(
         marks,
-        vec![
-            (RasterVerdict::Retry, true),
-            (RasterVerdict::Presented, false)
-        ]
+        vec![(FrameStatus::Retry, true), (FrameStatus::Presented, false)]
     );
 }
 
@@ -1063,7 +1057,7 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     let mut settled = Vec::new();
     let failure = thread
         .sender
-        .drain_settlements_and_failure(wedged.slot, &mut settled);
+        .drain_outcomes_and_failure(wedged.slot, &mut settled);
     assert!(
         failure.is_none(),
         "the wedged slot's drain holds no failure"
@@ -1071,8 +1065,8 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     assert_eq!(settled, Vec::new(), "the wedged render has not settled");
     let failure = thread
         .sender
-        .drain_settlements_and_failure(idle.slot, &mut settled);
-    let Some(flui_engine::SlotFailure::Panicked(payload)) = failure else {
+        .drain_outcomes_and_failure(idle.slot, &mut settled);
+    let Some(flui_engine::executor::SlotFailure::Panicked(payload)) = failure else {
         panic!("the dropped scene's panic is its slot's failure: {failure:?}");
     };
     assert_eq!(
@@ -1083,9 +1077,9 @@ fn a_scene_dropped_at_the_death_panics_into_its_own_slot() {
     assert_eq!(
         settled
             .iter()
-            .map(|settlement| (settlement.epoch, settlement.verdict, settlement.panicked))
+            .map(|settlement| (settlement.epoch, settlement.status, settlement.panicked))
             .collect::<Vec<_>>(),
-        vec![(epoch(1), RasterVerdict::Failed, true)],
+        vec![(epoch(1), FrameStatus::Failed, true)],
         "the frame settles failed, marked with the panic it came with"
     );
     hold.release();

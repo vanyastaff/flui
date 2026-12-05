@@ -14,7 +14,7 @@ use flui_painting::{
 use super::{GpuContext, INSTANCES_CREATED};
 use crate::error::Error;
 use crate::executor::{
-    RasterCommand, RasterExecutor, RasterVerdict, SendReceipt, SlotConfig, SlotId, SlotTarget,
+    FrameStatus, RasterCommand, RasterExecutor, SendOutcome, SlotConfig, SlotId, SlotTarget,
 };
 
 /// A window an interrupted attempt released answers `Ok` to the next
@@ -304,7 +304,7 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
                 config: SlotConfig::new(),
             })
             .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
+        let SendOutcome::Configured(generation) = receipt else {
             panic!("an attach of a positive size configures the slot: {receipt:?}");
         };
         (slot, address, generation)
@@ -318,12 +318,12 @@ fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
         let _ = executor.step();
         let mut settled = Vec::new();
         for (slot, ..) in slots {
-            sender.drain_settlements(slot, &mut settled);
+            sender.drain_outcomes(slot, &mut settled);
         }
         assert!(
             settled
                 .iter()
-                .all(|settlement| settlement.verdict == RasterVerdict::Presented),
+                .all(|settlement| settlement.status == FrameStatus::Presented),
             "every slot presents: {settled:?}"
         );
         assert_eq!(settled.len(), slots.len());
@@ -422,7 +422,7 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
             config: SlotConfig::new(),
         })
         .expect("the attach is accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("an attach of a positive size configures the slot: {receipt:?}");
     };
     let mut times = Vec::new();
@@ -439,10 +439,10 @@ fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
             .expect("the frame is accepted");
         let _ = executor.step();
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
+        sender.drain_outcomes(slot, &mut settled);
         assert_eq!(
-            settled.iter().map(|s| s.verdict).collect::<Vec<_>>(),
-            [RasterVerdict::Presented]
+            settled.iter().map(|s| s.status).collect::<Vec<_>>(),
+            [FrameStatus::Presented]
         );
         // The frame finishes on the GPU before the next one reads it.
         executor
@@ -521,7 +521,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
                 config: SlotConfig::new(),
             })
             .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
+        let SendOutcome::Configured(generation) = receipt else {
             panic!("an attach of a positive size configures the slot: {receipt:?}");
         };
         (slot, address, generation)
@@ -535,16 +535,16 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
         let _ = executor.step();
         slots.map(|(slot, ..)| {
             let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
+            sender.drain_outcomes(slot, &mut settled);
             assert_eq!(settled.len(), 1, "each frame settles once");
-            settled[0].verdict
+            settled[0].status
         })
     };
     let [(first_slot, ..), (second_slot, ..)] = slots;
 
     assert_eq!(
         draw(&mut executor, square_and_glyph),
-        [RasterVerdict::Presented; 2]
+        [FrameStatus::Presented; 2]
     );
     let built = executor.backend().builds();
     let committed = executor
@@ -555,7 +555,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
     executor.backend_mut().panic_in_next_frames(2);
     assert_eq!(
         draw(&mut executor, square_and_glyph),
-        [RasterVerdict::Retry; 2],
+        [FrameStatus::Retry; 2],
         "both panicking frames settle Retry"
     );
     for slot in [first_slot, second_slot] {
@@ -575,7 +575,7 @@ fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
 
     assert_eq!(
         draw(&mut executor, square_and_glyph),
-        [RasterVerdict::Presented; 2],
+        [FrameStatus::Presented; 2],
         "the turn after the panics draws every slot"
     );
     let after = executor.backend().builds();
@@ -637,7 +637,7 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
                 config: SlotConfig::new(),
             })
             .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
+        let SendOutcome::Configured(generation) = receipt else {
             panic!("an attach of a positive size configures the slot: {receipt:?}");
         };
         (slot, address, generation)
@@ -648,9 +648,9 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
             .expect("the frame is accepted");
         let _ = executor.step();
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
+        sender.drain_outcomes(slot, &mut settled);
         assert_eq!(settled.len(), 1, "the frame settles once");
-        settled[0].verdict
+        settled[0].status
     };
     let show = |executor: &mut RasterExecutor<GpuContext>, slot, visibility| {
         let _receipt = sender
@@ -663,23 +663,23 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
     };
     let [withheld, sibling] = slots;
     for slot in slots {
-        assert_eq!(draw(&mut executor, slot), RasterVerdict::Presented);
+        assert_eq!(draw(&mut executor, slot), FrameStatus::Presented);
     }
 
     show(&mut executor, withheld.0, SlotVisibility::Hidden);
-    assert_eq!(draw(&mut executor, withheld), RasterVerdict::NotShown);
-    let before = sender.painter_resets();
+    assert_eq!(draw(&mut executor, withheld), FrameStatus::NotShown);
+    let before = sender.painter_epoch();
     executor.backend_mut().panic_in_next_frame();
-    assert_eq!(draw(&mut executor, sibling), RasterVerdict::Retry);
+    assert_eq!(draw(&mut executor, sibling), FrameStatus::Retry);
     drop(sender.take_failure(sibling.0));
     assert_ne!(
-        sender.painter_resets(),
+        sender.painter_epoch(),
         before,
         "the sibling's panic is counted, so the host repaints the withheld window"
     );
 
     show(&mut executor, withheld.0, SlotVisibility::Shown);
-    assert_eq!(draw(&mut executor, withheld), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor, withheld), FrameStatus::Presented);
     let retried = executor
         .backend()
         .read_slot(withheld.0)
@@ -704,7 +704,7 @@ fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
             config: SlotConfig::new(),
         })
         .expect("the attach is accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("an attach of a positive size configures the slot: {receipt:?}");
     };
     fresh_sender
@@ -788,17 +788,14 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
         let _ = executor.step();
         slots.map(|(slot, _)| {
             let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
+            sender.drain_outcomes(slot, &mut settled);
             assert_eq!(settled.len(), 1, "each frame settles once");
-            settled[0].verdict
+            settled[0].status
         })
     };
     let current = || slots.map(|(slot, _)| required(slot));
 
-    assert_eq!(
-        draw(&mut executor, current()),
-        [RasterVerdict::Presented; 2]
-    );
+    assert_eq!(draw(&mut executor, current()), [FrameStatus::Presented; 2]);
     let built = executor.backend().builds();
     let committed = slots.map(|(slot, _)| {
         executor
@@ -810,7 +807,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     executor.backend().lose_device();
     executor.backend_mut().fail_next_rebuilds(1);
     let stale = current();
-    assert_eq!(draw(&mut executor, stale), [RasterVerdict::DeviceLost; 2]);
+    assert_eq!(draw(&mut executor, stale), [FrameStatus::DeviceLost; 2]);
     assert_eq!(
         sender.device_health(),
         DeviceHealth::Rebuilding { attempts: 1 }
@@ -828,7 +825,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     executor.backend_mut().await_device_request();
     assert_eq!(
         draw(&mut executor, stale),
-        [RasterVerdict::SurfaceStale; 2],
+        [FrameStatus::SurfaceStale; 2],
         "the frames stamped before the rebuild are refused"
     );
     assert_eq!(sender.device_health(), DeviceHealth::Healthy);
@@ -836,10 +833,7 @@ fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
     assert_eq!(rebuilt.devices, 2, "one device more");
     assert_eq!(instances() - before, 1, "the instance is the context's");
 
-    assert_eq!(
-        draw(&mut executor, current()),
-        [RasterVerdict::Presented; 2]
-    );
+    assert_eq!(draw(&mut executor, current()), [FrameStatus::Presented; 2]);
     let drawn = executor.backend().builds();
     assert_eq!(
         drawn.pipeline_sets,
@@ -928,20 +922,20 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
         let _ = executor.step();
         presentations.each_ref().map(|(slot, ..)| {
             let mut settled = Vec::new();
-            sender.drain_settlements(*slot, &mut settled);
+            sender.drain_outcomes(*slot, &mut settled);
             assert_eq!(settled.len(), 1, "each frame settles once");
             let pixels = executor
                 .backend()
                 .read_slot(*slot)
                 .expect("the slot reads back");
             (
-                settled[0].verdict,
+                settled[0].status,
                 [pixels[0], pixels[1], pixels[2], pixels[3]],
             )
         })
     };
 
-    let expected = colors.map(|rgba| (RasterVerdict::Presented, rgba));
+    let expected = colors.map(|rgba| (FrameStatus::Presented, rgba));
     assert_eq!(
         draw(&mut executor),
         expected,
@@ -966,7 +960,7 @@ fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
     );
     // What an owner that replaces the context gives each slot's next one.
     for (slot, _, _, texture) in &presentations {
-        let kept = crate::RasterBackend::kept_textures(executor.backend(), *slot);
+        let kept = crate::executor::RasterBackend::kept_textures(executor.backend(), *slot);
         let ids: Vec<flui_painting::paint::TextureId> =
             kept.frames.iter().map(|(id, _)| *id).collect();
         assert_eq!(ids, vec![texture.id()], "the slot keeps its drawn image");
@@ -1041,17 +1035,17 @@ fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
             .expect("the frame is accepted");
         let _ = executor.step();
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
+        sender.drain_outcomes(slot, &mut settled);
         let pixels = executor
             .backend()
             .read_slot(slot)
             .expect("the slot reads back");
         (
-            settled[0].verdict,
+            settled[0].status,
             [pixels[0], pixels[1], pixels[2], pixels[3]],
         )
     };
-    assert_eq!(draw(&mut executor), (RasterVerdict::Presented, RED));
+    assert_eq!(draw(&mut executor), (FrameStatus::Presented, RED));
 
     // What an unwind between the lend and the take-back leaves.
     let context = executor.backend_mut();
@@ -1064,7 +1058,7 @@ fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
 
     assert_eq!(
         draw(&mut executor),
-        (RasterVerdict::Presented, RED),
+        (FrameStatus::Presented, RED),
         "the slot draws its kept image after the unwound frame"
     );
 }
@@ -1126,8 +1120,8 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
             .expect("the frame is accepted");
         let _ = executor.step();
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
-        settled[0].verdict
+        sender.drain_outcomes(slot, &mut settled);
+        settled[0].status
     };
     let show = |executor: &mut RasterExecutor<GpuContext>, visibility| {
         let _receipt = sender
@@ -1139,10 +1133,10 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
         let _ = executor.step();
     };
 
-    assert_eq!(draw(&mut executor, 10), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor, 10), FrameStatus::Presented);
     show(&mut executor, SlotVisibility::Hidden);
     for shade in 20..=23 {
-        assert_eq!(draw(&mut executor, shade), RasterVerdict::NotShown);
+        assert_eq!(draw(&mut executor, shade), FrameStatus::NotShown);
         assert_eq!(
             executor.backend().textures[&slot].pending_count(),
             1,
@@ -1150,7 +1144,7 @@ fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
         );
     }
     show(&mut executor, SlotVisibility::Shown);
-    assert_eq!(draw(&mut executor, 30), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor, 30), FrameStatus::Presented);
     assert_eq!(executor.backend().textures[&slot].pending_count(), 0);
     let pixels = executor
         .backend()
@@ -1226,12 +1220,12 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
             .expect("the frame is accepted");
         let _ = executor.step();
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
-        settled[0].verdict
+        sender.drain_outcomes(slot, &mut settled);
+        settled[0].status
     };
     let flushes = |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes.get();
 
-    assert_eq!(draw(&mut executor, Some(10)), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor, Some(10)), FrameStatus::Presented);
     assert_eq!(
         flushes(&executor),
         0,
@@ -1247,7 +1241,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
         "the unwound frame flushed its writes"
     );
 
-    assert_eq!(draw(&mut executor, None), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor, None), FrameStatus::Presented);
     let pixels = executor
         .backend()
         .read_slot(slot)
@@ -1266,7 +1260,7 @@ fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
         2,
         "a frame unwound in its painter setup flushed its writes"
     );
-    assert_eq!(draw(&mut executor, None), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor, None), FrameStatus::Presented);
     let pixels = executor
         .backend()
         .read_slot(slot)
@@ -1320,7 +1314,7 @@ fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
             config: SlotConfig::new(),
         })
         .expect("the attach is accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("an attach of a positive size configures the slot: {receipt:?}");
     };
     let draw = |executor: &mut RasterExecutor<GpuContext>| {
@@ -1329,15 +1323,15 @@ fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
             .expect("the frame is accepted");
         let _ = executor.step();
         let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
+        sender.drain_outcomes(slot, &mut settled);
         assert_eq!(settled.len(), 1, "the frame settles once");
-        settled[0].verdict
+        settled[0].status
     };
-    assert_eq!(draw(&mut executor), RasterVerdict::Presented);
+    assert_eq!(draw(&mut executor), FrameStatus::Presented);
 
     executor.backend_mut().panic_in_next_frame();
     executor.backend_mut().panic_in_next_cleanup();
-    assert_eq!(draw(&mut executor), RasterVerdict::Retry);
+    assert_eq!(draw(&mut executor), FrameStatus::Retry);
     let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot) else {
         panic!("the slot's record holds a panic");
     };
@@ -1350,7 +1344,7 @@ fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
 
     assert_eq!(
         draw(&mut executor),
-        RasterVerdict::Presented,
+        FrameStatus::Presented,
         "the turn after the panic draws the slot"
     );
 }
@@ -1654,7 +1648,7 @@ fn a_lost_window_surface_is_left_for_its_owner_to_replace() {
     assert!(
         matches!(
             context.render_window(slot, drawn_frame(), &scene, full),
-            Ok(crate::PresentOutcome::NotShown)
+            Ok(crate::executor::PresentOutcome::NotShown)
         ),
         "the slot holds no surface until its owner restores one"
     );
@@ -1704,13 +1698,13 @@ fn adopting_a_probed_device_drops_every_window_surface() {
     let refused = context.adopt(probe.device);
     assert!(refused.is_empty(), "a dropped surface is no refusal");
     assert!(
-        !crate::RasterBackend::is_device_lost(&context),
+        !crate::executor::RasterBackend::is_device_lost(&context),
         "the adopted device renders"
     );
     assert!(
         matches!(
             context.render_window(slot, drawn_frame(), &scene, full),
-            Ok(crate::PresentOutcome::NotShown)
+            Ok(crate::executor::PresentOutcome::NotShown)
         ),
         "the slot holds no surface until its owner restores one"
     );
@@ -1919,7 +1913,7 @@ fn attach_rgba(
             config: SlotConfig::new(),
         })
         .expect("the attach is accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("an attach of a positive size configures the slot: {receipt:?}");
     };
     (slot, address, generation)
@@ -1931,15 +1925,15 @@ fn draw_once(
     executor: &mut RasterExecutor<GpuContext>,
     sender: &crate::executor::RasterSender,
     (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),
-) -> RasterVerdict {
+) -> FrameStatus {
     sender
         .send(frame(slot, address, generation, square_and_glyph()))
         .expect("the frame is accepted");
     let _ = executor.step();
     let mut settled = Vec::new();
-    sender.drain_settlements(slot, &mut settled);
+    sender.drain_outcomes(slot, &mut settled);
     assert_eq!(settled.len(), 1, "the frame settles once");
-    settled[0].verdict
+    settled[0].status
 }
 
 /// The first slot's attach starts its format's pipeline library on a
@@ -1971,7 +1965,7 @@ fn the_first_slots_attach_builds_its_pipelines_on_a_worker_once() {
 
     assert_eq!(
         draw_once(&mut executor, &sender, slot),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
     assert!(!executor.backend().is_warming_up(), "the frame took it");
     assert_eq!(
@@ -2007,10 +2001,7 @@ fn a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inlin
         || {},
     );
     let slot = attach_rgba(&sender);
-    assert_eq!(
-        draw_once(&mut executor, &sender, slot),
-        RasterVerdict::Retry
-    );
+    assert_eq!(draw_once(&mut executor, &sender, slot), FrameStatus::Retry);
     let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot.0) else {
         panic!("the slot's record holds the worker's panic");
     };
@@ -2023,7 +2014,7 @@ fn a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inlin
 
     assert_eq!(
         draw_once(&mut executor, &sender, slot),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
     assert_eq!(
         executor.backend().builds().pipeline_sets,
@@ -2070,7 +2061,7 @@ fn a_device_rebuild_drops_a_warm_up_under_way() {
         .required_generation;
     assert_eq!(
         draw_once(&mut executor, &sender, (slot, address, generation)),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
     assert_eq!(executor.backend().builds().pipeline_sets, 2);
 }
@@ -2155,7 +2146,7 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
     let slot = attach_rgba(&sender);
     assert_eq!(
         draw_once(&mut executor, &sender, slot),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
 }
 
@@ -2189,7 +2180,7 @@ fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
     // handing it over.
     assert_eq!(
         draw_once(&mut executor, &sender, slot),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
     executor.backend_mut().join_warmup();
     let stored = storage
@@ -2230,7 +2221,7 @@ fn a_saved_pipeline_cache_seeds_the_next_context() {
     let slot = attach_rgba(&sender);
     assert_eq!(
         draw_once(&mut executor, &sender, slot),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
     drop(executor);
 
@@ -2284,7 +2275,7 @@ fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
         .required_generation;
     assert_eq!(
         draw_once(&mut executor, &sender, (slot, address, generation)),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
 }
 
@@ -2336,6 +2327,6 @@ fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device
         .required_generation;
     assert_eq!(
         draw_once(&mut executor, &sender, (kept, address, generation)),
-        RasterVerdict::Presented
+        FrameStatus::Presented
     );
 }
