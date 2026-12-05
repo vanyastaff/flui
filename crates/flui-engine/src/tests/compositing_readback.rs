@@ -261,7 +261,7 @@ fn clear_texture(
 /// render its subtree at the LEADER's resolved position, not at its own
 /// natural (pre-resolution) tree position.
 fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
-    use crate::frame::render_target::RenderTarget;
+    use crate::frame::RenderTarget;
     use crate::layers::dispatcher::LayerDispatcher;
     use crate::painter::FramePainter;
     use flui_foundation::geometry::{Offset, Rect, Size};
@@ -348,7 +348,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
     crate::layers::walk::record_scene(
         &flui_layer::SceneVersion::from_tree(&tree),
         None,
-        crate::record::cache::CacheReads::On,
+        crate::record::cache::CachePolicy::Enabled,
         &mut backend,
     )
     .expect("layer tree records");
@@ -396,7 +396,7 @@ fn follower_gpu_renders_at_resolved_position_across_repaint_boundaries() {
 // =========================================================================
 
 fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
-    use crate::frame::render_target::RenderTarget;
+    use crate::frame::RenderTarget;
     use crate::layers::dispatcher::LayerDispatcher;
     use crate::painter::FramePainter;
     use flui_foundation::geometry::Rect;
@@ -456,7 +456,7 @@ fn shader_mask_layer_root_gpu_pixel_readback_reflects_mask() {
     crate::layers::walk::record_scene(
         &flui_layer::SceneVersion::from_tree(&tree),
         None,
-        crate::record::cache::CacheReads::On,
+        crate::record::cache::CachePolicy::Enabled,
         &mut backend,
     )
     .expect("layer tree records");
@@ -661,7 +661,7 @@ fn optimized_fxc_tessellated_clip_readback() {
                 &mut painter,
                 &scene,
                 None,
-                crate::record::cache::CacheReads::On,
+                crate::record::cache::CachePolicy::Enabled,
             )
             .expect("optimized FXC scene records through the window frame path");
         let mut encoder =

@@ -172,8 +172,8 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     /// answered: the host's wake inline, the raster thread's doorbell
     /// threaded, so the next turn installs the device.
     device_answered: DeviceWaker,
-    /// One ticket per device request, never reissued.
-    tickets: IdMint<NonZeroU64>,
+    /// One request ID per device request, never reissued.
+    request_ids: IdMint<NonZeroU64>,
     slots: Vec<Option<ExecSlot>>,
 }
 
@@ -241,7 +241,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             clock,
             rebuilds: DeviceRebuilds::default(),
             device_answered,
-            tickets: IdMint::new(),
+            request_ids: IdMint::new(),
             slots: Vec::new(),
         }
     }
@@ -616,7 +616,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 self.rebuilds.give_up();
                 failure = Some(Error::GpuUnavailable);
                 failed = Some(FailedRebuild::GivenUp);
-            } else if let Ok(raw) = self.tickets.next() {
+            } else if let Ok(raw) = self.request_ids.next() {
                 let ticket = DeviceRequestId::new(raw);
                 let answered = self.device_answered.clone();
                 match first.contain(|| self.backend.request_device(ticket, answered)) {

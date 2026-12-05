@@ -38,8 +38,8 @@ mod gpu_tests {
     use flui_painting::styling::Color;
 
     use crate::{
-        frame::render_target::RenderTarget, painter::FramePainter,
-        record::command_ir::ImageFilterSpec, record::effects::kernel_radius,
+        frame::RenderTarget, painter::FramePainter, record::command_ir::ImageFilterSpec,
+        record::effects::kernel_radius,
     };
 
     // ── Harness constants ─────────────────────────────────────────────────────

@@ -301,11 +301,11 @@ impl HostSlot {
     /// Whether the window is owed a surface it can be given now: one the
     /// executor dropped or refused, or one the platform released and gave
     /// back.
-    fn needs_surface(&self, hold: SurfaceState) -> bool {
+    fn needs_surface(&self, state: SurfaceState) -> bool {
         self.available
             && matches!(
-                hold,
-                SurfaceState::Wanted | SurfaceState::Refused | SurfaceState::Released
+                state,
+                SurfaceState::NeedsRestore | SurfaceState::Rejected | SurfaceState::Released
             )
     }
 
@@ -321,7 +321,7 @@ impl HostSlot {
     fn surface_on_pace(&self, surface: &flui_engine::SlotSurface) -> bool {
         let at_refused_size =
             matches!(surface.size, SlotSize::Refused(refused) if Some(refused) == self.wanted);
-        self.needs_surface(surface.hold)
+        self.needs_surface(surface.state)
             && self.visibility == SlotVisibility::Shown
             && !at_refused_size
     }

@@ -4,7 +4,7 @@ use crate::device::domain::{DeviceDomain, PreparedCost};
 use crate::error::Result;
 use std::sync::Arc;
 mod copy;
-mod transform_blit;
+mod transform;
 /// Cached presentation resources for intermediate-to-surface copies.
 #[cfg_attr(
     not(feature = "testing"),
@@ -19,8 +19,7 @@ pub struct SurfaceBlitter {
     /// One per surface format: a context's windows can be configured in
     /// different formats, and a pipeline bakes its target's.
     blit_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, BlitPipeline>,
-    transform_pipelines:
-        rustc_hash::FxHashMap<wgpu::TextureFormat, transform_blit::TransformPipeline>,
+    transform_pipelines: rustc_hash::FxHashMap<wgpu::TextureFormat, transform::TransformPipeline>,
     /// The driver's pipeline cache both kinds of pipeline are created through.
     driver_cache: Option<wgpu::PipelineCache>,
 }

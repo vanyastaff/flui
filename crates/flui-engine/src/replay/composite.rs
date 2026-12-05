@@ -3,7 +3,7 @@ use super::GpuReplay;
 use crate::{
     error::{Error, Result},
     filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     pipelines::set::PipelineSet,
     record::clip_chain::ClipChain,
     record::command_ir::{DrawSegment, GroupClip},

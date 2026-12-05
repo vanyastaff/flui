@@ -47,7 +47,7 @@ impl DeviceWaker {
     }
 
     /// Schedule the executor's turn that installs the answer.
-    pub fn notify(&self) {
+    pub fn wake(&self) {
         let mut caught = flui_foundation::panic::FirstPanic::new();
         let _woken = caught.contain(|| (self.0)());
         if let Some(payload) = caught.into_payload() {

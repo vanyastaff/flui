@@ -506,7 +506,7 @@ impl PipelineVariants {
     /// replay instead isolates source and coverage and composites against a
     /// destination snapshot; devices without that feature retain coverage fidelity.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         shader_sources: CoverageShaderSources,
         format: wgpu::TextureFormat,
         viewport_bind_group_layout: wgpu::BindGroupLayout,

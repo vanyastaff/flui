@@ -88,7 +88,7 @@ impl super::GpuReplay {
         pipelines: &mut PipelineSet,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: crate::frame::render_target::RenderTarget<'_>,
+        target: crate::frame::RenderTarget<'_>,
         mut initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> crate::error::Result<()> {
         segment.recording_result()?;

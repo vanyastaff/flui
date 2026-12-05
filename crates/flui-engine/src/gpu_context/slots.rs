@@ -4,7 +4,7 @@
 //! [`WindowSlot`], indexed by the [`SlotId`] minted by its owner.
 
 use crate::error::{Error, Result};
-use crate::raster_executor::SlotId;
+use crate::executor::SlotId;
 use crate::surface::slot::WindowSlot;
 
 /// An offscreen slot: a texture the executor reads back.
@@ -31,7 +31,7 @@ impl OffscreenSlot {
 }
 
 /// What one slot renders into.
-pub(crate) enum SurfaceSlot {
+pub(crate) enum ContextSlot {
     Offscreen(OffscreenSlot),
     Window(Box<WindowSlot>),
 }
@@ -39,12 +39,12 @@ pub(crate) enum SurfaceSlot {
 /// The slots of one context, by the index of the id the owner minted.
 #[derive(Default)]
 pub(crate) struct SlotTable {
-    entries: Vec<Option<(SlotId, SurfaceSlot)>>,
+    entries: Vec<Option<(SlotId, ContextSlot)>>,
 }
 
 impl SlotTable {
     /// Hold `slot` under `id`; `false` when `id`'s index is taken.
-    pub(crate) fn insert(&mut self, id: SlotId, slot: SurfaceSlot) -> bool {
+    pub(crate) fn insert(&mut self, id: SlotId, slot: ContextSlot) -> bool {
         let index = id.index() as usize;
         if self.entries.len() <= index {
             self.entries.resize_with(index + 1, || None);
@@ -56,25 +56,25 @@ impl SlotTable {
         true
     }
 
-    pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut SurfaceSlot> {
+    pub(crate) fn get_mut(&mut self, id: SlotId) -> Option<&mut ContextSlot> {
         match self.entries.get_mut(id.index() as usize)? {
             Some((held, slot)) if *held == id => Some(slot),
             _ => None,
         }
     }
 
-    pub(crate) fn get(&self, id: SlotId) -> Option<&SurfaceSlot> {
+    pub(crate) fn get(&self, id: SlotId) -> Option<&ContextSlot> {
         match self.entries.get(id.index() as usize)? {
             Some((held, slot)) if *held == id => Some(slot),
             _ => None,
         }
     }
 
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotId, &SurfaceSlot)> {
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (SlotId, &ContextSlot)> {
         self.entries.iter().flatten().map(|(id, slot)| (*id, slot))
     }
 
-    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (SlotId, &mut SurfaceSlot)> {
+    pub(crate) fn iter_mut(&mut self) -> impl Iterator<Item = (SlotId, &mut ContextSlot)> {
         self.entries
             .iter_mut()
             .flatten()
@@ -82,7 +82,7 @@ impl SlotTable {
     }
 
     /// Takes the slot out; `None` for a stale id or one already detached.
-    pub(crate) fn remove(&mut self, id: SlotId) -> Option<SurfaceSlot> {
+    pub(crate) fn remove(&mut self, id: SlotId) -> Option<ContextSlot> {
         let entry = self.entries.get_mut(id.index() as usize)?;
         if entry.as_ref().is_some_and(|(held, _)| *held == id) {
             return entry.take().map(|(_, slot)| slot);

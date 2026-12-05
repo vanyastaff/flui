@@ -147,9 +147,10 @@ impl SlotTarget {
 ///
 /// let config = SlotConfig::new()
 ///     .with_visibility(SlotVisibility::Shown)
-///     .with_color(SurfaceColor::Srgb8, None)
-///     .with_latency(FrameLatency::Low);
-/// assert_eq!(config.latency, FrameLatency::Low);
+///     .with_surface_color(SurfaceColor::Srgb8)
+///     .with_display_color(None)
+///     .with_frame_latency(FrameLatency::Low);
+/// assert_eq!(config.frame_latency, FrameLatency::Low);
 /// ```
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -157,13 +158,13 @@ pub struct SlotConfig {
     /// Whether the slot's presentation reaches the screen.
     pub visibility: SlotVisibility,
     /// The colour capability a window slot's surface asks for (ADR-0256).
-    pub color: SurfaceColor,
+    pub surface_color: SurfaceColor,
     /// The colour the platform reports for the window's display, `None`
     /// where it reports none.
-    pub display: Option<DisplayColor>,
+    pub display_color: Option<DisplayColor>,
     /// How many frames a window slot's swapchain holds ahead of the display
     /// (ADR-0347).
-    pub latency: FrameLatency,
+    pub frame_latency: FrameLatency,
 }
 
 impl SlotConfig {
@@ -172,9 +173,9 @@ impl SlotConfig {
     pub const fn new() -> Self {
         Self {
             visibility: SlotVisibility::Shown,
-            color: SurfaceColor::Srgb8,
-            display: None,
-            latency: FrameLatency::Balanced,
+            surface_color: SurfaceColor::Srgb8,
+            display_color: None,
+            frame_latency: FrameLatency::Balanced,
         }
     }
 
@@ -185,18 +186,24 @@ impl SlotConfig {
         self
     }
 
-    /// The configuration asking for `color`, on a display reporting `display`.
+    /// The configuration asking for `surface_color`.
     #[must_use]
-    pub const fn with_color(mut self, color: SurfaceColor, display: Option<DisplayColor>) -> Self {
-        self.color = color;
-        self.display = display;
+    pub const fn with_surface_color(mut self, surface_color: SurfaceColor) -> Self {
+        self.surface_color = surface_color;
         self
     }
 
-    /// The configuration with `latency`.
+    /// The configuration on a display reporting `display_color`.
     #[must_use]
-    pub const fn with_latency(mut self, latency: FrameLatency) -> Self {
-        self.latency = latency;
+    pub const fn with_display_color(mut self, display_color: Option<DisplayColor>) -> Self {
+        self.display_color = display_color;
+        self
+    }
+
+    /// The configuration with `frame_latency`.
+    #[must_use]
+    pub const fn with_frame_latency(mut self, frame_latency: FrameLatency) -> Self {
+        self.frame_latency = frame_latency;
         self
     }
 }

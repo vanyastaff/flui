@@ -277,7 +277,7 @@ fn close_until<V: SceneVisitor>(
 pub(crate) fn record_scene(
     scene: &SceneVersion,
     cull: Option<Rect<f64>>,
-    reads: crate::record::cache::CacheReads,
+    reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
 ) -> crate::Result<crate::frame::protocol::RasterCounters> {
     struct Recorder<'a, 'b> {
@@ -285,7 +285,7 @@ pub(crate) fn record_scene(
         error: Option<crate::Error>,
         followers: Vec<EntryAddress>,
         counters: crate::frame::protocol::RasterCounters,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
     }
     impl Recorder<'_, '_> {
         fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {

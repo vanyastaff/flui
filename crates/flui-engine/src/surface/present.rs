@@ -444,7 +444,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         render_texture: &wgpu::Texture,
         _intermediate_active: bool,
         partial: Option<&flui_layer::Region>,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
         let recorded =
@@ -460,8 +460,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // and backdrop-filter.  The `view_only` fallback in `flush_opacity_layer`
         // is only reached from benches/tests that construct a bare TextureView
         // without a backing texture — see the reshaped fallback comments there.
-        let frame_target =
-            crate::frame::render_target::RenderTarget::sampleable(render_view, render_texture);
+        let frame_target = crate::frame::RenderTarget::sampleable(render_view, render_texture);
         painter.render(frame_target, encoder)?;
         Ok(recorded)
     }

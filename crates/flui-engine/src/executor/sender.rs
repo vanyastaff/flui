@@ -533,11 +533,13 @@ impl RasterSender {
             drop(state);
             return Err(self.refusal(RasterCommand::Release { slot }));
         }
-        let hold = state.surface.hold;
+        let surface_state = state.surface.state;
         state.surface = state.surface.on(SurfaceEvent::ReleaseSent);
         let sent = self.shared.send_lifecycle(Lifecycle::Release { slot });
         if sent.is_err() {
-            state.surface = state.surface.on(SurfaceEvent::ReleaseWithdrawn(hold));
+            state.surface = state
+                .surface
+                .on(SurfaceEvent::ReleaseWithdrawn(surface_state));
         }
         drop(state);
         sent.map(|()| SendReceipt::Accepted)
@@ -564,7 +566,7 @@ impl RasterSender {
             return Err(self.refusal(RasterCommand::Restore { slot, surface }));
         }
         let previous = state.generation;
-        let hold = state.surface.hold;
+        let surface_state = state.surface.state;
         state.surface = state.surface.on(SurfaceEvent::RestoreSent);
         if previous != SurfaceGeneration::ZERO {
             state.generation = previous.next();
@@ -577,7 +579,9 @@ impl RasterSender {
         });
         if sent.is_err() {
             state.generation = previous;
-            state.surface = state.surface.on(SurfaceEvent::RestoreWithdrawn(hold));
+            state.surface = state
+                .surface
+                .on(SurfaceEvent::RestoreWithdrawn(surface_state));
         }
         // A refused restore hands its surface back inside the error, dropped
         // by the caller with no lock held.
@@ -731,7 +735,7 @@ mod speculation {
     use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId, geometry::DeviceSize};
 
     use super::{Lifecycle, RasterSender, Shared};
-    use crate::raster_executor::{
+    use crate::executor::{
         LIFECYCLE_CAPACITY, RasterCommand, RasterSendError, SlotConfig, SlotTarget, SurfaceEvent,
         SurfaceState,
     };
@@ -789,8 +793,8 @@ mod speculation {
         let thread = raster.lock().take().expect("the hook ran");
         thread.join().expect("the drop does not panic");
         assert_eq!(
-            sender.slot_status(slot).map(|record| record.surface.hold),
-            Some(SurfaceState::Wanted)
+            sender.slot_status(slot).map(|record| record.surface.state),
+            Some(SurfaceState::NeedsRestore)
         );
     }
 }

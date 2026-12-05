@@ -40,7 +40,7 @@ use crate::{
     filters::gamma::apply_gamma,
     filters::mode::apply_mode,
     filters::morphology::apply_morphology,
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     pipelines::set::PipelineSet,
     record::command_ir::{
         DrawItem, DrawSegment, ImageFilterPass, LayerFilter, LayerFilterChain, PendingOpacityLayer,

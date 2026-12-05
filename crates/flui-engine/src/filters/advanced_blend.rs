@@ -671,7 +671,7 @@ mod synthetic_op_tests {
         let disabled_mask = clip_fixture(&device, &queue, &mask_layout, None);
         let half_mask = clip_fixture(&device, &queue, &mask_layout, Some(128));
         let pipeline = AdvancedBlendPipeline::new(
-            crate::pipelines::device::PipelineDevice::uncached(&device),
+            crate::pipelines::PipelineDevice::uncached(&device),
             TEST_FORMAT,
             &mask_layout,
         );

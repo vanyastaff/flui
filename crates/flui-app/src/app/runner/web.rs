@@ -485,8 +485,9 @@ impl WebFrameDriver {
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());
             let config = flui_engine::SlotConfig::new()
-                .with_color(surface_color, display)
-                .with_latency(frame_latency);
+                .with_surface_color(surface_color)
+                .with_display_color(display)
+                .with_frame_latency(frame_latency);
             let attached = host
                 .try_with(|host| {
                     host.attach_bootstrapped(

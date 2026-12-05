@@ -453,7 +453,7 @@ pub(crate) fn membership_work(
 }
 
 impl ClipMaskPipeline {
-    pub(crate) fn new(gpu: crate::pipelines::device::PipelineDevice<'_>) -> Self {
+    pub(crate) fn new(gpu: crate::pipelines::PipelineDevice<'_>) -> Self {
         let device = gpu.device();
         let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,

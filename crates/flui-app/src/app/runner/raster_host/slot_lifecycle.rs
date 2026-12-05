@@ -89,8 +89,9 @@ impl RasterHost {
         display: Option<DisplayColor>,
     ) -> Result<(), EngineError> {
         let slot_config = SlotConfig::new()
-            .with_color(config.surface_color, display)
-            .with_latency(config.frame_latency);
+            .with_surface_color(config.surface_color)
+            .with_display_color(display)
+            .with_frame_latency(config.frame_latency);
         self.attach_on(
             WindowHandles {
                 surface_target,

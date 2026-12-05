@@ -56,7 +56,7 @@ use crate::{
     filters::mode::ModePipeline,
     filters::morphology::MorphologyPipeline,
     filters::resample::ResamplePipeline,
-    pipelines::device::PipelineDevice,
+    pipelines::PipelineDevice,
     pipelines::effects::GradientPipelines,
     pipelines::variants::{PipelineVariants, blend_state_for},
     replay::ssaa::SsaaDownsamplePipeline,

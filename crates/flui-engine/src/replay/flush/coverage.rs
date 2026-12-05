@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     error::Result,
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     pipelines::effects::GradientKind,
     pipelines::set::PipelineSet,
     record::command_ir::{DrawRun, DrawSegment, RecordedRun, ScissorRect},

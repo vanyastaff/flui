@@ -56,7 +56,7 @@ fn hold(host: &RasterHost) -> SurfaceState {
         .slot_status(slot.slot)
         .expect("held")
         .surface
-        .hold
+        .state
 }
 
 fn restores(slots: &ScriptedSlots) -> usize {
@@ -597,7 +597,7 @@ fn a_full_frame_reads_no_texture_users() {
 /// the plain box and it carries no texture frame of its own.
 ///
 /// Red-check: drop the damage fold from the slot inbox's replacement
-/// (`raster_executor/sender.rs`) and the survivor reaches the backend as
+/// (`executor/sender.rs`) and the survivor reaches the backend as
 /// the plain box alone.
 fn a_replaced_texture_frame_still_damages_its_users() {
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
@@ -761,7 +761,7 @@ fn a_released_surface_waits_for_the_platform_and_comes_back_when_it_does() {
         "a surface given back is on its way"
     );
     assert_eq!(restores(&slots), 1);
-    assert_eq!(hold(&host), SurfaceState::Held);
+    assert_eq!(hold(&host), SurfaceState::Attached);
     scene.republish_child(AT, 5);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
 }
@@ -822,7 +822,7 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
     slots.script_restore(ScriptedAnswer::Fail(EngineError::IncompatibleSurface));
     let refused_at = web_time::Instant::now();
     assert!(!host.set_surface(address(), true));
-    assert_eq!(hold(&host), SurfaceState::Refused);
+    assert_eq!(hold(&host), SurfaceState::Rejected);
     assert_eq!(restores(&slots), 1);
 
     scene.republish_child(AT, 7);
@@ -845,7 +845,7 @@ fn a_refused_surface_is_asked_again_at_its_pace() {
     scene.republish_child(AT, 8);
     let _ = scene.submit(&mut host);
     assert_eq!(restores(&slots), 2);
-    assert_eq!(hold(&host), SurfaceState::Held);
+    assert_eq!(hold(&host), SurfaceState::Attached);
 }
 
 /// Give the scripted device up: lost, with a backend that cannot rebuild
@@ -899,7 +899,7 @@ fn a_window_given_back_adopts_a_probed_device_before_its_surface() {
         .expect("the window's return made its surface");
     assert!(adopted < restored, "{calls:?}");
     assert_eq!(rebuilds(&calls), rebuilt_before, "nothing rebuilt in place");
-    assert_eq!(hold(&host), SurfaceState::Held);
+    assert_eq!(hold(&host), SurfaceState::Attached);
     assert_eq!(
         host.placed.as_ref().expect("placed").sender.device_health(),
         DeviceHealth::Healthy
@@ -949,7 +949,7 @@ fn a_device_retry_replaces_only_a_given_up_device() {
     );
     assert_eq!(
         hold(&host),
-        SurfaceState::Wanted,
+        SurfaceState::NeedsRestore,
         "the old instance's surface went with the old device"
     );
 }
@@ -1418,7 +1418,7 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
     let wake = second + std::time::Duration::from_millis(1);
     assert!(host.before_frame(address(), wake, None, false).repaint);
     assert_eq!(restores(&slots), 3);
-    assert_eq!(hold(&host), SurfaceState::Held);
+    assert_eq!(hold(&host), SurfaceState::Attached);
     assert_eq!(owed_surface(&host), None);
 }
 
@@ -1519,7 +1519,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
     // so its pace, armed at the refusal, is not due by the clock alone.
     let before_refusal = web_time::Instant::now();
     assert!(!host.set_surface(address(), true));
-    assert_eq!(hold(&host), SurfaceState::Refused);
+    assert_eq!(hold(&host), SurfaceState::Rejected);
     assert_eq!(
         owed_surface(&host),
         None,
@@ -1545,7 +1545,7 @@ fn a_surface_is_paced_only_for_a_shown_window_at_a_size_the_device_takes() {
             .repaint
     );
     assert_eq!(restores(&slots), tried + 1);
-    assert_eq!(hold(&host), SurfaceState::Held);
+    assert_eq!(hold(&host), SurfaceState::Attached);
 }
 
 /// Fill the executor's lifecycle queue with releases of a second window's

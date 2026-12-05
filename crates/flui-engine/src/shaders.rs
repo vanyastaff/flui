@@ -291,10 +291,10 @@ shader_texts! {
     PORTABLE_COVERAGE = wgsl_source!("portable_coverage.wgsl");
     /// Box-filter downsample of the supersampled target (`replay::ssaa`).
     BOX_DOWNSAMPLE = wgsl_source!("effects/box_downsample.wgsl");
-    /// Fullscreen blit of an intermediate texture onto the surface (`offscreen::blit`).
+    /// Fullscreen blit of an intermediate texture onto the surface (`blit`).
     BLIT = wgsl_source!("effects/blit.wgsl");
     /// Presentation blit with conversion to the surface's gamut and transfer
-    /// function (`offscreen::transform_blit`).
+    /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");
     /// Separable Gaussian blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
@@ -378,15 +378,16 @@ mod tests {
         }
 
         let source_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let shaders = source_root.join("shaders");
+        let shaders_dir = source_root.join("shaders");
+        let shaders_root = source_root.join("shaders.rs");
         let mut sources = Vec::new();
         rust_sources(&source_root, &mut sources);
         assert!(
-            sources.contains(&shaders.join("mod.rs")),
+            sources.contains(&shaders_root),
             "the walk reaches this module"
         );
         for path in sources {
-            if path.starts_with(&shaders) {
+            if path == shaders_root || path.starts_with(&shaders_dir) {
                 continue;
             }
             let source = std::fs::read_to_string(&path).expect("a UTF-8 source file");

@@ -287,8 +287,8 @@ fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
     assert_eq!(rig.verdicts(slot), [(0, RasterVerdict::NotShown)]);
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(
-        record.surface.hold,
-        SurfaceState::Wanted,
+        record.surface.state,
+        SurfaceState::NeedsRestore,
         "the record asks the owner for a surface"
     );
     assert_ne!(record.required_generation, before);
@@ -306,8 +306,8 @@ fn a_dropped_surface_is_asked_of_the_owner_and_a_restore_answers_it() {
     let _ = rig.executor.step();
     assert_eq!(rig.verdicts(slot), [(2, RasterVerdict::Presented)]);
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Held
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::Attached
     );
 }
 
@@ -585,8 +585,8 @@ fn a_window_the_rebuilt_device_cannot_present_to_asks_for_a_new_surface() {
         .refuse_on_rebuild(slot, Error::IncompatibleSurface);
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Wanted,
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::NeedsRestore,
         "the owner makes a new surface"
     );
     assert!(matches!(
@@ -603,8 +603,8 @@ fn a_window_the_rebuilt_device_cannot_present_to_asks_for_a_new_surface() {
     let _ = rig.executor.step();
     assert_eq!(rig.verdicts(slot), [(1, RasterVerdict::Presented)]);
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Held
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::Attached
     );
 }
 
@@ -656,8 +656,8 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
             Some(SendReceipt::Configured(_)) => {
                 let record = rig.sender.slot_status(slot).expect("held");
                 assert_eq!(
-                    record.surface.hold,
-                    SurfaceState::Held,
+                    record.surface.state,
+                    SurfaceState::Attached,
                     "the restore behind the retry is kept"
                 );
                 // The adoption restamps the slot after the restore minted
@@ -668,8 +668,8 @@ fn a_probed_device_drops_every_window_surface_for_the_owner_to_replace() {
             Some(other) => panic!("a restore of a sized window mints a generation: {other:?}"),
             None => {
                 assert_eq!(
-                    rig.sender.slot_status(slot).expect("held").surface.hold,
-                    SurfaceState::Wanted,
+                    rig.sender.slot_status(slot).expect("held").surface.state,
+                    SurfaceState::NeedsRestore,
                     "the owner makes a surface on the new instance"
                 );
                 let SendReceipt::Configured(restored) = rig.send(RasterCommand::Restore {
@@ -704,7 +704,7 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
     let _ = rig.executor.step();
     assert_eq!(rig.verdicts(slot), [(0, RasterVerdict::NotShown)]);
     let record = rig.sender.slot_status(slot).expect("held");
-    assert_eq!(record.surface.hold, SurfaceState::Wanted);
+    assert_eq!(record.surface.state, SurfaceState::NeedsRestore);
 
     rig.backend
         .script_restore(ScriptedAnswer::Fail(Error::IncompatibleSurface));
@@ -715,8 +715,8 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
     let _ = rig.executor.step();
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(
-        record.surface.hold,
-        SurfaceState::Refused,
+        record.surface.state,
+        SurfaceState::Rejected,
         "the refused restore is named"
     );
     assert!(matches!(
@@ -738,8 +738,8 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
     let _ = rig.executor.step();
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(
-        record.surface.hold,
-        SurfaceState::Wanted,
+        record.surface.state,
+        SurfaceState::NeedsRestore,
         "a surface dropped after a taken restore is not a refusal"
     );
     let _ = rig.verdicts(slot);
@@ -753,8 +753,8 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
     });
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Refused
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::Rejected
     );
     let _ = rig.sender.take_failure(slot);
     rig.backend.script_restore(ScriptedAnswer::Panic);
@@ -765,8 +765,8 @@ fn a_refused_restore_is_told_apart_from_a_surface_dropped_after_one() {
     let _ = rig.executor.step();
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(
-        record.surface.hold,
-        SurfaceState::Wanted,
+        record.surface.state,
+        SurfaceState::NeedsRestore,
         "a panicked restore is not a refusal"
     );
     assert!(matches!(
@@ -799,8 +799,8 @@ fn a_restore_over_the_size_limit_keeps_its_surface() {
     let _ = rig.executor.step();
     let record = rig.sender.slot_status(slot).expect("held");
     assert_eq!(
-        record.surface.hold,
-        SurfaceState::Held,
+        record.surface.state,
+        SurfaceState::Attached,
         "the surface is kept"
     );
     assert!(matches!(
@@ -845,8 +845,8 @@ fn a_window_over_the_rebuilt_device_limit_waits_for_a_size_that_fits() {
     );
     let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Held,
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::Attached,
         "the surface is kept"
     );
     assert!(matches!(
@@ -912,8 +912,8 @@ fn a_rebuild_refusal_is_committed_before_the_clock_is_read_again() {
         flui_foundation::panic::discard_payload(payload);
     }
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Wanted,
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::NeedsRestore,
         "the owner makes a new surface"
     );
     assert!(matches!(
@@ -982,8 +982,8 @@ fn a_rebuilt_device_answers_the_size_the_one_before_it_refused() {
         let _ = rig.executor.step();
         let record = rig.sender.slot_status(slot).expect("held");
         assert_eq!(
-            (record.surface.hold, record.surface.size),
-            (SurfaceState::Held, SlotSize::Refused(size)),
+            (record.surface.state, record.surface.size),
+            (SurfaceState::Attached, SlotSize::Refused(size)),
             "the surface is kept, unconfigured at its size"
         );
         rig.backend.lose_device();
@@ -1041,8 +1041,8 @@ fn a_panicked_adoption_still_asks_every_window_for_a_surface() {
     let retries = rig.sender.device_retries();
     assert_eq!((retries.served, retries.unadopted), (1, 1));
     assert_eq!(
-        rig.sender.slot_status(slot).expect("held").surface.hold,
-        SurfaceState::Wanted,
+        rig.sender.slot_status(slot).expect("held").surface.state,
+        SurfaceState::NeedsRestore,
         "the owner makes a surface on the new instance"
     );
 }
@@ -1084,19 +1084,19 @@ fn each_surface_event_reaches_the_record() {
         (
             "a size sent",
             vec![Size(wide)],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Pending(wide),
         ),
         (
             "a size taken",
             vec![Size(wide), Turn],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(wide),
         ),
         (
             "a size refused for good",
             vec![Resize(ScriptedAnswer::Fail(over(wide))), Size(wide), Turn],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Refused(wide),
         ),
         (
@@ -1106,13 +1106,13 @@ fn each_surface_event_reaches_the_record() {
                 Size(wide),
                 Turn,
             ],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Pending(wide),
         ),
         (
             "a resize that panics",
             vec![Resize(ScriptedAnswer::Panic), Size(wide), Turn],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Pending(wide),
         ),
         (
@@ -1124,13 +1124,13 @@ fn each_surface_event_reaches_the_record() {
                 Size(sized),
                 Turn,
             ],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(sized),
         ),
         (
             "a dropped surface",
             vec![DropSurface],
-            SurfaceState::Wanted,
+            SurfaceState::NeedsRestore,
             Applied(sized),
         ),
         (
@@ -1142,7 +1142,7 @@ fn each_surface_event_reaches_the_record() {
         (
             "a restore on its way, taken",
             vec![DropSurface, SendRestore, Turn],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(sized),
         ),
         (
@@ -1153,7 +1153,7 @@ fn each_surface_event_reaches_the_record() {
                     flui_engine::PresentOutcome::Presented,
                 )),
             ],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(sized),
         ),
         (
@@ -1162,7 +1162,7 @@ fn each_surface_event_reaches_the_record() {
                 DropSurface,
                 Restore(ScriptedAnswer::Fail(Error::IncompatibleSurface)),
             ],
-            SurfaceState::Refused,
+            SurfaceState::Rejected,
             Applied(sized),
         ),
         (
@@ -1172,7 +1172,7 @@ fn each_surface_event_reaches_the_record() {
                 Restore(ScriptedAnswer::Fail(Error::IncompatibleSurface)),
                 Restore(ScriptedAnswer::Panic),
             ],
-            SurfaceState::Wanted,
+            SurfaceState::NeedsRestore,
             Applied(sized),
         ),
         (
@@ -1185,13 +1185,13 @@ fn each_surface_event_reaches_the_record() {
                 )),
                 DropSurface,
             ],
-            SurfaceState::Wanted,
+            SurfaceState::NeedsRestore,
             Applied(sized),
         ),
         (
             "a restore over the size limit",
             vec![DropSurface, Restore(ScriptedAnswer::Fail(over(sized)))],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Refused(sized),
         ),
         (
@@ -1201,19 +1201,19 @@ fn each_surface_event_reaches_the_record() {
                 Size(wide),
                 Restore(ScriptedAnswer::Fail(over(sized))),
             ],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(wide),
         ),
         (
             "a rebuilt device that cannot present to the window",
             vec![LoseDevice(Some(Error::IncompatibleSurface)), Turn],
-            SurfaceState::Wanted,
+            SurfaceState::NeedsRestore,
             Applied(sized),
         ),
         (
             "a rebuilt device under the window's size",
             vec![LoseDevice(Some(over(sized))), Turn],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Refused(sized),
         ),
         (
@@ -1227,7 +1227,7 @@ fn each_surface_event_reaches_the_record() {
                 LoseDevice(Some(over(sized))),
                 Turn,
             ],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Refused(sized),
         ),
         (
@@ -1239,7 +1239,7 @@ fn each_surface_event_reaches_the_record() {
         (
             "a release, then a restore",
             vec![SendRelease, Turn, SendRestore, Turn],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(sized),
         ),
         (
@@ -1268,7 +1268,7 @@ fn each_surface_event_reaches_the_record() {
                 LoseDevice(None),
                 Turn,
             ],
-            SurfaceState::Held,
+            SurfaceState::Attached,
             Applied(wide),
         ),
     ];
@@ -1326,7 +1326,7 @@ fn each_surface_event_reaches_the_record() {
         }
         let record = rig.sender.slot_status(slot).expect("held");
         assert_eq!(
-            (record.surface.hold, record.surface.size),
+            (record.surface.state, record.surface.size),
             (hold, size),
             "{row}"
         );
@@ -1499,7 +1499,7 @@ fn a_lent_render_commits_what_it_did_to_the_surface() {
         Err(Error::SurfaceReplacementNeeded)
     ));
     let record = rig.sender.slot_status(slot).expect("held");
-    assert_eq!(record.surface.hold, SurfaceState::Wanted);
+    assert_eq!(record.surface.state, SurfaceState::NeedsRestore);
     assert_ne!(record.required_generation, before);
 
     let mut rig = self::rig();

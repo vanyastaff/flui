@@ -1436,7 +1436,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
             painter
                 .render(
-                    crate::frame::render_target::RenderTarget::sampleable(&view, texture),
+                    crate::frame::RenderTarget::sampleable(&view, texture),
                     &mut encoder,
                 )
                 .expect("render acquired resize attachment");

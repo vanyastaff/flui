@@ -147,7 +147,7 @@ impl ModePipeline {
     /// WGSL shader compilation happens here; a wgpu validation error surfaces
     /// at this call site, which the GPU construction test exercises.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();

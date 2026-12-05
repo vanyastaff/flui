@@ -106,7 +106,7 @@ pub(crate) fn record_frame_content(
     painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
-    reads: crate::record::cache::CacheReads,
+    reads: crate::record::cache::CachePolicy,
 ) -> Result<RasterCounters> {
     let recorded = record_passes(painter, scene, partial, reads)?;
     painter.settle_recording_cache();
@@ -118,7 +118,7 @@ fn record_passes(
     painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
-    reads: crate::record::cache::CacheReads,
+    reads: crate::record::cache::CachePolicy,
 ) -> Result<RasterCounters> {
     use crate::layers::dispatcher::LayerDispatcher;
 
@@ -186,7 +186,7 @@ pub(crate) trait FrameSteps {
         texture: &wgpu::Texture,
         retained: bool,
         partial: Option<&flui_layer::Region>,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<RasterCounters>;
 
@@ -345,8 +345,8 @@ impl FrameProtocol {
     /// kept recordings.
     pub(crate) fn apply_damage(&mut self, damage: flui_layer::DamageRegion) {
         use flui_layer::DamageRegion;
-        self.damage_off |= crate::record::cache::CacheReads::for_damage(&damage)
-            == crate::record::cache::CacheReads::Off;
+        self.damage_off |= crate::record::cache::CachePolicy::for_damage(&damage)
+            == crate::record::cache::CachePolicy::Bypass;
         match damage {
             DamageRegion::Region(region) => self.damage.mark_region(&region),
             DamageRegion::Unchanged => {}
@@ -564,9 +564,9 @@ impl FrameProtocol {
             retained.is_some(),
             partial.as_ref(),
             if self.damage_off {
-                crate::record::cache::CacheReads::Off
+                crate::record::cache::CachePolicy::Bypass
             } else {
-                crate::record::cache::CacheReads::On
+                crate::record::cache::CachePolicy::Enabled
             },
             &mut encoder,
         )?;

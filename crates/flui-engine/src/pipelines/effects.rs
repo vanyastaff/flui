@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
 
-use crate::pipelines::device::PipelineDevice;
+use crate::pipelines::PipelineDevice;
 use crate::pipelines::set::{QuadPipelineSpec, create_unit_quad_pipeline};
 use crate::pipelines::variants::{CoverageShaderSources, select_coverage_blend};
 

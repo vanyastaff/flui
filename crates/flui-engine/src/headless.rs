@@ -24,8 +24,8 @@ use flui_layer::LayerTree;
 use crate::painter::FramePainter;
 use crate::{
     error::{Error, Result},
+    executor::{SlotId, SlotMint},
     gpu_context::GpuContext,
-    raster_executor::{SlotId, SlotMint},
 };
 
 /// The pixel format headless capture renders and reads back in. RGBA8 maps
@@ -222,7 +222,12 @@ impl HeadlessRenderer {
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
-            context.render_slot(slot, content, crate::record::cache::CacheReads::On, None)?;
+            context.render_slot(
+                slot,
+                content,
+                crate::record::cache::CachePolicy::Enabled,
+                None,
+            )?;
             context.read_slot(slot)
         })();
         // A capture is synchronous, so it returns once its work has retired,
@@ -574,7 +579,7 @@ impl RetainedCapture {
     }
 
     /// The oldest GPU frame time read back and not taken yet (ADR-0388).
-    pub(crate) fn take_gpu_time(&mut self) -> Option<crate::raster_executor::GpuFrameTime> {
+    pub(crate) fn take_gpu_time(&mut self) -> Option<crate::executor::GpuFrameTime> {
         self.timer.as_mut()?.take()
     }
 
@@ -792,7 +797,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         texture: &wgpu::Texture,
         _retained: bool,
         partial: Option<&flui_layer::Region>,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
         if std::mem::take(self.fail) {

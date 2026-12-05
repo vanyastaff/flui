@@ -69,12 +69,12 @@ pub struct FramePainter {
     replay: GpuReplay,
 
     // ===== Record-side draw batcher =====
-    /// Owns the tessellator, path cache, and superellipse cache — the three
+    /// Owns the tessellator, path cache, and superellipse cache, the three
     /// mutable-but-non-GPU assets used only during draw recording.
     ///
     /// Separated from the flush-side fields so the borrow checker can split
     /// `&mut batcher` from `&mut current_segment`, `&mut draw_order`, and
-    /// `&state` in the same call.  See `record/batches/mod.rs` for the borrow seam contract.
+    /// `&state` in the same call. See `record/batches.rs` for the borrow seam contract.
     batcher: crate::record::batches::DrawBatcher,
 
     // ===== Text =====
@@ -259,7 +259,7 @@ impl FramePainter {
         // A painter of its own keeps no pipeline cache: only a `GpuContext`
         // saves one between runs.
         let pipelines = PipelineLibrary::new(
-            crate::pipelines::device::PipelineDevice::uncached(domain.device()),
+            crate::pipelines::PipelineDevice::uncached(domain.device()),
             surface_format,
         );
         Self::with_pipelines(domain, &mut Some(pipelines), size)
@@ -522,7 +522,7 @@ impl FramePainter {
     #[must_use = "errors must be propagated or handled"]
     pub(crate) fn render(
         &mut self,
-        target: crate::frame::render_target::RenderTarget<'_>,
+        target: crate::frame::RenderTarget<'_>,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
         self.current_segment.recording_result()?;
@@ -575,8 +575,8 @@ impl FramePainter {
         result?;
 
         // NOTE: texture-cache maintenance is intentionally NOT done here.
-        // `render` runs multiple times per frame — each backdrop-filter flush
-        // plus the final flush — on the SAME cache.
+        // `render` runs multiple times per frame, across each backdrop-filter flush
+        // plus the final flush, on the SAME cache.
         // Resetting use-counters here would mis-classify textures used in an
         // earlier pass as unused and evict / atlas-reset them mid-frame.
         // `finish_frame` calls `end_frame_maintenance` exactly once per frame instead.
@@ -605,10 +605,7 @@ impl FramePainter {
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<()> {
-        self.render(
-            crate::frame::render_target::RenderTarget::view_only(view),
-            encoder,
-        )
+        self.render(crate::frame::RenderTarget::view_only(view), encoder)
     }
 
     /// Encode into a texture whose previous contents can be read for blending.
@@ -650,7 +647,7 @@ impl FramePainter {
             ..Default::default()
         });
         self.render(
-            crate::frame::render_target::RenderTarget::sampleable(&view, texture),
+            crate::frame::RenderTarget::sampleable(&view, texture),
             encoder,
         )
     }
@@ -660,7 +657,7 @@ impl FramePainter {
     /// use-counters.
     ///
     /// Call EXACTLY ONCE per frame, after the final `FramePainter::render` flush.
-    /// `render` must not do this itself — it runs once per pass (backdrop-filter
+    /// `render` must not do this itself: it runs once per pass (backdrop-filter
     /// flushes invoke it mid-frame), so per-call maintenance would reset
     /// use-counters between passes and drop textures still in use this frame.
     pub(crate) fn end_frame_maintenance(&mut self) {
@@ -669,7 +666,7 @@ impl FramePainter {
         self.resources.buffer_pool_mut().reset();
         // Close the glyph atlas' frame: slots this frame did not touch become
         // reclaimable. Must run here (the once-per-frame seam), not per
-        // `render` pass — advancing mid-frame would let an earlier
+        // `render` pass: advancing mid-frame would let an earlier
         // backdrop-filter pass's glyphs be evicted under a later pass.
         self.glyph_atlas.end_frame();
 
@@ -680,7 +677,7 @@ impl FramePainter {
         self.resources.uniform_pool_mut().reset_frame();
 
         // Reclaim over-budget vertex/index buffers (LRU-first). Must run here,
-        // after the final submit, where every pooled buffer is free — dropping a
+        // after the final submit, where every pooled buffer is free: dropping a
         // `wgpu::Buffer` only schedules the GPU free once submissions finish, so
         // this never reclaims memory the in-flight frame still reads. See
         // `BufferPool::evict_over_budget`.
@@ -848,11 +845,11 @@ impl FramePainter {
     pub(crate) fn begin_chunk(
         &mut self,
         chunk: &flui_layer::Chunk,
-        reads: crate::record::cache::CacheReads,
+        policy: crate::record::cache::CachePolicy,
     ) -> ChunkStart {
-        use crate::record::cache::{Admission, AmbientKey, CacheReads, RasterKey, RecordingKey};
+        use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey, RecordingKey};
         self.capturing = false;
-        if reads == CacheReads::Off
+        if policy == CachePolicy::Bypass
             || !chunk.textures().is_empty()
             || self.suppressed_layer_depth != 0
         {
@@ -1003,17 +1000,47 @@ impl FramePainter {
         self.current_segment.ir_bytes(&mut out);
         out
     }
+
+    pub(crate) fn domain(&self) -> &Arc<crate::device::domain::DeviceDomain> {
+        &self.domain
+    }
+
+    /// Submit the encoder containing this painter's prepared draws.
+    pub(crate) fn submit_encoder(
+        &mut self,
+        encoder: crate::frame::encoder::FrameEncoder,
+    ) -> crate::error::Result<wgpu::SubmissionIndex> {
+        self.submit_frame_encoder(encoder, Vec::new())
+    }
+
+    pub(crate) fn submit_frame_encoder(
+        &mut self,
+        encoder: crate::frame::encoder::FrameEncoder,
+        mut permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
+    ) -> crate::error::Result<wgpu::SubmissionIndex> {
+        self.domain.poll()?;
+        permits.extend(self.resources.take_prepared_permits());
+        let leases = self.resources.take_external_leases();
+        let prepared =
+            self.domain
+                .prepare_with_external_leases(vec![encoder.finish()], permits, leases)?;
+        Ok(self.domain.submit(prepared)?)
+    }
+
+    /// Preserve accounting for trusted callers that submit directly to the queue.
+    fn retire_prepared_after_external_submit(&mut self) {
+        let permits = self.resources.take_prepared_permits();
+        let leases = self.resources.take_external_leases();
+        self.domain
+            .retire_resources_after_previous_submissions(permits, leases);
+    }
 }
 
 // ===== Submodule declarations =====
-// The inherent `impl FramePainter` blocks for the drawing API, transform/clip
-// state, and save-layer/filter composition live in descendant modules of
-// `painter`, so they retain access to FramePainter's private fields.
 mod backdrop;
 pub(crate) use backdrop::BackdropSnapshots;
 mod draw;
 mod layer;
-mod submission;
 mod transform_clip;
 
 // ─── Shared growth helper ─────────────────────────────────────────────────────

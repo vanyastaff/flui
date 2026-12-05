@@ -9,7 +9,7 @@ use flui_foundation::panic::{FirstPanic, discard_payload};
 
 use crate::{
     error::{Error, Result},
-    raster_executor::{DeviceRequestId, DeviceWaker},
+    executor::{DeviceRequestId, DeviceWaker},
 };
 
 /// What the worker hands back: the request's answer, or the payload of a
@@ -25,7 +25,7 @@ type Answer<T> = Result<Result<T>, Box<dyn Any + Send>>;
 /// handed over is dropped with the request, on the thread that drops it, so a
 /// retiring owner is never held for the driver.
 pub(crate) struct DeviceWorker<T> {
-    ticket: DeviceRequestId,
+    request_id: DeviceRequestId,
     answer: mpsc::Receiver<Answer<T>>,
     /// An answer a test waited for, kept for [`Self::try_answer`].
     #[cfg(test)]
@@ -38,8 +38,8 @@ impl<T: Send + 'static> DeviceWorker<T> {
     /// # Errors
     /// The operating system refused the thread; nothing was asked.
     pub(crate) fn start(
-        ticket: DeviceRequestId,
-        answered: DeviceWaker,
+        request_id: DeviceRequestId,
+        waker: DeviceWaker,
         request: impl FnOnce() -> Result<T> + Send + 'static,
     ) -> Result<Self> {
         let (hand_over, answer) = mpsc::sync_channel(1);
@@ -58,11 +58,11 @@ impl<T: Send + 'static> DeviceWorker<T> {
                 if let Err(mpsc::SendError(Err(payload))) = hand_over.send(answer) {
                     discard_payload(payload);
                 }
-                answered.notify();
+                waker.wake();
             })
             .map_err(Error::device_creation)?;
         Ok(Self {
-            ticket,
+            request_id,
             answer,
             #[cfg(test)]
             waited: None,
@@ -77,9 +77,9 @@ impl<T: Send + 'static> DeviceWorker<T> {
         }
     }
 
-    /// The ticket the executor started this request under.
-    pub(crate) fn ticket(&self) -> DeviceRequestId {
-        self.ticket
+    /// The request ID the executor started this request under.
+    pub(crate) const fn request_id(&self) -> DeviceRequestId {
+        self.request_id
     }
 
     /// The request's answer, once the worker gave it; `None` while it is
@@ -131,7 +131,7 @@ mod tests {
     use super::DeviceWorker;
     use crate::{
         error::Error,
-        raster_executor::{DeviceRequestId, DeviceWaker},
+        executor::{DeviceRequestId, DeviceWaker},
     };
 
     fn ticket() -> DeviceRequestId {
@@ -162,7 +162,7 @@ mod tests {
         woken
             .recv_timeout(Duration::from_secs(10))
             .expect("the answer wakes the executor");
-        assert_eq!(worker.ticket(), ticket());
+        assert_eq!(worker.request_id(), ticket());
         assert!(matches!(worker.try_answer(), Some(Ok(7))));
 
         let (wake, woken) = answered();

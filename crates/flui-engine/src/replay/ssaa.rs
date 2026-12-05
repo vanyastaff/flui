@@ -104,7 +104,7 @@ impl SsaaDownsamplePipeline {
     /// `surface_format` so the tile is compatible with the premultiplied
     /// texture compositor.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         output_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -406,7 +406,7 @@ impl GpuReplay {
                 pipelines,
                 resources,
                 encoder,
-                crate::frame::render_target::RenderTarget {
+                crate::frame::RenderTarget {
                     view: target_view,
                     texture: surface_texture,
                 },
@@ -475,7 +475,7 @@ impl GpuReplay {
                 crate::replay::portable_coverage::PreparedCoverageBackdrop::prepare(
                     device,
                     resources,
-                    crate::frame::render_target::RenderTarget {
+                    crate::frame::RenderTarget {
                         view: target_view,
                         texture: surface_texture,
                     },
@@ -619,7 +619,7 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
-            crate::frame::render_target::RenderTarget::sampleable(super_view, super_tex.texture()),
+            crate::frame::RenderTarget::sampleable(super_view, super_tex.texture()),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         self.attachment_origin = parent_origin;
@@ -709,7 +709,7 @@ impl GpuReplay {
                     pipelines,
                     resources,
                     encoder,
-                    crate::frame::render_target::RenderTarget::sampleable(
+                    crate::frame::RenderTarget::sampleable(
                         supersampled.view(),
                         supersampled.texture(),
                     ),
@@ -746,7 +746,7 @@ impl GpuReplay {
                 pipelines.portable_coverage(device),
                 device,
                 encoder,
-                crate::frame::render_target::RenderTarget {
+                crate::frame::RenderTarget {
                     view: target_view,
                     texture: surface_texture,
                 },

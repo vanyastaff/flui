@@ -2,7 +2,7 @@
 use crate::{
     device::domain::PreparedCost,
     error::{Error, Result},
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     resources::GpuResources,
     resources::texture_pool::PooledTexture,
 };
@@ -244,7 +244,7 @@ impl PortableCoveragePipeline {
     }
 
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();

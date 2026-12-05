@@ -129,17 +129,17 @@ impl RasterHost {
         }
         // A surface released by the platform waits for it; one on its way is
         // not asked for again; another attempt waits out its pace.
-        if record.surface.hold == SurfaceState::Held {
+        if record.surface.state == SurfaceState::Attached {
             placed
                 .slots
                 .get_mut(&address)
                 .expect("BUG: the slot was found above")
                 .restore = RestorePace::default();
-        } else if slot.needs_surface(record.surface.hold) {
+        } else if slot.needs_surface(record.surface.state) {
             if !Self::restore_surface(placed, address, web_time::Instant::now()) {
                 return None;
             }
-        } else if record.surface.hold != SurfaceState::Restoring {
+        } else if record.surface.state != SurfaceState::Restoring {
             // Released, and the platform has not given it back.
             return None;
         }
@@ -277,7 +277,7 @@ impl RasterHost {
             && placed
                 .sender
                 .slot_status(id)
-                .is_some_and(|record| record.surface.hold == SurfaceState::Held)
+                .is_some_and(|record| record.surface.state == SurfaceState::Attached)
     }
 
     /// Draw `scene`, lent for this call alone, into `address`'s window at
@@ -354,7 +354,7 @@ impl RasterHost {
         placed
             .sender
             .slot_status(id)
-            .is_some_and(|record| record.surface.hold == SurfaceState::Held)
+            .is_some_and(|record| record.surface.state == SurfaceState::Attached)
     }
 
     /// What `address`'s window does before its frame at `now`, with no

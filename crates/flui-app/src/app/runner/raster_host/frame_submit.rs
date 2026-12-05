@@ -203,7 +203,7 @@ impl RasterHost {
             && (placed
                 .sender
                 .slot_status(id)
-                .is_some_and(|record| record.surface.hold == SurfaceState::Refused)
+                .is_some_and(|record| record.surface.state == SurfaceState::Rejected)
                 || Self::size_refused(placed, address, key.size));
         let slot = placed.slots.get_mut(&address)?;
         if turned == SlotTurn::Panicked {

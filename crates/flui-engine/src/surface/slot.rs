@@ -19,9 +19,9 @@ use crate::testing::ScriptedAcquire;
 use crate::{
     blit::SurfaceBlitter,
     error::{Error, Result},
+    executor::PresentOutcome,
     frame::protocol::{FontSource, FrameProtocol},
     painter::FramePainter,
-    raster_executor::PresentOutcome,
     surface::color::{ColorRequest, OutputEncoding, ResolvedSurfaceColor, SurfaceColor},
     surface::factory::UnconfiguredSurface,
     surface::lease::SurfaceLease,

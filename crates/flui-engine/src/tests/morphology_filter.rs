@@ -32,7 +32,7 @@ mod gpu_tests {
     use flui_painting::styling::Color;
 
     use crate::{
-        frame::render_target::RenderTarget,
+        frame::RenderTarget,
         painter::FramePainter,
         record::command_ir::{ImageFilterSpec, MorphOp},
     };

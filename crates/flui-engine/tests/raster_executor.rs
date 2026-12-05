@@ -2377,8 +2377,8 @@ fn an_offscreen_slot_the_rebuilt_device_refuses_holds_why_and_asks_no_surface() 
             .slot_status(refused.slot)
             .expect("held")
             .surface
-            .hold,
-        SurfaceState::Held,
+            .state,
+        SurfaceState::Attached,
         "an offscreen slot takes no restore"
     );
     assert!(matches!(
@@ -2390,8 +2390,8 @@ fn an_offscreen_slot_the_rebuilt_device_refuses_holds_why_and_asks_no_surface() 
             .slot_status(kept.slot)
             .expect("held")
             .surface
-            .hold,
-        SurfaceState::Held
+            .state,
+        SurfaceState::Attached
     );
     let _ = rig
         .sender

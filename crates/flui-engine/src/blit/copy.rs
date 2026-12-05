@@ -2,7 +2,7 @@
 //! surface texture by a direct copy when format and extent match, and
 //! otherwise through one fullscreen blit pipeline per swapchain format
 //! (`encode_presentation`, `blit_to_surface`). A surface whose colour is not
-//! plain sRGB goes through `transform_blit` instead.
+//! plain sRGB goes through `blit::transform` instead.
 
 use super::{PreparedCost, Result};
 

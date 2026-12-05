@@ -25,9 +25,7 @@ mod gpu_tests {
     use flui_painting::paint::Paint;
     use flui_painting::{paint::ColorMatrix, styling::Color};
 
-    use crate::{
-        frame::render_target::RenderTarget, painter::FramePainter, record::command_ir::LayerFilter,
-    };
+    use crate::{frame::RenderTarget, painter::FramePainter, record::command_ir::LayerFilter};
 
     // ── Harness constants ─────────────────────────────────────────────────────
 

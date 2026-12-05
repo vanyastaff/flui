@@ -9,7 +9,7 @@ use crate::{
     device::domain::PreparedCost,
     error::{Error, GeometryError, Result},
     filters::resample::{ResampleFilter, mapped_bounds},
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     pipelines::set::PipelineSet,
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},

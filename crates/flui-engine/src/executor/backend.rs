@@ -11,7 +11,7 @@ use super::{
 use crate::{
     FrameLatency, ProbedDevice, UnconfiguredSurface,
     error::{Error, Result},
-    raster_executor::{FontReset, PresentOutcome},
+    executor::{FontReset, PresentOutcome},
 };
 
 /// What the raster executor drives: the slots of one GPU context, or a

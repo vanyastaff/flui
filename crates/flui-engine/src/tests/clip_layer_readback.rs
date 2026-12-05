@@ -1558,7 +1558,7 @@ fn lazy_pipeline_admission_recovers() {
             },
         );
         let mut pipeline =
-            ClipMaskPipeline::new(crate::pipelines::device::PipelineDevice::uncached(&device));
+            ClipMaskPipeline::new(crate::pipelines::PipelineDevice::uncached(&device));
         let nodes = [MaskNode {
             bounds: [0.0, 0.0, 4.0, 4.0],
             radii_x: [1.0; 4],

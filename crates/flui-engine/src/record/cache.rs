@@ -59,22 +59,22 @@ pub(crate) const BUDGET_BYTES: usize = 64 * 1024 * 1024;
 /// damage is `Full(DamageOff)` (`FLUI_DAMAGE=off`) records every chunk: the
 /// switch is the fallback for stale pixels, the cache's among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CacheReads {
-    On,
-    Off,
+pub(crate) enum CachePolicy {
+    Enabled,
+    Bypass,
 }
 
-impl CacheReads {
-    /// The reads a frame of `damage` is drawn with: off for
+impl CachePolicy {
+    /// The cache policy a frame of `damage` is drawn with: bypassed for
     /// `Full(DamageOff)`.
     pub(crate) fn for_damage(damage: &flui_layer::DamageRegion) -> Self {
         match damage {
             flui_layer::DamageRegion::Full(reason)
                 if *reason == flui_layer::FullReason::DamageOff =>
             {
-                Self::Off
+                Self::Bypass
             }
-            _ => Self::On,
+            _ => Self::Enabled,
         }
     }
 }

@@ -139,12 +139,12 @@ pub use ::wgpu;
 mod blit;
 mod device;
 mod error;
+mod executor;
 mod filters;
 mod frame;
 mod layers;
 mod painter;
 mod pipelines;
-mod raster_executor;
 mod record;
 mod replay;
 mod resources;
@@ -171,8 +171,8 @@ pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Resu
 // The raster executor and its commands (ADR-0305).
 // The threaded placement's handle (ADR-0305 §10); the web turns inline.
 #[cfg(not(target_arch = "wasm32"))]
-pub use raster_executor::ExecutorHandle;
-pub use raster_executor::{
+pub use executor::ExecutorHandle;
+pub use executor::{
     DETACH_DEADLINE, DeviceHealth, DeviceRequestId, DeviceRetries, DeviceWaker, ExecutorFailure,
     ExecutorHealth, FontReset, LIFECYCLE_CAPACITY, PainterResets, PresentOutcome, RasterBackend,
     RasterCommand, RasterExecutor, RasterPlacement, RasterSendError, RasterSender, RasterVerdict,
@@ -200,7 +200,7 @@ pub use surface::pacing::FrameLatency;
 ///
 /// let config = SlotConfig::new()
 ///     .with_visibility(SlotVisibility::Shown)
-///     .with_latency(FrameLatency::Balanced);
+///     .with_frame_latency(FrameLatency::Balanced);
 /// assert!(config.visibility.is_shown());
 /// ```
 pub mod prelude {

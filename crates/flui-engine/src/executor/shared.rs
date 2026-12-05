@@ -492,7 +492,7 @@ mod tests {
     use crossbeam_channel::bounded;
 
     use super::{Lifecycle, Shared};
-    use crate::raster_executor::{LIFECYCLE_CAPACITY, SlotMint};
+    use crate::executor::{LIFECYCLE_CAPACITY, SlotMint};
 
     #[test]
     fn a_send_racing_the_stop_is_drained_or_handed_back() {
@@ -531,7 +531,7 @@ mod tests {
         assert!(
             matches!(
                 shared.send_lifecycle(Lifecycle::Release { slot }),
-                Err(crate::raster_executor::RasterSendError::Gone(_))
+                Err(crate::executor::RasterSendError::Gone(_))
             ),
             "a send after the stop gets its command back"
         );
@@ -549,7 +549,7 @@ mod death_log {
     };
 
     use super::Shared;
-    use crate::raster_executor::{ExecutorFailure, LIFECYCLE_CAPACITY};
+    use crate::executor::{ExecutorFailure, LIFECYCLE_CAPACITY};
 
     struct PanickingSubscriber;
 

@@ -23,7 +23,7 @@ use flui_platform::DisplayColor;
 use crate::{
     FrameLatency, UnconfiguredSurface,
     error::{Error, Result},
-    raster_executor::{
+    executor::{
         DeviceRequestId, DeviceWaker, FontReset, PresentOutcome, RasterBackend, SlotConfig, SlotId,
         SlotTarget,
     },
@@ -123,7 +123,7 @@ struct Script {
     no_device_requests: bool,
     /// GPU times each slot hands out, oldest first; `None` panics when
     /// taken.
-    gpu_times: VecDeque<(SlotId, Option<crate::raster_executor::GpuFrameTime>)>,
+    gpu_times: VecDeque<(SlotId, Option<crate::executor::GpuFrameTime>)>,
     /// Whether device requests wait for [`ScriptedSlots::answer_device_request`].
     hold_device_requests: bool,
     /// The device requests still asking, oldest first, with their wakes.
@@ -312,10 +312,10 @@ impl ScriptedSlots {
         epoch: flui_foundation::FrameEpoch,
         gpu: std::time::Duration,
     ) {
-        self.script.lock().gpu_times.push_back((
-            slot,
-            Some(crate::raster_executor::GpuFrameTime::new(epoch, gpu)),
-        ));
+        self.script
+            .lock()
+            .gpu_times
+            .push_back((slot, Some(crate::executor::GpuFrameTime::new(epoch, gpu))));
     }
 
     /// Panic when `slot`'s next GPU time is taken, after the times handed
@@ -357,7 +357,7 @@ impl ScriptedSlots {
             script.answered_requests.push(ticket);
             answered
         };
-        answered.notify();
+        answered.wake();
         true
     }
 
@@ -671,7 +671,7 @@ impl RasterBackend for ScriptedSlots {
         !self.script.lock().no_device_requests
     }
 
-    fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::raster_executor::GpuFrameTime> {
+    fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
         let mut script = self.script.lock();
         let at = script
             .gpu_times

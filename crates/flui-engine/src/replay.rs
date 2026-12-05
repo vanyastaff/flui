@@ -35,7 +35,7 @@ use wgpu::util::DeviceExt;
 use crate::error::Result;
 
 use crate::{
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     layers::offscreen::apply_image_filter_passes,
     pipelines::set::PipelineSet,
     record::command_ir::{DrawItem, DrawSegment},
