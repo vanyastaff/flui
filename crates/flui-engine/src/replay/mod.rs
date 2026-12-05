@@ -35,7 +35,6 @@ use wgpu::util::DeviceExt;
 use crate::error::EngineResult;
 
 use crate::{
-    filters::advanced_blend::{AdvancedBlendOp, flush_advanced_layer},
     frame::render_target::RenderTarget,
     layers::offscreen::apply_image_filter_passes,
     pipelines::set::PipelineSet,
@@ -522,9 +521,10 @@ impl GpuReplay {
                 // precomputed Scene bit is the upgrade if that ever shows.
                 DrawItem::AdvancedShape(op) => {
                     if let Some(surface_texture) = target.texture {
-                        // Render the shape into a full-viewport offscreen foreground.
-                        let foreground = self.render_segment_to_offscreen(
-                            &op.segment,
+                        self.flush_advanced_shape(
+                            &op,
+                            surface_texture,
+                            target.view,
                             viewport_size,
                             surface_format,
                             device,
@@ -533,52 +533,6 @@ impl GpuReplay {
                             resources,
                             encoder,
                         )?;
-                        let (vp_w, vp_h) = viewport_size;
-                        let (viewport_width_f32, viewport_height_f32) = (vp_w as f32, vp_h as f32);
-
-                        let blend_op = AdvancedBlendOp {
-                            foreground,
-                            foreground_sampling: wgpu::FilterMode::Nearest,
-                            mode: op.mode,
-                            device_bounds: op.device_bounds,
-                            // Identity tint + full opacity: shape color/alpha is
-                            // already baked into premul vertex colors at record time.
-                            // Applying opacity or tint here would double-apply it.
-                            opacity: 1.0,
-                            tint: [1.0, 1.0, 1.0],
-                            src_uv_min: [
-                                ((op.device_bounds.left() - self.attachment_origin.0 as f64)
-                                    / f64::from(viewport_width_f32))
-                                    as f32,
-                                ((op.device_bounds.top() - self.attachment_origin.1 as f64)
-                                    / f64::from(viewport_height_f32))
-                                    as f32,
-                            ],
-                            src_uv_max: [
-                                ((op.device_bounds.right() - self.attachment_origin.0 as f64)
-                                    / f64::from(viewport_width_f32))
-                                    as f32,
-                                ((op.device_bounds.bottom() - self.attachment_origin.1 as f64)
-                                    / f64::from(viewport_height_f32))
-                                    as f32,
-                            ],
-                            clip: None,
-                        };
-                        self.prepare_viewport_binding(device, pipelines, resources)?;
-                        self.admit_filter_composite(viewport_size, surface_format, resources)?;
-                        flush_advanced_layer(
-                            blend_op,
-                            surface_texture,
-                            target.view,
-                            surface_format,
-                            viewport_size,
-                            &pipelines.advanced_blend,
-                            resources,
-                            device,
-                            encoder,
-                            Some(&self.viewport_bind_group),
-                            self.attachment_origin,
-                        );
                         tracing::trace!(
                             mode = ?op.mode,
                             bounds = ?op.device_bounds,
