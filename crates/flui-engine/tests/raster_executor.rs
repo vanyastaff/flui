@@ -11,10 +11,14 @@ use std::{
 };
 
 use flui_engine::{
-    DeviceHealth, EngineError, ExecutorHealth, LIFECYCLE_CAPACITY, PresentDisposition,
-    RasterCommand, RasterExecutor, RasterSendError, RasterSender, RasterVerdict, SendReceipt,
-    SlotChange, SlotConfig, SlotFailure, SlotId, SlotPhase, SlotSettlement, SlotTarget,
-    SlotVisibility, SurfaceHold,
+    Error, RasterExecutor, RasterSender,
+    device::DeviceHealth,
+    executor::{
+        ExecutorHealth, FrameOutcome, FrameStatus, LIFECYCLE_CAPACITY, PresentOutcome,
+        RasterCommand, RasterSendError, SendOutcome, SlotChange, SlotConfig, SlotFailure, SlotId,
+        SlotPhase, SlotTarget, SlotVisibility,
+    },
+    surface::SurfaceState,
     testing::{ScriptedAnswer, ScriptedSlots, SlotCall},
 };
 use flui_foundation::{
@@ -106,10 +110,10 @@ fn attached(rig: &mut Rig, presentation: usize) -> Attached {
         .sender
         .send(attach_command(slot, address))
         .expect("the attach is accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("a positive size configures the slot: {receipt:?}");
     };
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(phase(&rig.sender, slot), SlotPhase::Attached);
     Attached {
         slot,
@@ -141,21 +145,24 @@ fn frame(at: Attached, epoch: u64) -> RasterCommand {
     }
 }
 
-fn drain(sender: &RasterSender, slot: SlotId) -> Vec<SlotSettlement> {
+fn drain(sender: &RasterSender, slot: SlotId) -> Vec<FrameOutcome> {
     let mut settled = Vec::new();
-    sender.drain_settlements(slot, &mut settled);
+    sender.drain_outcomes(slot, &mut settled);
     settled
 }
 
-fn verdicts(sender: &RasterSender, slot: SlotId) -> Vec<(u64, RasterVerdict)> {
+fn verdicts(sender: &RasterSender, slot: SlotId) -> Vec<(u64, FrameStatus)> {
     drain(sender, slot)
         .into_iter()
-        .map(|settlement| (settlement.epoch.get(), settlement.verdict))
+        .map(|settlement| (settlement.epoch.get(), settlement.status))
         .collect()
 }
 
 fn phase(sender: &RasterSender, slot: SlotId) -> SlotPhase {
-    sender.record(slot).expect("the owner holds the slot").phase
+    sender
+        .slot_status(slot)
+        .expect("the owner holds the slot")
+        .phase
 }
 
 /// The full repaint a slot owes after a frame of it failed or it was hidden.
@@ -196,12 +203,12 @@ fn a_full_lifecycle_queue_returns_the_command() {
         "the refused attach comes back whole"
     );
     assert_eq!(
-        rig.sender.record(overflow),
+        rig.sender.slot_status(overflow),
         None,
         "a refused attach leaves no slot behind"
     );
 
-    let applied = rig.executor.turn();
+    let applied = rig.executor.step();
     assert_eq!(applied.commands, LIFECYCLE_CAPACITY);
     assert!(
         accepted
@@ -213,7 +220,7 @@ fn a_full_lifecycle_queue_returns_the_command() {
         .sender
         .send(*command)
         .expect("sent again after the turn, it is accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(phase(&rig.sender, overflow), SlotPhase::Attached);
 }
 
@@ -232,7 +239,7 @@ fn a_stale_slot_id_is_refused_after_detach() {
         .send(frame(old, 1))
         .expect_err("a detaching slot takes no frame");
     assert!(matches!(refused, RasterSendError::StaleSlot(_)));
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(phase(&rig.sender, old.slot), SlotPhase::Detached);
 
     let reused = rig.sender.mint_slot().expect("a slot id is left");
@@ -242,7 +249,7 @@ fn a_stale_slot_id_is_refused_after_detach() {
         .sender
         .send(attach_command(reused, address(2)))
         .expect("the new id attaches");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
 
     for command in [
         frame(old, 2),
@@ -326,10 +333,10 @@ fn a_superseded_scene_is_dropped_after_the_inbox_lock_is_released() {
         Some(true),
         "the superseded scene's destructor sent"
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(99, RasterVerdict::Presented)],
+        [(99, FrameStatus::Presented)],
         "the destructor's frame superseded the second and settled"
     );
 
@@ -347,7 +354,7 @@ fn a_superseded_scene_is_dropped_after_the_inbox_lock_is_released() {
         })
         .expect("the frame is accepted");
     RESEND.set(Some((rig.sender.clone(), at)));
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         RESENT.take(),
         Some(true),
@@ -355,20 +362,20 @@ fn a_superseded_scene_is_dropped_after_the_inbox_lock_is_released() {
     );
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)]
+        [(3, FrameStatus::Presented)]
     );
     assert_eq!(
         rig.sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot")
             .in_flight,
         1,
         "the destructor's frame is in flight"
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(99, RasterVerdict::Presented)]
+        [(99, FrameStatus::Presented)]
     );
 }
 
@@ -379,25 +386,25 @@ fn a_full_settlement_ring_holds_the_next_frame() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
-    let held = rig.executor.turn();
+    let held = rig.executor.step();
     assert_eq!(held.settled, 0, "the ring is full");
     assert_eq!(rig.backend.renders().len(), 1, "the second frame waits");
     let record = rig
         .sender
-        .record(at.slot)
+        .slot_status(at.slot)
         .expect("the owner holds the slot");
     assert_eq!((record.in_flight, record.undrained), (1, 1));
 
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::Presented)]
+        [(1, FrameStatus::Presented)]
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
     assert_eq!(rig.backend.renders().len(), 2);
 }
@@ -410,11 +417,11 @@ fn each_frame_reaches_the_backend_with_its_own_stamp() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
+    let _ = rig.executor.step();
     let _ = verdicts(&rig.sender, at.slot);
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let rendered: Vec<(PresentationAddress, u64)> = rig
         .backend
         .rendered_frames()
@@ -431,7 +438,7 @@ fn a_stopped_executor_settles_every_pending_frame_failed() {
     let mut rig = rig();
     let shown = attached(&mut rig, 1);
     let queued_slot = rig.sender.mint_slot().expect("a slot id is left");
-    let SendReceipt::Configured(generation) = rig
+    let SendOutcome::Configured(generation) = rig
         .sender
         .send(attach_command(queued_slot, address(2)))
         .expect("accepted")
@@ -446,14 +453,14 @@ fn a_stopped_executor_settles_every_pending_frame_failed() {
     let _ = rig.sender.send(frame(shown, 1)).expect("accepted");
     let _ = rig.sender.send(frame(queued, 1)).expect("accepted");
 
-    rig.executor.shut_down();
+    rig.executor.shutdown();
     assert_eq!(rig.executor.health(), ExecutorHealth::ShutDown);
     assert_eq!(rig.sender.health(), ExecutorHealth::ShutDown);
     for at in [shown, queued] {
-        assert_eq!(verdicts(&rig.sender, at.slot), [(1, RasterVerdict::Failed)]);
+        assert_eq!(verdicts(&rig.sender, at.slot), [(1, FrameStatus::Failed)]);
         let record = rig
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot");
         assert_eq!((record.phase, record.in_flight), (SlotPhase::Detached, 0));
     }
@@ -479,7 +486,7 @@ fn a_stopped_executor_settles_every_pending_frame_failed() {
         assert!(matches!(refused, RasterSendError::Gone(_)), "{refused:?}");
     }
     assert_eq!(
-        rig.executor.turn().commands,
+        rig.executor.step().commands,
         0,
         "a stopped executor does nothing"
     );
@@ -492,7 +499,7 @@ fn a_stopped_executor_settles_every_pending_frame_failed() {
 #[test]
 fn a_command_sent_during_the_stop_comes_back_gone() {
     let owner: std::rc::Rc<std::cell::OnceCell<RasterSender>> = std::rc::Rc::default();
-    let answers: std::rc::Rc<RefCell<Vec<Result<SendReceipt, RasterSendError>>>> =
+    let answers: std::rc::Rc<RefCell<Vec<Result<SendOutcome, RasterSendError>>>> =
         std::rc::Rc::default();
     let (mut executor, sender) = RasterExecutor::new(
         ScriptedSlots::new(),
@@ -511,7 +518,7 @@ fn a_command_sent_during_the_stop_comes_back_gone() {
         || {},
     );
     let queued = sender.mint_slot().expect("a slot id is left");
-    let SendReceipt::Configured(generation) = sender
+    let SendOutcome::Configured(generation) = sender
         .send(attach_command(queued, address(1)))
         .expect("accepted")
     else {
@@ -529,7 +536,7 @@ fn a_command_sent_during_the_stop_comes_back_gone() {
         .expect("accepted");
     assert!(owner.set(sender).is_ok());
 
-    executor.shut_down();
+    executor.shutdown();
     let answers = answers.borrow();
     assert_eq!(answers.len(), 1, "the stop woke the host once");
     assert!(
@@ -539,7 +546,7 @@ fn a_command_sent_during_the_stop_comes_back_gone() {
     );
     let sender = owner.get().expect("set above");
     assert_eq!(
-        sender.record(queued).map(|record| record.phase),
+        sender.slot_status(queued).map(|record| record.phase),
         Some(SlotPhase::Detached),
         "the attach queued before the stop is answered"
     );
@@ -553,7 +560,7 @@ fn latest_frame_wins_and_superseded_damage_folds_into_the_survivor() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let _ = verdicts(&rig.sender, at.slot);
 
     let receipts = [
@@ -571,22 +578,22 @@ fn latest_frame_wins_and_superseded_damage_folds_into_the_survivor() {
     assert!(
         matches!(
             receipts,
-            [SendReceipt::Accepted, SendReceipt::Replaced(replaced)] if replaced.get() == 2
+            [SendOutcome::Accepted, SendOutcome::Replaced(replaced)] if replaced.get() == 2
         ),
         "the owner learns the stamp of the frame the inbox replaced: {receipts:?}"
     );
     assert_eq!(
         rig.sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot")
             .in_flight,
         1,
         "a superseded frame is not counted twice"
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)]
+        [(3, FrameStatus::Presented)]
     );
     assert_eq!(
         rig.backend.renders().last(),
@@ -624,10 +631,10 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
     let _ = rig.sender.send(textured(1)).expect("accepted");
     second.submit_frame(image());
     let _ = rig.sender.send(textured(2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
     let applied = rig.backend.textures();
     assert_eq!(applied.len(), 1, "one update for the frame that rendered");
@@ -649,16 +656,13 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
         .sender
         .send(RasterCommand::Configure {
             slot: at.slot,
-            change: SlotChange::Shown(SlotVisibility::Hidden),
+            change: SlotChange::Visibility(SlotVisibility::Hidden),
         })
         .expect("accepted");
     drop(first);
     let _ = rig.sender.send(textured(3)).expect("accepted");
-    let _ = rig.executor.turn();
-    assert_eq!(
-        verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::NotShown)]
-    );
+    let _ = rig.executor.step();
+    assert_eq!(verdicts(&rig.sender, at.slot), [(3, FrameStatus::NotShown)]);
     assert_eq!(
         rig.backend
             .textures()
@@ -671,24 +675,24 @@ fn a_frames_texture_updates_apply_before_it_whether_shown_or_superseded() {
         .sender
         .send(RasterCommand::Configure {
             slot: at.slot,
-            change: SlotChange::Shown(SlotVisibility::Shown),
+            change: SlotChange::Visibility(SlotVisibility::Shown),
         })
         .expect("accepted");
 
     rig.backend
-        .script_textures(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+        .script_textures(ScriptedAnswer::Fail(Error::GpuUnavailable));
     second.submit_frame(image());
     let _ = rig.sender.send(textured(4)).expect("accepted");
     rig.backend.script_textures(ScriptedAnswer::Panic);
     second.submit_frame(image());
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let mut settled = verdicts(&rig.sender, at.slot);
     let _ = rig.sender.send(textured(5)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     settled.extend(verdicts(&rig.sender, at.slot));
     assert_eq!(
         settled,
-        [(4, RasterVerdict::Presented), (5, RasterVerdict::Presented)],
+        [(4, FrameStatus::Presented), (5, FrameStatus::Presented)],
         "a refused or panicking texture update leaves its frame to render"
     );
     assert!(
@@ -719,7 +723,7 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
         vec![9, 9, 9, 255],
     ));
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+        .script_resize(ScriptedAnswer::Fail(Error::GpuUnavailable));
     rig.backend.script_textures(ScriptedAnswer::Panic);
     let receipt = rig
         .sender
@@ -728,7 +732,7 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
             change: SlotChange::Size(DeviceSize::new(16, 16)),
         })
         .expect("accepted");
-    let SendReceipt::Configured(generation) = receipt else {
+    let SendOutcome::Configured(generation) = receipt else {
         panic!("a positive size mints a generation: {receipt:?}");
     };
     let resized = Attached { generation, ..at };
@@ -740,7 +744,7 @@ fn a_texture_panic_after_a_failed_resize_is_the_failure_held() {
                 .textures(registry.take_updates()),
         })
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let settled = drain(&rig.sender, at.slot);
     assert!(
         !settled.is_empty() && settled.iter().all(|settlement| settlement.panicked),
@@ -766,8 +770,8 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
-    let SendReceipt::Configured(generation) = rig
+        .script_resize(ScriptedAnswer::Fail(Error::GpuUnavailable));
+    let SendOutcome::Configured(generation) = rig
         .sender
         .send(RasterCommand::Configure {
             slot: at.slot,
@@ -779,7 +783,7 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
     };
     let resized = Attached { generation, ..at };
     let _ = rig.sender.send(frame(resized, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let _ = drain(&rig.sender, at.slot);
     let registry = flui_layer::TextureRegistry::new(Arc::new(|| {}));
     let texture = registry.register().expect("an id is left");
@@ -797,7 +801,7 @@ fn a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn() {
                 .textures(registry.take_updates()),
         })
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert!(
         matches!(
             rig.sender.take_failure(at.slot),
@@ -822,7 +826,7 @@ fn a_panic_marks_the_next_settlement_until_the_owner_takes_it() {
         let mut rig = rig();
         let at = attached(&mut rig, 1);
         rig.backend.script_resize(ScriptedAnswer::Panic);
-        let SendReceipt::Configured(generation) = rig
+        let SendOutcome::Configured(generation) = rig
             .sender
             .send(RasterCommand::Configure {
                 slot: at.slot,
@@ -832,7 +836,7 @@ fn a_panic_marks_the_next_settlement_until_the_owner_takes_it() {
         else {
             panic!("a positive size mints a generation");
         };
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         let taken = |rig: &Rig| {
             assert!(
                 matches!(
@@ -850,7 +854,7 @@ fn a_panic_marks_the_next_settlement_until_the_owner_takes_it() {
         if take == Some(true) {
             taken(&rig);
         }
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         let settled = drain(&rig.sender, at.slot);
         assert!(!settled.is_empty(), "the frame settles");
         assert!(
@@ -866,16 +870,16 @@ fn a_panic_marks_the_next_settlement_until_the_owner_takes_it() {
 /// settlements written before a panic was held, unmarked, with the panic,
 /// and the panic's mark ended, so a frame settled after carries none.
 ///
-/// Red-check: leave the mark set in `drain_settlements_and_failure` and the
+/// Red-check: leave the mark set in `drain_outcomes_and_failure` and the
 /// later frame settles marked.
 #[test]
 fn a_slot_drains_with_its_failure_in_one_take() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     rig.backend.script_resize(ScriptedAnswer::Panic);
-    let SendReceipt::Configured(generation) = rig
+    let SendOutcome::Configured(generation) = rig
         .sender
         .send(RasterCommand::Configure {
             slot: at.slot,
@@ -885,11 +889,9 @@ fn a_slot_drains_with_its_failure_in_one_take() {
     else {
         panic!("a positive size mints a generation");
     };
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let mut settled = Vec::new();
-    let failure = rig
-        .sender
-        .drain_settlements_and_failure(at.slot, &mut settled);
+    let failure = rig.sender.drain_outcomes_and_failure(at.slot, &mut settled);
     assert!(
         matches!(failure, Some(SlotFailure::Panicked(_))),
         "the resize's panic is taken: {failure:?}"
@@ -900,7 +902,7 @@ fn a_slot_drains_with_its_failure_in_one_take() {
     );
     let resized = Attached { generation, ..at };
     let _ = rig.sender.send(frame(resized, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let later = drain(&rig.sender, at.slot);
     assert!(
         !later.is_empty() && later.iter().all(|settlement| !settlement.panicked),
@@ -922,7 +924,7 @@ fn stale_surface_generation_is_rejected_before_render() {
             change: SlotChange::Size(DeviceSize::new(16, 16)),
         })
         .expect("accepted");
-    let SendReceipt::Configured(resized) = receipt else {
+    let SendOutcome::Configured(resized) = receipt else {
         panic!("a positive size mints a generation: {receipt:?}");
     };
     assert!(resized > at.generation);
@@ -932,10 +934,10 @@ fn stale_surface_generation_is_rejected_before_render() {
     };
     for stale in [at, unstamped] {
         let _ = rig.sender.send(frame(stale, 1)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(1, RasterVerdict::SurfaceStale)]
+            [(1, FrameStatus::SurfaceStale)]
         );
     }
     assert_eq!(
@@ -949,10 +951,10 @@ fn stale_surface_generation_is_rejected_before_render() {
         ..at
     };
     let _ = rig.sender.send(frame(current, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
     assert_eq!(
         rig.backend.renders(),
@@ -967,10 +969,10 @@ fn stale_surface_generation_is_rejected_before_render() {
             change: SlotChange::Size(DeviceSize::new(0, 16)),
         })
         .expect("accepted");
-    assert_eq!(unchanged, SendReceipt::Unconfigured);
+    assert_eq!(unchanged, SendOutcome::Unconfigured);
     assert_eq!(
         rig.sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot")
             .required_generation,
         resized,
@@ -994,7 +996,7 @@ fn trims_coalesce_to_the_strongest_level_and_apply_before_the_frame() {
             .send(RasterCommand::Trim(level))
             .expect("accepted");
     }
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let calls = rig.backend.calls();
     let after_attach = &calls[1..];
     assert_eq!(
@@ -1013,57 +1015,57 @@ fn trims_coalesce_to_the_strongest_level_and_apply_before_the_frame() {
 fn every_render_outcome_settles_its_frame() {
     struct Case {
         answer: ScriptedAnswer,
-        verdict: RasterVerdict,
+        verdict: FrameStatus,
         next_damage: DamageRegion,
         restamp: bool,
     }
     let small = partial(0.0, 0.0, 4.0, 4.0);
     let cases = [
         Case {
-            answer: ScriptedAnswer::Answer(PresentDisposition::Presented),
-            verdict: RasterVerdict::Presented,
+            answer: ScriptedAnswer::Answer(PresentOutcome::Presented),
+            verdict: FrameStatus::Presented,
             next_damage: small,
             restamp: false,
         },
         Case {
-            answer: ScriptedAnswer::Answer(PresentDisposition::NoDamage),
-            verdict: RasterVerdict::NoPresent,
+            answer: ScriptedAnswer::Answer(PresentOutcome::NoDamage),
+            verdict: FrameStatus::NoPresent,
             next_damage: small,
             restamp: false,
         },
         Case {
-            answer: ScriptedAnswer::Answer(PresentDisposition::NotShown),
-            verdict: RasterVerdict::NotShown,
+            answer: ScriptedAnswer::Answer(PresentOutcome::NotShown),
+            verdict: FrameStatus::NotShown,
             next_damage: RESET,
             restamp: false,
         },
         Case {
-            answer: ScriptedAnswer::Fail(EngineError::Timeout),
-            verdict: RasterVerdict::Retry,
+            answer: ScriptedAnswer::Fail(Error::Timeout),
+            verdict: FrameStatus::Retry,
             next_damage: RESET,
             restamp: false,
         },
         Case {
-            answer: ScriptedAnswer::Fail(EngineError::DeviceLost),
-            verdict: RasterVerdict::DeviceLost,
+            answer: ScriptedAnswer::Fail(Error::DeviceLost),
+            verdict: FrameStatus::DeviceLost,
             next_damage: RESET,
             restamp: false,
         },
         Case {
-            answer: ScriptedAnswer::Fail(EngineError::SurfaceLost),
-            verdict: RasterVerdict::SurfaceStale,
+            answer: ScriptedAnswer::Fail(Error::SurfaceLost),
+            verdict: FrameStatus::SurfaceStale,
             next_damage: RESET,
             restamp: true,
         },
         Case {
-            answer: ScriptedAnswer::Fail(EngineError::UnsupportedMaskShader),
-            verdict: RasterVerdict::Failed,
+            answer: ScriptedAnswer::Fail(Error::UnsupportedMaskShader),
+            verdict: FrameStatus::Failed,
             next_damage: RESET,
             restamp: false,
         },
         Case {
             answer: ScriptedAnswer::Panic,
-            verdict: RasterVerdict::Retry,
+            verdict: FrameStatus::Retry,
             next_damage: RESET,
             restamp: false,
         },
@@ -1074,7 +1076,7 @@ fn every_render_outcome_settles_its_frame() {
         // A first presented frame, so the case's frame is not the slot's
         // first full redraw.
         let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         let _ = verdicts(&rig.sender, at.slot);
         let panicked = matches!(case.answer, ScriptedAnswer::Panic);
         rig.backend.script_render(case.answer);
@@ -1085,7 +1087,7 @@ fn every_render_outcome_settles_its_frame() {
                 snapshot: snapshot(at, 2, small, scene()),
             })
             .expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
             [(2, case.verdict)],
@@ -1100,7 +1102,7 @@ fn every_render_outcome_settles_its_frame() {
         );
         let record = rig
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot");
         assert_eq!(
             record.in_flight, 0,
@@ -1125,10 +1127,10 @@ fn every_render_outcome_settles_its_frame() {
                 snapshot: snapshot(next, 3, small, scene()),
             })
             .expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(3, RasterVerdict::Presented)],
+            [(3, FrameStatus::Presented)],
             "the next frame renders after {:?}",
             case.verdict
         );
@@ -1147,7 +1149,7 @@ fn every_render_outcome_settles_its_frame() {
 #[test]
 fn a_refused_attach_settles_its_pending_frame_failed() {
     for answer in [
-        ScriptedAnswer::Fail(EngineError::InvalidTargetSize {
+        ScriptedAnswer::Fail(Error::InvalidTargetSize {
             width: 8,
             height: 8,
         }),
@@ -1157,7 +1159,7 @@ fn a_refused_attach_settles_its_pending_frame_failed() {
         let panicked = matches!(answer, ScriptedAnswer::Panic);
         rig.backend.script_attach(answer);
         let slot = rig.sender.mint_slot().expect("a slot id is left");
-        let SendReceipt::Configured(generation) = rig
+        let SendOutcome::Configured(generation) = rig
             .sender
             .send(attach_command(slot, address(1)))
             .expect("accepted")
@@ -1173,9 +1175,9 @@ fn a_refused_attach_settles_its_pending_frame_failed() {
             .sender
             .send(frame(at, 1))
             .expect("accepted before the refusal");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(phase(&rig.sender, slot), SlotPhase::Refused);
-        assert_eq!(verdicts(&rig.sender, slot), [(1, RasterVerdict::Failed)]);
+        assert_eq!(verdicts(&rig.sender, slot), [(1, FrameStatus::Failed)]);
         let failure = rig.sender.take_failure(slot);
         assert_eq!(
             matches!(failure, Some(SlotFailure::Panicked(_))),
@@ -1190,7 +1192,7 @@ fn a_refused_attach_settles_its_pending_frame_failed() {
             .sender
             .send(RasterCommand::Detach { slot })
             .expect("a refused slot detaches");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(phase(&rig.sender, slot), SlotPhase::Detached);
         assert_eq!(
             rig.sender.mint_slot().expect("a slot id is left").index(),
@@ -1207,7 +1209,7 @@ fn a_slot_that_is_not_shown_settles_not_shown_and_redraws_in_full_when_shown() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let _ = verdicts(&rig.sender, at.slot);
     for visibility in [
         SlotVisibility::Hidden,
@@ -1218,14 +1220,14 @@ fn a_slot_that_is_not_shown_settles_not_shown_and_redraws_in_full_when_shown() {
             .sender
             .send(RasterCommand::Configure {
                 slot: at.slot,
-                change: SlotChange::Shown(visibility),
+                change: SlotChange::Visibility(visibility),
             })
             .expect("accepted");
         let _ = rig.sender.send(frame(at, 2)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(2, RasterVerdict::NotShown)],
+            [(2, FrameStatus::NotShown)],
             "{visibility:?}"
         );
     }
@@ -1234,7 +1236,7 @@ fn a_slot_that_is_not_shown_settles_not_shown_and_redraws_in_full_when_shown() {
         .sender
         .send(RasterCommand::Configure {
             slot: at.slot,
-            change: SlotChange::Shown(SlotVisibility::Shown),
+            change: SlotChange::Visibility(SlotVisibility::Shown),
         })
         .expect("accepted");
     let _ = rig
@@ -1244,10 +1246,10 @@ fn a_slot_that_is_not_shown_settles_not_shown_and_redraws_in_full_when_shown() {
             snapshot: snapshot(at, 3, partial(0.0, 0.0, 2.0, 2.0), scene()),
         })
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)]
+        [(3, FrameStatus::Presented)]
     );
     assert_eq!(rig.backend.renders().last(), Some(&(at.slot, RESET)));
 }
@@ -1286,20 +1288,20 @@ fn a_panicking_host_wake_is_resumed_after_the_turn_committed() {
     );
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let mut caught = FirstPanic::new();
-    let turn = caught.contain(|| rig.executor.turn());
+    let turn = caught.contain(|| rig.executor.step());
     assert!(
         turn.is_none() && caught.into_payload().is_some(),
         "the wake's panic is resumed"
     );
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::Presented)]
+        [(1, FrameStatus::Presented)]
     );
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
     assert_eq!(rig.wakes.load(Ordering::SeqCst), 2);
 }
@@ -1309,15 +1311,12 @@ fn a_panicking_host_wake_is_resumed_after_the_turn_committed() {
 /// `SurfaceStale` until a later turn applies it, and then render.
 #[test]
 fn a_failed_resize_is_held_in_the_record_and_retried_next_turn() {
-    for answer in [
-        ScriptedAnswer::Fail(EngineError::Timeout),
-        ScriptedAnswer::Panic,
-    ] {
+    for answer in [ScriptedAnswer::Fail(Error::Timeout), ScriptedAnswer::Panic] {
         let mut rig = rig();
         let panicked = matches!(answer, ScriptedAnswer::Panic);
         let at = attached(&mut rig, 1);
         rig.backend.script_resize(answer);
-        let SendReceipt::Configured(resized) = rig
+        let SendOutcome::Configured(resized) = rig
             .sender
             .send(RasterCommand::Configure {
                 slot: at.slot,
@@ -1332,10 +1331,10 @@ fn a_failed_resize_is_held_in_the_record_and_retried_next_turn() {
             ..at
         };
         let _ = rig.sender.send(frame(current, 1)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(1, RasterVerdict::SurfaceStale)]
+            [(1, FrameStatus::SurfaceStale)]
         );
         let failure = rig.sender.take_failure(at.slot);
         match failure {
@@ -1346,10 +1345,10 @@ fn a_failed_resize_is_held_in_the_record_and_retried_next_turn() {
         }
 
         let _ = rig.sender.send(frame(current, 2)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(2, RasterVerdict::Presented)],
+            [(2, FrameStatus::Presented)],
             "the next turn retries the resize"
         );
         let resizes = rig
@@ -1417,7 +1416,7 @@ fn a_size_the_backend_always_refuses_is_not_retried_and_warns_once() {
         let at = attached(&mut rig, 1);
         let refused_size = DeviceSize::new(1 << 20, 16);
         let refusal = || {
-            ScriptedAnswer::Fail(EngineError::InvalidTargetSize {
+            ScriptedAnswer::Fail(Error::InvalidTargetSize {
                 width: 1 << 20,
                 height: 16,
             })
@@ -1432,7 +1431,7 @@ fn a_size_the_backend_always_refuses_is_not_retried_and_warns_once() {
                     change: SlotChange::Size(size),
                 })
                 .expect("accepted");
-            let SendReceipt::Configured(generation) = receipt else {
+            let SendOutcome::Configured(generation) = receipt else {
                 panic!("a positive size mints a generation: {receipt:?}");
             };
             Attached { generation, ..at }
@@ -1440,15 +1439,15 @@ fn a_size_the_backend_always_refuses_is_not_retried_and_warns_once() {
         let refused = resize(&rig, refused_size);
         for epoch in 1..=3 {
             let _ = rig.sender.send(frame(refused, epoch)).expect("accepted");
-            let _ = rig.executor.turn();
+            let _ = rig.executor.step();
             assert_eq!(
                 verdicts(&rig.sender, at.slot),
-                [(epoch, RasterVerdict::SurfaceStale)]
+                [(epoch, FrameStatus::SurfaceStale)]
             );
         }
         assert!(matches!(
             rig.sender.take_failure(at.slot),
-            Some(SlotFailure::Refused(EngineError::InvalidTargetSize { .. }))
+            Some(SlotFailure::Refused(Error::InvalidTargetSize { .. }))
         ));
         let resizes = |rig: &Rig| {
             rig.backend
@@ -1462,10 +1461,10 @@ fn a_size_the_backend_always_refuses_is_not_retried_and_warns_once() {
         // The owner asks for the same size again: tried once more, not warned.
         let again = resize(&rig, refused_size);
         let _ = rig.sender.send(frame(again, 4)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(4, RasterVerdict::SurfaceStale)]
+            [(4, FrameStatus::SurfaceStale)]
         );
         assert_eq!(resizes(&rig), 2);
         assert_eq!(
@@ -1476,10 +1475,10 @@ fn a_size_the_backend_always_refuses_is_not_retried_and_warns_once() {
 
         let accepted = resize(&rig, DeviceSize::new(16, 16));
         let _ = rig.sender.send(frame(accepted, 5)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         assert_eq!(
             verdicts(&rig.sender, at.slot),
-            [(5, RasterVerdict::Presented)]
+            [(5, FrameStatus::Presented)]
         );
     });
 }
@@ -1516,12 +1515,12 @@ impl tracing::Subscriber for PanicsAtEvents {
 fn a_panicking_subscriber_cannot_strand_a_refused_slot() {
     let mut rig = rig();
     rig.backend
-        .script_attach(ScriptedAnswer::Fail(EngineError::InvalidTargetSize {
+        .script_attach(ScriptedAnswer::Fail(Error::InvalidTargetSize {
             width: 8,
             height: 8,
         }));
     let slot = rig.sender.mint_slot().expect("a slot id is left");
-    let SendReceipt::Configured(generation) = rig
+    let SendOutcome::Configured(generation) = rig
         .sender
         .send(attach_command(slot, address(1)))
         .expect("accepted")
@@ -1536,14 +1535,14 @@ fn a_panicking_subscriber_cannot_strand_a_refused_slot() {
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let mut caught = FirstPanic::new();
     let turn = tracing::subscriber::with_default(PanicsAtEvents, || {
-        caught.contain(|| rig.executor.turn())
+        caught.contain(|| rig.executor.step())
     });
     assert!(
         turn.is_none() && caught.into_payload().is_some(),
         "the subscriber's panic is resumed"
     );
     assert_eq!(phase(&rig.sender, slot), SlotPhase::Refused);
-    assert_eq!(verdicts(&rig.sender, slot), [(1, RasterVerdict::Failed)]);
+    assert_eq!(verdicts(&rig.sender, slot), [(1, FrameStatus::Failed)]);
 }
 
 thread_local! {
@@ -1567,12 +1566,12 @@ impl Drop for MintsOnDrop {
 /// A backend whose attach panics with a [`MintsOnDrop`] payload.
 struct PanicsAtAttach;
 
-impl flui_engine::RasterBackend for PanicsAtAttach {
-    fn attach(&mut self, _: SlotId, _: SlotTarget, _: SlotConfig) -> flui_engine::EngineResult<()> {
+impl flui_engine::executor::RasterBackend for PanicsAtAttach {
+    fn attach(&mut self, _: SlotId, _: SlotTarget, _: SlotConfig) -> flui_engine::Result<()> {
         std::panic::panic_any(MintsOnDrop)
     }
 
-    fn resize(&mut self, _: SlotId, _: DeviceSize) -> flui_engine::EngineResult<()> {
+    fn resize(&mut self, _: SlotId, _: DeviceSize) -> flui_engine::Result<()> {
         Ok(())
     }
 
@@ -1582,26 +1581,22 @@ impl flui_engine::RasterBackend for PanicsAtAttach {
         _: flui_foundation::FrameStamp,
         _: &Scene,
         _: DamageRegion,
-    ) -> flui_engine::EngineResult<PresentDisposition> {
-        Ok(PresentDisposition::Presented)
+    ) -> flui_engine::Result<PresentOutcome> {
+        Ok(PresentOutcome::Presented)
     }
 
-    fn render_lent(
+    fn render_immediate(
         &mut self,
         _: SlotId,
         _: &Scene,
-        _: bool,
-    ) -> flui_engine::EngineResult<PresentDisposition> {
-        Ok(PresentDisposition::Presented)
+        _: flui_engine::executor::FontReset,
+    ) -> flui_engine::Result<PresentOutcome> {
+        Ok(PresentOutcome::Presented)
     }
 
     fn release(&mut self, _: SlotId) {}
 
-    fn restore(
-        &mut self,
-        _: SlotId,
-        _: flui_engine::UnconfiguredSurface,
-    ) -> flui_engine::EngineResult<()> {
+    fn restore(&mut self, _: SlotId, _: flui_engine::PendingSurface) -> flui_engine::Result<()> {
         Ok(())
     }
 
@@ -1609,17 +1604,17 @@ impl flui_engine::RasterBackend for PanicsAtAttach {
         &mut self,
         _: SlotId,
         _: flui_platform::DisplayColor,
-    ) -> flui_engine::EngineResult<()> {
+    ) -> flui_engine::Result<()> {
         Ok(())
     }
 
-    fn set_latency(&mut self, _: SlotId, _: flui_engine::FrameLatency) {}
+    fn set_frame_latency(&mut self, _: SlotId, _: flui_engine::FrameLatency) {}
 
     fn apply_textures(
         &mut self,
         _: SlotId,
         _: flui_layer::TextureUpdates,
-    ) -> flui_engine::EngineResult<()> {
+    ) -> flui_engine::Result<()> {
         Ok(())
     }
 
@@ -1631,34 +1626,34 @@ impl flui_engine::RasterBackend for PanicsAtAttach {
 
     fn reclaim(&mut self, _: MemoryPressureLevel) {}
 
-    fn device_lost(&self) -> bool {
+    fn is_device_lost(&self) -> bool {
         false
     }
 
     fn request_device(
         &mut self,
-        _: flui_engine::DeviceTicket,
-        _: flui_engine::DeviceAnswered,
-    ) -> flui_engine::EngineResult<()> {
+        _: flui_engine::device::DeviceRequestId,
+        _: flui_engine::device::DeviceWaker,
+    ) -> flui_engine::Result<()> {
         Ok(())
     }
 
     fn install_requested_device(
         &mut self,
-        _: flui_engine::DeviceTicket,
-    ) -> Option<flui_engine::EngineResult<Vec<(SlotId, flui_engine::EngineError)>>> {
+        _: flui_engine::device::DeviceRequestId,
+    ) -> Option<flui_engine::Result<Vec<(SlotId, flui_engine::Error)>>> {
         Some(Ok(Vec::new()))
     }
 
     fn adopt_device(
         &mut self,
-        device: flui_engine::ProbedDevice,
-    ) -> Vec<(SlotId, flui_engine::EngineError)> {
+        device: flui_engine::device::GpuDevice,
+    ) -> Vec<(SlotId, flui_engine::Error)> {
         drop(device);
         Vec::new()
     }
 
-    fn requests_devices(&self) -> bool {
+    fn can_request_devices(&self) -> bool {
         true
     }
 
@@ -1682,12 +1677,12 @@ fn an_untaken_panic_payload_is_dropped_outside_the_slot_table() {
     let _ = sender
         .send(attach_command(slot, address(1)))
         .expect("accepted");
-    let _ = executor.turn();
+    let _ = executor.step();
     assert_eq!(phase(&sender, slot), SlotPhase::Refused);
     let _ = sender
         .send(RasterCommand::Detach { slot })
         .expect("a refused slot detaches");
-    let _ = executor.turn();
+    let _ = executor.step();
     MINTER.set(Some(sender.clone()));
     REMINTED.set(false);
     let minted = sender.mint_slot().expect("a slot id is left");
@@ -1718,8 +1713,8 @@ impl std::fmt::Display for PanicsWhenFormatted {
 
 impl std::error::Error for PanicsWhenFormatted {}
 
-fn unformattable() -> EngineError {
-    EngineError::SurfaceCreation(Box::new(PanicsWhenFormatted))
+fn unformattable() -> Error {
+    Error::SurfaceCreation(Box::new(PanicsWhenFormatted))
 }
 
 /// The executor never formats a failure it hands to the owner: an attach or
@@ -1731,7 +1726,7 @@ fn a_refusal_whose_error_panics_when_formatted_still_commits() {
     rig.backend
         .script_attach(ScriptedAnswer::Fail(unformattable()));
     let slot = rig.sender.mint_slot().expect("a slot id is left");
-    let SendReceipt::Configured(generation) = rig
+    let SendOutcome::Configured(generation) = rig
         .sender
         .send(attach_command(slot, address(1)))
         .expect("accepted")
@@ -1744,18 +1739,18 @@ fn a_refusal_whose_error_panics_when_formatted_still_commits() {
         generation,
     };
     let _ = rig.sender.send(frame(refused, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(phase(&rig.sender, slot), SlotPhase::Refused);
-    assert_eq!(verdicts(&rig.sender, slot), [(1, RasterVerdict::Failed)]);
+    assert_eq!(verdicts(&rig.sender, slot), [(1, FrameStatus::Failed)]);
     assert!(matches!(
         rig.sender.take_failure(slot),
-        Some(SlotFailure::Refused(EngineError::SurfaceCreation(_)))
+        Some(SlotFailure::Refused(Error::SurfaceCreation(_)))
     ));
 
     let at = attached(&mut rig, 2);
     rig.backend
         .script_resize(ScriptedAnswer::Fail(unformattable()));
-    let SendReceipt::Configured(resized) = rig
+    let SendOutcome::Configured(resized) = rig
         .sender
         .send(RasterCommand::Configure {
             slot: at.slot,
@@ -1770,15 +1765,15 @@ fn a_refusal_whose_error_panics_when_formatted_still_commits() {
         ..at
     };
     let _ = rig.sender.send(frame(current, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::SurfaceStale)]
+        [(1, FrameStatus::SurfaceStale)]
     );
     assert!(
         matches!(
             rig.sender.take_failure(at.slot),
-            Some(SlotFailure::Refused(EngineError::SurfaceCreation(_)))
+            Some(SlotFailure::Refused(Error::SurfaceCreation(_)))
         ),
         "the refused resize is held in the record, unformatted"
     );
@@ -1800,30 +1795,30 @@ fn a_surface_loss_keeps_the_barrier_of_a_pending_resize() {
         })
         .expect("accepted");
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(EngineError::Timeout));
+        .script_resize(ScriptedAnswer::Fail(Error::Timeout));
     rig.backend
-        .script_render(ScriptedAnswer::Fail(EngineError::SurfaceLost));
-    let _ = rig.executor.turn();
+        .script_render(ScriptedAnswer::Fail(Error::SurfaceLost));
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::SurfaceStale)]
+        [(1, FrameStatus::SurfaceStale)]
     );
 
     let required = Attached {
         generation: rig
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot")
             .required_generation,
         ..at
     };
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(EngineError::Timeout));
+        .script_resize(ScriptedAnswer::Fail(Error::Timeout));
     let _ = rig.sender.send(frame(required, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::SurfaceStale)],
+        [(2, FrameStatus::SurfaceStale)],
         "no frame renders before the resize it is stamped for"
     );
     assert_eq!(
@@ -1833,10 +1828,10 @@ fn a_surface_loss_keeps_the_barrier_of_a_pending_resize() {
     );
 
     let _ = rig.sender.send(frame(required, 3)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)],
+        [(3, FrameStatus::Presented)],
         "the resize that succeeds authorises the frame"
     );
 }
@@ -1860,30 +1855,30 @@ fn a_surface_loss_keeps_the_barrier_of_a_refused_size() {
         })
         .expect("accepted");
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(EngineError::InvalidTargetSize {
+        .script_resize(ScriptedAnswer::Fail(Error::InvalidTargetSize {
             width: 1 << 20,
             height: 16,
         }));
     rig.backend
-        .script_render(ScriptedAnswer::Fail(EngineError::SurfaceLost));
-    let _ = rig.executor.turn();
+        .script_render(ScriptedAnswer::Fail(Error::SurfaceLost));
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::SurfaceStale)]
+        [(1, FrameStatus::SurfaceStale)]
     );
     let required = Attached {
         generation: rig
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot")
             .required_generation,
         ..at
     };
     let _ = rig.sender.send(frame(required, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::SurfaceStale)],
+        [(2, FrameStatus::SurfaceStale)],
         "no frame renders laid out for a size the slot does not have"
     );
 }
@@ -1894,7 +1889,7 @@ fn restamped(rig: &Rig, at: Attached) -> Attached {
     Attached {
         generation: rig
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot")
             .required_generation,
         ..at
@@ -1916,21 +1911,21 @@ fn a_device_rebuild_refuses_the_frames_stamped_before_it_and_redraws_in_full() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::Presented)]
+        [(1, FrameStatus::Presented)]
     );
     let wakes = rig.wakes.load(Ordering::SeqCst);
 
     rig.backend.lose_device();
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1, "the first rebuild runs at once");
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::SurfaceStale)],
+        [(2, FrameStatus::SurfaceStale)],
         "a frame stamped before the rebuild is refused"
     );
     assert!(
@@ -1942,10 +1937,10 @@ fn a_device_rebuild_refuses_the_frames_stamped_before_it_and_redraws_in_full() {
         .sender
         .send(frame(restamped(&rig, at), 3))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)]
+        [(3, FrameStatus::Presented)]
     );
     assert_eq!(
         rig.backend.renders().last(),
@@ -1971,21 +1966,21 @@ fn a_device_rebuild_keeps_the_barrier_of_a_refused_size() {
         })
         .expect("accepted");
     rig.backend
-        .script_resize(ScriptedAnswer::Fail(EngineError::InvalidTargetSize {
+        .script_resize(ScriptedAnswer::Fail(Error::InvalidTargetSize {
             width: 1 << 20,
             height: 16,
         }));
     rig.backend.lose_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
     let _ = rig
         .sender
         .send(frame(restamped(&rig, at), 1))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::SurfaceStale)],
+        [(1, FrameStatus::SurfaceStale)],
         "the rebuild authorises no frame laid out for the refused size"
     );
 }
@@ -1999,12 +1994,12 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     let at = attached(&mut rig, 1);
     rig.backend.lose_device();
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::DeviceLost)]
+        [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(
         rig.sender.device_health(),
@@ -2012,7 +2007,7 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(EngineError::GpuUnavailable)
+        Some(Error::GpuUnavailable)
     ));
     assert!(rig.sender.take_device_failure().is_none(), "taken once");
     let retry_at = rig
@@ -2020,7 +2015,7 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
         .device_retry_at()
         .expect("a failed rebuild arms the next");
 
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1, "no rebuild before the deadline");
     rig.clock
         .advance(retry_at.duration_since(MonotonicClock::now(&rig.clock)));
@@ -2028,13 +2023,13 @@ fn a_failed_rebuild_is_reported_and_the_next_waits_out_its_backoff() {
         .sender
         .send(frame(restamped(&rig, at), 2))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 2);
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
     assert_eq!(rig.sender.device_retry_at(), None);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::SurfaceStale)]
+        [(2, FrameStatus::SurfaceStale)]
     );
 }
 
@@ -2046,10 +2041,10 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
     let _at = attached(&mut rig, 1);
     rig.backend.lose_device();
     rig.backend
-        .rebuilds_take(&rig.clock, Duration::from_millis(500));
+        .set_rebuild_duration(&rig.clock, Duration::from_millis(500));
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
-    let _ = rig.executor.turn();
+        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+    let _ = rig.executor.step();
     let retry_at = rig
         .sender
         .device_retry_at()
@@ -2059,12 +2054,12 @@ fn a_slow_failed_rebuild_waits_its_backoff_from_when_it_ended() {
         Duration::from_millis(16),
         "the first wait runs from the attempt's end"
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1, "no rebuild before the deadline");
 }
 
 /// The owner's probe answers a device for a retry, on wgpu's no-op backend.
-fn probed() -> flui_engine::ProbedDevice {
+fn probed() -> flui_engine::device::GpuDevice {
     flui_engine::testing::noop_probe(std::sync::Arc::new(flui_engine::testing::FakeDisplay)).device
 }
 
@@ -2073,12 +2068,12 @@ fn give_up(rig: &mut Rig) {
     rig.backend.lose_device();
     for _ in 0..64 {
         rig.backend
-            .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+            .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     }
     let mut turns = 0;
     while !matches!(rig.sender.device_health(), DeviceHealth::GivenUp { .. }) {
         assert!(turns < 64, "the rebuild is given up");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         rig.clock.advance(Duration::from_secs(1));
         turns += 1;
     }
@@ -2105,18 +2100,18 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
     assert_eq!(rig.sender.device_retry_at(), None, "nothing to wake for");
     rig.clock.advance(Duration::from_secs(3600));
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), given_up, "no rebuild of its own");
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::DeviceLost)]
+        [(1, FrameStatus::DeviceLost)]
     );
 
     let _ = rig
         .sender
         .send(RasterCommand::RetryDevice { device: probed() })
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         rebuilds(&rig.backend),
         given_up,
@@ -2129,7 +2124,7 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
     let record = rig
         .sender
-        .record(at.slot)
+        .slot_status(at.slot)
         .expect("the owner holds the slot");
     assert_ne!(
         record.required_generation, at.generation,
@@ -2140,10 +2135,10 @@ fn a_given_up_rebuild_holds_until_the_owner_sends_a_probed_device() {
         ..at
     };
     let _ = rig.sender.send(frame(adopted, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
 }
 
@@ -2164,8 +2159,8 @@ fn every_probed_device_sent_is_adopted_in_order() {
         if lost {
             rig.backend.lose_device();
             rig.backend
-                .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
-            let _ = rig.executor.turn();
+                .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
+            let _ = rig.executor.step();
             assert_eq!(
                 rig.sender.device_health(),
                 DeviceHealth::Rebuilding { attempts: 1 }
@@ -2175,7 +2170,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
             .sender
             .send(RasterCommand::RetryDevice { device: probed() })
             .expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         let adoptions = || {
             rig.backend
                 .calls()
@@ -2187,7 +2182,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
         assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
         let record = rig
             .sender
-            .record(at.slot)
+            .slot_status(at.slot)
             .expect("the owner holds the slot");
         assert_ne!(
             record.required_generation, at.generation,
@@ -2204,7 +2199,7 @@ fn every_probed_device_sent_is_adopted_in_order() {
             .send(RasterCommand::RetryDevice { device: probed() })
             .expect("accepted");
     }
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let adoptions = rig
         .backend
         .calls()
@@ -2231,14 +2226,14 @@ fn a_rebuild_that_panics_with_its_device_in_place_restamps_every_slot() {
     rig.backend.script_rebuild(ScriptedAnswer::Panic);
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     let mut caught = FirstPanic::new();
-    let turn = caught.contain(|| rig.executor.turn());
+    let turn = caught.contain(|| rig.executor.step());
     assert!(
         turn.is_none() && caught.into_payload().is_some(),
         "the rebuild's panic is resumed"
     );
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::SurfaceStale)],
+        [(1, FrameStatus::SurfaceStale)],
         "a frame stamped before the loss is refused"
     );
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
@@ -2246,10 +2241,10 @@ fn a_rebuild_that_panics_with_its_device_in_place_restamps_every_slot() {
         .sender
         .send(frame(restamped(&rig, at), 2))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
 }
 
@@ -2262,10 +2257,10 @@ fn a_loss_met_by_a_frame_is_published_with_its_rebuild_due_now() {
     let at = attached(&mut rig, 1);
     rig.backend.lose_device_in_next_render();
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::DeviceLost)]
+        [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(
         rig.sender.device_health(),
@@ -2277,7 +2272,7 @@ fn a_loss_met_by_a_frame_is_published_with_its_rebuild_due_now() {
         "the first rebuild is due now"
     );
     assert_eq!(rebuilds(&rig.backend), 0, "the next turn rebuilds");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
 }
@@ -2317,7 +2312,7 @@ fn a_panicking_clock_still_publishes_a_loss_and_wakes_the_owner() {
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
     armed.set(true);
     let mut caught = FirstPanic::new();
-    let turn = caught.contain(|| rig.executor.turn());
+    let turn = caught.contain(|| rig.executor.step());
     armed.set(false);
     assert!(
         turn.is_none() && caught.into_payload().is_some(),
@@ -2340,9 +2335,9 @@ fn a_panicking_clock_still_publishes_a_loss_and_wakes_the_owner() {
 fn a_backend_that_cannot_request_devices_gives_up_at_once() {
     let mut rig = rig();
     let _at = attached(&mut rig, 1);
-    rig.backend.cannot_request_devices();
+    rig.backend.disallow_device_requests();
     rig.backend.lose_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         rig.sender.device_health(),
         DeviceHealth::GivenUp { attempts: 0 }
@@ -2351,7 +2346,7 @@ fn a_backend_that_cannot_request_devices_gives_up_at_once() {
     assert_eq!(rig.sender.device_retry_at(), None);
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(EngineError::GpuUnavailable)
+        Some(Error::GpuUnavailable)
     ));
 }
 
@@ -2366,33 +2361,41 @@ fn an_offscreen_slot_the_rebuilt_device_refuses_holds_why_and_asks_no_surface() 
     rig.backend.lose_device();
     rig.backend.refuse_on_rebuild(
         refused.slot,
-        EngineError::InvalidTargetSize {
+        Error::InvalidTargetSize {
             width: 8,
             height: 8,
         },
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.record(refused.slot).expect("held").surface.hold,
-        SurfaceHold::Held,
+        rig.sender
+            .slot_status(refused.slot)
+            .expect("held")
+            .surface
+            .state,
+        SurfaceState::Attached,
         "an offscreen slot takes no restore"
     );
     assert!(matches!(
         rig.sender.take_failure(refused.slot),
-        Some(SlotFailure::Refused(EngineError::InvalidTargetSize { .. }))
+        Some(SlotFailure::Refused(Error::InvalidTargetSize { .. }))
     ));
     assert_eq!(
-        rig.sender.record(kept.slot).expect("held").surface.hold,
-        SurfaceHold::Held
+        rig.sender
+            .slot_status(kept.slot)
+            .expect("held")
+            .surface
+            .state,
+        SurfaceState::Attached
     );
     let _ = rig
         .sender
         .send(frame(restamped(&rig, kept), 1))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, kept.slot),
-        [(1, RasterVerdict::Presented)]
+        [(1, FrameStatus::Presented)]
     );
 }
 
@@ -2416,7 +2419,7 @@ fn a_settlement_is_announced_only_by_a_wake_that_returned() {
             let panics = std::rc::Rc::clone(&panics);
             move || {
                 if let Some((sender, slot)) = owner.get() {
-                    seen_inside.set(Some(sender.settlements_announced(*slot)));
+                    seen_inside.set(Some(sender.announced_outcomes(*slot)));
                 }
                 assert!(!panics.get(), "a window's redraw requester panics");
             }
@@ -2434,38 +2437,40 @@ fn a_settlement_is_announced_only_by_a_wake_that_returned() {
     assert!(owner.set((sender, at.slot)).is_ok());
 
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         seen_inside.get(),
         Some(0),
         "inside its wake the settlement is not announced yet"
     );
     assert_eq!(
-        rig.sender.settlements_announced(at.slot),
+        rig.sender.announced_outcomes(at.slot),
         1,
         "the wake returned"
     );
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::Presented)]
+        [(1, FrameStatus::Presented)]
     );
-    assert_eq!(rig.sender.settlements_announced(at.slot), 0, "drained");
+    assert_eq!(rig.sender.announced_outcomes(at.slot), 0, "drained");
 
     panics.set(true);
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
     let mut caught = FirstPanic::new();
-    let turn = caught.contain(|| rig.executor.turn());
+    let turn = caught.contain(|| rig.executor.step());
     assert!(
         turn.is_none() && caught.into_payload().is_some(),
         "the wake's panic is resumed"
     );
     assert_eq!(
-        rig.sender.record(at.slot).map(|record| record.undrained),
+        rig.sender
+            .slot_status(at.slot)
+            .map(|record| record.undrained),
         Some(1),
         "the settlement waits"
     );
     assert_eq!(
-        rig.sender.settlements_announced(at.slot),
+        rig.sender.announced_outcomes(at.slot),
         0,
         "a wake that panicked announces nothing"
     );
@@ -2473,12 +2478,12 @@ fn a_settlement_is_announced_only_by_a_wake_that_returned() {
     panics.set(false);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
     let _ = rig.sender.send(frame(at, 3)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
-        rig.sender.settlements_announced(at.slot),
+        rig.sender.announced_outcomes(at.slot),
         1,
         "the next wake that returns announces its settlement"
     );
@@ -2499,10 +2504,10 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
     rig.backend.hold_device_requests();
     rig.backend.lose_device();
     let _ = rig.sender.send(frame(at, 1)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(1, RasterVerdict::DeviceLost)]
+        [(1, FrameStatus::DeviceLost)]
     );
     assert_eq!(rig.backend.held_device_requests(), 1);
     assert_eq!(rebuilds(&rig.backend), 0, "nothing is installed yet");
@@ -2517,7 +2522,7 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
         Some(requested + Duration::from_secs(5)),
         "a request under way owes only its deadline"
     );
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rig.backend.held_device_requests(), 1, "no second request");
 
     let woken = rig.wakes.load(Ordering::SeqCst);
@@ -2531,22 +2536,22 @@ fn a_device_request_answered_after_its_turn_is_installed_by_the_next() {
         .sender
         .send(frame(restamped(&rig, at), 2))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::SurfaceStale)],
+        [(2, FrameStatus::SurfaceStale)],
         "frames stamped before the install are refused"
     );
     let _ = rig
         .sender
         .send(frame(restamped(&rig, at), 3))
         .expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)]
+        [(3, FrameStatus::Presented)]
     );
 }
 
@@ -2562,13 +2567,13 @@ fn an_answer_nobody_waits_for_installs_nothing() {
     let _at = attached(&mut rig, 1);
     rig.backend.hold_device_requests();
     rig.backend.lose_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     rig.backend.recover_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
 
     assert!(rig.backend.answer_device_request(), "the late answer");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         rebuilds(&rig.backend),
         0,
@@ -2576,10 +2581,10 @@ fn an_answer_nobody_waits_for_installs_nothing() {
     );
 
     rig.backend.lose_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rig.backend.held_device_requests(), 1, "a new request");
     assert!(rig.backend.answer_device_request());
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rebuilds(&rig.backend), 1);
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
 }
@@ -2595,20 +2600,20 @@ fn a_failed_device_request_waits_its_backoff_from_its_answer() {
     let _at = attached(&mut rig, 1);
     rig.backend.hold_device_requests();
     rig.backend
-        .script_rebuild(ScriptedAnswer::Fail(EngineError::GpuUnavailable));
+        .script_rebuild(ScriptedAnswer::Fail(Error::GpuUnavailable));
     rig.backend.lose_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     rig.clock.advance(Duration::from_millis(500));
     assert!(rig.backend.answer_device_request());
     let answered = MonotonicClock::now(&rig.clock);
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         rig.sender.device_health(),
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(EngineError::GpuUnavailable)
+        Some(Error::GpuUnavailable)
     ));
     let retry_at = rig
         .sender
@@ -2633,21 +2638,21 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
     let _at = attached(&mut rig, 1);
     rig.backend.hold_device_requests();
     rig.backend.lose_device();
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     let deadline = rig
         .sender
         .device_retry_at()
         .expect("a request under way owes its deadline");
     rig.clock
         .advance(deadline.duration_since(MonotonicClock::now(&rig.clock)));
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         rig.sender.device_health(),
         DeviceHealth::Rebuilding { attempts: 1 }
     );
     assert!(matches!(
         rig.sender.take_device_failure(),
-        Some(EngineError::GpuUnavailable)
+        Some(Error::GpuUnavailable)
     ));
     let retry_at = rig
         .sender
@@ -2655,14 +2660,14 @@ fn a_device_request_unanswered_past_its_deadline_fails_its_attempt() {
         .expect("the failed attempt arms the next");
     rig.clock
         .advance(retry_at.duration_since(MonotonicClock::now(&rig.clock)));
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         rig.backend.held_device_requests(),
         1,
         "the next attempt asks again, in place of the hung request"
     );
     assert!(rig.backend.answer_device_request());
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(rig.sender.device_health(), DeviceHealth::Healthy);
 }
 
@@ -2683,7 +2688,7 @@ fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
     assert_eq!(rig.sender.drain_gpu_times(at.slot, &mut times), 0);
 
     for epoch in 1..=10 {
-        rig.backend.time_frame(
+        rig.backend.push_gpu_time(
             at.slot,
             FrameEpoch::from_raw(epoch),
             Duration::from_micros(epoch * 100),
@@ -2695,10 +2700,10 @@ fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
         "a time reaches the record with a frame of its slot"
     );
     let _ = rig.sender.send(frame(at, 11)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(11, RasterVerdict::Presented)]
+        [(11, FrameStatus::Presented)]
     );
     assert_eq!(rig.sender.drain_gpu_times(at.slot, &mut times), 8);
     assert_eq!(
@@ -2720,14 +2725,14 @@ fn a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them() {
     // Across turns the record keeps the eight newest too.
     for (frame_epoch, timed) in [(12, 21..=25), (13, 26..=30)] {
         for epoch in timed {
-            rig.backend.time_frame(
+            rig.backend.push_gpu_time(
                 at.slot,
                 FrameEpoch::from_raw(epoch),
                 Duration::from_micros(epoch),
             );
         }
         let _ = rig.sender.send(frame(at, frame_epoch)).expect("accepted");
-        let _ = rig.executor.turn();
+        let _ = rig.executor.step();
         let _ = verdicts(&rig.sender, at.slot);
     }
     times.clear();
@@ -2754,13 +2759,13 @@ fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     let mut rig = rig();
     let at = attached(&mut rig, 1);
     rig.backend
-        .time_frame(at.slot, FrameEpoch::from_raw(1), Duration::from_micros(5));
+        .push_gpu_time(at.slot, FrameEpoch::from_raw(1), Duration::from_micros(5));
     rig.backend.panic_taking_gpu_time(at.slot);
     let _ = rig.sender.send(frame(at, 2)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(2, RasterVerdict::Presented)]
+        [(2, FrameStatus::Presented)]
     );
     assert!(
         matches!(
@@ -2777,12 +2782,12 @@ fn a_backend_that_panics_handing_out_a_gpu_time_leaves_its_frame_settled() {
     );
 
     rig.backend
-        .time_frame(at.slot, FrameEpoch::from_raw(2), Duration::from_micros(6));
+        .push_gpu_time(at.slot, FrameEpoch::from_raw(2), Duration::from_micros(6));
     let _ = rig.sender.send(frame(at, 3)).expect("accepted");
-    let _ = rig.executor.turn();
+    let _ = rig.executor.step();
     assert_eq!(
         verdicts(&rig.sender, at.slot),
-        [(3, RasterVerdict::Presented)]
+        [(3, FrameStatus::Presented)]
     );
     times.clear();
     assert_eq!(rig.sender.drain_gpu_times(at.slot, &mut times), 1);

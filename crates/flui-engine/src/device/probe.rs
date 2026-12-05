@@ -6,7 +6,7 @@
 //! again when the application asks to retry a device whose rebuilds were
 //! given up, since the backend whose rebuilds exhausted the backoff may be
 //! the cause, and the context adopts the device it answers
-//! ([`RasterCommand::RetryDevice`](crate::RasterCommand::RetryDevice)).
+//! ([`RasterCommand::RetryDevice`](crate::executor::RasterCommand::RetryDevice)).
 
 use std::sync::Arc;
 
@@ -14,16 +14,16 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 
 use crate::{
     device::backend::{Attempt, GpuBackend},
-    error::{EngineError, EngineResult},
+    error::{Error, Result},
     gpu_context::{DeviceRecipe, GpuContext},
-    surface::factory::{SurfaceFactory, UnconfiguredSurface, checked_target, instance_descriptor},
+    surface::factory::{PendingSurface, SurfaceFactory, checked_target, instance_descriptor},
 };
 
 /// A device the probe answered, on an instance of its own, for a context to
 /// be made on or to adopt in place of a device it gave up on.
 ///
 /// `Send`, so the owner that probed hands it to a raster thread.
-pub struct ProbedDevice {
+pub struct GpuDevice {
     pub(crate) instance: wgpu::Instance,
     pub(crate) adapter: wgpu::Adapter,
     pub(crate) device: wgpu::Device,
@@ -32,37 +32,37 @@ pub struct ProbedDevice {
     pub(crate) recipe: DeviceRecipe,
 }
 
-impl std::fmt::Debug for ProbedDevice {
+impl std::fmt::Debug for GpuDevice {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("ProbedDevice")
+            .debug_struct("GpuDevice")
             .field("adapter", &self.adapter.get_info().name)
             .finish_non_exhaustive()
     }
 }
 
-static_assertions::assert_impl_all!(ProbedDevice: Send);
+static_assertions::assert_impl_all!(GpuDevice: Send);
 
 /// What the probe made: the device, the owner's factory over the device's
 /// instance, and the first window's surface on that instance when there was
 /// one ([`GpuContext::probe`]).
 #[non_exhaustive]
-pub struct GpuProbe {
+pub struct DeviceProbe {
     /// The device, for a new context or the context that adopts it.
-    pub device: ProbedDevice,
+    pub device: GpuDevice,
     /// The owner's factory over the device's instance: every window's
     /// surface is made with it from now on.
     pub factory: SurfaceFactory,
     /// The first window's surface, on the device's instance.
-    pub first: Option<UnconfiguredSurface>,
+    pub first_surface: Option<PendingSurface>,
 }
 
-impl std::fmt::Debug for GpuProbe {
+impl std::fmt::Debug for DeviceProbe {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("GpuProbe")
+            .debug_struct("DeviceProbe")
             .field("device", &self.device)
-            .field("first", &self.first.is_some())
+            .field("first_surface", &self.first_surface.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -89,15 +89,15 @@ impl GpuContext {
     /// logs how long that was (`gpu_probe` on the `flui.gpu` target).
     ///
     /// # Errors
-    /// - [`EngineError::SurfaceTargetUnavailable`] or
-    ///   [`EngineError::SurfaceOnForeignDisplay`]: `first` fails the factory's
+    /// - [`Error::SurfaceTargetUnavailable`] or
+    ///   [`Error::SurfaceOnForeignDisplay`]: `first` fails the factory's
     ///   checks, before any GPU work.
-    /// - [`EngineError::NoSupportedGpu`]: no backend gave a device, with why
+    /// - [`Error::NoSupportedGpu`]: no backend gave a device, with why
     ///   each one failed.
     pub async fn probe(
         display: Arc<dyn DisplayConnection>,
         first: Option<Arc<dyn SurfaceTarget>>,
-    ) -> EngineResult<GpuProbe> {
+    ) -> Result<DeviceProbe> {
         let started = web_time::Instant::now();
         let first = first
             .map(|target| checked_target(&*display, &target).map(|leased| (leased, target)))
@@ -122,7 +122,7 @@ impl GpuContext {
                 elapsed_ms,
                 "no GPU backend gave a device"
             );
-            EngineError::NoSupportedGpu { tried }
+            Error::NoSupportedGpu { tried }
         })?;
         tracing::info!(
             target: "flui.gpu",
@@ -140,15 +140,15 @@ impl GpuContext {
             first: surface,
             attempt,
         } = answered;
-        let first = match (first, surface) {
+        let first_surface = match (first, surface) {
             (Some((leased, target)), Some(surface)) => {
-                Some(UnconfiguredSurface::new(leased, target, surface))
+                Some(PendingSurface::new(leased, target, surface))
             }
             _ => None,
         };
         let factory = SurfaceFactory::new(instance.clone(), display);
-        Ok(GpuProbe {
-            device: ProbedDevice {
+        Ok(DeviceProbe {
+            device: GpuDevice {
                 instance,
                 adapter,
                 device,
@@ -156,7 +156,7 @@ impl GpuContext {
                 recipe: DeviceRecipe::Probed(attempt),
             },
             factory,
-            first,
+            first_surface,
         })
     }
 }
@@ -168,7 +168,7 @@ async fn answer(
     attempt: Attempt,
     display: &Arc<dyn DisplayConnection>,
     first: Option<&Arc<dyn crate::surface::target::WindowTarget>>,
-) -> EngineResult<Answered> {
+) -> Result<Answered> {
     #[cfg(test)]
     crate::gpu_context::INSTANCES_CREATED.with(|created| created.set(created.get() + 1));
     let instance = wgpu::Instance::new(instance_descriptor(
@@ -184,7 +184,7 @@ async fn answer(
             .map(|target| {
                 instance
                     .create_surface(Arc::clone(target))
-                    .map_err(EngineError::surface_creation)
+                    .map_err(Error::surface_creation)
             })
             .transpose()
     };

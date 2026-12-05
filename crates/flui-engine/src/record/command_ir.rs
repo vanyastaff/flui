@@ -1,4 +1,4 @@
-//! Command IR data types for the `WgpuPainter` draw-record pipeline.
+//! Command IR data types for the `FramePainter` draw-record pipeline.
 //!
 //! This module owns the type definitions for the per-frame record-side IR:
 //! the batching/segment/layer types that accumulate draw commands before
@@ -11,7 +11,6 @@
 
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
-use smallvec::SmallVec;
 
 use crate::{
     filters::resample::ResampleFilter,
@@ -26,456 +25,12 @@ use crate::{
     resources::texture_cache::TextureKey,
 };
 
-// ─── Layer filter ────────────────────────────────────────────────────────────
+mod filter;
 
-/// Direction of the sRGB gamma transfer function.
-///
-/// Used by [`LayerFilter::Gamma`] to select which transfer direction the GPU
-/// shader applies per RGB channel (alpha is always passed through unchanged).
-///
-/// The underlying transfer functions are the `pub` helpers
-/// [`flui_painting::styling::srgb_to_linear`] and
-/// [`flui_painting::styling::linear_to_srgb`] — the same functions used by
-/// the CPU oracle in the GPU readback tests, ensuring one authoritative home for
-/// the IEC 61966-2-1 piecewise formula.
-///
-/// Constructed from the production `push_color_filter` path via
-/// `ColorFilter::LinearToSrgbGamma` / `ColorFilter::SrgbToLinearGamma`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum GammaDirection {
-    /// sRGB → linear light: apply the electro-optical transfer function
-    /// (gamma-decode each channel).  Corresponds to `srgb_to_linear`.
-    SrgbToLinear,
-    /// Linear light → sRGB: apply the opto-electronic transfer function
-    /// (gamma-encode each channel).  Corresponds to `linear_to_srgb`.
-    LinearToSrgb,
-}
-
-/// A pixel-level filter applied to the rendered content of an offscreen layer
-/// before it is composited onto its parent surface.
-///
-/// The filter is applied during `flush_opacity_layer`, immediately after
-/// `render_layer_to_offscreen` completes, by a full-screen quad pass that reads
-/// the layer offscreen and writes into a separate pooled texture (ping-pong
-/// avoiding read/write aliasing).  The filtered texture is then forwarded into
-/// both composite arms in place of the raw offscreen.
-///
-/// ## Correctness invariant — premultiplied alpha
-///
-/// The layer offscreen is premultiplied RGBA.  The `ColorMatrix` and `Mode`
-/// variants operate on **straight** (un-premultiplied) RGBA: the GPU shader
-/// MUST unpremultiply before the operation, clamp each output channel to
-/// `[0, 1]`, and repremultiply before writing, producing a result that matches
-/// the CPU oracle applied to the straight color.
-///
-/// The `Gamma` variant also unpremultiplies first, applies the transfer function
-/// per RGB channel (alpha is untouched), clamps, and repremultiplies.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum LayerFilter {
-    /// A 5×4 row-major color matrix applied per-pixel on un-premultiplied color.
-    ///
-    /// Layout mirrors [`flui_painting::paint::ColorMatrix::values`]:
-    /// rows R/G/B/A × columns `[m0..m3, offset]`.
-    ColorMatrix([f32; 20]),
-
-    /// Porter-Duff / W3C blend of a solid filter color over each layer pixel,
-    /// applied in straight sRGB space.
-    ///
-    /// `color` is the **filter** color in straight sRGB `[f32; 4]` (pre-converted
-    /// from [`flui_painting::styling::Color`] via [`flui_painting::styling::Color::to_rgba_f32_array`] at the
-    /// call site).  The GPU shader unpremultiplies the layer pixel, computes
-    /// `blend(src=color, dst=straight_pixel, mode)`, clamps to `[0, 1]`, and
-    /// repremultiplies.
-    ///
-    /// Mirrors [`flui_painting::styling::Color::blend`] (`self` = filter color = src,
-    /// `dst` = layer pixel): the CPU oracle for the GPU readback tests.
-    ///
-    /// Constructed from the production `push_color_filter` path via
-    /// `ColorFilter::Mode { color, blend_mode }`.
-    Mode {
-        /// Filter color in straight sRGB `[r, g, b, a]` (values in `[0, 1]`).
-        color: [f32; 4],
-        /// Blend mode — selects the Porter-Duff or W3C blend function.
-        blend_mode: flui_painting::paint::BlendMode,
-    },
-
-    /// Per-channel sRGB ↔ linear-light transfer function, applied per RGB channel
-    /// with alpha untouched.
-    ///
-    /// The direction is selected by [`GammaDirection`]; the underlying formula is
-    /// the IEC 61966-2-1 piecewise function implemented in
-    /// [`flui_painting::styling::srgb_to_linear`] /
-    /// [`flui_painting::styling::linear_to_srgb`].
-    ///
-    /// The GPU shader unpremultiplies, applies the transfer per R/G/B, clamps to
-    /// `[0, 1]`, and repremultiplies; alpha is left unchanged.
-    ///
-    /// Constructed from the production `push_color_filter` path via
-    /// `ColorFilter::LinearToSrgbGamma` / `ColorFilter::SrgbToLinearGamma`.
-    Gamma(GammaDirection),
-}
-
-/// An inline-storage chain of [`LayerFilter`]s folded in `flush_opacity_layer`.
-///
-/// Inline capacity N=2 covers the overwhelmingly common cases:
-/// - 1 filter (a single `ColorMatrix`), and
-/// - 2 filters (a Mode+Gamma pair).
-///
-/// Image-filter Compose depth (where 4 is realistic) rides `FilterOp::passes`
-/// (a different chain). `LayerFilter` stays `Copy`, so push/iterate are cheap.
-///
-/// `Default` = empty chain = the no-filter fast-path state.
-pub(crate) type LayerFilterChain = SmallVec<[LayerFilter; 2]>;
-
-// ─── Image-filter IR ─────────────────────────────────────────────────────────
-
-/// Morphological operation: dilate (max) or erode (min).
-///
-/// Determines the per-channel accumulation init value and reduction function
-/// in the morphology GPU shader:
-/// - `Dilate`: init `vec4(0)`, accumulate `max` — expands bright/opaque areas.
-/// - `Erode`:  init `vec4(1)`, accumulate `min` — contracts bright/opaque areas.
-///
-/// ## Premultiplied-direct invariant
-///
-/// The shader applies max/min directly to premultiplied RGBA. No unpremultiply
-/// step is performed — this is the correct semantics for morphological filters
-/// per Impeller `morphology_filter.frag`. The CPU oracle in the test module
-/// follows the same premultiplied-direct contract.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum MorphOp {
-    /// Dilate: per-channel maximum — expands bright/opaque regions.
-    Dilate,
-    /// Erode: per-channel minimum — contracts bright/opaque regions.
-    Erode,
-}
-
-/// Specification of the image-filter to emit at `save_layer`/`restore_layer`
-/// record time.
-///
-/// Stored in `SavedLayer::image_filter` so `restore_layer` can choose between
-/// the `OpacityLayer` and `DrawItem::Filter` paths.
-///
-/// `Copy` has been intentionally removed: the `Chain` variant holds a
-/// `SmallVec<[ImageFilterPass; 4]>` which is `Clone` but not `Copy`.  All
-/// eight production call sites pass the spec by value or match by reference, so
-/// removing `Copy` has no impact on them.
-#[derive(Debug, Clone, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a short-lived per-frame value dominated by one variant; boxing it would add an allocation on the frame path"
-)]
-pub(crate) enum ImageFilterSpec {
-    /// Morphological dilate or erode with the given per-axis radius in physical
-    /// pixels.
-    Morph {
-        /// Kernel half-radius in physical pixels: the shader samples
-        /// `[-ceil(radius)..=ceil(radius)]` texels in each direction.
-        radius: f32,
-        /// Whether to accumulate the per-channel maximum (dilate) or minimum
-        /// (erode).
-        op: MorphOp,
-    },
-    /// Separable Gaussian blur with independent horizontal and vertical sigma.
-    ///
-    /// ## premultiplied-direct, sRGB-encoded
-    ///
-    /// The Gaussian kernel operates on premultiplied RGBA in sRGB-encoded space.
-    /// NO unpremultiply step, NO linearise. Matching Impeller
-    /// `gaussian_blur_filter_contents.cc:935` (`apply_unpremultiply=false`).
-    ///
-    /// ## √3·sigma kernel extent
-    ///
-    /// Half-radius = `ceil(sigma × √3)` per [`crate::record::effects::kernel_radius`].
-    /// The sampling support expands independently along each physical axis.
-    Blur {
-        /// Gaussian sigma for the horizontal sub-pass.
-        sigma_x: f32,
-        /// Gaussian sigma for the vertical sub-pass.
-        sigma_y: f32,
-    },
-    /// A pre-flattened ordered chain of [`ImageFilterPass`]es produced by
-    /// `flatten_compose` in `backend.rs` for `ImageFilter::Compose`.
-    ///
-    /// The passes are already in execution order (index 0 = innermost = applied
-    /// first), and `restore_layer` emits a single `DrawItem::Filter` carrying
-    /// the full chain.  The painter sums per-axis sampling supports to bound required input.
-    ///
-    /// Inline capacity 4 covers realistic `Compose` depth; heap-spills beyond 4
-    /// are correct.
-    Chain(SmallVec<[ImageFilterPass; 4]>),
-}
-
-/// A lowered, flattened image-filter pass.
-///
-/// Passes are bounds-GROWING (Morph, Blur), bounds-PRESERVING (ColorMatrix,
-/// Identity) or bounds-MOVING (Resample): [`ImageFilterPass::output_support`]
-/// maps a pass's input support forward and
-/// [`ImageFilterPass::required_input`] maps its output demand back.
-///
-/// Adding a new variant requires adding a match arm in
-/// `apply_image_filter_passes` — the compiler enforces this (no `_` catch-all).
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum ImageFilterPass {
-    /// Passthrough: render the input segment and copy it through unchanged.
-    ///
-    /// Exercises the `DrawItem::Filter` seam end-to-end with zero filter math
-    /// and grows `FilterOp::output_support` by 0 pixels.
-    // Its only producer is the debug-only overflow indicator inside a
-    // `Compose` (`layers::dispatcher::flatten_compose`).
-    #[cfg_attr(
-        not(debug_assertions),
-        expect(
-            dead_code,
-            reason = "the overflow indicator exists only in debug builds"
-        )
-    )]
-    Identity,
-    /// Morphological filter: separable H then V pass with the given radius and op.
-    ///
-    /// The H and V sub-passes are internal to `apply_morphology` — callers see a
-    /// single `Morph` pass. `radius` is in physical pixels; `op` selects
-    /// dilate/erode. Grows `FilterOp::output_support` by `ceil(radius)` pixels on
-    /// each side before clipping to the viewport.
-    Morph {
-        /// Kernel half-radius in physical pixels.
-        radius: f32,
-        /// Dilate (max) or erode (min).
-        op: MorphOp,
-    },
-    /// Separable Gaussian blur: H pass (sigma_x) then V pass (sigma_y).
-    ///
-    /// The two sub-passes are internal to `apply_blur` — callers see a single
-    /// `Blur` pass.  `sigma_x` / `sigma_y` are in physical pixels.
-    ///
-    /// ## premultiplied-direct, sRGB-encoded
-    ///
-    /// The Gaussian kernel operates on premultiplied RGBA in sRGB-encoded space.
-    /// NO unpremultiply step, NO linearise.
-    ///
-    /// ## Kernel extent
-    ///
-    /// Half-radius = `ceil(sigma × √3)` per [`crate::record::effects::kernel_radius`].
-    /// Grows output independently by the horizontal and vertical sampling radii.
-    Blur {
-        /// Gaussian sigma for the horizontal sub-pass.
-        sigma_x: f32,
-        /// Gaussian sigma for the vertical sub-pass.
-        sigma_y: f32,
-    },
-    /// 5×4 row-major color matrix applied per-pixel on un-premultiplied color.
-    ///
-    /// Bounds-PRESERVING: grows `FilterOp::output_support` by **0** pixels.
-    ///
-    /// Reuses `apply_color_matrix` in `opacity_layer.rs` — the same function
-    /// the `LayerFilter::ColorMatrix` fold arm uses.  The matrix is applied
-    /// full-viewport (REPLACE semantics, `LoadOp::Clear(TRANSPARENT)`).
-    ///
-    /// Layout mirrors [`flui_painting::paint::ColorMatrix::values`]:
-    /// rows R/G/B/A × columns `[m0..m3, offset]`.
-    ///
-    /// ## Two-route rule
-    ///
-    /// A standalone `ImageFilter::Matrix`/`ColorAdjust` (not inside a `Compose`)
-    /// still routes to the `LayerFilter::ColorMatrix` seam.  Only
-    /// `ImageFilter::Compose` produces this variant — the flatten at record time
-    /// (`flatten_compose` in `backend.rs`) promotes Matrix/ColorAdjust inside a
-    /// Compose to `ImageFilterPass::ColorMatrix` so the ordered fold can interleave
-    /// them with growing passes.  Both routes call `apply_color_matrix` underneath,
-    /// so the pixel output is identical.
-    ColorMatrix([f32; 20]),
-    /// The input seen through an affine map: the output pixel centred at `p`
-    /// shows the input at `map · p`, both in root device pixels, read through
-    /// `filter`. Moves its support to where the map's inverse sends it.
-    Resample {
-        /// From an output point to the input point it shows.
-        map: glam::DAffine2,
-        /// How the input is read between texels.
-        filter: ResampleFilter,
-    },
-}
-
-/// An isolated foreground filter, recorded without owned GPU textures.
-///
-/// Bounds stay in root device pixels. Backwards required input limits the
-/// dependency domain; the framebuffer additionally intersects conservative
-/// forward support. Neither off-viewport input nor a distant source AABB can
-/// enlarge allocation beyond the visible demand plus accumulated kernel support.
-/// Nested items replay in the same signed root-to-attachment coordinate system.
-///
-/// The framebuffer has an integer origin and extent. The final composite uses
-/// cropped UVs from that same texel lattice, independently of its visible bounds
-/// and inherited composite membership. Textures and preparation permits are
-/// acquired during replay and retain the existing completion ownership.
-pub(crate) struct FilterOp {
-    pub(crate) composite_clip: Option<GroupClip>,
-    /// Foreground content the filter consumes, rendered to an offscreen
-    /// intermediate at replay time.
-    pub(crate) input: SealedSegment,
-    /// Ordered draws flushed before the final input segment.
-    pub(crate) items: Vec<DrawItem>,
-    /// Flattened pass chain, applied left-to-right (index 0 = innermost pass).
-    ///
-    /// Inline capacity 4 covers realistic Compose depth
-    /// (e.g. Blur∘Mode∘Morph∘Identity). Heap-spills beyond 4 are correct.
-    pub(crate) passes: SmallVec<[ImageFilterPass; 4]>,
-    /// Bounded device-space working domain obtained by expanding desired output
-    /// backwards through the actual per-axis sampling supports.
-    pub(crate) required_input_bounds: Rect<f64>,
-    /// Conservative source support before required-input clipping, including AA.
-    /// None means a primitive or ordered group has no reliable AABB.
-    pub(crate) source_support: Option<Rect<f64>>,
-    /// Source support admitted by backwards required input, before any pass.
-    pub(crate) input_support: Rect<f64>,
-    /// Conservative final output support intersected with visible composite demand.
-    /// Intermediate support evolves through the pass chain at replay time.
-    pub(crate) output_support: Rect<f64>,
-    /// Signed, integer root-space origin of attachment pixel (0, 0).
-    /// Even coordinates preserve root-space 2x2 derivative quads.
-    pub(crate) fb_origin: (i64, i64),
-    /// Exact attachment dimensions, bounded and admitted before texture acquisition.
-    pub(crate) fb_dim: (u32, u32),
-}
-
-// ─── Primitive helpers ────────────────────────────────────────────────────────
-
-impl ImageFilterPass {
-    /// Actual per-axis integer kernel support, after validating shader
-    /// arithmetic. A resample has none: it moves its support, which
-    /// [`Self::output_support`] and [`Self::required_input`] follow.
-    pub(crate) fn support_radius(&self) -> Result<(u32, u32), crate::error::GeometryError> {
-        use crate::error::GeometryError;
-        let validate = |value: f32, gaussian: bool| {
-            if !value.is_finite() {
-                return Err(GeometryError::NonFinite {
-                    context: "image filter radius",
-                });
-            }
-            if value < 0.0 {
-                return Err(GeometryError::InvalidRadius);
-            }
-            if gaussian && value > 0.0 && !(value * value).is_normal() {
-                return Err(GeometryError::Unrepresentable {
-                    context: "blur sigma squared",
-                });
-            }
-            let extent = if gaussian {
-                crate::record::effects::kernel_radius(value) as f32
-            } else {
-                value
-            };
-            // The signed WGSL loop increments once after its final positive tap.
-            if extent.ceil() >= i32::MAX as f32 {
-                return Err(GeometryError::Unrepresentable {
-                    context: "image filter sampling extent",
-                });
-            }
-            Ok(extent.ceil() as u32)
-        };
-        match self {
-            Self::Blur { sigma_x, sigma_y } => {
-                Ok((validate(*sigma_x, true)?, validate(*sigma_y, true)?))
-            }
-            Self::Morph { radius, .. } => {
-                let radius = validate(*radius, false)?;
-                Ok((radius, radius))
-            }
-            Self::ColorMatrix(matrix) => {
-                if matrix.iter().any(|v| !v.is_finite()) {
-                    return Err(GeometryError::NonFinite {
-                        context: "image filter color matrix",
-                    });
-                }
-                Ok((0, 0))
-            }
-            // A resample has no kernel: it moves its support instead.
-            Self::Identity | Self::Resample { .. } => Ok((0, 0)),
-        }
-    }
-
-    /// The support this pass draws from input support `input`.
-    pub(crate) fn output_support(
-        &self,
-        input: Rect<f64>,
-    ) -> Result<Rect<f64>, crate::error::GeometryError> {
-        if let Self::Resample { map, filter } = self {
-            let reach = filter.reach();
-            return Ok(crate::filters::resample::mapped_bounds(
-                map.inverse(),
-                input.inflate(reach, reach),
-            ));
-        }
-        let (x, y) = self.support_radius()?;
-        Ok(input.inflate(f64::from(x), f64::from(y)))
-    }
-
-    /// The input this pass reads to draw `output`.
-    pub(crate) fn required_input(
-        &self,
-        output: Rect<f64>,
-    ) -> Result<Rect<f64>, crate::error::GeometryError> {
-        if let Self::Resample { map, filter } = self {
-            let reach = filter.reach();
-            return Ok(crate::filters::resample::mapped_bounds(*map, output).inflate(reach, reach));
-        }
-        let (x, y) = self.support_radius()?;
-        Ok(output.inflate(f64::from(x), f64::from(y)))
-    }
-}
-
-impl ImageFilterSpec {
-    /// The spec's passes, in execution order, handed to `f` without copying
-    /// an owned chain.
-    fn with_passes<R>(&self, f: impl FnOnce(&[ImageFilterPass]) -> R) -> R {
-        match self {
-            Self::Chain(passes) => f(passes),
-            Self::Blur { sigma_x, sigma_y } => f(&[ImageFilterPass::Blur {
-                sigma_x: *sigma_x,
-                sigma_y: *sigma_y,
-            }]),
-            Self::Morph { radius, op } => f(&[ImageFilterPass::Morph {
-                radius: *radius,
-                op: *op,
-            }]),
-        }
-    }
-
-    /// Validate every pass's shader arithmetic.
-    pub(crate) fn validate(&self) -> Result<(), crate::error::GeometryError> {
-        self.with_passes(|passes| {
-            passes
-                .iter()
-                .try_for_each(|pass| pass.support_radius().map(drop))
-        })
-    }
-
-    /// The input the chain reads to draw `output`: each pass's demand, from
-    /// the last back to the first.
-    pub(crate) fn required_input(
-        &self,
-        output: Rect<f64>,
-    ) -> Result<Rect<f64>, crate::error::GeometryError> {
-        self.with_passes(|passes| {
-            passes
-                .iter()
-                .rev()
-                .try_fold(output, |demand, pass| pass.required_input(demand))
-        })
-    }
-
-    /// Move the recorded chain into its replay operation without another allocation.
-    pub(crate) fn into_passes(self) -> SmallVec<[ImageFilterPass; 4]> {
-        match self {
-            Self::Blur { sigma_x, sigma_y } => {
-                smallvec::smallvec![ImageFilterPass::Blur { sigma_x, sigma_y }]
-            }
-            Self::Morph { radius, op } => {
-                smallvec::smallvec![ImageFilterPass::Morph { radius, op }]
-            }
-            Self::Chain(passes) => passes,
-        }
-    }
-}
+pub(crate) use filter::{
+    FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, LayerFilterChain,
+    MorphOp,
+};
 
 /// Scissor rect type (x, y, width, height) in physical pixels.
 pub(crate) type ScissorRect = Option<(i64, i64, u32, u32)>;
@@ -1027,21 +582,21 @@ impl DrawSegment {
             yx * x + yy * y + ty,
         ];
     }
-    pub(crate) fn recording_result(&self) -> crate::error::EngineResult<()> {
+    pub(crate) fn recording_result(&self) -> crate::error::Result<()> {
         match self.record_error.clone().or_else(|| self.budget.error()) {
             Some(RecordError::External(error)) => Err(error.into()),
             Some(RecordError::Geometry(error)) => Err(error.into()),
             Some(RecordError::ImageFilter(reason)) => {
-                Err(crate::error::EngineError::UnsupportedImageFilter { reason })
+                Err(crate::error::Error::UnsupportedImageFilter { reason })
             }
             Some(RecordError::Backdrop(reason)) => {
-                Err(crate::error::EngineError::UnsupportedBackdropFilter { reason })
+                Err(crate::error::Error::UnsupportedBackdropFilter { reason })
             }
             Some(RecordError::Limit {
                 resource,
                 requested,
                 limit,
-            }) => Err(crate::error::EngineError::PreparedResourceLimit {
+            }) => Err(crate::error::Error::PreparedResourceLimit {
                 resource,
                 requested,
                 limit,
@@ -1103,7 +658,7 @@ impl DrawSegment {
             }
         }
     }
-    pub(crate) fn try_clone_for_remap(&self) -> crate::error::EngineResult<Self> {
+    pub(crate) fn try_clone_for_remap(&self) -> crate::error::Result<Self> {
         self.recording_result()?;
         let cloned = self.clone();
         cloned.recording_result()?;
@@ -1168,11 +723,11 @@ impl DrawSegment {
     pub(crate) fn push_tess_batch(
         &mut self,
         batch: TessellatedBatch,
-        chain: crate::record::clip_chain::ClipChain,
+        chain: &crate::record::clip_chain::ClipChain,
     ) {
         let batch_index = self.tess_batches.len();
         let adjacent = self.runs.last().is_some_and(|run| {
-            run.clip == chain
+            &run.clip == chain
                 && matches!(&run.kind, DrawRun::Tess(range) if range.end == batch_index)
         });
         let merged = adjacent
@@ -1190,7 +745,7 @@ impl DrawSegment {
             });
         if !merged {
             self.tess_batches.push(batch);
-            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), &chain);
+            self.record_run(DrawRun::Tess(batch_index..batch_index + 1), chain);
         }
     }
 
@@ -1221,7 +776,7 @@ impl DrawSegment {
         scissor: ScissorRect,
         count: u32,
     ) {
-        if regions.failed() {
+        if regions.has_failed() {
             return;
         }
         if let Some(last) = regions.last_mut()
@@ -1263,7 +818,7 @@ impl DrawSegment {
         count: u32,
         mesh: Option<std::ops::Range<u32>>,
     ) {
-        if runs.failed() {
+        if runs.has_failed() {
             return;
         }
         if mesh.is_none()
@@ -1363,7 +918,7 @@ impl Default for DrawSegment {
 ///
 /// The tessellated geometry is rendered at `sample_count=1` with no SDF
 /// anti-aliasing, so its edges are aliased. A shape large enough for the SSAA
-/// tile (`ssaa_eligible_for`) is routed there first, so only the shapes that
+/// tile (`is_ssaa_eligible`) is routed there first, so only the shapes that
 /// stay tessellated reach this op.
 #[derive(Clone)]
 pub(crate) struct AdvancedShapeOp {
@@ -1449,7 +1004,7 @@ pub(crate) struct SsaaPathOp {
 impl SsaaPathOp {
     /// Materialize a `DrawSegment` for GPU replay, propagating any recording
     /// budget exhaustion on the shared frame budget.
-    pub(crate) fn try_to_segment(&self) -> crate::error::EngineResult<DrawSegment> {
+    pub(crate) fn try_to_segment(&self) -> crate::error::Result<DrawSegment> {
         let mut seg = DrawSegment::with_budget(std::sync::Arc::clone(&self.budget));
         seg.vertices.extend_from_slice(&self.vertices);
         seg.indices.extend_from_slice(&self.indices);
@@ -1508,7 +1063,7 @@ pub(crate) enum DrawItem {
 }
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
-// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `WgpuPainter::recycled_segments`
+// `DrawItem` compact (<= 448 B instead of ~2.8 KB) while `FramePainter::recycled_segments`
 // reuses `Box<DrawSegment>` across frames with zero warm-frame allocations.
 const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 
@@ -1540,7 +1095,7 @@ pub(crate) struct BackdropOp {
     /// Grouped filters read one backdrop snapshot per item list and pass.
     pub(crate) group: Option<flui_layer::BackdropGroupKey>,
     /// The pass of a partial frame the filter was recorded in
-    /// (`WgpuPainter::begin_region_pass`); `0` in a frame of one pass.
+    /// (`FramePainter::begin_region_pass`); `0` in a frame of one pass.
     pub(crate) region_pass: u32,
 }
 
@@ -1554,8 +1109,8 @@ impl Drop for BackdropOp {
 
 /// A pending opacity layer waiting to be rendered offscreen and composited.
 ///
-/// Created by [`crate::painter::WgpuPainter::restore_layer`] when opacity < 1.0.
-/// During [`crate::painter::WgpuPainter::render`], the contained segments are
+/// Created by [`crate::painter::FramePainter::restore_layer`] when opacity < 1.0.
+/// During [`crate::painter::FramePainter::render`], the contained segments are
 /// flushed to a pooled offscreen texture, then that texture is composited onto
 /// the main surface with the layer opacity applied as tint alpha.
 // Nested draw payloads are not debug-derived.

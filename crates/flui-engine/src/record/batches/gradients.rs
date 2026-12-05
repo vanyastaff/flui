@@ -553,7 +553,7 @@ impl DrawBatcher {
     /// * `blend`        — the paint's fixed-function blend mode (never advanced)
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/state are disjoint WgpuPainter fields; \
+        reason = "borrow-seam design: segment/state are disjoint FramePainter fields; \
                   the remaining args mirror the gradient's own parameters"
     )]
     pub(crate) fn draw_sweep_gradient_rect(

@@ -141,7 +141,7 @@ impl RectInstance {
 
     /// Get wgpu vertex buffer layout for instance data (80 bytes).
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,
@@ -153,7 +153,7 @@ impl RectInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RectInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -256,7 +256,7 @@ impl CircleInstance {
 
     /// Get wgpu vertex buffer layout for instance data (64 bytes).
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,
@@ -266,7 +266,7 @@ impl CircleInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<CircleInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -372,7 +372,7 @@ impl ArcInstance {
     /// new `transform_translate` field appended at the end of the struct;
     /// appending keeps all existing field offsets byte-identical.
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             // Center + radius [0, 0, radius, _] (location 2)
             2 => Float32x4,
@@ -387,7 +387,7 @@ impl ArcInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ArcInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -583,7 +583,7 @@ impl TextureInstance {
 
     /// Get wgpu vertex buffer layout for instance data
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             // Device origin and x basis (location 2)
             2 => Float32x4,
@@ -608,7 +608,7 @@ impl TextureInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<TextureInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -705,7 +705,7 @@ impl GlyphInstance {
 
     /// Vertex buffer layout for instance data (80 bytes).
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,
@@ -716,7 +716,7 @@ impl GlyphInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<GlyphInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -815,7 +815,7 @@ pub(crate) use crate::record::effects::LinearGradientInstance;
 impl LinearGradientInstance {
     /// Get wgpu vertex buffer layout for instance data
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         // Adjacent geometry pairs share a vec4, and count/offset share a uvec2.
         // This preserves the existing Rust byte layout while keeping the full
         // unit-quad + instance input within 13 attributes (locations 0..12).
@@ -834,7 +834,7 @@ impl LinearGradientInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<LinearGradientInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -847,7 +847,7 @@ pub(crate) use crate::record::effects::RadialGradientInstance;
 impl RadialGradientInstance {
     /// Get wgpu vertex buffer layout for instance data
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         // Adjacent geometry pairs share a vec4, and count/offset share a uvec2.
         // This preserves the existing Rust byte layout while keeping the full
         // unit-quad + instance input within 13 attributes (quad0, instances2..13).
@@ -867,7 +867,7 @@ impl RadialGradientInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<RadialGradientInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -884,7 +884,7 @@ pub(crate) use crate::record::effects::SweepGradientInstance;
 impl SweepGradientInstance {
     /// Get wgpu vertex buffer layout for instance data
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         // Adjacent geometry pairs share a vec4, and count/offset share a uvec2.
         // This preserves the existing Rust byte layout while keeping the full
         // unit-quad + instance input within 13 attributes (locations 0..12).
@@ -903,7 +903,7 @@ impl SweepGradientInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<SweepGradientInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -920,7 +920,7 @@ pub(crate) use crate::record::effects::ShadowInstance;
 impl ShadowInstance {
     /// Get wgpu vertex buffer layout for instance data
     #[must_use]
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             // Shadow bounds (location 2)
             2 => Float32x4,
@@ -939,7 +939,7 @@ impl ShadowInstance {
         ];
 
         wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<ShadowInstance>() as wgpu::BufferAddress,
+            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Instance,
             attributes: ATTRIBUTES,
         }
@@ -957,7 +957,7 @@ pub(crate) struct CompactOpaqueRectInstance {
 }
 
 impl CompactOpaqueRectInstance {
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,
@@ -983,7 +983,7 @@ pub(crate) struct CompactRoundedRectInstance {
 }
 
 impl CompactRoundedRectInstance {
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,
@@ -1009,7 +1009,7 @@ pub(crate) struct CompactCircleInstance {
 }
 
 impl CompactCircleInstance {
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,
@@ -1033,7 +1033,7 @@ pub(crate) struct CompactGlyphInstance {
 }
 
 impl CompactGlyphInstance {
-    pub(crate) fn desc() -> wgpu::VertexBufferLayout<'static> {
+    pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
             2 => Float32x4,
             3 => Float32x4,

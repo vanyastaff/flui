@@ -1,0 +1,271 @@
+//! The executor's GPU-free seam (ADR-0305 §11).
+
+use flui_foundation::{FrameStamp, geometry::DeviceSize, memory::MemoryPressureLevel};
+use flui_layer::{DamageRegion, Scene, TextureUpdates};
+use flui_platform::DisplayColor;
+
+use super::{
+    DeviceRequestId, DeviceWaker, GpuFrameTime, SlotId,
+    command::{SlotConfig, SlotTarget},
+};
+use crate::{
+    FrameLatency, PendingSurface,
+    device::GpuDevice,
+    error::{Error, Result},
+    executor::{FontReset, PresentOutcome},
+};
+
+/// What the raster executor drives: the slots of one GPU context, or a
+/// testing stand-in that needs no GPU.
+///
+/// Every method names the slot it acts on. The executor calls them one at a
+/// time on its one mutator, so an implementation shares its caches between
+/// slots without a lock. It is not `Send`: only a threaded placement asks
+/// for that.
+pub trait RasterBackend {
+    /// Give `slot` its target, configured as `config` asks.
+    ///
+    /// # Errors
+    /// The target cannot be made (an over-limit size, a format the backend
+    /// does not render, a surface the adapter cannot present to); the slot is
+    /// refused.
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()>;
+
+    /// Give `slot` a target of `size`, a size of positive sides.
+    ///
+    /// # Errors
+    /// The target cannot be made at `size`; the slot keeps its target. The
+    /// executor retries a transient refusal on its next turn
+    /// ([`Recoverability::Recoverable`](crate::error::Recoverability::Recoverable)),
+    /// and holds any other until the owner sends another size.
+    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()>;
+
+    /// Drop the surface of window slot `slot`; its frames render nothing
+    /// until a [`restore`](Self::restore). Nothing for an offscreen slot.
+    fn release(&mut self, slot: SlotId);
+
+    /// Give window slot `slot` a new surface, configured at its size.
+    ///
+    /// # Errors
+    /// [`Error::InvalidTargetSize`]
+    /// when the slot's size is over the device's limit: the surface is kept,
+    /// unconfigured, until a resize fits. Any other error: the surface cannot
+    /// be used (the adapter cannot present to it, it cannot be configured),
+    /// and the slot stays released.
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()>;
+
+    /// Window slot `slot`'s display now reports `color`.
+    ///
+    /// # Errors
+    /// The surface offers no configuration for it; it keeps its old one.
+    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()>;
+
+    /// Window slot `slot`'s swapchain holds `latency` frames from now on.
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency);
+
+    /// Apply `updates` to `slot`'s external textures before its next frame:
+    /// keep each frame as its texture's newest image, uploaded when the
+    /// slot next draws, and release each retired texture. The textures are
+    /// the slot's own, since a presentation mints its texture ids alone, and
+    /// outlive a device rebuild; a detach drops them.
+    ///
+    /// # Errors
+    /// The first frame refused (an empty image, one past the device's
+    /// texture limit); the texture keeps its previous image, and every
+    /// other frame and retirement is still applied.
+    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()>;
+
+    /// Render `scene`, the frame `frame` stamps, into `slot`, repainting at
+    /// least `damage`. A window slot hands `frame` to its surface target with
+    /// the present
+    /// ([`SurfaceTarget::pre_present_notify`](flui_platform::SurfaceTarget::pre_present_notify)),
+    /// so the window's report of the frame shown names it.
+    ///
+    /// # Errors
+    /// The frame's render, submission or present error, which the executor
+    /// classifies into the frame's verdict.
+    fn render(
+        &mut self,
+        slot: SlotId,
+        frame: FrameStamp,
+        scene: &Scene,
+        damage: DamageRegion,
+    ) -> Result<PresentOutcome>;
+
+    /// Render `scene`, which the caller lends for this call alone, into
+    /// window slot `slot` in full, with the fonts it carries: the development
+    /// reload plugin's scene, drawn outside the slot's frames. `font_reset`
+    /// selects whether to drop fonts an earlier lent scene registered.
+    ///
+    /// # Errors
+    /// As [`render`](Self::render).
+    fn render_immediate(
+        &mut self,
+        slot: SlotId,
+        scene: &Scene,
+        font_reset: FontReset,
+    ) -> Result<PresentOutcome>;
+
+    /// Take `slot` down; a slot the backend does not hold is ignored.
+    fn detach(&mut self, slot: SlotId);
+
+    /// The newest image of each external texture `slot` keeps, shared rather
+    /// than copied: what the owner gives the slot it attaches for the same
+    /// presentation on the backend that replaces this one (the web, whose
+    /// owner replaces a lost context, ADR-0305 §8). Empty for a slot the
+    /// backend does not hold.
+    fn kept_textures(&self, slot: SlotId) -> TextureUpdates;
+
+    /// Give back memory the next frames can rebuild.
+    fn reclaim(&mut self, level: MemoryPressureLevel);
+
+    /// Whether the device is lost: every frame fails
+    /// [`Error::DeviceLost`] until a requested device is installed
+    /// ([`install_requested_device`](Self::install_requested_device)).
+    fn is_device_lost(&self) -> bool;
+
+    /// Start asking for a new device on the instance every surface was made
+    /// on, off the executor's thread, under `request_id` (ADR-0305 §8). The
+    /// executor calls it only while [`is_device_lost`](Self::is_device_lost)
+    /// answers `true`, paced by the context's backoff, and only while it
+    /// waits for no other request: a request under an earlier ID is
+    /// dropped. Once the answer can be installed, the backend calls
+    /// `waker`, from whichever thread answered.
+    ///
+    /// # Errors
+    /// No request could start (no adapter presents to the slots' surfaces,
+    /// the operating system refused the worker): the attempt failed.
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()>;
+
+    /// Install the device the request under `request_id` answered, keeping every
+    /// slot's target, and configure each slot on it again; `None` while the
+    /// request is still asking. An answer under another ID is dropped.
+    ///
+    /// Answers the slots the new device cannot serve, each with why: a window
+    /// whose surface was dropped or failed to configure, for which the owner
+    /// sends another in a
+    /// [`RasterCommand::Restore`](super::RasterCommand::Restore), or a slot over
+    /// the new device's size limit, which waits for a size that fits.
+    ///
+    /// # Errors
+    /// The request answered no device, or no request under `request_id` is held:
+    /// the device stays lost.
+    fn install_requested_device(
+        &mut self,
+        request_id: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>>;
+
+    /// Adopt `device`, which the owner's probe answered in an instance of
+    /// its own, in place of a device whose rebuilds were given up, and
+    /// configure each slot on it as
+    /// [`install_requested_device`](Self::install_requested_device) does
+    /// (ADR-0305 §8). Every window slot's surface was made on the
+    /// instance this replaces and is dropped: the owner sends each window
+    /// another, made with the probe's factory, in a
+    /// [`RasterCommand::Restore`](super::RasterCommand::Restore).
+    ///
+    /// Answers the slots the new device cannot serve otherwise, each with why.
+    fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)>;
+
+    /// Whether [`request_device`](Self::request_device) can be answered
+    /// where the executor runs. One that cannot (the web, whose device
+    /// request is a future the owner spawns) is given up at the first due
+    /// attempt instead of walking the backoff.
+    fn can_request_devices(&self) -> bool;
+
+    /// The oldest GPU time of `slot`'s frames that was read back and not
+    /// taken yet; `None` once none is left, or for a backend that times
+    /// nothing (ADR-0388). The executor takes them after each frame of the
+    /// slot and hands them to the owner.
+    fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime>;
+}
+
+/// A boxed backend is one, so a host that picks its backend at run time (a
+/// GPU context, or a testing stand-in) keeps one executor type.
+impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
+        (**self).attach(slot, target, config)
+    }
+
+    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
+        (**self).resize(slot, size)
+    }
+
+    fn release(&mut self, slot: SlotId) {
+        (**self).release(slot);
+    }
+
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
+        (**self).restore(slot, surface)
+    }
+
+    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
+        (**self).set_display_color(slot, color)
+    }
+
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+        (**self).set_frame_latency(slot, latency);
+    }
+
+    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
+        (**self).apply_textures(slot, updates)
+    }
+
+    fn render(
+        &mut self,
+        slot: SlotId,
+        frame: FrameStamp,
+        scene: &Scene,
+        damage: DamageRegion,
+    ) -> Result<PresentOutcome> {
+        (**self).render(slot, frame, scene, damage)
+    }
+
+    fn render_immediate(
+        &mut self,
+        slot: SlotId,
+        scene: &Scene,
+        font_reset: FontReset,
+    ) -> Result<PresentOutcome> {
+        (**self).render_immediate(slot, scene, font_reset)
+    }
+
+    fn detach(&mut self, slot: SlotId) {
+        (**self).detach(slot);
+    }
+
+    fn kept_textures(&self, slot: SlotId) -> TextureUpdates {
+        (**self).kept_textures(slot)
+    }
+
+    fn reclaim(&mut self, level: MemoryPressureLevel) {
+        (**self).reclaim(level);
+    }
+
+    fn is_device_lost(&self) -> bool {
+        (**self).is_device_lost()
+    }
+
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
+        (**self).request_device(request_id, waker)
+    }
+
+    fn install_requested_device(
+        &mut self,
+        request_id: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>> {
+        (**self).install_requested_device(request_id)
+    }
+
+    fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
+        (**self).adopt_device(device)
+    }
+
+    fn can_request_devices(&self) -> bool {
+        (**self).can_request_devices()
+    }
+
+    fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {
+        (**self).take_gpu_time(slot)
+    }
+}

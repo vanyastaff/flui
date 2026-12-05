@@ -1,4 +1,4 @@
-//! Device-scoped pipeline collection for `WgpuPainter`.
+//! Device-scoped pipeline collection for `FramePainter`.
 //!
 //! [`crate::pipelines::set::PipelineSet`] is the single owner of the named
 //! instanced and shadow `wgpu::RenderPipeline`s, plus the two on-demand caches
@@ -56,7 +56,7 @@ use crate::{
     filters::mode::ModePipeline,
     filters::morphology::MorphologyPipeline,
     filters::resample::ResamplePipeline,
-    pipelines::device::PipelineDevice,
+    pipelines::PipelineDevice,
     pipelines::effects::GradientPipelines,
     pipelines::variants::{PipelineVariants, blend_state_for},
     replay::ssaa::SsaaDownsamplePipeline,
@@ -78,7 +78,7 @@ pub(crate) fn gradient_stop_rows(stops_bytes: usize, max_rows: u32) -> Option<u3
         .filter(|rows| *rows <= max_rows)
 }
 
-/// Device-scoped collection of all `wgpu::RenderPipeline`s used by [`crate::painter::WgpuPainter`].
+/// Device-scoped collection of all `wgpu::RenderPipeline`s used by [`crate::painter::FramePainter`].
 ///
 /// Construction: [`PipelineSet::new`] is format-parametric so a single call
 /// serves both windowed and offscreen painter paths.
@@ -326,7 +326,7 @@ impl PipelineSet {
                     } else {
                         crate::shaders::TEXTURE_ISOLATION
                     },
-                    instance_layout: crate::record::instancing::TextureInstance::desc(),
+                    instance_layout: crate::record::instancing::TextureInstance::layout(),
                     blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
                     constants: &[("premultiplied_source", 1.0)],
                 },
@@ -430,7 +430,7 @@ impl PipelineSet {
                 shader_label: "Instanced Rect Unclipped Shader",
                 pipeline_label: "Instanced Rect Unclipped Pipeline",
                 shader_source: crate::shaders::RECT_INSTANCED_UNCLIPPED,
-                instance_layout: crate::record::instancing::RectInstance::desc(),
+                instance_layout: crate::record::instancing::RectInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -443,7 +443,7 @@ impl PipelineSet {
                 shader_label: "Instanced Rect Opaque Early-Z Shader",
                 pipeline_label: "Instanced Rect Opaque Early-Z Pipeline",
                 shader_source: crate::shaders::RECT_OPAQUE_Z,
-                instance_layout: crate::record::instancing::CompactOpaqueRectInstance::desc(),
+                instance_layout: crate::record::instancing::CompactOpaqueRectInstance::layout(),
                 blend: wgpu::BlendState::REPLACE,
                 constants: &[],
             },
@@ -463,7 +463,7 @@ impl PipelineSet {
                 shader_label: "Instanced Rounded Rect Early-Z Shader",
                 pipeline_label: "Instanced Rounded Rect Early-Z Pipeline",
                 shader_source: crate::shaders::RECT_ROUNDED_Z,
-                instance_layout: crate::record::instancing::CompactRoundedRectInstance::desc(),
+                instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -485,7 +485,7 @@ impl PipelineSet {
                 shader_label: "Instanced Circle Unclipped Shader",
                 pipeline_label: "Instanced Circle Unclipped Pipeline",
                 shader_source: crate::shaders::CIRCLE_INSTANCED_UNCLIPPED,
-                instance_layout: crate::record::instancing::CircleInstance::desc(),
+                instance_layout: crate::record::instancing::CircleInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -498,7 +498,7 @@ impl PipelineSet {
                 shader_label: "Instanced Circle Compact Early-Z Shader",
                 pipeline_label: "Instanced Circle Compact Early-Z Pipeline",
                 shader_source: crate::shaders::CIRCLE_COMPACT_Z,
-                instance_layout: crate::record::instancing::CompactCircleInstance::desc(),
+                instance_layout: crate::record::instancing::CompactCircleInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -559,7 +559,7 @@ impl PipelineSet {
                 shader_label: "Instanced Glyph Shader",
                 pipeline_label: "Instanced Glyph Pipeline",
                 shader_source: crate::shaders::GLYPH_INSTANCED,
-                instance_layout: crate::record::instancing::GlyphInstance::desc(),
+                instance_layout: crate::record::instancing::GlyphInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -572,7 +572,7 @@ impl PipelineSet {
                 shader_label: "Instanced Glyph Unclipped Shader",
                 pipeline_label: "Instanced Glyph Unclipped Pipeline",
                 shader_source: crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
-                instance_layout: crate::record::instancing::GlyphInstance::desc(),
+                instance_layout: crate::record::instancing::GlyphInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -585,7 +585,7 @@ impl PipelineSet {
                 shader_label: "Instanced Glyph Compact Early-Z Shader",
                 pipeline_label: "Instanced Glyph Compact Early-Z Pipeline",
                 shader_source: crate::shaders::GLYPH_COMPACT_Z,
-                instance_layout: crate::record::instancing::CompactGlyphInstance::desc(),
+                instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
             },
@@ -624,7 +624,7 @@ impl PipelineSet {
                 shader_label: "Linear Gradient Unclipped Early-Z Shader",
                 pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
                 shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
-                instance_layout: crate::record::effects::LinearGradientInstance::desc(),
+                instance_layout: crate::record::effects::LinearGradientInstance::layout(),
                 blend: crate::pipelines::variants::blend_state_for(
                     flui_painting::paint::BlendMode::SrcOver,
                 ),
@@ -828,7 +828,7 @@ impl PipelineSet {
                         shader_label: "Filtered decoded image",
                         pipeline_label: "Filtered decoded image",
                         shader_source: crate::shaders::TEXTURE_FILTERED,
-                        instance_layout: crate::record::instancing::TextureInstance::desc(),
+                        instance_layout: crate::record::instancing::TextureInstance::layout(),
                         blend: blend_state_for(mode),
                         constants: &[
                             ("premultiplied_source", 1.0),
@@ -1202,7 +1202,7 @@ fn create_instanced_rect_pipeline(
             shader_label: "Instanced Rect Shader",
             pipeline_label: "Instanced Rect Pipeline",
             shader_source: crate::shaders::RECT_INSTANCED,
-            instance_layout: crate::record::instancing::RectInstance::desc(),
+            instance_layout: crate::record::instancing::RectInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },
@@ -1222,7 +1222,7 @@ fn create_instanced_circle_pipeline(
             shader_label: "Instanced Circle Shader",
             pipeline_label: "Instanced Circle Pipeline",
             shader_source: crate::shaders::CIRCLE_INSTANCED,
-            instance_layout: crate::record::instancing::CircleInstance::desc(),
+            instance_layout: crate::record::instancing::CircleInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },
@@ -1242,7 +1242,7 @@ fn create_instanced_arc_pipeline(
             shader_label: "Instanced Arc Shader",
             pipeline_label: "Instanced Arc Pipeline",
             shader_source: crate::shaders::ARC_INSTANCED,
-            instance_layout: crate::record::instancing::ArcInstance::desc(),
+            instance_layout: crate::record::instancing::ArcInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },
@@ -1346,7 +1346,7 @@ fn create_instanced_texture_pipeline_for(
             shader_label,
             pipeline_label,
             shader_source: crate::shaders::TEXTURE_INSTANCED,
-            instance_layout: crate::record::instancing::TextureInstance::desc(),
+            instance_layout: crate::record::instancing::TextureInstance::layout(),
             blend: source.blend(),
             constants: source.constants(),
         },

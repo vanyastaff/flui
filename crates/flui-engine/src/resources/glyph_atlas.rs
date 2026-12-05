@@ -727,7 +727,7 @@ mod rasterizer_tests {
     use super::GlyphAtlas;
 
     fn atlas<R: GlyphRasterizer>(rasterizer: R) -> GlyphAtlas<R> {
-        let (device, queue) = crate::test_support::test_device_and_queue("Glyph Atlas Test");
+        let (device, queue) = crate::tests::support::test_device_and_queue("Glyph Atlas Test");
         atlas_on(device, queue, rasterizer)
     }
 
@@ -737,12 +737,12 @@ mod rasterizer_tests {
         rasterizer: R,
     ) -> GlyphAtlas<R> {
         let pipelines = crate::pipelines::set::PipelineSet::new(
-            crate::pipelines::device::PipelineDevice::uncached(&device),
+            crate::pipelines::PipelineDevice::uncached(&device),
             wgpu::TextureFormat::Rgba8Unorm,
         );
         GlyphAtlas::new(
-            Arc::clone(&device),
-            Arc::clone(&queue),
+            device,
+            queue,
             &pipelines.glyph_atlas_bind_group_layout,
             rasterizer,
         )

@@ -55,7 +55,7 @@ impl DrawBatcher {
                     state,
                     vertices,
                     &indices,
-                    variants::pipeline_key_from_paint(paint),
+                    PipelineKey::from_paint(paint),
                 );
             }
             Err(e) => {
@@ -285,7 +285,7 @@ impl DrawBatcher {
                         state,
                         vertices,
                         &indices,
-                        variants::pipeline_key_from_paint(paint),
+                        PipelineKey::from_paint(paint),
                     );
                 }
                 Err(e) => {
@@ -318,7 +318,7 @@ impl DrawBatcher {
         //
         // The AABB is computed lazily (only when style==Fill and the mode qualifies).
         let ssaa_blend: Option<BlendMode> = if paint.style == PaintStyle::Fill
-            && variants::ssaa_eligible_for(
+            && variants::is_ssaa_eligible(
                 paint.blend_mode,
                 path_aabb_area_device_px_sq(path, state),
             ) {
@@ -359,7 +359,7 @@ impl DrawBatcher {
                     state,
                     vertices,
                     cached_indices,
-                    variants::pipeline_key_from_paint(paint),
+                    PipelineKey::from_paint(paint),
                 );
             }
             return;
@@ -392,7 +392,7 @@ impl DrawBatcher {
                         state,
                         vertices,
                         &indices,
-                        variants::pipeline_key_from_paint(paint),
+                        PipelineKey::from_paint(paint),
                     );
                 }
             }
@@ -563,7 +563,7 @@ impl DrawBatcher {
     /// The per-vertex uv extraction IS implemented (the `tex_coords` slice is
     /// consumed at the per-vertex loop, copied into `Vertex::tex_coord`, and
     /// baked into the GPU vertex buffer).  What is NOT yet wired is the
-    /// **texture-binding pipeline path**: `pipeline_key_from_paint(paint)`
+    /// **texture-binding pipeline path**: `PipelineKey::from_paint(paint)`
     /// returns a solid-color pipeline today, so the uv values reach the vertex
     /// shader but the fragment shader has no texture to sample.  A textured
     /// pipeline-key variant is a follow-up audit item; until then `tex_coords`
@@ -573,7 +573,7 @@ impl DrawBatcher {
     /// consistent with the other record methods in this module.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state are disjoint WgpuPainter fields \
+        reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
                   passed as separate borrows; vertex geometry slices are all necessary"
     )]
     pub(crate) fn draw_vertices(
@@ -645,7 +645,7 @@ impl DrawBatcher {
         let pipeline_key = if paint.blend_mode == BlendMode::SrcOver {
             PipelineKey::alpha_blend()
         } else {
-            variants::pipeline_key_from_paint(paint)
+            PipelineKey::from_paint(paint)
         };
 
         // Add to tessellated geometry (bypassing tessellator since we already have

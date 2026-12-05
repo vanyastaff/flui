@@ -1,4 +1,4 @@
-//! Transform and clip state of `WgpuPainter`: `save` / `restore`, the
+//! Transform and clip state of `FramePainter`: `save` / `restore`, the
 //! transform operations (`translate`, `rotate`, `scale`, `transform`) and the
 //! rect, rrect, superellipse and path clips. Each operation validates its
 //! geometry before it reaches the state stack and records a typed error for a
@@ -7,17 +7,17 @@
 use flui_foundation::geometry::{Offset, RRect, Rect};
 use flui_painting::paint::Path;
 
-use super::WgpuPainter;
+use super::FramePainter;
 
 #[cfg_attr(
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `WgpuPainter` only under `testing`, for the benches"
+        reason = "the crate root re-exports `FramePainter` only under `testing`, for the benches"
     )
 )]
-impl WgpuPainter {
-    fn validate_current_transform(&mut self) {
+impl FramePainter {
+    fn validate_current_transform(&self) {
         if let Err(error) = crate::record::clip_geometry::ValidatedAffine::try_new(
             glam::DMat4::from_cols_array(&self.state.current_transform_matrix().m),
         ) {

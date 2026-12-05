@@ -104,7 +104,7 @@ impl SsaaDownsamplePipeline {
     /// `surface_format` so the tile is compatible with the premultiplied
     /// texture compositor.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         output_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -294,7 +294,7 @@ impl GpuReplay {
     /// dropped before the composite step; the 1× tile drops after the composite.
     pub(crate) fn render_ssaa_path(
         &mut self,
-        op: &mut SsaaPathOp,
+        op: &SsaaPathOp,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -306,7 +306,7 @@ impl GpuReplay {
         // Surface texture for advanced (dst-read) blend composite.
         // Pass `None` for view-only targets (advanced falls back to SrcOver).
         surface_texture: Option<&wgpu::Texture>,
-    ) -> crate::error::EngineResult<()> {
+    ) -> crate::error::Result<()> {
         let (vp_w, vp_h) = viewport_size;
 
         // ── Step 1: integer tile rect, covering ceil(right)−floor(left) ──────
@@ -406,7 +406,7 @@ impl GpuReplay {
                 pipelines,
                 resources,
                 encoder,
-                crate::frame::render_target::RenderTarget {
+                crate::frame::RenderTarget {
                     view: target_view,
                     texture: surface_texture,
                 },
@@ -442,7 +442,7 @@ impl GpuReplay {
             let work = (tile_w as usize)
                 .checked_mul(tile_h as usize)
                 .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
-                .ok_or(crate::error::EngineError::PreparedResourceOverflow)?;
+                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
             op.budget.admit_effect_work(work)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost {
                 gpu_bytes: 80 * downsample_count,
@@ -453,7 +453,7 @@ impl GpuReplay {
 
         let coverage_backdrop = if isolates_coverage {
             if surface_texture.is_none() {
-                return Err(crate::error::EngineError::CompositeBackdropUnavailable);
+                return Err(crate::error::Error::CompositeBackdropUnavailable);
             }
             crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
                 device,
@@ -475,7 +475,7 @@ impl GpuReplay {
                 crate::replay::portable_coverage::PreparedCoverageBackdrop::prepare(
                     device,
                     resources,
-                    crate::frame::render_target::RenderTarget {
+                    crate::frame::RenderTarget {
                         view: target_view,
                         texture: surface_texture,
                     },
@@ -619,7 +619,7 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
-            crate::frame::render_target::RenderTarget::sampleable(super_view, super_tex.texture()),
+            crate::frame::RenderTarget::sampleable(super_view, super_tex.texture()),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         self.attachment_origin = parent_origin;
@@ -709,7 +709,7 @@ impl GpuReplay {
                     pipelines,
                     resources,
                     encoder,
-                    crate::frame::render_target::RenderTarget::sampleable(
+                    crate::frame::RenderTarget::sampleable(
                         supersampled.view(),
                         supersampled.texture(),
                     ),
@@ -746,7 +746,7 @@ impl GpuReplay {
                 pipelines.portable_coverage(device),
                 device,
                 encoder,
-                crate::frame::render_target::RenderTarget {
+                crate::frame::RenderTarget {
                     view: target_view,
                     texture: surface_texture,
                 },
@@ -842,7 +842,7 @@ impl GpuReplay {
     ///
     /// Returns the 1× [`PooledTexture`]; the caller composites then drops it.
     fn downsample_ssaa_tile(
-        &mut self,
+        &self,
         source_tex: &PooledTexture,
         supersample_w: u32,
         supersample_h: u32,

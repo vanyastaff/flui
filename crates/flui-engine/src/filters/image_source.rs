@@ -77,7 +77,7 @@ impl ImageSourceFilter {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         resources: &mut crate::resources::GpuResources,
-    ) -> crate::error::EngineResult<wgpu::BindGroup> {
+    ) -> crate::error::Result<wgpu::BindGroup> {
         let limits = device.limits();
         let uniform_bytes =
             size_of::<generated::image_source_filter_layout::ImageSourceFilter>() as u64;
@@ -99,7 +99,7 @@ impl ImageSourceFilter {
             ),
         ] {
             if requested > limit {
-                return Err(crate::EngineError::PreparedResourceLimit {
+                return Err(crate::Error::PreparedResourceLimit {
                     resource,
                     requested: requested as usize,
                     limit: limit as usize,

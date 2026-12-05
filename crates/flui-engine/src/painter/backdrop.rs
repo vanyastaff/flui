@@ -4,12 +4,12 @@ use std::sync::Arc;
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::{BlendMode, ImageFilter, ImageSampling, ImageTransform};
 
-use super::WgpuPainter;
+use super::FramePainter;
 use crate::{
     device::domain::PreparedCost,
-    error::{EngineError, EngineResult, GeometryError},
+    error::{Error, GeometryError, Result},
     filters::resample::{ResampleFilter, mapped_bounds},
-    frame::render_target::RenderTarget,
+    frame::RenderTarget,
     pipelines::set::PipelineSet,
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
@@ -19,7 +19,7 @@ use crate::{
     resources::texture_pool::PooledTexture,
 };
 
-impl WgpuPainter {
+impl FramePainter {
     /// Record a backdrop read at this position, before recording its children.
     pub(crate) fn record_backdrop_filter(
         &mut self,
@@ -27,16 +27,14 @@ impl WgpuPainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         self.current_segment.recording_result()?;
         let result = self.record_backdrop_filter_impl(bounds, filter, blend, group);
         if let Err(error) = &result {
             let fault = match error {
-                EngineError::InvalidGeometry(error) => Some(RecordError::Geometry(error.clone())),
-                EngineError::UnsupportedBackdropFilter { reason } => {
-                    Some(RecordError::Backdrop(reason))
-                }
-                EngineError::PreparedResourceLimit {
+                Error::InvalidGeometry(error) => Some(RecordError::Geometry(error.clone())),
+                Error::UnsupportedBackdropFilter { reason } => Some(RecordError::Backdrop(reason)),
+                Error::PreparedResourceLimit {
                     resource,
                     requested,
                     limit,
@@ -60,7 +58,7 @@ impl WgpuPainter {
         filter: &ImageFilter,
         blend: BlendMode,
         group: Option<&flui_layer::BackdropGroupKey>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let matrix = self.current_transform_matrix().m;
         let affine = ValidatedAffine::try_new(glam::DMat4::from_cols_array(&matrix))?;
         let shape = ValidatedClip::rect(bounds)?;
@@ -74,7 +72,7 @@ impl WgpuPainter {
             self.surface_format,
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
         ) {
-            return Err(EngineError::UnsupportedBackdropFilter {
+            return Err(Error::UnsupportedBackdropFilter {
                 reason: "a backdrop filter requires encoded SDR RGBA8/BGRA8 Unorm",
             });
         }
@@ -85,7 +83,7 @@ impl WgpuPainter {
                 sampling,
             } => resample_effect(transform, *sampling, &matrix)?,
             _ => {
-                return Err(EngineError::UnsupportedBackdropFilter {
+                return Err(Error::UnsupportedBackdropFilter {
                     reason: "a backdrop filter is a Gaussian blur or a transform",
                 });
             }
@@ -117,7 +115,7 @@ impl WgpuPainter {
             self.current_segment
                 .budget
                 .release(std::mem::size_of::<BackdropOp>(), 1);
-            return Err(EngineError::PreparedResourceLimit {
+            return Err(Error::PreparedResourceLimit {
                 resource: "backdrop ordering allocation",
                 requested: usize::MAX,
                 limit: 128 * 1024 * 1024,
@@ -143,9 +141,9 @@ impl WgpuPainter {
 
 /// A Gaussian backdrop blur under the 4x4 column-major `matrix`, as device
 /// sigmas.
-fn blur_effect(sigma_x: f64, sigma_y: f64, matrix: &[f64; 16]) -> EngineResult<BackdropEffect> {
+fn blur_effect(sigma_x: f64, sigma_y: f64, matrix: &[f64; 16]) -> Result<BackdropEffect> {
     if !sigma_x.is_finite() || !sigma_y.is_finite() || sigma_x < 0.0 || sigma_y < 0.0 {
-        return Err(EngineError::UnsupportedBackdropFilter {
+        return Err(Error::UnsupportedBackdropFilter {
             reason: "Gaussian sigma must be finite and nonnegative",
         });
     }
@@ -159,7 +157,7 @@ fn blur_effect(sigma_x: f64, sigma_y: f64, matrix: &[f64; 16]) -> EngineResult<B
     } else if axis_roundoff(matrix[0], matrix[1]) && axis_roundoff(matrix[5], matrix[4]) {
         [sigma_y * matrix[4].abs(), sigma_x * matrix[1].abs()]
     } else {
-        return Err(EngineError::UnsupportedBackdropFilter {
+        return Err(Error::UnsupportedBackdropFilter {
             reason: "Gaussian backdrop blur requires an axis-preserving transform",
         });
     };
@@ -186,10 +184,11 @@ fn resample_effect(
     transform: &ImageTransform,
     sampling: ImageSampling,
     matrix: &[f64; 16],
-) -> EngineResult<BackdropEffect> {
-    let filter = ResampleFilter::of(sampling).ok_or(EngineError::UnsupportedBackdropFilter {
-        reason: "a backdrop transform has no lowering for this sampling",
-    })?;
+) -> Result<BackdropEffect> {
+    let filter =
+        ResampleFilter::from_sampling(sampling).ok_or(Error::UnsupportedBackdropFilter {
+            reason: "a backdrop transform has no lowering for this sampling",
+        })?;
     let map = crate::filters::resample::device_map(transform, matrix)?;
     Ok(BackdropEffect::Resample { map, filter })
 }
@@ -206,7 +205,7 @@ impl GpuReplay {
     )]
     pub(crate) fn replay_backdrop(
         &mut self,
-        op: BackdropOp,
+        op: &BackdropOp,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -216,7 +215,7 @@ impl GpuReplay {
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         snapshots: &mut BackdropSnapshots,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let (root_x, root_y) = (
             self.attachment_origin.0 as f64,
             self.attachment_origin.1 as f64,
@@ -255,16 +254,14 @@ impl GpuReplay {
             };
             output = cropped;
         }
-        let backing = target
-            .texture
-            .ok_or(EngineError::CompositeBackdropUnavailable)?;
+        let backing = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
         if backing.dimension() != wgpu::TextureDimension::D2
             || backing.depth_or_array_layers() != 1
             || backing.sample_count() != 1
             || backing.format() != surface_format
             || !backing.usage().contains(wgpu::TextureUsages::COPY_SRC)
         {
-            return Err(EngineError::InvalidRenderTarget {
+            return Err(Error::InvalidRenderTarget {
                 reason: "backdrop requires a matching single-sample COPY_SRC attachment",
             });
         }
@@ -331,7 +328,7 @@ impl GpuReplay {
                     .checked_add(radius[1] as usize)
                     .and_then(|radii| radii.checked_mul(2))
                     .and_then(|taps| taps.checked_add(2))
-                    .ok_or(EngineError::PreparedResourceOverflow)?;
+                    .ok_or(Error::PreparedResourceOverflow)?;
                 (read, taps, [0_u32; 4])
             }
             BackdropEffect::Resample { map, filter } => {
@@ -401,18 +398,18 @@ impl GpuReplay {
             dimensions
                 .0
                 .checked_add(pad[0] + pad[2])
-                .ok_or(EngineError::PreparedResourceOverflow)?,
+                .ok_or(Error::PreparedResourceOverflow)?,
             dimensions
                 .1
                 .checked_add(pad[1] + pad[3])
-                .ok_or(EngineError::PreparedResourceOverflow)?,
+                .ok_or(Error::PreparedResourceOverflow)?,
         );
         // The halo can take a copy of a full-size attachment past the
         // device's texture limit.
         let limit = device.limits().max_texture_dimension_2d;
         let longest = texture_size.0.max(texture_size.1);
         if longest > limit {
-            return Err(EngineError::PreparedResourceLimit {
+            return Err(Error::PreparedResourceLimit {
                 resource: "backdrop copy dimension",
                 requested: longest as usize,
                 limit: limit as usize,
@@ -420,7 +417,7 @@ impl GpuReplay {
         }
         let pixels = (texture_size.0 as usize)
             .checked_mul(texture_size.1 as usize)
-            .ok_or(EngineError::PreparedResourceOverflow)?;
+            .ok_or(Error::PreparedResourceOverflow)?;
         // A resample draws into a texture over the whole pixels the output
         // touches, which a magnifier has far more of than texels it copies;
         // its taps run per pixel of that texture.
@@ -434,7 +431,7 @@ impl GpuReplay {
         if matches!(op.effect, BackdropEffect::Resample { .. }) {
             let longest = out_size.0.max(out_size.1);
             if longest > limit {
-                return Err(EngineError::PreparedResourceLimit {
+                return Err(Error::PreparedResourceLimit {
                     resource: "backdrop resample dimension",
                     requested: longest as usize,
                     limit: limit as usize,
@@ -443,7 +440,7 @@ impl GpuReplay {
         }
         let covered = (out_size.0 as usize)
             .checked_mul(out_size.1 as usize)
-            .ok_or(EngineError::PreparedResourceOverflow)?;
+            .ok_or(Error::PreparedResourceOverflow)?;
         let (sampled, textures) = match op.effect {
             // Source, H and V textures.
             BackdropEffect::Blur(_) => (pixels, pixels.checked_mul(3)),
@@ -453,12 +450,12 @@ impl GpuReplay {
         op.context.budget.admit_effect_work(
             sampled
                 .checked_mul(taps)
-                .ok_or(EngineError::PreparedResourceOverflow)?,
+                .ok_or(Error::PreparedResourceOverflow)?,
         )?;
         let bytes = textures
             .and_then(|texels| texels.checked_mul(4))
             .and_then(|bytes| bytes.checked_add(64))
-            .ok_or(EngineError::PreparedResourceOverflow)?;
+            .ok_or(Error::PreparedResourceOverflow)?;
         // Textures and views, the immutable uniforms, samplers, bindings and
         // the generated per-pass bind-group layouts.
         // Pool reuse is charged conservatively per operation; the legacy idle pool is excluded.
@@ -641,7 +638,7 @@ impl BackdropSnapshots {
         format: wgpu::TextureFormat,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<&wgpu::Texture> {
+    ) -> Result<&wgpu::Texture> {
         if let Some(index) = self
             .captured
             .iter()
@@ -653,7 +650,7 @@ impl BackdropSnapshots {
             .checked_mul(extent.1 as usize)
             .and_then(|pixels| pixels.checked_mul(4))
             .and_then(|bytes| bytes.checked_add(64))
-            .ok_or(EngineError::PreparedResourceOverflow)?;
+            .ok_or(Error::PreparedResourceOverflow)?;
         resources.reserve_prepared(PreparedCost {
             gpu_bytes: bytes,
             cpu_bytes: 0,

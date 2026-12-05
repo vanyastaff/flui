@@ -159,7 +159,7 @@ The crate is ~40k non-test lines. The densest files, and what each owns:
 | State | `record/state_stack.rs`, `layers/compositor.rs` | Transform/clip/opacity stacks; layer save-state |
 | GPU resources | `resources/{texture_pool,texture_cache,buffer_pool}.rs`, `record/path_cache.rs` | Pooling and caching |
 | Filters | `{blur,mode,gamma,color_matrix,morphology}/` | The offscreen filter passes, each with its own pipeline |
-| Raster boundary | `raster_executor/`, `raster.rs` | The command protocol between the app and the GPU |
+| Raster boundary | `executor.rs`, `executor/` | The command protocol between the app and the GPU |
 
 ## Getting help
 

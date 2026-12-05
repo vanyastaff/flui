@@ -132,7 +132,7 @@ impl UniformPool {
 
     /// Rewind the ring cursor and release any mid-frame retired buffers.
     ///
-    /// Call once per frame after the final submit (`WgpuPainter::end_frame_maintenance`).
+    /// Call once per frame after the final submit (`FramePainter::end_frame_maintenance`).
     pub(crate) fn reset_frame(&mut self) {
         self.ring_cursor = 0;
         self.retired_rings.clear();

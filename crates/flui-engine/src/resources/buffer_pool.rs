@@ -16,14 +16,14 @@
 //! [`BufferPool::evict_over_budget`] drops least-recently-used **free** buffers
 //! once total capacity exceeds a byte budget, so a transient spike (one huge
 //! frame) does not pin VRAM forever. Call it once per frame at the end-of-frame
-//! seam (`WgpuPainter::end_frame_maintenance`), after the final submit: every
+//! seam (`FramePainter::end_frame_maintenance`), after the final submit: every
 //! buffer is then free, and dropping a `wgpu::Buffer` only schedules the GPU
 //! free once outstanding submissions finish (wgpu ref-counts the resource), so
 //! eviction never frees memory the in-flight frame still reads.
 //!
 //! # Reset vs eviction
 //!
-//! [`BufferPool::reset`] runs at `WgpuPainter::finish_frame`, after submission or
+//! [`BufferPool::reset`] runs at `FramePainter::finish_frame`, after submission or
 //! encoder discard. Every encoded flush in that frame keeps separate buffers,
 //! including multiple flushes recorded before one submission. Later frames reuse
 //! buffers through ordered queue writes. Eviction is the separate budget pass.
@@ -128,7 +128,7 @@ impl BufferPool {
     ///
     /// # Returns
     /// Reference to buffer (valid until next reset())
-    pub(crate) fn get_vertex_buffer(
+    pub(crate) fn acquire_vertex_buffer(
         &mut self,
         device: &Device,
         queue: &wgpu::Queue,
@@ -230,7 +230,7 @@ impl BufferPool {
     /// are three disjoint field borrows, and the second call's
     /// `&mut self.index_buffers` / `&mut self.allocations` / `&mut self.reuses`
     /// are three more. Nothing here needs raw pointers.
-    pub(crate) fn get_vertex_and_index_buffers(
+    pub(crate) fn acquire_vertex_and_index_buffers(
         &mut self,
         device: &Device,
         queue: &wgpu::Queue,

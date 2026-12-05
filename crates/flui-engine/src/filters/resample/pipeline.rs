@@ -38,7 +38,7 @@ pub(crate) struct ResamplePipeline {
 impl ResamplePipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();

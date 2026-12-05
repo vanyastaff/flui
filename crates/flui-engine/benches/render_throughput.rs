@@ -6,13 +6,13 @@
 //! fixed rect, gradient and text scene; ordered rect runs of 32 or 256 draws; draws over 1 or 16
 //! imported allocations), how long it takes to record warm geometry and the allocation sites of
 //! that path without a GPU, and what a partial-damage frame saves against a full repaint at
-//! 1920 × 1080 with 4, 16 and 64 layers, to compare a change to `WgpuPainter` before and after it.
+//! 1920 × 1080 with 4, 16 and 64 layers, to compare a change to `FramePainter` before and after it.
 //!
 //! Benchmark groups (the damage ones are documented on their functions):
 //!
 //! ## `render_throughput`
 //!
-//! End-to-end GPU frame benchmark via `WgpuPainter`:
+//! End-to-end GPU frame benchmark via `FramePainter`:
 //!   - 50 solid-colour rects (rect instance batching)
 //!   - 1 linear gradient with 4 stops (gradient-stop path)
 //!   - 1 text label (text cache key path)
@@ -36,8 +36,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use flui_engine::PathCache;
-use flui_engine::WgpuPainter;
+use flui_engine::testing::{FrameEncoder, FramePainter, PathCache, SurfaceBlitter};
 use flui_foundation::geometry::Offset;
 use flui_foundation::geometry::{Point, Rect};
 use flui_painting::paint::{Paint, Path};
@@ -122,7 +121,7 @@ static GRADIENT_COLORS: &[Color] = &[
 ///   - 1 text call (exercises text cache key path)
 ///
 /// All geometry fits inside an 800×600 viewport.
-fn build_frame(painter: &mut WgpuPainter, label: &std::sync::Arc<flui_painting::ShapedParagraph>) {
+fn build_frame(painter: &mut FramePainter, label: &std::sync::Arc<flui_painting::ShapedParagraph>) {
     // 50 solid rects — 10 columns × 5 rows across the viewport.
     // Colours vary per rect so the compiler cannot constant-fold the loop.
     for i in 0_u32..50 {
@@ -213,7 +212,7 @@ fn render_throughput(c: &mut Criterion) {
             .expect("benchmark text has valid shaping inputs")
             .to_shaped(None),
     );
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,
@@ -225,7 +224,7 @@ fn render_throughput(c: &mut Criterion) {
     {
         painter.begin_frame().expect("benchmark frame begins");
         build_frame(&mut painter, &label);
-        let mut enc = flui_engine::FrameEncoder::new(&device, Some("bench-warmup"));
+        let mut enc = FrameEncoder::new(&device, Some("bench-warmup"));
         painter
             .render_to_view(&view, &mut enc)
             .expect("warm frame encodes");
@@ -243,7 +242,7 @@ fn render_throughput(c: &mut Criterion) {
         b.iter(|| {
             painter.begin_frame().expect("benchmark frame begins");
             build_frame(&mut painter, &label);
-            let mut enc = flui_engine::FrameEncoder::new(&device, Some("bench-frame"));
+            let mut enc = FrameEncoder::new(&device, Some("bench-frame"));
             painter
                 .render_to_view(&view, &mut enc)
                 .expect("benchmark frame encodes");
@@ -329,8 +328,12 @@ fn warm_path_recording(c: &mut Criterion) {
     // Strokes use the normal tessellated path rather than allocating an SSAA
     // segment per draw. The benchmark measures the actual cache consumer.
     let paint = Paint::stroke(Color::RED, 2.0).with_anti_alias(false);
-    let mut painter =
-        WgpuPainter::with_shared_device(device, queue, wgpu::TextureFormat::Rgba8Unorm, (128, 128));
+    let mut painter = FramePainter::with_shared_device(
+        device,
+        queue,
+        wgpu::TextureFormat::Rgba8Unorm,
+        (128, 128),
+    );
     painter.begin_frame().expect("warm path frame begins");
     painter.draw_path(&path, &paint);
     painter.finish_frame();
@@ -390,7 +393,7 @@ fn damage_scissor(c: &mut Criterion) {
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,
@@ -400,7 +403,7 @@ fn damage_scissor(c: &mut Criterion) {
     // Translucent full-surface rects: the shape that makes fragment work, and
     // the one a scissor can actually cull. A UI's own layers are smaller, so
     // treat these as an upper bound on the saving per layer, not a forecast.
-    fn build(painter: &mut WgpuPainter, layers: u32, damage: Option<f32>, w: f32, h: f32) {
+    fn build(painter: &mut FramePainter, layers: u32, damage: Option<f32>, w: f32, h: f32) {
         painter.begin_frame().expect("benchmark frame begins");
         painter.save();
         if let Some(side) = damage {
@@ -437,7 +440,7 @@ fn damage_scissor(c: &mut Criterion) {
         for (_, damage) in VARIANTS {
             for _ in 0..2 {
                 build(&mut painter, layers, damage, width as f32, height as f32);
-                let mut enc = flui_engine::FrameEncoder::new(&device, Some("damage-warmup"));
+                let mut enc = FrameEncoder::new(&device, Some("damage-warmup"));
                 painter
                     .render_to_view(&view, &mut enc)
                     .expect("warm frame encodes");
@@ -451,7 +454,7 @@ fn damage_scissor(c: &mut Criterion) {
             group.bench_function(format!("{label}/{layers}"), |b| {
                 b.iter(|| {
                     build(&mut painter, layers, damage, width as f32, height as f32);
-                    let mut enc = flui_engine::FrameEncoder::new(&device, Some("damage-frame"));
+                    let mut enc = FrameEncoder::new(&device, Some("damage-frame"));
                     painter
                         .render_to_view(&view, &mut enc)
                         .expect("benchmark frame encodes");
@@ -523,16 +526,15 @@ fn damage_retained_target(c: &mut Criterion) {
         u64::from(width) * u64::from(height) * 4
     );
 
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,
         (width, height),
     );
-    let mut offscreen =
-        flui_engine::OffscreenRenderer::new(Arc::clone(&device), Arc::clone(&queue));
+    let mut offscreen = SurfaceBlitter::new(Arc::clone(&device), Arc::clone(&queue));
 
-    fn record(painter: &mut WgpuPainter, layers: u32, damage: Option<f64>, w: f64, h: f64) {
+    fn record(painter: &mut FramePainter, layers: u32, damage: Option<f64>, w: f64, h: f64) {
         painter.begin_frame().expect("benchmark frame begins");
         painter.save();
         if let Some(side) = damage {
@@ -550,11 +552,11 @@ fn damage_retained_target(c: &mut Criterion) {
         }
         painter.restore();
     }
-    let finish = |encoder: flui_engine::FrameEncoder| {
+    let finish = |encoder: FrameEncoder| {
         queue.submit([encoder.finish()]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     };
-    let encoder = |label: &str| flui_engine::FrameEncoder::new(&device, Some(label));
+    let encoder = |label: &str| FrameEncoder::new(&device, Some(label));
 
     let mut group = c.benchmark_group("damage_retained_target");
     for &layers in &[4_u32, 16, 64] {
@@ -805,7 +807,7 @@ fn ordered_primitives(c: &mut Criterion) {
         view_formats: &[],
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,
@@ -843,7 +845,7 @@ fn ordered_primitives(c: &mut Criterion) {
                     (rect, paint)
                 })
                 .collect();
-            let record = |painter: &mut WgpuPainter| {
+            let record = |painter: &mut FramePainter| {
                 for &(rect, paint) in &draws {
                     painter.draw_rect(black_box(rect), black_box(paint));
                 }
@@ -851,7 +853,7 @@ fn ordered_primitives(c: &mut Criterion) {
             // Warm each workload's pipeline and allocation state explicitly.
             painter.begin_frame().expect("benchmark frame begins");
             record(&mut painter);
-            let mut encoder = flui_engine::FrameEncoder::new(&device, None);
+            let mut encoder = FrameEncoder::new(&device, None);
             painter
                 .render_to_view(&view, &mut encoder)
                 .expect("warm ordered scene must encode");
@@ -872,7 +874,7 @@ fn ordered_primitives(c: &mut Criterion) {
                         // Drain every recording; begin/finish alone do not discard arenas.
                         // Encoding, submission, completion and maintenance are excluded
                         // from the returned CPU recording duration.
-                        let mut encoder = flui_engine::FrameEncoder::new(&device, None);
+                        let mut encoder = FrameEncoder::new(&device, None);
                         painter
                             .render_to_view(&view, &mut encoder)
                             .expect("record benchmark scene must drain");
@@ -891,7 +893,7 @@ fn ordered_primitives(c: &mut Criterion) {
                     b.iter(|| {
                         painter.begin_frame().expect("benchmark frame begins");
                         record(&mut painter);
-                        let mut encoder = flui_engine::FrameEncoder::new(&device, None);
+                        let mut encoder = FrameEncoder::new(&device, None);
                         painter
                             .render_to_view(&view, &mut encoder)
                             .expect("ordered benchmark scene must encode");
@@ -911,7 +913,7 @@ fn ordered_primitives(c: &mut Criterion) {
 /// CPU recording plus encoding for repeated imported allocations. Completion
 /// is drained outside measured time; this is not a GPU timestamp benchmark.
 fn external_bindings(c: &mut Criterion) {
-    use flui_engine::{
+    use flui_engine::testing::{
         ExternalAlpha, ExternalColorEncoding, ExternalSampling, ExternalTextureDescriptor,
     };
     use flui_painting::paint::{FilterQuality, TextureId};
@@ -941,7 +943,7 @@ fn external_bindings(c: &mut Criterion) {
         256,
     );
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,
@@ -976,7 +978,7 @@ fn external_bindings(c: &mut Criterion) {
                         let mut measured = std::time::Duration::ZERO;
                         for _ in 0..iterations {
                             painter.begin_frame().expect("benchmark frame");
-                            let mut encoder = flui_engine::FrameEncoder::new(&device, None);
+                            let mut encoder = FrameEncoder::new(&device, None);
                             let started = std::time::Instant::now();
                             for i in 0..count {
                                 painter.draw_texture(

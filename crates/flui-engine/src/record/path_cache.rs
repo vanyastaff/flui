@@ -55,6 +55,16 @@ pub struct PathCache<S = RandomState> {
     current_frame: u64,
 }
 
+impl<S> std::fmt::Debug for PathCache<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathCache")
+            .field("len", &self.entries.len())
+            .field("max_entries", &self.max_entries)
+            .field("current_frame", &self.current_frame)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What a tessellation depends on: a path, the paint parameters that shape
 /// its triangles, and the world-scale bucket its curves are flattened for.
 ///
@@ -71,6 +81,14 @@ pub struct TessellationKey<'a> {
     path: &'a Path,
     params: GeometryParams,
     hash: u64,
+}
+
+impl std::fmt::Debug for TessellationKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TessellationKey")
+            .field("hash", &self.hash)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The paint parameters a tessellation's triangles depend on, with the scale
@@ -256,7 +274,7 @@ impl<S: BuildHasher> PathCache<S> {
     ///
     /// Entries not accessed within the last `EVICTION_THRESHOLD` (120) frames are
     /// removed. Call this once per frame (typically at the start of
-    /// `WgpuPainter::render`).
+    /// `FramePainter::render`).
     #[cfg_attr(
         not(feature = "testing"),
         expect(

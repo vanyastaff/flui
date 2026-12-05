@@ -41,7 +41,7 @@ use crate::record::instancing::{
 use crate::record::vertex::Vertex;
 
 /// The whole device pixels of a chunk's translation, `floor(t)` on each axis.
-/// [`crate::record::cache::RasterKey::of`] admits translations below 2^23,
+/// [`crate::record::cache::RasterKey::from_transform`] admits translations below 2^23,
 /// so each axis fits an `f32` exactly and two of them differ by less than
 /// 2^24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,7 +52,7 @@ pub(crate) struct PixelOrigin {
 
 impl PixelOrigin {
     /// The origin of a translation already bounded below 2^23 pixels.
-    pub(crate) fn of_bounded(tx: f64, ty: f64) -> Self {
+    pub(crate) fn from_bounded(tx: f64, ty: f64) -> Self {
         debug_assert!(tx.abs() < 8_388_608.0 && ty.abs() < 8_388_608.0);
         Self {
             x: split_translation(tx).0 as i64,

@@ -277,15 +277,15 @@ fn close_until<V: SceneVisitor>(
 pub(crate) fn record_scene(
     scene: &SceneVersion,
     cull: Option<Rect<f64>>,
-    reads: crate::record::cache::CacheReads,
+    reads: crate::record::cache::CachePolicy,
     backend: &mut crate::layers::dispatcher::LayerDispatcher<'_>,
-) -> crate::EngineResult<crate::frame::protocol::RasterCounters> {
+) -> crate::Result<crate::frame::protocol::RasterCounters> {
     struct Recorder<'a, 'b> {
         backend: &'a mut crate::layers::dispatcher::LayerDispatcher<'b>,
-        error: Option<crate::EngineError>,
+        error: Option<crate::Error>,
         followers: Vec<EntryAddress>,
         counters: crate::frame::protocol::RasterCounters,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
     }
     impl Recorder<'_, '_> {
         fn enter_layer(&mut self, site: Site<'_>, layer: &Layer) -> Step {
@@ -385,12 +385,12 @@ pub(crate) fn record_scene(
                         ChunkStart::Record(entry) => {
                             self.counters.chunks_recorded =
                                 self.counters.chunks_recorded.saturating_add(1);
-                            crate::layers::dispatch::dispatch_commands(
+                            crate::layers::routing::dispatch_commands(
                                 chunk.commands(),
                                 self.backend,
                             );
                             if let Some(entry) = entry {
-                                self.backend.painter_mut().end_chunk(entry);
+                                self.backend.painter_mut().end_chunk(&entry);
                             }
                         }
                     }
@@ -654,7 +654,7 @@ mod tests {
             let mut content = BoundaryContent::builder();
             let mut ordinal = 0;
             let children: Vec<usize> = (1..count).filter(|&c| parents[c] == index).collect();
-            let mut pending = children.iter().copied().peekable();
+            let mut pending = children.iter().copied();
             for _ in 0..rng.below(10) {
                 match rng.below(4) {
                     0 => {

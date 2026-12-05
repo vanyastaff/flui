@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use flui_platform::FramePacing;
 
-use crate::error::{EngineError, EngineResult};
+use crate::error::{Error, Result};
 use crate::surface::target::WindowTarget;
 
 /// Ties a surface to the [`WindowTarget`] it was built from, for as long as
@@ -122,20 +122,20 @@ impl<S> SurfaceLease<S> {
 /// survives. Without probing here first, "the window owner says the native
 /// target is gone/suspended" and "the GPU driver refused for some unrelated
 /// reason" would collapse into one undifferentiated
-/// [`EngineError::SurfaceCreation`], and an owner could not tell a
+/// [`Error::SurfaceCreation`], and an owner could not tell a
 /// transient, wait-and-retry condition (a suspended Android surface) from
 /// one that needs the window's presentation torn down. Do not delete this
 /// without restoring that distinction some other way.
 ///
 /// `pub(crate)` because the surface factory's `checked_target` probes a
 /// target strictly before wgpu sees it, before a lease exists.
-pub(crate) fn probe_target(target: &Arc<dyn WindowTarget>) -> EngineResult<()> {
+pub(crate) fn probe_target(target: &Arc<dyn WindowTarget>) -> Result<()> {
     target
         .window_handle()
-        .map_err(EngineError::surface_target_unavailable)?;
+        .map_err(Error::surface_target_unavailable)?;
     target
         .display_handle()
-        .map_err(EngineError::surface_target_unavailable)?;
+        .map_err(Error::surface_target_unavailable)?;
     Ok(())
 }
 
@@ -168,7 +168,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::surface::fake_target::FakeTarget;
+    use crate::surface::target::FakeTarget;
 
     /// Where the recording fixtures below write the order in which they are
     /// dropped.

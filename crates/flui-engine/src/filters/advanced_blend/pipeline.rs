@@ -153,7 +153,7 @@ impl AdvancedBlendPipeline {
     /// error surfaces at this call site, which the synthetic-op GPU test
     /// exercises before any production caller exists.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
         mask_layout: &wgpu::BindGroupLayout,
     ) -> Self {

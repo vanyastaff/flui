@@ -13,7 +13,7 @@ use crate::device::domain::DeviceDomain;
 use flui_foundation::geometry::Rect;
 use std::sync::Arc;
 
-use crate::error::EngineResult;
+use crate::error::Result;
 use crate::frame::damage::{DamageTracker, FramePlan, plan_frame};
 use crate::frame::retained_target::RetainedTarget;
 
@@ -103,11 +103,11 @@ pub(crate) fn background_clear_value() -> wgpu::Color {
 /// may replay kept recordings; the cache settles under its budget once the
 /// walk is done.
 pub(crate) fn record_frame_content(
-    painter: &mut crate::painter::WgpuPainter,
+    painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
-    reads: crate::record::cache::CacheReads,
-) -> EngineResult<RasterCounters> {
+    reads: crate::record::cache::CachePolicy,
+) -> Result<RasterCounters> {
     let recorded = record_passes(painter, scene, partial, reads)?;
     painter.settle_recording_cache();
     Ok(recorded)
@@ -115,11 +115,11 @@ pub(crate) fn record_frame_content(
 
 /// [`record_frame_content`]'s walks.
 fn record_passes(
-    painter: &mut crate::painter::WgpuPainter,
+    painter: &mut crate::painter::FramePainter,
     scene: &flui_layer::Scene,
     partial: Option<&flui_layer::Region>,
-    reads: crate::record::cache::CacheReads,
-) -> EngineResult<RasterCounters> {
+    reads: crate::record::cache::CachePolicy,
+) -> Result<RasterCounters> {
     use crate::layers::dispatcher::LayerDispatcher;
 
     let Some(region) = partial else {
@@ -170,7 +170,7 @@ pub(crate) trait FrameSteps {
         &mut self,
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<()>;
+    ) -> Result<()>;
 
     /// Records and encodes the frame's content into `(view, texture)`;
     /// `retained` says the target is the retained texture rather than the
@@ -186,9 +186,9 @@ pub(crate) trait FrameSteps {
         texture: &wgpu::Texture,
         retained: bool,
         partial: Option<&flui_layer::Region>,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<RasterCounters>;
+    ) -> Result<RasterCounters>;
 
     /// Copies the whole retained texture onto the surface's view.
     fn blit(
@@ -197,14 +197,14 @@ pub(crate) trait FrameSteps {
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>>;
+    ) -> Result<Arc<crate::device::domain::PreparedPermit>>;
 
     /// Transfers all prepared ownership with the complete ordered frame.
     fn submit(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
         permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
-    ) -> EngineResult<()>;
+    ) -> Result<()>;
 
     /// How many kept recordings left the painter's cache since it was last
     /// asked and the bytes it holds, read once the frame is submitted.
@@ -249,6 +249,7 @@ impl FontSource {
 /// The texture a frame ends in: the surface's view and texture, and the
 /// working format and size its content renders in, which a retained frame's
 /// candidate takes.
+#[derive(Clone, Copy)]
 pub(crate) struct FrameTarget<'a> {
     pub(crate) view: &'a wgpu::TextureView,
     pub(crate) texture: &'a wgpu::Texture,
@@ -307,15 +308,15 @@ impl FrameProtocol {
 
     /// Selects a font namespace before damage planning or frame recording.
     /// The painter replaces its faces and atlas when it serves another
-    /// namespace ([`WgpuPainter::select_font_source`]); a change of the
+    /// namespace ([`FramePainter::select_font_source`]); a change of the
     /// namespace this presentation's last frame drew with, or a reset,
     /// also owes a full repaint, since the pixels left on screen came from a
     /// scene of another namespace or an earlier load.
     ///
-    /// [`WgpuPainter::select_font_source`]: crate::painter::WgpuPainter::select_font_source
+    /// [`FramePainter::select_font_source`]: crate::painter::FramePainter::select_font_source
     pub(crate) fn select_font_source(
         &mut self,
-        painter: &mut crate::painter::WgpuPainter,
+        painter: &mut crate::painter::FramePainter,
         source: FontSource,
         reset_fonts: bool,
     ) {
@@ -345,8 +346,8 @@ impl FrameProtocol {
     /// kept recordings.
     pub(crate) fn apply_damage(&mut self, damage: flui_layer::DamageRegion) {
         use flui_layer::DamageRegion;
-        self.damage_off |= crate::record::cache::CacheReads::for_damage(&damage)
-            == crate::record::cache::CacheReads::Off;
+        self.damage_off |= crate::record::cache::CachePolicy::for_damage(&damage)
+            == crate::record::cache::CachePolicy::Bypass;
         match damage {
             DamageRegion::Region(region) => self.damage.mark_region(&region),
             DamageRegion::Unchanged => {}
@@ -376,7 +377,7 @@ impl FrameProtocol {
     #[cfg(test)]
     pub(crate) fn plan_scene(
         &mut self,
-        painter: &mut crate::painter::WgpuPainter,
+        painter: &mut crate::painter::FramePainter,
         lineage: &mut crate::record::cache::DrawnLineages<()>,
         scene: &flui_layer::Scene,
         size: (u32, u32),
@@ -506,7 +507,7 @@ impl FrameProtocol {
             &mut crate::device::timer::FrameGpuTimer,
             flui_foundation::FrameEpoch,
         )>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         // A failure or unwind leaves damage owed and forces a deliberate full
         // retry; the previous committed allocation itself remains untouched.
         if matches!(plan, FramePlan::Skip) {
@@ -564,9 +565,9 @@ impl FrameProtocol {
             retained.is_some(),
             partial.as_ref(),
             if self.damage_off {
-                crate::record::cache::CacheReads::Off
+                crate::record::cache::CachePolicy::Bypass
             } else {
-                crate::record::cache::CacheReads::On
+                crate::record::cache::CachePolicy::Enabled
             },
             &mut encoder,
         )?;

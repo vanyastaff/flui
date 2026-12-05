@@ -77,10 +77,7 @@ impl ImageQuad {
         if !valid_affine(matrix) || !valid_rect(dst) {
             return None;
         }
-        let map = |x, y| {
-            let (x, y) = matrix.transform_point(x, y);
-            [x, y]
-        };
+        let map = |x, y| <[f64; 2]>::from(matrix.transform_point(x, y));
         let corners = [
             map(dst.left(), dst.top()),
             map(dst.right(), dst.top()),

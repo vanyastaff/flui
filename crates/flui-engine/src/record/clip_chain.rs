@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    error::{EngineError, EngineResult, GeometryError},
+    error::{Error, GeometryError, Result},
     record::budget::RecordingBudget,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::RecordError,
@@ -141,7 +141,7 @@ impl ClipChain {
 
     /// Conservative root-space output bound; Difference never shrinks it.
     /// None is unbounded. A disjoint or singular intersection is empty.
-    pub(crate) fn root_bounds(&self) -> EngineResult<Option<Rect<f64>>> {
+    pub(crate) fn root_bounds(&self) -> Result<Option<Rect<f64>>> {
         let mut result: Option<Rect<f64>> = None;
         let mut cursor = self.0.as_deref();
         while let Some(link) = cursor {
@@ -236,17 +236,17 @@ impl ClipChain {
     }
 
     /// Caller admits CPU peak before lowering and cumulative mask work before GPU allocation.
-    pub(crate) fn lower(&self) -> EngineResult<ClipTape> {
+    pub(crate) fn lower(&self) -> Result<ClipTape> {
         let mut nodes = Vec::new();
         let mut edges = Vec::new();
         nodes.try_reserve_exact(MAX_CLIP_DEPTH).map_err(|source| {
-            EngineError::PreparedResourceAllocation {
+            Error::PreparedResourceAllocation {
                 resource: "clip nodes",
                 source,
             }
         })?;
         edges.try_reserve_exact(MAX_CLIP_EDGES).map_err(|source| {
-            EngineError::PreparedResourceAllocation {
+            Error::PreparedResourceAllocation {
                 resource: "clip edges",
                 source,
             }
@@ -379,16 +379,16 @@ fn flatten_path(
     path: &flui_painting::paint::Path,
     affine: ValidatedAffine,
     edges: &mut Vec<MaskEdge>,
-) -> EngineResult<()> {
+) -> Result<()> {
     // Conversion emits at most Begin+End per command, then one final End.
     let capacity = path.commands().len() * 2 + 1;
     let mut events = Vec::new();
-    events.try_reserve_exact(capacity).map_err(|source| {
-        EngineError::PreparedResourceAllocation {
+    events
+        .try_reserve_exact(capacity)
+        .map_err(|source| Error::PreparedResourceAllocation {
             resource: "clip path events",
             source,
-        }
-    })?;
+        })?;
     let mut contour = None;
     for command in path.commands() {
         match command {
@@ -479,7 +479,7 @@ fn flatten_path(
         };
         if let Some((from, to)) = edge {
             if edges.len() == MAX_CLIP_EDGES {
-                return Err(EngineError::PreparedResourceLimit {
+                return Err(Error::PreparedResourceLimit {
                     resource: "clip flattened edges",
                     requested: MAX_CLIP_EDGES + 1,
                     limit: MAX_CLIP_EDGES,

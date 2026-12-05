@@ -64,6 +64,7 @@ pub struct FrameEncoder {
 )]
 impl FrameEncoder {
     /// A new encoder on `device`, with nothing tallied.
+    #[must_use]
     pub fn new(device: &wgpu::Device, label: Option<&str>) -> Self {
         Self {
             encoder: device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label }),
@@ -139,6 +140,7 @@ impl FrameEncoder {
     }
 
     /// Finishes the encoder.
+    #[must_use]
     pub fn finish(self) -> wgpu::CommandBuffer {
         self.encoder.finish()
     }

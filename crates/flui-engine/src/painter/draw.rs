@@ -1,4 +1,4 @@
-//! The drawing API of `WgpuPainter`: one `draw_*` method per primitive (rect,
+//! The drawing API of `FramePainter`: one `draw_*` method per primitive (rect,
 //! rrect, circle, oval, arc, line, path, paragraph, image, shadow, vertices,
 //! texture), each recording into the current segment through `DrawBatcher`.
 //!
@@ -14,10 +14,10 @@
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `WgpuPainter` only under `testing`, for the benches"
+        reason = "the crate root re-exports `FramePainter` only under `testing`, for the benches"
     )
 )]
-impl super::WgpuPainter {
+impl super::FramePainter {
     /// Draw a filled or stroked rectangle.
     ///
     /// The rectangle is batched into the current draw segment as a
@@ -33,7 +33,11 @@ impl super::WgpuPainter {
         paint: &flui_painting::paint::Paint,
     ) {
         #[cfg(debug_assertions)]
-        tracing::trace!("WgpuPainter::draw_rect: rect={:?}, paint={:?}", rect, paint);
+        tracing::trace!(
+            "FramePainter::draw_rect: rect={:?}, paint={:?}",
+            rect,
+            paint
+        );
 
         let opacity = self.compositor.current_opacity();
         self.batcher.draw_rect(
@@ -84,7 +88,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_circle: center={:?}, radius={}, paint={:?}",
+            "FramePainter::draw_circle: center={:?}, radius={}, paint={:?}",
             center,
             radius,
             paint
@@ -114,7 +118,11 @@ impl super::WgpuPainter {
         paint: &flui_painting::paint::Paint,
     ) {
         #[cfg(debug_assertions)]
-        tracing::trace!("WgpuPainter::draw_oval: rect={:?}, paint={:?}", rect, paint);
+        tracing::trace!(
+            "FramePainter::draw_oval: rect={:?}, paint={:?}",
+            rect,
+            paint
+        );
 
         let opacity = self.compositor.current_opacity();
         self.batcher.draw_oval(
@@ -145,7 +153,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_arc: rect={:?}, start={}, sweep={}, use_center={}, paint={:?}",
+            "FramePainter::draw_arc: rect={:?}, start={}, sweep={}, use_center={}, paint={:?}",
             rect,
             start_angle,
             sweep_angle,
@@ -181,7 +189,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_drrect: outer={:?}, inner={:?}, paint={:?}",
+            "FramePainter::draw_drrect: outer={:?}, inner={:?}, paint={:?}",
             outer,
             inner,
             paint
@@ -211,7 +219,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_line: p1={:?}, p2={:?}, paint={:?}",
+            "FramePainter::draw_line: p1={:?}, p2={:?}, paint={:?}",
             p1,
             p2,
             paint
@@ -243,7 +251,7 @@ impl super::WgpuPainter {
             lines = paragraph.line_count(),
             ?position,
             ?color,
-            "WgpuPainter::draw_paragraph"
+            "FramePainter::draw_paragraph"
         );
         let opacity = self.compositor.current_opacity();
         let cull = self.glyph_cull();
@@ -283,7 +291,7 @@ impl super::WgpuPainter {
             ?position,
             ?color,
             sigma = sigma.get(),
-            "WgpuPainter::draw_paragraph_shadow"
+            "FramePainter::draw_paragraph_shadow"
         );
         let blur = text_shadow_blur(sigma, self.state.max_scale());
         if let Some(spec) = blur.clone() {
@@ -541,7 +549,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_shadow: elevation={}, color={:?}",
+            "FramePainter::draw_shadow: elevation={}, color={:?}",
             elevation,
             color
         );
@@ -564,7 +572,7 @@ impl super::WgpuPainter {
     /// `tex_coords` slice is consumed at the per-vertex loop, copied into
     /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
     /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `pipeline_key_from_paint(paint)` returns a solid-color pipeline today,
+    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
     /// so the uv values reach the vertex shader but the fragment shader has no
     /// texture to sample.  A textured pipeline-key variant is tracked as
     /// follow-up work; until then `tex_coords` callers pre-populate the vertex
@@ -661,7 +669,7 @@ impl super::WgpuPainter {
                 .unwrap_or_else(|| self.resources.external_texture_registry())
                 .get(texture_id)
                 .map(|entry| entry.lease().clone())
-                .ok_or(ExternalTextureError::UnknownTexture {
+                .ok_or_else(|| ExternalTextureError::Unknown {
                     id: texture_id.get(),
                 })?;
             if !lease.is_for_domain(&self.domain) {
@@ -693,7 +701,7 @@ impl super::WgpuPainter {
                     return Err(ExternalTextureError::InvalidSourceRect);
                 }
             }
-            let effective = sampling.unwrap_or(lease.descriptor().sampling);
+            let effective = sampling.unwrap_or_else(|| lease.descriptor().sampling);
             Ok((lease, effective))
         })();
         match result {

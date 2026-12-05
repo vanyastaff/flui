@@ -13,7 +13,7 @@ use rustc_hash::FxHashMap;
 
 use flui_painting::paint::BlendMode;
 
-use crate::pipelines::device::PipelineDevice;
+use crate::pipelines::PipelineDevice;
 use crate::pipelines::set::{QuadPipelineSpec, create_unit_quad_pipeline};
 use crate::pipelines::variants::{CoverageShaderSources, select_coverage_blend};
 
@@ -86,9 +86,9 @@ impl GradientKind {
     /// This kind's per-instance vertex layout.
     fn instance_layout(self) -> wgpu::VertexBufferLayout<'static> {
         match self {
-            Self::Linear => crate::record::instancing::LinearGradientInstance::desc(),
-            Self::Radial => crate::record::instancing::RadialGradientInstance::desc(),
-            Self::Sweep => crate::record::instancing::SweepGradientInstance::desc(),
+            Self::Linear => crate::record::instancing::LinearGradientInstance::layout(),
+            Self::Radial => crate::record::instancing::RadialGradientInstance::layout(),
+            Self::Sweep => crate::record::instancing::SweepGradientInstance::layout(),
         }
     }
 
@@ -257,7 +257,7 @@ impl GradientPipelines {
         self.isolation_cache.insert(kind, pipeline);
     }
 
-    pub(crate) fn get_isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
+    pub(crate) fn isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
         self.isolation_cache
             .get(&kind)
             .expect("BUG: gradient isolation pipeline ensured before replay")
@@ -314,7 +314,7 @@ pub(crate) fn create_shadow_pipeline(
             shader_label: "Shadow Shader",
             pipeline_label: "Shadow Pipeline",
             shader_source: crate::shaders::SHADOW,
-            instance_layout: crate::record::instancing::ShadowInstance::desc(),
+            instance_layout: crate::record::instancing::ShadowInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },

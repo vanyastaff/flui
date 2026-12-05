@@ -13,7 +13,7 @@ fn triangle() -> [Point<f64>; 3] {
     ]
 }
 
-fn draw_mesh(painter: &mut WgpuPainter, colors: Option<&[Color]>, paint: &Paint, canvas: bool) {
+fn draw_mesh(painter: &mut FramePainter, colors: Option<&[Color]>, paint: &Paint, canvas: bool) {
     if canvas {
         let mut recording = Canvas::new();
         recording.draw_vertices(
@@ -25,15 +25,15 @@ fn draw_mesh(painter: &mut WgpuPainter, colors: Option<&[Color]>, paint: &Paint,
         );
         let list = recording.finish();
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-        crate::layers::dispatch::dispatch_commands(&list, &mut dispatcher);
+        crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     } else {
         painter.draw_vertices(&triangle(), colors, None, &INDICES, paint);
     }
 }
 
-fn render(draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
+fn render(draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "vertex color contract",
         SIZE,
@@ -41,7 +41,7 @@ fn render(draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -75,7 +75,7 @@ fn render(draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
         .submit_encoder(encoder)
         .expect("vertex submission admitted");
     painter.finish_frame();
-    crate::test_support::readback_bytes(&device, &queue, &target, SIZE, SIZE)
+    crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE)
 }
 
 fn expect_pixel(rgba: &[u8], x: u32, y: u32, expected: [u8; 4]) {
@@ -185,7 +185,7 @@ fn opaque_under_fractional_clip(supplied_colors: bool) {
         recording.restore();
         let list = recording.finish();
         let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-        crate::layers::dispatch::dispatch_commands(&list, &mut dispatcher);
+        crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
     });
     // The fragment center lies exactly on the clip edge: half coverage must
     // composite red over blue and keep the opaque destination's alpha.

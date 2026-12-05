@@ -1,7 +1,7 @@
 //! The application builder every platform starts a run from, and how starting
 //! fails.
 
-use flui_engine::BackendFailure;
+use flui_engine::device::BackendFailure;
 use flui_platform::capability::{Capability, CapabilityProvider, Plugin};
 use flui_platform::{Environment, OsRelease};
 use flui_view::View;
@@ -387,8 +387,8 @@ impl UnsupportedSystem {
 
     /// The refusal a renderer failure is, when no GPU backend gave a device.
     pub(crate) fn from_renderer(error: &(dyn std::error::Error + 'static)) -> Option<Self> {
-        if let flui_engine::EngineError::NoSupportedGpu { tried } =
-            error.downcast_ref::<flui_engine::EngineError>()?
+        if let flui_engine::Error::NoSupportedGpu { tried } =
+            error.downcast_ref::<flui_engine::Error>()?
         {
             Some(Self::NoSupportedGpu {
                 tried: tried.clone(),

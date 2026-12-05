@@ -1,4 +1,4 @@
-//! Layer operations of `WgpuPainter`: `save_layer` and `restore_layer` with
+//! Layer operations of `FramePainter`: `save_layer` and `restore_layer` with
 //! their opacity, colour-filter and image-filter variants, and the shader-mask
 //! pair (`begin_shader_mask`, `end_shader_mask`). A saved layer collects its
 //! children into a segment of its own and composites them when it is restored.
@@ -8,7 +8,7 @@ use smallvec::{SmallVec, smallvec};
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::Paint;
 
-use super::WgpuPainter;
+use super::FramePainter;
 use crate::layers::compositor::RestoreOutcome;
 use crate::record::command_ir::{
     DrawItem, DrawSegment, FilterOp, ImageFilterPass, ImageFilterSpec, LayerFilter,
@@ -111,10 +111,13 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     // are valid; nonfinite, unrepresentable or decreasing effective stops are not.
     let mut previous = f32::NEG_INFINITY;
     for index in 0..colors.len() {
-        let position = stops.as_ref().and_then(|values| values.get(index)).map_or(
-            index as f32 / colors.len().saturating_sub(1).max(1) as f32,
-            |value| *value as f32,
-        );
+        let position = stops
+            .as_ref()
+            .and_then(|values| values.get(index))
+            .map_or_else(
+                || index as f32 / colors.len().saturating_sub(1).max(1) as f32,
+                |value| *value as f32,
+            );
         if !position.is_finite() {
             return false;
         }
@@ -127,7 +130,7 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     true
 }
 
-impl WgpuPainter {
+impl FramePainter {
     // ===== Viewport Information =====
 
     /// Return the full viewport bounds as a device-pixel rect.
@@ -185,11 +188,11 @@ impl WgpuPainter {
     }
 
     /// Fail the frame for a layer filter that cannot be recorded.
-    pub(crate) fn reject_image_filter(&mut self, error: crate::record::command_ir::RecordError) {
+    pub(crate) fn reject_image_filter(&self, error: crate::record::command_ir::RecordError) {
         self.current_segment.budget.record_error(error);
     }
 
-    pub(crate) fn reject_image_filter_parameter(&mut self, error: crate::error::GeometryError) {
+    pub(crate) fn reject_image_filter_parameter(&self, error: crate::error::GeometryError) {
         self.current_segment
             .budget
             .record_error(crate::record::command_ir::RecordError::Geometry(error));
@@ -232,7 +235,7 @@ impl WgpuPainter {
                         desired = desired.intersect(&bounds).unwrap_or(Rect::ZERO);
                     }
                     Ok(None) => {}
-                    Err(crate::EngineError::InvalidGeometry(error)) => {
+                    Err(crate::Error::InvalidGeometry(error)) => {
                         return Err(RecordError::Geometry(error));
                     }
                     Err(_) => {
@@ -533,7 +536,7 @@ impl WgpuPainter {
     /// Children record only their local suffix; inherited coverage is applied
     /// once to the finished group, after its effects.
     pub(super) fn composite_clip(
-        &mut self,
+        &self,
         local_bounds: Option<Rect<f64>>,
         _blend: flui_painting::paint::BlendMode,
         _content_was_clipped: bool,
@@ -636,7 +639,7 @@ impl WgpuPainter {
         );
     }
 
-    pub(crate) fn recording_result(&self) -> crate::EngineResult<()> {
+    pub(crate) fn recording_result(&self) -> crate::Result<()> {
         self.current_segment.recording_result()
     }
 
@@ -644,10 +647,10 @@ impl WgpuPainter {
         &mut self,
         bounds: Rect<f64>,
         shader: &flui_painting::paint::Shader,
-    ) -> crate::EngineResult<bool> {
+    ) -> crate::Result<bool> {
         self.recording_result()?;
         if !supported_mask_shader(shader) {
-            return Err(crate::EngineError::UnsupportedMaskShader);
+            return Err(crate::Error::UnsupportedMaskShader);
         }
         if self.compositor.depth() >= 64 {
             self.current_segment.budget.record_error(
@@ -677,7 +680,7 @@ impl WgpuPainter {
         &mut self,
         shader: &flui_painting::paint::Shader,
         blend: flui_painting::paint::BlendMode,
-    ) -> crate::EngineResult<()> {
+    ) -> crate::Result<()> {
         use flui_painting::paint::Shader;
         let result = (|| {
             self.recording_result()?;
@@ -689,13 +692,11 @@ impl WgpuPainter {
             let inverse = crate::record::clip_geometry::ValidatedAffine::try_new(matrix.inverse())?;
             let viewport = self.filter_desired_output().map_err(|error| match error {
                 crate::record::command_ir::RecordError::Geometry(error) => {
-                    crate::EngineError::InvalidGeometry(error)
+                    crate::Error::InvalidGeometry(error)
                 }
-                _ => crate::EngineError::InvalidGeometry(
-                    crate::error::GeometryError::Unrepresentable {
-                        context: "shader mask working domain",
-                    },
-                ),
+                _ => crate::Error::InvalidGeometry(crate::error::GeometryError::Unrepresentable {
+                    context: "shader mask working domain",
+                }),
             })?;
             let source_bounds = inverse.map_bounds(viewport)?.ok_or(
                 crate::error::GeometryError::Unrepresentable {
@@ -709,7 +710,7 @@ impl WgpuPainter {
                 | Shader::SweepGradient { .. } => {
                     Paint::fill(flui_painting::styling::Color::WHITE).with_shader(shader.clone())
                 }
-                _ => return Err(crate::EngineError::UnsupportedMaskShader),
+                _ => return Err(crate::Error::UnsupportedMaskShader),
             }
             .with_anti_alias(false)
             .with_blend_mode(blend);
@@ -886,7 +887,7 @@ impl WgpuPainter {
             std::mem::replace(&mut self.current_segment, replacement)
         };
         tracing::trace!(
-            "WgpuPainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
+            "FramePainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
             layer_opacity,
             layer_tint_rgb,
@@ -1030,13 +1031,13 @@ impl WgpuPainter {
                         // composite may change, whatever its mode.
                         tracing::trace!(
                             bounds = ?composite_bounds,
-                            "WgpuPainter::restore_layer: empty region, layer dropped"
+                            "FramePainter::restore_layer: empty region, layer dropped"
                         );
                     }
                     None => {
                         // Plain opacity/tint/blend-mode composite — existing path.
                         tracing::trace!(
-                            "WgpuPainter::restore_layer: queued OpacityLayer \
+                            "FramePainter::restore_layer: queued OpacityLayer \
                              (opacity={:.3}, tint_rgb={:?}, blend={:?}, filters={:?}, bounds={:?})",
                             layer_opacity,
                             tint_rgb,
@@ -1112,7 +1113,7 @@ impl WgpuPainter {
         }
 
         tracing::trace!(
-            "WgpuPainter::restore_layer: restored opacity={:.3}",
+            "FramePainter::restore_layer: restored opacity={:.3}",
             self.compositor.current_opacity(),
         );
     }
