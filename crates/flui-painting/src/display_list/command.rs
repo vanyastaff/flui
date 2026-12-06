@@ -17,7 +17,7 @@ use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Re
 
 use super::payload::{
     self, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
-    SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
+    SpatialPlacement, SpriteAtlas, StoredPayload, TexturePlacement, VertexMesh,
 };
 use super::{BlurSigma, ShapedParagraph};
 use super::{ColorFilter, ImageRepeat};
@@ -450,6 +450,15 @@ pub enum DrawOp {
         paint: Option<Arc<Paint>>,
     },
 
+    /// Draw a `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective
+    /// card group (`CardScene3d`) into `dst`.
+    Spatial {
+        /// Logical destination viewport rectangle.
+        dst: Rect<f64>,
+        /// Stored 3D scene or 3D-projected 2D card group.
+        spatial: PayloadId<SpatialPlacement>,
+    },
+
     // === Layer Commands ===
     /// Save the current canvas state and create a new compositing
     /// layer.
@@ -501,6 +510,7 @@ impl DrawOp {
             Self::Texture { placement, .. } => Some(placement.index()),
             Self::Vertices { mesh, .. } => Some(mesh.index()),
             Self::Atlas { atlas, .. } => Some(atlas.index()),
+            Self::Spatial { spatial, .. } => Some(spatial.index()),
             Self::ImageFiltered { filter, .. } => Some(filter.index()),
             Self::DRRect { rrects, .. } => Some(rrects.index()),
             Self::ClipRect { .. }
@@ -545,6 +555,7 @@ impl DrawOp {
             }
             Self::Vertices { mesh, .. } => *mesh = PayloadId::at(map(mesh.index())),
             Self::Atlas { atlas, .. } => *atlas = PayloadId::at(map(atlas.index())),
+            Self::Spatial { spatial, .. } => *spatial = PayloadId::at(map(spatial.index())),
             Self::ImageFiltered { filter, .. } => *filter = PayloadId::at(map(filter.index())),
             Self::DRRect { rrects, .. } => *rrects = PayloadId::at(map(rrects.index())),
             Self::ClipRect { .. }

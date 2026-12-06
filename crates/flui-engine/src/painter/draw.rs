@@ -586,7 +586,7 @@ impl super::FramePainter {
         indices: &[u16],
         paint: &flui_painting::paint::Paint,
     ) {
-        crate::record::batches::DrawBatcher::draw_vertices(
+        self.batcher.draw_vertices(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
@@ -707,12 +707,11 @@ impl super::FramePainter {
         match result {
             Ok((lease, effective)) => crate::record::batches::DrawBatcher::draw_texture(
                 &mut self.current_segment,
+                &mut self.draw_order,
                 &self.state,
                 lease,
                 effective,
-                dst,
-                src,
-                opacity,
+                crate::record::batches::ExternalTexturePlacement { dst, src, opacity },
             ),
             Err(error) => self.current_segment.record_external_error(error),
         }
@@ -743,6 +742,7 @@ fn text_shadow_blur(
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: device,
         sigma_y: device,
+        tile_mode: flui_painting::paint::TileMode::Decal,
     };
     match spec.validate() {
         Ok(()) => Some(spec),

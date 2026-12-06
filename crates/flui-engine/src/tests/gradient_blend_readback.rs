@@ -506,14 +506,14 @@ fn ninth_gradient_stop_is_not_silently_clamped() {
 /// them from that row.
 ///
 /// The stops of a whole segment share one texture, 512 stops to a row. Two
-/// draws of `MAX_GRADIENT_STOPS` each fill the first row, so the third
-/// draw's stops start the second: a lookup that ignored the row would read
-/// the first draw's red there instead of blue.
+/// draws of 256 stops each fill the first row, so the third draw's stops start
+/// the second: a lookup that ignored the row would read the first draw's red
+/// there instead of blue.
 fn gradient_stops_past_the_first_texture_row_read_back() {
     let Some(renderer) = crate::tests::support::renderer_or_skip() else {
         return;
     };
-    let full = crate::record::batches::MAX_GRADIENT_STOPS;
+    let full = 256_usize;
     let column = |index: u32| Rect::from_xywh(f64::from(index * 20), 0.0, 20.0, f64::from(SIDE));
     let mut builder = SceneBuilder::new();
     let mut canvas = Canvas::new();

@@ -8,10 +8,11 @@
 //! face key, as the glyph caches read it, not by its bytes. Equal within one
 //! build of the program, not across builds.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::mem;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
+use rustc_hash::FxHasher;
 
 use super::command::DrawOp;
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
@@ -30,7 +31,7 @@ impl DisplayList {
     /// builds. A path that has not built its curves builds them here.
     #[must_use]
     pub fn fingerprint(&self) -> u64 {
-        let mut fp = Fingerprint(DefaultHasher::new());
+        let mut fp = Fingerprint(FxHasher::default());
         for command in self {
             fp.matrix(command.transform);
             fp.op(command.op);
@@ -47,7 +48,7 @@ impl DisplayList {
 }
 
 /// The hasher a fingerprint is taken with, and how each value feeds it.
-pub(crate) struct Fingerprint(DefaultHasher);
+pub(crate) struct Fingerprint(FxHasher);
 
 impl Fingerprint {
     pub(crate) fn f64(&mut self, value: f64) {
@@ -264,11 +265,16 @@ impl Fingerprint {
             }
             Shader::Solid { color } => self.color(*color),
             Shader::Image(ImageShader {
+                image,
                 tile_mode_x,
                 tile_mode_y,
                 transform,
                 filter_quality,
             }) => {
+                self.tag(image);
+                if let Some(image) = image {
+                    self.image(image);
+                }
                 self.tag(tile_mode_x);
                 self.tag(tile_mode_y);
                 self.tag(transform);
@@ -282,13 +288,36 @@ impl Fingerprint {
                     self.tag(filter_quality);
                 }
             }
+            Shader::InColorSpace {
+                shader,
+                color_space,
+            } => {
+                self.tag(color_space);
+                self.shader(shader);
+            }
+            Shader::Fragment(fragment) => {
+                self.bytes(fragment.program().wgsl_source().as_bytes());
+                self.len(fragment.program().uniform_bytes());
+                self.bytes(fragment.uniform_bytes());
+            }
         }
     }
 
     fn image(&mut self, image: &Image) {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
+        self.bool(image.wants_mipmaps());
         self.bytes(image.data());
+        self.tag(&image.ktx2());
+        if let Some(ktx2) = image.ktx2() {
+            ktx2.format().hash(&mut self.0);
+            self.len(ktx2.levels().len());
+            for level in ktx2.levels() {
+                self.0.write_u32(level.width());
+                self.0.write_u32(level.height());
+                self.bytes(level.bytes());
+            }
+        }
     }
 
     fn color_filter(&mut self, filter: &ColorFilter) {
@@ -407,6 +436,141 @@ impl Fingerprint {
                 self.tag(&atlas.blend_mode);
             }
             StoredPayload::ColorFilter(filter) => self.color_filter(filter),
+            StoredPayload::Spatial(spatial) => {
+                self.tag(spatial);
+                match spatial {
+                    super::payload::SpatialPlacement::Scene3d(scene) => {
+                        self.scene3d(scene);
+                    }
+                    super::payload::SpatialPlacement::CardScene3d(group) => {
+                        self.card_scene3d(group);
+                    }
+                }
+            }
+        }
+    }
+
+    fn camera_3d(&mut self, cam: &crate::scene3d::Camera3d) {
+        for v in cam.eye {
+            self.f64(v);
+        }
+        for v in cam.target {
+            self.f64(v);
+        }
+        for v in cam.up {
+            self.f64(v);
+        }
+        self.tag(&cam.projection);
+        match cam.projection {
+            crate::scene3d::Projection3d::Perspective {
+                fov_y_radians,
+                z_near,
+                z_far,
+            } => {
+                self.f64(fov_y_radians);
+                self.f64(z_near);
+                self.f64(z_far);
+            }
+            crate::scene3d::Projection3d::Orthographic {
+                half_height,
+                z_near,
+                z_far,
+            } => {
+                self.f64(half_height);
+                self.f64(z_near);
+                self.f64(z_far);
+            }
+        }
+    }
+
+    fn scene3d(&mut self, scene: &crate::scene3d::Scene3d) {
+        self.camera_3d(scene.camera());
+        self.0.write_u32(scene.msaa_samples());
+        self.color(scene.clear_color());
+        let env = scene.environment();
+        for v in env.sky_color {
+            self.f32(v);
+        }
+        for v in env.ground_color {
+            self.f32(v);
+        }
+        self.f32(env.intensity);
+        self.len(scene.lights().len());
+        for light in scene.lights() {
+            for v in light.direction {
+                self.f32(v);
+            }
+            for v in light.color {
+                self.f32(v);
+            }
+            self.f32(light.intensity);
+            self.bool(light.casts_shadows);
+        }
+        self.len(scene.instances().len());
+        for inst in scene.instances() {
+            self.0.write_u64(inst.mesh.content_hash());
+            self.matrix(&inst.transform);
+            let mat = &inst.material;
+            for v in mat.base_color {
+                self.f32(v);
+            }
+            self.f32(mat.metallic);
+            self.f32(mat.roughness);
+            for v in mat.emissive {
+                self.f32(v);
+            }
+            self.bool(mat.alpha_blend);
+            self.bool(mat.double_sided);
+            self.0.write_u32(mat.surface_size.0);
+            self.0.write_u32(mat.surface_size.1);
+            self.tag(&mat.base_color_texture);
+            match &mat.base_color_texture {
+                Some(crate::scene3d::SurfaceContent::Image(img)) => self.image(img),
+                Some(crate::scene3d::SurfaceContent::Picture { list, background }) => {
+                    self.0.write_u64(list.fingerprint());
+                    self.color(*background);
+                }
+                None => {}
+            }
+            self.tag(&mat.metallic_roughness_texture);
+            if let Some(img) = &mat.metallic_roughness_texture {
+                self.image(img);
+            }
+            self.tag(&mat.normal_texture);
+            if let Some(img) = &mat.normal_texture {
+                self.image(img);
+            }
+        }
+    }
+
+    fn card_scene3d(&mut self, group: &crate::scene3d::CardScene3d) {
+        self.tag(&group.explicit_camera());
+        if let Some(cam) = group.explicit_camera() {
+            self.camera_3d(cam);
+        }
+        self.f64(group.perspective_distance());
+        self.bool(group.uses_wboit());
+        self.len(group.cards().len());
+        for card in group.cards() {
+            self.f64(card.width);
+            self.f64(card.height);
+            self.matrix(&card.transform);
+            self.f32(card.opacity);
+            self.bool(card.double_sided);
+            self.tag(&card.content);
+            match &card.content {
+                crate::scene3d::SurfaceContent::Picture { list, background } => {
+                    self.0.write_u64(list.fingerprint());
+                    self.color(*background);
+                }
+                crate::scene3d::SurfaceContent::Image(img) => self.image(img),
+            }
+            self.tag(&card.custom_shader);
+            if let Some(shader) = &card.custom_shader {
+                self.bytes(shader.program().wgsl_source().as_bytes());
+                self.len(shader.program().uniform_bytes());
+                self.bytes(shader.uniform_bytes());
+            }
         }
     }
 
@@ -582,6 +746,9 @@ impl Fingerprint {
             } => {
                 self.image(image);
                 self.option_paint(paint.as_deref());
+            }
+            DrawOp::Spatial { dst, spatial: _ } => {
+                self.rect(dst);
             }
             DrawOp::SaveLayer { bounds, paint } => {
                 self.option_rect(bounds.as_ref());

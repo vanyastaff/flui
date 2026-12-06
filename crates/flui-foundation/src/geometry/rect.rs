@@ -11,7 +11,7 @@ use std::fmt;
 
 use super::{
     Offset, Point, Size, Vec2,
-    traits::{FloatUnit, NumericUnit, Unit},
+    traits::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// An axis-aligned rectangle.
@@ -42,14 +42,14 @@ use super::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(C)]
-pub struct Rect<T: Unit = f64> {
+pub struct Rect<T: CoordinateSpace = f64> {
     /// Minimum corner (top-left in screen coordinates).
     pub min: Point<T>,
     /// Maximum corner (bottom-right in screen coordinates).
     pub max: Point<T>,
 }
 
-impl<T: Unit> Default for Rect<T> {
+impl<T: CoordinateSpace> Default for Rect<T> {
     #[inline]
     fn default() -> Self {
         Self {
@@ -93,7 +93,7 @@ impl Rect<f64> {
 // Generic Constructors
 // ============================================================================
 
-impl<T: Unit> Rect<T> {
+impl<T: CoordinateSpace> Rect<T> {
     /// Creates a rectangle from min and max points.
     #[inline]
     #[must_use]
@@ -104,7 +104,7 @@ impl<T: Unit> Rect<T> {
     /// Applies a function to all coordinates of the rectangle.
     #[inline]
     #[must_use]
-    pub fn map<U: Unit>(&self, f: impl Fn(T) -> U + Copy) -> Rect<U>
+    pub fn map<U: CoordinateSpace>(&self, f: impl Fn(T) -> U + Copy) -> Rect<U>
     where
         T: Clone + fmt::Debug + Default + PartialEq,
     {
@@ -225,7 +225,7 @@ impl Rect<f64> {
 // Accessors (Generic)
 // ============================================================================
 
-impl<T: Unit> Rect<T> {
+impl<T: CoordinateSpace> Rect<T> {
     /// Returns the x-coordinate of the left edge.
     #[inline]
     #[must_use]
@@ -809,7 +809,7 @@ where
 // Conversions
 // ============================================================================
 
-impl<T: Unit> Rect<T>
+impl<T: CoordinateSpace> Rect<T>
 where
     T: Into<f64>,
 {
@@ -830,7 +830,7 @@ where
 // Display
 // ============================================================================
 
-impl<T: Unit + fmt::Display> Rect<T>
+impl<T: CoordinateSpace + fmt::Display> Rect<T>
 where
     T: std::ops::Sub<Output = T>,
 {

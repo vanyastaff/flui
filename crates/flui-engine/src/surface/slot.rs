@@ -234,6 +234,16 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
+    /// Drop retained intermediate targets while the window cannot be seen.
+    pub(crate) fn release_retained_targets(&mut self) {
+        self.frame.release_target();
+    }
+
+    /// Counters recorded by the last frame run on this slot.
+    pub(crate) fn counters(&self) -> crate::frame::protocol::RasterCounters {
+        self.frame.counters()
+    }
+
     /// The surface the slot holds; `None` while it is released.
     pub(crate) fn surface(&self) -> Option<&wgpu::Surface<'static>> {
         self.lease.surface()

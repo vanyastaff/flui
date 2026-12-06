@@ -301,8 +301,8 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut FramePainter
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
     let mut painter = FramePainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
         READBACK_FORMAT,
         (size, size),
     );

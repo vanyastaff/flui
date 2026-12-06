@@ -115,7 +115,8 @@ pub(crate) fn refusal(op: DrawOp) -> Refused {
         | DrawOp::Vertices { .. }
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
-        | DrawOp::Atlas { .. } => Refused::Omitted,
+        | DrawOp::Atlas { .. }
+        | DrawOp::Spatial { .. } => Refused::Omitted,
     }
 }
 
@@ -184,6 +185,7 @@ impl DrawOp {
             DrawOp::Color { .. } => true,
             DrawOp::Paint { paint } => paint_finite(paint),
             DrawOp::Atlas { paint, .. } => optional_paint(paint),
+            DrawOp::Spatial { dst, .. } => rect_finite(dst),
             DrawOp::SaveLayer { bounds, paint } => {
                 bounds.as_ref().is_none_or(rect_finite) && paint_finite(paint)
             }
@@ -248,6 +250,13 @@ fn shader_finite(shader: &Shader) -> bool {
         Shader::Image(ImageShader { transform, .. }) => transform
             .as_ref()
             .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite())),
+        Shader::InColorSpace { shader, .. } => shader_finite(shader),
+        Shader::Fragment(fragment) => fragment
+            .uniform_bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&bytes| f32::from_ne_bytes(bytes).is_finite()),
     }
 }
 
@@ -298,6 +307,10 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
             atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
         }
         StoredPayload::ColorFilter(filter) => color_filter_finite(filter),
+        StoredPayload::Spatial(spatial) => match spatial {
+            super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
+            super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),
+        },
     }
 }
 fn offset_finite(offset: &Offset<f64>) -> bool {

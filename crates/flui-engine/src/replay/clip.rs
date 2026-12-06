@@ -17,7 +17,6 @@ use crate::{
     resources::GpuResources,
 };
 use flui_foundation::geometry::Rect;
-use wgpu::util::DeviceExt;
 
 /// The attachment pixels, `left..right` by `top..bottom`, that the draws
 /// reading one clip mask can write: the bounding box of their scissors,
@@ -212,7 +211,7 @@ pub(crate) fn mask_crop(
 }
 
 impl GpuReplay {
-    pub(super) fn prepare_unclipped_binding(
+    pub(crate) fn prepare_unclipped_binding(
         &mut self,
         device: &wgpu::Device,
         pipelines: &PipelineSet,
@@ -224,14 +223,52 @@ impl GpuReplay {
         {
             return Ok(cached.binding.clone());
         }
-        let binding = self.create_target_binding(
-            device,
-            pipelines,
-            resources,
-            &self.dummy_mask_view,
-            (0, 0),
-            false,
-        )?;
+        resources.reserve_prepared(PreparedCost {
+            gpu_bytes: 32,
+            cpu_bytes: 32,
+            objects: 3,
+        })?;
+        let viewport = [
+            self.uniform_size.0 as f32,
+            self.uniform_size.1 as f32,
+            self.attachment_origin.0 as f32,
+            self.attachment_origin.1 as f32,
+        ];
+        let consumer = [0_i32; 4];
+        let viewport_buffer = {
+            use wgpu::util::DeviceExt as _;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Immutable clip viewport"),
+                contents: bytemuck::cast_slice(&viewport),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        };
+        let consumer_buffer = {
+            use wgpu::util::DeviceExt as _;
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Immutable clip consumer"),
+                contents: bytemuck::cast_slice(&consumer),
+                usage: wgpu::BufferUsages::UNIFORM,
+            })
+        };
+        let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Immutable target clip binding"),
+            layout: pipelines.viewport_bind_group_layout(),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: viewport_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.dummy_mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: consumer_buffer.as_entire_binding(),
+                },
+            ],
+        });
         self.unclipped_binding = Some(super::UnclippedBinding {
             size: self.uniform_size,
             origin: self.attachment_origin,
@@ -260,24 +297,20 @@ impl GpuReplay {
             self.attachment_origin.0 as f32,
             self.attachment_origin.1 as f32,
         ];
-        let viewport_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Immutable clip viewport"),
-            contents: bytemuck::cast_slice(&viewport),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let viewport_slice = resources
+            .uniform_pool_mut()
+            .alloc(bytemuck::cast_slice(&viewport));
         let consumer = [origin.0, origin.1, i32::from(enabled), 0];
-        let consumer_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Immutable clip consumer"),
-            contents: bytemuck::cast_slice(&consumer),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let consumer_slice = resources
+            .uniform_pool_mut()
+            .alloc(bytemuck::cast_slice(&consumer));
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Immutable target clip binding"),
             layout: pipelines.viewport_bind_group_layout(),
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: viewport_buffer.as_entire_binding(),
+                    resource: viewport_slice.as_binding_resource(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -285,7 +318,7 @@ impl GpuReplay {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: consumer_buffer.as_entire_binding(),
+                    resource: consumer_slice.as_binding_resource(),
                 },
             ],
         }))
@@ -310,14 +343,45 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<wgpu::BindGroup> {
+        self.prepare_clip_binding_with_mapping(
+            segment.attachment_to_root,
+            Some(&segment.budget),
+            clip,
+            scissor_covers_clip,
+            footprint,
+            attachment_size,
+            device,
+            pipelines,
+            resources,
+            encoder,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
+    )]
+    pub(crate) fn prepare_clip_binding_with_mapping(
+        &mut self,
+        attachment_to_root: [f64; 6],
+        budget: Option<&crate::record::budget::RecordingBudget>,
+        clip: &ClipChain,
+        scissor_covers_clip: bool,
+        footprint: Option<MaskFootprint>,
+        attachment_size: (u32, u32),
+        device: &wgpu::Device,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> Result<wgpu::BindGroup> {
         if clip.is_unclipped()
             || (scissor_covers_clip
-                && segment.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                && attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
                 && clip.integral_rect_scissor().is_some())
         {
             return self.prepare_unclipped_binding(device, pipelines, resources);
         }
-        let mut m = segment.attachment_to_root;
+        let mut m = attachment_to_root;
         let (x, y) = self.attachment_origin;
         m[4] += m[0] * x as f64 + m[2] * y as f64;
         m[5] += m[1] * x as f64 + m[3] * y as f64;
@@ -366,11 +430,11 @@ impl GpuReplay {
             cpu_bytes: scratch,
             objects: 3,
         })?;
-        let mut tape = clip.lower()?;
+        clip.lower_into(&mut self.clip_tape)?;
         if empty {
-            tape.nodes.clear();
-            tape.edges.clear();
-            tape.nodes.push(MaskNode {
+            self.clip_tape.nodes.clear();
+            self.clip_tape.edges.clear();
+            self.clip_tape.nodes.push(MaskNode {
                 bounds: [0.0; 4],
                 radii_x: [0.0; 4],
                 radii_y: [0.0; 4],
@@ -386,9 +450,8 @@ impl GpuReplay {
             extent_counts: [extent.0, extent.1, 0, 0],
             interior: [[0; 4]; 2],
         };
-        // The work of the mask the pipeline will resolve: the same tape and
-        // mapping, so the interior admitted here is the one it skips.
-        let (work, interior) = crate::replay::clip_mask::membership_work(&tape.nodes, &mapping)?;
+        let (work, interior) =
+            crate::replay::clip_mask::membership_work(&self.clip_tape.nodes, &mapping)?;
         // A mask whose every pixel lies in the interior reads full coverage
         // wherever the draws sample it, and the crop is every pixel they can
         // write: the clip already contains them, so they draw unclipped and no
@@ -421,27 +484,34 @@ impl GpuReplay {
             .or_default()
             .try_reserve(1)
             .map_err(reserve_failed)?;
-        segment.budget.admit_clip_work(work)?;
-        crate::replay::clip_mask::validate_device_limits(device)?;
-        if self.clip_mask_pipeline.is_none() {
-            resources.reserve_prepared(PreparedCost {
-                gpu_bytes: 0,
-                cpu_bytes: 0,
-                objects: 3,
-            })?;
+        if let Some(budget) = budget {
+            budget.admit_clip_work(work)?;
         }
-        let pipeline = self
-            .clip_mask_pipeline
-            .get_or_insert_with(|| ClipMaskPipeline::new(pipelines.pipeline_device(device)));
-        let mask = pipeline.prepare(
-            device,
-            resources,
-            encoder,
-            &tape.nodes,
-            &tape.edges,
-            mapping,
-            work,
-        )?;
+        crate::replay::clip_mask::validate_device_limits(device)?;
+        let mask = if let Some(pipeline) = pipelines.clip_mask() {
+            pipeline.prepare(
+                device,
+                resources,
+                encoder,
+                &self.clip_tape.nodes,
+                &self.clip_tape.edges,
+                mapping,
+                work,
+            )?
+        } else {
+            let fallback = self
+                .clip_mask_pipeline
+                .get_or_insert_with(|| ClipMaskPipeline::new(pipelines.pipeline_device(device)));
+            fallback.prepare(
+                device,
+                resources,
+                encoder,
+                &self.clip_tape.nodes,
+                &self.clip_tape.edges,
+                mapping,
+                work,
+            )?
+        };
         let binding = self.create_target_binding(
             device,
             pipelines,

@@ -157,12 +157,14 @@ mod error;
 pub mod executor;
 mod filters;
 mod frame;
+mod graph;
 mod layers;
 mod painter;
 mod pipelines;
 mod record;
 mod replay;
 mod resources;
+mod scene3d;
 mod shaders;
 pub mod surface;
 

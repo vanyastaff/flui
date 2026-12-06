@@ -11,6 +11,65 @@ pub use crate::resources::external_textures::{
     ExternalTextureEntry, ExternalTextureRegistry,
 };
 
+/// Warms a multi-pass `RenderGraph`, `TransientBindings`, and `TexturePool` over
+/// two frames, then invokes `measure` with a step closure that resets, builds,
+/// compiles, materializes, and releases the graph.
+///
+/// # Panics
+/// Panics if the fixed 3-pass acyclic benchmark DAG fails to compile.
+pub fn measure_warm_render_graph<R>(
+    device: &Arc<wgpu::Device>,
+    measure: impl FnOnce(&mut dyn FnMut()) -> R,
+) -> R {
+    use crate::graph::{PassKind, RenderGraph, TransientBindings, TransientTextureDesc};
+    use crate::resources::texture_pool::TexturePool;
+
+    let mut graph = RenderGraph::default();
+    let mut bindings = TransientBindings::default();
+    let mut pool = TexturePool::with_capacity(Arc::clone(device), 8);
+
+    let mut step = || {
+        graph.reset();
+        let target = graph.import_texture("target", true);
+        let ping = graph.create_transient(
+            "ping",
+            TransientTextureDesc {
+                width: 128,
+                height: 128,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                sample_count: 1,
+            },
+        );
+        let pong = graph.create_transient(
+            "pong",
+            TransientTextureDesc {
+                width: 64,
+                height: 64,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                sample_count: 1,
+            },
+        );
+        graph.add_pass("seed", PassKind::Filter, |b| {
+            b.write_color(ping, Some(wgpu::Color::BLACK));
+        });
+        graph.add_pass("downsample", PassKind::Filter, |b| {
+            b.read(ping).write_color(pong, Some(wgpu::Color::BLACK));
+        });
+        graph.add_pass("composite", PassKind::Composite, |b| {
+            b.read(pong).write_color(target, None);
+        });
+
+        let _ = graph.compile().expect("valid DAG");
+        let (textures, schedule) = graph.textures_and_schedule();
+        bindings.materialize(textures, schedule, &mut pool);
+        bindings.release();
+    };
+
+    step();
+    step();
+    measure(&mut step)
+}
+
 use std::{collections::VecDeque, sync::Arc, time::Duration};
 
 use parking_lot::Mutex;
@@ -425,7 +484,7 @@ impl ScriptedSlots {
                 SlotCall::Render(slot, damage) => Some((slot, damage)),
                 _ => None,
             })
-            .collect()
+            .collect::<Vec<_>>()
     }
 
     /// The stamps the frames rendered so far carried to the backend, in
@@ -500,7 +559,7 @@ impl RasterBackend for ScriptedSlots {
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         let applied = AppliedTextures {
             slot,
-            frames: updates.frames.iter().map(|(id, _)| *id).collect(),
+            frames: updates.frames.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             retired: updates.retired.clone(),
         };
         self.script.lock().textures.push(applied);
@@ -595,7 +654,7 @@ impl RasterBackend for ScriptedSlots {
                 .iter()
                 .filter(|(kept_slot, _, _)| *kept_slot == slot)
                 .map(|(_, id, image)| (*id, image.clone()))
-                .collect(),
+                .collect::<Vec<_>>(),
         )
     }
 

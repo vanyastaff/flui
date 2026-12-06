@@ -410,6 +410,8 @@ pub struct FrameOutcome {
     /// ([`RasterSender::take_failure`](super::RasterSender::take_failure)),
     /// unless an earlier panic the owner has not taken yet holds its place.
     pub panicked: bool,
+    /// Raster and GPU work counters when the frame rendered on a GPU backend.
+    pub counters: Option<crate::frame::protocol::RasterCounters>,
 }
 
 pub(crate) use flui_foundation::GpuFrameTime;

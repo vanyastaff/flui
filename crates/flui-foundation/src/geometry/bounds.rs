@@ -53,7 +53,7 @@ use std::{
 
 use super::{
     Corner, Edges, Point, Rect, Size,
-    traits::{NumericUnit, Unit},
+    traits::{CoordinateSpace, NumericUnit},
 };
 
 /// Axis-aligned bounding rectangle defined by origin and size.
@@ -61,14 +61,14 @@ use super::{
 /// Generic over unit type `T` for type-safe coordinate system handling.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Bounds<T: Unit = f64> {
+pub struct Bounds<T: CoordinateSpace = f64> {
     /// The origin point (top-left corner).
     pub origin: Point<T>,
     /// The size.
     pub size: Size<T>,
 }
 
-impl<T: Unit> Default for Bounds<T> {
+impl<T: CoordinateSpace> Default for Bounds<T> {
     fn default() -> Self {
         Self {
             origin: Point::new(T::zero(), T::zero()),
@@ -81,7 +81,7 @@ impl<T: Unit> Default for Bounds<T> {
 // Generic constructors
 // ============================================================================
 
-impl<T: Unit> Bounds<T> {
+impl<T: CoordinateSpace> Bounds<T> {
     /// Creates new bounds from an origin point and size.
     #[inline]
     #[must_use]
@@ -93,7 +93,7 @@ impl<T: Unit> Bounds<T> {
     /// component.
     #[inline]
     #[must_use]
-    pub fn map<U: Unit>(&self, f: impl Fn(T) -> U + Copy) -> Bounds<U>
+    pub fn map<U: CoordinateSpace>(&self, f: impl Fn(T) -> U + Copy) -> Bounds<U>
     where
         T: Clone + fmt::Debug + Default + PartialEq,
     {
@@ -136,7 +136,7 @@ impl<T: Unit> Bounds<T> {
 // Alternative constructors (with Sub trait bound)
 // ============================================================================
 
-impl<T: Unit> Bounds<T>
+impl<T: CoordinateSpace> Bounds<T>
 where
     T: Sub<Output = T>,
 {
@@ -170,7 +170,7 @@ where
     }
 }
 
-impl<T: Unit> Bounds<T>
+impl<T: CoordinateSpace> Bounds<T>
 where
     T: Add<T, Output = T> + Sub<T, Output = T> + Div<f64, Output = T>,
 {
@@ -189,7 +189,7 @@ where
 // Corner and edge accessors
 // ============================================================================
 
-impl<T: Unit> Bounds<T>
+impl<T: CoordinateSpace> Bounds<T>
 where
     T: Add<T, Output = T>,
 {
@@ -282,7 +282,7 @@ where
 // Spatial relationship queries
 // ============================================================================
 
-impl<T: Unit> Bounds<T>
+impl<T: CoordinateSpace> Bounds<T>
 where
     T: PartialOrd + Add<T, Output = T>,
 {
@@ -321,7 +321,7 @@ where
     }
 }
 
-impl<T: Unit> Bounds<T>
+impl<T: CoordinateSpace> Bounds<T>
 where
     T: PartialOrd + Add<T, Output = T> + Sub<Output = T>,
 {
@@ -421,7 +421,7 @@ where
 // Expansion and contraction
 // ============================================================================
 
-impl<T: Unit> Bounds<T>
+impl<T: CoordinateSpace> Bounds<T>
 where
     T: Add<T, Output = T> + Sub<T, Output = T>,
 {
@@ -491,7 +491,7 @@ where
 
 impl<T, Rhs> Mul<Rhs> for Bounds<T>
 where
-    T: Unit + Mul<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Mul<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
     Rhs: Copy,
 {
     type Output = Bounds<T>;
@@ -507,7 +507,7 @@ where
 
 impl<T, Rhs> Div<Rhs> for Bounds<T>
 where
-    T: Unit + Div<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Div<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
     Rhs: Copy,
 {
     type Output = Bounds<T>;
@@ -521,7 +521,7 @@ where
     }
 }
 
-impl<T: Unit> Add<Point<T>> for Bounds<T>
+impl<T: CoordinateSpace> Add<Point<T>> for Bounds<T>
 where
     T: Add<T, Output = T>,
 {
@@ -536,7 +536,7 @@ where
     }
 }
 
-impl<T: Unit> Sub<Point<T>> for Bounds<T>
+impl<T: CoordinateSpace> Sub<Point<T>> for Bounds<T>
 where
     T: Sub<T, Output = T>,
 {
@@ -584,7 +584,7 @@ where
     }
 }
 
-impl<T: Unit + NumericUnit> From<Bounds<T>> for Rect<T> {
+impl<T: CoordinateSpace + NumericUnit> From<Bounds<T>> for Rect<T> {
     #[inline]
     fn from(bounds: Bounds<T>) -> Self {
         Rect::from_origin_size(bounds.origin, bounds.size)
@@ -611,7 +611,7 @@ impl Bounds<f64> {
 // Trait Implementations
 // ============================================================================
 
-impl<T: Unit> super::traits::IsZero for Bounds<T>
+impl<T: CoordinateSpace> super::traits::IsZero for Bounds<T>
 where
     T: super::traits::IsZero,
 {
@@ -621,7 +621,7 @@ where
     }
 }
 
-impl<T: Unit> super::traits::ApproxEq for Bounds<T>
+impl<T: CoordinateSpace> super::traits::ApproxEq for Bounds<T>
 where
     T: super::traits::ApproxEq,
 {
@@ -637,7 +637,7 @@ where
 // Additional utility methods (generic)
 // ============================================================================
 
-impl<T: Unit> Bounds<T> {
+impl<T: CoordinateSpace> Bounds<T> {
     /// Returns `true` if the bounds have zero or negative area.
     #[inline]
     #[must_use]
@@ -654,7 +654,7 @@ impl<T: Unit> Bounds<T> {
     /// Casts the bounds to a different unit type.
     #[inline]
     #[must_use]
-    pub fn cast<U: Unit>(self) -> Bounds<U>
+    pub fn cast<U: CoordinateSpace>(self) -> Bounds<U>
     where
         T: Into<U>,
     {

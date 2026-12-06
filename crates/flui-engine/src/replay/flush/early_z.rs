@@ -172,9 +172,14 @@ impl super::GpuReplay {
                 _ => {}
             }
         }
-        // Compact 48-byte glyph shader assumes axis-aligned identity glyphs.
+        // Compact 48-byte glyph shader assumes axis-aligned unclipped glyphs
+        // and standard 4-texel MSDF distance range (`atlas[3] == 4.0` when `page == 3`).
         if !segment.glyph_batch.instances.iter().all(|g| {
-            g.transform == [1.0, 0.0, 0.0, 1.0] && g.origin[0] == 0.0 && g.origin[1] == 0.0
+            g.clip_id == 0
+                && g.transform == [1.0, 0.0, 0.0, 1.0]
+                && g.origin[0] == 0.0
+                && g.origin[1] == 0.0
+                && (g.atlas[2] != 3.0 || (g.atlas[3] - 4.0).abs() < 1e-4)
         }) {
             return Ok(false);
         }
@@ -299,9 +304,9 @@ impl super::GpuReplay {
         let rect_buffer = (!self.z_opaque_rects.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Opaque Rects",
                     bytemuck::cast_slice(&self.z_opaque_rects),
                 )
@@ -310,9 +315,9 @@ impl super::GpuReplay {
         let rounded_buffer = (!self.z_rounded_rects.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Rounded Rects",
                     bytemuck::cast_slice(&self.z_rounded_rects),
                 )
@@ -321,9 +326,9 @@ impl super::GpuReplay {
         let circle_buffer = (!self.z_circles.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Circles",
                     bytemuck::cast_slice(&self.z_circles),
                 )
@@ -332,9 +337,9 @@ impl super::GpuReplay {
         let glyph_buffer = (!self.z_glyphs.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Glyphs",
                     bytemuck::cast_slice(&self.z_glyphs),
                 )
@@ -343,9 +348,9 @@ impl super::GpuReplay {
         let linear_buffer = (!self.z_linear_gradients.is_empty()).then(|| {
             resources
                 .buffer_pool_mut()
-                .acquire_vertex_buffer(
+                .acquire_vertex_buffer_with_belt(
                     device,
-                    queue,
+                    encoder.untallied(),
                     "Early-Z Linear Gradients",
                     bytemuck::cast_slice(&self.z_linear_gradients),
                 )

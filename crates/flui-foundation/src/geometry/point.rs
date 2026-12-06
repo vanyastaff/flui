@@ -23,7 +23,7 @@ use std::{
 use super::{
     Offset, Vec2,
     error::GeometryError,
-    traits::{FloatUnit, NumericUnit, Unit},
+    traits::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// Absolute position in 2D space.
@@ -43,14 +43,14 @@ use super::{
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Point<T: Unit = f64> {
+pub struct Point<T: CoordinateSpace = f64> {
     /// The x coordinate (horizontal position).
     pub x: T,
     /// The y coordinate (vertical position).
     pub y: T,
 }
 
-impl<T: Unit> Default for Point<T> {
+impl<T: CoordinateSpace> Default for Point<T> {
     #[inline]
     fn default() -> Self {
         Self {
@@ -85,7 +85,7 @@ impl Point<f64> {
 // Basic Constructors (generic over Unit)
 // ============================================================================
 
-impl<T: Unit> Point<T> {
+impl<T: CoordinateSpace> Point<T> {
     /// Creates a point from x and y coordinates.
     #[inline]
     pub const fn new(x: T, y: T) -> Self {
@@ -205,7 +205,7 @@ where
 
 impl<T> Point<T>
 where
-    T: Unit + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Clone + fmt::Debug + Default + PartialEq,
 {
     /// Applies a transformation function to both coordinates.
     ///
@@ -224,7 +224,7 @@ where
     #[must_use]
     pub fn map<U>(self, f: impl Fn(T) -> U) -> Point<U>
     where
-        U: Unit,
+        U: CoordinateSpace,
     {
         Point {
             x: f(self.x),
@@ -378,7 +378,7 @@ where
 
 impl<T> Point<T>
 where
-    T: Unit + PartialOrd + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + PartialOrd + Clone + fmt::Debug + Default + PartialEq,
 {
     /// Returns a point with the minimum of each coordinate.
     #[inline]
@@ -640,7 +640,7 @@ where
 
 impl<T, Rhs> Mul<Rhs> for Point<T>
 where
-    T: Unit + Mul<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Mul<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
     Rhs: Clone,
 {
     type Output = Point<T>;
@@ -669,7 +669,7 @@ impl Mul<Point<f64>> for f64 {
 
 impl<T, Rhs> Div<Rhs> for Point<T>
 where
-    T: Unit + Div<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Div<Rhs, Output = T> + Clone + fmt::Debug + Default + PartialEq,
     Rhs: Clone,
 {
     type Output = Point<T>;
@@ -685,7 +685,7 @@ where
 
 impl<T, Rhs> MulAssign<Rhs> for Point<T>
 where
-    T: Unit + MulAssign<Rhs> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + MulAssign<Rhs> + Clone + fmt::Debug + Default + PartialEq,
     Rhs: Clone,
 {
     #[inline]
@@ -697,7 +697,7 @@ where
 
 impl<T, Rhs> DivAssign<Rhs> for Point<T>
 where
-    T: Unit + DivAssign<Rhs> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + DivAssign<Rhs> + Clone + fmt::Debug + Default + PartialEq,
     Rhs: Clone,
 {
     #[inline]
@@ -709,7 +709,7 @@ where
 
 impl<T> Neg for Point<T>
 where
-    T: Unit + Neg<Output = T> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Neg<Output = T> + Clone + fmt::Debug + Default + PartialEq,
 {
     type Output = Self;
 
@@ -833,7 +833,7 @@ where
 // Type Conversion Methods (generic)
 // ============================================================================
 
-impl<T: Unit> Point<T> {
+impl<T: CoordinateSpace> Point<T> {
     /// Converts point to different unit type.
     ///
     /// # Examples
@@ -849,7 +849,7 @@ impl<T: Unit> Point<T> {
     #[must_use]
     pub fn cast<U>(self) -> Point<U>
     where
-        U: Unit,
+        U: CoordinateSpace,
         T: Into<U>,
     {
         Point {
@@ -909,7 +909,7 @@ where
 // Instead, users should use .cast() or .into() on specific types.
 
 /// Converts from `Point<T>` to `(f64, f64)` for any T that converts to f64.
-impl<T: Unit> From<Point<T>> for (f64, f64)
+impl<T: CoordinateSpace> From<Point<T>> for (f64, f64)
 where
     T: Into<f64>,
 {
@@ -920,7 +920,7 @@ where
 }
 
 /// Converts from `Point<T>` to `[f64; 2]` for any T that converts to f64.
-impl<T: Unit> From<Point<T>> for [f64; 2]
+impl<T: CoordinateSpace> From<Point<T>> for [f64; 2]
 where
     T: Into<f64>,
 {
@@ -961,7 +961,7 @@ impl From<Vec2<f64>> for Point<f64> {
 
 impl<T> fmt::Display for Point<T>
 where
-    T: Unit + fmt::Display + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + fmt::Display + Clone + fmt::Debug + Default + PartialEq,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -993,7 +993,7 @@ pub const fn point(x: f64, y: f64) -> Point<f64> {
 
 impl<T> super::traits::Along for Point<T>
 where
-    T: Unit + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Clone + fmt::Debug + Default + PartialEq,
 {
     type Unit = T;
 
@@ -1022,7 +1022,7 @@ where
 // Half trait - Compute half value (generic)
 // ============================================================================
 
-impl<T: Unit> super::traits::Half for Point<T>
+impl<T: CoordinateSpace> super::traits::Half for Point<T>
 where
     T: super::traits::Half,
 {
@@ -1041,7 +1041,7 @@ where
 // IsZero trait - Zero check (generic)
 // ============================================================================
 
-impl<T: Unit> super::traits::IsZero for Point<T>
+impl<T: CoordinateSpace> super::traits::IsZero for Point<T>
 where
     T: super::traits::IsZero,
 {
@@ -1055,7 +1055,7 @@ where
 // Double trait - Compute double value (generic)
 // ============================================================================
 
-impl<T: Unit> super::traits::Double for Point<T>
+impl<T: CoordinateSpace> super::traits::Double for Point<T>
 where
     T: super::traits::Double,
 {
@@ -1100,7 +1100,7 @@ where
 // ApproxEq trait - Approximate equality (generic)
 // ============================================================================
 
-impl<T: Unit> super::traits::ApproxEq for Point<T>
+impl<T: CoordinateSpace> super::traits::ApproxEq for Point<T>
 where
     T: super::traits::ApproxEq,
 {
@@ -1114,7 +1114,7 @@ where
 // Sign trait - Sign operations (generic)
 // ============================================================================
 
-impl<T: Unit> super::traits::Sign for Point<T>
+impl<T: CoordinateSpace> super::traits::Sign for Point<T>
 where
     T: super::traits::Sign + Clone + std::fmt::Debug + Default + PartialEq,
 {
@@ -1182,7 +1182,7 @@ impl Point<f64> {
 
 impl<T> Point<T>
 where
-    T: Unit + Sub<T, Output = T> + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + Sub<T, Output = T> + Clone + fmt::Debug + Default + PartialEq,
 {
     /// Returns the position of this point relative to the given origin.
     ///

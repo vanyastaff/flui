@@ -359,7 +359,7 @@ pub(crate) struct ClipMaskPipeline {
     shader: wgpu::ShaderModule,
     // Rect-only, curves (with rectangles), general (including paths).
     // Bounded by geometry kind, never by tape contents or sample count.
-    pipelines: [Option<wgpu::RenderPipeline>; 3],
+    pipelines: [std::cell::OnceCell<wgpu::RenderPipeline>; 3],
     /// The driver's pipeline cache the three pipelines are created through.
     driver_cache: Option<wgpu::PipelineCache>,
 }
@@ -495,7 +495,7 @@ impl ClipMaskPipeline {
             layout,
             pipeline_layout,
             shader,
-            pipelines: [None, None, None],
+            pipelines: std::array::from_fn(|_| std::cell::OnceCell::new()),
             driver_cache: gpu.owned_cache(),
         }
     }
@@ -553,7 +553,7 @@ impl ClipMaskPipeline {
         reason = "the device, resources and encoder are independent borrows of the frame's GPU state; the mask graph arrives as separate slices"
     )]
     pub(crate) fn prepare(
-        &mut self,
+        &self,
         device: &wgpu::Device,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
@@ -726,13 +726,13 @@ impl ClipMaskPipeline {
         } else {
             MembershipKind::Rect
         };
-        if self.pipelines[kind as usize].is_none() {
+        if self.pipelines[kind as usize].get().is_none() {
             resources.reserve_prepared(PreparedCost {
                 gpu_bytes: 0,
                 cpu_bytes: 0,
                 objects: 1,
             })?;
-            self.pipelines[kind as usize] = Some(self.create_pipeline(device, kind));
+            let _ = self.pipelines[kind as usize].set(self.create_pipeline(device, kind));
         }
         let node_bytes = bytemuck::cast_slice(nodes);
         let edge_bytes = bytemuck::cast_slice(edges);
@@ -785,7 +785,7 @@ impl ClipMaskPipeline {
             });
             pass.set_pipeline(
                 self.pipelines[kind as usize]
-                    .as_ref()
+                    .get()
                     .expect("BUG: clip pipeline admitted"),
             );
             pass.set_bind_group(0, &binding, &[]);

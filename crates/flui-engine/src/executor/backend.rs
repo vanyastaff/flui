@@ -63,6 +63,12 @@ pub trait RasterBackend {
     /// Window slot `slot`'s swapchain holds `latency` frames from now on.
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency);
 
+    /// Window slot `slot`'s visibility changed; a hidden slot releases its
+    /// retained targets until shown again.
+    fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {
+        let _ = (slot, visibility);
+    }
+
     /// Apply `updates` to `slot`'s external textures before its next frame:
     /// keep each frame as its texture's newest image, uploaded when the
     /// slot next draws, and release each retired texture. The textures are
@@ -178,6 +184,15 @@ pub trait RasterBackend {
     /// nothing (ADR-0388). The executor takes them after each frame of the
     /// slot and hands them to the owner.
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime>;
+
+    /// Counters from the last rendered frame of `slot`, if the backend records them.
+    fn take_last_counters(
+        &mut self,
+        slot: SlotId,
+    ) -> Option<crate::frame::protocol::RasterCounters> {
+        let _ = slot;
+        None
+    }
 }
 
 /// A boxed backend is one, so a host that picks its backend at run time (a
@@ -205,6 +220,10 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         (**self).set_frame_latency(slot, latency);
+    }
+
+    fn set_visibility(&mut self, slot: SlotId, visibility: super::SlotVisibility) {
+        (**self).set_visibility(slot, visibility);
     }
 
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
@@ -267,5 +286,12 @@ impl<B: RasterBackend + ?Sized> RasterBackend for Box<B> {
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<GpuFrameTime> {
         (**self).take_gpu_time(slot)
+    }
+
+    fn take_last_counters(
+        &mut self,
+        slot: SlotId,
+    ) -> Option<crate::frame::protocol::RasterCounters> {
+        (**self).take_last_counters(slot)
     }
 }

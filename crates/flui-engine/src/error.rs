@@ -19,8 +19,8 @@
 //! wgpu shader and pipeline creation is **infallible at runtime** in this
 //! engine: a shader/pipeline that compiled once will keep compiling for the
 //! lifetime of the process, and validation failures surface through wgpu's
-//! `on_uncaptured_error` host-level handler (which logs and aborts) rather
-//! than a `Result` the engine propagates. There is therefore no typed
+//! `on_uncaptured_error` host-level handler (which logs via `tracing::error!`)
+//! rather than a `Result` the engine propagates. There is therefore no typed
 //! shader/pipeline error variant to wrap. The engine reads no files, so it has no
 //! I/O variant either; GPU-side init failures use
 //! [`Error::SurfaceCreation`] / [`Error::DeviceCreation`] /
@@ -177,6 +177,14 @@ pub enum Error {
     /// The mask shader has no admitted shader lowering.
     #[error("unsupported shader mask shader")]
     UnsupportedMaskShader,
+    /// A custom `FragmentProgram` failed `naga` WGSL parsing or validation.
+    #[error("invalid fragment shader `{label}`: {reason}")]
+    InvalidFragmentShader {
+        /// Program diagnostic label.
+        label: String,
+        /// `naga` parse or validation diagnostic.
+        reason: String,
+    },
     /// The backdrop operation cannot be represented by this device effect path.
     #[error("unsupported backdrop filter: {reason}")]
     UnsupportedBackdropFilter {
@@ -514,6 +522,7 @@ impl Error {
             | Self::ReadbackTimedOut { .. }
             | Self::SlotIdentityExhausted => Recoverability::Fatal,
             Self::UnsupportedMaskShader
+            | Self::InvalidFragmentShader { .. }
             | Self::UnsupportedBackdropFilter { .. }
             | Self::UnsupportedImageFilter { .. }
             | Self::UnsupportedCoverageBlend { .. }

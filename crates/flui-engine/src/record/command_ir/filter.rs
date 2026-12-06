@@ -168,7 +168,11 @@ pub(crate) enum ImageFilterSpec {
         sigma_x: f32,
         /// Gaussian sigma for the vertical sub-pass.
         sigma_y: f32,
+        /// Boundary addressing mode for samples past the source support.
+        tile_mode: flui_painting::paint::TileMode,
     },
+    /// 1D or 3D RGBA8 color lookup table filter.
+    Lut(flui_painting::paint::ColorLut),
     /// A pre-flattened ordered chain of [`ImageFilterPass`]es produced by
     /// `flatten_compose` for `ImageFilter::Compose`.
     ///
@@ -237,7 +241,11 @@ pub(crate) enum ImageFilterPass {
         sigma_x: f32,
         /// Gaussian sigma for the vertical sub-pass.
         sigma_y: f32,
+        /// Boundary addressing mode for samples past the source support.
+        tile_mode: flui_painting::paint::TileMode,
     },
+    /// 1D or 3D RGBA8 color lookup table pass.
+    Lut(flui_painting::paint::ColorLut),
     /// 5×4 row-major color matrix applied per-pixel on un-premultiplied color.
     ///
     /// Bounds-preserving: grows `FilterOp::output_support` by **0** pixels.
@@ -345,8 +353,29 @@ impl ImageFilterPass {
             Ok(extent.ceil() as u32)
         };
         match self {
-            Self::Blur { sigma_x, sigma_y } => {
-                Ok((validate(*sigma_x, true)?, validate(*sigma_y, true)?))
+            Self::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
+                let _ = validate(*sigma_x, true)?;
+                let _ = validate(*sigma_y, true)?;
+                let (rx, ry) = flui_painting::paint::ImageFilter::blur_renderer_reach(
+                    f64::from(*sigma_x),
+                    f64::from(*sigma_y),
+                    *tile_mode,
+                );
+                if rx >= f64::from(i32::MAX) || ry >= f64::from(i32::MAX) {
+                    return Err(GeometryError::Unrepresentable {
+                        context: "image filter sampling extent",
+                    });
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "validated non-negative finite reach below i32::MAX"
+                )]
+                Ok((rx as u32, ry as u32))
             }
             Self::Morph { radius, .. } => {
                 let radius = validate(*radius, false)?;
@@ -360,8 +389,8 @@ impl ImageFilterPass {
                 }
                 Ok((0, 0))
             }
-            // A resample has no kernel: it moves its support instead.
-            Self::Identity | Self::Resample { .. } => Ok((0, 0)),
+            // A resample or LUT has no spatial kernel.
+            Self::Identity | Self::Resample { .. } | Self::Lut(_) => Ok((0, 0)),
         }
     }
 
@@ -401,14 +430,20 @@ impl ImageFilterSpec {
     fn with_passes<R>(&self, f: impl FnOnce(&[ImageFilterPass]) -> R) -> R {
         match self {
             Self::Chain(passes) => f(passes),
-            Self::Blur { sigma_x, sigma_y } => f(&[ImageFilterPass::Blur {
+            Self::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => f(&[ImageFilterPass::Blur {
                 sigma_x: *sigma_x,
                 sigma_y: *sigma_y,
+                tile_mode: *tile_mode,
             }]),
             Self::Morph { radius, op } => f(&[ImageFilterPass::Morph {
                 radius: *radius,
                 op: *op,
             }]),
+            Self::Lut(lut) => f(&[ImageFilterPass::Lut(lut.clone())]),
         }
     }
 
@@ -438,12 +473,21 @@ impl ImageFilterSpec {
     /// Move the recorded chain into its replay operation without another allocation.
     pub(crate) fn into_passes(self) -> SmallVec<[ImageFilterPass; 4]> {
         match self {
-            Self::Blur { sigma_x, sigma_y } => {
-                smallvec::smallvec![ImageFilterPass::Blur { sigma_x, sigma_y }]
+            Self::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
+                smallvec::smallvec![ImageFilterPass::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode,
+                }]
             }
             Self::Morph { radius, op } => {
                 smallvec::smallvec![ImageFilterPass::Morph { radius, op }]
             }
+            Self::Lut(lut) => smallvec::smallvec![ImageFilterPass::Lut(lut)],
             Self::Chain(passes) => passes,
         }
     }

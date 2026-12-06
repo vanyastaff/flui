@@ -44,6 +44,18 @@ use crate::{
     resources::glyph_atlas::TextAtlas,
 };
 
+/// Disjoint per-frame GPU borrows passed through 2D and 3D replay stages
+/// without heap allocation.
+pub(crate) struct ReplayContext<'a> {
+    pub viewport_size: (u32, u32),
+    pub surface_format: wgpu::TextureFormat,
+    pub device: &'a Arc<wgpu::Device>,
+    pub queue: &'a Arc<wgpu::Queue>,
+    pub pipelines: &'a mut PipelineSet,
+    pub resources: &'a mut GpuResources,
+    pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
+}
+
 struct CapturedExternalBinding {
     // Strong identity prevents allocation-pointer ABA while the cache lives.
     _lease: crate::resources::external_textures::ExternalAllocationLease,
@@ -98,9 +110,8 @@ pub(super) struct GpuReplay {
     // Reused across frames when `(uniform_size, attachment_origin)` matches;
     // cache hits allocate zero GPU bytes and zero GPU objects.
     unclipped_binding: Option<UnclippedBinding>,
-    /// Lazily-created static bind group for segments with a clip mask but no
-    /// SDF clip entries (`clip_table[0] = GpuClipEntry::NONE`).
-    identity_clip_table_bind_group: Option<wgpu::BindGroup>,
+    /// Static bind group with all-unclipped `ClipTable` (`clip_table[0] = GpuClipEntry::NONE`).
+    pub(super) identity_clip_table_bind_group: wgpu::BindGroup,
     /// Reusable pool of gradient-stop textures + bind groups (one distinct slot
     /// per gradient-bearing segment within a frame, rewound at `finish_external_frame`).
     gradient_stop_pool: Vec<(u32, wgpu::Texture, wgpu::BindGroup)>,
@@ -119,6 +130,24 @@ pub(super) struct GpuReplay {
     // clip can hold masks over different crops; a request reuses any whose
     // crop contains its own.
     clip_bindings: rustc_hash::FxHashMap<ClipBindingKey, Vec<(clip::MaskCrop, wgpu::BindGroup)>>,
+    /// Reusable scratch tape for `ClipChain::lower_into`.
+    pub(super) clip_tape: crate::record::clip_chain::ClipTape,
+    /// Reusable scratch vector of per-run clip bind groups inside `flush_segment`.
+    pub(super) segment_clip_bindings: Vec<wgpu::BindGroup>,
+    /// Reusable scratch map of distinct `(ClipChain, scissor_covers_clip)` footprints inside `flush_segment`.
+    pub(super) segment_clip_uses: rustc_hash::FxHashMap<
+        (crate::record::clip_chain::ClipChain, bool),
+        flush::ordered::ClipUse,
+    >,
+    /// Last seen `TextureCache::bind_group_epoch()` for cached image bind groups.
+    pub(super) cached_image_bind_group_epoch: u64,
+    /// Cached shared atlas `wgpu::BindGroup`s per atlas page reused across steady frames.
+    pub(super) cached_atlas_bind_groups: Vec<Option<wgpu::BindGroup>>,
+    /// Cached standalone image `wgpu::BindGroup`s reused across steady frames.
+    pub(super) cached_standalone_bind_groups: rustc_hash::FxHashMap<
+        crate::resources::texture_cache::TextureKey,
+        flush::CachedImageBinding,
+    >,
     /// Pooled `R8Unorm` clip coverage textures kept alive until `finish_external_frame`
     /// so no subsequent clip mask in the same frame can overwrite them.
     frame_clip_masks: Vec<crate::resources::texture_pool::PooledTexture>,
@@ -152,7 +181,6 @@ pub(super) struct GpuReplay {
     /// cleared after each flush.  Accumulate with `.texture_batch.add(instance)`;
     /// submit with one of the `flush_texture_batch*` methods.
     pub(super) texture_batch: InstanceBatch<TextureInstance>,
-
     /// The glyph atlas' bind group for the submit in progress, taken at
     /// the top of [`Self::submit`] so every `flush_segment` — including
     /// the ones an offscreen or SSAA path reaches — samples the same pages.
@@ -279,11 +307,27 @@ impl GpuReplay {
             border_color: None,
         });
 
+        let identity_clip_entries = [crate::record::clip_table::GpuClipEntry::NONE;
+            crate::record::clip_table::MAX_SEGMENT_CLIPS];
+        let identity_clip_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("Identity Segment Clip Table Buffer"),
+            contents: bytemuck::cast_slice(&identity_clip_entries),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let identity_clip_table_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("Identity Segment Clip Table Bind Group"),
+            layout: &pipelines.clip_table_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: identity_clip_buffer.as_entire_binding(),
+            }],
+        });
+
         Self {
             viewport_bind_group,
             dummy_mask_view,
             unclipped_binding: None,
-            identity_clip_table_bind_group: None,
+            identity_clip_table_bind_group,
             gradient_stop_pool: Vec::new(),
             gradient_stop_cursor: 0,
             gradient_stop_scratch: Vec::new(),
@@ -294,6 +338,12 @@ impl GpuReplay {
             z_glyphs: Vec::new(),
             z_linear_gradients: Vec::new(),
             clip_bindings: rustc_hash::FxHashMap::default(),
+            clip_tape: crate::record::clip_chain::ClipTape::default(),
+            segment_clip_bindings: Vec::new(),
+            segment_clip_uses: rustc_hash::FxHashMap::default(),
+            cached_image_bind_group_epoch: u64::MAX,
+            cached_atlas_bind_groups: Vec::new(),
+            cached_standalone_bind_groups: rustc_hash::FxHashMap::default(),
             frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
@@ -321,6 +371,16 @@ impl GpuReplay {
             external_bindings: rustc_hash::FxHashMap::default(),
             texture_batch: InstanceBatch::new(1024),
             glyph_bind_group: None,
+        }
+    }
+
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        self.cached_standalone_bind_groups.clear();
+        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
+            self.cached_atlas_bind_groups.clear();
+            self.depth_texture = None;
+            self.gradient_stop_pool.clear();
+            self.unclipped_binding = None;
         }
     }
 
@@ -402,14 +462,10 @@ impl GpuReplay {
         clippy::too_many_arguments,
         reason = "device, queue, pipelines, resources, glyph atlas and encoder are independent borrows of the frame's state that the caller holds as separate locals"
     )]
-    #[expect(
-        clippy::vec_box,
-        reason = "recycles Box<DrawSegment> allocations for SealedSegment without re-boxing on warm frames"
-    )]
     pub(super) fn submit(
         &mut self,
         items: &mut Vec<DrawItem>,
-        recycled_segments: &mut Vec<Box<crate::record::command_ir::DrawSegment>>,
+        segment_pool: &mut crate::record::batches::SegmentPool,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -419,12 +475,39 @@ impl GpuReplay {
         glyphs: &TextAtlas,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
+        mut initial_load: wgpu::LoadOp<wgpu::Color>,
     ) -> Result<()> {
         self.clip_bindings.clear();
+        resources
+            .texture_cache_mut()
+            .encode_pending_mipmaps(encoder);
         self.prepare_viewport_binding(device, pipelines, resources)?;
         // Recording is complete, so the atlas' pages are final for this
         // submit; every segment flushed below binds them.
         self.glyph_bind_group = Some(glyphs.bind_group().clone());
+        // Fold an initial clear into the first `Segment` pass unless a
+        // non-segment item runs first or the frame has no items.
+        if matches!(initial_load, wgpu::LoadOp::Clear(_))
+            && !matches!(items.first(), Some(DrawItem::Segment(_)))
+        {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("FLUI Initial Clear Pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target.view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: initial_load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            initial_load = wgpu::LoadOp::Load;
+        }
         // Grouped backdrops share captures within this attachment only.
         let mut snapshots = crate::painter::BackdropSnapshots::default();
         // Item insertion order determines compositing order, independently of match arm order.
@@ -443,6 +526,7 @@ impl GpuReplay {
                     &mut snapshots,
                 )?,
                 DrawItem::Segment(seg) => {
+                    let seg_load = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
                     self.flush_segment(
                         &seg,
                         viewport_size,
@@ -452,15 +536,9 @@ impl GpuReplay {
                         resources,
                         encoder,
                         target,
-                        wgpu::LoadOp::Load,
+                        seg_load,
                     )?;
-                    if recycled_segments.len() < 4 {
-                        let mut boxed = seg.into_boxed();
-                        // Release external-image leases immediately after submission
-                        // rather than holding them while the segment sits parked.
-                        boxed.external_images.clear();
-                        recycled_segments.push(boxed);
-                    }
+                    segment_pool.park_segment(seg.into_boxed());
                 }
                 DrawItem::OpacityLayer(layer) => {
                     self.flush_opacity_layer(
@@ -577,6 +655,7 @@ impl GpuReplay {
                         bounds = ?op.device_bounds,
                         "GpuReplay: SSAA path tile composited"
                     );
+                    segment_pool.park_ssaa_buffers(op.vertices, op.indices);
                 }
                 // ── Bounds-growing image filter ─────────────────────────────
                 //
@@ -591,6 +670,32 @@ impl GpuReplay {
                 // replay time, never held in the IR. Both drop at arm end, returning
                 // to the pool. A growing pass holds source/H/V concurrently;
                 // chain length does not increase that per-operation peak.
+                DrawItem::ShaderFill(op) => {
+                    let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
+                    let mut ctx = ReplayContext {
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                    };
+                    self.replay_shader_fill(&op, &mut ctx, target)?;
+                }
+                DrawItem::Spatial(mut op) => {
+                    let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
+                    let mut ctx = ReplayContext {
+                        viewport_size,
+                        surface_format,
+                        device,
+                        queue,
+                        pipelines,
+                        resources,
+                        encoder,
+                    };
+                    self.replay_spatial(&mut op, &mut ctx, target)?;
+                }
                 DrawItem::Filter(mut op) => {
                     // 1. Render the isolated input segment to a grown-bounds offscreen,
                     //    sized to fb_dim instead of the full viewport.
@@ -621,6 +726,7 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         device,
+                        queue,
                         encoder,
                     )?;
 
@@ -695,11 +801,472 @@ impl GpuReplay {
             draw_order.push(DrawItem::Segment(offscreen_segment.seal_boxed()));
         }
     }
+
+    pub(crate) fn replay_shader_fill(
+        &mut self,
+        op: &crate::record::command_ir::ShaderFillOp,
+        ctx: &mut ReplayContext<'_>,
+        target: crate::frame::RenderTarget<'_>,
+    ) -> crate::error::Result<()> {
+        let viewport_size = ctx.viewport_size;
+        let surface_format = ctx.surface_format;
+        let ReplayContext {
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx;
+        let device = *device;
+        let queue = *queue;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
+        use bytemuck::cast_slice;
+        use flui_foundation::geometry::Rect;
+        use flui_painting::paint::{BlendMode, FilterQuality, TileMode};
+
+        let needs_isolated_composite =
+            op.blend.is_advanced() || crate::pipelines::variants::coverage_must_not_fold(op.blend);
+
+        let mesh_buffers = if let Some((ref positions, ref indices)) = op.mesh {
+            let (vb, ib) = resources
+                .buffer_pool_mut()
+                .acquire_vertex_and_index_buffers_with_belt(
+                    device,
+                    encoder.untallied(),
+                    "FLUI ShaderFill Mesh VB",
+                    cast_slice(positions),
+                    "FLUI ShaderFill Mesh IB",
+                    cast_slice(indices),
+                );
+            Some((vb.clone(), ib.clone(), indices.len() as u32))
+        } else {
+            None
+        };
+        let is_mesh = mesh_buffers.is_some();
+
+        let encode_tile = |m: TileMode| -> u32 {
+            match m {
+                TileMode::Clamp => 0,
+                TileMode::Repeat => 1,
+                TileMode::Mirror => 2,
+                TileMode::Decal => 3,
+            }
+        };
+
+        let prepared_image = match &op.payload {
+            crate::record::command_ir::ShaderFillPayload::Image(img_shader) => {
+                let Some(image) = &img_shader.image else {
+                    return Ok(());
+                };
+                let wants_mips = matches!(
+                    img_shader.filter_quality,
+                    Some(FilterQuality::Medium | FilterQuality::High)
+                );
+                let (view, atlas_uv, mip_count, is_standalone) = match resources
+                    .texture_cache_mut()
+                    .load_image_with_options(image, wants_mips)
+                {
+                    Ok(entry) => (
+                        entry.view.clone(),
+                        entry.uv_rect.unwrap_or([0.0, 0.0, 1.0, 1.0]),
+                        entry.mip_count,
+                        entry.uv_rect.is_none(),
+                    ),
+                    Err(_) => return Ok(()),
+                };
+                resources
+                    .texture_cache_mut()
+                    .encode_pending_mipmaps(encoder);
+                Some((
+                    image.width(),
+                    image.height(),
+                    view,
+                    atlas_uv,
+                    mip_count,
+                    is_standalone,
+                    img_shader,
+                ))
+            }
+            crate::record::command_ir::ShaderFillPayload::Fragment(_) => None,
+        };
+
+        let draw_mode = if needs_isolated_composite {
+            BlendMode::SrcOver
+        } else {
+            op.blend
+        };
+
+        let (offscreen, prev_origin, prev_uniform_size, pass_vp, pass_scissor) =
+            if needs_isolated_composite {
+                let Some(dev_bounds) =
+                    shader_fill_device_bounds(op, viewport_size, self.attachment_origin)
+                else {
+                    return Ok(());
+                };
+                let covered = flui_foundation::geometry::cover(dev_bounds);
+                let ox = covered.left().max(0.0) as i64;
+                let oy = covered.top().max(0.0) as i64;
+                let tw = (covered.width().ceil() as u32).max(1);
+                let th = (covered.height().ceil() as u32).max(1);
+                let pooled = resources
+                    .layer_texture_pool_mut()
+                    .acquire(tw, th, surface_format);
+                let new_origin = (self.attachment_origin.0 + ox, self.attachment_origin.1 + oy);
+                let prev_origin = std::mem::replace(&mut self.attachment_origin, new_origin);
+                let prev_size = std::mem::replace(&mut self.uniform_size, (tw, th));
+                self.viewport_bind_group =
+                    self.prepare_unclipped_binding(device, pipelines, resources)?;
+                let tile_bounds = Rect::from_xywh(
+                    f64::from(ox as i32) + prev_origin.0 as f64,
+                    f64::from(oy as i32) + prev_origin.1 as f64,
+                    f64::from(tw),
+                    f64::from(th),
+                );
+                (
+                    Some((pooled, tile_bounds, (tw, th))),
+                    prev_origin,
+                    prev_size,
+                    (tw, th),
+                    None,
+                )
+            } else {
+                let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
+                let binding = self.prepare_clip_binding_with_mapping(
+                    op.attachment_to_root,
+                    None,
+                    &op.clip,
+                    false,
+                    clip::MaskFootprint::from_scissor(
+                        op.scissor,
+                        viewport_size,
+                        self.attachment_origin,
+                    ),
+                    viewport_size,
+                    device,
+                    pipelines,
+                    resources,
+                    encoder,
+                );
+                self.uniform_size = prev_size;
+                self.viewport_bind_group = binding?;
+                (
+                    None,
+                    self.attachment_origin,
+                    self.uniform_size,
+                    viewport_size,
+                    op.scissor,
+                )
+            };
+
+        let draw_result = (|| -> crate::error::Result<()> {
+            let gpu_dev = pipelines.pipeline_device(device);
+            let cache = gpu_dev.owned_cache();
+            let gpu_dev = crate::pipelines::PipelineDevice::new(device, cache.as_ref());
+            let Some(frag_pipes) = pipelines.ensure_fragment_programs(device) else {
+                return Err(crate::error::Error::InvalidFragmentShader {
+                    label: "fragment_program".to_owned(),
+                    reason: "fragment program pipelines unavailable for target format".to_owned(),
+                });
+            };
+
+            let pass_view = offscreen
+                .as_ref()
+                .map_or(target.view, |(tex, _, _)| tex.view());
+            let pass_load = if offscreen.is_some() {
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+            } else {
+                wgpu::LoadOp::Load
+            };
+
+            if let Some((img_w, img_h, view, atlas_uv, mip_count, is_standalone, img_shader)) =
+                prepared_image
+            {
+                let use_nearest = img_shader.filter_quality == Some(FilterQuality::None);
+                let use_mip_lod = !use_nearest && mip_count > 1;
+                let flag_bits = u32::from(use_mip_lod)
+                    | (u32::from(is_standalone) << 1)
+                    | (u32::from(is_mesh) << 2);
+                let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
+                let u = crate::pipelines::fragment_program::ImageShaderUniforms {
+                    bounds: op.bounds,
+                    corner_radii: op.corner_radii,
+                    transform: op.transform,
+                    transform_translate: op.transform_translate,
+                    inv_row0,
+                    inv_row1,
+                    image_meta: [img_w as f32, img_h as f32, op.opacity, 0.0],
+                    atlas_uv,
+                    flags: [
+                        encode_tile(img_shader.tile_mode_x),
+                        encode_tile(img_shader.tile_mode_y),
+                        0,
+                        flag_bits,
+                    ],
+                };
+                let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
+                let sampler = if use_nearest {
+                    &frag_pipes.nearest_sampler
+                } else {
+                    &frag_pipes.linear_sampler
+                };
+                let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("FLUI ImageShader BindGroup"),
+                    layout: &frag_pipes.image_shader_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: u_slice.as_binding_resource(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(sampler),
+                        },
+                    ],
+                });
+                let render_pipe = frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, is_mesh);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FLUI ImageShader Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: pass_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: pass_load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if !flush::set_clamped_scissor(
+                    &mut pass,
+                    pass_scissor,
+                    pass_vp.0,
+                    pass_vp.1,
+                    if offscreen.is_some() {
+                        (0, 0)
+                    } else {
+                        self.attachment_origin
+                    },
+                ) {
+                    return Ok(());
+                }
+                pass.set_pipeline(render_pipe);
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                pass.set_bind_group(1, &bg1, &[]);
+                pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
+                if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
+                } else {
+                    pass.draw(0..6, 0..1);
+                }
+            } else if let crate::record::command_ir::ShaderFillPayload::Fragment(frag) = &op.payload
+            {
+                let mut host = crate::pipelines::fragment_program::FragmentProgramHostUniforms {
+                    bounds: op.bounds,
+                    corner_radii: op.corner_radii,
+                    transform: op.transform,
+                    transform_translate: op.transform_translate,
+                    paint_meta: [op.opacity, 0.0, 0.0, 0.0],
+                    flags: [
+                        0,
+                        (frag.uniform_bytes().len() / 16) as u32,
+                        u32::from(is_mesh),
+                        0,
+                    ],
+                    user_vec4s: [[0.0; 4]; 256],
+                };
+                let user_bytes = frag.uniform_bytes();
+                if !user_bytes.is_empty() {
+                    let dst_bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut host.user_vec4s);
+                    let copy_len = user_bytes.len().min(dst_bytes.len());
+                    dst_bytes[..copy_len].copy_from_slice(&user_bytes[..copy_len]);
+                }
+                let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
+                let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("FLUI FragmentProgram BindGroup"),
+                    layout: &frag_pipes.host_layout,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_slice.as_binding_resource(),
+                    }],
+                });
+                let render_pipe = frag_pipes.ensure_fragment_program(
+                    gpu_dev,
+                    frag.program(),
+                    draw_mode,
+                    is_mesh,
+                )?;
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("FLUI FragmentProgram Pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: pass_view,
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: pass_load,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if !flush::set_clamped_scissor(
+                    &mut pass,
+                    pass_scissor,
+                    pass_vp.0,
+                    pass_vp.1,
+                    if offscreen.is_some() {
+                        (0, 0)
+                    } else {
+                        self.attachment_origin
+                    },
+                ) {
+                    return Ok(());
+                }
+                pass.set_pipeline(render_pipe);
+                pass.set_bind_group(0, &self.viewport_bind_group, &[]);
+                pass.set_bind_group(1, &bg1, &[]);
+                pass.set_bind_group(2, &self.identity_clip_table_bind_group, &[]);
+                if let Some((ref vb, ref ib, index_count)) = mesh_buffers {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..index_count, 0, 0..1);
+                } else {
+                    pass.draw(0..6, 0..1);
+                }
+            }
+            Ok(())
+        })();
+
+        self.attachment_origin = prev_origin;
+        self.uniform_size = prev_uniform_size;
+        if let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources) {
+            self.viewport_bind_group = unclipped_bg;
+        }
+        draw_result?;
+
+        if let Some((pooled, tile_bounds, (tw, th))) = offscreen {
+            let uv = [
+                0.0,
+                0.0,
+                tw as f32 / pooled.width() as f32,
+                th as f32 / pooled.height() as f32,
+            ];
+            let group_clip =
+                (!op.clip.is_unclipped()).then(|| crate::record::command_ir::GroupClip {
+                    chain: op.clip.clone(),
+                });
+            self.composite_group_texture_mapped(
+                pooled,
+                crate::replay::composite::GroupCompositeSpec {
+                    bounds: tile_bounds,
+                    uv,
+                    foreground_sampling: wgpu::FilterMode::Nearest,
+                    opacity: 1.0,
+                    tint: [1.0; 3],
+                    mode: op.blend,
+                    clip: group_clip.as_ref(),
+                    attachment_to_root: op.attachment_to_root,
+                    scissor: op.scissor,
+                },
+                &mut ReplayContext {
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                },
+                target,
+            )?;
+        }
+        Ok(())
+    }
 }
 
-mod clip;
+fn shader_fill_device_bounds(
+    op: &crate::record::command_ir::ShaderFillOp,
+    viewport_size: (u32, u32),
+    origin: (i64, i64),
+) -> Option<flui_foundation::geometry::Rect<f64>> {
+    let w = f64::from(op.bounds[2]);
+    let h = f64::from(op.bounds[3]);
+    let m00 = f64::from(op.transform[0]);
+    let m01 = f64::from(op.transform[1]);
+    let m10 = f64::from(op.transform[2]);
+    let m11 = f64::from(op.transform[3]);
+    let tx = f64::from(op.transform_translate[0]) - origin.0 as f64;
+    let ty = f64::from(op.transform_translate[1]) - origin.1 as f64;
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (lx, ly) in [(0.0, 0.0), (w, 0.0), (0.0, h), (w, h)] {
+        let dx = m00 * lx + m10 * ly + tx;
+        let dy = m01 * lx + m11 * ly + ty;
+        min_x = min_x.min(dx - 2.0);
+        min_y = min_y.min(dy - 2.0);
+        max_x = max_x.max(dx + 2.0);
+        max_y = max_y.max(dy + 2.0);
+    }
+    let vp_rect = flui_foundation::geometry::Rect::from_xywh(
+        0.0,
+        0.0,
+        f64::from(viewport_size.0),
+        f64::from(viewport_size.1),
+    );
+    flui_foundation::geometry::Rect::from_ltrb(min_x, min_y, max_x, max_y)
+        .intersect(&vp_rect)
+        .filter(|r| !r.is_empty())
+}
+
+fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
+    let Some(rows) = matrix else {
+        return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
+    };
+    let m00 = rows[0][0];
+    let m01 = rows[0][1];
+    let tx = rows[0][2];
+    let m10 = rows[1][0];
+    let m11 = rows[1][1];
+    let ty = rows[1][2];
+    let det = m00 * m11 - m01 * m10;
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return ([1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0]);
+    }
+    let inv_det = 1.0 / det;
+    let ia = m11 * inv_det;
+    let ib = -m01 * inv_det;
+    let ic = -m10 * inv_det;
+    let id = m00 * inv_det;
+    let itx = -(ia * tx + ib * ty);
+    let ity = -(ic * tx + id * ty);
+    (
+        [ia as f32, ib as f32, itx as f32, 0.0],
+        [ic as f32, id as f32, ity as f32, 0.0],
+    )
+}
+
+pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;
+pub(crate) use composite::GroupCompositeSpec;
 mod flush;
+pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod portable_coverage;
 pub(crate) mod ssaa;

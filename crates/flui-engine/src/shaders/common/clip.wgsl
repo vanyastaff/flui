@@ -21,7 +21,7 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 // Shared SDF helpers for the per-instance clip.
 //
 // This file is not a standalone shader: it is prepended to every shader that
-// evaluates a clip (see `shaders/mod.rs`), because WGSL has no include
+// evaluates a clip (see `shaders.rs`), because WGSL has no include
 // directive and module-scope declarations are order-independent.
 //
 // It exists because these three functions were inlined byte-for-byte into
@@ -29,9 +29,6 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
 // clip-carrying shader added another copy. Copies of a distance function drift
 // silently: the same `ClipRRect` would round a rect and a gradient by
 // different amounts, with nothing failing.
-//
-// `common/sdf.wgsl` is a broader reference library that no constant of `shaders`
-// includes — do not confuse the two. This file is the one that ships.
 
 /// Mask selecting the distance-function selector out of the packed clip lane.
 const CLIP_KIND_MASK: u32 = 3u;
@@ -61,14 +58,13 @@ fn sdRoundedBox(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
 
 /// Rounded superellipse SDF (iOS-squircle, n=4) with per-corner radii.
 ///
-/// This is the SHIPPED evaluator — every clip-evaluating shader is prepended
-/// with this file. `flui_engine::superellipse::generate_superellipse_path`
-/// walks the same `n = 4` parametric form on the CPU, and
+/// Every clip-evaluating shader is prepended with this file.
+/// `crate::tests::superellipse::generate_superellipse_path` walks the same
+/// `n = 4` parametric form on the CPU, and
 /// `the_squircle_sdf_agrees_with_the_cpu_path_across_the_whole_boundary` holds
 /// this function and that one to each other pixel by pixel. Changing the
 /// corner maths here without changing it there fails that test with a
-/// coordinate. (`common/sdf.wgsl` carries a reference copy of the same maths
-/// that reaches no GPU and is pinned by nothing.)
+/// coordinate.
 fn sdRoundedSuperellipse(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     // (top, bottom) radii for the active side — see sdRoundedBox.
     let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);

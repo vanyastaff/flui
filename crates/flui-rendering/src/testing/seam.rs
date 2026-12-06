@@ -257,6 +257,31 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
                 command.payload(*filter),
             ),
         ),
+        DrawOp::Spatial { dst, spatial } => {
+            let summary = match command.payload(*spatial) {
+                flui_painting::SpatialPlacement::Scene3d(scene) => {
+                    format!(
+                        "Scene3d(instances: {}, lights: {}, msaa: {})",
+                        scene.instances().len(),
+                        scene.lights().len(),
+                        scene.msaa_samples()
+                    )
+                }
+                flui_painting::SpatialPlacement::CardScene3d(group) => {
+                    format!(
+                        "CardScene3d(cards: {}, wboit: {})",
+                        group.cards().len(),
+                        group.uses_wboit()
+                    )
+                }
+            };
+            record.line(
+                depth,
+                format_args!(
+                    "DrawCommand {{ transform: {transform:?}, op: Spatial {{ dst: {dst:?}, spatial: {summary} }} }}"
+                ),
+            );
+        }
         DrawOp::Atlas {
             image,
             atlas,

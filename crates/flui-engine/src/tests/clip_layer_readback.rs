@@ -1557,8 +1557,7 @@ fn lazy_pipeline_admission_recovers() {
                 ..Default::default()
             },
         );
-        let mut pipeline =
-            ClipMaskPipeline::new(crate::pipelines::PipelineDevice::uncached(&device));
+        let pipeline = ClipMaskPipeline::new(crate::pipelines::PipelineDevice::uncached(&device));
         let nodes = [MaskNode {
             bounds: [0.0, 0.0, 4.0, 4.0],
             radii_x: [1.0; 4],
@@ -1574,7 +1573,7 @@ fn lazy_pipeline_admission_recovers() {
             extent_counts: [4, 4, 0, 0],
             interior: [[0; 4]; 2],
         };
-        let prepare = |pipeline: &mut ClipMaskPipeline,
+        let prepare = |pipeline: &ClipMaskPipeline,
                        resources: &mut GpuResources,
                        encoder: &mut crate::frame::encoder::FrameEncoder| {
             pipeline.prepare(
@@ -1587,8 +1586,7 @@ fn lazy_pipeline_admission_recovers() {
                 usize::MAX,
             )
         };
-        // Leave room for the mask but not its first membership pipeline.
-        // Also exercise refusal of the mask allocation itself on the same owner.
+        // Leave room for the mask (6 objects) but not its first membership pipeline (+1 object).
         for occupied in [1, 2] {
             let blocker = domain
                 .reserve(PreparedCost {
@@ -1600,7 +1598,7 @@ fn lazy_pipeline_admission_recovers() {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
             assert!(
                 matches!(
-                    prepare(&mut pipeline, &mut resources, &mut encoder),
+                    prepare(&pipeline, &mut resources, &mut encoder),
                     Err(Error::PreparedResourceLimit { .. })
                 ),
                 "shape {shape} must reject preparation under competing occupancy {occupied}"
@@ -1613,7 +1611,7 @@ fn lazy_pipeline_admission_recovers() {
         // and leave a refused specialization available for first use.
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        let mask = prepare(&mut pipeline, &mut resources, &mut encoder)
+        let mask = prepare(&pipeline, &mut resources, &mut encoder)
             .expect("valid clip prepares after failed admission");
         let submission = queue.submit([encoder.finish()]);
         device
@@ -1633,7 +1631,7 @@ fn lazy_pipeline_admission_recovers() {
             .expect("competing allocation fits after completion");
         let mut resources = GpuResources::new(Arc::clone(&domain));
         let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-        prepare(&mut pipeline, &mut resources, &mut encoder)
+        prepare(&pipeline, &mut resources, &mut encoder)
             .expect("repeat use fits without another pipeline allocation");
         drop(encoder);
         drop(resources);

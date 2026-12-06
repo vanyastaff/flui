@@ -31,8 +31,8 @@ accesskit = { workspace = true }
 # (ADR-0082 §2).
 flui-semantics = { path = "../flui-semantics", version = "=0.2.0-dev" }
 # The host's fallback answer `fonts::system_fallback` gives (`SystemFallback`,
-# ADR-0271 §3), and the text stack (Parley, swash) the Wayland window's own
-# frame shapes and rasterizes its title with. `flui-app` links it already.
+# ADR-0271 §3), and the text stack (`Parley`, `FontRasterizer`) the Wayland
+# window's own frame shapes and rasterizes its title with. `flui-app` links it already.
 flui-painting = { path = "../flui-painting", version = "=0.2.0-dev" }
 
 # The contracts the backends implement (capability traits, window/input and

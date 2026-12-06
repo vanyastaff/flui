@@ -11,10 +11,7 @@ fn scene(matrix: Matrix4, source: Rect<f64>, sigma: (f64, f64)) -> LayerTree {
     tree.push_child(
         tree.root(),
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::Blur {
-                sigma_x: sigma.0,
-                sigma_y: sigma.1,
-            },
+            ImageFilter::blur_directional(sigma.0, sigma.1),
             BlendMode::Src,
             Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
         )),

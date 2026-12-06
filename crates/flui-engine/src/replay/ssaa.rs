@@ -745,6 +745,7 @@ impl GpuReplay {
             backdrop.composite(
                 pipelines.portable_coverage(device),
                 device,
+                resources,
                 encoder,
                 crate::frame::RenderTarget {
                     view: target_view,
@@ -803,6 +804,7 @@ impl GpuReplay {
                     "SSAA path advanced blend reached a view_only target; \
                      falling back to SrcOver (caller must pass sampleable target)"
                 );
+                self.prepare_viewport_binding(device, pipelines, resources)?;
                 let instance = crate::record::instancing::TextureInstance::new(
                     composite_bounds,
                     flui_painting::styling::Color::WHITE,
@@ -878,19 +880,12 @@ impl GpuReplay {
         let crop_uv_x = supersample_w as f32 / bucket_w as f32;
         let crop_uv_y = supersample_h as f32 / bucket_h as f32;
 
-        // crop_uv uniform: [x, y, pad, pad] — matches the WGSL struct layout.
         let crop_uv_data: [f32; 4] = [crop_uv_x, crop_uv_y, 0.0, 0.0];
+        let crop_uv_slice = resources
+            .uniform_pool_mut()
+            .alloc(bytemuck::cast_slice(&crop_uv_data));
 
-        let crop_uv_buffer = {
-            use wgpu::util::DeviceExt as _;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("SSAA Crop UV Uniform"),
-                contents: bytemuck::cast_slice(&crop_uv_data),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        };
-
-        // Build the bind group: source 2× texture + linear sampler + crop_uv.
+        // Build the bind group: source 2x texture + linear sampler + crop_uv.
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SSAA Downsample Bind Group"),
             layout: &pipelines.ssaa_downsample.bind_group_layout,
@@ -901,12 +896,11 @@ impl GpuReplay {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    // `default_sampler` uses Linear filtering — correct for the 4-tap box average.
                     resource: wgpu::BindingResource::Sampler(&self.default_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: crop_uv_buffer.as_entire_binding(),
+                    resource: crop_uv_slice.as_binding_resource(),
                 },
             ],
         });

@@ -61,8 +61,11 @@ impl std::fmt::Debug for HeadlessRenderer {
 /// The context a headless renderer is, and the slot its captures use.
 struct Capture {
     context: GpuContext,
-    /// Attached by the first capture and resized by a capture of another size.
+    /// Attached by the first SDR capture and resized by a capture of another size.
     slot: Option<SlotId>,
+    /// Attached on first `Rgba16Float` linear/HDR capture.
+    hdr_slot: Option<SlotId>,
+    mint: SlotMint,
 }
 
 static_assertions::assert_impl_all!(HeadlessRenderer: Send);
@@ -86,7 +89,13 @@ impl HeadlessRenderer {
     /// Returns [`Error`] when no GPU adapter or device is available.
     pub async fn new() -> Result<Self> {
         Ok(Self::over(
-            GpuContext::offscreen(wgpu::Features::DUAL_SOURCE_BLENDING).await?,
+            GpuContext::offscreen(
+                wgpu::Features::DUAL_SOURCE_BLENDING
+                    | wgpu::Features::TEXTURE_COMPRESSION_BC
+                    | wgpu::Features::TEXTURE_COMPRESSION_ETC2
+                    | wgpu::Features::TEXTURE_COMPRESSION_ASTC,
+            )
+            .await?,
         ))
     }
 
@@ -98,6 +107,8 @@ impl HeadlessRenderer {
             capture: RefCell::new(Capture {
                 context,
                 slot: None,
+                hdr_slot: None,
+                mint: SlotMint::default(),
             }),
         }
     }
@@ -153,9 +164,17 @@ impl HeadlessRenderer {
             .capture
             .try_borrow_mut()
             .expect("BUG: a test detaches between captures");
-        let Capture { context, slot } = &mut *capture;
+        let Capture {
+            context,
+            slot,
+            hdr_slot,
+            ..
+        } = &mut *capture;
         if let Some(slot) = slot.take() {
             assert!(context.detach(slot), "the slot was attached");
+        }
+        if let Some(hdr) = hdr_slot.take() {
+            assert!(context.detach(hdr), "the HDR slot was attached");
         }
     }
 
@@ -200,6 +219,91 @@ impl HeadlessRenderer {
         self.render_content(&flui_layer::SceneVersion::from_tree(tree), size)
     }
 
+    /// Validate and pre-compile `program` into the renderer's AOT pipeline
+    /// library ahead of frame execution.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active;
+    /// [`Error::InvalidFragmentShader`] when `naga` rejects `program`.
+    pub fn precompile_fragment_program(
+        &self,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.precompile_fragment_program(program)
+    }
+
+    /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
+    /// from the most recent 3D / spatial `RenderGraph` execution.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn take_pass_timings(&self) -> Result<Vec<crate::device::PassTiming>> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        Ok(capture.context.take_pass_timings())
+    }
+
+    /// Rasterizes `scene` into a 16-bit floating-point (`Rgba16Float`) offscreen
+    /// target and returns tightly-packed `[r, g, b, a]` `f32` pixels, preserving
+    /// sub-LSB linear precision and extended-range HDR / wide-gamut values.
+    ///
+    /// # Errors
+    /// As [`render_scene`](Self::render_scene).
+    pub fn render_scene_rgba16f(
+        &self,
+        scene: &flui_layer::Scene,
+        size: (u32, u32),
+    ) -> Result<Vec<[f32; 4]>> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        let Capture {
+            context,
+            hdr_slot,
+            mint,
+            ..
+        } = &mut *capture;
+        drain(context)?;
+        let captured: Result<Vec<[f32; 4]>> = (|| {
+            let slot = if let Some(attached) = *hdr_slot {
+                context.resize_slot(attached, size)?;
+                attached
+            } else {
+                let id = mint.mint()?;
+                context.attach_offscreen(id, size, wgpu::TextureFormat::Rgba16Float)?;
+                *hdr_slot.insert(id)
+            };
+            context.render_slot(
+                slot,
+                scene.version(),
+                crate::record::cache::CachePolicy::Enabled,
+                None,
+            )?;
+            let raw = context.read_slot_bytes(slot, 8)?;
+            let mut out = Vec::with_capacity(raw.len() / 8);
+            for px in raw.as_chunks::<8>().0 {
+                out.push([
+                    f16_to_f32(u16::from_le_bytes([px[0], px[1]])),
+                    f16_to_f32(u16::from_le_bytes([px[2], px[3]])),
+                    f16_to_f32(u16::from_le_bytes([px[4], px[5]])),
+                    f16_to_f32(u16::from_le_bytes([px[6], px[7]])),
+                ]);
+            }
+            Ok(out)
+        })();
+        let drained = drain(context);
+        let pixels = captured?;
+        drained?;
+        Ok(pixels)
+    }
+
     fn render_content(
         &self,
         content: &flui_layer::SceneVersion,
@@ -209,16 +313,20 @@ impl HeadlessRenderer {
             .capture
             .try_borrow_mut()
             .map_err(|_busy| Error::FrameAlreadyActive)?;
-        let Capture { context, slot } = &mut *capture;
+        let Capture {
+            context,
+            slot,
+            mint,
+            ..
+        } = &mut *capture;
         // One that unwound partway left its work in flight too.
         drain(context)?;
-        let captured = (|| {
+        let captured: Result<Vec<u8>> = (|| {
             let slot = if let Some(attached) = *slot {
                 context.resize_slot(attached, size)?;
                 attached
             } else {
-                // The renderer's one slot: the only id its own mint issues.
-                let id = SlotMint::default().mint()?;
+                let id = mint.mint()?;
                 context.attach_offscreen(id, size, CAPTURE_FORMAT)?;
                 *slot.insert(id)
             };
@@ -332,33 +440,6 @@ fn create_capture_texture(device: &wgpu::Device, width: u32, height: u32) -> wgp
     })
 }
 
-/// Records a pass that clears `view` to the frame background into `encoder`,
-/// so the clear reaches the target with the frame it precedes, and a frame
-/// that is never submitted leaves the target as it was.
-pub(crate) fn record_background_clear(
-    encoder: &mut crate::frame::encoder::FrameEncoder,
-    view: &wgpu::TextureView,
-) {
-    {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Slot Clear Pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    }
-}
-
 /// Copies `texture` to a mappable buffer and de-pads the 256-byte-aligned
 /// rows into a tight `width * height * 4` RGBA8 buffer.
 ///
@@ -377,11 +458,20 @@ pub(crate) fn readback_rgba(
     width: u32,
     height: u32,
 ) -> Result<Vec<u8>> {
+    readback_texels(domain, texture, width, height, 4)
+}
+
+pub(crate) fn readback_texels(
+    domain: &crate::device::domain::DeviceDomain,
+    texture: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    bytes_per_pixel: u64,
+) -> Result<Vec<u8>> {
     domain.poll()?;
     let device = domain.device();
-    const BYTES_PER_PIXEL: u64 = 4;
     let align = u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let unpadded_row_bytes = u64::from(width) * BYTES_PER_PIXEL;
+    let unpadded_row_bytes = u64::from(width) * bytes_per_pixel;
     let padded_row_bytes = unpadded_row_bytes.div_ceil(align) * align;
 
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
@@ -446,9 +536,37 @@ pub(crate) fn readback_rgba(
     debug_assert_eq!(
         pixels.len(),
         tight_size,
-        "the de-padded readback must be exactly width*height*4"
+        "the de-padded readback must be exactly width*height*bytes_per_pixel"
     );
     Ok(pixels)
+}
+
+/// Converts an IEEE-754 binary16 bit pattern (`f16`) to `f32`.
+fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits >> 15) << 31;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+    let f32_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            // Subnormal f16 normalized into f32 exponent range.
+            let mut m = mant;
+            let mut e = 127u32 - 14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (e << 23) | (m << 13)
+        }
+    } else if exp == 0x1F {
+        // Infinity or NaN.
+        sign | (0xFF << 23) | (mant << 13)
+    } else {
+        sign | ((exp + 127 - 15) << 23) | (mant << 13)
+    };
+    f32::from_bits(f32_bits)
 }
 
 /// A windowless stand-in for a window slot's frame path, for
@@ -770,27 +888,6 @@ struct CaptureFrame<'a> {
 
 #[cfg(test)]
 impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
-    fn clear(
-        &mut self,
-        view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<()> {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("FLUI Retained Capture Clear"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                resolve_target: None,
-                depth_slice: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            ..Default::default()
-        });
-        Ok(())
-    }
-
     fn content(
         &mut self,
         _view: &wgpu::TextureView,
@@ -815,7 +912,13 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
         if std::mem::take(self.fail_recorded) {
             return Err(Error::Timeout);
         }
-        self.painter.render_to_texture(texture, encoder)?;
+        let initial_load = if partial.is_none() {
+            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+        } else {
+            wgpu::LoadOp::Load
+        };
+        self.painter
+            .render_to_texture_with_load(texture, initial_load, encoder)?;
         Ok(recorded)
     }
 

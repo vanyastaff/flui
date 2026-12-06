@@ -20,6 +20,20 @@ pub struct RunKey {
     pub(crate) variation: Option<VariationId>,
 }
 
+impl RunKey {
+    /// The registered face key for this run.
+    #[must_use]
+    pub const fn face(self) -> FaceKey {
+        self.face
+    }
+
+    /// The interned variation instance for this run (`None` = default instance).
+    #[must_use]
+    pub const fn variation(self) -> Option<VariationId> {
+        self.variation
+    }
+}
+
 /// The faces and variation instances keys name, kept alive by the raster
 /// side.
 ///
@@ -55,26 +69,42 @@ impl AsRef<[u8]> for FaceBytes {
     }
 }
 
-/// One registered face and swash's handle on it.
+/// One registered face and its parsed directory index.
 pub(super) struct Face {
     bytes: FaceBytes,
-    /// The face's table-directory offset inside `bytes`.
-    offset: u32,
-    /// swash keys its scaler cache (hinting state included) on this.
-    /// `FontRef::from_index` mints a fresh key per call, so it is made once
-    /// per face here; otherwise every glyph would rebuild the hinting
-    /// instance.
-    cache_key: swash::CacheKey,
+    /// Face index inside `bytes` (0 for standalone TTF/OTF, `0..N` for TTC).
+    index: u32,
+    /// Stable per-face cache identity `[registry_identity, serial]` so
+    /// `FontRasterizer`'s hinting cache reuses `HintingInstance` state across
+    /// glyphs of the same face.
+    cache_id: [u64; 2],
+    /// Whether this face contains a `COLR` table (checked once at registration).
+    has_colr: bool,
+    /// Whether this face contains embedded colour bitmap strikes (`CBDT`/`sbix`/`EBDT`).
+    has_bitmaps: bool,
 }
 
 impl Face {
-    /// swash's view of the face.
-    pub(super) fn font_ref(&self) -> swash::FontRef<'_> {
-        swash::FontRef {
-            data: self.bytes.as_ref(),
-            offset: self.offset,
-            key: self.cache_key,
-        }
+    /// Parsed `skrifa::FontRef` view of this face.
+    pub(super) fn font_ref(&self) -> Option<skrifa::FontRef<'_>> {
+        skrifa::FontRef::from_index(self.bytes.as_ref(), self.index).ok()
+    }
+
+    /// Stable cache key for `HintingInstance` reuse.
+    pub(super) const fn cache_id(&self) -> [u64; 2] {
+        self.cache_id
+    }
+
+    /// Whether this face carries a `COLR` vector paint table.
+    #[inline]
+    pub(super) const fn has_colr(&self) -> bool {
+        self.has_colr
+    }
+
+    /// Whether this face carries embedded bitmap strikes.
+    #[inline]
+    pub(super) const fn has_bitmaps(&self) -> bool {
+        self.has_bitmaps
     }
 }
 
@@ -142,7 +172,6 @@ impl FontRegistry {
                 Err(RegisterFaceError::Conflict)
             };
         }
-        let index = usize::try_from(face.index).map_err(|_| RegisterFaceError::NotAFace)?;
         let bytes = if self.owned_sources {
             // Retain neither an unloadable image's erased AsRef vtable nor
             // a slice into that image. Ordinary sources keep their blob alive.
@@ -150,17 +179,20 @@ impl FontRegistry {
         } else {
             FaceBytes::Shared(bytes)
         };
-        let (offset, cache_key) = {
-            let font = swash::FontRef::from_index(bytes.as_ref(), index)
-                .ok_or(RegisterFaceError::NotAFace)?;
-            (font.offset, font.key)
+        let Ok(font) = skrifa::FontRef::from_index(bytes.as_ref(), face.index) else {
+            return Err(RegisterFaceError::NotAFace);
         };
+        let has_colr = skrifa::raw::TableProvider::colr(&font).is_ok();
+        let has_bitmaps = !skrifa::MetadataProvider::bitmap_strikes(&font).is_empty();
+        let cache_id = [self.identity, self.faces.len() as u64 + 1];
         self.faces.insert(
             face,
             Face {
                 bytes,
-                offset,
-                cache_key,
+                index: face.index,
+                cache_id,
+                has_colr,
+                has_bitmaps,
             },
         );
         Ok(())

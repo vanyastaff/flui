@@ -38,7 +38,8 @@ fn is_projective(matrix: &flui_foundation::geometry::Matrix4) -> bool {
 
 /// Admit only shader semantics represented by the current gradient lowerer.
 fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
-    use flui_painting::paint::{Shader, TileMode};
+    use flui_painting::paint::Shader;
+    let (shader, _) = shader.unwrap_color_space();
     let packed = |value: f64| {
         value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
     };
@@ -53,8 +54,21 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
         ]
         .into_iter()
         .all(packed),
-        Shader::RadialGradient { center, radius, .. } => {
-            *radius >= 0.0 && [center.dx, center.dy, *radius].into_iter().all(packed)
+        Shader::RadialGradient {
+            center,
+            radius,
+            focal,
+            focal_radius,
+            ..
+        } => {
+            let f = focal.unwrap_or(*center);
+            let r0 = focal_radius.unwrap_or(0.0);
+            *radius >= 0.0
+                && r0 >= 0.0
+                && !(f == *center && r0 == *radius && r0 != 0.0)
+                && [center.dx, center.dy, *radius, f.dx, f.dy, r0]
+                    .into_iter()
+                    .all(packed)
         }
         Shader::SweepGradient {
             center,
@@ -80,26 +94,9 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     }
     let (colors, stops) = match shader {
         Shader::Solid { .. } => return true,
-        Shader::LinearGradient {
-            colors,
-            stops,
-            tile_mode: TileMode::Clamp,
-            ..
-        }
-        | Shader::SweepGradient {
-            colors,
-            stops,
-            tile_mode: TileMode::Clamp,
-            ..
-        } => (colors, stops),
-        Shader::RadialGradient {
-            colors,
-            stops,
-            tile_mode: TileMode::Clamp,
-            focal: None,
-            focal_radius,
-            ..
-        } if focal_radius.is_none_or(|radius| radius == 0.0) => (colors, stops),
+        Shader::LinearGradient { colors, stops, .. }
+        | Shader::SweepGradient { colors, stops, .. }
+        | Shader::RadialGradient { colors, stops, .. } => (colors, stops),
         _ => return false,
     };
     if colors.is_empty() || colors.len() > crate::record::batches::MAX_GRADIENT_STOPS {
@@ -153,14 +150,24 @@ impl FramePainter {
     fn filter_fb_rect(
         &self,
         bounds: Rect<f64>,
+        grid: f64,
     ) -> Result<FilterFramebuffer, crate::record::command_ir::RecordError> {
         use crate::error::GeometryError;
         use crate::record::command_ir::RecordError;
+        let step = grid.max(2.0);
+        let (right, bottom) = if grid > 2.0 {
+            (
+                (bounds.right() / step).ceil() * step,
+                (bounds.bottom() / step).ceil() * step,
+            )
+        } else {
+            (bounds.right().ceil(), bounds.bottom().ceil())
+        };
         let edges = [
-            (bounds.left() / 2.0).floor() * 2.0,
-            (bounds.top() / 2.0).floor() * 2.0,
-            bounds.right().ceil(),
-            bounds.bottom().ceil(),
+            (bounds.left() / step).floor() * step,
+            (bounds.top() / step).floor() * step,
+            right,
+            bottom,
         ];
         // f32 positions and uniforms must retain the integer texel lattice exactly.
         if edges
@@ -262,21 +269,52 @@ impl FramePainter {
             }
             demands.reverse();
             let required = demands[0].expand_to_int();
+            let has_tiled_blur = passes.iter().any(|pass| {
+                matches!(
+                    pass,
+                    ImageFilterPass::Blur { tile_mode, .. }
+                        if *tile_mode != flui_painting::paint::TileMode::Decal
+                )
+            });
             // Nested items and kinds without a reliable bound use the finite input
             // demand, never the whole scene nor an unbounded source union.
             let source = if items.is_empty() {
-                Self::content_aabb(&input).map(|bounds| bounds.expand(3.0).expand_to_int())
+                Self::content_aabb(&input).map(|bounds| {
+                    if has_tiled_blur {
+                        bounds
+                    } else {
+                        bounds.expand(3.0).expand_to_int()
+                    }
+                })
             } else {
                 None
             };
-            let creates_alpha = passes.iter().any(
-                |pass| matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0),
-            );
+            let creates_alpha = passes.iter().any(|pass| {
+                matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
+                    || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
+            });
+            let has_periodic_blur = passes.iter().any(|pass| {
+                matches!(
+                    pass,
+                    ImageFilterPass::Blur { tile_mode, .. }
+                        if matches!(
+                            *tile_mode,
+                            flui_painting::paint::TileMode::Repeat
+                                | flui_painting::paint::TileMode::Mirror
+                        )
+                )
+            });
             let input_support = if creates_alpha {
                 required
             } else {
                 source.map_or(required, |bounds| {
-                    bounds.intersect(&required).unwrap_or(Rect::ZERO)
+                    if has_periodic_blur {
+                        // Periodic tile modes wrap over the full content box, so
+                        // clipping `source` to `required` would alter the tile period.
+                        bounds
+                    } else {
+                        bounds.intersect(&required).unwrap_or(Rect::ZERO)
+                    }
                 })
             };
             if input_support.is_empty() && !creates_alpha {
@@ -289,7 +327,12 @@ impl FramePainter {
             let mut frame = input_support;
             for (pass, demand) in passes.iter().zip(&demands[1..]) {
                 support = if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
-                {
+                    || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
+                    || matches!(
+                        pass,
+                        ImageFilterPass::Blur { tile_mode, .. }
+                            if *tile_mode != flui_painting::paint::TileMode::Decal
+                    ) {
                     *demand
                 } else {
                     pass.output_support(support)
@@ -303,7 +346,17 @@ impl FramePainter {
                 return Ok(None);
             }
             let frame = frame.intersect(&required).unwrap_or(Rect::ZERO);
-            let (fb_origin, fb_dim) = self.filter_fb_rect(frame)?;
+            let grid = passes.iter().fold(2.0_f64, |acc, pass| match pass {
+                ImageFilterPass::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode,
+                } => acc.max(crate::filters::blur::blur_grid_alignment(
+                    *sigma_x, *sigma_y, *tile_mode,
+                )),
+                _ => acc,
+            });
+            let (fb_origin, fb_dim) = self.filter_fb_rect(frame, grid)?;
             Ok(Some(FilterOp {
                 composite_clip,
                 input: input.seal_boxed(),
@@ -565,10 +618,7 @@ impl FramePainter {
                 Err(error) => self.current_segment.budget.record_error(error),
             }
         }
-        (!chain.is_unclipped()).then_some(crate::record::command_ir::GroupClip {
-            legacy: crate::record::state_stack::ResolvedClip::NONE,
-            chain,
-        })
+        (!chain.is_unclipped()).then_some(crate::record::command_ir::GroupClip { chain })
     }
 
     // ===== Layer Operations (Opacity) =====
@@ -842,17 +892,14 @@ impl FramePainter {
             self.state.keep_group_scissor();
         }
         let mut composite_clip = composite_clip.or_else(|| {
-            (!inherited.is_unclipped()).then_some(crate::record::command_ir::GroupClip {
-                legacy: crate::record::state_stack::ResolvedClip::NONE,
-                chain: inherited,
-            })
+            (!inherited.is_unclipped())
+                .then_some(crate::record::command_ir::GroupClip { chain: inherited })
         });
 
         // Any other layer leaves its children unscissored, since a filter
         // under it may read past the scissor, and cuts its composite instead.
         if let Some((x, y, w, h)) = inherited_scissor.filter(|_| !changes_nothing) {
             let clip = composite_clip.get_or_insert_with(|| crate::record::command_ir::GroupClip {
-                legacy: crate::record::state_stack::ResolvedClip::NONE,
                 chain: crate::record::clip_chain::ClipChain::default(),
             });
             let rect = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
@@ -882,10 +929,7 @@ impl FramePainter {
         // Hand the current draw-record accumulators to the compositor; it wraps
         // them in a SavedLayer and resets current_opacity to 1.0 for the subtree.
         let saved_draw_order = std::mem::take(&mut self.draw_order);
-        let saved_segment = {
-            let replacement = Box::new(self.current_segment.empty_sibling());
-            std::mem::replace(&mut self.current_segment, replacement)
-        };
+        let saved_segment = self.take_current_segment();
         tracing::trace!(
             "FramePainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
@@ -942,10 +986,7 @@ impl FramePainter {
             return;
         }
         // Capture the offscreen content drawn since save_layer.
-        let offscreen_final_segment = {
-            let replacement = Box::new(self.current_segment.empty_sibling());
-            std::mem::replace(&mut self.current_segment, replacement)
-        };
+        let offscreen_final_segment = self.take_current_segment();
         let offscreen_items = std::mem::take(&mut self.draw_order);
 
         // Determine compositing bounds before calling pop_layer so the painter
@@ -999,11 +1040,10 @@ impl FramePainter {
 
                 // Finalize the current parent segment so the new draw item is
                 // inserted at the correct Z-position in the draw order.
-                let parent_segment = {
-                    let replacement = Box::new(self.current_segment.empty_sibling());
-                    std::mem::replace(&mut self.current_segment, replacement)
-                };
-                if !parent_segment.is_empty() {
+                let parent_segment = self.take_current_segment();
+                if parent_segment.is_empty() {
+                    self.park_empty_segment(parent_segment);
+                } else {
                     self.draw_order
                         .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
@@ -1073,11 +1113,10 @@ impl FramePainter {
                 // Finalize the parent's pre-save content into the draw order
                 // BEFORE re-integrating the offscreen items so that parent
                 // content renders beneath the layer subtree (correct Z-order).
-                let parent_segment = {
-                    let replacement = Box::new(self.current_segment.empty_sibling());
-                    std::mem::replace(&mut self.current_segment, replacement)
-                };
-                if !parent_segment.is_empty() {
+                let parent_segment = self.take_current_segment();
+                if parent_segment.is_empty() {
+                    self.park_empty_segment(parent_segment);
+                } else {
                     self.draw_order
                         .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
@@ -1100,13 +1139,8 @@ impl FramePainter {
                 current_segment,
                 draw_order,
             } => {
-                // Compositor already logged the warning and handled the
-                // legacy opacity_stack fallback.
-                //
                 // Restore the records that were unconditionally captured before
-                // the pop_layer call, so the frame's in-flight draws are not
-                // wiped.  This matches the original painter behaviour where the
-                // mem::take was guarded inside the `if let Some(saved)` block.
+                // the pop_layer call, so the frame's in-flight draws are not wiped.
                 self.current_segment = current_segment;
                 self.draw_order = draw_order;
             }

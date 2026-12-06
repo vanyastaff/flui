@@ -1,0 +1,206 @@
+//! GPU readback, `.glb` PBR, shadow map, MSAA, live 2D-on-3D surface, SAH BVH
+//! raycasting, `PassTiming`, and single-frame >256-mesh overflow tests.
+
+use std::sync::Arc;
+
+use flui_foundation::geometry::{Matrix4, Point, RRect, Rect};
+use flui_layer::SceneBuilder;
+use flui_painting::{
+    Canvas,
+    paint::{Clip, Paint},
+    scene3d::{
+        Camera3d, DirectionalLight3d, EnvironmentLight3d, GlbError, Mesh3d, MeshInstance3d,
+        PbrMaterial, Projection3d, Scene3d,
+    },
+    styling::Color,
+};
+
+use super::pixel_diff::compare_rgba8;
+
+fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * width + x) * 4) as usize;
+    [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
+}
+
+#[test]
+fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    assert_eq!(
+        Scene3d::from_glb_bytes(b"bad_glb"),
+        Err(GlbError::InvalidHeader)
+    );
+
+    let sphere = Mesh3d::uv_sphere(0.85, 32, 24);
+    let gold = PbrMaterial::from_color(Color::rgb(245, 195, 70), 0.28).metallic(0.85);
+    let glb_bytes =
+        Scene3d::encode_single_mesh_glb(&sphere, &gold, Matrix4::translation(0.0, 0.25, 0.0));
+    let parsed = Scene3d::from_glb_bytes(&glb_bytes).expect("parse encoded .glb sphere");
+    assert_eq!(parsed.instances().len(), 1);
+
+    let mut live_2d_canvas = Canvas::new();
+    live_2d_canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 128.0),
+        &Paint::fill(Color::rgb(255, 0, 0)),
+    );
+    live_2d_canvas.draw_rect(
+        Rect::from_xywh(64.0, 0.0, 64.0, 128.0),
+        &Paint::fill(Color::rgb(0, 255, 255)),
+    );
+    let live_dl = Arc::new(live_2d_canvas.finish());
+
+    let panel_mesh = Mesh3d::quad(1.6, 1.0);
+    let panel_mat = PbrMaterial::default()
+        .roughness(0.85)
+        .try_live_2d_surface(live_dl, 128, 128, Color::WHITE)
+        .expect("valid surface depth");
+    let ground_mesh = Mesh3d::quad(4.0, 4.0);
+    let ground_mat = PbrMaterial::from_color(Color::rgb(220, 220, 225), 0.9);
+
+    let cam = Camera3d::perspective([0.0, 1.35, 3.6], [0.0, 0.1, 0.0], 45.0_f64.to_radians());
+    let sun = DirectionalLight3d::new([-0.35, -0.85, -0.4], [1.0, 0.98, 0.94], 3.8).shadows(true);
+
+    let full_3d = parsed
+        .with_camera(cam)
+        .with_lights(vec![sun])
+        .with_msaa_samples(4)
+        .with_clear_color(Color::rgb(18, 22, 30))
+        .with_instance(MeshInstance3d::new(
+            ground_mesh,
+            ground_mat,
+            Matrix4::translation(0.0, -0.75, 0.0) * Matrix4::rotation_x((-90.0_f64).to_radians()),
+        ))
+        .with_instance(MeshInstance3d::new(
+            panel_mesh,
+            panel_mat,
+            Matrix4::translation(0.0, 0.25, 1.15),
+        ));
+
+    let vp = Rect::from_xywh(0.0, 0.0, 96.0, 96.0);
+
+    let hit_panel_left = full_3d
+        .raycast(Point::new(38.0, 48.0), vp)
+        .expect("raycast hits front 2D-on-3D panel left");
+    let hit_panel_right = full_3d
+        .raycast(Point::new(58.0, 48.0), vp)
+        .expect("raycast hits front 2D-on-3D panel right");
+    assert_eq!(hit_panel_left.instance_index, 2);
+    assert_eq!(hit_panel_right.instance_index, 2);
+    let pt2d_l = hit_panel_left
+        .surface_2d_point
+        .expect("live 2D surface coordinates mapped");
+    let pt2d_r = hit_panel_right
+        .surface_2d_point
+        .expect("live 2D surface coordinates mapped");
+    assert!(
+        pt2d_l.x < 64.0 && pt2d_r.x > 64.0,
+        "SAH BVH UV interpolation maps into left/right halves of live 2D DisplayList: {pt2d_l:?} vs {pt2d_r:?}"
+    );
+
+    let build_scene = || {
+        let mut sb = SceneBuilder::new();
+        sb.push_clip_rrect(RRect::from_rect_circular(vp, 18.0), Clip::AntiAlias);
+        let mut cv = Canvas::new();
+        cv.draw_scene3d(vp, full_3d.clone());
+        sb.add_picture(cv.finish());
+        sb.pop();
+        sb.build()
+    };
+
+    let frame_1 = renderer
+        .render_scene(&build_scene(), (96, 96))
+        .expect("render 3D-in-2D PBR scene frame 1");
+    let frame_2 = renderer
+        .render_scene(&build_scene(), (96, 96))
+        .expect("render 3D-in-2D PBR scene frame 2");
+
+    assert_eq!(pixel_at(&frame_1, 96, 2, 2), [255, 255, 255, 255]);
+
+    let lit_left = pixel_at(&frame_1, 96, 38, 48);
+    let lit_right = pixel_at(&frame_1, 96, 58, 48);
+    assert!(
+        lit_left[0] > 130 && lit_left[2] < 50,
+        "live 2D-on-3D panel left half shows lit PBR Red: {lit_left:?}"
+    );
+    assert!(
+        lit_right[1] > 130 && lit_right[2] > 130 && lit_right[0] < 60,
+        "live 2D-on-3D panel right half shows lit PBR Cyan: {lit_right:?}"
+    );
+
+    let diff = compare_rgba8(&frame_2, &frame_1, 96, 96, 0);
+    assert_eq!(diff.mismatched_pixels(), 0);
+    assert_eq!(diff.max_channel_diff(), 0);
+    assert_eq!((diff.width(), diff.height()), (96, 96));
+
+    let timings = renderer.take_pass_timings().expect("take pass timings");
+    for timing in &timings {
+        assert_ne!(timing.label, "");
+        if let Some(ns) = timing.duration_ns {
+            assert!(ns.is_finite() && ns >= 0.0);
+        }
+    }
+}
+
+#[test]
+fn scene3d_exceeding_mesh_cache_cap_in_one_frame_keeps_earlier_meshes_alive() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    // 260 distinct `Mesh3d` allocations in a single frame (> `MAX_CACHED_MESHES = 256`).
+    // Mesh #0 covers the left half (unlit emissive Red), meshes #1..259 sit offscreen,
+    // and mesh #259 covers the right half (unlit emissive Blue).
+    let cam = Camera3d {
+        eye: [0.0, 0.0, 2.0],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let mut scene = Scene3d::new(cam)
+        .with_lights(Vec::new())
+        .with_environment(EnvironmentLight3d::new([0.0; 3], [0.0; 3], 0.0))
+        .with_clear_color(Color::BLACK);
+
+    for i in 0..260usize {
+        let mesh = Mesh3d::quad(1.0, 2.0);
+        let (x, emissive) = if i == 0 {
+            (-0.5, [1.0, 0.0, 0.0])
+        } else if i == 259 {
+            (0.5, [0.0, 0.0, 1.0])
+        } else {
+            (100.0, [0.0, 1.0, 0.0])
+        };
+        let mat = PbrMaterial::from_color(Color::BLACK, 1.0).emissive(emissive);
+        scene = scene.with_instance(MeshInstance3d::new(
+            mesh,
+            mat,
+            Matrix4::translation(x, 0.0, 0.0),
+        ));
+    }
+
+    let vp = Rect::from_xywh(0.0, 0.0, 64.0, 64.0);
+    let mut sb = SceneBuilder::new();
+    let mut cv = Canvas::new();
+    cv.draw_scene3d(vp, scene);
+    sb.add_picture(cv.finish());
+    let out = renderer
+        .render_scene(&sb.build(), (64, 64))
+        .expect("render 260-mesh Scene3d");
+
+    let left = pixel_at(&out, 64, 16, 32);
+    let right = pixel_at(&out, 64, 48, 32);
+    assert!(
+        left[0] > 230 && left[2] == 0,
+        "mesh #0 must not be evicted before encoding by mesh #256: {left:?}"
+    );
+    assert!(
+        right[2] > 230 && right[0] == 0,
+        "overflow mesh #259 must also render in the same frame: {right:?}"
+    );
+}

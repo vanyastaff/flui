@@ -20,7 +20,7 @@
 //! [`GpuResources::layer_texture_pool_mut`].
 //!
 //! **RAII:** `PooledTexture` returns to its pool on `Drop`, `BufferPool`
-//! resets its `in_use` counters on `BufferPool::reset()`, and callers run
+//! resets its per-bucket allocation cursors on `BufferPool::reset()`, and callers run
 //! `TextureCache::end_frame_maintenance` through
 //! [`GpuResources::texture_cache_mut`].
 //!
@@ -38,6 +38,7 @@ mod atlas;
 pub(crate) mod buffer_pool;
 pub(crate) mod external_textures;
 pub(crate) mod glyph_atlas;
+mod mipmap;
 pub(crate) mod texture_cache;
 pub(crate) mod texture_pool;
 pub(crate) mod uniform_pool;
@@ -65,7 +66,7 @@ pub(crate) struct GpuResources {
     pending_external_leases: Vec<ExternalAllocationLease>,
     /// Per-frame vertex/index buffer pool.
     ///
-    /// Resets `in_use` markers on `BufferPool::reset()` at frame end. Slice
+    /// Resets per-bucket allocation cursors on `BufferPool::reset()` at frame end. Slice
     /// borrows inside a frame are scope-bound; the pool itself lives here for
     /// the painter's lifetime.
     buffer_pool: BufferPool,
@@ -97,6 +98,20 @@ pub(crate) struct GpuResources {
     /// `buffer_pool` reset, which would alias a backdrop-flush uniform with a
     /// final-render uniform in the same frame. See [`UniformPool`].
     uniform_pool: UniformPool,
+
+    /// Reusable render-graph scratch and transient bindings for multi-pass filter subtrees.
+    filter_graph: crate::graph::RenderGraph,
+    filter_transients: crate::graph::TransientBindings,
+
+    /// Bounded LRU cache of 1D and 3D GPU color lookup textures keyed by `ColorLut::id()`.
+    lut_cache: rustc_hash::FxHashMap<u64, crate::filters::lut::CachedLutGpu>,
+    lut_frame: u64,
+
+    /// Persistent 3D mesh buffers, shadow map, and MSAA / Depth / WBOIT attachments.
+    scene3d: crate::scene3d::Scene3dResources,
+
+    /// Per-pass GPU timestamp profiler for `RenderGraph` passes.
+    pass_profiler: crate::device::pass_profiler::GpuPassProfiler,
 }
 
 impl GpuResources {
@@ -108,10 +123,12 @@ impl GpuResources {
     pub(crate) fn new(domain: Arc<crate::device::domain::DeviceDomain>) -> Self {
         let device = Arc::clone(domain.device());
         let queue = Arc::clone(domain.queue());
-        let buffer_pool = BufferPool::new();
+        let buffer_pool = BufferPool::new(Arc::clone(&device));
         // Built before `texture_cache` consumes `queue` (and `layer_texture_pool`
         // consumes `device`): the uniform pool keeps its own `Arc` clones.
         let uniform_pool = UniformPool::new(device.clone(), queue.clone());
+        let scene3d = crate::scene3d::Scene3dResources::new(&device);
+        let pass_profiler = crate::device::pass_profiler::GpuPassProfiler::new(&device, &queue);
         let texture_cache = TextureCache::new(device.clone(), queue);
         let external_texture_registry = ExternalTextureRegistry::new(&domain);
         let layer_texture_pool = TexturePool::with_capacity(device, 16);
@@ -126,6 +143,12 @@ impl GpuResources {
             layer_texture_pool,
             external_texture_registry,
             uniform_pool,
+            filter_graph: crate::graph::RenderGraph::default(),
+            filter_transients: crate::graph::TransientBindings::default(),
+            lut_cache: rustc_hash::FxHashMap::default(),
+            lut_frame: 0,
+            scene3d,
+            pass_profiler,
         }
     }
 
@@ -169,22 +192,30 @@ impl GpuResources {
         let mut subpasses = 0usize;
         for pass in passes {
             let (rx, ry) = pass.support_radius()?;
-            let (taps, count) = match pass {
-                ImageFilterPass::Blur { .. } | ImageFilterPass::Morph { .. } => {
+            let (pass_work, count) = match pass {
+                ImageFilterPass::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode,
+                } => crate::filters::blur::blur_sampling_work(
+                    *sigma_x, *sigma_y, *tile_mode, dimensions,
+                )
+                .ok_or_else(overflow)?,
+                ImageFilterPass::Morph { .. } => {
                     let taps = (rx as usize)
                         .checked_add(ry as usize)
                         .and_then(|r| r.checked_mul(2))
                         .and_then(|r| r.checked_add(2))
                         .ok_or_else(overflow)?;
-                    (taps, 2)
+                    (pixels.checked_mul(taps).ok_or_else(overflow)?, 2)
                 }
-                ImageFilterPass::ColorMatrix(_) => (1, 1),
-                ImageFilterPass::Resample { filter, .. } => (filter.taps(), 1),
+                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pixels, 1),
+                ImageFilterPass::Resample { filter, .. } => {
+                    (pixels.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
+                }
                 ImageFilterPass::Identity => (0, 0),
             };
-            work = work
-                .checked_add(pixels.checked_mul(taps).ok_or_else(overflow)?)
-                .ok_or_else(overflow)?;
+            work = work.checked_add(pass_work).ok_or_else(overflow)?;
             subpasses = subpasses.checked_add(count).ok_or_else(overflow)?;
         }
         budget.admit_effect_work(work)?;
@@ -251,7 +282,9 @@ impl GpuResources {
         lease: ExternalAllocationLease,
     ) -> crate::error::Result<()> {
         if !lease.is_for_domain(&self.domain) {
-            return Err(crate::error::ExternalTextureError::ForeignOwner.into());
+            return Err(crate::error::Error::from(
+                crate::error::ExternalTextureError::ForeignOwner,
+            ));
         }
         // Adjacent uses of one allocation need only one completion reference.
         if self
@@ -398,6 +431,103 @@ impl GpuResources {
     /// Exclusive reference to the reusable filter/composite uniform-buffer pool.
     pub(crate) fn uniform_pool_mut(&mut self) -> &mut UniformPool {
         &mut self.uniform_pool
+    }
+
+    /// Split-borrow the filter `RenderGraph`, `TransientBindings`, `TexturePool`, `UniformPool`, and `GpuPassProfiler`.
+    pub(crate) fn filter_execution_parts_mut(
+        &mut self,
+    ) -> (
+        &mut crate::graph::RenderGraph,
+        &mut crate::graph::TransientBindings,
+        &mut TexturePool,
+        &mut UniformPool,
+        &mut crate::device::pass_profiler::GpuPassProfiler,
+    ) {
+        (
+            &mut self.filter_graph,
+            &mut self.filter_transients,
+            &mut self.layer_texture_pool,
+            &mut self.uniform_pool,
+            &mut self.pass_profiler,
+        )
+    }
+
+    /// Fetch or upload the GPU texture for `lut` (bounded at `32` LRU entries),
+    /// returning asplit borrow alongside `uniform_pool` and `pass_profiler`.
+    pub(crate) fn lut_and_pools_mut(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lut: &flui_painting::paint::ColorLut,
+    ) -> (
+        &crate::filters::lut::CachedLutGpu,
+        &mut UniformPool,
+        &mut crate::device::pass_profiler::GpuPassProfiler,
+    ) {
+        const MAX_CACHED_LUTS: usize = 32;
+        let key = lut.id().get();
+        if !self.lut_cache.contains_key(&key)
+            && self.lut_cache.len() >= MAX_CACHED_LUTS
+            && let Some(oldest_key) = self
+                .lut_cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_frame)
+                .map(|(&k, _)| k)
+        {
+            self.lut_cache.remove(&oldest_key);
+        }
+        let frame = self.lut_frame;
+        let cached = self
+            .lut_cache
+            .entry(key)
+            .or_insert_with(|| crate::filters::lut::upload_lut(device, queue, lut, frame));
+        cached.last_used_frame = frame;
+        (&*cached, &mut self.uniform_pool, &mut self.pass_profiler)
+    }
+
+    /// Advance frame recency clocks and sweep idle 3D attachments.
+    pub(crate) fn end_frame_caches(&mut self) {
+        self.lut_frame = self.lut_frame.saturating_add(1);
+        self.scene3d.end_frame();
+    }
+
+    /// Evict cached LUT and 3D GPU resources according to `level`.
+    pub(crate) fn reclaim_auxiliary(
+        &mut self,
+        level: flui_foundation::memory::MemoryPressureLevel,
+    ) {
+        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            let cutoff = self.lut_frame.saturating_sub(2);
+            self.lut_cache
+                .retain(|_, entry| entry.last_used_frame >= cutoff);
+        } else {
+            self.lut_cache.clear();
+        }
+        self.filter_transients.release();
+        self.scene3d.reclaim(level);
+    }
+
+    pub(crate) fn scene3d(&self) -> &crate::scene3d::Scene3dResources {
+        &self.scene3d
+    }
+
+    pub(crate) fn scene3d_mut(&mut self) -> &mut crate::scene3d::Scene3dResources {
+        &mut self.scene3d
+    }
+
+    pub(crate) fn pass_profiler_mut(
+        &mut self,
+    ) -> &mut crate::device::pass_profiler::GpuPassProfiler {
+        &mut self.pass_profiler
+    }
+
+    pub(crate) fn scene3d_and_profiler_mut(
+        &mut self,
+    ) -> (
+        &mut crate::scene3d::Scene3dResources,
+        &mut crate::device::pass_profiler::GpuPassProfiler,
+    ) {
+        (&mut self.scene3d, &mut self.pass_profiler)
     }
 
     // -------------------------------------------------------------------------

@@ -70,14 +70,20 @@ impl FramePainter {
         }
         if !matches!(
             self.surface_format,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Bgra8Unorm
+                | wgpu::TextureFormat::Rgba16Float
         ) {
             return Err(Error::UnsupportedBackdropFilter {
-                reason: "a backdrop filter requires encoded SDR RGBA8/BGRA8 Unorm",
+                reason: "a backdrop filter requires RGBA8/BGRA8 Unorm or Rgba16Float",
             });
         }
         let effect = match filter {
-            ImageFilter::Blur { sigma_x, sigma_y } => blur_effect(*sigma_x, *sigma_y, &matrix)?,
+            ImageFilter::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => blur_effect(*sigma_x, *sigma_y, *tile_mode, &matrix)?,
             ImageFilter::Transform {
                 transform,
                 sampling,
@@ -141,7 +147,12 @@ impl FramePainter {
 
 /// A Gaussian backdrop blur under the 4x4 column-major `matrix`, as device
 /// sigmas.
-fn blur_effect(sigma_x: f64, sigma_y: f64, matrix: &[f64; 16]) -> Result<BackdropEffect> {
+fn blur_effect(
+    sigma_x: f64,
+    sigma_y: f64,
+    tile_mode: flui_painting::paint::TileMode,
+    matrix: &[f64; 16],
+) -> Result<BackdropEffect> {
     if !sigma_x.is_finite() || !sigma_y.is_finite() || sigma_x < 0.0 || sigma_y < 0.0 {
         return Err(Error::UnsupportedBackdropFilter {
             reason: "Gaussian sigma must be finite and nonnegative",
@@ -170,7 +181,10 @@ fn blur_effect(sigma_x: f64, sigma_y: f64, matrix: &[f64; 16]) -> Result<Backdro
         }
         .into());
     }
-    Ok(BackdropEffect::Blur(packed_sigma))
+    Ok(BackdropEffect::Blur {
+        sigma: packed_sigma,
+        tile_mode,
+    })
 }
 
 /// A backdrop seen through `transform` (in the layer's local space) under
@@ -316,16 +330,20 @@ impl GpuReplay {
         // output to, and its pad makes a tap past the attachment read
         // transparency instead of repeating the edge.
         let (read, taps, pad) = match op.effect {
-            BackdropEffect::Blur(sigma) => {
-                let radius = sigma.map(|sigma| f64::from((sigma * 1.732_050_8).ceil()));
-                let read = Rect::from_ltrb(
-                    (output.left() - radius[0]).floor().max(readable.left()),
-                    (output.top() - radius[1]).floor().max(readable.top()),
-                    (output.right() + radius[0]).ceil().min(readable.right()),
-                    (output.bottom() + radius[1]).ceil().min(readable.bottom()),
+            BackdropEffect::Blur { sigma, tile_mode } => {
+                let (rx, ry) = flui_painting::paint::ImageFilter::blur_renderer_reach(
+                    f64::from(sigma[0]),
+                    f64::from(sigma[1]),
+                    tile_mode,
                 );
-                let taps = (radius[0] as usize)
-                    .checked_add(radius[1] as usize)
+                let read = Rect::from_ltrb(
+                    (output.left() - rx).floor().max(readable.left()),
+                    (output.top() - ry).floor().max(readable.top()),
+                    (output.right() + rx).ceil().min(readable.right()),
+                    (output.bottom() + ry).ceil().min(readable.bottom()),
+                );
+                let taps = (rx as usize)
+                    .checked_add(ry as usize)
                     .and_then(|radii| radii.checked_mul(2))
                     .and_then(|taps| taps.checked_add(2))
                     .ok_or(Error::PreparedResourceOverflow)?;
@@ -441,19 +459,35 @@ impl GpuReplay {
         let covered = (out_size.0 as usize)
             .checked_mul(out_size.1 as usize)
             .ok_or(Error::PreparedResourceOverflow)?;
-        let (sampled, textures) = match op.effect {
-            // Source, H and V textures.
-            BackdropEffect::Blur(_) => (pixels, pixels.checked_mul(3)),
+        let (effect_work, textures, objects) = match op.effect {
+            // Source, H and V textures (or Dual Kawase mips within the same cap).
+            BackdropEffect::Blur { sigma, tile_mode } => {
+                let (blur_work, subpasses) = crate::filters::blur::blur_sampling_work(
+                    sigma[0],
+                    sigma[1],
+                    tile_mode,
+                    texture_size,
+                )
+                .ok_or(Error::PreparedResourceOverflow)?;
+                let objects = subpasses
+                    .checked_mul(6)
+                    .and_then(|n| n.checked_add(4))
+                    .ok_or(Error::PreparedResourceOverflow)?;
+                (blur_work, pixels.checked_mul(3), objects.max(14))
+            }
             // The copy and the resampled output.
-            BackdropEffect::Resample { .. } => (covered, pixels.checked_add(covered)),
+            BackdropEffect::Resample { .. } => (
+                covered
+                    .checked_mul(taps)
+                    .ok_or(Error::PreparedResourceOverflow)?,
+                pixels.checked_add(covered),
+                14,
+            ),
         };
-        op.context.budget.admit_effect_work(
-            sampled
-                .checked_mul(taps)
-                .ok_or(Error::PreparedResourceOverflow)?,
-        )?;
+        op.context.budget.admit_effect_work(effect_work)?;
+        let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
         let bytes = textures
-            .and_then(|texels| texels.checked_mul(4))
+            .and_then(|texels| texels.checked_mul(bpp))
             .and_then(|bytes| bytes.checked_add(64))
             .ok_or(Error::PreparedResourceOverflow)?;
         // Textures and views, the immutable uniforms, samplers, bindings and
@@ -462,7 +496,7 @@ impl GpuReplay {
         resources.reserve_prepared(PreparedCost {
             gpu_bytes: bytes,
             cpu_bytes: 0,
-            objects: 14,
+            objects,
         })?;
         let source = resources.layer_texture_pool_mut().acquire(
             texture_size.0,
@@ -530,10 +564,11 @@ impl GpuReplay {
         // The filtered texture, its device origin and its size: the composite
         // shows it texel for texel over the output.
         let (filtered, origin, size) = match op.effect {
-            BackdropEffect::Blur(sigma) => (
+            BackdropEffect::Blur { sigma, tile_mode } => (
                 crate::filters::blur::apply_blur(
                     sigma[0],
                     sigma[1],
+                    tile_mode,
                     &source,
                     read_bounds,
                     (
@@ -646,9 +681,10 @@ impl BackdropSnapshots {
         {
             return Ok(self.captured[index].1.texture());
         }
+        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
         let bytes = (extent.0 as usize)
             .checked_mul(extent.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|pixels| pixels.checked_mul(bpp))
             .and_then(|bytes| bytes.checked_add(64))
             .ok_or(Error::PreparedResourceOverflow)?;
         resources.reserve_prepared(PreparedCost {

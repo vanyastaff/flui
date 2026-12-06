@@ -379,4 +379,26 @@ impl Canvas {
             },
         );
     }
+
+    /// Draws a `3D-in-2D` PBR [`Scene3d`](crate::scene3d::Scene3d) into `dst`.
+    ///
+    /// Executed as a `RenderGraph` pass (`MSAA` + `Depth32Float` + optional shadow
+    /// map + live 2D texture attachments) and composited into the 2D canvas under
+    /// the current clip stack and layer effects.
+    pub fn draw_scene3d(&mut self, dst: Rect<f64>, scene: crate::scene3d::Scene3d) {
+        self.record_with(
+            crate::display_list::SpatialPlacement::Scene3d(Arc::new(scene)),
+            |spatial| DrawOp::Spatial { dst, spatial },
+        );
+    }
+
+    /// Draws a `2D-in-3D` [`CardScene3d`](crate::scene3d::CardScene3d)
+    /// card group into `dst` with perspective `Mat4` projection, shared
+    /// `Depth32Float` Z-testing across intersecting cards, and order-independent transparency.
+    pub fn draw_card_scene3d(&mut self, dst: Rect<f64>, cards: crate::scene3d::CardScene3d) {
+        self.record_with(
+            crate::display_list::SpatialPlacement::CardScene3d(Arc::new(cards)),
+            |spatial| DrawOp::Spatial { dst, spatial },
+        );
+    }
 }

@@ -277,7 +277,7 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::Blur { sigma_x, sigma_y },
+                ImageFilter::blur_directional(sigma_x, sigma_y),
                 BlendMode::SrcOver,
                 Rect::from_xywh(8.0, 8.0, 48.0, 48.0),
             )),
@@ -310,10 +310,7 @@ fn anisotropic_backdrop_halo(renderer: &HeadlessRenderer) {
     tree.push_child(
         child,
         Layer::from(BackdropFilterLayer::new(
-            ImageFilter::Blur {
-                sigma_x: 4.0,
-                sigma_y: 0.0,
-            },
+            ImageFilter::blur_directional(4.0, 0.0),
             BlendMode::Src,
             Rect::from_xywh(0.0, 8.0, 48.0, 48.0),
         )),
@@ -570,29 +567,10 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             ))),
         ),
         (
-            "repeat linear mask",
-            Some(linear(
-                TileMode::Repeat,
-                vec![Color::RED, Color::BLUE],
-                None,
-            )),
+            "coincident focal radial mask",
+            Some(radial(Some(Offset::new(4.0, 4.0)), Some(4.0))),
         ),
-        (
-            "mirror sweep mask",
-            Some(Shader::sweep_gradient(
-                Offset::ZERO,
-                vec![Color::RED, Color::BLUE],
-                None,
-                TileMode::Mirror,
-                0.0,
-                std::f64::consts::TAU,
-            )),
-        ),
-        (
-            "focal radial mask",
-            Some(radial(Some(Offset::new(2.0, 4.0)), None)),
-        ),
-        ("focal radius mask", Some(radial(None, Some(1.0)))),
+        ("negative focal radius mask", Some(radial(None, Some(-1.0)))),
         (
             "NaN radial center",
             Some(Shader::radial_gradient(
@@ -728,6 +706,65 @@ fn competing_effect_errors_and_limits_recover(renderer: &HeadlessRenderer) {
             )),
         );
         expect_pixel(&capture(renderer, &tree), (12, 12), [255, 0, 0, 255]);
+    }
+    // Non-constant Repeat, Mirror, and focal radial ShaderMaskLayers match direct paint.
+    for shader in [
+        Shader::linear_gradient(
+            Offset::new(8.0, 8.0),
+            Offset::new(12.0, 8.0),
+            vec![Color::RED, Color::GREEN, Color::BLUE],
+            None,
+            TileMode::Repeat,
+        ),
+        Shader::sweep_gradient(
+            Offset::new(16.0, 16.0),
+            vec![Color::RED, Color::GREEN, Color::BLUE],
+            None,
+            TileMode::Mirror,
+            0.0,
+            std::f64::consts::FRAC_PI_2,
+        ),
+        Shader::radial_gradient(
+            Offset::new(16.0, 16.0),
+            8.0,
+            vec![Color::RED, Color::GREEN, Color::BLUE],
+            None,
+            TileMode::Clamp,
+            Some(Offset::new(13.0, 16.0)),
+            Some(1.0),
+        ),
+    ] {
+        let mask_rect = Rect::from_xywh(8.0, 8.0, 16.0, 16.0);
+        let mut masked = LayerTree::new(Layer::from(OffsetLayer::zero()));
+        masked.push_child(
+            masked.root(),
+            Layer::from(ShaderMaskLayer::new(
+                shader.clone(),
+                BlendMode::Src,
+                mask_rect,
+            )),
+        );
+        let mut direct = LayerTree::new(Layer::from(OffsetLayer::zero()));
+        let mut cv = Canvas::new();
+        cv.draw_rect(
+            mask_rect,
+            &Paint::fill(Color::WHITE)
+                .with_anti_alias(false)
+                .with_shader(shader),
+        );
+        direct.push_child(direct.root(), Layer::from(PictureLayer::new(cv.finish())));
+        let actual = capture(renderer, &masked);
+        let expected = capture(renderer, &direct);
+        // Sample (22, 18) rather than (21, 18) for the non-constant witness:
+        // x = 21.5 is 9.5 + 3 * 4.0, an exact integer period of the 8..12 Repeat ramp.
+        assert_ne!(
+            pixel(&expected, 9, 12),
+            pixel(&expected, 22, 18),
+            "non-constant multi-stop shader mask witness"
+        );
+        for at in [(9, 12), (15, 16), (21, 18), (22, 18)] {
+            expect_pixel(&actual, at, pixel(&expected, at.0, at.1));
+        }
     }
     let mut enormous = LayerTree::new(Layer::from(TransformLayer::new(Matrix4::scaling(
         1e40, 1e40, 1.0,
@@ -1424,10 +1461,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
             painter
                 .record_backdrop_filter(
                     bounds,
-                    &ImageFilter::Blur {
-                        sigma_x: 2.0,
-                        sigma_y: 0.0,
-                    },
+                    &ImageFilter::blur_directional(2.0, 0.0),
                     mode,
                     None,
                 )
@@ -1492,15 +1526,7 @@ fn backdrop_resize_attachment_coordinates(_renderer: &HeadlessRenderer) {
         }
         painter.begin_frame().expect("begin view-only refusal");
         painter
-            .record_backdrop_filter(
-                output,
-                &ImageFilter::Blur {
-                    sigma_x: 2.0,
-                    sigma_y: 0.0,
-                },
-                mode,
-                None,
-            )
+            .record_backdrop_filter(output, &ImageFilter::blur_directional(2.0, 0.0), mode, None)
             .expect("record refusal");
         let texture = target();
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());

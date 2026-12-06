@@ -273,6 +273,14 @@ pub(crate) trait CommandRenderer {
         transform: &Matrix4,
     );
 
+    /// Render a `3D-in-2D` PBR viewport or `2D-in-3D` perspective card group.
+    fn render_spatial(
+        &mut self,
+        dst: Rect<f64>,
+        spatial: &flui_painting::SpatialPlacement,
+        transform: &Matrix4,
+    );
+
     // ===== Layer Operations =====
 
     /// Save canvas state and create a new compositing layer

@@ -1,0 +1,26 @@
+//! Native 3D-in-UI scene types, binary glTF 2.0 (`.glb`) loader, SAH BVH
+//! raycaster, and 3D-projected 2D card definitions.
+//!
+//! Covers both directions of FLUI's unified 2D/3D pipeline:
+//! - **3D-in-2D** ([`Scene3d`]): PBR microfacet meshes, directional lights with
+//!   shadow maps, `.glb` assets, and live 2D [`DisplayList`](crate::DisplayList)
+//!   surfaces rendered into MSAA offscreen attachments inside `RenderGraph`.
+//! - **2D-in-3D** ([`CardScene3d`], [`Card3d`]): 2D `DisplayList` and `Image`
+//!   cards placed in 3D space under `4x4` [`Matrix4`](flui_foundation::geometry::Matrix4)
+//!   transforms with hardware `Depth32Float` Z-testing, order-independent
+//!   transparency, and optional [`FragmentShader`](crate::paint::FragmentShader)s.
+
+mod bvh;
+mod camera;
+mod glb;
+mod mesh;
+mod scene;
+
+pub use bvh::{CardHit, MeshBvh, MeshHit, Ray3d, SceneHit};
+pub use camera::{Camera3d, Projection3d};
+pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
+pub use mesh::{Mesh3d, MeshError, Vertex3d};
+pub use scene::{
+    Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
+    PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthExceeded, SurfacePicture,
+};

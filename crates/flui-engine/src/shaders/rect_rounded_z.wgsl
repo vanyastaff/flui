@@ -1,5 +1,5 @@
 // Compact 52-byte axis-aligned antialiased (rounded or translucent) rectangle
-// shader for Painter's-Order Early-Z Pass 2 (3.7× smaller than `RectInstance`):
+// shader for Painter's-Order Early-Z Pass 2 (1.54× smaller than 80-byte `RectInstance`):
 // skips affine transform, clip SDF evaluation, and hard-edge branching.
 
 struct VertexInput {

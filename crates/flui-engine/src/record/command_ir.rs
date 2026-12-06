@@ -185,8 +185,6 @@ pub(crate) struct SavedLayer {
     pub(crate) saved_draw_order: Vec<DrawItem>,
     /// Previous segment (restored on pop)
     pub(crate) saved_segment: Box<DrawSegment>,
-    /// Previous opacity stack (restored on pop)
-    pub(crate) saved_opacity_stack: Vec<f32>,
     /// Previous accumulated opacity (restored on pop)
     pub(crate) saved_opacity: f32,
     /// Opacity to apply when compositing the offscreen layer
@@ -377,7 +375,6 @@ impl std::ops::Deref for SealedSegment {
 /// Geometric coverage owned by an effect/group composite, never by its children.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GroupClip {
-    pub(crate) legacy: crate::record::state_stack::ResolvedClip,
     pub(crate) chain: crate::record::clip_chain::ClipChain,
 }
 
@@ -1052,14 +1049,32 @@ pub(crate) enum DrawItem {
     /// Z-order is the insertion position in `draw_order` (R1 arm order). This
     /// arm is placed LAST in `GpuReplay::submit` so all prior draw-order items
     /// are flushed to the target before the filter result is composited on top.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "only test builds construct it; no production painter call records an image filter"
-        )
-    )]
     Filter(Box<FilterOp>),
+    /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
+    ShaderFill(Box<ShaderFillOp>),
+    /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
+    Spatial(Box<crate::scene3d::SpatialOp>),
+}
+
+/// Specific shader payload carried by [`ShaderFillOp`].
+pub(crate) enum ShaderFillPayload {
+    Image(flui_painting::paint::ImageShader),
+    Fragment(flui_painting::paint::FragmentShader),
+}
+
+/// Ordered draw operation for `Shader::Image` and `Shader::Fragment`.
+pub(crate) struct ShaderFillOp {
+    pub(crate) payload: ShaderFillPayload,
+    pub(crate) bounds: [f32; 4],
+    pub(crate) corner_radii: [f32; 4],
+    pub(crate) transform: [f32; 4],
+    pub(crate) transform_translate: [f32; 4],
+    pub(crate) opacity: f32,
+    pub(crate) blend: flui_painting::paint::BlendMode,
+    pub(crate) scissor: ScissorRect,
+    pub(crate) clip: crate::record::clip_chain::ClipChain,
+    pub(crate) attachment_to_root: [f64; 6],
+    pub(crate) mesh: Option<(Vec<[f32; 2]>, Vec<u32>)>,
 }
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps
@@ -1070,8 +1085,11 @@ const _: () = assert!(std::mem::size_of::<DrawItem>() <= 448);
 /// What a backdrop read does to the pixels under it, in device pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum BackdropEffect {
-    /// A separable Gaussian blur with these sigmas.
-    Blur([f32; 2]),
+    /// A Gaussian or Dual Kawase blur with device sigmas and boundary tiling.
+    Blur {
+        sigma: [f32; 2],
+        tile_mode: flui_painting::paint::TileMode,
+    },
     /// The backdrop resampled through an affine map: the output pixel
     /// centred at `p` shows the backdrop at `map · p`, read through `filter`.
     Resample {

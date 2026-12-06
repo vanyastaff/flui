@@ -91,11 +91,12 @@ macro_rules! coverage_shaders {
 /// otherwise come first opens with a `const` — and twelve hand-written orderings
 /// are twelve chances to get it wrong once.
 macro_rules! coverage_correct_shader {
-    // A gradient: the module, after the stops it reads (`gradients/stops.wgsl`).
+    // A gradient: the module, after the stops and clip table it reads.
     (gradient $module:literal, $vertex:literal) => {
         crate::pipelines::variants::CoverageShaderSources {
             folded: concat!(
                 wgsl_source!("common/clip.wgsl"),
+                wgsl_source!("common/clip_table.wgsl"),
                 wgsl_source!("common/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
@@ -103,15 +104,18 @@ macro_rules! coverage_correct_shader {
             ),
             isolation: concat!(
                 wgsl_source!("common/clip.wgsl"),
+                wgsl_source!("common/clip_table.wgsl"),
                 wgsl_source!("common/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("common/fragment_isolation.wgsl"),
+                "@group(2) @binding(1) var<uniform> isolation_mapping:IsolationMapping;\n",
                 $vertex,
             ),
             second_source: concat!(
                 "enable dual_source_blending;\n",
                 wgsl_source!("common/clip.wgsl"),
+                wgsl_source!("common/clip_table.wgsl"),
                 wgsl_source!("common/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
@@ -132,6 +136,7 @@ macro_rules! coverage_correct_shader {
                 wgsl_source!("common/coverage.wgsl"),
                 wgsl_source!($module),
                 wgsl_source!("common/fragment_isolation.wgsl"),
+                "@group(2) @binding(0) var<uniform> isolation_mapping:IsolationMapping;\n",
                 $vertex,
             ),
             second_source: concat!(
@@ -236,6 +241,7 @@ shader_texts! {
     /// Instanced texture rendering shader.
     TEXTURE_INSTANCED = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
@@ -243,6 +249,7 @@ shader_texts! {
     /// Image color and independent clip coverage over a cropped attachment.
     TEXTURE_ISOLATION = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
@@ -250,6 +257,7 @@ shader_texts! {
     /// Decoded source filtering preserves floating channels until composition.
     TEXTURE_FILTERED = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
@@ -257,6 +265,7 @@ shader_texts! {
     /// [`TEXTURE_FILTERED`] over a cropped attachment, as [`TEXTURE_ISOLATION`].
     TEXTURE_FILTERED_ISOLATION = concat!(
         wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
@@ -296,8 +305,20 @@ shader_texts! {
     /// Presentation blit with conversion to the surface's gamut and transfer
     /// function (`blit::transform`).
     PRESENT_TRANSFORM = wgsl_source!("effects/present_transform.wgsl");
-    /// Separable Gaussian blur (`filters::blur`).
+    /// Separable Gaussian and Dual Kawase blur (`filters::blur`).
     BLUR = wgsl_source!("effects/blur.wgsl");
+    /// 1D per-channel RGBA8 lookup table filter (`filters::lut`).
+    LUT_1D = wgsl_source!("effects/lut_1d.wgsl");
+    /// 3D trilinear RGBA8 lookup cube filter (`filters::lut`).
+    LUT_3D = wgsl_source!("effects/lut_3d.wgsl");
+    /// Tiled and transformed `Shader::Image` rounded quad (`pipelines::custom_shader`).
+    IMAGE_SHADER = concat!(
+        wgsl_source!("common/clip.wgsl"),
+        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("common/coverage.wgsl"),
+        wgsl_source!("image_shader.wgsl"),
+        wgsl_source!("common/fragment_folded.wgsl"),
+    );
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
     /// A source resampled through an affine map (`filters::resample`).
@@ -310,7 +331,26 @@ shader_texts! {
     GAMMA = composed_wgsl!("effects/gamma");
     /// Per-pixel `ColorFilter::Mode` (`filters::mode`).
     MODE = composed_wgsl!("effects/mode");
+    /// Directional light `Depth32Float` shadow-map pass (`scene3d`).
+    SCENE3D_SHADOW_DEPTH = wgsl_source!("scene3d/shadow_depth.wgsl");
+    /// Cook-Torrance GGX PBR microfacet shader (`scene3d`).
+    SCENE3D_PBR = wgsl_source!("scene3d/pbr.wgsl");
+    /// 2D-in-3D perspective `Mat4` card + `WBOIT` accumulation (`scene3d`).
+    SCENE3D_PROJECTIVE_CARD = wgsl_source!("scene3d/projective_card.wgsl");
+    /// `WBOIT` fullscreen revealage resolve pass (`scene3d`).
+    SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
+
+/// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
+pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
+    wgsl_source!("common/clip.wgsl"),
+    wgsl_source!("common/clip_table.wgsl"),
+    wgsl_source!("common/coverage.wgsl"),
+    wgsl_source!("fragment_program_host.wgsl"),
+);
+
+/// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
+pub(crate) const FRAGMENT_PROGRAM_SUFFIX: &str = wgsl_source!("common/fragment_folded.wgsl");
 
 #[cfg(test)]
 mod tests {
@@ -353,10 +393,25 @@ mod tests {
     /// build, whose WebGPU backend hands the browser the text.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn every_shader_text_parses_as_wgsl() {
+    fn every_shader_text_parses_and_validates_as_wgsl() {
+        use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
+
         for (name, text) in compiled_texts() {
-            if let Err(error) = wgpu::naga::front::wgsl::parse_str(text) {
-                panic!("{name} does not parse:\n{}", error.emit_to_string(text));
+            let module = match wgpu::naga::front::wgsl::parse_str(text) {
+                Ok(module) => module,
+                Err(error) => panic!("{name} does not parse:\n{}", error.emit_to_string(text)),
+            };
+            let capabilities = if name.ends_with(".second_source") {
+                Capabilities::DUAL_SOURCE_BLENDING
+            } else {
+                Capabilities::empty()
+            };
+            let mut validator = Validator::new(ValidationFlags::all(), capabilities);
+            if let Err(error) = validator.validate(&module) {
+                panic!(
+                    "{name} fails naga validation:\n{}",
+                    error.emit_to_string(text)
+                );
             }
         }
     }

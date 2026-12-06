@@ -18,44 +18,50 @@ use crate::frame::damage::{DamageTracker, FramePlan, plan_frame};
 use crate::frame::retained_target::RetainedTarget;
 
 /// The raster side's work for one frame of the frame protocol, which the
-/// engine's gate tests read (ADR-0304 §9) and the frame's trace event
-/// carries; an offscreen slot's frame (`GpuContext`) keeps no count. Fixed
-/// fields, so counting allocates nothing; each count adds saturating. A partial
-/// frame of several passes sums them: a node or chunk two rects reach counts
-/// once per pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) struct RasterCounters {
+/// engine's gate tests read (ADR-0304 §9), the frame's trace event carries,
+/// and settled frames report to the host. Fixed fields, so counting allocates
+/// nothing; each count adds saturating. A partial frame of several passes sums
+/// them: a node or chunk two rects reach counts once per pass.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct RasterCounters {
     /// The scene nodes the walk entered: a version's boundaries it reached
     /// and did not cull (its effect entries are not nodes; a slot under an
     /// effect the walk skipped is never reached), or every layer of a tree it
     /// reached, a layer that then draws nothing included.
-    pub(crate) nodes_entered: u64,
+    pub nodes_entered: u64,
     /// The reaches the walk's cull tested
     /// ([`flui_layer::SubtreeCull::reaches_tested`]): one per attached slot
     /// asked about, and one per block of chunks and per chunk a run of
     /// chunks was tested by, the chunk a run stopped at counted once; `0`
     /// for a full frame and for a tree, which are walked whole.
-    pub(crate) cull_tests: u64,
+    pub cull_tests: u64,
     /// The chunks of a version whose commands the frame recorded into the
     /// painter's IR; `0` for a tree, whose pictures are layers, not chunks.
-    pub(crate) chunks_recorded: u64,
+    pub chunks_recorded: u64,
     /// The passes a partial frame redrew its region in, one per rect of the
     /// region; `0` for a full frame.
-    pub(crate) region_passes: u64,
+    pub region_passes: u64,
     /// The chunks whose kept recording the frame replayed instead of
     /// recording them (ADR-0304 §9); a chunk counts here or in
     /// [`Self::chunks_recorded`], never both.
-    pub(crate) recording_cache_hits: u64,
+    pub recording_cache_hits: u64,
     /// The recordings that left the painter's cache over the frame: evicted
     /// over its budget, replaced, or dropped with a resource epoch.
-    pub(crate) recording_cache_evictions: u64,
+    pub recording_cache_evictions: u64,
     /// The bytes the cache held once the frame's recording settled: a level,
     /// not a count, so adding two counts keeps the larger.
-    pub(crate) recording_cache_bytes: u64,
+    pub recording_cache_bytes: u64,
+    /// Render pipelines compiled synchronously during this frame (`0` on AOT-warmed frames).
+    pub pipeline_builds: u32,
+    /// Peak page occupancy of the glyph atlas at frame end, in permille (`0..=1000`).
+    pub glyph_atlas_occupancy_permille: u16,
+    /// Occupancy of the shared image texture atlas at frame end, in permille (`0..=1000`).
+    pub texture_atlas_occupancy_permille: u16,
     /// What the frame's encoding asked of the GPU: passes, pipeline and bind
     /// group binds, draws and copies, the clear and a retained frame's blit
     /// included.
-    pub(crate) gpu: crate::frame::encoder::GpuWork,
+    pub gpu: crate::frame::encoder::GpuWork,
 }
 
 impl std::ops::AddAssign for RasterCounters {
@@ -71,6 +77,13 @@ impl std::ops::AddAssign for RasterCounters {
             .recording_cache_evictions
             .saturating_add(rhs.recording_cache_evictions);
         self.recording_cache_bytes = self.recording_cache_bytes.max(rhs.recording_cache_bytes);
+        self.pipeline_builds = self.pipeline_builds.saturating_add(rhs.pipeline_builds);
+        self.glyph_atlas_occupancy_permille = self
+            .glyph_atlas_occupancy_permille
+            .max(rhs.glyph_atlas_occupancy_permille);
+        self.texture_atlas_occupancy_permille = self
+            .texture_atlas_occupancy_permille
+            .max(rhs.texture_atlas_occupancy_permille);
         // `gpu` is the encoder's tally, set once a frame's encoding ends;
         // the walks summed here record and encode nothing.
     }
@@ -165,13 +178,6 @@ fn record_passes(
 
 /// The parts of a frame that depend on where it is presented.
 pub(crate) trait FrameSteps {
-    /// Encodes the clear before any destination reads.
-    fn clear(
-        &mut self,
-        view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> Result<()>;
-
     /// Records and encodes the frame's content into `(view, texture)`;
     /// `retained` says the target is the retained texture rather than the
     /// surface, `partial` how a partial frame redraws its region, `reads`
@@ -210,6 +216,11 @@ pub(crate) trait FrameSteps {
     /// asked and the bytes it holds, read once the frame is submitted.
     fn recording_cache_counts(&mut self) -> (u64, u64);
 
+    /// Current `(glyph_atlas, texture_atlas)` occupancy in permille (`0..=1000`).
+    fn atlas_occupancies_permille(&self) -> (u16, u16) {
+        (0, 0)
+    }
+
     /// Drops the recordings the painter keeps for later frames, as a raster
     /// panic does (ADR-0304 §10): called while the frame unwinds.
     fn unwound(&mut self);
@@ -238,10 +249,10 @@ pub(crate) enum FontSource {
 }
 
 impl FontSource {
-    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::SwashRasterizer {
+    pub(crate) fn rasterizer(self) -> flui_painting::glyphs::FontRasterizer {
         match self {
-            Self::Ordinary => flui_painting::glyphs::SwashRasterizer::new(),
-            Self::Plugin => flui_painting::glyphs::SwashRasterizer::with_owned_fonts(),
+            Self::Ordinary => flui_painting::glyphs::FontRasterizer::new(),
+            Self::Plugin => flui_painting::glyphs::FontRasterizer::with_owned_fonts(),
         }
     }
 }
@@ -556,9 +567,6 @@ impl FrameProtocol {
             Some(candidate) => (candidate.view(), candidate.texture()),
             None => (target.view, target.texture),
         };
-        if partial.is_none() {
-            steps.0.clear(view, &mut encoder)?;
-        }
         let recorded = steps.0.content(
             view,
             texture,
@@ -597,8 +605,11 @@ impl FrameProtocol {
         self.damage_off = false;
         self.counters = RasterCounters { gpu, ..recorded };
         let (evictions, bytes) = steps.0.recording_cache_counts();
+        let (glyph_occ, tex_occ) = steps.0.atlas_occupancies_permille();
         self.counters.recording_cache_evictions = evictions;
         self.counters.recording_cache_bytes = bytes;
+        self.counters.glyph_atlas_occupancy_permille = glyph_occ;
+        self.counters.texture_atlas_occupancy_permille = tex_occ;
         tracing::trace!(
             nodes_entered = self.counters.nodes_entered,
             cull_tests = self.counters.cull_tests,
@@ -607,6 +618,8 @@ impl FrameProtocol {
             recording_cache_hits = self.counters.recording_cache_hits,
             recording_cache_evictions = self.counters.recording_cache_evictions,
             recording_cache_bytes = self.counters.recording_cache_bytes,
+            glyph_atlas_permille = self.counters.glyph_atlas_occupancy_permille,
+            texture_atlas_permille = self.counters.texture_atlas_occupancy_permille,
             render_passes = self.counters.gpu.render_passes,
             pipeline_binds = self.counters.gpu.pipeline_binds,
             bind_group_binds = self.counters.gpu.bind_group_binds,
@@ -619,7 +632,6 @@ impl FrameProtocol {
 
     /// What the last frame run did; zero after a skipped frame or one that
     /// failed.
-    #[cfg(test)]
     pub(crate) fn counters(&self) -> RasterCounters {
         self.counters
     }

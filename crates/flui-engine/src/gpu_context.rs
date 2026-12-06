@@ -256,9 +256,8 @@ pub struct GpuContext {
     /// When set, the next torn painter's drop panics.
     #[cfg(test)]
     panic_in_next_cleanup: bool,
-    /// What the last offscreen frame's walk and recording did.
-    #[cfg(test)]
-    slot_counters: crate::frame::protocol::RasterCounters,
+    /// Unread frame tallies keyed by the slot that rendered them.
+    unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
     /// How many of the next device rebuilds fail.
     #[cfg(test)]
     rebuilds_failing: u32,
@@ -423,8 +422,7 @@ impl GpuContext {
             panics_ahead: 0,
             #[cfg(test)]
             panic_in_next_cleanup: false,
-            #[cfg(test)]
-            slot_counters: crate::frame::protocol::RasterCounters::default(),
+            unread_counters: FxHashMap::default(),
             #[cfg(test)]
             panic_in_next_setup: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -604,6 +602,7 @@ impl GpuContext {
         // The timers' queries and readbacks are the lost device's, and so are
         // the times they had not read back.
         self.gpu_timers.clear();
+        self.unread_counters.clear();
         for kept in self.textures.values_mut() {
             kept.leave_device();
         }
@@ -677,7 +676,7 @@ impl GpuContext {
     }
 
     /// Attach an offscreen slot under `slot`, of `size` device pixels in
-    /// `format`, an encoded RGBA8 or BGRA8 colour format.
+    /// `format`, an RGBA8, BGRA8, or `Rgba16Float` colour format.
     ///
     /// # Errors
     /// [`Error::InvalidTargetSize`] for a zero or over-limit side;
@@ -695,9 +694,10 @@ impl GpuContext {
                 | wgpu::TextureFormat::Rgba8UnormSrgb
                 | wgpu::TextureFormat::Bgra8Unorm
                 | wgpu::TextureFormat::Bgra8UnormSrgb
+                | wgpu::TextureFormat::Rgba16Float
         ) {
             return Err(Error::InvalidRenderTarget {
-                reason: "an offscreen slot is RGBA8 or BGRA8",
+                reason: "an offscreen slot is RGBA8, BGRA8, or Rgba16Float",
             });
         }
         let texture = self.slot_texture(size, format)?;
@@ -736,6 +736,13 @@ impl GpuContext {
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         if let Some(format) = format {
             self.warm_pipelines(format);
+            if self.blit.is_none() {
+                let cache = self.driver_cache().cloned();
+                self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+            }
+            if let Some(blit) = self.blit.as_mut() {
+                blit.warm_format(format);
+            }
         }
         Ok(())
     }
@@ -845,6 +852,7 @@ impl GpuContext {
     pub(crate) fn detach(&mut self, slot: SlotId) -> bool {
         self.textures.remove(&slot);
         self.gpu_timers.remove(&slot);
+        self.unread_counters.remove(&slot);
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
         {
@@ -1036,12 +1044,14 @@ impl GpuContext {
                 let timed = timer
                     .as_mut()
                     .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
-                // The clear goes in the frame's own encoder, so a frame that
+                // The clear folds into the frame's own encoder, so a frame that
                 // fails or unwinds before its submission leaves the slot's
                 // committed image in place (ADR-0100).
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                crate::headless::record_background_clear(&mut encoder, &view);
-                painter.render_to_texture(&texture, &mut encoder)?;
+                painter.render_to_texture_with_load(
+                    &texture,
+                    wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
+                    &mut encoder,
+                )?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.end(encoder.untallied(), timed);
                 }
@@ -1055,7 +1065,18 @@ impl GpuContext {
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.submitted(timed);
                 }
-                Ok::<_, Error>(crate::frame::protocol::RasterCounters { gpu, ..counters })
+                let (evictions, bytes) = painter.take_recording_cache_counts();
+                let (glyph_occ, tex_occ) = painter.atlas_occupancies_permille();
+                let pipeline_builds = painter.take_pipeline_builds();
+                Ok::<_, Error>(crate::frame::protocol::RasterCounters {
+                    recording_cache_evictions: evictions,
+                    recording_cache_bytes: bytes,
+                    pipeline_builds,
+                    glyph_atlas_occupancy_permille: glyph_occ,
+                    texture_atlas_occupancy_permille: tex_occ,
+                    gpu,
+                    ..counters
+                })
             })();
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
@@ -1083,21 +1104,15 @@ impl GpuContext {
         if wrote && drawn.is_err() {
             self.flush_texture_writes();
         }
-        // A slot's frame reports no counters; a test reads them here.
         let counters = drawn?;
-        #[cfg(test)]
-        {
-            self.slot_counters = counters;
-        }
-        #[cfg(not(test))]
-        let _ = counters;
+        self.unread_counters.insert(slot, counters);
         Ok(())
     }
 
-    /// What the last offscreen frame's walk and recording did.
+    /// What `slot`'s last offscreen frame walk and recording did.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn slot_counters(&self) -> crate::frame::protocol::RasterCounters {
-        self.slot_counters
+    pub(crate) fn slot_counters(&self, slot: SlotId) -> crate::frame::protocol::RasterCounters {
+        self.unread_counters.get(&slot).copied().unwrap_or_default()
     }
 
     /// Render `scene` into window `slot` and present it, repainting at least
@@ -1200,11 +1215,11 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    rendered
+                    rendered.map(|outcome| (outcome, Some(window.counters())))
                 }
-                WindowDraw::Immediate { font_reset } => {
-                    window.render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
-                }
+                WindowDraw::Immediate { font_reset } => window
+                    .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
+                    .map(|outcome| (outcome, None)),
             }
         });
         self.blit = Some(blit);
@@ -1222,10 +1237,14 @@ impl GpuContext {
         // closed by the frame protocol's cleanup.
         self.painter = Some(painter);
         // A presented frame submitted the texture writes made before it.
-        if wrote && !matches!(rendered, Ok(PresentOutcome::Presented)) {
+        if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
             self.flush_texture_writes();
         }
-        rendered
+        let (outcome, counters) = rendered?;
+        if let Some(counters) = counters {
+            self.unread_counters.insert(slot, counters);
+        }
+        Ok(outcome)
     }
 
     /// Drop `painter`, whose frame unwound, and keep its pipelines for the
@@ -1246,6 +1265,35 @@ impl GpuContext {
         });
     }
 
+    /// Validate and pre-compile `program` into this context's AOT pipeline
+    /// library ahead of frame execution.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`] when `naga` validation rejects `program`.
+    pub fn precompile_fragment_program(
+        &mut self,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> Result<()> {
+        if self.painter.is_none() {
+            let painter = self.take_painter(wgpu::TextureFormat::Rgba8Unorm, (1, 1));
+            self.painter = Some(painter);
+        }
+        let Some(painter) = self.painter.as_mut() else {
+            unreachable!("BUG: painter installed immediately above");
+        };
+        painter.precompile_fragment_program(program)
+    }
+
+    /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
+    /// records from `RenderGraph` execution.
+    pub fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
+        let _ = self.domain.poll();
+        let Some(painter) = self.painter.as_mut() else {
+            return Vec::new();
+        };
+        painter.take_pass_timings()
+    }
+
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     ///
@@ -1255,6 +1303,18 @@ impl GpuContext {
     pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
         let entry = self.offscreen_slot(slot)?;
         crate::headless::readback_rgba(&self.domain, entry.target()?, entry.size.0, entry.size.1)
+    }
+
+    /// Reads tightly-packed texels of `bytes_per_pixel` width from offscreen `slot`.
+    pub(crate) fn read_slot_bytes(&self, slot: SlotId, bytes_per_pixel: u64) -> Result<Vec<u8>> {
+        let entry = self.offscreen_slot(slot)?;
+        crate::headless::readback_texels(
+            &self.domain,
+            entry.target()?,
+            entry.size.0,
+            entry.size.1,
+            bytes_per_pixel,
+        )
     }
 
     /// What this context has built over its life.
@@ -1693,6 +1753,14 @@ impl RasterBackend for GpuContext {
         }
     }
 
+    fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
+        if !visibility.is_shown()
+            && let Some((window, _)) = self.window_slot(slot)
+        {
+            window.release_retained_targets();
+        }
+    }
+
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         self.apply_slot_textures(slot, updates)
     }
@@ -1753,6 +1821,9 @@ impl RasterBackend for GpuContext {
         if let Some(painter) = self.painter.as_mut() {
             painter.reclaim(level);
         }
+        if let Some(blit) = self.blit.as_mut() {
+            blit.reclaim(level);
+        }
     }
 
     fn is_device_lost(&self) -> bool {
@@ -1780,6 +1851,13 @@ impl RasterBackend for GpuContext {
 
     fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
         self.gpu_timers.get_mut(&slot)?.take()
+    }
+
+    fn take_last_counters(
+        &mut self,
+        slot: SlotId,
+    ) -> Option<crate::frame::protocol::RasterCounters> {
+        self.unread_counters.remove(&slot)
     }
 }
 

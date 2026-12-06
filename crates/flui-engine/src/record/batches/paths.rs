@@ -38,7 +38,15 @@ impl DrawBatcher {
         self.prime_tessellator_scale(state);
         if Self::shades_with_gradient_pipeline(paint) {
             let tessellated = self.tessellator.tessellate_line(p1, p2, paint);
-            Self::draw_shaded_tessellation(segment, draw_order, state, tessellated, paint, "line");
+            Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
+                segment,
+                draw_order,
+                state,
+                tessellated,
+                paint,
+                "line",
+            );
             return;
         }
         match self.tessellator.tessellate_line(p1, p2, paint) {
@@ -53,13 +61,13 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
+                    vertices.iter().copied(),
+                    indices,
                     PipelineKey::from_paint(paint),
                 );
             }
             Err(e) => {
-                tracing::error!("DrawBatcher::line: tessellation failed — {}", e);
+                tracing::error!("DrawBatcher::line: tessellation failed: {}", e);
             }
         }
     }
@@ -158,8 +166,8 @@ impl DrawBatcher {
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
+                        vertices.iter().copied(),
+                        indices,
                         PipelineKey::alpha_blend(),
                     );
                 }
@@ -278,13 +286,12 @@ impl DrawBatcher {
                 .tessellate_flui_path_dashed_stroke(path, paint, dash)
             {
                 Ok((vertices, indices)) => {
-                    // Bake current_transform into vertices: shape.wgsl has no model matrix.
                     Self::submit_transformed_geometry(
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
+                        vertices.iter().copied(),
+                        indices,
                         PipelineKey::from_paint(paint),
                     );
                 }
@@ -344,6 +351,7 @@ impl DrawBatcher {
 
             if let Some(blend) = ssaa_blend {
                 Self::submit_transformed_and_divert_to_ssaa(
+                    &mut self.pool,
                     segment,
                     draw_order,
                     state,
@@ -374,24 +382,26 @@ impl DrawBatcher {
 
         match result {
             Ok((vertices, indices)) => {
-                // Extract position data for cache BEFORE baking the transform.
-                // The cache stores local (untransformed) positions so that cached
-                // geometry can be re-used across frames with different transforms.
                 let positions: Vec<[f32; 2]> = vertices.iter().map(|v| v.position).collect();
-                self.path_cache.insert(&key, positions, indices.clone());
+                self.path_cache.insert(&key, positions, indices.to_vec());
 
                 if let Some(blend) = ssaa_blend {
                     Self::submit_transformed_and_divert_to_ssaa(
-                        segment, draw_order, state, vertices, &indices, blend,
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        blend,
                     );
                 } else {
-                    // Bake current_transform into vertices: shape.wgsl has no model matrix.
                     Self::submit_transformed_geometry(
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
+                        vertices.iter().copied(),
+                        indices,
                         PipelineKey::from_paint(paint),
                     );
                 }
@@ -422,7 +432,7 @@ impl DrawBatcher {
         max_scale: f32,
     ) {
         let positions_of = |vertices: &[Vertex]| -> Vec<[f32; 2]> {
-            vertices.iter().map(|v| v.position).collect()
+            vertices.iter().map(|v| v.position).collect::<Vec<_>>()
         };
         if paint.style != PaintStyle::Fill
             && let Some(dash) = &paint.dash_pattern
@@ -432,8 +442,17 @@ impl DrawBatcher {
                 .tessellate_flui_path_dashed_stroke(path, paint, dash)
             {
                 Ok((vertices, indices)) => {
-                    let positions = positions_of(&vertices);
-                    Self::draw_shaded_mesh(segment, draw_order, state, &positions, &indices, paint);
+                    self.scratch_positions.clear();
+                    self.scratch_positions
+                        .extend(vertices.iter().map(|v| v.position));
+                    Self::draw_shaded_mesh(
+                        segment,
+                        draw_order,
+                        state,
+                        &self.scratch_positions,
+                        indices,
+                        paint,
+                    );
                 }
                 Err(e) => {
                     tracing::warn!("Failed to tessellate dashed shaded path stroke: {}", e);
@@ -454,9 +473,9 @@ impl DrawBatcher {
         };
         match result {
             Ok((vertices, indices)) => {
-                let positions = positions_of(&vertices);
-                Self::draw_shaded_mesh(segment, draw_order, state, &positions, &indices, paint);
-                self.path_cache.insert(&key, positions, indices);
+                let positions = positions_of(vertices);
+                Self::draw_shaded_mesh(segment, draw_order, state, &positions, indices, paint);
+                self.path_cache.insert(&key, positions, indices.to_vec());
             }
             Err(e) => {
                 tracing::warn!("Failed to tessellate shaded path: {}", e);
@@ -464,23 +483,29 @@ impl DrawBatcher {
         }
     }
 
-    /// Record a closed-form shape's tessellated fallback — fill or stroke,
-    /// in local space — through `paint`'s gradient shader rather than its
-    /// solid colour. `shape` names it in the failure log.
-    ///
-    /// The caller has checked [`Self::shades_with_gradient_pipeline`].
-    pub(super) fn draw_shaded_tessellation(
+    /// Record a closed-form shape's tessellated fallback in local space through
+    /// `paint`'s gradient shader rather than its solid colour.
+    pub(super) fn draw_shaded_tessellation<'a>(
+        scratch_positions: &mut Vec<[f32; 2]>,
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
-        tessellated: Result<(Vec<Vertex>, Vec<u32>), impl std::fmt::Display>,
+        tessellated: Result<(&'a [Vertex], &'a [u32]), impl std::fmt::Display>,
         paint: &Paint,
         shape: &str,
     ) {
         match tessellated {
             Ok((vertices, indices)) => {
-                let positions: Vec<[f32; 2]> = vertices.iter().map(|v| v.position).collect();
-                Self::draw_shaded_mesh(segment, draw_order, state, &positions, &indices, paint);
+                scratch_positions.clear();
+                scratch_positions.extend(vertices.iter().map(|v| v.position));
+                Self::draw_shaded_mesh(
+                    segment,
+                    draw_order,
+                    state,
+                    scratch_positions,
+                    indices,
+                    paint,
+                );
             }
             Err(e) => {
                 tracing::warn!("Failed to tessellate shaded {shape}: {e}");
@@ -524,6 +549,7 @@ impl DrawBatcher {
     /// `pub(super)` so the sibling `shapes` module (e.g. `draw_drrect`) can reuse
     /// the identical transform+divert sequence for tessellated fills.
     pub(super) fn submit_transformed_and_divert_to_ssaa(
+        pool: &mut super::SegmentPool,
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
@@ -548,7 +574,7 @@ impl DrawBatcher {
             v.position = [m00 * x + m10 * y + tx, m01 * x + m11 * y + ty];
             v
         });
-        Self::divert_path_to_ssaa(segment, draw_order, state, vertices, indices, blend);
+        Self::divert_path_to_ssaa(pool, segment, draw_order, state, vertices, indices, blend);
     }
 
     /// Draw indexed triangle geometry with per-vertex color + uv.
@@ -577,6 +603,7 @@ impl DrawBatcher {
                   passed as separate borrows; vertex geometry slices are all necessary"
     )]
     pub(crate) fn draw_vertices(
+        &mut self,
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
@@ -614,49 +641,40 @@ impl DrawBatcher {
             return;
         }
 
-        // Convert to our Vertex format
         let default_color = paint.color;
-        let gpu_vertices: Vec<Vertex> = vertices
-            .iter()
-            .enumerate()
-            .map(|(i, pos)| {
-                let color = colors
-                    .and_then(|c| c.get(i))
-                    .copied()
-                    .unwrap_or(default_color);
+        let gpu_vertices = vertices.iter().enumerate().map(|(i, pos)| {
+            let color = colors
+                .and_then(|c| c.get(i))
+                .copied()
+                .unwrap_or(default_color);
 
-                let uv = tex_coords
-                    .and_then(|tc| tc.get(i))
-                    .map_or([0.0, 0.0], |p| [p.x, p.y]);
+            let uv = tex_coords
+                .and_then(|tc| tc.get(i))
+                .map_or([0.0, 0.0], |p| [p.x, p.y]);
 
-                Vertex {
-                    position: [(pos.x as f32), (pos.y as f32)],
-                    color: color.to_rgba_f32_array(),
-                    tex_coord: (uv).map(|v| v as f32),
-                }
-            })
-            .collect();
+            Vertex {
+                position: [(pos.x as f32), (pos.y as f32)],
+                color: color.to_rgba_f32_array(),
+                tex_coord: (uv).map(|v| v as f32),
+            }
+        });
 
-        // Convert indices to u32
-        let gpu_indices: Vec<u32> = indices.iter().map(|&i| u32::from(i)).collect();
+        self.scratch_indices.clear();
+        self.scratch_indices
+            .extend(indices.iter().map(|&i| u32::from(i)));
 
-        // Clip coverage can make an opaque vertex translucent. SrcOver must
-        // composite that covered fragment over the existing destination.
         let pipeline_key = if paint.blend_mode == BlendMode::SrcOver {
             PipelineKey::alpha_blend()
         } else {
             PipelineKey::from_paint(paint)
         };
 
-        // Add to tessellated geometry (bypassing tessellator since we already have
-        // triangles).  Bake current_transform into vertex positions: shape.wgsl has
-        // no model-matrix uniform.
         Self::submit_transformed_geometry(
             segment,
             draw_order,
             state,
             gpu_vertices,
-            &gpu_indices,
+            &self.scratch_indices,
             pipeline_key,
         );
     }

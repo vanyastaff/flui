@@ -248,7 +248,9 @@ fn contains(outer: DamageRect, inner: DamageRect) -> bool {
 /// How far past its input rect `filter` reads, in local units.
 fn filter_reach(filter: &ImageFilter) -> f64 {
     match filter {
-        ImageFilter::Blur { sigma_x, sigma_y } => 3.0 * sigma_x.abs().max(sigma_y.abs()),
+        ImageFilter::Blur {
+            sigma_x, sigma_y, ..
+        } => 3.0 * sigma_x.abs().max(sigma_y.abs()),
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => radius.abs(),
         ImageFilter::Compose(filters) => filters.iter().map(filter_reach).sum(),
         _ => 0.0,
@@ -363,10 +365,23 @@ pub(crate) fn device_spread(filter: &ImageFilter, inner: f64) -> f64 {
 }
 
 /// The growth the GPU renderer gives `filter`, in physical pixels.
+///
+/// Shares [`ImageFilter::blur_renderer_reach`] with `flui-engine` so separable
+/// Gaussian and Dual Kawase pyramid blurs report identical kernel footprints.
+/// Non-`Decal` blur tile modes (`Clamp`, `Repeat`, `Mirror`) fill the entire
+/// demand and return `f64::INFINITY` (`Closure::Unbounded`).
 fn renderer_growth(filter: &ImageFilter) -> f64 {
     match filter {
-        ImageFilter::Blur { sigma_x, sigma_y } => {
-            (3.0_f64.sqrt() * sigma_x.abs().max(sigma_y.abs())).ceil()
+        ImageFilter::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode,
+        } => {
+            if *tile_mode != flui_painting::paint::TileMode::Decal {
+                return f64::INFINITY;
+            }
+            let (rx, ry) = ImageFilter::blur_renderer_reach(*sigma_x, *sigma_y, *tile_mode);
+            rx.max(ry)
         }
         ImageFilter::Dilate { radius } | ImageFilter::Erode { radius } => radius.abs().ceil(),
         ImageFilter::Compose(filters) => filters.iter().map(renderer_growth).sum(),

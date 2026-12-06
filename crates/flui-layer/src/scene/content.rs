@@ -136,13 +136,10 @@ impl Chunk {
             },
         };
         self.textures.clear();
+        let mut visited_lists = rustc_hash::FxHashSet::default();
         let mut destination = false;
-        for command in commands {
-            if let DrawOp::Texture { texture_id, .. } = command.op
-                && !self.textures.contains(texture_id)
-            {
-                self.textures.push(*texture_id);
-            }
+        for command in &self.commands {
+            collect_command_textures(&command, &mut self.textures, &mut visited_lists);
             destination |= reads_destination(command);
         }
         self.reads_destination = destination;
@@ -189,6 +186,47 @@ impl Chunk {
     #[must_use]
     pub fn textures(&self) -> &[TextureId] {
         &self.textures
+    }
+}
+
+fn collect_command_textures(
+    command: &flui_painting::DrawCommand<'_>,
+    textures: &mut SmallVec<[TextureId; 1]>,
+    visited_lists: &mut rustc_hash::FxHashSet<usize>,
+) {
+    match command.op {
+        DrawOp::Texture { texture_id, .. } => {
+            if !textures.contains(texture_id) {
+                textures.push(*texture_id);
+            }
+        }
+        DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+            flui_painting::SpatialPlacement::Scene3d(scene) => {
+                for inst in scene.instances() {
+                    if let Some(flui_painting::scene3d::SurfaceContent::Picture { list, .. }) =
+                        &inst.material.base_color_texture
+                        && visited_lists.insert(Arc::as_ptr(list.as_arc()) as usize)
+                    {
+                        for sub_cmd in &**list {
+                            collect_command_textures(&sub_cmd, textures, visited_lists);
+                        }
+                    }
+                }
+            }
+            flui_painting::SpatialPlacement::CardScene3d(group) => {
+                for card in group.cards() {
+                    if let flui_painting::scene3d::SurfaceContent::Picture { list, .. } =
+                        &card.content
+                        && visited_lists.insert(Arc::as_ptr(list.as_arc()) as usize)
+                    {
+                        for sub_cmd in &**list {
+                            collect_command_textures(&sub_cmd, textures, visited_lists);
+                        }
+                    }
+                }
+            }
+        },
+        _ => {}
     }
 }
 
@@ -1206,6 +1244,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Paragraph { .. }
         | DrawOp::ParagraphShadow { .. }
         | DrawOp::Texture { .. }
+        | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save

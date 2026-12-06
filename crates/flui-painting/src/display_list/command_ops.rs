@@ -211,7 +211,8 @@ impl DrawOp {
             | Self::Vertices { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
-            | Self::Atlas { .. } => false,
+            | Self::Atlas { .. }
+            | Self::Spatial { .. } => false,
         }
     }
 
@@ -332,6 +333,7 @@ impl DrawOp {
             | DrawOp::ImageRepeat { .. }
             | DrawOp::ImageNineSlice { .. }
             | DrawOp::Texture { .. }
+            | DrawOp::Spatial { .. }
             | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::rect),
             DrawOp::Atlas { atlas, .. } => {
                 let atlas = resolve(payloads, *atlas);
@@ -403,7 +405,8 @@ impl DrawOp {
             DrawOp::ImageRegion { region, .. } => Some(resolve(payloads, *region).dst),
             DrawOp::Image { dst, .. }
             | DrawOp::ImageRepeat { dst, .. }
-            | DrawOp::ImageFiltered { dst, .. } => Some(*dst),
+            | DrawOp::ImageFiltered { dst, .. }
+            | DrawOp::Spatial { dst, .. } => Some(*dst),
             DrawOp::ImageNineSlice { placement, .. } => Some(resolve(payloads, *placement).dst),
             DrawOp::Texture { placement, .. } => Some(resolve(payloads, *placement).dst),
             DrawOp::Line { p1, p2, paint } => {

@@ -1,9 +1,9 @@
-//! swash on Parley-shaped glyphs against what cosmic-text's scaler drew
-//! (ADR-0092 §10 step 1).
+//! `FontRasterizer` on Parley-shaped glyphs against what cosmic-text's scaler
+//! drew (ADR-0092 §10 step 1).
 //!
 //! Parley shapes each sample on a test-local `FontContext` with no host
 //! discovery, over one face the repository vendors, so the run is the same on
-//! every host. Every distinct key is rasterized by [`SwashRasterizer`] and
+//! every host. Every distinct key is rasterized by [`FontRasterizer`] and
 //! compared with the reference: what cosmic-text 0.19's `SwashCache` drew for
 //! the same face bytes, glyph, size and bin, recorded from it before it left
 //! the workspace (`support/raster_recorded.rs`).
@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use flui_painting::glyphs::{
-    FaceKey, FontRegistry, GlyphKey, SubpixelBin, SwashRasterizer, Synthesis,
+    FaceKey, FontRasterizer, FontRegistry, GlyphKey, SubpixelBin, Synthesis,
 };
 use flui_painting::{
     glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphImageError, glyphs::GlyphRasterizer,
@@ -341,13 +341,19 @@ fn place(
 
 /// The characters of `sample` (spaces aside) its face does not map.
 fn unmapped(sample: &Sample) -> Vec<char> {
-    let charmap = swash::FontRef::from_index(sample.face, 0)
-        .expect("a vendored face")
-        .charmap();
+    use skrifa::MetadataProvider;
+
+    let font = skrifa::FontRef::from_index(sample.face, 0).expect("a vendored face");
+    let charmap = font.charmap();
     sample
         .text
         .chars()
-        .filter(|c| !c.is_whitespace() && charmap.map(*c) == 0)
+        .filter(|c| {
+            !c.is_whitespace()
+                && charmap
+                    .map(*c)
+                    .is_none_or(|gid| gid == skrifa::GlyphId::NOTDEF)
+        })
         .collect()
 }
 
@@ -372,13 +378,13 @@ fn recorded(sample: &str, key: GlyphKey) -> Option<&'static raster_recorded::Rec
     })
 }
 
-/// swash on Parley's keys draws what cosmic-text's scaler drew, as recorded
+/// `FontRasterizer` on Parley's keys draws what cosmic-text's scaler drew, as recorded
 /// (`support/raster_recorded.rs`): every distinct key of every sample, at
 /// every size and bin, matches its row in placement, content kind and bytes,
 /// and every row is drawn. Every sample runs on its vendored face alone, in a
 /// collection of its own. Fails on a bitmap that moves by a pixel or one
 /// coverage value, and on a sample that shapes other glyphs than it did.
-pub(crate) fn swash_matches_the_recorded_reference() {
+pub(crate) fn rasterizer_matches_the_recorded_reference() {
     let mut failures = Vec::new();
     let mut matched = 0;
     for sample in &SAMPLES {
@@ -390,7 +396,7 @@ pub(crate) fn swash_matches_the_recorded_reference() {
         );
         let mut shaper = Shaper::new();
         let family = shaper.register(sample.face.to_vec());
-        let mut rasterizer = SwashRasterizer::new();
+        let mut rasterizer = FontRasterizer::new();
         let mut seen = HashSet::new();
         for size in SIZES {
             for origin in ORIGINS {
@@ -410,7 +416,7 @@ pub(crate) fn swash_matches_the_recorded_reference() {
                         failures.push(format!("{}: no recorded row for {key:?}", sample.name));
                         continue;
                     };
-                    let image = rasterizer.rasterize(key).expect("swash rasterizes");
+                    let image = rasterizer.rasterize(key).expect("rasterizer draws");
                     let got = (
                         image.width(),
                         image.height(),
@@ -444,16 +450,16 @@ pub(crate) fn swash_matches_the_recorded_reference() {
 pub(crate) fn rasterizing_a_key_twice_draws_the_same_bitmap() {
     let mut shaper = Shaper::new();
     let family = shaper.register(ROBOTO.to_vec());
-    let mut rasterizer = SwashRasterizer::new();
+    let mut rasterizer = FontRasterizer::new();
     let keys = latin_keys(&mut shaper, rasterizer.fonts_mut(), &family);
     let first: Vec<GlyphImage> = keys
         .iter()
-        .map(|key| rasterizer.rasterize(*key).expect("swash rasterizes"))
+        .map(|key| rasterizer.rasterize(*key).expect("rasterizer draws"))
         .collect();
     let again: Vec<GlyphImage> = keys
         .iter()
         .rev()
-        .map(|key| rasterizer.rasterize(*key).expect("swash rasterizes"))
+        .map(|key| rasterizer.rasterize(*key).expect("rasterizer draws"))
         .collect();
     assert!(first.len() > 1, "the sample shapes several keys");
     assert!(
@@ -489,13 +495,18 @@ pub(crate) fn registered_fonts_release_the_source_and_keep_rasterizing() {
         blob_id: 1,
         index: 0,
     };
-    let glyph = swash::FontRef::from_index(ROBOTO, 0)
-        .expect("the vendored Roboto is a face")
-        .charmap()
-        .map('A');
+    let glyph = {
+        use skrifa::MetadataProvider;
+        let gid = skrifa::FontRef::from_index(ROBOTO, 0)
+            .expect("the vendored Roboto is a face")
+            .charmap()
+            .map('A')
+            .expect("Roboto covers the sample");
+        u16::try_from(gid.to_u32()).expect("OpenType glyph id")
+    };
     assert_ne!(glyph, 0, "Roboto covers the sample");
     let key = GlyphKey::new(face, glyph, 18.0, SubpixelBin::Zero);
-    let mut reference = SwashRasterizer::new();
+    let mut reference = FontRasterizer::new();
     reference
         .fonts_mut()
         .register_face(face, Arc::new(ROBOTO))
@@ -513,7 +524,7 @@ pub(crate) fn registered_fonts_release_the_source_and_keep_rasterizing() {
         reads: Arc::clone(&reads),
         drops: Arc::clone(&drops),
     });
-    let mut rasterizer = SwashRasterizer::with_owned_fonts();
+    let mut rasterizer = FontRasterizer::with_owned_fonts();
     rasterizer
         .fonts_mut()
         .register_face(face, source.clone())

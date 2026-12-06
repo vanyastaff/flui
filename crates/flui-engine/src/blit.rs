@@ -67,6 +67,23 @@ impl SurfaceBlitter {
             driver_cache,
         }
     }
+
+    /// Pre-build both identity and colour-transform presentation pipelines for `format`.
+    pub(crate) fn warm_format(&mut self, format: wgpu::TextureFormat) {
+        let _ = self.get_or_create_blit_pipeline(format);
+        let _ = self.transform_pipeline(format);
+    }
+
+    /// Release cached intermediate-texture bind groups under memory pressure.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        for entry in self.blit_pipelines.values_mut() {
+            entry.cached_bind_groups = [None, None];
+        }
+        if level == flui_foundation::memory::MemoryPressureLevel::Critical {
+            self.blit_pipelines.clear();
+            self.transform_pipelines.clear();
+        }
+    }
 }
 /// Vertex for fullscreen quad rendering
 ///

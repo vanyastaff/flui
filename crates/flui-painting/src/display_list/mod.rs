@@ -33,8 +33,8 @@ pub use paragraph::{FontBlob, FontFace, ShapedGlyph, ShapedParagraph, ShapedRun}
 pub(crate) use paragraph::{GenericFamily, RunData, ShapedFamily, SpanDescription};
 use payload::StoredPayload;
 pub use payload::{
-    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId, SpriteAtlas,
-    TexturePlacement, VertexMesh,
+    ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, Payload, PayloadId,
+    SpatialPlacement, SpriteAtlas, TexturePlacement, VertexMesh,
 };
 // The paint vocabulary the commands carry; defined in `crate::paint`.
 pub(crate) use crate::paint::{
@@ -292,6 +292,28 @@ impl DisplayList {
         self.volatile
     }
 
+    /// Maximum transitive 2D-in-3D surface nesting depth carried by commands
+    /// in this list (`0` when no `DrawOp::Spatial` holds a live 2D surface).
+    ///
+    /// Derived from `payloads` rather than stored inline so `DisplayList`
+    /// (`align(16)` from `SmallVec<[Matrix4; 1]>`) gains zero padding bytes.
+    #[must_use]
+    pub fn surface_depth(&self) -> u8 {
+        self.payloads
+            .iter()
+            .map(|entry| match entry {
+                StoredPayload::Spatial(payload::SpatialPlacement::Scene3d(scene)) => {
+                    scene.max_surface_depth()
+                }
+                StoredPayload::Spatial(payload::SpatialPlacement::CardScene3d(group)) => {
+                    group.max_surface_depth()
+                }
+                _ => 0,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Records `op` under `ctm`: the canvas's one way in.
     ///
     /// An op under a non-finite `ctm`, or holding a non-finite value, is
@@ -500,7 +522,15 @@ fn account(
     }
     if let Some(extent) = command.damage_extent() {
         accumulate_damage(damage, extent);
-        if matches!(command.op, DrawOp::Texture { .. }) {
+        let has_volatile_tex = match command.op {
+            DrawOp::Texture { .. } => true,
+            DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
+                payload::SpatialPlacement::CardScene3d(group) => group.has_texture(),
+            },
+            _ => false,
+        };
+        if has_volatile_tex {
             accumulate_damage(volatile, extent);
         }
     }

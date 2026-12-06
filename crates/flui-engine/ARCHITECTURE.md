@@ -70,14 +70,15 @@ group's root file stating what it holds. The entry points (`gpu_context.rs`,
 | Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
 | Recording | `painter.rs`, `painter/`, `record/batches/`, `record/command_ir.rs`, `record/command_ir/`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `FramePainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
 | Replay | `replay.rs`, `replay/`, `pipelines/variants.rs`, `pipelines/set.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; pipeline caching keyed by blend/coverage state; instance layouts; WGSL |
-| Offscreen effects | `filters/`, `pipelines/effects.rs`, `replay/ssaa.rs` | Ordered shader masks and backdrop filters, colour filters, dst-read blends and supersampled path AA over pooled textures |
+| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends and supersampled path AA over pooled textures |
+| Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
-| GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, the glyph atlas (rasterised-glyph pages the glyph pipeline samples), and the one adapter over an external crate (`lyon` for tessellation) |
+| GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, GPU mipmap generator and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads, `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF, ADR-0413), and the `lyon` tessellator adapter |
 | Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner |
-| GPU frame time | `device/timer.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; absent without `TIMESTAMP_QUERY` |
+| GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; `GpuPassProfiler` (`PassTiming`): per-render-pass GPU nanosecond profiling via `RenderPassTimestampWrites`, armed after queue submission, absent without `TIMESTAMP_QUERY` |
 | GPU work tally | `frame/encoder.rs` | `FrameEncoder`, the command encoder a frame records into, and `CountedPass`, the render pass it begins: every render pass, pipeline bind, bind group bind, draw, texture copy and clip mask of a frame is tallied into `GpuWork` (a clip mask through `FrameEncoder::begin_clip_mask_pass`), which `RasterCounters::gpu` carries to the engine's gate tests and the frame's trace event. `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods (`clippy.toml`), so no pass or copy escapes the count; the GPU timer's timestamp passes go through `FrameEncoder::untallied` and are not counted |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs` | The damage accumulator, a `Region` (ADR-0061, ADR-0304 §5), `plan_frame` (where a frame renders), `frame/region_cost.rs` (whether a partial frame redraws its region in one pass per rect or one under its bounding box, by their predicted cost, ADR-0304 §9), `begin_partial` (a pass's scissored clear), the retained target a partial frame repaints into (ADR-0087 §4), and `FrameProtocol`, the plan-to-GPU sequence the renderer and the readback capture share |
-| Test support | `testing.rs`, `surface/target.rs`, `tests.rs`, `tests/` | The `testing` kit (`ScriptedSlots`, a `RasterBackend` without a GPU, and `noop_surface_factory`, window surfaces from wgpu's no-op backend); device acquisition, staged readback, the CPU blender oracle, and the readback suites (`cfg(test)`, most under the `testing` feature) |
+| Test support | `testing.rs`, `surface/target.rs`, `tests.rs`, `tests/` | The `testing` kit (`ScriptedSlots`, a `RasterBackend` without a GPU, and `noop_surface_factory`); device acquisition, staged readback, `tests/pixel_diff.rs` (`compare_rgba8` / `PixelDiff`), the CPU blender oracle, and the readback suites (`cfg(test)`, most under the `testing` feature) |
 
 `wgsl_bindgen` generates the uniform-layout wrappers for the filter shaders
 into `OUT_DIR` from `build.rs`; each `<filter>/generated.rs` is the committed
@@ -354,7 +355,7 @@ and one damage closure.
 | `pipelines/variants.rs` / `pipelines/set.rs` | `RenderPipelineDescriptor`, `VertexBufferLayout`, `ColorTargetState`, `BlendState`; `Features::DUAL_SOURCE_BLENDING` gates the coverage-correct variants |
 | `resources/texture_pool.rs` | `TextureDescriptor`, `TextureUsages` |
 | `record/tessellator.rs` | none — the adapter over `lyon` |
-| `resources/glyph_atlas.rs` | `Texture`, `TextureView`, `Sampler`, `BindGroup` for the two pages; `etagere` packs them |
+| `resources/glyph_atlas.rs` | `Texture`, `TextureView`, `Sampler`, `BindGroup` for the mask, colour, and MSDF pages; `etagere` packs them |
 
 **Surface acquisition escalates.** `Outdated`, `Lost` and `Validation`
 reconfigure and retry once; a surface still `Lost` after that is gone for
@@ -1019,7 +1020,7 @@ A paragraph arrives as the `ShapedParagraph` its recorder measured
 face goes into the atlas rasterizer's registry (`FontRegistry::prepare_run`;
 a run whose blob holds no face is warned and skipped), each glyph the run
 places (`ShapedRun::placed_glyphs`, a `GlyphKey` per glyph) is looked up in
-the atlas, rasterised on first use through `SwashRasterizer`, and pushed as a
+the atlas, rasterised on first use through `FontRasterizer`, and pushed as a
 `GlyphInstance` into
 `DrawSegment::glyph_batch` under the same scissor run, immutable clip expression, and layer
 opacity every other instance gets. `DrawRun::Glyph` preserves its recorded
@@ -1033,7 +1034,7 @@ conversion glyphon applied to text on a gamma-space target
 (`glyph_colour_lands_as_recorded`). A rotated or anisotropic CTM reaches
 the glyphs: each quad carries the CTM's linear part over the raster scale.
 The engine names no shaper and depends on none: no cosmic-text, Parley,
-fontique, skrifa or swash type or crate, and no text context, font collection
+fontique, skrifa, zeno or swash type or crate, and no text context, font collection
 or paragraph spec either (`the_engine_does_not_shape`). `etagere` stays
 behind `resources/glyph_atlas.rs` the way `lyon` stays behind `record/tessellator.rs`.
 
@@ -1053,7 +1054,7 @@ shadow sharp. A style value never becomes a recording error
 
 `GlyphAtlas<R: GlyphRasterizer>` is generic over where bitmaps come from: it
 hashes `R::Key` and owns `R`, taking it by `&mut` on a miss and on a grow. The
-painter's is a `TextAtlas`, `GlyphAtlas<SwashRasterizer>`: the rasterizer owns
+painter's is a `TextAtlas`, `GlyphAtlas<FontRasterizer>`: the rasterizer owns
 the registry of every face a paragraph drawn through it named, so a key stays
 valid while the atlas lives, and rasterization takes no lock and shares no
 font state with any UI runtime. A window slot's lent render (`WindowSlot::render_lent`) selects a plugin
@@ -1076,7 +1077,7 @@ captures. Each transition starts with `NoDamage`. The private retained capture
 uses the production source selector and frame protocol; painting's
 `testing::paragraph_with_font_ids` models image-local counters restarting, which
 cannot be injected through the production paragraph constructors. Plugin atlases
-use `SwashRasterizer::with_owned_fonts` to copy a newly admitted font into
+use `FontRasterizer::with_owned_fonts` to copy a newly admitted font into
 host-owned bytes (painting's decision 18); ordinary atlases retain shared sources
 to preserve their weak source-cache identity. Switching sources
 also allocates a fresh atlas, while frames within one source retain it.
@@ -1113,7 +1114,7 @@ size and content kind its slot was given. A glyph that fails the grow
 check is dropped from the cache, as after a `None`, so its next use asks
 again; its allocation is freed at the end of the frame if the frame already
 drew from it, so no other glyph is packed into a region a recorded draw
-samples. `swash_glyphs_land_and_equal_keys_share_a_slot` pins the placement
+samples. `rasterized_glyphs_land_and_equal_keys_share_a_slot` pins the placement
 path a real rasterizer takes.
 `failed_glyph_replay_retries_without_reusing_recorded_regions` models a missing
 bitmap, valid bitmaps with changed size or content, and competing failures on independent keys through the private

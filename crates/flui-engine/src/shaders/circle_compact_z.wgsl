@@ -1,5 +1,5 @@
 // Ultra-compact 32-byte axis-aligned uniform circle shader for Painter's-Order
-// Early-Z Pass 2 (4.5× smaller than `CircleInstance`): skips clip SDF and full
+// Early-Z Pass 2 (2× smaller than 64-byte `CircleInstance`): skips clip SDF and full
 // 2×2 affine transform while keeping bit-identical L2 gradient AA.
 
 struct VertexInput {
