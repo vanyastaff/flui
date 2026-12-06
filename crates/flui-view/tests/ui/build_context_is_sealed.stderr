@@ -33,6 +33,7 @@ help: the trait `flui_view::context::build_context::sealed::Sealed` is not imple
    |
  5 | struct Mine;
    | ^^^^^^^^^^^
+   = note: `Mine` implements similarly named trait `unicode_width::private::Sealed`, but not `flui_view::context::build_context::sealed::Sealed`
 note: required by a bound in `BuildContext`
   --> src/context/build_context.rs
    |

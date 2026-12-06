@@ -9,6 +9,7 @@ help: the trait `phase::sealed::Sealed` is not implemented for `CustomPhase`
   |
 3 | struct CustomPhase;
   | ^^^^^^^^^^^^^^^^^^
+  = note: `CustomPhase` implements similarly named trait `unicode_width::private::Sealed`, but not `phase::sealed::Sealed`
 help: the following other types implement trait `phase::sealed::Sealed`
  --> src/pipeline/phase.rs
   |

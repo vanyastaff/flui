@@ -7,7 +7,9 @@ use flui_painting::paint::{BlendMode, FragmentProgram};
 use rustc_hash::FxHashMap;
 
 use super::{PipelineDevice, variants::blend_state_for};
-use crate::error::{Error, Result};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::error::Error;
+use crate::error::Result;
 
 /// GPU uniform block matching `ImageShaderUniforms` in `image_shader.wgsl` (144 bytes).
 #[repr(C)]
@@ -366,7 +368,7 @@ impl FragmentProgramPipelines {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 mod tests {
     use std::sync::Arc;
 

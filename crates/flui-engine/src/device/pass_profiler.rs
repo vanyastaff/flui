@@ -311,7 +311,7 @@ impl GpuPassProfiler {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "testing"))]
 mod tests {
     use super::*;
 

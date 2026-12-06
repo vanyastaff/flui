@@ -9,8 +9,8 @@ use std::{
     ops::{Add, Div, Mul, Neg, Sub},
 };
 
-mod sealed {
-    pub trait Sealed {}
+mod coordinate_sealed {
+    pub trait CoordinateSealed {}
 }
 
 // ============================================================================
@@ -120,10 +120,10 @@ impl Div<f64> for DeviceCoord {
     }
 }
 
-impl sealed::Sealed for f32 {}
-impl sealed::Sealed for f64 {}
-impl sealed::Sealed for i32 {}
-impl sealed::Sealed for DeviceCoord {}
+impl coordinate_sealed::CoordinateSealed for f32 {}
+impl coordinate_sealed::CoordinateSealed for f64 {}
+impl coordinate_sealed::CoordinateSealed for i32 {}
+impl coordinate_sealed::CoordinateSealed for DeviceCoord {}
 
 // ============================================================================
 // COORDINATESPACE - the scalar a geometry type is built from
@@ -135,7 +135,7 @@ impl sealed::Sealed for DeviceCoord {}
 ///
 /// Sealed so downstream crates cannot add unvalidated coordinate spaces.
 pub trait CoordinateSpace:
-    sealed::Sealed + Copy + Clone + Debug + Default + PartialEq + PartialOrd
+    coordinate_sealed::CoordinateSealed + Copy + Clone + Debug + Default + PartialEq + PartialOrd
 {
     /// Returns zero.
     fn zero() -> Self {
