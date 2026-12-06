@@ -92,13 +92,18 @@ fn vertexStage(
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    // Check if inside rounded corners
-    let centered_pos = (in.local_pos / in.rect_size - 0.5) * in.rect_size;
+    // Evaluate derivatives in uniform control flow before per-fragment angle/tile/stop branches.
+    let centered_pos = in.local_pos - in.rect_size * 0.5;
     let dist = sdRoundedBox(centered_pos, in.rect_size * 0.5, in.corner_radii);
-
-    // Local distance is not device distance under affine scaling. Evaluate
-    // derivatives unconditionally; coverage, rather than a local-unit cutoff,
-    // determines the edge contribution.
+    let edge_alpha = gradientEdgeCoverage(
+        in.stop_count,
+        sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
+    );
+    let clip_alpha = clipAlphaFromTable(
+        in.clip_position.xy,
+        in.world_pos,
+        in.clip_and_flags.x,
+    );
 
     // Compute angle from center using atan2
     let offset = in.local_pos - in.center;
@@ -142,16 +147,6 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         gradientStopCount(in.stop_count),
         in.stop_offset,
         color_space,
-    );
-
-    let edge_alpha = gradientEdgeCoverage(
-        in.stop_count,
-        sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
-    );
-    let clip_alpha = clipAlphaFromTable(
-        in.clip_position.xy,
-        in.world_pos,
-        in.clip_and_flags.x,
     );
 
     var shaded: ShadedFragment;

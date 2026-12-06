@@ -95,14 +95,14 @@ fn intersecting_2d_in_3d_cards_depth_test_wboit_custom_shader_and_raycast() {
         64.0,
         Matrix4::translation(0.0, 0.0, 12.0),
     )
-    .with_opacity(0.5);
+    .opacity(0.5);
     let trans_green = ProjectedCard2d::from_picture(
         make_solid_card_dl(Color::rgb(0, 255, 0)),
         64.0,
         64.0,
         Matrix4::translation(0.0, 0.0, -12.0),
     )
-    .with_opacity(0.5);
+    .opacity(0.5);
 
     let render_order = |first: ProjectedCard2d, second: ProjectedCard2d| -> Vec<u8> {
         let group = SpatialScene2d::new()
@@ -158,7 +158,7 @@ fn intersecting_2d_in_3d_cards_depth_test_wboit_custom_shader_and_raycast() {
         56.0,
         Matrix4::rotation_x(20.0_f64.to_radians()),
     )
-    .with_custom_shader(holo_prog.shader().with_vec4(0, [1.0, 1.0, 0.8, 1.0]));
+    .custom_shader(holo_prog.shader().with_vec4(0, [1.0, 1.0, 0.8, 1.0]));
 
     let mut sb_custom = SceneBuilder::new();
     let mut cv_custom = Canvas::new();
@@ -195,7 +195,7 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_texture_and_bvh_raycast() {
 
     // 2. Encode a UV sphere + gold metallic PBR material into binary `.glb` and parse back.
     let sphere = Mesh3d::uv_sphere(0.85, 32, 24);
-    let gold = PbrMaterial::from_color(Color::rgb(245, 195, 70), 0.28).with_metallic(0.85);
+    let gold = PbrMaterial::from_color(Color::rgb(245, 195, 70), 0.28).metallic(0.85);
     let glb_bytes =
         Scene3d::encode_single_mesh_glb(&sphere, &gold, Matrix4::translation(0.0, 0.25, 0.0));
     let parsed = Scene3d::from_glb_bytes(&glb_bytes).expect("parse encoded .glb sphere");
@@ -215,15 +215,15 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_texture_and_bvh_raycast() {
     let live_dl = Arc::new(live_2d_canvas.finish());
 
     let panel_mesh = Mesh3d::quad(1.6, 1.0);
-    let panel_mat = PbrMaterial::default()
-        .with_roughness(0.85)
-        .with_live_2d_surface(live_dl, 128, 128, Color::WHITE);
+    let panel_mat =
+        PbrMaterial::default()
+            .roughness(0.85)
+            .live_2d_surface(live_dl, 128, 128, Color::WHITE);
     let ground_mesh = Mesh3d::quad(4.0, 4.0);
     let ground_mat = PbrMaterial::from_color(Color::rgb(220, 220, 225), 0.9);
 
     let cam = Camera3d::perspective([0.0, 1.35, 3.6], [0.0, 0.1, 0.0], 45.0_f64.to_radians());
-    let sun =
-        DirectionalLight3d::new([-0.35, -0.85, -0.4], [1.0, 0.98, 0.94], 3.8).with_shadows(true);
+    let sun = DirectionalLight3d::new([-0.35, -0.85, -0.4], [1.0, 0.98, 0.94], 3.8).shadows(true);
 
     let full_3d = parsed
         .with_camera(cam)
@@ -311,4 +311,74 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_texture_and_bvh_raycast() {
             assert!(ns.is_finite() && ns >= 0.0);
         }
     }
+}
+
+#[test]
+fn custom_fragment_shader_renders_exact_path_mesh_under_clip_path_and_advanced_blend() {
+    use flui_painting::paint::{BlendMode, Path, Shader};
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    let prog = FragmentProgram::try_new(
+        "solid_green",
+        "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(0.0, 1.0, 0.0, 1.0);
+        }",
+        0,
+    )
+    .expect("valid custom fragment shader");
+
+    // Right-triangle filling the bottom-left half of `[8..56, 8..56]`:
+    // `(16, 48)` is strictly inside the triangle; `(48, 16)` is inside the bounding box
+    // `[8..56, 8..56]` but strictly OUTSIDE the triangle!
+    let mut tri = Path::new();
+    tri.move_to(Point::new(8.0, 8.0));
+    tri.line_to(Point::new(8.0, 56.0));
+    tri.line_to(Point::new(56.0, 56.0));
+    tri.close();
+
+    // Clip path restricting drawing to `x <= 40.0`: `(44, 52)` is inside the triangle
+    // but clipped out by `ClipPath`!
+    let mut clip = Path::new();
+    clip.add_rect(Rect::from_ltrb(0.0, 0.0, 40.0, 64.0));
+
+    let mut sb = SceneBuilder::new();
+    let mut cv = Canvas::new();
+    cv.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::rgb(255, 255, 255)),
+    );
+    cv.save();
+    cv.clip_path(&clip);
+    let paint = Paint::fill(Color::WHITE)
+        .with_shader(Shader::fragment(prog.shader()))
+        .with_blend_mode(BlendMode::Difference);
+    cv.draw_path(&tri, &paint);
+    cv.restore();
+    sb.add_picture(cv.finish());
+
+    let pixels = renderer
+        .render_scene(&sb.build(), (64, 64))
+        .expect("render custom-shaded triangle path with ClipPath + Difference blend");
+
+    // Inside triangle AND inside clip (`(16, 48)`): `Difference(White=[1,1,1], Green=[0,1,0]) = Magenta [255, 0, 255]`!
+    let inside = pixel_at(&pixels, 64, 16, 48);
+    assert!(
+        inside[0] > 230 && inside[1] < 25 && inside[2] > 230,
+        "inside triangle + ClipPath under Difference blend must be Magenta: {inside:?}"
+    );
+    // Inside bounding box, inside clip, OUTSIDE triangle (`(24, 14)`): untouched White!
+    assert_eq!(
+        pixel_at(&pixels, 64, 24, 14),
+        [255, 255, 255, 255],
+        "ShaderGeometry::Mesh must not fill outside the tessellated triangle"
+    );
+    // Inside triangle, OUTSIDE `ClipPath` (`(46, 52)`): untouched White!
+    assert_eq!(
+        pixel_at(&pixels, 64, 46, 52),
+        [255, 255, 255, 255],
+        "ClipPath must clip CustomShaderOp"
+    );
 }

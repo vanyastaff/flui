@@ -95,9 +95,9 @@ pub struct FramePainter {
     state: GpuStateStack,
 
     // ===== Opacity/Layer Compositing =====
-    /// Owns the opacity/layer save-state: `opacity_stack`, `current_opacity`,
-    /// and `layer_stack`.  All save-layer book-keeping delegates here;
-    /// GPU emission and draw-record mutation stay on `FramePainter`.
+    /// Owns the opacity/layer save-state: `current_opacity` and `layer_stack`.
+    /// All save-layer book-keeping delegates here; GPU emission and draw-record
+    /// mutation stay on `FramePainter`.
     compositor: LayerCompositor,
     /// Balanced saves rejected by the effect-depth admission limit.
     suppressed_layer_depth: usize,
@@ -212,6 +212,7 @@ impl FramePainter {
     /// Do not call between flushes of one frame: later passes can still reference
     /// resources used by earlier passes.
     pub fn finish_frame(&mut self) {
+        self.resources.pass_profiler_mut().abort_frame();
         self.retire_prepared_after_external_submit();
         self.replay.finish_external_frame();
         self.end_frame_maintenance();
@@ -419,6 +420,8 @@ impl FramePainter {
         self.resources.texture_cache_mut().reclaim(level);
         self.resources.layer_texture_pool_mut().reclaim(level);
         self.resources.uniform_pool_mut().reclaim(level);
+        self.resources.reclaim_auxiliary(level);
+        self.replay.reclaim(level);
         self.batcher.path_cache.reclaim(level);
         if level == MemoryPressureLevel::Moderate {
             self.resources
@@ -426,7 +429,7 @@ impl FramePainter {
                 .evict_over_budget(crate::resources::buffer_pool::DEFAULT_BUDGET_BYTES / 2);
         } else {
             self.resources.buffer_pool_mut().evict_over_budget(0);
-            self.resources.clear_lut_cache();
+            self.pipelines.reclaim_custom_shaders();
             self.glyph_atlas.reset();
             self.state.clear_clip_pool();
             self.batcher.pool.clear();
@@ -512,6 +515,7 @@ impl FramePainter {
 
         // A contained replay panic can bypass a nested attachment restore.
         self.replay.update_viewport(self.size.0, self.size.1);
+        self.resources.pass_profiler_mut().begin_frame();
 
         tracing::trace!("FramePainter::reset_frame_state: per-frame state cleared");
     }
@@ -738,6 +742,7 @@ impl FramePainter {
             );
         }
         self.sync_resource_epoch();
+        self.resources.end_frame_caches();
         self.recording_cache.end_frame();
     }
 
@@ -853,9 +858,16 @@ impl FramePainter {
     }
 
     pub(crate) fn emit_spatial_op(&mut self, mut op: crate::scene3d::SpatialOp) {
+        let attachment_to_root = self.current_segment.attachment_to_root;
         self.finish_current_segment();
         op.scissor = self.state.current_scissor();
-        op.clip_id = op.clip_table.intern(self.state.active_clip()).unwrap_or(0);
+        op.clip = (!self.state.clip_chain_ref().is_unclipped()).then(|| {
+            crate::record::command_ir::GroupClip {
+                chain: self.state.clip_chain(),
+            }
+        });
+        op.attachment_to_root = attachment_to_root;
+        op.opacity *= self.compositor.current_opacity();
         self.draw_order
             .push(crate::record::command_ir::DrawItem::Spatial(Box::new(op)));
     }
@@ -868,11 +880,50 @@ impl FramePainter {
         background: flui_painting::styling::Color,
         custom_shader: Option<&flui_painting::paint::FragmentShader>,
     ) -> crate::scene3d::RecordedSubSurface {
+        struct SubSurfaceRestore<'a> {
+            painter: &'a mut FramePainter,
+            saved_segment: Option<Box<DrawSegment>>,
+            saved_order: Vec<DrawItem>,
+            saved_size: (u32, u32),
+            saved_state: GpuStateStack,
+            saved_compositor: LayerCompositor,
+            saved_suppressed: usize,
+            saved_capturing: bool,
+        }
+        impl Drop for SubSurfaceRestore<'_> {
+            fn drop(&mut self) {
+                if let Some(seg) = self.saved_segment.take() {
+                    self.painter.current_segment = seg;
+                    self.painter.draw_order = std::mem::take(&mut self.saved_order);
+                }
+                self.painter.size = self.saved_size;
+                self.painter.state = std::mem::replace(&mut self.saved_state, GpuStateStack::new());
+                self.painter.compositor =
+                    std::mem::replace(&mut self.saved_compositor, LayerCompositor::new());
+                self.painter.suppressed_layer_depth = self.saved_suppressed;
+                self.painter.capturing = self.saved_capturing;
+            }
+        }
+
         let sub_seg = Box::new(self.current_segment.empty_sibling());
         let saved_segment = std::mem::replace(&mut self.current_segment, sub_seg);
         let saved_order = std::mem::take(&mut self.draw_order);
         let saved_size = std::mem::replace(&mut self.size, (width, height));
         let saved_state = std::mem::replace(&mut self.state, GpuStateStack::new());
+        let saved_compositor = std::mem::replace(&mut self.compositor, LayerCompositor::new());
+        let saved_suppressed = std::mem::replace(&mut self.suppressed_layer_depth, 0);
+        let saved_capturing = std::mem::replace(&mut self.capturing, false);
+
+        let mut guard = SubSurfaceRestore {
+            painter: self,
+            saved_segment: Some(saved_segment),
+            saved_order,
+            saved_size,
+            saved_state,
+            saved_compositor,
+            saved_suppressed,
+            saved_capturing,
+        };
 
         let full_rect = flui_foundation::geometry::Rect::from_xywh(
             0.0,
@@ -881,22 +932,28 @@ impl FramePainter {
             f64::from(height),
         );
         if !background.is_transparent() {
-            self.draw_rect(full_rect, &flui_painting::paint::Paint::fill(background));
+            guard
+                .painter
+                .draw_rect(full_rect, &flui_painting::paint::Paint::fill(background));
         }
         {
-            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(self);
+            let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(guard.painter);
             crate::layers::routing::dispatch_commands(list, &mut dispatcher);
         }
         if let Some(frag) = custom_shader {
             let paint = flui_painting::paint::Paint::fill(flui_painting::styling::Color::WHITE)
                 .with_shader(flui_painting::paint::Shader::fragment(frag.clone()));
-            self.draw_rect(full_rect, &paint);
+            guard.painter.draw_rect(full_rect, &paint);
         }
 
-        let finished_sub_seg = std::mem::replace(&mut self.current_segment, saved_segment);
-        let items = std::mem::replace(&mut self.draw_order, saved_order);
-        self.size = saved_size;
-        self.state = saved_state;
+        let parent_seg = guard
+            .saved_segment
+            .take()
+            .expect("BUG: SubSurfaceRestore owns parent segment");
+        let parent_order = std::mem::take(&mut guard.saved_order);
+        let finished_sub_seg = std::mem::replace(&mut guard.painter.current_segment, parent_seg);
+        let items = std::mem::replace(&mut guard.painter.draw_order, parent_order);
+        drop(guard);
 
         crate::scene3d::RecordedSubSurface {
             items,
@@ -1081,9 +1138,17 @@ impl FramePainter {
         let cache = gpu.owned_cache();
         let gpu = crate::pipelines::PipelineDevice::new(&self.device, cache.as_ref());
         let Some(custom) = self.pipelines.current_mut().custom_shaders.as_mut() else {
-            return Err(crate::error::Error::UnsupportedMaskShader);
+            return Err(crate::error::Error::InvalidFragmentShader {
+                label: program.label().to_owned(),
+                reason: "custom shader pipelines unavailable for target format".to_owned(),
+            });
         };
-        custom.ensure_custom_fragment(gpu, program, flui_painting::paint::BlendMode::SrcOver)?;
+        custom.ensure_custom_fragment(
+            gpu,
+            program,
+            flui_painting::paint::BlendMode::SrcOver,
+            false,
+        )?;
         Ok(())
     }
 
@@ -1169,16 +1234,33 @@ impl FramePainter {
 
     pub(crate) fn submit_frame_encoder(
         &mut self,
-        encoder: crate::frame::encoder::FrameEncoder,
+        mut encoder: crate::frame::encoder::FrameEncoder,
         mut permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
     ) -> crate::error::Result<wgpu::SubmissionIndex> {
         self.domain.poll()?;
+        self.resources
+            .pass_profiler_mut()
+            .resolve_before_submit(&mut encoder);
         permits.extend(self.resources.take_prepared_permits());
         let leases = self.resources.take_external_leases();
         let prepared =
-            self.domain
-                .prepare_with_external_leases(vec![encoder.finish()], permits, leases)?;
-        Ok(self.domain.submit(prepared)?)
+            match self
+                .domain
+                .prepare_with_external_leases(vec![encoder.finish()], permits, leases)
+            {
+                Ok(prepared) => prepared,
+                Err(err) => {
+                    self.resources.pass_profiler_mut().abort_frame();
+                    return Err(err.into());
+                }
+            };
+        match self.domain.submit(prepared) {
+            Ok(idx) => Ok(idx),
+            Err(err) => {
+                self.resources.pass_profiler_mut().abort_frame();
+                Err(err.into())
+            }
+        }
     }
 
     /// Preserve accounting for trusted callers that submit directly to the queue.

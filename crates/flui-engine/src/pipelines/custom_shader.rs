@@ -42,19 +42,28 @@ pub(crate) struct CustomFragmentHostUniforms {
 
 const _: () = assert!(std::mem::size_of::<CustomFragmentHostUniforms>() == 4192);
 
+/// Maximum compiled user `FragmentProgram` pipelines retained per `CustomShaderPipelines`.
+const MAX_CUSTOM_PIPELINES: usize = 128;
+
+const MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
+    format: wgpu::VertexFormat::Float32x2,
+    offset: 0,
+    shader_location: 0,
+}];
+
 /// Pipelines and layouts for `Shader::Image` and `Shader::Fragment`.
 pub(crate) struct CustomShaderPipelines {
     surface_format: wgpu::TextureFormat,
     pub(crate) image_shader_layout: wgpu::BindGroupLayout,
     image_shader_pipe_layout: wgpu::PipelineLayout,
     image_shader_module: wgpu::ShaderModule,
-    image_shader_pipelines: FxHashMap<BlendMode, wgpu::RenderPipeline>,
+    image_shader_pipelines: FxHashMap<(BlendMode, bool), wgpu::RenderPipeline>,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) nearest_sampler: wgpu::Sampler,
 
     pub(crate) custom_host_layout: wgpu::BindGroupLayout,
     custom_host_pipe_layout: wgpu::PipelineLayout,
-    custom_fragment_pipelines: FxHashMap<(u64, BlendMode), wgpu::RenderPipeline>,
+    custom_fragment_pipelines: FxHashMap<(u64, BlendMode, bool), wgpu::RenderPipeline>,
 }
 
 impl CustomShaderPipelines {
@@ -119,15 +128,16 @@ impl CustomShaderPipelines {
 
         let mut image_shader_pipelines = FxHashMap::default();
         for mode in [BlendMode::SrcOver, BlendMode::Src, BlendMode::Plus] {
-            let pipe = Self::build_quad_pipeline(
+            let pipe = Self::build_pipeline(
                 gpu,
                 "FLUI ImageShader Pipeline",
                 &image_shader_pipe_layout,
                 &image_shader_module,
                 surface_format,
                 mode,
+                false,
             );
-            image_shader_pipelines.insert(mode, pipe);
+            image_shader_pipelines.insert((mode, false), pipe);
         }
 
         let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -191,22 +201,28 @@ impl CustomShaderPipelines {
         }
     }
 
-    fn build_quad_pipeline(
+    fn build_pipeline(
         gpu: PipelineDevice<'_>,
         label: &str,
         layout: &wgpu::PipelineLayout,
         module: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
         mode: BlendMode,
+        is_mesh: bool,
     ) -> wgpu::RenderPipeline {
+        let mesh_buffer_layout = [Some(wgpu::VertexBufferLayout {
+            array_stride: 8,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: MESH_VERTEX_ATTRS,
+        })];
         gpu.device()
             .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
+                    entry_point: Some(if is_mesh { "vs_mesh" } else { "vs_main" }),
+                    buffers: if is_mesh { &mesh_buffer_layout } else { &[] },
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
@@ -234,38 +250,45 @@ impl CustomShaderPipelines {
         &mut self,
         gpu: PipelineDevice<'_>,
         mode: BlendMode,
+        is_mesh: bool,
     ) -> &wgpu::RenderPipeline {
         let format = self.surface_format;
         let layout = &self.image_shader_pipe_layout;
         let module = &self.image_shader_module;
-        self.image_shader_pipelines.entry(mode).or_insert_with(|| {
-            Self::build_quad_pipeline(
-                gpu,
-                "FLUI ImageShader Pipeline",
-                layout,
-                module,
-                format,
-                mode,
-            )
-        })
+        self.image_shader_pipelines
+            .entry((mode, is_mesh))
+            .or_insert_with(|| {
+                Self::build_pipeline(
+                    gpu,
+                    "FLUI ImageShader Pipeline",
+                    layout,
+                    module,
+                    format,
+                    mode,
+                    is_mesh,
+                )
+            })
     }
 
-    /// Validate `program` with `naga` and pre-compile its `RenderPipeline` for `mode`.
+    /// Validate `program` with `naga` and pre-compile its `RenderPipeline` for `(mode, is_mesh)`.
     pub(crate) fn ensure_custom_fragment(
         &mut self,
         gpu: PipelineDevice<'_>,
         program: &FragmentProgram,
         mode: BlendMode,
+        is_mesh: bool,
     ) -> Result<&wgpu::RenderPipeline> {
-        let key = (program.id().get(), mode);
+        let key = (program.id().get(), mode, is_mesh);
         if !self.custom_fragment_pipelines.contains_key(&key) {
+            if self.custom_fragment_pipelines.len() >= MAX_CUSTOM_PIPELINES {
+                self.custom_fragment_pipelines.clear();
+            }
             let full_wgsl = format!(
                 "{}\n{}\n{}",
                 crate::shaders::CUSTOM_FRAGMENT_PREFIX,
                 program.wgsl_source(),
                 crate::shaders::CUSTOM_FRAGMENT_SUFFIX,
             );
-            #[cfg(not(target_arch = "wasm32"))]
             {
                 use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
                 let parsed = wgpu::naga::front::wgsl::parse_str(&full_wgsl).map_err(|err| {
@@ -288,13 +311,14 @@ impl CustomShaderPipelines {
                     label: Some(program.label()),
                     source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Owned(full_wgsl)),
                 });
-            let pipeline = Self::build_quad_pipeline(
+            let pipeline = Self::build_pipeline(
                 gpu,
                 program.label(),
                 &self.custom_host_pipe_layout,
                 &shader,
                 self.surface_format,
                 mode,
+                is_mesh,
             );
             self.custom_fragment_pipelines.insert(key, pipeline);
         }
@@ -302,5 +326,9 @@ impl CustomShaderPipelines {
             .custom_fragment_pipelines
             .get(&key)
             .expect("BUG: custom fragment pipeline just inserted"))
+    }
+
+    pub(crate) fn reclaim(&mut self) {
+        self.custom_fragment_pipelines.clear();
     }
 }

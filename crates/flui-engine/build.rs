@@ -122,7 +122,7 @@ struct ShaderConfig {
     overrides: BindingOverrides,
 }
 
-/// All import-free filter-pass shaders (P1 + P2a).
+/// All import-free filter-pass shaders.
 const SHADER_CONFIGS: &[ShaderConfig] = &[
     ShaderConfig {
         shader_name: "blur.wgsl",

@@ -142,6 +142,7 @@ pub(crate) struct TextureCache {
     atlas_full: bool,
     bind_group_epoch: u64,
     mip_generator: Option<GpuMipmapGenerator>,
+    pending_mipmaps: Vec<(wgpu::Texture, u32)>,
 }
 
 impl TextureCache {
@@ -159,6 +160,25 @@ impl TextureCache {
             atlas_full: false,
             bind_group_epoch: 0,
             mip_generator,
+            pending_mipmaps: Vec::new(),
+        }
+    }
+
+    /// Encodes any pending mipmap downsample blitz passes onto the frame's active
+    /// `FrameEncoder` before textures are sampled, preserving the single-submission contract.
+    pub(crate) fn encode_pending_mipmaps(
+        &mut self,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) {
+        if self.pending_mipmaps.is_empty() {
+            return;
+        }
+        if let Some(generator) = &self.mip_generator {
+            for (texture, mip_count) in self.pending_mipmaps.drain(..) {
+                generator.encode(&self.device, encoder, &texture, mip_count);
+            }
+        } else {
+            self.pending_mipmaps.clear();
         }
     }
 
@@ -198,7 +218,10 @@ impl TextureCache {
 
         if self.textures.contains_key(&key) {
             self.cache_hits += 1;
-            let entry = self.textures.get_mut(&key).expect("checked contains_key");
+            let entry = self
+                .textures
+                .get_mut(&key)
+                .expect("BUG: TextureCache entry verified by contains_key must exist");
             entry.record_use();
             return Ok(entry);
         }
@@ -337,7 +360,7 @@ impl TextureCache {
     }
 
     fn upload_mipmapped_rgba(
-        &self,
+        &mut self,
         width: u32,
         height: u32,
         data: &[u8],
@@ -384,8 +407,8 @@ impl TextureCache {
             },
         );
 
-        if let Some(generator) = &self.mip_generator {
-            generator.generate(&self.device, &self.queue, &texture, mip_count);
+        if self.mip_generator.is_some() && mip_count > 1 {
+            self.pending_mipmaps.push((texture.clone(), mip_count));
         }
 
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -404,13 +427,13 @@ impl TextureCache {
 
         let device_features = self.device.features();
         let native_format = match ktx2.format() {
-            Ktx2Format::Rgba8Unorm => Some(TextureFormat::Rgba8Unorm),
-            Ktx2Format::Bc1RgbaUnorm
+            Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Some(TextureFormat::Rgba8Unorm),
+            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb
                 if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
             {
                 Some(TextureFormat::Bc1RgbaUnorm)
             }
-            Ktx2Format::Bc3RgbaUnorm
+            Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb
                 if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
             {
                 Some(TextureFormat::Bc3RgbaUnorm)
@@ -420,17 +443,17 @@ impl TextureCache {
             {
                 Some(TextureFormat::Bc5RgUnorm)
             }
-            Ktx2Format::Bc7RgbaUnorm
+            Ktx2Format::Bc7RgbaUnorm | Ktx2Format::Bc7RgbaSrgb
                 if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC) =>
             {
                 Some(TextureFormat::Bc7RgbaUnorm)
             }
-            Ktx2Format::Etc2Rgba8Unorm
+            Ktx2Format::Etc2Rgba8Unorm | Ktx2Format::Etc2Rgba8Srgb
                 if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2) =>
             {
                 Some(TextureFormat::Etc2Rgba8Unorm)
             }
-            Ktx2Format::Astc4x4RgbaUnorm
+            Ktx2Format::Astc4x4RgbaUnorm | Ktx2Format::Astc4x4RgbaSrgb
                 if device_features.contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC) =>
             {
                 Some(TextureFormat::Astc {
@@ -646,6 +669,7 @@ impl TextureCache {
         } else {
             self.textures.clear();
             self.atlas_pages.clear();
+            self.pending_mipmaps.clear();
             self.atlas_full = false;
         }
     }

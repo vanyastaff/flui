@@ -11,10 +11,6 @@ pub(crate) struct GraphTextureId(pub(crate) u32);
 pub(crate) struct GraphPassId(pub(crate) u32);
 
 /// High-level category of a render graph pass, shared across 2D and 3D stages.
-#[allow(
-    dead_code,
-    reason = "Render3d and Filter variants are scheduled by P1 and P2 passes"
-)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PassKind {
     /// Standalone background clear candidate for folding into the next draw pass.
@@ -28,6 +24,13 @@ pub(crate) enum PassKind {
     /// Layer, coverage, or presentation composite pass.
     Composite,
     /// Texture-to-texture copy or snapshot pass.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "exercised by RenderGraph backdrop-copy schedule compiler contracts"
+        )
+    )]
     Copy,
 }
 
@@ -59,9 +62,9 @@ pub(crate) enum GraphTextureKind {
 /// Virtual texture metadata stored in the graph.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GraphTextureNode {
-    #[allow(
+    #[expect(
         dead_code,
-        reason = "retained for pass diagnostics and P2 GPU profiler labels"
+        reason = "diagnostic label retained on GraphTextureNode for schedule inspection"
     )]
     pub(crate) label: &'static str,
     pub(crate) kind: GraphTextureKind,

@@ -172,9 +172,14 @@ impl super::GpuReplay {
                 _ => {}
             }
         }
-        // Compact 48-byte glyph shader assumes axis-aligned identity glyphs.
+        // Compact 48-byte glyph shader assumes axis-aligned unclipped glyphs
+        // and standard 4-texel MSDF distance range (`atlas[3] == 4.0` when `page == 3`).
         if !segment.glyph_batch.instances.iter().all(|g| {
-            g.transform == [1.0, 0.0, 0.0, 1.0] && g.origin[0] == 0.0 && g.origin[1] == 0.0
+            g.clip_id == 0
+                && g.transform == [1.0, 0.0, 0.0, 1.0]
+                && g.origin[0] == 0.0
+                && g.origin[1] == 0.0
+                && (g.atlas[2] != 3.0 || (g.atlas[3] - 4.0).abs() < 1e-4)
         }) {
             return Ok(false);
         }

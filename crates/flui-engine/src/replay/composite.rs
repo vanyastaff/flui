@@ -40,6 +40,53 @@ impl GpuReplay {
         target: RenderTarget<'_>,
         scissor: crate::record::command_ir::ScissorRect,
     ) -> Result<()> {
+        self.composite_group_texture_mapped(
+            texture,
+            bounds,
+            uv,
+            foreground_sampling,
+            opacity,
+            tint,
+            mode,
+            clip,
+            context.attachment_to_root,
+            viewport_size,
+            surface_format,
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            target,
+            scissor,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the sampling, tint and clip of one group composite are independent values, and the GPU handles are separate borrows of the frame state"
+    )]
+    pub(crate) fn composite_group_texture_mapped(
+        &mut self,
+        texture: PooledTexture,
+        bounds: Rect<f64>,
+        uv: [f32; 4],
+        foreground_sampling: wgpu::FilterMode,
+        opacity: f32,
+        tint: [f32; 3],
+        mode: BlendMode,
+        clip: Option<&GroupClip>,
+        attachment_to_root: [f64; 6],
+        viewport_size: (u32, u32),
+        surface_format: wgpu::TextureFormat,
+        device: &Arc<wgpu::Device>,
+        queue: &Arc<wgpu::Queue>,
+        pipelines: &mut PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+        target: RenderTarget<'_>,
+        scissor: crate::record::command_ir::ScissorRect,
+    ) -> Result<()> {
         let (bounds, uv) = if let Some((x, y, w, h)) = scissor {
             let cut = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
@@ -75,8 +122,9 @@ impl GpuReplay {
         let previous_uniform_size = std::mem::replace(&mut self.uniform_size, viewport_size);
         // A group's chain already holds its inherited scissor (the damage
         // among it) as a leaf, so the chain's own bounds crop this mask.
-        let binding = self.prepare_clip_binding(
-            context,
+        let binding = self.prepare_clip_binding_with_mapping(
+            attachment_to_root,
+            None,
             chain,
             false,
             super::clip::MaskFootprint::from_scissor(None, viewport_size, self.attachment_origin),
@@ -94,82 +142,67 @@ impl GpuReplay {
         // and use fixed-function blending, including on view-only targets.
         let reads_destination = mode.is_advanced()
             || (chain.has_antialias() && crate::pipelines::variants::coverage_must_not_fold(mode));
-        if reads_destination {
-            let destination = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
-            let op = AdvancedBlendOp {
-                foreground: texture,
-                foreground_sampling,
-                mode,
-                device_bounds: bounds,
-                opacity,
-                tint,
-                src_uv_min: [uv[0], uv[1]],
-                src_uv_max: [uv[2], uv[3]],
-                clip: clip
-                    .filter(|_| chain.is_unclipped())
-                    .map(|clip| clip.legacy),
-            };
-            self.admit_filter_composite(viewport_size, surface_format, resources)?;
-            admit_destination_copy(bounds, destination, surface_format, resources)?;
-            flush_advanced_layer(
-                op,
-                destination,
-                target.view,
-                surface_format,
-                viewport_size,
-                &pipelines.advanced_blend,
-                resources,
-                device,
-                encoder,
-                Some(&self.viewport_bind_group),
-                self.attachment_origin,
-            );
-            return Ok(());
-        }
-        let o = opacity.clamp(0.0, 1.0);
-        let mut instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
-            bounds,
-            uv,
-            [tint[0] * o, tint[1] * o, tint[2] * o, o],
-        );
-        let single_clip_binding = if chain.is_unclipped()
-            && let Some(clip) = clip
-            && clip.legacy.kind[0] != 0
-        {
-            let mut table = crate::record::clip_table::ClipTable::default();
-            let clip_id = table.intern(clip.legacy).unwrap_or(0);
-            instance = instance.with_clip_id(clip_id);
-            let slice = resources.uniform_pool_mut().alloc_padded(
-                table.as_bytes(),
-                crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
-            );
-            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("Group Composite Clip Table Bind Group"),
-                layout: &pipelines.clip_table_bind_group_layout,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: slice.as_binding_resource(),
-                }],
-            }))
+        let composite_result = if reads_destination {
+            (|| -> Result<()> {
+                let destination = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
+                let op = AdvancedBlendOp {
+                    foreground: texture,
+                    foreground_sampling,
+                    mode,
+                    device_bounds: bounds,
+                    opacity,
+                    tint,
+                    src_uv_min: [uv[0], uv[1]],
+                    src_uv_max: [uv[2], uv[3]],
+                    clip: None,
+                };
+                self.admit_filter_composite(viewport_size, surface_format, resources)?;
+                admit_destination_copy(bounds, destination, surface_format, resources)?;
+                flush_advanced_layer(
+                    op,
+                    destination,
+                    target.view,
+                    surface_format,
+                    viewport_size,
+                    &pipelines.advanced_blend,
+                    resources,
+                    device,
+                    encoder,
+                    Some(&self.viewport_bind_group),
+                    self.attachment_origin,
+                );
+                Ok(())
+            })()
         } else {
-            None
+            let o = opacity.clamp(0.0, 1.0);
+            let instance = crate::record::instancing::TextureInstance::with_uv_tint_f32(
+                bounds,
+                uv,
+                [tint[0] * o, tint[1] * o, tint[2] * o, o],
+            );
+            let _ = self.texture_batch.add(instance);
+            self.flush_texture_batch_premultiplied_with_mode_and_clip(
+                mode,
+                None,
+                device,
+                queue,
+                pipelines,
+                resources,
+                viewport_size,
+                encoder,
+                target.view,
+                texture.view(),
+                foreground_sampling,
+                scissor,
+            );
+            Ok(())
         };
-        let _ = self.texture_batch.add(instance);
-        self.flush_texture_batch_premultiplied_with_mode_and_clip(
-            mode,
-            single_clip_binding.as_ref(),
-            device,
-            queue,
-            pipelines,
-            resources,
-            viewport_size,
-            encoder,
-            target.view,
-            texture.view(),
-            foreground_sampling,
-            scissor,
-        );
-        Ok(())
+        if !chain.is_unclipped()
+            && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
+        {
+            self.viewport_bind_group = unclipped_bg;
+        }
+        composite_result
     }
 }
 

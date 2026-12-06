@@ -658,6 +658,11 @@ impl super::GpuReplay {
         })();
         reused_bindings.clear();
         self.segment_clip_bindings = reused_bindings;
+        if !all_unclipped
+            && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
+        {
+            self.viewport_bind_group = unclipped_bg;
+        }
         run_result
     }
 

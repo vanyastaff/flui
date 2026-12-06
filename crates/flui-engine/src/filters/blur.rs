@@ -159,81 +159,94 @@ pub(crate) fn apply_blur(
         );
     }
 
-    // Build and compile the 2-pass Gaussian DAG in the reusable `RenderGraph`.
-    {
-        let graph = resources.filter_graph_mut();
-        graph.reset();
-        let src_handle = graph.import_texture("Blur Source", false);
-        let h_handle = graph.create_transient(
-            "Blur H Intermediate",
-            TransientTextureDesc {
-                width: fb_w,
-                height: fb_h,
-                format: surface_format,
-                sample_count: 1,
-            },
-        );
-        let v_handle = graph.import_texture("Blur V Output", true);
-        graph.add_pass("Blur H Pass", PassKind::Filter, |b| {
-            b.read(src_handle)
-                .write_color(h_handle, Some(wgpu::Color::TRANSPARENT));
-        });
-        graph.add_pass("Blur V Pass", PassKind::Filter, |b| {
-            b.read(h_handle)
-                .write_color(v_handle, Some(wgpu::Color::TRANSPARENT));
-        });
-        let schedule = graph
-            .compile()
-            .expect("BUG: 2-pass Gaussian blur RenderGraph must be acyclic");
-        debug_assert_eq!(schedule.passes.len(), 2);
-    }
-
-    let h_tex = resources
-        .layer_texture_pool_mut()
-        .acquire(fb_w, fb_h, surface_format);
-    run_blur_sub_pass(
-        blur::BlurUniforms::new(
-            [fb_w as f32, fb_h as f32],
-            sigma_x,
-            0.0,
-            content_rect_uv_h,
-            [0.0, 0.0],
-            tile_code,
-            0,
-        ),
-        source_tex.view(),
-        h_tex.view(),
-        &pipeline.pipeline,
-        pipeline,
-        resources.uniform_pool_mut(),
-        device,
-        encoder,
-        "Blur H Pass",
-    );
-
+    // Build, compile, materialize aliased transients, and execute the 2-pass Gaussian DAG.
     let v_tex = resources
         .layer_texture_pool_mut()
         .acquire(fb_w, fb_h, surface_format);
-    run_blur_sub_pass(
-        blur::BlurUniforms::new(
-            [fb_w as f32, fb_h as f32],
-            sigma_y,
-            1.0,
-            content_rect_uv_v,
-            [0.0, 0.0],
-            tile_code,
-            0,
-        ),
-        h_tex.view(),
-        v_tex.view(),
-        &pipeline.pipeline,
-        pipeline,
-        resources.uniform_pool_mut(),
-        device,
-        encoder,
-        "Blur V Pass",
+    let (graph, transients, pool, uniform_pool, profiler) = resources.filter_execution_parts_mut();
+    graph.reset();
+    let src_handle = graph.import_texture("Blur Source", false);
+    let h_handle = graph.create_transient(
+        "Blur H Intermediate",
+        TransientTextureDesc {
+            width: fb_w,
+            height: fb_h,
+            format: surface_format,
+            sample_count: 1,
+        },
     );
-    drop(h_tex);
+    let v_handle = graph.import_texture("Blur V Output", true);
+    let h_pass_id = graph.add_pass("Blur H Pass", PassKind::Filter, |b| {
+        b.read(src_handle)
+            .write_color(h_handle, Some(wgpu::Color::TRANSPARENT));
+    });
+    let _v_pass_id = graph.add_pass("Blur V Pass", PassKind::Filter, |b| {
+        b.read(h_handle)
+            .write_color(v_handle, Some(wgpu::Color::TRANSPARENT));
+    });
+    let _ = graph
+        .compile()
+        .expect("BUG: 2-pass Gaussian blur RenderGraph must be acyclic");
+    let (tex_nodes, schedule) = graph.textures_and_schedule();
+    transients.materialize(tex_nodes, schedule, pool);
+
+    for compiled_pass in &schedule.passes {
+        let att = &compiled_pass.color_attachments[0];
+        let (uniform, src_view, dst_view) = if compiled_pass.id == h_pass_id {
+            let dst = transients
+                .get(h_handle)
+                .expect("BUG: materialized Blur H transient slot must resolve")
+                .view();
+            (
+                blur::BlurUniforms::new(
+                    [fb_w as f32, fb_h as f32],
+                    sigma_x,
+                    0.0,
+                    content_rect_uv_h,
+                    [0.0, 0.0],
+                    tile_code,
+                    0,
+                ),
+                source_tex.view(),
+                dst,
+            )
+        } else {
+            let src = transients
+                .get(h_handle)
+                .expect("BUG: materialized Blur H transient slot must resolve")
+                .view();
+            (
+                blur::BlurUniforms::new(
+                    [fb_w as f32, fb_h as f32],
+                    sigma_y,
+                    1.0,
+                    content_rect_uv_v,
+                    [0.0, 0.0],
+                    tile_code,
+                    0,
+                ),
+                src,
+                v_tex.view(),
+            )
+        };
+        run_blur_sub_pass(
+            uniform,
+            src_view,
+            dst_view,
+            wgpu::Operations {
+                load: att.load,
+                store: att.store,
+            },
+            &pipeline.pipeline,
+            pipeline,
+            uniform_pool,
+            profiler,
+            device,
+            encoder,
+            compiled_pass.label,
+        );
+    }
+    transients.release();
 
     v_tex
 }
@@ -255,173 +268,179 @@ fn apply_dual_kawase_pyramid(
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
-    let (fb_w, fb_h) = fb_dim;
-    let pass_count = (levels as usize) * 2;
-    let mut mip_dims: [(u32, u32); 5] = [(1, 1); 5];
-    {
-        let graph = resources.filter_graph_mut();
-        graph.reset();
-        let mut prev_handle = graph.import_texture("Kawase Source", false);
-
-        for (level, slot) in mip_dims.iter_mut().enumerate().take(levels as usize) {
-            let shift = (level + 1) as u32;
-            let mip_w = (fb_w >> shift).max(1);
-            let mip_h = (fb_h >> shift).max(1);
-            *slot = (mip_w, mip_h);
-            let next_handle = graph.create_transient(
-                "Kawase Down Mip",
-                TransientTextureDesc {
-                    width: mip_w,
-                    height: mip_h,
-                    format: surface_format,
-                    sample_count: 1,
-                },
-            );
-            graph.add_pass("Blur Kawase Down", PassKind::Filter, |b| {
-                b.read(prev_handle)
-                    .write_color(next_handle, Some(wgpu::Color::TRANSPARENT));
-            });
-            prev_handle = next_handle;
-        }
-
-        for level in (0..(levels as usize)).rev() {
-            let (dst_w, dst_h) = if level == 0 {
-                (fb_w, fb_h)
-            } else {
-                mip_dims[level - 1]
-            };
-            let next_handle = if level == 0 {
-                graph.import_texture("Kawase Final Output", true)
-            } else {
-                graph.create_transient(
-                    "Kawase Up Mip",
-                    TransientTextureDesc {
-                        width: dst_w,
-                        height: dst_h,
-                        format: surface_format,
-                        sample_count: 1,
-                    },
-                )
-            };
-            graph.add_pass("Blur Kawase Up", PassKind::Filter, |b| {
-                b.read(prev_handle)
-                    .write_color(next_handle, Some(wgpu::Color::TRANSPARENT));
-            });
-            prev_handle = next_handle;
-        }
-
-        let schedule = graph
-            .compile()
-            .expect("BUG: Dual Kawase pyramid RenderGraph must be acyclic");
-        debug_assert_eq!(schedule.passes.len(), pass_count);
+    struct KawaseStageSpec {
+        pass_id: crate::graph::GraphPassId,
+        src_tex: crate::graph::GraphTextureId,
+        dst_tex: crate::graph::GraphTextureId,
+        src_dim: (u32, u32),
+        uv_clamp: [f32; 4],
+        is_upsample: bool,
     }
 
+    let (fb_w, fb_h) = fb_dim;
+    let out_tex = resources
+        .layer_texture_pool_mut()
+        .acquire(fb_w, fb_h, surface_format);
+    let (graph, transients, pool, uniform_pool, profiler) = resources.filter_execution_parts_mut();
+
+    graph.reset();
+    let src_handle = graph.import_texture("Kawase Source", false);
+    let out_handle = graph.import_texture("Kawase Final Output", true);
     let full_uv = [0.0_f32, 0.0, 1.0, 1.0];
 
-    // Walk down the pyramid while keeping at most two pooled mips alive at once.
-    let (mip0_w, mip0_h) = mip_dims[0];
-    let mut current_tex =
-        resources
-            .layer_texture_pool_mut()
-            .acquire(mip0_w, mip0_h, surface_format);
-    run_blur_sub_pass(
-        blur::BlurUniforms::new(
-            [fb_w as f32, fb_h as f32],
-            0.0,
-            0.0,
-            content_rect_uv_0,
-            kawase_offset,
-            tile_code,
-            0,
-        ),
-        source_tex.view(),
-        current_tex.view(),
-        &pipeline.kawase_down_pipeline,
-        pipeline,
-        resources.uniform_pool_mut(),
-        device,
-        encoder,
-        "Blur Kawase Down 0",
-    );
-    let mut current_dim = (mip0_w, mip0_h);
+    let mut mip_dims: [(u32, u32); 5] = [(1, 1); 5];
+    let mut stages: smallvec::SmallVec<[KawaseStageSpec; 10]> = smallvec::SmallVec::new();
+    let mut prev_handle = src_handle;
+    let mut prev_dim = (fb_w, fb_h);
 
-    for &(mip_w, mip_h) in &mip_dims[1..(levels as usize)] {
-        let next_tex = resources
-            .layer_texture_pool_mut()
-            .acquire(mip_w, mip_h, surface_format);
-        run_blur_sub_pass(
-            blur::BlurUniforms::new(
-                [current_dim.0 as f32, current_dim.1 as f32],
-                0.0,
-                0.0,
-                full_uv,
-                kawase_offset,
-                tile_code,
-                0,
-            ),
-            current_tex.view(),
-            next_tex.view(),
-            &pipeline.kawase_down_pipeline,
-            pipeline,
-            resources.uniform_pool_mut(),
-            device,
-            encoder,
-            "Blur Kawase Down",
+    for (level, slot) in mip_dims.iter_mut().enumerate().take(levels as usize) {
+        let shift = (level + 1) as u32;
+        let mip_w = (fb_w >> shift).max(1);
+        let mip_h = (fb_h >> shift).max(1);
+        *slot = (mip_w, mip_h);
+        let next_handle = graph.create_transient(
+            "Kawase Down Mip",
+            TransientTextureDesc {
+                width: mip_w,
+                height: mip_h,
+                format: surface_format,
+                sample_count: 1,
+            },
         );
-        current_tex = next_tex;
-        current_dim = (mip_w, mip_h);
+        let pass_id = graph.add_pass("Blur Kawase Down", PassKind::Filter, |b| {
+            b.read(prev_handle)
+                .write_color(next_handle, Some(wgpu::Color::TRANSPARENT));
+        });
+        stages.push(KawaseStageSpec {
+            pass_id,
+            src_tex: prev_handle,
+            dst_tex: next_handle,
+            src_dim: prev_dim,
+            uv_clamp: if level == 0 {
+                content_rect_uv_0
+            } else {
+                full_uv
+            },
+            is_upsample: false,
+        });
+        prev_handle = next_handle;
+        prev_dim = (mip_w, mip_h);
     }
 
-    // Walk back up the pyramid to full `fb_dim`.
     for level in (0..(levels as usize)).rev() {
         let (dst_w, dst_h) = if level == 0 {
             (fb_w, fb_h)
         } else {
             mip_dims[level - 1]
         };
-        let next_tex = resources
-            .layer_texture_pool_mut()
-            .acquire(dst_w, dst_h, surface_format);
+        let next_handle = if level == 0 {
+            out_handle
+        } else {
+            graph.create_transient(
+                "Kawase Up Mip",
+                TransientTextureDesc {
+                    width: dst_w,
+                    height: dst_h,
+                    format: surface_format,
+                    sample_count: 1,
+                },
+            )
+        };
+        let pass_id = graph.add_pass("Blur Kawase Up", PassKind::Filter, |b| {
+            b.read(prev_handle)
+                .write_color(next_handle, Some(wgpu::Color::TRANSPARENT));
+        });
+        stages.push(KawaseStageSpec {
+            pass_id,
+            src_tex: prev_handle,
+            dst_tex: next_handle,
+            src_dim: prev_dim,
+            uv_clamp: full_uv,
+            is_upsample: true,
+        });
+        prev_handle = next_handle;
+        prev_dim = (dst_w, dst_h);
+    }
+
+    let _ = graph
+        .compile()
+        .expect("BUG: Dual Kawase pyramid RenderGraph must be acyclic");
+    let (tex_nodes, schedule) = graph.textures_and_schedule();
+    transients.materialize(tex_nodes, schedule, pool);
+
+    for compiled_pass in &schedule.passes {
+        let stage = stages
+            .iter()
+            .find(|s| s.pass_id == compiled_pass.id)
+            .expect("BUG: compiled Kawase pass must match a declared stage");
+        let src_view = if stage.src_tex == src_handle {
+            source_tex.view()
+        } else {
+            transients
+                .get(stage.src_tex)
+                .expect("BUG: Kawase source transient slot must resolve")
+                .view()
+        };
+        let dst_view = if stage.dst_tex == out_handle {
+            out_tex.view()
+        } else {
+            transients
+                .get(stage.dst_tex)
+                .expect("BUG: Kawase destination transient slot must resolve")
+                .view()
+        };
+        let att = &compiled_pass.color_attachments[0];
+        let render_pipeline = if stage.is_upsample {
+            &pipeline.kawase_up_pipeline
+        } else {
+            &pipeline.kawase_down_pipeline
+        };
         run_blur_sub_pass(
             blur::BlurUniforms::new(
-                [current_dim.0 as f32, current_dim.1 as f32],
+                [stage.src_dim.0 as f32, stage.src_dim.1 as f32],
                 0.0,
                 0.0,
-                full_uv,
+                stage.uv_clamp,
                 kawase_offset,
                 tile_code,
                 0,
             ),
-            current_tex.view(),
-            next_tex.view(),
-            &pipeline.kawase_up_pipeline,
+            src_view,
+            dst_view,
+            wgpu::Operations {
+                load: att.load,
+                store: att.store,
+            },
+            render_pipeline,
             pipeline,
-            resources.uniform_pool_mut(),
+            uniform_pool,
+            profiler,
             device,
             encoder,
-            "Blur Kawase Up",
+            compiled_pass.label,
         );
-        current_tex = next_tex;
-        current_dim = (dst_w, dst_h);
     }
+    transients.release();
 
-    current_tex
+    out_tex
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "GPU sub-pass needs the uniform, src/dst views, pipeline, pool, device, encoder, and label"
+    reason = "GPU sub-pass needs the uniform, src/dst views, ops, pipeline, pools, device, encoder, and label"
 )]
 fn run_blur_sub_pass(
     uniform: blur::BlurUniforms,
     src_view: &wgpu::TextureView,
     dst_view: &wgpu::TextureView,
+    ops: wgpu::Operations<wgpu::Color>,
     render_pipeline: &wgpu::RenderPipeline,
     pipeline: &BlurPipeline,
     uniform_pool: &mut UniformPool,
+    profiler: &mut crate::device::pass_profiler::GpuPassProfiler,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-    pass_label: &str,
+    pass_label: &'static str,
 ) {
     let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
 
@@ -444,19 +463,17 @@ fn run_blur_sub_pass(
         ],
     });
 
+    let ts = profiler.pass_writes(pass_label);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(pass_label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
             view: dst_view,
             resolve_target: None,
             depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
+            ops,
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: ts,
         occlusion_query_set: None,
         multiview_mask: None,
     });

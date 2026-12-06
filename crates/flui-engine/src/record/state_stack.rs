@@ -689,7 +689,7 @@ impl GpuStateStack {
         self.current_clip_hard = hard;
         self.current_rrect_clip = resolved.rrect;
         self.current_clip_inv = resolved.device_to_local;
-        // Clearing the superellipse clip prevents `apply_active_clip` from
+        // Clearing the superellipse clip prevents `active_clip` from
         // continuing to apply the squircle SDF after the caller switches to a
         // plain rrect. The two clip kinds are mutually exclusive at the
         // per-instance `clip_kind` level.
@@ -812,7 +812,7 @@ impl GpuStateStack {
         self.clip_opened = true;
         self.current_rsuperellipse_clip = Self::rsuperellipse_slots(rse);
         self.current_clip_inv = Self::device_to_local(self.current_transform());
-        // Clear the rrect clip to prevent `apply_active_clip` from falling
+        // Clear the rrect clip to prevent `active_clip` from falling
         // back to it. Mirror of the corresponding clear in `clip_rrect`.
         self.current_rrect_clip = [0.0; 8];
         self.sdf_clip_kind = if self.current_rsuperellipse_clip == [0.0; 12] {
@@ -875,8 +875,8 @@ impl GpuStateStack {
     /// non-zero, `kind = 0` when both are zero).
     ///
     /// This is the ONE place that selection happens. Instanced primitives
-    /// reach it through `apply_active_clip`; tessellated geometry, which has
-    /// no instance to hang a slot on, reads it directly for its batch uniform.
+    /// intern its output into the segment `ClipTable`; tessellated geometry,
+    /// which has no instance slot, reads it directly for its batch uniform.
     #[inline]
     pub(crate) fn active_clip(&self) -> ResolvedClip {
         match self.sdf_clip_kind {

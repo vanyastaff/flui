@@ -24,7 +24,8 @@ fn sample(pixels: &[u8], x: u32, y: u32) -> [u8; 4] {
 }
 
 /// The engine neither shapes nor names a shaper: none of a shaper's entry
-/// points (cosmic-text's, Parley's, fontique's or swash's) — nor the crates themselves —
+/// points (cosmic-text's, Parley's, fontique's, skrifa's, zeno's or swash's)
+/// nor the crates themselves
 /// appears in the text path's source or the manifest. Every glyph a recorder
 /// hands it comes from a `ShapedParagraph` built from the layout that
 /// measured it, placed through `ShapedRun::placed_glyphs` and rasterised
@@ -67,6 +68,7 @@ fn the_engine_does_not_shape() {
             "fontique",
             "swash::",
             "skrifa",
+            "zeno::",
             "TextContext",
             "FontCollection",
             "ParagraphSpec",
@@ -79,7 +81,14 @@ fn the_engine_does_not_shape() {
         }
     }
     let manifest = include_str!("../../Cargo.toml");
-    for shaper in ["cosmic-text", "parley", "fontique", "skrifa", "swash"] {
+    for shaper in [
+        "cosmic-text",
+        "parley",
+        "fontique",
+        "skrifa",
+        "zeno",
+        "swash",
+    ] {
         assert!(
             !manifest.contains(shaper),
             "flui-engine must not depend on {shaper}"

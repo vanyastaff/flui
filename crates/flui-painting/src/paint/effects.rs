@@ -33,7 +33,7 @@ pub enum InvalidColorLut {
 }
 
 /// Backing storage of a [`ColorLut`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[expect(
     clippy::exhaustive_enums,
     reason = "closed 1D/3D LUT representation matched exhaustively by flui-engine"
@@ -51,16 +51,34 @@ pub enum ColorLutKind {
 }
 
 /// Immutable 1D or 3D RGBA8 color lookup table for [`ImageFilter::ColorLut`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ColorLut {
     id: NonZeroU64,
     kind: ColorLutKind,
     modifies_transparent: bool,
 }
 
+impl std::fmt::Debug for ColorLut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.kind {
+            ColorLutKind::Lut1d(_) => f
+                .debug_struct("ColorLut")
+                .field("dimension", &0_u8)
+                .field("modifies_transparent", &self.modifies_transparent)
+                .finish_non_exhaustive(),
+            ColorLutKind::Lut3d { dimension, texels } => f
+                .debug_struct("ColorLut")
+                .field("dimension", dimension)
+                .field("bytes", &texels.len())
+                .field("modifies_transparent", &self.modifies_transparent)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
 impl PartialEq for ColorLut {
     fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
+        self.id == other.id || self.kind == other.kind
     }
 }
 

@@ -298,7 +298,7 @@ impl GradientPipelines {
     pub(crate) fn get(&self, kind: GradientKind, mode: BlendMode) -> &wgpu::RenderPipeline {
         self.cache.get(&(kind, mode)).unwrap_or_else(|| {
             panic!(
-                "no cached {kind:?} gradient pipeline for {mode:?}; call \
+                "BUG: no cached {kind:?} gradient pipeline for {mode:?}; call \
                  GradientPipelines::ensure before beginning the render pass"
             )
         })

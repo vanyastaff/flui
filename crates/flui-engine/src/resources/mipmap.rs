@@ -18,7 +18,7 @@ impl GpuMipmapGenerator {
     pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FLUI Mipmap Downsample Shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::shaders::BLIT.into()),
+            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::BLIT)),
         });
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("FLUI Mipmap BindGroupLayout"),
@@ -104,20 +104,18 @@ impl GpuMipmapGenerator {
         }
     }
 
-    /// Generates mip levels `1..mip_level_count` for `texture` in a single command
-    /// submission.
-    pub(crate) fn generate(
+    /// Encodes mip levels `1..mip_level_count` for `texture` onto the frame's
+    /// active [`crate::frame::encoder::FrameEncoder`] without an extra queue submission.
+    pub(crate) fn encode(
         &self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
         texture: &wgpu::Texture,
         mip_level_count: u32,
     ) {
         if mip_level_count <= 1 {
             return;
         }
-        let mut encoder =
-            crate::frame::encoder::FrameEncoder::new(device, Some("FLUI Mipmap Generator Encoder"));
         let views: Vec<wgpu::TextureView> = (0..mip_level_count)
             .map(|mip| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
@@ -165,7 +163,5 @@ impl GpuMipmapGenerator {
             pass.set_vertex_buffer(0, self.quad_buffer.slice(..));
             pass.draw(0..6, 0..1);
         }
-
-        queue.submit(std::iter::once(encoder.finish()));
     }
 }

@@ -55,7 +55,6 @@ impl FramePainter {
 
     pub(crate) fn captured_group_clip(&self) -> crate::record::command_ir::GroupClip {
         crate::record::command_ir::GroupClip {
-            legacy: crate::record::state_stack::ResolvedClip::NONE,
             chain: self.state.clip_chain(),
         }
     }

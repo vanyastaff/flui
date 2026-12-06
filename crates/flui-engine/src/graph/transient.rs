@@ -11,16 +11,12 @@ use super::{
 /// [`CompiledSchedule`] and maps each virtual [`GraphTextureId`] to its physical slot.
 #[derive(Default, Debug)]
 pub(crate) struct TransientBindings {
-    physical: Vec<PooledTexture>,
+    physical: Vec<Option<PooledTexture>>,
     virtual_to_physical: Vec<Option<usize>>,
 }
 
 impl TransientBindings {
-    /// Materialize single-sample transient textures for `schedule` from `pool`.
-    #[allow(
-        dead_code,
-        reason = "invoked by multi-pass filter and 3D graph executors in P1 and P2"
-    )]
+    /// Materialize single-sample color transient textures for `schedule` from `pool`.
     pub(crate) fn materialize(
         &mut self,
         textures: &[GraphTextureNode],
@@ -40,40 +36,41 @@ impl TransientBindings {
             return;
         }
 
-        // Record the descriptor of each unique physical slot.
+        // Record the descriptor of each physical slot without compacting indices so
+        // `physical[slot]` aligns 1:1 with `interval.physical_slot` even when MSAA
+        // or depth transients are backed outside `TexturePool`.
         let mut slot_descs = vec![None; slot_count];
         for interval in &schedule.transients {
             let GraphTextureKind::Transient(desc) = textures[interval.texture.0 as usize].kind
             else {
                 continue;
             };
-            if desc.sample_count == 1 {
+            let is_poolable_color =
+                desc.sample_count == 1 && !desc.format.is_depth_stencil_format();
+            if is_poolable_color {
                 slot_descs[interval.physical_slot] = Some(desc);
                 self.virtual_to_physical[interval.texture.0 as usize] =
                     Some(interval.physical_slot);
             }
         }
 
-        for desc in slot_descs.into_iter().flatten() {
+        self.physical.reserve(slot_count);
+        for maybe_desc in slot_descs {
             self.physical
-                .push(pool.acquire(desc.width, desc.height, desc.format));
+                .push(maybe_desc.map(|desc| pool.acquire(desc.width, desc.height, desc.format)));
         }
     }
 
     /// Number of physical `PooledTexture`s acquired for the current schedule.
     #[cfg(all(test, feature = "testing"))]
     pub(crate) fn physical_count(&self) -> usize {
-        self.physical.len()
+        self.physical.iter().filter(|slot| slot.is_some()).count()
     }
 
     /// Resolve a transient [`GraphTextureId`] to its physical [`PooledTexture`].
-    #[allow(
-        dead_code,
-        reason = "consumed by multi-pass graph executors in P1 and P2"
-    )]
     pub(crate) fn get(&self, id: GraphTextureId) -> Option<&PooledTexture> {
         let slot = (*self.virtual_to_physical.get(id.0 as usize)?)?;
-        self.physical.get(slot)
+        self.physical.get(slot)?.as_ref()
     }
 
     /// Return all acquired physical textures back to `TexturePool`.

@@ -9,26 +9,13 @@ pub(crate) mod compile;
 pub(crate) mod node;
 pub(crate) mod transient;
 
-#[allow(
-    unused_imports,
-    reason = "public-to-crate graph surface used across P0-P2 stages"
-)]
-pub(crate) use compile::{
-    CompiledColorAttachment, CompiledDepthAttachment, CompiledPass, CompiledSchedule,
-    GraphCompileError, LivenessInterval,
-};
-#[allow(
-    unused_imports,
-    reason = "public-to-crate graph surface used across P0-P2 stages"
-)]
+pub(crate) use compile::CompiledSchedule;
+#[cfg(test)]
+use compile::GraphCompileError;
 pub(crate) use node::{
     ColorWriteDecl, DepthWriteDecl, GraphPassId, GraphPassNode, GraphTextureId, GraphTextureKind,
     GraphTextureNode, PassKind, TransientTextureDesc,
 };
-#[allow(
-    unused_imports,
-    reason = "public-to-crate graph surface used across P0-P2 stages"
-)]
 pub(crate) use transient::TransientBindings;
 
 use smallvec::SmallVec;
@@ -46,12 +33,9 @@ pub(crate) struct RenderGraph {
     schedule: CompiledSchedule,
 }
 
-#[allow(
-    dead_code,
-    reason = "declarative DAG builder consumed by frame, filter, and 3D passes"
-)]
 impl RenderGraph {
     /// Create an empty reusable render graph.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn new() -> Self {
         Self::default()
@@ -111,7 +95,7 @@ impl RenderGraph {
     }
 
     /// Compile the recorded DAG into a topologically sorted, culled, merged schedule.
-    pub(crate) fn compile(&mut self) -> Result<&CompiledSchedule, GraphCompileError> {
+    pub(crate) fn compile(&mut self) -> Result<&CompiledSchedule, compile::GraphCompileError> {
         compile::compile_graph(
             &self.textures,
             &self.passes,
@@ -121,9 +105,9 @@ impl RenderGraph {
         Ok(&self.schedule)
     }
 
-    /// Borrow the virtual texture table for transient materialization.
-    pub(crate) fn textures(&self) -> &[GraphTextureNode] {
-        &self.textures
+    /// Borrow the virtual texture table and compiled schedule simultaneously.
+    pub(crate) fn textures_and_schedule(&self) -> (&[GraphTextureNode], &CompiledSchedule) {
+        (&self.textures, &self.schedule)
     }
 }
 
@@ -132,10 +116,6 @@ pub(crate) struct PassBuilder<'a> {
     node: &'a mut GraphPassNode,
 }
 
-#[allow(
-    dead_code,
-    reason = "builder methods used across 2D, filter, and 3D passes"
-)]
 impl PassBuilder<'_> {
     /// Declare that this pass samples or copies from `texture`.
     pub(crate) fn read(&mut self, texture: GraphTextureId) -> &mut Self {
@@ -188,6 +168,7 @@ impl PassBuilder<'_> {
     }
 
     /// Mark this pass as having observable side effects so dead-pass culling retains it.
+    #[cfg(test)]
     pub(crate) fn side_effect(&mut self) -> &mut Self {
         self.node.has_side_effects = true;
         self
@@ -239,6 +220,14 @@ mod tests {
             schedule.passes[0].color_attachments[0].store,
             wgpu::StoreOp::Store
         );
+
+        let mut probe_graph = RenderGraph::new();
+        let probe = probe_graph.add_pass("timestamp_probe", PassKind::Filter, |b| {
+            b.side_effect();
+        });
+        let probe_schedule = probe_graph.compile().expect("valid side-effect DAG");
+        assert_eq!(probe_schedule.passes.len(), 1);
+        assert_eq!(probe_schedule.passes[0].id, probe);
     }
 
     #[test]

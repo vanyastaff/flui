@@ -92,7 +92,7 @@ impl PooledTexture {
         &self
             .gpu_texture
             .as_ref()
-            .expect("PooledTexture: gpu_texture taken before access")
+            .expect("BUG: PooledTexture gpu_texture is Some until Drop")
             .desc
     }
 
@@ -111,7 +111,7 @@ impl PooledTexture {
         &self
             .gpu_texture
             .as_ref()
-            .expect("PooledTexture: gpu_texture taken before access")
+            .expect("BUG: PooledTexture gpu_texture is Some until Drop")
             .texture
     }
 
@@ -120,7 +120,7 @@ impl PooledTexture {
         &self
             .gpu_texture
             .as_ref()
-            .expect("PooledTexture: gpu_texture taken before access")
+            .expect("BUG: PooledTexture gpu_texture is Some until Drop")
             .view
     }
 }

@@ -601,10 +601,7 @@ impl FramePainter {
                 Err(error) => self.current_segment.budget.record_error(error),
             }
         }
-        (!chain.is_unclipped()).then_some(crate::record::command_ir::GroupClip {
-            legacy: crate::record::state_stack::ResolvedClip::NONE,
-            chain,
-        })
+        (!chain.is_unclipped()).then_some(crate::record::command_ir::GroupClip { chain })
     }
 
     // ===== Layer Operations (Opacity) =====
@@ -878,17 +875,14 @@ impl FramePainter {
             self.state.keep_group_scissor();
         }
         let mut composite_clip = composite_clip.or_else(|| {
-            (!inherited.is_unclipped()).then_some(crate::record::command_ir::GroupClip {
-                legacy: crate::record::state_stack::ResolvedClip::NONE,
-                chain: inherited,
-            })
+            (!inherited.is_unclipped())
+                .then_some(crate::record::command_ir::GroupClip { chain: inherited })
         });
 
         // Any other layer leaves its children unscissored, since a filter
         // under it may read past the scissor, and cuts its composite instead.
         if let Some((x, y, w, h)) = inherited_scissor.filter(|_| !changes_nothing) {
             let clip = composite_clip.get_or_insert_with(|| crate::record::command_ir::GroupClip {
-                legacy: crate::record::state_stack::ResolvedClip::NONE,
                 chain: crate::record::clip_chain::ClipChain::default(),
             });
             let rect = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
@@ -1128,13 +1122,8 @@ impl FramePainter {
                 current_segment,
                 draw_order,
             } => {
-                // Compositor already logged the warning and handled the
-                // legacy opacity_stack fallback.
-                //
                 // Restore the records that were unconditionally captured before
-                // the pop_layer call, so the frame's in-flight draws are not
-                // wiped.  This matches the original painter behaviour where the
-                // mem::take was guarded inside the `if let Some(saved)` block.
+                // the pop_layer call, so the frame's in-flight draws are not wiped.
                 self.current_segment = current_segment;
                 self.draw_order = draw_order;
             }

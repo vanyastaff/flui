@@ -295,7 +295,8 @@ impl Fingerprint {
                 self.shader(shader);
             }
             Shader::Fragment(fragment) => {
-                self.0.write_u64(fragment.program().id().get());
+                self.bytes(fragment.program().wgsl_source().as_bytes());
+                self.len(fragment.program().uniform_bytes());
                 self.bytes(fragment.uniform_bytes());
             }
         }
@@ -427,12 +428,141 @@ impl Fingerprint {
                 self.tag(spatial);
                 match spatial {
                     super::payload::SpatialPlacement::Scene3d(scene) => {
-                        self.0.write_u64(scene.id().get());
+                        self.scene_3d(scene);
                     }
                     super::payload::SpatialPlacement::Spatial2d(group) => {
-                        self.0.write_u64(group.id().get());
+                        self.spatial_2d(group);
                     }
                 }
+            }
+        }
+    }
+
+    fn camera_3d(&mut self, cam: &crate::spatial3d::Camera3d) {
+        for v in cam.eye {
+            self.f64(v);
+        }
+        for v in cam.target {
+            self.f64(v);
+        }
+        for v in cam.up {
+            self.f64(v);
+        }
+        self.tag(&cam.projection);
+        match cam.projection {
+            crate::spatial3d::Projection3d::Perspective {
+                fov_y_radians,
+                z_near,
+                z_far,
+            } => {
+                self.f64(fov_y_radians);
+                self.f64(z_near);
+                self.f64(z_far);
+            }
+            crate::spatial3d::Projection3d::Orthographic {
+                half_height,
+                z_near,
+                z_far,
+            } => {
+                self.f64(half_height);
+                self.f64(z_near);
+                self.f64(z_far);
+            }
+        }
+    }
+
+    fn scene_3d(&mut self, scene: &crate::spatial3d::Scene3d) {
+        self.camera_3d(scene.camera());
+        self.0.write_u32(scene.msaa_samples());
+        self.color(scene.clear_color());
+        let env = scene.environment();
+        for v in env.sky_color {
+            self.f32(v);
+        }
+        for v in env.ground_color {
+            self.f32(v);
+        }
+        self.f32(env.intensity);
+        self.len(scene.lights().len());
+        for light in scene.lights() {
+            for v in light.direction {
+                self.f32(v);
+            }
+            for v in light.color {
+                self.f32(v);
+            }
+            self.f32(light.intensity);
+            self.bool(light.casts_shadows);
+        }
+        self.len(scene.instances().len());
+        for inst in scene.instances() {
+            self.0.write_u64(inst.mesh.content_hash());
+            self.matrix(&inst.transform);
+            let mat = &inst.material;
+            for v in mat.base_color {
+                self.f32(v);
+            }
+            self.f32(mat.metallic);
+            self.f32(mat.roughness);
+            for v in mat.emissive {
+                self.f32(v);
+            }
+            self.bool(mat.alpha_blend);
+            self.bool(mat.double_sided);
+            self.tag(&mat.base_color_texture);
+            match &mat.base_color_texture {
+                Some(crate::spatial3d::Surface2dSource::Image(img)) => self.image(img),
+                Some(crate::spatial3d::Surface2dSource::DisplayList {
+                    list,
+                    width,
+                    height,
+                    background,
+                }) => {
+                    self.0.write_u64(list.fingerprint());
+                    self.0.write_u32(*width);
+                    self.0.write_u32(*height);
+                    self.color(*background);
+                }
+                None => {}
+            }
+            self.tag(&mat.metallic_roughness_texture);
+            if let Some(img) = &mat.metallic_roughness_texture {
+                self.image(img);
+            }
+            self.tag(&mat.normal_texture);
+            if let Some(img) = &mat.normal_texture {
+                self.image(img);
+            }
+        }
+    }
+
+    fn spatial_2d(&mut self, group: &crate::spatial3d::SpatialScene2d) {
+        self.tag(&group.explicit_camera());
+        if let Some(cam) = group.explicit_camera() {
+            self.camera_3d(cam);
+        }
+        self.f64(group.perspective_distance());
+        self.bool(group.uses_wboit());
+        self.len(group.cards().len());
+        for card in group.cards() {
+            self.f64(card.width);
+            self.f64(card.height);
+            self.matrix(&card.transform);
+            self.f32(card.opacity);
+            self.bool(card.double_sided);
+            self.tag(&card.content);
+            match &card.content {
+                crate::spatial3d::Card2dContent::Picture { list, background } => {
+                    self.0.write_u64(list.fingerprint());
+                    self.color(*background);
+                }
+                crate::spatial3d::Card2dContent::Image(img) => self.image(img),
+            }
+            self.tag(&card.custom_shader);
+            if let Some(shader) = &card.custom_shader {
+                self.bytes(shader.program().wgsl_source().as_bytes());
+                self.len(shader.program().uniform_bytes());
+                self.bytes(shader.uniform_bytes());
             }
         }
     }

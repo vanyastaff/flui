@@ -211,7 +211,7 @@ pub(crate) fn mask_crop(
 }
 
 impl GpuReplay {
-    pub(super) fn prepare_unclipped_binding(
+    pub(crate) fn prepare_unclipped_binding(
         &mut self,
         device: &wgpu::Device,
         pipelines: &PipelineSet,
@@ -343,14 +343,45 @@ impl GpuReplay {
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<wgpu::BindGroup> {
+        self.prepare_clip_binding_with_mapping(
+            segment.attachment_to_root,
+            Some(&segment.budget),
+            clip,
+            scissor_covers_clip,
+            footprint,
+            attachment_size,
+            device,
+            pipelines,
+            resources,
+            encoder,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "device, pipelines, resources and encoder are independent borrows of the frame's GPU state that the caller holds as separate locals"
+    )]
+    pub(crate) fn prepare_clip_binding_with_mapping(
+        &mut self,
+        attachment_to_root: [f64; 6],
+        budget: Option<&crate::record::budget::RecordingBudget>,
+        clip: &ClipChain,
+        scissor_covers_clip: bool,
+        footprint: Option<MaskFootprint>,
+        attachment_size: (u32, u32),
+        device: &wgpu::Device,
+        pipelines: &PipelineSet,
+        resources: &mut GpuResources,
+        encoder: &mut crate::frame::encoder::FrameEncoder,
+    ) -> Result<wgpu::BindGroup> {
         if clip.is_unclipped()
             || (scissor_covers_clip
-                && segment.attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                && attachment_to_root == [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
                 && clip.integral_rect_scissor().is_some())
         {
             return self.prepare_unclipped_binding(device, pipelines, resources);
         }
-        let mut m = segment.attachment_to_root;
+        let mut m = attachment_to_root;
         let (x, y) = self.attachment_origin;
         m[4] += m[0] * x as f64 + m[2] * y as f64;
         m[5] += m[1] * x as f64 + m[3] * y as f64;
@@ -453,7 +484,9 @@ impl GpuReplay {
             .or_default()
             .try_reserve(1)
             .map_err(reserve_failed)?;
-        segment.budget.admit_clip_work(work)?;
+        if let Some(budget) = budget {
+            budget.admit_clip_work(work)?;
+        }
         crate::replay::clip_mask::validate_device_limits(device)?;
         let mask = if let Some(pipeline) = pipelines.clip_mask() {
             pipeline.prepare(

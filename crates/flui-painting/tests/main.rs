@@ -1168,6 +1168,10 @@ fn spatial3d_contract() {
                 "spatial_draw_ops_bounds_finiteness_and_fingerprint",
                 s3d::spatial_draw_ops_bounds_finiteness_and_fingerprint,
             ),
+            (
+                "security_and_validator_hardening",
+                s3d::security_and_validator_hardening,
+            ),
         ],
     );
 }

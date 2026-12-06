@@ -1302,12 +1302,37 @@ impl std::error::Error for ParseColorError {}
 /// Extended-range linear-light RGBA color (`1.0` = SDR reference white; values
 /// above `1.0` represent HDR specular or emissive headroom).
 #[derive(Copy, Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct HdrColor {
     r: f32,
     g: f32,
     b: f32,
     a: f32,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for HdrColor {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct HdrColorWire {
+            r: f32,
+            g: f32,
+            b: f32,
+            a: f32,
+        }
+        let wire = HdrColorWire::deserialize(deserializer)?;
+        if !wire.r.is_finite()
+            || !wire.g.is_finite()
+            || !wire.b.is_finite()
+            || !wire.a.is_finite()
+            || !(0.0..=1.0).contains(&wire.a)
+        {
+            return Err(serde::de::Error::custom(
+                "HdrColor channels must be finite with alpha in 0.0..=1.0",
+            ));
+        }
+        Ok(Self::from_linear_rgba(wire.r, wire.g, wire.b, wire.a))
+    }
 }
 
 impl HdrColor {
@@ -1389,14 +1414,17 @@ impl HdrColor {
         let peak = self.r.max(self.g).max(self.b);
         let mapped = if peak <= 1.0 {
             [self.r, self.g, self.b]
+        } else if headroom.is_nan() || headroom <= 1.0 {
+            let s = 1.0 / peak;
+            [self.r * s, self.g * s, self.b * s]
+        } else if !headroom.is_finite() {
+            // Infinite positive headroom: `lim_{room -> inf} (1 + room * ((peak - 1)/room) / (1 + 0)) = peak`,
+            // which SDR output clamps per-channel at 1.0.
+            [self.r.min(1.0), self.g.min(1.0), self.b.min(1.0)]
         } else {
             let room = headroom - 1.0;
-            let target = if room <= 0.0 {
-                1.0
-            } else {
-                let x = (peak - 1.0) / room;
-                1.0 + room * x / (1.0 + x)
-            };
+            let x = (peak - 1.0) / room;
+            let target = 1.0 + room * x / (1.0 + x);
             let s = target / peak;
             [self.r * s, self.g * s, self.b * s]
         };

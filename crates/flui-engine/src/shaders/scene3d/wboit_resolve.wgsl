@@ -25,7 +25,8 @@ fn fs_main(in: ResolveVertexOut) -> @location(0) vec4<f32> {
     if (revealage >= 0.9999) {
         discard;
     }
-    let accum = textureLoad(accum_tex, coord, 0);
+    // Clamp `Rgba16Float` accumulation to `f16::MAX` (65504.0) so saturated weights never divide `Inf / Inf = NaN`.
+    let accum = clamp(textureLoad(accum_tex, coord, 0), vec4<f32>(0.0), vec4<f32>(65504.0));
     let avg_rgb = accum.rgb / max(accum.a, 1e-5);
     let coverage = 1.0 - revealage;
     return vec4<f32>(avg_rgb * coverage, coverage);

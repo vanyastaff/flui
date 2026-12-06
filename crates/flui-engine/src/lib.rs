@@ -152,7 +152,6 @@ compile_error!(
 pub use ::wgpu;
 
 mod blit;
-pub mod coords;
 pub mod device;
 mod error;
 pub mod executor;

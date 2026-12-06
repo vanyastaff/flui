@@ -919,8 +919,7 @@ impl GpuReplay {
         });
 
         // Offscreen-layer composites use the premultiplied pipeline; normal
-        // decoded-image draws use straight alpha.  Selection logic is
-        // behavior-preserving (round-5c color-correctness fix).
+        // decoded-image draws use straight alpha.
         let pipeline = if premultiplied {
             &pipelines.instanced_texture_premul
         } else {

@@ -101,21 +101,21 @@ impl RasterPlacement {
             Self::Inline => {
                 const {
                     std::num::NonZeroUsize::new(inbox::INLINE_DEPTH)
-                        .expect("INLINE_DEPTH must be non-zero")
+                        .expect("BUG: INLINE_DEPTH must be non-zero")
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Self::Threaded => {
                 const {
                     std::num::NonZeroUsize::new(inbox::THREADED_DEPTH)
-                        .expect("THREADED_DEPTH must be non-zero")
+                        .expect("BUG: THREADED_DEPTH must be non-zero")
                 }
             }
             #[cfg(target_arch = "wasm32")]
             Self::Threaded => {
                 const {
                     std::num::NonZeroUsize::new(inbox::INLINE_DEPTH)
-                        .expect("INLINE_DEPTH must be non-zero")
+                        .expect("BUG: INLINE_DEPTH must be non-zero")
                 }
             }
         }

@@ -17,28 +17,32 @@ pub struct Ray3d {
 impl Ray3d {
     /// Creates a normalized [`Ray3d`], returning `None` if `direction` is zero or non-finite.
     #[must_use]
-    pub fn new(origin: [f64; 3], direction: [f64; 3]) -> Option<Self> {
+    pub fn try_new(origin: [f64; 3], direction: [f64; 3]) -> Option<Self> {
         if !origin.iter().all(|v| v.is_finite()) || !direction.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let len = (direction[0] * direction[0]
-            + direction[1] * direction[1]
-            + direction[2] * direction[2])
-            .sqrt();
-        if !len.is_finite() || len <= 1e-12 {
+        let max_comp = direction[0]
+            .abs()
+            .max(direction[1].abs())
+            .max(direction[2].abs());
+        if !max_comp.is_finite() || max_comp <= 1e-12 {
             return None;
         }
-        let inv = 1.0 / len;
+        let sx = direction[0] / max_comp;
+        let sy = direction[1] / max_comp;
+        let sz = direction[2] / max_comp;
+        let norm = (sx * sx + sy * sy + sz * sz).sqrt();
+        let inv = 1.0 / norm;
         Some(Self {
             origin,
-            direction: [direction[0] * inv, direction[1] * inv, direction[2] * inv],
+            direction: [sx * inv, sy * inv, sz * inv],
         })
     }
 
     /// Constructs a normalized [`Ray3d`] from `near_pt` pointing through `far_pt`.
     #[must_use]
     pub fn from_segment(near_pt: [f64; 3], far_pt: [f64; 3]) -> Option<Self> {
-        Self::new(
+        Self::try_new(
             near_pt,
             [
                 far_pt[0] - near_pt[0],
@@ -128,6 +132,7 @@ pub struct MeshBvh {
 
 const LEAF_TRIS: usize = 4;
 const SAH_BINS: usize = 8;
+const MAX_BVH_DEPTH: usize = 48;
 
 impl MeshBvh {
     /// Builds a binned SAH BVH over the indexed triangles `(vertices, indices)`.
@@ -173,6 +178,7 @@ impl MeshBvh {
             &mut tri_order,
             0,
             tri_count,
+            0,
             &tri_min,
             &tri_max,
             &tri_centroid,
@@ -194,6 +200,20 @@ impl MeshBvh {
         indices: &[u32],
         ray: Ray3d,
         cull_backfaces: bool,
+    ) -> Option<LocalMeshHit> {
+        self.intersect_signed(vertices, indices, ray, cull_backfaces, 1.0)
+    }
+
+    /// Intersects `ray` with `winding_sign` (`1.0` for positive-determinant model
+    /// transforms, `-1.0` for mirrored transforms that reverse triangle winding).
+    #[must_use]
+    pub(crate) fn intersect_signed(
+        &self,
+        vertices: &[Vertex3d],
+        indices: &[u32],
+        ray: Ray3d,
+        cull_backfaces: bool,
+        winding_sign: f64,
     ) -> Option<LocalMeshHit> {
         if self.nodes.is_empty() {
             return None;
@@ -230,9 +250,14 @@ impl MeshBvh {
                     let v0 = vertices[indices[base] as usize];
                     let v1 = vertices[indices[base + 1] as usize];
                     let v2 = vertices[indices[base + 2] as usize];
-                    if let Some((hit_t, bary_u, bary_v)) =
-                        moller_trumbore(ray, v0.position, v1.position, v2.position, cull_backfaces)
-                        && hit_t < closest_t
+                    if let Some((hit_t, bary_u, bary_v)) = moller_trumbore_signed(
+                        ray,
+                        v0.position,
+                        v1.position,
+                        v2.position,
+                        cull_backfaces,
+                        winding_sign,
+                    ) && hit_t < closest_t
                     {
                         closest_t = hit_t;
                         let bary_w = 1.0 - bary_u - bary_v;
@@ -303,11 +328,16 @@ impl MeshBvh {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal recursive BVH builder passes precomputed triangle bounds slices"
+)]
 fn build_recursive(
     nodes: &mut Vec<BvhNode>,
     tri_order: &mut [u32],
     start: usize,
     end: usize,
+    depth: usize,
     tri_min: &[[f32; 3]],
     tri_max: &[[f32; 3]],
     tri_centroid: &[[f32; 3]],
@@ -337,27 +367,27 @@ fn build_recursive(
         tri_count: count as u32,
     });
 
-    if count <= LEAF_TRIS {
+    if count <= LEAF_TRIS || depth >= MAX_BVH_DEPTH {
         return node_idx;
     }
 
-    // Evaluate binned SAH across X, Y, Z axes.
-    let parent_area = half_area(bmin, bmax).max(1e-12);
-    let leaf_cost = count as f32;
+    // Evaluate binned SAH across X, Y, Z axes in f64 to avoid overflow near f32::MAX.
+    let parent_area = half_area_f64(bmin, bmax).max(1e-12);
+    let leaf_cost = count as f64;
     let mut best_cost = leaf_cost;
     let mut best_axis = None;
-    let mut best_split_pos = 0.0_f32;
+    let mut best_split_pos = 0.0_f64;
 
     for axis in 0..3 {
-        let extent = cmax[axis] - cmin[axis];
-        if extent <= 1e-6 {
+        let extent = f64::from(cmax[axis]) - f64::from(cmin[axis]);
+        if !extent.is_finite() || extent <= 1e-6 {
             continue;
         }
         let mut bin_count = [0u32; SAH_BINS];
         let mut bin_min = [[f32::INFINITY; 3]; SAH_BINS];
         let mut bin_max = [[f32::NEG_INFINITY; 3]; SAH_BINS];
 
-        let scale = (SAH_BINS as f32) / extent;
+        let scale = (SAH_BINS as f64) / extent;
         for &tri in &tri_order[start..end] {
             let idx = tri as usize;
             #[expect(
@@ -365,7 +395,8 @@ fn build_recursive(
                 clippy::cast_sign_loss,
                 reason = "clamped into 0..SAH_BINS"
             )]
-            let bin = (((tri_centroid[idx][axis] - cmin[axis]) * scale) as usize).min(SAH_BINS - 1);
+            let bin = (((f64::from(tri_centroid[idx][axis]) - f64::from(cmin[axis])) * scale)
+                .clamp(0.0, (SAH_BINS - 1) as f64)) as usize;
             bin_count[bin] += 1;
             for k in 0..3 {
                 bin_min[bin][k] = bin_min[bin][k].min(tri_min[idx][k]);
@@ -373,7 +404,7 @@ fn build_recursive(
             }
         }
 
-        let mut left_area = [0.0_f32; SAH_BINS - 1];
+        let mut left_area = [0.0_f64; SAH_BINS - 1];
         let mut left_tris = [0u32; SAH_BINS - 1];
         let mut cur_min = [f32::INFINITY; 3];
         let mut cur_max = [f32::NEG_INFINITY; 3];
@@ -388,7 +419,7 @@ fn build_recursive(
             }
             left_tris[i] = cur_cnt;
             left_area[i] = if cur_cnt > 0 {
-                half_area(cur_min, cur_max)
+                half_area_f64(cur_min, cur_max)
             } else {
                 0.0
             };
@@ -407,13 +438,13 @@ fn build_recursive(
             }
             let lc = left_tris[i - 1];
             if lc > 0 && cur_cnt > 0 {
-                let ra = half_area(cur_min, cur_max);
-                let cost =
-                    0.5 + (left_area[i - 1] * (lc as f32) + ra * (cur_cnt as f32)) / parent_area;
+                let ra = half_area_f64(cur_min, cur_max);
+                let cost = 0.5
+                    + (left_area[i - 1] * f64::from(lc) + ra * f64::from(cur_cnt)) / parent_area;
                 if cost < best_cost {
                     best_cost = cost;
                     best_axis = Some(axis);
-                    best_split_pos = cmin[axis] + extent * (i as f32 / SAH_BINS as f32);
+                    best_split_pos = f64::from(cmin[axis]) + extent * (i as f64 / SAH_BINS as f64);
                 }
             }
         }
@@ -424,22 +455,30 @@ fn build_recursive(
     } else {
         // Fallback median split along widest centroid axis when SAH stays flat.
         let mut widest = 0;
-        if (cmax[1] - cmin[1]) > (cmax[widest] - cmin[widest]) {
+        if (f64::from(cmax[1]) - f64::from(cmin[1]))
+            > (f64::from(cmax[widest]) - f64::from(cmin[widest]))
+        {
             widest = 1;
         }
-        if (cmax[2] - cmin[2]) > (cmax[widest] - cmin[widest]) {
+        if (f64::from(cmax[2]) - f64::from(cmin[2]))
+            > (f64::from(cmax[widest]) - f64::from(cmin[widest]))
+        {
             widest = 2;
         }
-        if (cmax[widest] - cmin[widest]) <= 1e-6 {
+        let span = f64::from(cmax[widest]) - f64::from(cmin[widest]);
+        if !span.is_finite() || span <= 1e-6 {
             return node_idx;
         }
-        (widest, f32::midpoint(cmin[widest], cmax[widest]))
+        (
+            widest,
+            f64::midpoint(f64::from(cmin[widest]), f64::from(cmax[widest])),
+        )
     };
 
     // Partition `tri_order[start..end]` in place around `split_pos`.
     let mut mid = start;
     for i in start..end {
-        if tri_centroid[tri_order[i] as usize][split_axis] < split_pos {
+        if f64::from(tri_centroid[tri_order[i] as usize][split_axis]) < split_pos {
             tri_order.swap(i, mid);
             mid += 1;
         }
@@ -448,8 +487,26 @@ fn build_recursive(
         mid = start + count / 2;
     }
 
-    let left_child = build_recursive(nodes, tri_order, start, mid, tri_min, tri_max, tri_centroid);
-    let right_child = build_recursive(nodes, tri_order, mid, end, tri_min, tri_max, tri_centroid);
+    let left_child = build_recursive(
+        nodes,
+        tri_order,
+        start,
+        mid,
+        depth + 1,
+        tri_min,
+        tri_max,
+        tri_centroid,
+    );
+    let right_child = build_recursive(
+        nodes,
+        tri_order,
+        mid,
+        end,
+        depth + 1,
+        tri_min,
+        tri_max,
+        tri_centroid,
+    );
     nodes[node_idx as usize].left_or_first = left_child;
     nodes[node_idx as usize].right_child = right_child;
     nodes[node_idx as usize].tri_count = 0;
@@ -457,10 +514,10 @@ fn build_recursive(
 }
 
 #[inline]
-fn half_area(bmin: [f32; 3], bmax: [f32; 3]) -> f32 {
-    let dx = (bmax[0] - bmin[0]).max(0.0);
-    let dy = (bmax[1] - bmin[1]).max(0.0);
-    let dz = (bmax[2] - bmin[2]).max(0.0);
+fn half_area_f64(bmin: [f32; 3], bmax: [f32; 3]) -> f64 {
+    let dx = (f64::from(bmax[0]) - f64::from(bmin[0])).max(0.0);
+    let dy = (f64::from(bmax[1]) - f64::from(bmin[1])).max(0.0);
+    let dz = (f64::from(bmax[2]) - f64::from(bmin[2])).max(0.0);
     dx * dy + dy * dz + dz * dx
 }
 
@@ -504,6 +561,17 @@ pub(crate) fn moller_trumbore(
     v2: [f32; 3],
     cull_backfaces: bool,
 ) -> Option<(f64, f32, f32)> {
+    moller_trumbore_signed(ray, v0, v1, v2, cull_backfaces, 1.0)
+}
+
+pub(crate) fn moller_trumbore_signed(
+    ray: Ray3d,
+    v0: [f32; 3],
+    v1: [f32; 3],
+    v2: [f32; 3],
+    cull_backfaces: bool,
+    winding_sign: f64,
+) -> Option<(f64, f32, f32)> {
     let p0 = [f64::from(v0[0]), f64::from(v0[1]), f64::from(v0[2])];
     let e1 = [
         f64::from(v1[0]) - p0[0],
@@ -518,7 +586,7 @@ pub(crate) fn moller_trumbore(
     let pvec = cross3(ray.direction, e2);
     let det = dot3(e1, pvec);
     if cull_backfaces {
-        if det <= 1e-10 {
+        if det * winding_sign <= 1e-10 {
             return None;
         }
     } else if det.abs() <= 1e-10 {

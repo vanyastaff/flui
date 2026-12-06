@@ -81,23 +81,6 @@ fn erf(x: f32) -> f32 {
 // Shadow Functions
 // =============================================================================
 
-/// Integral of Gaussian blur for 1D box
-/// x: distance from box edge
-/// sigma: blur standard deviation
-fn gaussianIntegral1D(x: f32, sigma: f32) -> f32 {
-    return 0.5 * (erf((x + 0.5) / (sigma * SQRT_2)) -
-                   erf((x - 0.5) / (sigma * SQRT_2)));
-}
-
-/// 2D box shadow (product of two 1D integrals)
-/// p: point to test
-/// box_size: half-extents of box
-/// sigma: blur sigma
-fn boxShadow2D(p: vec2<f32>, box_size: vec2<f32>, sigma: f32) -> f32 {
-    let d = abs(p) - box_size * 0.5;
-    return gaussianIntegral1D(d.x, sigma) * gaussianIntegral1D(d.y, sigma);
-}
-
 /// Rounded rectangle SDF (same as rect shader)
 fn shadowRoundedBoxDistance(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
     let q = abs(p) - b + vec2<f32>(r);
@@ -114,6 +97,11 @@ fn roundedRectShadow(
 ) -> f32 {
     // Compute distance to rounded rect
     let dist = shadowRoundedBoxDistance(p, rect_size * 0.5, corner_radius);
+
+    // Zero-blur crisp shadow: avoid `0.0 / 0.0 = NaN` inside `erf` on the boundary.
+    if (sigma <= 1e-5) {
+        return select(0.0, 1.0, dist <= 0.0);
+    }
 
     // Early reject if too far from shadow
     if (dist > 3.0 * sigma) {

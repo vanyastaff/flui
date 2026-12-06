@@ -381,7 +381,8 @@ the GPU backend cannot translate.
 
 `Canvas` is user-facing through `CustomPaint`, so `dart:ui`'s methods stay
 even where nothing in the workspace calls them today (`drawPoints`,
-`drawColor`, `restoreToCount`, `skew`, `drawPicture`, …). What is NOT `dart:ui`
+`drawColor`, `restoreToCount`, `skew`, `drawPicture`, ...), alongside FLUI's
+`draw_scene_3d` and `draw_spatial_2d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
 clip-bounds queries (whose implementation answered for the last clip only
@@ -474,8 +475,9 @@ identically. The batcher now marks the instance and the shader takes coverage fr
 instead of the smoothstep ramp. The flag rides in lane 1 of the existing `clip_kind` attribute —
 no new vertex attribute, no stride change — with `0` meaning anti-aliased, because every
 construction site zeroes that attribute and the opposite polarity would have silently turned AA
-off everywhere. `ClippableInstance::with_clip` assigns that attribute LANE BY LANE for the same
-reason: it used to write the whole vector, which dropped the paint's bit, and did so silently.
+off everywhere. Each instance's `clip_id` indexes the segment's `@group(2)`
+`ClipTable` independently of `RectInstance::aliased`, so setting a clip slot
+never overwrites the paint's anti-alias flag.
 
 **Alternatives:**
 - `BoxDecoration::anti_alias` — rejected per the above. It is additive (`#[non_exhaustive]`) and
@@ -584,8 +586,8 @@ intrinsics: **Unasserted:** no test pins this.
 ### 10. Synthetic bold uses an interpolated stroke width
 
 **Rule:** a face with no bold weight is emboldened at raster time when the
-style asks for bold. cosmic-text has no fake bold at all (its swash call sets
-no `embolden`, only a 14° skew for `FAKE_ITALIC`), so there is no in-repo
+style asks for bold. cosmic-text had no fake bold at all (its rasterizer set
+no `embolden`, only a 14 degree skew for `FAKE_ITALIC`), so there is no in-repo
 reference.
 
 **Choice:** `FontRasterizer` grows the

@@ -133,7 +133,3 @@ fn interpolateGradientInSpace(
     let raw = interpolateGradientRaw(t, stop_count, stop_offset);
     return decodeGradientColor(raw, color_space);
 }
-
-fn interpolateGradient(t: f32, stop_count: u32, stop_offset: u32) -> vec4<f32> {
-    return interpolateGradientRaw(t, stop_count, stop_offset);
-}

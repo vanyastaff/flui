@@ -294,6 +294,10 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
     if width == 0 || height == 0 {
         return GlyphImage::try_new(left, top, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
+    const MAX_MSDF_AXIS: u32 = 2048;
+    if width > MAX_MSDF_AXIS || height > MAX_MSDF_AXIS {
+        return None;
+    }
 
     let total_bytes = (width as usize)
         .checked_mul(height as usize)?
@@ -599,13 +603,14 @@ fn flatten_colored_contour(
 
         match cur {
             RawEdge::Line { p0, p1, color } => {
-                push_seg(
+                let _ = push_seg(
                     out,
                     p0,
                     p1,
                     color,
                     start_is_corner,
                     end_is_corner,
+                    1e-5,
                     min_x,
                     min_y,
                     max_x,
@@ -615,22 +620,27 @@ fn flatten_colored_contour(
             RawEdge::Quad { p0, p1, p2, color } => {
                 let steps = curve_steps_quad(p0, p1, p2);
                 let mut prev = p0;
+                let mut first_pending = start_is_corner;
                 for s in 1..=steps {
                     let t = (s as f32) / (steps as f32);
                     let next = eval_quad(p0, p1, p2, t);
-                    push_seg(
+                    let min_len = if s == steps { 1e-7 } else { 1e-5 };
+                    if push_seg(
                         out,
                         prev,
                         next,
                         color,
-                        s == 1 && start_is_corner,
+                        first_pending,
                         s == steps && end_is_corner,
+                        min_len,
                         min_x,
                         min_y,
                         max_x,
                         max_y,
-                    );
-                    prev = next;
+                    ) {
+                        prev = next;
+                        first_pending = false;
+                    }
                 }
             }
             RawEdge::Cubic {
@@ -642,22 +652,27 @@ fn flatten_colored_contour(
             } => {
                 let steps = curve_steps_cubic(p0, p1, p2, p3);
                 let mut prev = p0;
+                let mut first_pending = start_is_corner;
                 for s in 1..=steps {
                     let t = (s as f32) / (steps as f32);
                     let next = eval_cubic(p0, p1, p2, p3, t);
-                    push_seg(
+                    let min_len = if s == steps { 1e-7 } else { 1e-5 };
+                    if push_seg(
                         out,
                         prev,
                         next,
                         color,
-                        s == 1 && start_is_corner,
+                        first_pending,
                         s == steps && end_is_corner,
+                        min_len,
                         min_x,
                         min_y,
                         max_x,
                         max_y,
-                    );
-                    prev = next;
+                    ) {
+                        prev = next;
+                        first_pending = false;
+                    }
                 }
             }
         }
@@ -675,15 +690,16 @@ fn push_seg(
     color: u8,
     extend_start: bool,
     extend_end: bool,
+    min_len: f32,
     min_x: &mut f32,
     min_y: &mut f32,
     max_x: &mut f32,
     max_y: &mut f32,
-) {
+) -> bool {
     let d = p1 - p0;
     let len = d.length();
-    if len <= 1e-5 {
-        return;
+    if !len.is_finite() || len <= min_len {
+        return false;
     }
     *min_x = min_x.min(p0.x).min(p1.x);
     *min_y = min_y.min(p0.y).min(p1.y);
@@ -698,6 +714,7 @@ fn push_seg(
         extend_start,
         extend_end,
     });
+    true
 }
 
 #[inline]

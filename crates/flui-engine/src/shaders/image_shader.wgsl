@@ -14,14 +14,14 @@ struct ImageShaderUniforms {
     corner_radii: vec4<f32>,
     transform: vec4<f32>,
     transform_translate: vec4<f32>,
-    // Inverse shader matrix mapping local `(x, y)` to image pixel `(ix, iy)`.
+    // Inverse shader matrix mapping local `(x, y)` to image pixel `(img_x, img_y)`.
     inv_row0: vec4<f32>,
     inv_row1: vec4<f32>,
     // `[img_w, img_h, opacity, 0]`
     image_meta: vec4<f32>,
     // `[u0, v0, u1, v1]` in the backing GPU texture (sub-rect for atlas entries).
     atlas_uv: vec4<f32>,
-    // `[tile_x, tile_y, clip_id, is_mesh]`
+    // `[tile_x, tile_y, clip_id, bit0: use_mip_lod | bit1: is_standalone | bit2: is_mesh]`
     flags: vec4<u32>,
 }
 
@@ -51,13 +51,8 @@ fn tileCoord(t: f32, mode: u32) -> f32 {
     return clamp(t, 0.0, 1.0);
 }
 
-fn vertexStageIndex(vi: u32) -> VertexOutput {
-    let ux = array<f32, 6>(0.0, 1.0, 0.0, 1.0, 1.0, 0.0);
-    let uy = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
-    let unit = vec2<f32>(ux[vi], uy[vi]);
-    let local_pos = unit * img_u.bounds.zw;
-    let local_abs = local_pos + img_u.bounds.xy;
-    let world_pos = mat2x2<f32>(img_u.transform.xy, img_u.transform.zw) * local_abs + img_u.transform_translate.xy;
+fn buildVertexOutput(local_pos: vec2<f32>) -> VertexOutput {
+    let world_pos = mat2x2<f32>(img_u.transform.xy, img_u.transform.zw) * local_pos + img_u.transform_translate.xy;
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
@@ -70,28 +65,47 @@ fn vertexStageIndex(vi: u32) -> VertexOutput {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    return vertexStageIndex(vi);
+    let ux = array<f32, 6>(0.0, 1.0, 0.0, 1.0, 1.0, 0.0);
+    let uy = array<f32, 6>(0.0, 0.0, 1.0, 0.0, 1.0, 1.0);
+    let unit = vec2<f32>(ux[vi], uy[vi]);
+    let fringe_device = 1.5;
+    let col0_len = max(length(img_u.transform.xy), 1e-6);
+    let col1_len = max(length(img_u.transform.zw), 1e-6);
+    let size_safe = max(img_u.bounds.zw, vec2<f32>(1e-6));
+    let expand = vec2<f32>(fringe_device / col0_len, fringe_device / col1_len) / size_safe;
+    let exp_pos = unit * (1.0 + 2.0 * expand) - expand;
+    return buildVertexOutput(exp_pos * img_u.bounds.zw);
+}
+
+@vertex
+fn vs_mesh(@location(0) unit: vec2<f32>) -> VertexOutput {
+    return buildVertexOutput(unit * img_u.bounds.zw);
 }
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    let centered_pos = (in.local_pos / img_u.bounds.zw - 0.5) * img_u.bounds.zw;
+    let centered_pos = in.local_pos - img_u.bounds.zw * 0.5;
     let dist = sdRoundedBox(centered_pos, img_u.bounds.zw * 0.5, img_u.corner_radii);
-    let box_alpha = sdfToAlpha(
+    let raw_box_alpha = sdfToAlpha(
         dist,
         centered_pos,
         sdRoundedBoxNormal(centered_pos, img_u.bounds.zw * 0.5, img_u.corner_radii),
     );
-    let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
+    let box_alpha = select(raw_box_alpha, 1.0, (img_u.flags.w & 4u) != 0u);
 
     let canvas_pt = in.local_pos + img_u.bounds.xy;
     let img_px = vec2<f32>(
         img_u.inv_row0.x * canvas_pt.x + img_u.inv_row0.y * canvas_pt.y + img_u.inv_row0.z,
         img_u.inv_row1.x * canvas_pt.x + img_u.inv_row1.y * canvas_pt.y + img_u.inv_row1.z,
     );
+    // Hoist derivatives above `clipAlphaFromTable` (which branches and may `discard`).
     let dpx_dx = dpdx(img_px);
     let dpx_dy = dpdy(img_px);
+    let clip_alpha = clipAlphaFromTable(in.clip_position.xy, in.world_pos, img_u.flags.z);
+
     let max_footprint_sq = max(dot(dpx_dx, dpx_dx), dot(dpx_dy, dpx_dy));
-    let mip_lod = select(0.0, max(0.5 * log2(max(max_footprint_sq, 1e-8)), 0.0), img_u.flags.w == 1u);
+    let use_mip_lod = (img_u.flags.w & 1u) != 0u;
+    let is_standalone = (img_u.flags.w & 2u) != 0u;
+    let mip_lod = select(0.0, max(0.5 * log2(max(max_footprint_sq, 1e-8)), 0.0), use_mip_lod);
 
     let img_size = max(img_u.image_meta.xy, vec2<f32>(1.0));
     let raw_uv = img_px / img_size;
@@ -104,15 +118,16 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
         decal_mask = 0.0;
     }
 
-    let half_texel = vec2<f32>(0.5) / img_size;
-    let mapped_uv = clamp(
-        vec2<f32>(
-            tileCoord(raw_uv.x, img_u.flags.x),
-            tileCoord(raw_uv.y, img_u.flags.y),
-        ),
-        half_texel,
-        vec2<f32>(1.0) - half_texel,
+    let tiled_uv = vec2<f32>(
+        tileCoord(raw_uv.x, img_u.flags.x),
+        tileCoord(raw_uv.y, img_u.flags.y),
     );
+    // Sub-rect atlas entries clamp half a texel inside the tile to prevent neighbour bleed;
+    // standalone textures skip half-texel clamping along Repeat axes.
+    let half_texel = vec2<f32>(0.5) / img_size;
+    let clamp_lo = select(half_texel, vec2<f32>(0.0), vec2<bool>(is_standalone && img_u.flags.x == 1u, is_standalone && img_u.flags.y == 1u));
+    let clamp_hi = vec2<f32>(1.0) - clamp_lo;
+    let mapped_uv = clamp(tiled_uv, clamp_lo, clamp_hi);
     let final_uv = mix(img_u.atlas_uv.xy, img_u.atlas_uv.zw, mapped_uv);
     var sampled = textureSampleLevel(img_tex, img_sampler, final_uv, mip_lod);
     sampled.a = sampled.a * img_u.image_meta.z;

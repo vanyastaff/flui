@@ -6,6 +6,7 @@ const PI: f32 = 3.141592653589793;
 struct Scene3dUniforms {
     view_proj: mat4x4<f32>,
     light_view_proj: mat4x4<f32>,
+    // xyz = world camera position, w = output encoding (0 = SDR Unorm sRGB-encoded, 1 = hardware sRGB linear, 2 = HDR Rgba16Float extended-sRGB)
     camera_pos: vec4<f32>,
     // xyz = linear sky * intensity, w = shadow_enabled (1.0 or 0.0)
     env_sky: vec4<f32>,
@@ -117,6 +118,11 @@ fn fSchlick(u: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * (m2 * m2 * m);
 }
 
+fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+    let l2 = dot(v, v);
+    return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-12);
+}
+
 fn sampleShadowPcf(world_pos: vec3<f32>, nDotL: f32) -> f32 {
     let light_clip = scene_u.light_view_proj * vec4<f32>(world_pos, 1.0);
     if (light_clip.w <= 0.0) {
@@ -129,7 +135,8 @@ fn sampleShadowPcf(world_pos: vec3<f32>, nDotL: f32) -> f32 {
     }
     let bias = max(0.0025 * (1.0 - nDotL), 0.0008);
     let ref_z = ndc.z - bias;
-    let texel = 1.0 / 1024.0;
+    let shadow_dims = max(vec2<f32>(textureDimensions(shadow_map)), vec2<f32>(1.0));
+    let texel = vec2<f32>(1.0) / shadow_dims;
     let s0 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, -0.5) * texel, ref_z);
     let s1 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(0.5, -0.5) * texel, ref_z);
     let s2 = textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(-0.5, 0.5) * texel, ref_z);
@@ -142,15 +149,16 @@ fn vs_main(in: VertexIn) -> VertexOut {
     var out: VertexOut;
     let world4 = inst_u.model * vec4<f32>(in.position, 1.0);
     out.clip_pos = scene_u.view_proj * world4;
-    out.world_pos = world4.xyz;
+    let inv_w = select(1.0, 1.0 / world4.w, abs(world4.w) > 1e-6);
+    out.world_pos = world4.xyz * inv_w;
 
     let nmat = mat3x3<f32>(
         inst_u.normal_col0.xyz,
         inst_u.normal_col1.xyz,
         inst_u.normal_col2.xyz,
     );
-    out.world_normal = normalize(nmat * in.normal);
-    let wt = normalize((inst_u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz);
+    out.world_normal = safeNormalize(nmat * in.normal, vec3<f32>(0.0, 0.0, 1.0));
+    let wt = safeNormalize((inst_u.model * vec4<f32>(in.tangent.xyz, 0.0)).xyz, vec3<f32>(1.0, 0.0, 0.0));
     out.world_tangent = vec4<f32>(wt, in.tangent.w);
     out.uv = in.uv;
     return out;
@@ -178,18 +186,19 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     }
     let alpha_roughness = perceptual_roughness * perceptual_roughness;
 
-    var n = normalize(in.world_normal);
+    var n = safeNormalize(in.world_normal, vec3<f32>(0.0, 0.0, 1.0));
     if (!is_front) {
         n = -n;
     }
     if (inst_u.pbr_params.z > 0.5) {
-        let t = normalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz));
+        let ortho_fallback = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.x) > 0.9);
+        let t = safeNormalize(in.world_tangent.xyz - n * dot(n, in.world_tangent.xyz), ortho_fallback);
         let b = cross(n, t) * in.world_tangent.w;
         let tsn = nrm_sample.xyz * 2.0 - vec3<f32>(1.0);
-        n = normalize(t * tsn.x + b * tsn.y + n * tsn.z);
+        n = safeNormalize(t * tsn.x + b * tsn.y + n * tsn.z, n);
     }
 
-    let v = normalize(scene_u.camera_pos.xyz - in.world_pos);
+    let v = safeNormalize(scene_u.camera_pos.xyz - in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
     let nDotV = clamp(abs(dot(n, v)), 1e-4, 1.0);
 
     let f0 = mix(vec3<f32>(0.04), base_linear, metallic);
@@ -202,10 +211,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
         if (i >= light_count) {
             break;
         }
-        let l_dir = normalize(scene_u.light_dirs[i].xyz);
+        let l_dir = safeNormalize(scene_u.light_dirs[i].xyz, vec3<f32>(0.0, 1.0, 0.0));
         let nDotL = clamp(dot(n, l_dir), 0.0, 1.0);
         if (nDotL > 0.0) {
-            let h = normalize(v + l_dir);
+            let h = safeNormalize(v + l_dir, n);
             let nDotH = clamp(dot(n, h), 0.0, 1.0);
             let vDotH = clamp(dot(v, h), 0.0, 1.0);
 
@@ -233,8 +242,19 @@ fn fs_main(in: VertexOut, @builtin(front_facing) is_front: bool) -> @location(0)
     let f_env = fSchlick(nDotV, f0);
     let env_spec = spec_hemi * f_env * (1.0 - perceptual_roughness * 0.75);
     let env_diff = env_irradiance * diffuse_color * (1.0 - f_env);
-    radiance = radiance + env_diff + env_spec;
+    radiance = max(radiance + env_diff + env_spec, vec3<f32>(0.0));
 
-    let mapped = linearToSrgb(acesFilmic(radiance));
-    return vec4<f32>(mapped * alpha, alpha);
+    let out_mode = scene_u.camera_pos.w;
+    var encoded: vec3<f32>;
+    if (out_mode > 1.5) {
+        // Extended-sRGB HDR (`Rgba16Float`): preserve > 1.0 linear highlights in extended sRGB.
+        encoded = linearToSrgb(radiance);
+    } else if (out_mode > 0.5) {
+        // Hardware `*_Srgb` target: tone-map in linear light; hardware encodes sRGB on write.
+        encoded = acesFilmic(radiance);
+    } else {
+        // Gamma-space SDR `Unorm` target: tone-map and sRGB-encode in shader.
+        encoded = linearToSrgb(acesFilmic(radiance));
+    }
+    return vec4<f32>(encoded * alpha, alpha);
 }

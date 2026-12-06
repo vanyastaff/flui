@@ -432,7 +432,7 @@ impl DrawBatcher {
         max_scale: f32,
     ) {
         let positions_of = |vertices: &[Vertex]| -> Vec<[f32; 2]> {
-            vertices.iter().map(|v| v.position).collect()
+            vertices.iter().map(|v| v.position).collect::<Vec<_>>()
         };
         if paint.style != PaintStyle::Fill
             && let Some(dash) = &paint.dash_pattern

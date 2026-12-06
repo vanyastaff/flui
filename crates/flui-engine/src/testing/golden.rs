@@ -42,8 +42,12 @@ pub fn compare_rgba8_golden(
     height: u32,
     channel_tolerance: u8,
 ) -> GoldenDiff {
-    let pixel_count = (width as usize) * (height as usize);
-    let expected_bytes = pixel_count * 4;
+    let pixel_count = (width as usize)
+        .checked_mul(height as usize)
+        .expect("RGBA8 buffer dimensions overflow usize");
+    let expected_bytes = pixel_count
+        .checked_mul(4)
+        .expect("RGBA8 buffer dimensions overflow usize");
     assert_eq!(
         actual.len(),
         expected_bytes,

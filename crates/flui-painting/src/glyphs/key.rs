@@ -206,7 +206,6 @@ impl GlyphKey {
     pub const fn with_msdf(mut self, msdf: bool) -> Self {
         self.msdf = msdf;
         if msdf {
-            self.hinted = false;
             self.x_bin = SubpixelBin::Zero;
         }
         self
@@ -242,10 +241,10 @@ impl GlyphKey {
         self.x_bin
     }
 
-    /// Whether the outline is hinted.
+    /// Whether the outline is hinted (`false` whenever [`Self::msdf`] is `true`).
     #[must_use]
     pub const fn hinted(self) -> bool {
-        self.hinted
+        self.hinted && !self.msdf
     }
 
     /// Whether the key requests a multi-channel signed distance field (`MSDF`).

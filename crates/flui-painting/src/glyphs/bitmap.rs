@@ -292,14 +292,12 @@ fn decode_png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let bpp_filter = bits_per_pixel.div_ceil(8).max(1);
     let expected_raw = (height as usize).checked_mul(stride.checked_add(1)?)?;
     // Cap inflated buffer to guard against decompression bombs.
-    if expected_raw > (MAX_BITMAP_AXIS as usize) * (MAX_BITMAP_AXIS as usize) * 8 + 8192 {
+    let max_inflated = (MAX_BITMAP_AXIS as usize) * (MAX_BITMAP_AXIS as usize) * 8 + 8192;
+    if expected_raw > max_inflated {
         return None;
     }
 
-    let (inflated, _) = yazi::decompress(&idat, yazi::Format::Zlib).ok()?;
-    if inflated.len() < expected_raw {
-        return None;
-    }
+    let inflated = decompress_zlib_bounded(&idat, expected_raw, max_inflated)?;
 
     let mut prev_row = vec![0u8; stride];
     let mut cur_row = vec![0u8; stride];
@@ -327,7 +325,7 @@ fn decode_png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 1 => raw.wrapping_add(a),
                 2 => raw.wrapping_add(b),
                 3 => raw.wrapping_add(u16::midpoint(u16::from(a), u16::from(b)) as u8),
-                4 => raw.wrapping_add(paeth(a, b, c)),
+                4 => raw.wrapping_add(png_filter_predictor(a, b, c)),
                 _ => return None,
             };
         }
@@ -348,7 +346,7 @@ fn decode_png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 }
 
 #[inline]
-fn paeth(a: u8, b: u8, c: u8) -> u8 {
+fn png_filter_predictor(a: u8, b: u8, c: u8) -> u8 {
     let p = i32::from(a) + i32::from(b) - i32::from(c);
     let pa = (p - i32::from(a)).abs();
     let pb = (p - i32::from(b)).abs();
@@ -440,4 +438,53 @@ fn decode_scanline_to_rgba(
         _ => return None,
     }
     Some(())
+}
+
+fn decompress_zlib_bounded(
+    compressed: &[u8],
+    min_expected: usize,
+    max_expected: usize,
+) -> Option<Vec<u8>> {
+    struct BoundedVecWriter<'a> {
+        out: &'a mut Vec<u8>,
+        limit: usize,
+    }
+    impl std::io::Write for BoundedVecWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.out.len().saturating_add(buf.len()) > self.limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "PNG IDAT zlib stream exceeds declared raw byte bound",
+                ));
+            }
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut out = Vec::with_capacity(min_expected.min(65_536));
+    let mut decoder = yazi::Decoder::new();
+    decoder.set_format(yazi::Format::Zlib);
+    let checksum = {
+        let mut writer = BoundedVecWriter {
+            out: &mut out,
+            limit: max_expected,
+        };
+        let mut stream = decoder.stream(&mut writer);
+        stream.write(compressed).ok()?;
+        let (_, checksum) = stream.finish().ok()?;
+        checksum
+    };
+    if out.len() < min_expected {
+        return None;
+    }
+    if let Some(expected_adler) = checksum
+        && yazi::Adler32::from_buf(&out).finish() != expected_adler
+    {
+        return None;
+    }
+    Some(out)
 }

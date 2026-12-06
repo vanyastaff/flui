@@ -129,7 +129,7 @@ fn radialParameter(p: vec2<f32>, center: vec2<f32>, radius: f32, focal: vec4<f32
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
     // Check if inside rounded corners
-    let centered_pos = (in.local_pos / in.rect_size - 0.5) * in.rect_size;
+    let centered_pos = in.local_pos - in.rect_size * 0.5;
     let dist = sdRoundedBox(centered_pos, in.rect_size * 0.5, in.corner_radii);
 
     // Local distance is not device distance under affine scaling. Evaluate

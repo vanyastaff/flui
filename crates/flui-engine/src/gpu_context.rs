@@ -1277,10 +1277,14 @@ impl GpuContext {
         &mut self,
         program: &flui_painting::paint::FragmentProgram,
     ) -> Result<()> {
-        let mut painter = self.take_painter(wgpu::TextureFormat::Rgba8Unorm, (1, 1));
-        let result = painter.precompile_fragment_program(program);
-        self.painter = Some(painter);
-        result
+        if self.painter.is_none() {
+            let painter = self.take_painter(wgpu::TextureFormat::Rgba8Unorm, (1, 1));
+            self.painter = Some(painter);
+        }
+        let Some(painter) = self.painter.as_mut() else {
+            unreachable!("BUG: painter installed immediately above");
+        };
+        painter.precompile_fragment_program(program)
     }
 
     /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::PassTiming)
@@ -1819,6 +1823,9 @@ impl RasterBackend for GpuContext {
     fn reclaim(&mut self, level: MemoryPressureLevel) {
         if let Some(painter) = self.painter.as_mut() {
             painter.reclaim(level);
+        }
+        if let Some(blit) = self.blit.as_mut() {
+            blit.reclaim(level);
         }
     }
 

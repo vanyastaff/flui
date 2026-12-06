@@ -828,7 +828,7 @@ impl ShadowInstance {
 }
 
 /// Ultra-compact 36-byte axis-aligned opaque rectangle for Early-Z pass
-/// (4.44× smaller than `RectInstance`).
+/// (2.22× smaller than 80-byte `RectInstance`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct CompactOpaqueRectInstance {
@@ -853,7 +853,7 @@ impl CompactOpaqueRectInstance {
 }
 
 /// Compact 52-byte axis-aligned antialiased rounded/translucent rectangle for
-/// Early-Z Pass 2 (3.7× smaller than `RectInstance`).
+/// Early-Z Pass 2 (1.54× smaller than 80-byte `RectInstance`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct CompactRoundedRectInstance {
@@ -880,7 +880,7 @@ impl CompactRoundedRectInstance {
 }
 
 /// Ultra-compact 32-byte uniform circle for Early-Z Pass 2
-/// (4.5× smaller than `CircleInstance`).
+/// (2× smaller than 64-byte `CircleInstance`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct CompactCircleInstance {
@@ -904,7 +904,7 @@ impl CompactCircleInstance {
 }
 
 /// Ultra-compact 48-byte axis-aligned glyph for Early-Z pass
-/// (3.33× smaller than `GlyphInstance`).
+/// (1.67× smaller than 80-byte `GlyphInstance`).
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 pub(crate) struct CompactGlyphInstance {

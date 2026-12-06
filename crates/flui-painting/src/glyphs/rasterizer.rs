@@ -457,6 +457,25 @@ impl GlyphRasterizer for FontRasterizer {
         }
 
         // 5. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
+        const MAX_MASK_AXIS: u32 = 2048;
+        if !self.outline.points.is_empty() {
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for p in &self.outline.points {
+                if !p.x.is_finite() || !p.y.is_finite() {
+                    return None;
+                }
+                min_x = min_x.min(p.x);
+                max_x = max_x.max(p.x);
+                min_y = min_y.min(p.y);
+                max_y = max_y.max(p.y);
+            }
+            if (max_x - min_x) > MAX_MASK_AXIS as f32 || (max_y - min_y) > MAX_MASK_AXIS as f32 {
+                return None;
+            }
+        }
         let mut data = Vec::new();
         let placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
             .format(Format::Alpha)
@@ -468,6 +487,9 @@ impl GlyphRasterizer for FontRasterizer {
                 data.resize(fmt.buffer_size(w, h), 0);
             })
             .render_into(&mut data[..], None);
+        if placement.width > MAX_MASK_AXIS || placement.height > MAX_MASK_AXIS {
+            return None;
+        }
 
         GlyphImage::try_new(
             placement.left,

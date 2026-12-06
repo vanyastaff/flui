@@ -185,8 +185,6 @@ pub(crate) struct SavedLayer {
     pub(crate) saved_draw_order: Vec<DrawItem>,
     /// Previous segment (restored on pop)
     pub(crate) saved_segment: Box<DrawSegment>,
-    /// Previous opacity stack (restored on pop)
-    pub(crate) saved_opacity_stack: Vec<f32>,
     /// Previous accumulated opacity (restored on pop)
     pub(crate) saved_opacity: f32,
     /// Opacity to apply when compositing the offscreen layer
@@ -377,7 +375,6 @@ impl std::ops::Deref for SealedSegment {
 /// Geometric coverage owned by an effect/group composite, never by its children.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GroupClip {
-    pub(crate) legacy: crate::record::state_stack::ResolvedClip,
     pub(crate) chain: crate::record::clip_chain::ClipChain,
 }
 
@@ -1052,13 +1049,6 @@ pub(crate) enum DrawItem {
     /// Z-order is the insertion position in `draw_order` (R1 arm order). This
     /// arm is placed LAST in `GpuReplay::submit` so all prior draw-order items
     /// are flushed to the target before the filter result is composited on top.
-    #[cfg_attr(
-        not(test),
-        allow(
-            dead_code,
-            reason = "only test builds construct it; no production painter call records an image filter"
-        )
-    )]
     Filter(Box<FilterOp>),
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
     CustomShader(Box<CustomShaderOp>),
@@ -1082,8 +1072,9 @@ pub(crate) struct CustomShaderOp {
     pub(crate) opacity: f32,
     pub(crate) blend: flui_painting::paint::BlendMode,
     pub(crate) scissor: ScissorRect,
-    pub(crate) clip_table: crate::record::clip_table::ClipTable,
-    pub(crate) clip_id: u32,
+    pub(crate) clip: crate::record::clip_chain::ClipChain,
+    pub(crate) attachment_to_root: [f64; 6],
+    pub(crate) mesh: Option<(Vec<[f32; 2]>, Vec<u32>)>,
 }
 
 // Boxing `DrawSegment` inside `SealedSegment` and cold-path `FilterOp` keeps

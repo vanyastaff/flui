@@ -70,7 +70,18 @@ impl ContourMeasure {
             seg.local.param_at(d - seg.start_distance)
         };
 
-        let pos = from_kurbo(seg.local.original.eval(t));
+        let pos_kurbo = if t <= 0.0 {
+            seg.local.original.start()
+        } else if t >= 1.0 {
+            seg.local.original.end()
+        } else {
+            let local_pt = seg.local.curve.eval(t);
+            kurbo::Point::new(
+                local_pt.x * seg.local.unit + seg.local.origin.x,
+                local_pt.y * seg.local.unit + seg.local.origin.y,
+            )
+        };
+        let pos = from_kurbo(pos_kurbo);
         let tangent = segment_unit_tangent(seg.local.curve, t);
         Some((pos, tangent))
     }
@@ -165,16 +176,19 @@ fn segment_unit_tangent(curve: kurbo::PathSeg, t: f64) -> Vec2<f64> {
 pub struct PathMeasure {
     contours: Vec<ContourMeasure>,
     total_length: f64,
+    fill_type: PathFillType,
 }
 
 impl PathMeasure {
     /// Build an arc-length measurement table over all non-degenerate contours of `path`.
     #[must_use]
     pub fn new(path: &Path) -> Self {
+        let fill_type = path.fill_type();
         if !path.is_finite() {
             return Self {
                 contours: Vec::new(),
                 total_length: 0.0,
+                fill_type,
             };
         }
         let raw_segments = path.segments();
@@ -184,16 +198,18 @@ impl PathMeasure {
         let mut current_closed = false;
 
         for seg in raw_segments {
-            if seg.starts_contour && !current_segs.is_empty() {
-                if cursor > 0.0 && cursor.is_finite() {
-                    contours.push(ContourMeasure {
-                        segments: std::mem::take(&mut current_segs),
-                        total_length: cursor,
-                        closed: current_closed,
-                        fill_type: path.fill_type(),
-                    });
-                } else {
-                    current_segs.clear();
+            if seg.starts_contour {
+                if !current_segs.is_empty() {
+                    if cursor > 0.0 && cursor.is_finite() {
+                        contours.push(ContourMeasure {
+                            segments: std::mem::take(&mut current_segs),
+                            total_length: cursor,
+                            closed: current_closed,
+                            fill_type,
+                        });
+                    } else {
+                        current_segs.clear();
+                    }
                 }
                 cursor = 0.0;
                 current_closed = false;
@@ -219,7 +235,7 @@ impl PathMeasure {
                 segments: current_segs,
                 total_length: cursor,
                 closed: current_closed,
-                fill_type: path.fill_type(),
+                fill_type,
             });
         }
 
@@ -231,6 +247,7 @@ impl PathMeasure {
             } else {
                 0.0
             },
+            fill_type,
         }
     }
 
@@ -269,10 +286,7 @@ impl PathMeasure {
     /// across all contours.
     #[must_use]
     pub fn extract(&self, start_distance: f64, end_distance: f64) -> Path {
-        let fill_type = self
-            .contours
-            .first()
-            .map_or(PathFillType::NonZero, |c| c.fill_type);
+        let fill_type = self.fill_type;
         if !start_distance.is_finite()
             || !end_distance.is_finite()
             || self.total_length <= 0.0

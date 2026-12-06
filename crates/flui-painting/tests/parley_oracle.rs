@@ -378,7 +378,7 @@ fn recorded(sample: &str, key: GlyphKey) -> Option<&'static raster_recorded::Rec
     })
 }
 
-/// swash on Parley's keys draws what cosmic-text's scaler drew, as recorded
+/// `FontRasterizer` on Parley's keys draws what cosmic-text's scaler drew, as recorded
 /// (`support/raster_recorded.rs`): every distinct key of every sample, at
 /// every size and bin, matches its row in placement, content kind and bytes,
 /// and every row is drawn. Every sample runs on its vendored face alone, in a

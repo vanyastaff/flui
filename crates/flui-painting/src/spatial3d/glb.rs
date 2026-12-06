@@ -24,6 +24,7 @@ const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
 const CHUNK_BIN: u32 = 0x004E_4942; // "BIN\0"
 const MAX_GLB_BYTES: usize = 256 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
+const MAX_SCENE_INSTANCES: usize = 16_384;
 
 /// Error returned when parsing or encoding a binary glTF 2.0 (`.glb`) container.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -119,13 +120,15 @@ impl Scene3d {
         if let Some(node_list) = nodes
             && !node_list.is_empty()
         {
-            let roots = resolve_scene_roots(root_obj, node_list.len());
+            let roots = resolve_scene_roots(root_obj, node_list);
+            let mut visited = vec![false; node_list.len()];
             for root_idx in roots {
                 collect_node_instances(
                     node_list,
                     root_idx,
                     Matrix4::identity(),
                     0,
+                    &mut visited,
                     &parsed_meshes,
                     &mut scene,
                 )?;
@@ -133,7 +136,10 @@ impl Scene3d {
         } else {
             for prims in &parsed_meshes {
                 for (mesh, mat) in prims {
-                    scene = scene.with_instance(MeshInstance3d::new(
+                    if scene.instances().len() >= MAX_SCENE_INSTANCES {
+                        return Err(GlbError::MalformedChunk);
+                    }
+                    scene.push_instance(MeshInstance3d::new(
                         mesh.clone(),
                         mat.clone(),
                         Matrix4::identity(),
@@ -206,10 +212,18 @@ impl Scene3d {
             bin.push(0);
         }
 
+        let sanitize_f32 = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let sanitize_f64 = |v: f64| if v.is_finite() { v } else { 0.0 };
         let (bmin, bmax) = mesh.bounds();
-        let bc = material.base_color;
-        let em = material.emissive;
-        let m = transform.m;
+        let bc = material.base_color.map(sanitize_f32);
+        let em = material.emissive.map(sanitize_f32);
+        let met = sanitize_f32(material.metallic).clamp(0.0, 1.0);
+        let rgh = sanitize_f32(material.roughness).clamp(0.04, 1.0);
+        let m = if transform.m.iter().all(|v| v.is_finite()) {
+            transform.m.map(sanitize_f64)
+        } else {
+            Matrix4::IDENTITY.m
+        };
         let mat_str = format!(
             "[{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}]",
             m[0],
@@ -256,20 +270,20 @@ impl Scene3d {
             bc[1],
             bc[2],
             bc[3],
-            material.metallic,
-            material.roughness,
+            met,
+            rgh,
             em[0],
             em[1],
             em[2],
             material.double_sided,
             bin.len(),
             verts.len(),
-            bmin[0],
-            bmin[1],
-            bmin[2],
-            bmax[0],
-            bmax[1],
-            bmax[2],
+            sanitize_f32(bmin[0]),
+            sanitize_f32(bmin[1]),
+            sanitize_f32(bmin[2]),
+            sanitize_f32(bmax[0]),
+            sanitize_f32(bmax[1]),
+            sanitize_f32(bmax[2]),
             verts.len(),
             verts.len(),
             verts.len(),
@@ -281,15 +295,29 @@ impl Scene3d {
             json_bytes.push(b' ');
         }
 
-        let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let Some(total_len) = 12usize
+            .checked_add(8)
+            .and_then(|v| v.checked_add(json_bytes.len()))
+            .and_then(|v| v.checked_add(8))
+            .and_then(|v| v.checked_add(bin.len()))
+        else {
+            return Vec::new();
+        };
+        let (Ok(total_u32), Ok(json_u32), Ok(bin_u32)) = (
+            u32::try_from(total_len),
+            u32::try_from(json_bytes.len()),
+            u32::try_from(bin.len()),
+        ) else {
+            return Vec::new();
+        };
         let mut out = Vec::with_capacity(total_len);
         out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
         out.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
-        out.extend_from_slice(&(total_len as u32).to_le_bytes());
-        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&total_u32.to_le_bytes());
+        out.extend_from_slice(&json_u32.to_le_bytes());
         out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
         out.extend_from_slice(&json_bytes);
-        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&bin_u32.to_le_bytes());
         out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
         out.extend_from_slice(&bin);
         out
@@ -433,7 +461,7 @@ fn parse_textures(root: &JsonObject) -> Vec<Option<usize>> {
                     .and_then(JsonVal::as_usize)
             })
         })
-        .collect()
+        .collect::<Vec<Option<usize>>>()
 }
 
 fn resolve_tex_image(
@@ -473,19 +501,19 @@ fn parse_materials(
                 }
                 if let Some(img) = resolve_tex_image(pbr.get("baseColorTexture"), textures, images)
                 {
-                    mat = mat.with_base_color_image(img);
+                    mat = mat.base_color_image(img);
                 }
                 if let Some(mr) =
                     resolve_tex_image(pbr.get("metallicRoughnessTexture"), textures, images)
                 {
-                    mat = mat.with_metallic_roughness_map(mr);
+                    mat = mat.metallic_roughness_map(mr);
                 }
             }
             if let Some(em) = obj.get("emissiveFactor").and_then(JsonVal::as_f32_n::<3>) {
                 mat.emissive = em;
             }
             if let Some(nrm) = resolve_tex_image(obj.get("normalTexture"), textures, images) {
-                mat = mat.with_normal_map(nrm);
+                mat = mat.normal_map(nrm);
             }
             if obj.get("alphaMode").and_then(JsonVal::as_str) == Some("BLEND") {
                 mat.alpha_blend = true;
@@ -553,11 +581,21 @@ fn parse_meshes(
                 .map(|idx| read_uv_vec(accessors, views, bin, idx))
                 .transpose()?;
 
-            let indices = if let Some(idx_acc) = p_obj.get("indices").and_then(JsonVal::as_usize) {
-                read_indices(accessors, views, bin, idx_acc)?
-            } else {
-                (0..positions.len() as u32).collect()
-            };
+            if normals.as_ref().is_some_and(|n| n.len() != positions.len())
+                || tangents
+                    .as_ref()
+                    .is_some_and(|t| t.len() != positions.len())
+                || uvs.as_ref().is_some_and(|u| u.len() != positions.len())
+            {
+                return Err(GlbError::InvalidAccessor);
+            }
+
+            let indices: Vec<u32> =
+                if let Some(idx_acc) = p_obj.get("indices").and_then(JsonVal::as_usize) {
+                    read_indices(accessors, views, bin, idx_acc)?
+                } else {
+                    (0..positions.len() as u32).collect::<Vec<u32>>()
+                };
             if indices.is_empty()
                 || !indices.len().is_multiple_of(3)
                 || indices.len() > MAX_MESH_INDICES
@@ -601,7 +639,8 @@ fn parse_meshes(
     Ok(all_meshes)
 }
 
-fn resolve_scene_roots(root: &JsonObject, node_count: usize) -> Vec<usize> {
+fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonVal]) -> Vec<usize> {
+    let node_count = nodes.len();
     let scene_idx = root.get("scene").and_then(JsonVal::as_usize).unwrap_or(0);
     if let Some(scenes) = root.get("scenes").and_then(JsonVal::as_arr)
         && let Some(sc_obj) = scenes.get(scene_idx).and_then(JsonVal::as_obj)
@@ -611,9 +650,27 @@ fn resolve_scene_roots(root: &JsonObject, node_count: usize) -> Vec<usize> {
             .iter()
             .filter_map(JsonVal::as_usize)
             .filter(|&idx| idx < node_count)
-            .collect();
+            .collect::<Vec<usize>>();
     }
-    (0..node_count).collect()
+    let mut is_child = vec![false; node_count];
+    for node_val in nodes {
+        if let Some(children) = node_val
+            .as_obj()
+            .and_then(|o| o.get("children"))
+            .and_then(JsonVal::as_arr)
+        {
+            for child in children {
+                if let Some(c_idx) = child.as_usize()
+                    && c_idx < node_count
+                {
+                    is_child[c_idx] = true;
+                }
+            }
+        }
+    }
+    (0..node_count)
+        .filter(|&idx| !is_child[idx])
+        .collect::<Vec<usize>>()
 }
 
 fn collect_node_instances(
@@ -621,42 +678,68 @@ fn collect_node_instances(
     node_idx: usize,
     parent_transform: Matrix4,
     depth: usize,
+    visited: &mut [bool],
     parsed_meshes: &[Vec<(Mesh3d, PbrMaterial)>],
     scene: &mut Scene3d,
 ) -> Result<(), GlbError> {
-    if depth > 64 {
+    if depth > 64 || node_idx >= nodes.len() {
         return Err(GlbError::NodeHierarchyCycle);
     }
+    if visited[node_idx] {
+        return Err(GlbError::NodeHierarchyCycle);
+    }
+    visited[node_idx] = true;
+
     let Some(node_obj) = nodes.get(node_idx).and_then(JsonVal::as_obj) else {
-        return Ok(());
+        return Err(GlbError::MalformedChunk);
     };
-    let local = parse_node_transform(node_obj);
+    let local = parse_node_transform(node_obj)?;
     let world = parent_transform * local;
+    if !world
+        .m
+        .iter()
+        .all(|v| v.is_finite() && (*v as f32).is_finite())
+    {
+        return Err(GlbError::MalformedChunk);
+    }
 
     if let Some(m_idx) = node_obj.get("mesh").and_then(JsonVal::as_usize)
         && let Some(prims) = parsed_meshes.get(m_idx)
     {
         for (mesh, mat) in prims {
-            *scene =
-                scene
-                    .clone()
-                    .with_instance(MeshInstance3d::new(mesh.clone(), mat.clone(), world));
+            if scene.instances().len() >= MAX_SCENE_INSTANCES {
+                return Err(GlbError::MalformedChunk);
+            }
+            scene.push_instance(MeshInstance3d::new(mesh.clone(), mat.clone(), world));
         }
     }
 
     if let Some(children) = node_obj.get("children").and_then(JsonVal::as_arr) {
         for child in children {
-            if let Some(c_idx) = child.as_usize() {
-                collect_node_instances(nodes, c_idx, world, depth + 1, parsed_meshes, scene)?;
-            }
+            let c_idx = child.as_usize().ok_or(GlbError::MalformedChunk)?;
+            collect_node_instances(
+                nodes,
+                c_idx,
+                world,
+                depth + 1,
+                visited,
+                parsed_meshes,
+                scene,
+            )?;
         }
     }
     Ok(())
 }
 
-fn parse_node_transform(node_obj: &JsonObject) -> Matrix4 {
+fn parse_node_transform(node_obj: &JsonObject) -> Result<Matrix4, GlbError> {
     if let Some(mat_vals) = node_obj.get("matrix").and_then(JsonVal::as_f64_n::<16>) {
-        return Matrix4::from(mat_vals);
+        if !mat_vals
+            .iter()
+            .all(|v| v.is_finite() && (*v as f32).is_finite())
+        {
+            return Err(GlbError::MalformedChunk);
+        }
+        return Ok(Matrix4::from(mat_vals));
     }
     let tr = node_obj
         .get("translation")
@@ -671,7 +754,11 @@ fn parse_node_transform(node_obj: &JsonObject) -> Matrix4 {
         .and_then(JsonVal::as_f64_n::<3>)
         .unwrap_or([1.0, 1.0, 1.0]);
 
-    let (qx, qy, qz, qw) = (rot[0], rot[1], rot[2], rot[3]);
+    let qlen = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
+    if !qlen.is_finite() || qlen <= 1e-12 {
+        return Err(GlbError::MalformedChunk);
+    }
+    let (qx, qy, qz, qw) = (rot[0] / qlen, rot[1] / qlen, rot[2] / qlen, rot[3] / qlen);
     let xx = qx * qx;
     let yy = qy * qy;
     let zz = qz * qz;
@@ -700,7 +787,17 @@ fn parse_node_transform(node_obj: &JsonObject) -> Matrix4 {
         0.0,
         1.0,
     ]);
-    Matrix4::translation(tr[0], tr[1], tr[2]) * rot_mat * Matrix4::scaling(sc[0], sc[1], sc[2])
+    let out =
+        Matrix4::translation(tr[0], tr[1], tr[2]) * rot_mat * Matrix4::scaling(sc[0], sc[1], sc[2]);
+    if out
+        .m
+        .iter()
+        .all(|v| v.is_finite() && (*v as f32).is_finite())
+    {
+        Ok(out)
+    } else {
+        Err(GlbError::MalformedChunk)
+    }
 }
 
 fn read_f32_vec<const N: usize>(
@@ -958,11 +1055,10 @@ impl JsonVal {
 }
 
 fn parse_json(src: &str) -> Option<JsonVal> {
-    let bytes = src.as_bytes();
     let mut pos = 0usize;
-    let val = parse_json_value(bytes, &mut pos, 0)?;
-    skip_ws(bytes, &mut pos);
-    (pos == bytes.len()).then_some(val)
+    let val = parse_json_value(src, &mut pos, 0)?;
+    skip_ws(src.as_bytes(), &mut pos);
+    (pos == src.len()).then_some(val)
 }
 
 fn skip_ws(bytes: &[u8], pos: &mut usize) {
@@ -975,10 +1071,11 @@ fn skip_ws(bytes: &[u8], pos: &mut usize) {
     }
 }
 
-fn parse_json_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<JsonVal> {
+fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal> {
     if depth > MAX_JSON_DEPTH {
         return None;
     }
+    let bytes = src.as_bytes();
     skip_ws(bytes, pos);
     match *bytes.get(*pos)? {
         b'{' => {
@@ -991,13 +1088,13 @@ fn parse_json_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<JsonV
             }
             loop {
                 skip_ws(bytes, pos);
-                let key = parse_json_string(bytes, pos)?;
+                let key = parse_json_string(src, pos)?;
                 skip_ws(bytes, pos);
                 if *bytes.get(*pos)? != b':' {
                     return None;
                 }
                 *pos += 1;
-                let val = parse_json_value(bytes, pos, depth + 1)?;
+                let val = parse_json_value(src, pos, depth + 1)?;
                 map.insert(key, val);
                 skip_ws(bytes, pos);
                 match *bytes.get(*pos)? {
@@ -1019,7 +1116,7 @@ fn parse_json_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<JsonV
                 return Some(JsonVal::Arr(list));
             }
             loop {
-                let val = parse_json_value(bytes, pos, depth + 1)?;
+                let val = parse_json_value(src, pos, depth + 1)?;
                 list.push(val);
                 skip_ws(bytes, pos);
                 match *bytes.get(*pos)? {
@@ -1032,7 +1129,7 @@ fn parse_json_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<JsonV
                 }
             }
         }
-        b'"' => parse_json_string(bytes, pos).map(JsonVal::Str),
+        b'"' => parse_json_string(src, pos).map(JsonVal::Str),
         b't' if bytes.get(*pos..*pos + 4) == Some(b"true") => {
             *pos += 4;
             Some(JsonVal::Bool(true))
@@ -1055,7 +1152,7 @@ fn parse_json_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<JsonV
                     break;
                 }
             }
-            let s = std::str::from_utf8(&bytes[start..*pos]).ok()?;
+            let s = src.get(start..*pos)?;
             let n: f64 = s.parse().ok()?;
             n.is_finite().then_some(JsonVal::Num(n))
         }
@@ -1063,17 +1160,25 @@ fn parse_json_value(bytes: &[u8], pos: &mut usize, depth: usize) -> Option<JsonV
     }
 }
 
-fn parse_json_string(bytes: &[u8], pos: &mut usize) -> Option<String> {
+fn parse_json_string(src: &str, pos: &mut usize) -> Option<String> {
+    let bytes = src.as_bytes();
     if *bytes.get(*pos)? != b'"' {
         return None;
     }
     *pos += 1;
     let mut out = String::new();
-    while let Some(&b) = bytes.get(*pos) {
-        *pos += 1;
+    while *pos < src.len() {
+        let b = bytes[*pos];
+        if b < 0x20 {
+            return None;
+        }
         match b {
-            b'"' => return Some(out),
+            b'"' => {
+                *pos += 1;
+                return Some(out);
+            }
             b'\\' => {
+                *pos += 1;
                 let esc = *bytes.get(*pos)?;
                 *pos += 1;
                 match esc {
@@ -1086,23 +1191,51 @@ fn parse_json_string(bytes: &[u8], pos: &mut usize) -> Option<String> {
                     b'r' => out.push('\r'),
                     b't' => out.push('\t'),
                     b'u' => {
-                        let hex = std::str::from_utf8(bytes.get(*pos..*pos + 4)?).ok()?;
-                        *pos += 4;
-                        let code = u32::from_str_radix(hex, 16).ok()?;
-                        out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+                        let code = parse_hex4(bytes, pos)?;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if bytes.get(*pos..*pos + 2) != Some(b"\\u") {
+                                return None;
+                            }
+                            *pos += 2;
+                            let low = parse_hex4(bytes, pos)?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return None;
+                            }
+                            let scalar = 0x10000
+                                + (((u32::from(code) - 0xD800) << 10) | (u32::from(low) - 0xDC00));
+                            out.push(char::from_u32(scalar)?);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return None;
+                        } else {
+                            out.push(char::from_u32(u32::from(code))?);
+                        }
                     }
                     _ => return None,
                 }
             }
             _ => {
-                // Step back 1 byte and decode full UTF-8 scalar cleanly.
-                let char_start = *pos - 1;
-                let rest = std::str::from_utf8(&bytes[char_start..]).ok()?;
-                let ch = rest.chars().next()?;
-                *pos = char_start + ch.len_utf8();
+                // `src` is already valid UTF-8 and `*pos` sits on a char boundary.
+                let ch = src[*pos..].chars().next()?;
+                *pos += ch.len_utf8();
                 out.push(ch);
             }
         }
     }
     None
+}
+
+fn parse_hex4(bytes: &[u8], pos: &mut usize) -> Option<u16> {
+    let slice = bytes.get(*pos..*pos + 4)?;
+    let mut val = 0u16;
+    for &b in slice {
+        let nibble = match b {
+            b'0'..=b'9' => u16::from(b - b'0'),
+            b'a'..=b'f' => u16::from(b - b'a' + 10),
+            b'A'..=b'F' => u16::from(b - b'A' + 10),
+            _ => return None,
+        };
+        val = (val << 4) | nibble;
+    }
+    *pos += 4;
+    Some(val)
 }

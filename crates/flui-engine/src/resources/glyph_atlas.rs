@@ -1298,9 +1298,8 @@ mod rasterizer_tests {
             k >= 4,
             "page holds multiple shelves before overflow (got {k})"
         );
-        // Unlike wholesale `evict_unused` (which wiped every prior frame down to 1 live slot),
-        // generational LRU evicts oldest frames first until a bucket shelf clears, keeping
-        // the newer multi-frame shelf cached!
+        // Generational LRU evicts oldest frames first until a bucket shelf clears,
+        // keeping the newer multi-frame shelf cached instead of wiping every prior frame.
         let survived = atlas.len() - 1;
         assert!(
             survived >= 2,

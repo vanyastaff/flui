@@ -428,7 +428,7 @@ impl ScriptedSlots {
                 SlotCall::Render(slot, damage) => Some((slot, damage)),
                 _ => None,
             })
-            .collect()
+            .collect::<Vec<_>>()
     }
 
     /// The stamps the frames rendered so far carried to the backend, in
@@ -503,7 +503,7 @@ impl RasterBackend for ScriptedSlots {
     fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         let applied = AppliedTextures {
             slot,
-            frames: updates.frames.iter().map(|(id, _)| *id).collect(),
+            frames: updates.frames.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
             retired: updates.retired.clone(),
         };
         self.script.lock().textures.push(applied);
@@ -598,7 +598,7 @@ impl RasterBackend for ScriptedSlots {
                 .iter()
                 .filter(|(kept_slot, _, _)| *kept_slot == slot)
                 .map(|(_, id, image)| (*id, image.clone()))
-                .collect(),
+                .collect::<Vec<_>>(),
         )
     }
 

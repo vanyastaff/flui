@@ -1,5 +1,5 @@
 // Ultra-compact 48-byte axis-aligned glyph shader for Painter's-Order Early-Z
-// pass: 3.33× smaller than 160-byte `GlyphInstance`, no affine matrix multiply,
+// pass: 1.67× smaller than 80-byte `GlyphInstance`, no affine matrix multiply,
 // no clip attributes, hardware Early-Z depth test (`LessEqual`).
 
 struct VertexInput {

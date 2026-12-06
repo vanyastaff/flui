@@ -87,6 +87,7 @@ impl Vertex3d {
 #[derive(Clone, Debug)]
 pub struct Mesh3d {
     id: NonZeroU64,
+    content_hash: u64,
     vertices: Arc<[Vertex3d]>,
     indices: Arc<[u32]>,
     aabb_min: [f32; 3],
@@ -97,6 +98,9 @@ pub struct Mesh3d {
 impl PartialEq for Mesh3d {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
+            || (self.content_hash == other.content_hash
+                && self.indices == other.indices
+                && self.vertices == other.vertices)
     }
 }
 
@@ -141,9 +145,11 @@ impl Mesh3d {
             }
         }
         let id = MESH_3D_MINT.next().map_err(|_| MeshError::IdExhausted)?;
+        let content_hash = hash_mesh_geometry(&vertices, &indices);
         let bvh = Arc::new(MeshBvh::build(&vertices, &indices));
         Ok(Self {
             id,
+            content_hash,
             vertices: Arc::from(vertices),
             indices: Arc::from(indices),
             aabb_min,
@@ -157,6 +163,13 @@ impl Mesh3d {
     #[must_use]
     pub const fn id(&self) -> NonZeroU64 {
         self.id
+    }
+
+    /// Deterministic geometry hash across vertices and indices.
+    #[inline]
+    #[must_use]
+    pub const fn content_hash(&self) -> u64 {
+        self.content_hash
     }
 
     /// Interleaved PBR vertices.
@@ -194,15 +207,30 @@ impl Mesh3d {
             .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
     }
 
+    pub(super) fn raycast_signed(
+        &self,
+        local_ray: Ray3d,
+        cull_backfaces: bool,
+        winding_sign: f64,
+    ) -> Option<LocalMeshHit> {
+        self.bvh.intersect_signed(
+            &self.vertices,
+            &self.indices,
+            local_ray,
+            cull_backfaces,
+            winding_sign,
+        )
+    }
+
     /// Creates a centered `XY`-plane quad facing `+Z` (`[-w/2..w/2, -h/2..h/2, 0]`).
     #[must_use]
     #[expect(
         clippy::expect_used,
-        reason = "procedural quad generates 4 finite vertices and 6 valid indices"
+        reason = "procedural quad sanitizes inputs into 4 finite vertices and 6 valid indices"
     )]
     pub fn quad(width: f32, height: f32) -> Self {
-        let hw = (width.abs().max(1e-4)) * 0.5;
-        let hh = (height.abs().max(1e-4)) * 0.5;
+        let hw = sanitize_extent(width) * 0.5;
+        let hh = sanitize_extent(height) * 0.5;
         let n = [0.0, 0.0, 1.0];
         let t = [1.0, 0.0, 0.0, 1.0];
         let vertices = vec![
@@ -212,18 +240,19 @@ impl Mesh3d {
             Vertex3d::new([-hw, hh, 0.0], n, t, [0.0, 0.0]),
         ];
         let indices = vec![0, 1, 2, 0, 2, 3];
-        Self::try_new(vertices, indices).expect("valid procedural quad")
+        Self::try_new(vertices, indices)
+            .expect("BUG: sanitized procedural quad must satisfy Mesh3d invariants")
     }
 
     /// Creates a centered 24-vertex box with sharp face normals and tangents.
     #[must_use]
     #[expect(
         clippy::expect_used,
-        reason = "procedural cube generates 24 finite vertices and 36 valid indices"
+        reason = "procedural cube sanitizes inputs into 24 finite vertices and 36 valid indices"
     )]
     pub fn cube(size: f32) -> Self {
         type CubeFace = ([f32; 3], [f32; 4], [[f32; 3]; 4]);
-        let h = (size.abs().max(1e-4)) * 0.5;
+        let h = sanitize_extent(size) * 0.5;
         let faces: [CubeFace; 6] = [
             // +Z front
             (
@@ -272,17 +301,18 @@ impl Mesh3d {
             }
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        Self::try_new(vertices, indices).expect("valid procedural cube")
+        Self::try_new(vertices, indices)
+            .expect("BUG: sanitized procedural cube must satisfy Mesh3d invariants")
     }
 
     /// Creates a smooth UV sphere of `radius` with `sectors >= 3` and `stacks >= 2`.
     #[must_use]
     #[expect(
         clippy::expect_used,
-        reason = "procedural UV sphere generates finite vertices and in-bounds indices"
+        reason = "procedural UV sphere sanitizes inputs into finite vertices and in-bounds indices"
     )]
     pub fn uv_sphere(radius: f32, sectors: u32, stacks: u32) -> Self {
-        let rad = radius.abs().max(1e-4);
+        let rad = sanitize_extent(radius);
         let sec = sectors.clamp(3, 512);
         let stk = stacks.clamp(2, 512);
         let mut vertices = Vec::with_capacity(((stk + 1) * (sec + 1)) as usize);
@@ -322,8 +352,51 @@ impl Mesh3d {
                 }
             }
         }
-        Self::try_new(vertices, indices).expect("valid procedural uv_sphere")
+        Self::try_new(vertices, indices)
+            .expect("BUG: sanitized procedural uv_sphere must satisfy Mesh3d invariants")
     }
+}
+
+#[inline]
+fn sanitize_extent(value: f32) -> f32 {
+    if value.is_finite() {
+        value.abs().clamp(1e-4, 1e6)
+    } else {
+        1.0
+    }
+}
+
+fn hash_mesh_geometry(vertices: &[Vertex3d], indices: &[u32]) -> u64 {
+    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+    const FNV_PRIME: u64 = 0x0100_0000_01b3;
+    let mut h = FNV_OFFSET;
+    let mut feed_u32 = |word: u32| {
+        for b in word.to_le_bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+    };
+    let canon = |f: f32| if f == 0.0 { 0u32 } else { f.to_bits() };
+    feed_u32(vertices.len() as u32);
+    feed_u32(indices.len() as u32);
+    for v in vertices {
+        for c in v.position {
+            feed_u32(canon(c));
+        }
+        for c in v.normal {
+            feed_u32(canon(c));
+        }
+        for c in v.tangent {
+            feed_u32(canon(c));
+        }
+        for c in v.uv {
+            feed_u32(canon(c));
+        }
+    }
+    for &idx in indices {
+        feed_u32(idx);
+    }
+    h
 }
 
 /// Computes smooth area-weighted vertex normals and orthogonal tangents when a

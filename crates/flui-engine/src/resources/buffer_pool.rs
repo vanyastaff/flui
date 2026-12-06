@@ -57,7 +57,6 @@ fn bucket_capacity(size: usize) -> usize {
 struct PooledBuffer {
     buffer: Buffer,
     capacity: usize,
-    in_use: bool,
     /// Recency clock value at the last acquire — drives LRU eviction.
     last_used_frame: u64,
 }
@@ -94,8 +93,8 @@ impl KindPool {
 
 /// GPU buffer pool for efficient buffer reuse.
 ///
-/// Maintains separate O(1) power-of-two bucketed pools for vertex, index, and
-/// uniform buffers; over-budget free buffers are evicted LRU-first by
+/// Maintains separate O(1) power-of-two bucketed pools for vertex and index
+/// buffers; over-budget free buffers are evicted LRU-first by
 /// [`evict_over_budget`](BufferPool::evict_over_budget).
 pub(crate) struct BufferPool {
     device: Arc<Device>,
@@ -103,7 +102,6 @@ pub(crate) struct BufferPool {
     needs_recall_before_write: bool,
     vertex_buffers: KindPool,
     index_buffers: KindPool,
-    uniform_buffers: KindPool,
 
     // Statistics
     allocations: usize,
@@ -126,7 +124,6 @@ impl BufferPool {
             needs_recall_before_write: false,
             vertex_buffers: KindPool::default(),
             index_buffers: KindPool::default(),
-            uniform_buffers: KindPool::default(),
             allocations: 0,
             reuses: 0,
             current_frame: 0,
@@ -234,9 +231,7 @@ impl BufferPool {
         let index = if bucket.next_free < bucket.entries.len() {
             let idx = bucket.next_free;
             bucket.next_free += 1;
-            let entry = &mut bucket.entries[idx];
-            entry.in_use = true;
-            entry.last_used_frame = current_frame;
+            bucket.entries[idx].last_used_frame = current_frame;
             *reuses += 1;
             idx
         } else {
@@ -251,7 +246,6 @@ impl BufferPool {
             bucket.entries.push(PooledBuffer {
                 buffer,
                 capacity,
-                in_use: true,
                 last_used_frame: current_frame,
             });
             bucket.next_free = bucket.entries.len();
@@ -289,16 +283,9 @@ impl BufferPool {
         )
     }
 
-    // The `get_index_buffer` and `get_uniform_buffer` standalone entry
-    // points were deleted -- zero workspace callers. The
-    // joint `get_vertex_and_index_buffers` (below) is the live index-
-    // buffer path (split-borrow to dodge the borrow checker), and
-    // uniform buffers don't go through this pool at all (the filter
-    // passes use the dedicated `UniformPool`; pipeline construction
-    // creates its uniforms once via `device.create_buffer`).
-    // `index_buffers` / `uniform_buffers` Vec fields stay because
-    // `BufferPool::reset` / `evict_over_budget` drain all three pools,
-    // and the joint accessor writes into `index_buffers` directly.
+    // The joint `acquire_vertex_and_index_buffers_with_belt` accessor writes into
+    // `vertex_buffers` and `index_buffers` simultaneously via split borrows;
+    // uniform data goes through `UniformPool` instead of this pool.
 
     /// Internal: Get or create a buffer from a specific pool.
     ///
@@ -334,7 +321,6 @@ impl BufferPool {
             let index = bucket.next_free;
             bucket.next_free += 1;
             let entry = &mut bucket.entries[index];
-            entry.in_use = true;
             entry.last_used_frame = current_frame;
             *reuses += 1;
             queue.write_buffer(&entry.buffer, 0, contents);
@@ -355,7 +341,6 @@ impl BufferPool {
         bucket.entries.push(PooledBuffer {
             buffer,
             capacity,
-            in_use: true,
             last_used_frame: current_frame,
         });
         bucket.next_free = bucket.entries.len();
@@ -368,7 +353,6 @@ impl BufferPool {
     pub(crate) fn reset(&mut self) {
         self.vertex_buffers.reset();
         self.index_buffers.reset();
-        self.uniform_buffers.reset();
         self.staging_belt.recall();
         let _ = self.device.poll(wgpu::PollType::Poll);
         self.needs_recall_before_write = true;
@@ -383,12 +367,11 @@ impl BufferPool {
                 wgpu::util::StagingBelt::new((*self.device).clone(), STAGING_BELT_CHUNK_BYTES);
         }
         while self.total_capacity_bytes() > budget_bytes {
-            // Find the oldest free entry (`index >= bucket.next_free`) across all pools.
+            // Find the oldest free entry (`index >= bucket.next_free`) across both pools.
             let mut oldest: Option<(BufferKind, usize, usize, u64)> = None;
             for (kind, pool) in [
                 (BufferKind::Vertex, &self.vertex_buffers),
                 (BufferKind::Index, &self.index_buffers),
-                (BufferKind::Uniform, &self.uniform_buffers),
             ] {
                 for (b_idx, bucket) in pool.buckets.iter().enumerate() {
                     for (index, entry) in bucket.entries.iter().enumerate().skip(bucket.next_free) {
@@ -410,12 +393,6 @@ impl BufferPool {
                     let removed = self.index_buffers.buckets[b_idx].entries.swap_remove(index);
                     self.index_buffers.total_capacity -= removed.capacity;
                 }
-                Some((BufferKind::Uniform, b_idx, index, _)) => {
-                    let removed = self.uniform_buffers.buckets[b_idx]
-                        .entries
-                        .swap_remove(index);
-                    self.uniform_buffers.total_capacity -= removed.capacity;
-                }
                 None => break,
             }
         }
@@ -423,11 +400,9 @@ impl BufferPool {
         self.current_frame += 1;
     }
 
-    /// Total byte capacity held across all three pools (live + free).
+    /// Total byte capacity held across vertex and index pools (live + free).
     pub(crate) fn total_capacity_bytes(&self) -> usize {
-        self.vertex_buffers.total_capacity
-            + self.index_buffers.total_capacity
-            + self.uniform_buffers.total_capacity
+        self.vertex_buffers.total_capacity + self.index_buffers.total_capacity
     }
 
     /// Get reuse rate (0.0 to 1.0)
@@ -456,7 +431,6 @@ impl BufferPool {
 enum BufferKind {
     Vertex,
     Index,
-    Uniform,
 }
 
 /// Buffer pool statistics surfaced to the painter's per-frame log.

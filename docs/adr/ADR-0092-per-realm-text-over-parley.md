@@ -384,9 +384,9 @@ without the registry a pruned blob reloads under a new id and its keys change; s
 A `GlyphRasterizer` trait turns a key, resolved against its own font registry, into the
 `GlyphImage` ADR-0067's atlas already accepts; the atlas takes the rasterizer as a type
 parameter. `rasterize` returning `None` means "not placed", which is how the atlas already
-treats `slot() == None`, not "draws nothing". The rasterizer is **swash, driven directly**, with
-swash's per-font cache key made once per face: `FontRef::from_index` mints a new one per call
-and would rebuild hinting state per glyph. The atlas feeds each run's face to the rasterizer
+treats `slot() == None`, not "draws nothing". The rasterizer is **`FontRasterizer` (`skrifa` +
+`zeno`)**, caching parsed face metadata per `(blob_id, face_index)` so hinting and outline scaling
+are not rebuilt per glyph. The atlas feeds each run's face to the rasterizer
 it owns before placing the run's glyphs (`GlyphAtlas::rasterizer_mut`,
 `FontRegistry::prepare_run`), from §4's blob handle.
 
@@ -520,9 +520,9 @@ that wires what it adds.
 
 1. **Raster seam.** `flui_painting::glyphs::GlyphRasterizer` (key type plus `rasterize`); the engine's
    `GlyphAtlas<R: GlyphRasterizer = SharedFontSystem>`, whose default keeps today's path;
-   `ParleyGlyphKey`, `FontRegistry` and `SwashRasterizer` behind flui-painting's `parley`
+   `ParleyGlyphKey`, `FontRegistry` and `FontRasterizer` behind flui-painting's `parley`
    feature, off by default and with no production caller. *Acceptance:* the existing atlas and
-   readback suites pass unmodified (`cargo xtask gpu-test`). swash matches cosmic-text's scaler
+   readback suites pass unmodified (`cargo xtask gpu-test`). `FontRasterizer` matches cosmic-text's scaler
    bit for bit on every distinct key Parley places for Latin (bundled Roboto) and at least one
    host complex script, at 13/18/32 px across all four x bins. Rasterizing one key twice gives
    equal images (gate 8, first half). `cargo xtask globals` is unchanged; `cargo xtask deps` and
@@ -720,7 +720,7 @@ that wires what it adds.
      its box each line is aligned by the paragraph's direction (flui-painting `ARCHITECTURE.md`,
      mapping decision 18, which lists how paint now differs from the cosmic-text paint it
      replaces: synthetic bold, hard breaks, per-cluster fallback, right alignment).
-   - (4b) The engine's atlas is `GlyphAtlas<SwashRasterizer>`, and the atlas's default
+   - (4b) The engine's atlas is `GlyphAtlas<FontRasterizer>`, and the atlas's default
      parameter is gone. Recording a paragraph registers each run's face in the rasterizer's
      registry and places the run's glyphs; the engine no longer takes `FONT_SYSTEM`'s lock to
      rasterize. `WgpuPainter::draw_text` is gone. The performance overlay's labels are shaped
@@ -806,8 +806,8 @@ that wires what it adds.
      and the platform lists were recorded from cosmic-text before it left, as literals.
    - *Acceptance (6a):* `cargo tree -i cosmic-text` and `cargo tree -i unicode-script` are
      empty; the globals allowlist is shorter by `text_layout::layout::FONT_SYSTEM`; the
-     `disallowed_types` `#[expect]` is gone; swash on Parley's keys draws every recorded
-     cosmic-text bitmap (`swash_matches_the_recorded_reference`); every platform's fallback
+     `disallowed_types` `#[expect]` is gone; `FontRasterizer` on Parley's keys draws every recorded
+     cosmic-text bitmap (`rasterizer_matches_the_recorded_reference`); every platform's fallback
      table equals the recorded lists on any host (`platform_tables_match_the_recorded_lists`),
      but for a regional locale's Han list, picked by its subtags
      (`a_platform_chain_picks_han_by_locale`);
@@ -909,9 +909,9 @@ that wires what it adds.
 
 The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything below exists.
 
-- The raster seam, `GlyphKey`, `FontRegistry` and `SwashRasterizer` (`flui_painting::glyphs`),
+- The raster seam, `GlyphKey`, `FontRegistry` and `FontRasterizer` (`flui_painting::glyphs`),
   with the oracle (`crates/flui-painting/tests/parley_oracle.rs`): since §10 step 6a,
-  `swash_matches_the_recorded_reference` compares every distinct key of its Latin, Cyrillic,
+  `rasterizer_matches_the_recorded_reference` compares every distinct key of its Latin, Cyrillic,
   Greek and icon samples at 13, 18 and 32 px and four bins with what cosmic-text's scaler drew,
   recorded (`crates/flui-painting/tests/support/raster_recorded.rs`, 1,188 bitmaps).
 - The gate 1 prototype and its oracle glyph tests, with the glifo/skrifa choice recorded.
@@ -1047,7 +1047,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   tag such as `ja-JP` picks its language's Han list); in
   `crates/flui-painting/src/text_layout/context.rs`, `a_host_copy_of_a_bundled_family_is_not_fed`
   and `a_missing_path_is_skipped_and_the_feed_completes`, which fail if the feed adds a host copy
-  of a held family or rebinds a bound generic; `swash_matches_the_recorded_reference`; the demo
+  of a held family or rebinds a bound generic; `rasterizer_matches_the_recorded_reference`; the demo
   layer snapshots ([`cargo xtask demo-snapshots`](https://github.com/vanyastaff/flui/blob/e8a42673ad23a2e88614940a266cd01224dcb25f/tools/xtask/src/tasks.rs)) and the perf counts, unchanged with the font
   pin removed.
 - Startup cost and retained memory (gate 6): `crates/flui-painting/benches/text_startup.rs`, run

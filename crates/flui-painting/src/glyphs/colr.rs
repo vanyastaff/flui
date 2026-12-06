@@ -239,6 +239,7 @@ pub(super) fn rasterize_color_glyph(
             mode: CompositeMode::SrcOver,
             pixels: vec![[0.0; 4]; pixel_count],
         }],
+        overflow_layers: 0,
     };
     color_glyph.paint(location, &mut canvas).ok()?;
 
@@ -388,6 +389,7 @@ struct ColrCanvas<'a, 'b> {
     ctm_stack: Vec<Affine2d>,
     clip_stack: Vec<Vec<u8>>,
     layer_stack: Vec<LayerBuf>,
+    overflow_layers: u32,
 }
 
 impl ColrCanvas<'_, '_> {
@@ -531,25 +533,39 @@ impl ColorPainter for ColrCanvas<'_, '_> {
         let left = self.left;
         let top = self.top;
 
-        let resolved_stops: Vec<(f32, [f32; 4])> = match &brush {
+        let mut resolved_stops: Vec<(f32, [f32; 4])> = match &brush {
             Brush::Solid { .. } => Vec::new(),
             Brush::LinearGradient { color_stops, .. }
             | Brush::RadialGradient { color_stops, .. }
             | Brush::SweepGradient { color_stops, .. } => color_stops
                 .iter()
+                .filter(|stop| stop.offset.is_finite())
                 .map(|stop: &ColorStop| {
+                    let clean_alpha = if stop.alpha.is_finite() {
+                        stop.alpha.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
                     (
                         stop.offset,
-                        self.resolve_palette_color(stop.palette_index, stop.alpha),
+                        self.resolve_palette_color(stop.palette_index, clean_alpha),
                     )
                 })
-                .collect(),
+                .collect::<Vec<(f32, [f32; 4])>>(),
         };
+        resolved_stops.sort_by(|a, b| a.0.total_cmp(&b.0));
         let solid_color = match brush {
             Brush::Solid {
                 palette_index,
                 alpha,
-            } => Some(self.resolve_palette_color(palette_index, alpha)),
+            } => {
+                let clean_alpha = if alpha.is_finite() {
+                    alpha.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                };
+                Some(self.resolve_palette_color(palette_index, clean_alpha))
+            }
             _ if resolved_stops.len() == 1 => Some(resolved_stops[0].1),
             _ => None,
         };
@@ -587,6 +603,11 @@ impl ColorPainter for ColrCanvas<'_, '_> {
     }
 
     fn push_layer(&mut self, composite_mode: CompositeMode) {
+        const MAX_COLR_LAYERS: usize = 16;
+        if self.layer_stack.len() >= MAX_COLR_LAYERS {
+            self.overflow_layers = self.overflow_layers.saturating_add(1);
+            return;
+        }
         let pixel_count = (self.width * self.height) as usize;
         self.layer_stack.push(LayerBuf {
             mode: composite_mode,
@@ -595,6 +616,10 @@ impl ColorPainter for ColrCanvas<'_, '_> {
     }
 
     fn pop_layer(&mut self) {
+        if self.overflow_layers > 0 {
+            self.overflow_layers -= 1;
+            return;
+        }
         if self.layer_stack.len() <= 1 {
             return;
         }
@@ -718,11 +743,16 @@ fn solve_two_circle_radial(
         }
     }
 
+    // First prefer the largest valid root inside the `[0.0, 1.0]` cone; if neither
+    // root falls in `[0.0, 1.0]`, fall back to the largest root with non-negative
+    // cone radius (`r(t) >= 0.0`) under `extend`.
+    for t in roots {
+        if t.is_finite() && r0 + t * dr >= 0.0 && (0.0..=1.0).contains(&t) {
+            return Some(t);
+        }
+    }
     for t in roots {
         if t.is_finite() && r0 + t * dr >= 0.0 {
-            if matches!(extend, Extend::Pad) || (0.0..=1.0).contains(&t) {
-                return Some(apply_extend(t, extend));
-            }
             return Some(apply_extend(t, extend));
         }
     }

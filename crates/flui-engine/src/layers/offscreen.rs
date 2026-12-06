@@ -565,6 +565,7 @@ impl GpuReplay {
                     self.replay_custom_shader(
                         &op,
                         viewport_size,
+                        surface_format,
                         device,
                         queue,
                         pipelines,

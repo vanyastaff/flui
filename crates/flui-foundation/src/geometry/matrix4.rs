@@ -375,12 +375,32 @@ impl Matrix4 {
 
     /// Creates a right-handed perspective projection matrix with `[0.0, 1.0]`
     /// clip-space depth (WebGPU / Metal / Direct3D / Vulkan convention).
+    ///
+    /// Returns [`Self::IDENTITY`] if any parameter is non-finite or forms a
+    /// degenerate frustum (`fov_y_radians <= 0`, `fov_y_radians >= PI`,
+    /// `aspect_ratio <= 0`, `z_near <= 0`, or `z_far <= z_near`).
     #[inline]
     #[must_use]
     pub fn perspective_rh(fov_y_radians: f64, aspect_ratio: f64, z_near: f64, z_far: f64) -> Self {
-        let focal = 1.0 / (0.5 * fov_y_radians).tan();
+        if !fov_y_radians.is_finite()
+            || !aspect_ratio.is_finite()
+            || !z_near.is_finite()
+            || !z_far.is_finite()
+            || fov_y_radians <= 1e-6
+            || fov_y_radians >= (std::f64::consts::PI - 1e-6)
+            || aspect_ratio <= 1e-6
+            || z_near <= 1e-6
+            || z_far <= z_near
+        {
+            return Self::IDENTITY;
+        }
+        let tan_half = (0.5 * fov_y_radians).tan();
+        if !tan_half.is_finite() || tan_half <= 1e-12 {
+            return Self::IDENTITY;
+        }
+        let focal = 1.0 / tan_half;
         let inv_range = 1.0 / (z_near - z_far);
-        Self {
+        let out = Self {
             m: [
                 focal / aspect_ratio,
                 0.0,
@@ -399,11 +419,19 @@ impl Matrix4 {
                 z_near * z_far * inv_range,
                 0.0,
             ],
+        };
+        if out.m.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            Self::IDENTITY
         }
     }
 
     /// Creates a right-handed orthographic projection matrix with `[0.0, 1.0]`
     /// clip-space depth (WebGPU / Metal / Direct3D / Vulkan convention).
+    ///
+    /// Returns [`Self::IDENTITY`] if any parameter is non-finite or any axis span
+    /// (`right - left`, `top - bottom`, `z_far - z_near`) collapses to zero.
     #[inline]
     #[must_use]
     pub fn orthographic_rh(
@@ -414,10 +442,25 @@ impl Matrix4 {
         z_near: f64,
         z_far: f64,
     ) -> Self {
-        let inv_w = 1.0 / (right - left);
-        let inv_h = 1.0 / (top - bottom);
-        let inv_d = 1.0 / (z_near - z_far);
-        Self {
+        let w = right - left;
+        let h = top - bottom;
+        let d = z_near - z_far;
+        if !left.is_finite()
+            || !right.is_finite()
+            || !bottom.is_finite()
+            || !top.is_finite()
+            || !z_near.is_finite()
+            || !z_far.is_finite()
+            || w.abs() <= 1e-12
+            || h.abs() <= 1e-12
+            || d.abs() <= 1e-12
+        {
+            return Self::IDENTITY;
+        }
+        let inv_w = 1.0 / w;
+        let inv_h = 1.0 / h;
+        let inv_d = 1.0 / d;
+        let out = Self {
             m: [
                 2.0 * inv_w,
                 0.0,
@@ -436,18 +479,37 @@ impl Matrix4 {
                 z_near * inv_d,
                 1.0,
             ],
+        };
+        if out.m.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            Self::IDENTITY
         }
     }
 
     /// Creates a right-handed camera view matrix looking from `eye` toward `target`.
+    ///
+    /// Returns [`Self::IDENTITY`] when any input is non-finite, `eye == target`,
+    /// or `up` is zero / collinear with the view direction.
     #[inline]
     #[must_use]
     pub fn look_at_rh(eye: [f64; 3], target: [f64; 3], up: [f64; 3]) -> Self {
+        if !eye.iter().all(|v| v.is_finite())
+            || !target.iter().all(|v| v.is_finite())
+            || !up.iter().all(|v| v.is_finite())
+        {
+            return Self::IDENTITY;
+        }
         let eye_v = glam::DVec3::from_array(eye);
-        let fwd = (glam::DVec3::from_array(target) - eye_v).normalize_or_zero();
-        let right = fwd.cross(glam::DVec3::from_array(up)).normalize_or_zero();
+        let delta = glam::DVec3::from_array(target) - eye_v;
+        let Some(fwd) = delta.try_normalize() else {
+            return Self::IDENTITY;
+        };
+        let Some(right) = fwd.cross(glam::DVec3::from_array(up)).try_normalize() else {
+            return Self::IDENTITY;
+        };
         let true_up = right.cross(fwd);
-        Self {
+        let out = Self {
             m: [
                 right.x,
                 true_up.x,
@@ -466,6 +528,11 @@ impl Matrix4 {
                 fwd.dot(eye_v),
                 1.0,
             ],
+        };
+        if out.m.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            Self::IDENTITY
         }
     }
 

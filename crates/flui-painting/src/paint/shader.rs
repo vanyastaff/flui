@@ -453,6 +453,15 @@ pub enum FragmentShaderError {
         /// Provided byte count.
         provided: usize,
     },
+    /// Supplied uniform slice contains non-finite `f32` values.
+    #[error("fragment uniform buffer contains non-finite f32 values")]
+    NonFiniteUniform,
+    /// Source references a reserved engine host symbol or `@` attribute.
+    #[error("fragment program uses a reserved host identifier (`{ident}`)")]
+    ReservedHostIdentifier {
+        /// Offending identifier.
+        ident: String,
+    },
     /// Program identity counter exhausted.
     #[error("fragment program identity space exhausted")]
     IdExhausted,
@@ -473,14 +482,26 @@ struct FragmentProgramInner {
 /// `flui_uniform(index: u32) -> vec4<f32>`. The engine wraps the function with
 /// rounded-box analytic coverage and `@group(2)` clip evaluation, validates it
 /// through `naga`, and caches compiled GPU pipelines by `id()`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct FragmentProgram {
     inner: Arc<FragmentProgramInner>,
+}
+
+impl std::fmt::Debug for FragmentProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FragmentProgram")
+            .field("label", &self.inner.label)
+            .field("uniform_bytes", &self.inner.uniform_bytes)
+            .field("source_bytes", &self.inner.wgsl_source.len())
+            .finish()
+    }
 }
 
 impl PartialEq for FragmentProgram {
     fn eq(&self, other: &Self) -> bool {
         self.inner.id == other.inner.id
+            || (self.inner.uniform_bytes == other.inner.uniform_bytes
+                && self.inner.wgsl_source == other.inner.wgsl_source)
     }
 }
 
@@ -530,26 +551,16 @@ impl FragmentProgram {
                 requested: uniform_bytes,
             });
         }
-        let wgsl_source = wgsl_source.into();
-        if !wgsl_source.contains("fn flui_fragment") {
-            return Err(FragmentShaderError::MissingEntryFunction);
-        }
-        if wgsl_source.contains("@vertex")
-            || wgsl_source.contains("@fragment")
-            || wgsl_source.contains("@compute")
-        {
-            return Err(FragmentShaderError::ForbiddenStageAttribute);
-        }
-        if contains_wgsl_keyword(&wgsl_source, "loop") {
-            return Err(FragmentShaderError::UnboundedLoop);
-        }
+        let wgsl_source: Arc<str> = wgsl_source.into();
+        let label: Arc<str> = label.into();
+        validate_user_wgsl(&wgsl_source)?;
         let id = FRAGMENT_PROGRAM_MINT
             .next()
             .map_err(|_| FragmentShaderError::IdExhausted)?;
         Ok(Self {
             inner: Arc::new(FragmentProgramInner {
                 id,
-                label: label.into(),
+                label,
                 wgsl_source,
                 uniform_bytes,
             }),
@@ -594,10 +605,101 @@ impl FragmentProgram {
     }
 }
 
-fn contains_wgsl_keyword(source: &str, keyword: &str) -> bool {
-    source
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|token| token == keyword)
+/// Lexically validates untrusted user WGSL source (after stripping line and
+/// nested block comments) so whitespace/comment tricks cannot smuggle `@`
+/// attributes (`@vertex`, `@fragment`, `@compute`, `@group`, `@binding`),
+/// looping constructs (`loop`, `while`, `for`, `continuing`), `discard`, or
+/// engine-internal host bindings.
+fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut prev_ident_was_fn = false;
+    let mut saw_flui_fragment_fn = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        // Line comment `// ...`
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Nested block comment `/* ... */` (WGSL §2.4 nests block comments).
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return Err(FragmentShaderError::MissingEntryFunction);
+            }
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // User fragment functions never need `@` attributes; rejecting `@`
+        // prevents entry-point (`@fragment`/`@compute`/`@vertex`) and resource
+        // (`@group`/`@binding`) escapes regardless of whitespace or comments.
+        if b == b'@' {
+            return Err(FragmentShaderError::ForbiddenStageAttribute);
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &source[start..i];
+            match ident {
+                "loop" | "while" | "for" | "continuing" => {
+                    return Err(FragmentShaderError::UnboundedLoop);
+                }
+                "flui_host"
+                | "viewport"
+                | "final_clip_mask"
+                | "final_clip_consumer"
+                | "clip_table"
+                | "shadeFragment"
+                | "fs_main"
+                | "vs_main"
+                | "sdRoundedBox"
+                | "sdfToAlpha"
+                | "clipAlpha"
+                | "clipAlphaFromTable"
+                | "discard" => {
+                    return Err(FragmentShaderError::ReservedHostIdentifier {
+                        ident: ident.to_owned(),
+                    });
+                }
+                _ => {}
+            }
+            if prev_ident_was_fn && ident == "flui_fragment" {
+                saw_flui_fragment_fn = true;
+            }
+            prev_ident_was_fn = ident == "fn";
+            continue;
+        }
+        prev_ident_was_fn = false;
+        i += 1;
+    }
+
+    if !saw_flui_fragment_fn {
+        return Err(FragmentShaderError::MissingEntryFunction);
+    }
+    Ok(())
 }
 
 /// Bound instance of a [`FragmentProgram`] with typed uniform payload bytes.
@@ -612,9 +714,9 @@ impl FragmentShader {
     /// Construct a shader instance from validated raw uniform bytes.
     ///
     /// # Errors
-    /// Returns [`FragmentShaderError::UniformSizeMismatch`] if `uniforms.len()`
-    /// differs from `program.uniform_bytes()`.
-    pub fn try_with_uniform_bytes(
+    /// Returns [`FragmentShaderError`] if `uniforms.len()` differs from
+    /// `program.uniform_bytes()` or any 4-byte `f32` lane is non-finite.
+    pub fn try_new(
         program: FragmentProgram,
         uniforms: Vec<u8>,
     ) -> Result<Self, FragmentShaderError> {
@@ -624,23 +726,38 @@ impl FragmentShader {
                 provided: uniforms.len(),
             });
         }
+        if !uniforms
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&b| f32::from_ne_bytes(b).is_finite())
+        {
+            return Err(FragmentShaderError::NonFiniteUniform);
+        }
         Ok(Self { program, uniforms })
     }
 
-    /// Write one `f32` scalar at `byte_offset` (`byte_offset + 4 <= uniform_bytes`).
+    /// Write one finite `f32` scalar at 4-byte-aligned `byte_offset` (`byte_offset + 4 <= uniform_bytes`).
     #[must_use]
     pub fn with_f32(mut self, byte_offset: usize, value: f32) -> Self {
-        if let Some(slot) = self.uniforms.get_mut(byte_offset..byte_offset + 4) {
+        if value.is_finite()
+            && byte_offset.is_multiple_of(4)
+            && let Some(end) = byte_offset.checked_add(4)
+            && let Some(slot) = self.uniforms.get_mut(byte_offset..end)
+        {
             slot.copy_from_slice(&value.to_ne_bytes());
         }
         self
     }
 
-    /// Write a `vec4<f32>` at `vec4_index * 16` (`(vec4_index + 1) * 16 <= uniform_bytes`).
+    /// Write a finite `vec4<f32>` at `vec4_index * 16` (`(vec4_index + 1) * 16 <= uniform_bytes`).
     #[must_use]
     pub fn with_vec4(mut self, vec4_index: usize, values: [f32; 4]) -> Self {
-        let base = vec4_index.saturating_mul(16);
-        if let Some(slot) = self.uniforms.get_mut(base..base + 16) {
+        if values.iter().all(|v| v.is_finite())
+            && let Some(base) = vec4_index.checked_mul(16)
+            && let Some(end) = base.checked_add(16)
+            && let Some(slot) = self.uniforms.get_mut(base..end)
+        {
             for (chunk, v) in slot.as_chunks_mut::<4>().0.iter_mut().zip(values) {
                 *chunk = v.to_ne_bytes();
             }

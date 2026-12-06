@@ -14,7 +14,7 @@ use flui_painting::{
 
 pub fn glb_roundtrip_and_malformed_chunk_rejection() {
     let source_mesh = Mesh3d::uv_sphere(1.25, 12, 8);
-    let source_mat = PbrMaterial::from_color(Color::rgb(204, 102, 51), 0.4).with_metallic(0.25);
+    let source_mat = PbrMaterial::from_color(Color::rgb(204, 102, 51), 0.4).metallic(0.25);
     let glb_bytes = Scene3d::encode_single_mesh_glb(&source_mesh, &source_mat, Matrix4::IDENTITY);
 
     let parsed_mesh = Mesh3d::from_glb_bytes(&glb_bytes).expect("encoded .glb parses as a Mesh3d");
@@ -57,6 +57,32 @@ pub fn glb_roundtrip_and_malformed_chunk_rejection() {
     forged.extend_from_slice(&0x004E_4942_u32.to_le_bytes());
     forged.extend_from_slice(&[0_u8; 12]);
     assert!(Scene3d::from_glb_bytes(&forged).is_err());
+
+    // Reject diamond DAG / re-visited node ("billion laughs" exponential traversal).
+    let dag_json = br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"children":[1,1]},{"mesh":0}],"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]}"#;
+    let mut dag_padded = dag_json.to_vec();
+    while !dag_padded.len().is_multiple_of(4) {
+        dag_padded.push(b' ');
+    }
+    let mut tri_bin = Vec::with_capacity(36);
+    for c in [0.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0] {
+        tri_bin.extend_from_slice(&c.to_le_bytes());
+    }
+    let dag_total = 12 + 8 + dag_padded.len() + 8 + tri_bin.len();
+    let mut dag_glb = Vec::with_capacity(dag_total);
+    dag_glb.extend_from_slice(&0x4654_6C67_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&2_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&(dag_total as u32).to_le_bytes());
+    dag_glb.extend_from_slice(&(dag_padded.len() as u32).to_le_bytes());
+    dag_glb.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&dag_padded);
+    dag_glb.extend_from_slice(&(tri_bin.len() as u32).to_le_bytes());
+    dag_glb.extend_from_slice(&0x004E_4942_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&tri_bin);
+    assert!(matches!(
+        Scene3d::from_glb_bytes(&dag_glb),
+        Err(GlbError::NodeHierarchyCycle)
+    ));
 }
 
 pub fn bvh_sah_split_and_watertight_raycast() {
@@ -96,7 +122,7 @@ pub fn bvh_sah_split_and_watertight_raycast() {
         "128 triangles split across multiple SAH BVH nodes"
     );
 
-    let ray = Ray3d::new([1.5, -2.0, 5.0], [0.0, 0.0, -1.0]).expect("valid downward ray");
+    let ray = Ray3d::try_new([1.5, -2.0, 5.0], [0.0, 0.0, -1.0]).expect("valid downward ray");
     let hit = grid
         .raycast(ray, false)
         .expect("downward ray hits the z = 0 grid");
@@ -107,7 +133,7 @@ pub fn bvh_sah_split_and_watertight_raycast() {
     assert!((hit.uv[0] - (1.5 + 4.0) / 8.0).abs() < 1e-5);
     assert!((hit.uv[1] - (-2.0 + 4.0) / 8.0).abs() < 1e-5);
 
-    let miss_ray = Ray3d::new([6.0, 0.0, 5.0], [0.0, 0.0, -1.0]).expect("valid miss ray");
+    let miss_ray = Ray3d::try_new([6.0, 0.0, 5.0], [0.0, 0.0, -1.0]).expect("valid miss ray");
     assert!(
         grid.raycast(miss_ray, false).is_none(),
         "ray outside [-4, 4] misses"
@@ -186,4 +212,178 @@ pub fn spatial_draw_ops_bounds_finiteness_and_fingerprint() {
     c2.draw_spatial_2d(Rect::from_xywh(0.0, 0.0, 200.0, 200.0), spatial_2);
     let l2 = c2.finish();
     assert_ne!(l1.fingerprint(), l2.fingerprint());
+
+    // Two freshly constructed identical Scene3d instances compare equal and produce identical fingerprints.
+    let fresh_scene_1 = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.0),
+        PbrMaterial::from_color(Color::rgb(220, 60, 40), 0.5),
+        Matrix4::IDENTITY,
+    ));
+    let fresh_scene_2 = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+        Mesh3d::cube(1.0),
+        PbrMaterial::from_color(Color::rgb(220, 60, 40), 0.5),
+        Matrix4::IDENTITY,
+    ));
+    assert_eq!(fresh_scene_1, fresh_scene_2);
+    let mut cf1 = Canvas::new();
+    cf1.draw_scene_3d(viewport, fresh_scene_1);
+    let mut cf2 = Canvas::new();
+    cf2.draw_scene_3d(viewport, fresh_scene_2);
+    assert_eq!(cf1.finish().fingerprint(), cf2.finish().fingerprint());
+
+    // Degenerate Matrix4 camera/projection constructors never publish NaN/Inf.
+    assert!(
+        Matrix4::perspective_rh(0.0, 0.0, 1.0, 1.0)
+            .m
+            .iter()
+            .all(|v| v.is_finite())
+    );
+    assert!(
+        Matrix4::orthographic_rh(1.0, 1.0, 2.0, 2.0, 5.0, 5.0)
+            .m
+            .iter()
+            .all(|v| v.is_finite())
+    );
+    assert!(
+        Matrix4::look_at_rh([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0])
+            .m
+            .iter()
+            .all(|v| v.is_finite())
+    );
+}
+
+pub fn security_and_validator_hardening() {
+    use flui_painting::paint::{FragmentProgram, Ktx2Error, Ktx2Image};
+
+    use std::fmt::Write as _;
+
+    // 1. Diamond-DAG `.glb` node hierarchy (`0 -> [1, 1] -> [2, 2] ...`) is refused
+    //    on first revisit (`NodeHierarchyCycle`) instead of exponentially expanding.
+    let mut nodes_json = String::from("[");
+    for i in 0..24 {
+        if i > 0 {
+            nodes_json.push(',');
+        }
+        if i < 23 {
+            let next = i + 1;
+            let _ = write!(nodes_json, "{{\"children\":[{next},{next}]}}");
+        } else {
+            nodes_json.push_str("{\"mesh\":0}");
+        }
+    }
+    nodes_json.push(']');
+    let gltf_json = format!(
+        "{{\"asset\":{{\"version\":\"2.0\"}},\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":{nodes_json},\
+         \"meshes\":[{{\"primitives\":[{{\"attributes\":{{\"POSITION\":0}}}}]}}],\
+         \"accessors\":[{{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}}],\
+         \"bufferViews\":[{{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}}],\
+         \"buffers\":[{{\"byteLength\":36}}]}}"
+    );
+    let mut json_bytes = gltf_json.into_bytes();
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    let bin_bytes: Vec<u8> = [
+        0.0_f32, 0.0, 0.0, //
+        1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0,
+    ]
+    .into_iter()
+    .flat_map(f32::to_le_bytes)
+    .collect();
+    let total_len = (12 + 8 + json_bytes.len() + 8 + bin_bytes.len()) as u32;
+    let mut dag_glb = Vec::with_capacity(total_len as usize);
+    dag_glb.extend_from_slice(&0x4654_6C67_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&2_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&total_len.to_le_bytes());
+    dag_glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    dag_glb.extend_from_slice(&0x4E4F_534A_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&json_bytes);
+    dag_glb.extend_from_slice(&(bin_bytes.len() as u32).to_le_bytes());
+    dag_glb.extend_from_slice(&0x004E_4942_u32.to_le_bytes());
+    dag_glb.extend_from_slice(&bin_bytes);
+    assert_eq!(
+        Scene3d::from_glb_bytes(&dag_glb),
+        Err(GlbError::NodeHierarchyCycle)
+    );
+
+    // 2. ZLIB decompression bomb in KTX2 (`supercompressionScheme = 2` declaring 16 bytes
+    //    uncompressed while the ZLIB stream expands to 64 KiB) is bounded and rejected.
+    let bomb_raw = vec![0xAA_u8; 65_536];
+    let compressed = yazi::compress(
+        &bomb_raw,
+        yazi::Format::Zlib,
+        yazi::CompressionLevel::BestSpeed,
+    )
+    .expect("compress synthetic zlib stream");
+    let level_offset = 104_usize;
+    let mut ktx2 = vec![0_u8; level_offset + compressed.len()];
+    ktx2[0..12].copy_from_slice(&[
+        0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+    ]);
+    ktx2[12..16].copy_from_slice(&37_u32.to_le_bytes()); // VK_FORMAT_R8G8B8A8_UNORM
+    ktx2[16..20].copy_from_slice(&1_u32.to_le_bytes()); // typeSize
+    ktx2[20..24].copy_from_slice(&2_u32.to_le_bytes()); // pixelWidth = 2
+    ktx2[24..28].copy_from_slice(&2_u32.to_le_bytes()); // pixelHeight = 2
+    ktx2[28..32].copy_from_slice(&0_u32.to_le_bytes()); // pixelDepth = 0
+    ktx2[32..36].copy_from_slice(&0_u32.to_le_bytes()); // layerCount = 0
+    ktx2[36..40].copy_from_slice(&1_u32.to_le_bytes()); // faceCount = 1
+    ktx2[40..44].copy_from_slice(&1_u32.to_le_bytes()); // levelCount = 1
+    ktx2[44..48].copy_from_slice(&2_u32.to_le_bytes()); // ZLIB supercompression
+    ktx2[80..88].copy_from_slice(&(level_offset as u64).to_le_bytes());
+    ktx2[88..96].copy_from_slice(&(compressed.len() as u64).to_le_bytes());
+    ktx2[96..104].copy_from_slice(&16_u64.to_le_bytes()); // claims 16 bytes uncompressed
+    ktx2[level_offset..].copy_from_slice(&compressed);
+    assert_eq!(
+        Ktx2Image::parse(&ktx2),
+        Err(Ktx2Error::CorruptLevel { level: 0 })
+    );
+
+    // 3. Lexical WGSL validator rejects comment-split `@ /*x*/ group(0)`, loops, and `discard`
+    //    while allowing identifiers inside comments on valid pure fragment bodies.
+    for malicious in [
+        "@ /* comment */ group(0) @binding(0) var<uniform> u: vec4<f32>; fn flui_fragment(p: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return u; }",
+        "fn flui_fragment(p: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { while (true) {} return vec4<f32>(1.0); }",
+        "fn flui_fragment(p: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { for (var i = 0; i < 1000000; i = i + 1) {} return vec4<f32>(1.0); }",
+        "fn flui_fragment(p: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { discard; return vec4<f32>(1.0); }",
+    ] {
+        assert!(
+            FragmentProgram::try_new("bad", malicious, 0).is_err(),
+            "must reject unsafe WGSL: {malicious}"
+        );
+    }
+    assert!(
+        FragmentProgram::try_new(
+            "comment_safe",
+            "// @group(0) while loop discard inside a comment is harmless\n\
+             fn flui_fragment(_p: vec2<f32>, uv: vec2<f32>) -> vec4<f32> { return vec4<f32>(uv, 0.5, 1.0); }",
+            0,
+        )
+        .is_ok()
+    );
+
+    // 4. Mirrored (`det < 0`) single-sided mesh instance still raycasts cleanly when its
+    //    flipped face faces the camera.
+    let quad = Mesh3d::quad(2.0, 2.0);
+    let mirrored_scene = Scene3d::new(Camera3d::perspective(
+        [0.0, 0.0, 3.0],
+        [0.0, 0.0, 0.0],
+        45.0_f64.to_radians(),
+    ))
+    .with_instance(MeshInstance3d::new(
+        quad,
+        PbrMaterial::default(),
+        Matrix4::scaling(1.0, 1.0, -1.0), // det = -1 (Z-mirror): world CCW face points +Z
+    ));
+    let hit = mirrored_scene
+        .raycast(
+            Point::new(50.0, 50.0),
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        )
+        .expect("mirrored front-facing quad hits");
+    assert!(
+        hit.world_normal[2] > 0.9,
+        "world normal points +Z: {:?}",
+        hit.world_normal
+    );
 }

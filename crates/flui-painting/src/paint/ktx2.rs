@@ -41,20 +41,32 @@ const VK_FORMAT_ASTC_4X4_SRGB_BLOCK: u32 = 158;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Ktx2Format {
-    /// Uncompressed 8-bit straight RGBA (`4` bytes per texel).
+    /// Uncompressed 8-bit linear RGBA (`4` bytes per texel).
     Rgba8Unorm,
-    /// Block-compressed `BC1` / `DXT1` (`8` bytes per `4x4` block).
+    /// Uncompressed 8-bit sRGB RGBA (`4` bytes per texel).
+    Rgba8Srgb,
+    /// Block-compressed linear `BC1` / `DXT1` (`8` bytes per `4x4` block).
     Bc1RgbaUnorm,
-    /// Block-compressed `BC3` / `DXT5` (`16` bytes per `4x4` block).
+    /// Block-compressed sRGB `BC1` / `DXT1` (`8` bytes per `4x4` block).
+    Bc1RgbaSrgb,
+    /// Block-compressed linear `BC3` / `DXT5` (`16` bytes per `4x4` block).
     Bc3RgbaUnorm,
+    /// Block-compressed sRGB `BC3` / `DXT5` (`16` bytes per `4x4` block).
+    Bc3RgbaSrgb,
     /// Block-compressed `BC5` two-channel normal/data (`16` bytes per `4x4` block).
     Bc5RgUnorm,
-    /// Block-compressed `BC7` high-quality RGBA (`16` bytes per `4x4` block).
+    /// Block-compressed linear `BC7` high-quality RGBA (`16` bytes per `4x4` block).
     Bc7RgbaUnorm,
-    /// Block-compressed `ETC2` RGBA8 (`16` bytes per `4x4` block).
+    /// Block-compressed sRGB `BC7` high-quality RGBA (`16` bytes per `4x4` block).
+    Bc7RgbaSrgb,
+    /// Block-compressed linear `ETC2` RGBA8 (`16` bytes per `4x4` block).
     Etc2Rgba8Unorm,
-    /// Block-compressed `ASTC 4x4` RGBA (`16` bytes per `4x4` block).
+    /// Block-compressed sRGB `ETC2` RGBA8 (`16` bytes per `4x4` block).
+    Etc2Rgba8Srgb,
+    /// Block-compressed linear `ASTC 4x4` RGBA (`16` bytes per `4x4` block).
     Astc4x4RgbaUnorm,
+    /// Block-compressed sRGB `ASTC 4x4` RGBA (`16` bytes per `4x4` block).
+    Astc4x4RgbaSrgb,
 }
 
 impl Ktx2Format {
@@ -62,28 +74,66 @@ impl Ktx2Format {
     #[must_use]
     pub const fn block_dimensions(self) -> (u32, u32) {
         match self {
-            Self::Rgba8Unorm => (1, 1),
+            Self::Rgba8Unorm | Self::Rgba8Srgb => (1, 1),
             Self::Bc1RgbaUnorm
+            | Self::Bc1RgbaSrgb
             | Self::Bc3RgbaUnorm
+            | Self::Bc3RgbaSrgb
             | Self::Bc5RgUnorm
             | Self::Bc7RgbaUnorm
+            | Self::Bc7RgbaSrgb
             | Self::Etc2Rgba8Unorm
-            | Self::Astc4x4RgbaUnorm => (4, 4),
+            | Self::Etc2Rgba8Srgb
+            | Self::Astc4x4RgbaUnorm
+            | Self::Astc4x4RgbaSrgb => (4, 4),
         }
     }
 
-    /// Byte size of one block (`4` for `Rgba8Unorm`, `8` or `16` for `4x4` blocks).
+    /// Byte size of one block (`4` for `Rgba8*`, `8` or `16` for `4x4` blocks).
     #[must_use]
     pub const fn block_bytes(self) -> u32 {
         match self {
-            Self::Rgba8Unorm => 4,
-            Self::Bc1RgbaUnorm => 8,
+            Self::Rgba8Unorm | Self::Rgba8Srgb => 4,
+            Self::Bc1RgbaUnorm | Self::Bc1RgbaSrgb => 8,
             Self::Bc3RgbaUnorm
+            | Self::Bc3RgbaSrgb
             | Self::Bc5RgUnorm
             | Self::Bc7RgbaUnorm
+            | Self::Bc7RgbaSrgb
             | Self::Etc2Rgba8Unorm
-            | Self::Astc4x4RgbaUnorm => 16,
+            | Self::Etc2Rgba8Srgb
+            | Self::Astc4x4RgbaUnorm
+            | Self::Astc4x4RgbaSrgb => 16,
         }
+    }
+
+    /// Whether this format carries an sRGB transfer function.
+    #[must_use]
+    pub const fn is_srgb(self) -> bool {
+        matches!(
+            self,
+            Self::Rgba8Srgb
+                | Self::Bc1RgbaSrgb
+                | Self::Bc3RgbaSrgb
+                | Self::Bc7RgbaSrgb
+                | Self::Etc2Rgba8Srgb
+                | Self::Astc4x4RgbaSrgb
+        )
+    }
+
+    /// Whether [`Ktx2Image::decode_level_rgba8`] can software-decode this format on CPU.
+    #[must_use]
+    pub const fn supports_cpu_decode(self) -> bool {
+        matches!(
+            self,
+            Self::Rgba8Unorm
+                | Self::Rgba8Srgb
+                | Self::Bc1RgbaUnorm
+                | Self::Bc1RgbaSrgb
+                | Self::Bc3RgbaUnorm
+                | Self::Bc3RgbaSrgb
+                | Self::Bc5RgUnorm
+        )
     }
 
     /// Expected byte length of a single 2D mip level of `(width, height)` texels.
@@ -105,31 +155,38 @@ impl Ktx2Format {
     pub const fn vk_format(self) -> u32 {
         match self {
             Self::Rgba8Unorm => VK_FORMAT_R8G8B8A8_UNORM,
+            Self::Rgba8Srgb => VK_FORMAT_R8G8B8A8_SRGB,
             Self::Bc1RgbaUnorm => VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
+            Self::Bc1RgbaSrgb => VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
             Self::Bc3RgbaUnorm => VK_FORMAT_BC3_UNORM_BLOCK,
+            Self::Bc3RgbaSrgb => VK_FORMAT_BC3_SRGB_BLOCK,
             Self::Bc5RgUnorm => VK_FORMAT_BC5_UNORM_BLOCK,
             Self::Bc7RgbaUnorm => VK_FORMAT_BC7_UNORM_BLOCK,
+            Self::Bc7RgbaSrgb => VK_FORMAT_BC7_SRGB_BLOCK,
             Self::Etc2Rgba8Unorm => VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK,
+            Self::Etc2Rgba8Srgb => VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK,
             Self::Astc4x4RgbaUnorm => VK_FORMAT_ASTC_4X4_UNORM_BLOCK,
+            Self::Astc4x4RgbaSrgb => VK_FORMAT_ASTC_4X4_SRGB_BLOCK,
         }
     }
 
     const fn from_vk_format(vk: u32) -> Option<Self> {
         match vk {
-            VK_FORMAT_R8G8B8A8_UNORM | VK_FORMAT_R8G8B8A8_SRGB => Some(Self::Rgba8Unorm),
-            VK_FORMAT_BC1_RGB_UNORM_BLOCK
-            | VK_FORMAT_BC1_RGB_SRGB_BLOCK
-            | VK_FORMAT_BC1_RGBA_UNORM_BLOCK
-            | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => Some(Self::Bc1RgbaUnorm),
-            VK_FORMAT_BC3_UNORM_BLOCK | VK_FORMAT_BC3_SRGB_BLOCK => Some(Self::Bc3RgbaUnorm),
+            VK_FORMAT_R8G8B8A8_UNORM => Some(Self::Rgba8Unorm),
+            VK_FORMAT_R8G8B8A8_SRGB => Some(Self::Rgba8Srgb),
+            VK_FORMAT_BC1_RGB_UNORM_BLOCK | VK_FORMAT_BC1_RGBA_UNORM_BLOCK => {
+                Some(Self::Bc1RgbaUnorm)
+            }
+            VK_FORMAT_BC1_RGB_SRGB_BLOCK | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => Some(Self::Bc1RgbaSrgb),
+            VK_FORMAT_BC3_UNORM_BLOCK => Some(Self::Bc3RgbaUnorm),
+            VK_FORMAT_BC3_SRGB_BLOCK => Some(Self::Bc3RgbaSrgb),
             VK_FORMAT_BC5_UNORM_BLOCK => Some(Self::Bc5RgUnorm),
-            VK_FORMAT_BC7_UNORM_BLOCK | VK_FORMAT_BC7_SRGB_BLOCK => Some(Self::Bc7RgbaUnorm),
-            VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK | VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK => {
-                Some(Self::Etc2Rgba8Unorm)
-            }
-            VK_FORMAT_ASTC_4X4_UNORM_BLOCK | VK_FORMAT_ASTC_4X4_SRGB_BLOCK => {
-                Some(Self::Astc4x4RgbaUnorm)
-            }
+            VK_FORMAT_BC7_UNORM_BLOCK => Some(Self::Bc7RgbaUnorm),
+            VK_FORMAT_BC7_SRGB_BLOCK => Some(Self::Bc7RgbaSrgb),
+            VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK => Some(Self::Etc2Rgba8Unorm),
+            VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK => Some(Self::Etc2Rgba8Srgb),
+            VK_FORMAT_ASTC_4X4_UNORM_BLOCK => Some(Self::Astc4x4RgbaUnorm),
+            VK_FORMAT_ASTC_4X4_SRGB_BLOCK => Some(Self::Astc4x4RgbaSrgb),
             _ => None,
         }
     }
@@ -298,11 +355,8 @@ impl Ktx2Image {
                 }
                 Arc::from(raw_slice)
             } else {
-                let (inflated, _) = yazi::decompress(raw_slice, yazi::Format::Zlib)
-                    .map_err(|_| Ktx2Error::CorruptLevel { level })?;
-                if inflated.len() != expected {
-                    return Err(Ktx2Error::CorruptLevel { level });
-                }
+                let inflated = decompress_zlib_exact(raw_slice, expected)
+                    .ok_or(Ktx2Error::CorruptLevel { level })?;
                 Arc::from(inflated)
             };
 
@@ -395,24 +449,41 @@ impl Ktx2Image {
 
     /// Encodes an RGBA8 image into `BC1` (`DXT1`) `4x4` blocks (`8` bytes/block)
     /// for testing and offline/runtime texture compression.
+    ///
+    /// Returns an empty `Vec` if `width == 0`, `height == 0`, or `rgba` is shorter
+    /// than `width * height * 4`.
     #[must_use]
     pub fn compress_rgba8_to_bc1(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-        let blocks_x = width.div_ceil(4);
-        let blocks_y = height.div_ceil(4);
-        let mut out = Vec::with_capacity((blocks_x * blocks_y * 8) as usize);
+        let w = width as usize;
+        let h = height as usize;
+        let Some(min_rgba) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+            return Vec::new();
+        };
+        if width == 0 || height == 0 || rgba.len() < min_rgba {
+            return Vec::new();
+        }
+        let blocks_x = w.div_ceil(4);
+        let blocks_y = h.div_ceil(4);
+        let Some(out_cap) = blocks_x
+            .checked_mul(blocks_y)
+            .and_then(|n| n.checked_mul(8))
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::with_capacity(out_cap);
 
         for by in 0..blocks_y {
             for bx in 0..blocks_x {
                 let mut block = [[0u8; 4]; 16];
                 let mut min_rgb = [255u8; 3];
                 let mut max_rgb = [0u8; 3];
-                for py in 0..4 {
-                    for px in 0..4 {
-                        let sx = (bx * 4 + px).min(width.saturating_sub(1));
-                        let sy = (by * 4 + py).min(height.saturating_sub(1));
-                        let idx = ((sy * width + sx) * 4) as usize;
+                for py in 0..4usize {
+                    for px in 0..4usize {
+                        let sx = (bx * 4 + px).min(w - 1);
+                        let sy = (by * 4 + py).min(h - 1);
+                        let idx = (sy * w + sx) * 4;
                         let p = [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]];
-                        block[(py * 4 + px) as usize] = p;
+                        block[py * 4 + px] = p;
                         for c in 0..3 {
                             min_rgb[c] = min_rgb[c].min(p[c]);
                             max_rgb[c] = max_rgb[c].max(p[c]);
@@ -492,23 +563,27 @@ impl Ktx2Image {
     }
 
     /// Decodes mip `level` to tightly-packed straight `RGBA8` on the CPU,
-    /// serving adapters that lack the corresponding hardware block-compression
-    /// feature as well as `Image::data()`.
+    /// Decodes `level` into tightly-packed 8-bit `RGBA8` (`width * height * 4` bytes)
+    /// when [`Ktx2Format::supports_cpu_decode`] is `true` (`Rgba8*`, `Bc1*`, `Bc3*`, `Bc5RgUnorm`).
+    ///
+    /// Returns `None` if `level` is out of bounds or the format (`Bc7*`, `Etc2*`,
+    /// `Astc4x4*`) requires native GPU block decompression.
     #[must_use]
     pub fn decode_level_rgba8(&self, level: usize) -> Option<Vec<u8>> {
         let mip = self.levels.get(level)?;
         let (w, h) = (mip.width, mip.height);
         let src = mip.bytes();
         match self.format {
-            Ktx2Format::Rgba8Unorm => Some(src.to_vec()),
-            Ktx2Format::Bc1RgbaUnorm => Some(decode_bc1(w, h, src)),
-            Ktx2Format::Bc3RgbaUnorm => Some(decode_bc3(w, h, src)),
+            Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Some(src.to_vec()),
+            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb => Some(decode_bc1(w, h, src)),
+            Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb => Some(decode_bc3(w, h, src)),
             Ktx2Format::Bc5RgUnorm => Some(decode_bc5(w, h, src)),
-            // For BC7 / ETC2 / ASTC 4x4 on software-fallback adapters without
-            // hardware block support, decode constant/endpoint block averages cleanly.
             Ktx2Format::Bc7RgbaUnorm
+            | Ktx2Format::Bc7RgbaSrgb
             | Ktx2Format::Etc2Rgba8Unorm
-            | Ktx2Format::Astc4x4RgbaUnorm => Some(decode_generic_block_fallback(w, h, src)),
+            | Ktx2Format::Etc2Rgba8Srgb
+            | Ktx2Format::Astc4x4RgbaUnorm
+            | Ktx2Format::Astc4x4RgbaSrgb => None,
         }
     }
 }
@@ -693,31 +768,49 @@ fn decode_bc5(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-fn decode_generic_block_fallback(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
-    let blocks_x = width.div_ceil(4);
-    let blocks_y = height.div_ceil(4);
-    let mut out = vec![0u8; (width * height * 4) as usize];
-    for by in 0..blocks_y {
-        for bx in 0..blocks_x {
-            let off = ((by * blocks_x + bx) * 16) as usize;
-            let rgba = [blocks[off], blocks[off + 1], blocks[off + 2], 255];
-            for py in 0..4 {
-                let dy = by * 4 + py;
-                if dy >= height {
-                    continue;
-                }
-                for px in 0..4 {
-                    let dx = bx * 4 + px;
-                    if dx >= width {
-                        continue;
-                    }
-                    let dst = ((dy * width + dx) * 4) as usize;
-                    out[dst..dst + 4].copy_from_slice(&rgba);
-                }
+fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
+    struct BoundedVecWriter<'a> {
+        out: &'a mut Vec<u8>,
+        limit: usize,
+    }
+    impl std::io::Write for BoundedVecWriter<'_> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.out.len().saturating_add(buf.len()) > self.limit {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "zlib stream exceeds declared uncompressed byte length",
+                ));
             }
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
         }
     }
-    out
+
+    let mut out = Vec::with_capacity(expected.min(65_536));
+    let mut decoder = yazi::Decoder::new();
+    decoder.set_format(yazi::Format::Zlib);
+    let checksum = {
+        let mut writer = BoundedVecWriter {
+            out: &mut out,
+            limit: expected,
+        };
+        let mut stream = decoder.stream(&mut writer);
+        stream.write(compressed).ok()?;
+        let (_, checksum) = stream.finish().ok()?;
+        checksum
+    };
+    if out.len() != expected {
+        return None;
+    }
+    if let Some(expected_adler) = checksum
+        && yazi::Adler32::from_buf(&out).finish() != expected_adler
+    {
+        return None;
+    }
+    Some(out)
 }
 
 fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, Ktx2Error> {

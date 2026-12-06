@@ -500,7 +500,15 @@ fn account(
     }
     if let Some(extent) = command.damage_extent() {
         accumulate_damage(damage, extent);
-        if matches!(command.op, DrawOp::Texture { .. }) {
+        let has_volatile_tex = match command.op {
+            DrawOp::Texture { .. } => true,
+            DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+                payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
+                payload::SpatialPlacement::Spatial2d(group) => group.has_texture(),
+            },
+            _ => false,
+        };
+        if has_volatile_tex {
             accumulate_damage(volatile, extent);
         }
     }

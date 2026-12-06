@@ -1069,7 +1069,7 @@ impl Path {
             vec![(start * total, total), (0.0, end * total)]
         };
 
-        let segments: Vec<_> = self
+        let segments: Vec<(Segment, LocalSegment, f64)> = self
             .segments()
             .into_iter()
             .map(|segment| {
@@ -1454,7 +1454,7 @@ struct PathRepr {
 impl From<Path> for PathRepr {
     fn from(path: Path) -> Self {
         Self {
-            commands: path.commands().collect(),
+            commands: path.commands().collect::<Vec<PathCommand>>(),
             fill_type: path.fill_type,
             hint: path.hint,
             offset: path.offset,

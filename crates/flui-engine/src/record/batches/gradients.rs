@@ -955,23 +955,90 @@ impl DrawBatcher {
         geometry: ShaderGeometry<'_>,
         payload: crate::record::command_ir::CustomShaderPayload,
     ) -> bool {
+        if !bounds.left().is_finite()
+            || !bounds.top().is_finite()
+            || !bounds.width().is_finite()
+            || !bounds.height().is_finite()
+        {
+            segment
+                .budget
+                .record_error(crate::record::command_ir::RecordError::Geometry(
+                    crate::error::GeometryError::NonFinite {
+                        context: "custom shader bounds",
+                    },
+                ));
+            return true;
+        }
         if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
             return true;
         }
-        let corner_radii = match geometry {
-            ShaderGeometry::RoundedBox(radii) => radii,
-            ShaderGeometry::Mesh { .. } => [0.0; 4],
-        };
         let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
         let mapped = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
-        let mut clip_table = crate::record::clip_table::ClipTable::default();
-        let clip_id = clip_table.intern(state.active_clip()).unwrap_or(0);
+        for coefficient in [
+            matrix.x_axis.x,
+            matrix.x_axis.y,
+            matrix.y_axis.x,
+            matrix.y_axis.y,
+            mapped.x,
+            mapped.y,
+            bounds.left(),
+            bounds.top(),
+            bounds.width(),
+            bounds.height(),
+        ] {
+            let packed = coefficient as f32;
+            if !packed.is_finite() || (coefficient != 0.0 && packed == 0.0) {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "custom shader affine coefficient",
+                        },
+                    ));
+                return true;
+            }
+        }
+        let (corner_radii, mesh) = match geometry {
+            ShaderGeometry::RoundedBox(radii) => (radii, None),
+            ShaderGeometry::Mesh { positions, indices } => {
+                if indices.is_empty() {
+                    return true;
+                }
+                let mesh_bytes = positions
+                    .len()
+                    .saturating_mul(std::mem::size_of::<[f32; 2]>())
+                    .saturating_add(indices.len().saturating_mul(std::mem::size_of::<u32>()));
+                let mesh_elements = positions.len().saturating_add(indices.len());
+                if !segment.budget.charge(mesh_bytes, mesh_elements) {
+                    return true;
+                }
+                let (left, top) = (bounds.left(), bounds.top());
+                let (width, height) = (bounds.width(), bounds.height());
+                let unit_positions: Vec<[f32; 2]> = positions
+                    .iter()
+                    .map(|&[x, y]| {
+                        [
+                            ((f64::from(x) - left) / width) as f32,
+                            ((f64::from(y) - top) / height) as f32,
+                        ]
+                    })
+                    .collect();
+                ([0.0; 4], Some((unit_positions, indices.to_vec())))
+            }
+        };
+        let attachment_to_root = segment.attachment_to_root;
+        let clip = state.clip_chain();
 
         Self::finish_current_segment(segment, draw_order);
         draw_order.push(crate::record::command_ir::DrawItem::CustomShader(Box::new(
             crate::record::command_ir::CustomShaderOp {
                 payload,
-                bounds: [0.0, 0.0, bounds.width() as f32, bounds.height() as f32],
+                bounds: [
+                    bounds.left() as f32,
+                    bounds.top() as f32,
+                    bounds.width() as f32,
+                    bounds.height() as f32,
+                ],
                 corner_radii,
                 transform: [
                     matrix.x_axis.x as f32,
@@ -983,8 +1050,9 @@ impl DrawBatcher {
                 opacity: paint.color.alpha_f32(),
                 blend: paint.blend_mode,
                 scissor: state.current_scissor(),
-                clip_table,
-                clip_id,
+                clip,
+                attachment_to_root,
+                mesh,
             },
         )));
         true

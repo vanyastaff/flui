@@ -16,6 +16,7 @@ struct Lut1dUniforms {
     preserve_alpha: u32,
     _pad: [u32; 3],
 }
+const _: () = assert!(std::mem::size_of::<Lut1dUniforms>() == 16);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -23,6 +24,7 @@ struct Lut3dUniforms {
     dimension: f32,
     _pad: [f32; 3],
 }
+const _: () = assert!(std::mem::size_of::<Lut3dUniforms>() == 16);
 
 /// Cached GPU texture and view for an uploaded [`ColorLut`].
 pub(crate) struct CachedLutGpu {
@@ -30,6 +32,7 @@ pub(crate) struct CachedLutGpu {
     pub(crate) view: wgpu::TextureView,
     pub(crate) is_3d: bool,
     pub(crate) dimension: u8,
+    pub(crate) last_used_frame: u64,
 }
 
 /// Pre-compiled AOT pipelines for 1D and 3D LUT color grading.
@@ -161,6 +164,7 @@ pub(crate) fn upload_lut(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     lut: &ColorLut,
+    frame: u64,
 ) -> CachedLutGpu {
     match lut.kind() {
         ColorLutKind::Lut1d(bytes) => {
@@ -200,6 +204,7 @@ pub(crate) fn upload_lut(
                 view,
                 is_3d: false,
                 dimension: 0,
+                last_used_frame: frame,
             }
         }
         ColorLutKind::Lut3d { dimension, texels } => {
@@ -207,15 +212,6 @@ pub(crate) fn upload_lut(
             let row_bytes = dim * 4;
             let padded_row_bytes = row_bytes.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
                 * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-            let mut staging = vec![0_u8; (padded_row_bytes * dim * dim) as usize];
-            for z in 0..dim {
-                for y in 0..dim {
-                    let src_off = ((z * dim + y) * row_bytes) as usize;
-                    let dst_off = ((z * dim + y) * padded_row_bytes) as usize;
-                    staging[dst_off..dst_off + row_bytes as usize]
-                        .copy_from_slice(&texels[src_off..src_off + row_bytes as usize]);
-                }
-            }
             let size = wgpu::Extent3d {
                 width: dim,
                 height: dim,
@@ -231,21 +227,48 @@ pub(crate) fn upload_lut(
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &staging,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row_bytes),
-                    rows_per_image: Some(dim),
-                },
-                size,
-            );
+            if padded_row_bytes == row_bytes {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    texels.as_ref(),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes),
+                        rows_per_image: Some(dim),
+                    },
+                    size,
+                );
+            } else {
+                let mut staging = vec![0_u8; (padded_row_bytes * dim * dim) as usize];
+                for z in 0..dim {
+                    for y in 0..dim {
+                        let src_off = ((z * dim + y) * row_bytes) as usize;
+                        let dst_off = ((z * dim + y) * padded_row_bytes) as usize;
+                        staging[dst_off..dst_off + row_bytes as usize]
+                            .copy_from_slice(&texels[src_off..src_off + row_bytes as usize]);
+                    }
+                }
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &staging,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(padded_row_bytes),
+                        rows_per_image: Some(dim),
+                    },
+                    size,
+                );
+            }
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
                 dimension: Some(wgpu::TextureViewDimension::D3),
                 ..Default::default()
@@ -255,6 +278,7 @@ pub(crate) fn upload_lut(
                 view,
                 is_3d: true,
                 dimension: *dimension,
+                last_used_frame: frame,
             }
         }
     }
@@ -279,26 +303,22 @@ pub(crate) fn apply_lut(
         .layer_texture_pool_mut()
         .acquire(fb_dim.0, fb_dim.1, surface_format);
 
-    let (is_3d, dim) = {
-        let cached = resources.get_or_upload_lut(device, queue, lut);
-        (cached.is_3d, cached.dimension)
-    };
+    let (cached_lut, uniform_pool, profiler) = resources.lut_and_pools_mut(device, queue, lut);
 
-    let uniform_slice = if is_3d {
+    let uniform_slice = if cached_lut.is_3d {
         let u = Lut3dUniforms {
-            dimension: f32::from(dim),
+            dimension: f32::from(cached_lut.dimension),
             _pad: [0.0; 3],
         };
-        resources.uniform_pool_mut().alloc(cast_slice(&[u]))
+        uniform_pool.alloc(cast_slice(&[u]))
     } else {
         let u = Lut1dUniforms {
             preserve_alpha: 0,
             _pad: [0; 3],
         };
-        resources.uniform_pool_mut().alloc(cast_slice(&[u]))
+        uniform_pool.alloc(cast_slice(&[u]))
     };
 
-    let cached_lut = resources.get_or_upload_lut(device, queue, lut);
     let (layout, render_pipeline, label) = if cached_lut.is_3d {
         (
             &pipeline.layout_3d,
@@ -336,6 +356,7 @@ pub(crate) fn apply_lut(
         ],
     });
 
+    let ts = profiler.pass_writes(label);
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -348,7 +369,7 @@ pub(crate) fn apply_lut(
             },
         })],
         depth_stencil_attachment: None,
-        timestamp_writes: None,
+        timestamp_writes: ts,
         occlusion_query_set: None,
         multiview_mask: None,
     });

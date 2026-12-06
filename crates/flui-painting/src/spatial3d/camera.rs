@@ -147,17 +147,26 @@ impl Camera3d {
         }
     }
 
-    /// Creates a UI-centric perspective camera positioned at `(cx, cy, distance)`
-    /// whose `z = 0` plane aligns 1:1 with logical `(width, height)` pixels!
+    /// Creates a UI-centric perspective camera positioned at `(0, 0, distance)`
+    /// whose `z = 0` plane matches `viewport_height` in logical pixels
+    /// (`fov_y = 2 * atan((viewport_height * 0.5) / distance)`).
     ///
-    /// Note that UI screen coordinates have `+Y` pointing downward while 3D world
-    /// has `+Y` pointing upward; `ui_perspective` flips `up` or maps `(0..w, 0..h)`
-    /// centered at `(0, 0, 0)` when cards live in centered UI space, or matches
-    /// pixel units at `z = 0` (`fov_y = 2 * atan((height * 0.5) / distance)`).
+    /// World coordinates stay right-handed (`+X` right, `+Y` up, `+Z` toward the
+    /// viewer); [`ProjectedCard2d`](super::scene::ProjectedCard2d) maps top-down
+    /// `(0..width, 0..height)` card coordinates onto centered `XY` geometry around
+    /// `(0, 0, 0)`.
     #[must_use]
     pub fn ui_perspective(viewport_height: f64, distance: f64) -> Self {
-        let dist = distance.abs().max(1.0);
-        let h = viewport_height.abs().max(1.0);
+        let dist = if distance.is_finite() {
+            distance.abs().clamp(1.0, 1e6)
+        } else {
+            600.0
+        };
+        let h = if viewport_height.is_finite() {
+            viewport_height.abs().clamp(1.0, 1e6)
+        } else {
+            600.0
+        };
         let fov_y = 2.0 * (0.5 * h / dist).atan();
         Self {
             eye: [0.0, 0.0, dist],
@@ -171,16 +180,16 @@ impl Camera3d {
         }
     }
 
-    /// Overrides the `up` vector of this camera.
+    /// Sets the `up` vector of this camera.
     #[must_use]
-    pub const fn with_up(mut self, up: [f64; 3]) -> Self {
+    pub const fn up(mut self, up: [f64; 3]) -> Self {
         self.up = up;
         self
     }
 
-    /// Overrides the near and far clip planes while keeping the lens kind.
+    /// Sets the near and far clip planes while keeping the lens kind.
     #[must_use]
-    pub const fn with_clip_planes(mut self, z_near: f64, z_far: f64) -> Self {
+    pub const fn clip_planes(mut self, z_near: f64, z_far: f64) -> Self {
         self.projection = match self.projection {
             Projection3d::Perspective { fov_y_radians, .. } => Projection3d::Perspective {
                 fov_y_radians,
@@ -199,16 +208,31 @@ impl Camera3d {
     /// Whether eye, target, up, and projection are finite and non-collinear.
     #[must_use]
     pub fn is_finite(&self) -> bool {
-        self.eye.iter().all(|v| v.is_finite())
-            && self.target.iter().all(|v| v.is_finite())
-            && self.up.iter().all(|v| v.is_finite())
-            && self.projection.is_valid()
-            && {
-                let dx = self.target[0] - self.eye[0];
-                let dy = self.target[1] - self.eye[1];
-                let dz = self.target[2] - self.eye[2];
-                (dx * dx + dy * dy + dz * dz) > 1e-12
-            }
+        if !self.eye.iter().all(|v| v.is_finite() && v.abs() <= 1e18)
+            || !self.target.iter().all(|v| v.is_finite() && v.abs() <= 1e18)
+            || !self.up.iter().all(|v| v.is_finite() && v.abs() <= 1e18)
+            || !self.projection.is_valid()
+        {
+            return false;
+        }
+        let fx = self.target[0] - self.eye[0];
+        let fy = self.target[1] - self.eye[1];
+        let fz = self.target[2] - self.eye[2];
+        let flen = (fx * fx + fy * fy + fz * fz).sqrt();
+        if !flen.is_finite() || flen <= 1e-6 {
+            return false;
+        }
+        let (nx, ny, nz) = (fx / flen, fy / flen, fz / flen);
+        let ulen =
+            (self.up[0] * self.up[0] + self.up[1] * self.up[1] + self.up[2] * self.up[2]).sqrt();
+        if !ulen.is_finite() || ulen <= 1e-6 {
+            return false;
+        }
+        let (ux, uy, uz) = (self.up[0] / ulen, self.up[1] / ulen, self.up[2] / ulen);
+        let cx = ny * uz - nz * uy;
+        let cy = nz * ux - nx * uz;
+        let cz = nx * uy - ny * ux;
+        (cx * cx + cy * cy + cz * cz) > 1e-8
     }
 
     /// World-to-view [`Matrix4`].

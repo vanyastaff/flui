@@ -804,6 +804,7 @@ impl GpuReplay {
                     "SSAA path advanced blend reached a view_only target; \
                      falling back to SrcOver (caller must pass sampleable target)"
                 );
+                self.prepare_viewport_binding(device, pipelines, resources)?;
                 let instance = crate::record::instancing::TextureInstance::new(
                     composite_bounds,
                     flui_painting::styling::Color::WHITE,

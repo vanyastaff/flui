@@ -137,12 +137,11 @@ pub(crate) struct PipelineSet {
     /// chroma `C` uniformly across the already-premultiplied texel.
     ///
     /// **Selection invariant:** `flush_texture_batch_with_blend` picks this pipeline
-    /// when `premultiplied == true`; the straight pipeline otherwise. Do not
-    /// change this selection logic — it is a round-5c color-correctness fix.
+    /// when `premultiplied == true`; the straight pipeline otherwise.
     pub(crate) instanced_texture_premul: wgpu::RenderPipeline,
 
     /// Instanced glyph — straight `ALPHA_BLENDING`, sampling the glyph atlas'
-    /// two pages through [`Self::glyph_atlas_bind_group_layout`].
+    /// mask, colour, and MSDF pages through [`Self::glyph_atlas_bind_group_layout`].
     pub(crate) instanced_glyph: wgpu::RenderPipeline,
     /// Instanced glyph fast-path (unclipped runs; skips per-fragment clip SDF).
     pub(crate) instanced_glyph_unclipped: wgpu::RenderPipeline,
@@ -801,8 +800,11 @@ impl PipelineSet {
         let can_scene3d = device.limits().max_bind_groups >= 2
             && device.limits().max_sampled_textures_per_shader_stage >= 4
             && device.limits().max_color_attachments >= 2;
-        let scene3d =
-            can_scene3d.then(|| crate::scene3d::Scene3dPipelines::new(gpu, surface_format));
+        let scene3d = if can_scene3d {
+            crate::scene3d::Scene3dPipelines::try_new(gpu, surface_format)
+        } else {
+            None
+        };
 
         Self {
             shape_cache,
@@ -924,9 +926,9 @@ impl PipelineSet {
     /// modes, returns the pipeline inserted by
     /// [`Self::ensure_texture_composite`].
     ///
-    /// # Panics (debug)
+    /// # Panics
     ///
-    /// Debug-panics if `mode` is not `SrcOver` and the cache entry is missing.
+    /// Panics if `mode` is not `SrcOver` and the cache entry is missing.
     /// Call `ensure_texture_composite` before calling this method.
     pub(crate) fn texture_composite_for(&self, mode: BlendMode) -> &wgpu::RenderPipeline {
         if mode == BlendMode::SrcOver {
@@ -934,7 +936,7 @@ impl PipelineSet {
         }
         self.texture_composite_cache.get(&mode).unwrap_or_else(|| {
             panic!(
-                "texture_composite_for: no cached pipeline for {mode:?}; \
+                "BUG: texture_composite_for: no cached pipeline for {mode:?}; \
                  call ensure_texture_composite first"
             )
         })
@@ -1045,6 +1047,14 @@ impl PipelineLibrary {
     #[cfg(test)]
     pub(crate) fn sets_built(&self) -> usize {
         self.sets.len()
+    }
+
+    pub(crate) fn reclaim_custom_shaders(&mut self) {
+        for (_, set) in &mut self.sets {
+            if let Some(custom) = set.custom_shaders.as_mut() {
+                custom.reclaim();
+            }
+        }
     }
 }
 

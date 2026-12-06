@@ -94,6 +94,7 @@ fn vs_main(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let uv_fwidth = fwidth(in.uv);
+    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     var color: vec4<f32>;
     if (in.page == 0u) {
         let coverage = textureSampleLevel(mask_page, atlas_sampler, in.uv, 0.0).r;
@@ -115,7 +116,6 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         color = vec4<f32>(in.color.rgb, in.color.a * texel.a);
     }
 
-    let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);
     color.a = color.a * clip_alpha;
 
     return color;

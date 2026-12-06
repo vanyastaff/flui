@@ -2,7 +2,6 @@
 //! `ReverseDifference`, `Xor`) over `Path`s via planar segment arrangement and
 //! exact `kurbo` curve winding classification.
 
-use flui_foundation::geometry::Point;
 use kurbo::PathEl;
 
 use super::{Path, PathFillType};
@@ -40,9 +39,11 @@ impl PathOp {
     }
 }
 
-const FLATTEN_TOLERANCE: f64 = 0.05;
+const FLATTEN_TOLERANCE: f64 = 0.025;
 const SNAP_EPS: f64 = 1e-6;
 const PARAM_EPS: f64 = 1e-9;
+const MAX_OP_COORD: f64 = 1e9;
+const MAX_OP_SEGMENTS: usize = 8_192;
 
 #[derive(Clone, Copy, Debug)]
 struct RawSeg {
@@ -50,42 +51,90 @@ struct RawSeg {
     p1: [f64; 2],
 }
 
-fn flatten_closed_segments(path: &Path, out: &mut Vec<RawSeg>) {
+fn flatten_closed_segments(path: &Path, out: &mut Vec<RawSeg>) -> bool {
+    let bounds = path.compute_bounds();
+    if [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+        .into_iter()
+        .any(|v| !v.is_finite() || v.abs() > MAX_OP_COORD)
+    {
+        return false;
+    }
     let mut start = [0.0_f64; 2];
     let mut pen = [0.0_f64; 2];
     let mut open = false;
+    let mut exceeded = false;
 
     kurbo::flatten(
         path.geometry().elements().iter().copied(),
         FLATTEN_TOLERANCE,
-        |el| match el {
-            PathEl::MoveTo(p) => {
-                if open && hypot2(pen, start) > SNAP_EPS {
-                    out.push(RawSeg { p0: pen, p1: start });
-                }
-                start = [p.x, p.y];
-                pen = start;
-                open = true;
+        |el| {
+            if exceeded {
+                return;
             }
-            PathEl::LineTo(p) => {
-                let next = [p.x, p.y];
-                if hypot2(pen, next) > SNAP_EPS {
-                    out.push(RawSeg { p0: pen, p1: next });
-                    pen = next;
+            match el {
+                PathEl::MoveTo(p) => {
+                    if open && hypot2(pen, start) > SNAP_EPS {
+                        if out.len() >= MAX_OP_SEGMENTS {
+                            exceeded = true;
+                            return;
+                        }
+                        out.push(RawSeg { p0: pen, p1: start });
+                    }
+                    start = [p.x, p.y];
+                    pen = start;
+                    open = true;
                 }
-            }
-            PathEl::ClosePath => {
-                if open && hypot2(pen, start) > SNAP_EPS {
-                    out.push(RawSeg { p0: pen, p1: start });
+                PathEl::LineTo(p) => {
+                    let next = [p.x, p.y];
+                    if hypot2(pen, next) > SNAP_EPS {
+                        if out.len() >= MAX_OP_SEGMENTS {
+                            exceeded = true;
+                            return;
+                        }
+                        out.push(RawSeg { p0: pen, p1: next });
+                        pen = next;
+                    }
                 }
-                pen = start;
-                open = false;
+                PathEl::ClosePath => {
+                    if open && hypot2(pen, start) > SNAP_EPS {
+                        if out.len() >= MAX_OP_SEGMENTS {
+                            exceeded = true;
+                            return;
+                        }
+                        out.push(RawSeg { p0: pen, p1: start });
+                    }
+                    pen = start;
+                    open = false;
+                }
+                PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
             }
-            PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
         },
     );
-    if open && hypot2(pen, start) > SNAP_EPS {
+    if !exceeded && open && hypot2(pen, start) > SNAP_EPS {
+        if out.len() >= MAX_OP_SEGMENTS {
+            return false;
+        }
         out.push(RawSeg { p0: pen, p1: start });
+    }
+    !exceeded
+}
+
+fn flattened_contains(segs: &[RawSeg], fill_type: PathFillType, pt: [f64; 2]) -> bool {
+    let mut winding = 0i32;
+    for seg in segs {
+        let (x0, y0) = (seg.p0[0], seg.p0[1]);
+        let (x1, y1) = (seg.p1[0], seg.p1[1]);
+        if y0 <= pt[1] {
+            if y1 > pt[1] && cross2(x1 - x0, y1 - y0, pt[0] - x0, pt[1] - y0) > 0.0 {
+                winding += 1;
+            }
+        } else if y1 <= pt[1] && cross2(x1 - x0, y1 - y0, pt[0] - x0, pt[1] - y0) < 0.0 {
+            winding -= 1;
+        }
+    }
+    match fill_type {
+        PathFillType::NonZero => winding != 0,
+        PathFillType::EvenOdd => winding.rem_euclid(2) != 0,
     }
 }
 
@@ -163,9 +212,18 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         return None;
     }
 
-    let mut raw = Vec::new();
-    flatten_closed_segments(lhs, &mut raw);
-    flatten_closed_segments(rhs, &mut raw);
+    let mut lhs_segs = Vec::new();
+    let mut rhs_segs = Vec::new();
+    if !flatten_closed_segments(lhs, &mut lhs_segs) || !flatten_closed_segments(rhs, &mut rhs_segs)
+    {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(lhs_segs.len() + rhs_segs.len());
+    raw.extend_from_slice(&lhs_segs);
+    raw.extend_from_slice(&rhs_segs);
+    if raw.len() > MAX_OP_SEGMENTS {
+        return None;
+    }
 
     if raw.is_empty() {
         return Some(Path::with_fill_type(PathFillType::NonZero));
@@ -309,11 +367,17 @@ pub(super) fn compute_path_op(lhs: &Path, rhs: &Path, op: PathOp) -> Option<Path
         let eps = (0.4 * min_dist).min(0.25 * len).max(1e-7);
         let nx = -dy / len;
         let ny = dx / len;
-        let p_left = Point::new(mid[0] + eps * nx, mid[1] + eps * ny);
-        let p_right = Point::new(mid[0] - eps * nx, mid[1] - eps * ny);
+        let p_left = [mid[0] + eps * nx, mid[1] + eps * ny];
+        let p_right = [mid[0] - eps * nx, mid[1] - eps * ny];
 
-        let left_in = op.eval(lhs.contains(p_left), rhs.contains(p_left));
-        let right_in = op.eval(lhs.contains(p_right), rhs.contains(p_right));
+        let left_in = op.eval(
+            flattened_contains(&lhs_segs, lhs.fill_type(), p_left),
+            flattened_contains(&rhs_segs, rhs.fill_type(), p_left),
+        );
+        let right_in = op.eval(
+            flattened_contains(&lhs_segs, lhs.fill_type(), p_right),
+            flattened_contains(&rhs_segs, rhs.fill_type(), p_right),
+        );
 
         if left_in && !right_in {
             kept_half_edges.push((u, v, dy.atan2(dx)));
