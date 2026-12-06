@@ -28,23 +28,24 @@ struct VertexInput {
 
 // Instance input
 struct InstanceInput {
-    @location(2) bounds: vec4<f32>,        // Shadow bounds (expanded by blur)
-    @location(3) rect_pos: vec2<f32>,      // Actual rect position
-    @location(4) rect_size: vec2<f32>,     // Actual rect size
-    @location(5) corner_radius: f32,       // Corner radius
-    @location(6) shadow_offset: vec2<f32>, // Shadow offset (x, y)
-    @location(7) blur_sigma: f32,          // Blur amount (standard deviation)
-    @location(8) shadow_color: vec4<f32>,  // Shadow color (usually black with alpha)
+    @location(2) bounds: vec4<f32>,           // Quad bounds in device pixels
+    @location(3) rect_pos: vec2<f32>,         // Outer rect position
+    @location(4) rect_size: vec2<f32>,        // Outer rect size
+    @location(5) corner_and_inner: vec4<f32>, // [outer_radius, inner_w, inner_h, inner_radius]
+    @location(6) shadow_offset: vec2<f32>,    // Shadow offset (x, y)
+    @location(7) blur_and_mode: vec2<f32>,    // [blur_sigma, inset_mode]
+    @location(8) shadow_color: vec4<f32>,     // Shadow color (linear RGBA)
 }
 
 // Vertex output
 struct VertexOutput {
     @builtin(position) clip_position: vec4<f32>,
-    @location(0) shadow_p: vec2<f32>,
+    @location(0) outer_p: vec2<f32>,
     @location(1) @interpolate(flat) rect_size: vec2<f32>,
-    @location(2) @interpolate(flat) corner_radius: f32,
-    @location(3) @interpolate(flat) blur_sigma: f32,
+    @location(2) @interpolate(flat) corner_and_inner: vec4<f32>,
+    @location(3) @interpolate(flat) blur_and_mode: vec2<f32>,
     @location(4) @interpolate(flat) shadow_color: vec4<f32>,
+    @location(5) @interpolate(flat) shadow_offset: vec2<f32>,
 }
 
 // Uniforms
@@ -136,14 +137,15 @@ fn vs_main(
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
-    let shadow_center = instance.rect_pos + instance.rect_size * 0.5 + instance.shadow_offset;
+    let outer_center = instance.rect_pos + instance.rect_size * 0.5;
 
     out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
-    out.shadow_p = world_pos - shadow_center;
+    out.outer_p = world_pos - outer_center;
     out.rect_size = instance.rect_size;
-    out.corner_radius = instance.corner_radius;
-    out.blur_sigma = instance.blur_sigma;
+    out.corner_and_inner = instance.corner_and_inner;
+    out.blur_and_mode = instance.blur_and_mode;
     out.shadow_color = instance.shadow_color;
+    out.shadow_offset = instance.shadow_offset;
 
     return out;
 }
@@ -154,13 +156,34 @@ fn vs_main(
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Compute shadow intensity
-    let shadow_alpha = roundedRectShadow(
-        in.shadow_p,
-        in.rect_size,
-        in.corner_radius,
-        in.blur_sigma
-    );
+    let outer_radius = in.corner_and_inner.x;
+    let blur_sigma = in.blur_and_mode.x;
+    var shadow_alpha: f32;
+
+    if (in.blur_and_mode.y > 0.5) {
+        let outer_dist = shadowRoundedBoxDistance(in.outer_p, in.rect_size * 0.5, outer_radius);
+        let inner_size = in.corner_and_inner.yz;
+        let inner_radius = in.corner_and_inner.w;
+        let hole_p = in.outer_p - in.shadow_offset;
+        if (inner_size.x <= 0.0 || inner_size.y <= 0.0) {
+            shadow_alpha = clamp(0.5 - outer_dist, 0.0, 1.0);
+        } else if (blur_sigma <= 1e-5) {
+            let hole_dist = shadowRoundedBoxDistance(hole_p, inner_size * 0.5, inner_radius);
+            let csg_dist = max(outer_dist, -hole_dist);
+            shadow_alpha = clamp(0.5 - csg_dist, 0.0, 1.0);
+        } else {
+            let outer_cov = clamp(0.5 - outer_dist, 0.0, 1.0);
+            let inner_lit = roundedRectShadow(hole_p, inner_size, inner_radius, blur_sigma);
+            shadow_alpha = outer_cov * (1.0 - inner_lit);
+        }
+    } else {
+        shadow_alpha = roundedRectShadow(
+            in.outer_p - in.shadow_offset,
+            in.rect_size,
+            outer_radius,
+            blur_sigma,
+        );
+    }
 
     // Return shadow color with computed alpha
     return vec4<f32>(in.shadow_color.rgb, in.shadow_color.a * shadow_alpha * finalClipCoverage(in.clip_position.xy));

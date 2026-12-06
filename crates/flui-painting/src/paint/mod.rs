@@ -20,8 +20,8 @@ pub use canvas::{
 };
 pub use clipping::{Clip, ClipOp};
 pub use effects::{
-    ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, ImageFilter, ImageSampling,
-    ImageTransform, InvalidColorLut, InvalidImageTransform,
+    ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
+    ImageSampling, ImageTransform, InvalidColorLut, InvalidImageTransform,
 };
 pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
 #[cfg(feature = "decode")]

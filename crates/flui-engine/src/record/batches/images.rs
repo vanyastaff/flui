@@ -318,24 +318,131 @@ impl DrawBatcher {
                 return;
             }
         };
-        if repeat == ImageRepeat::NoRepeat && !mode.is_advanced() {
-            let Some(quad) = ImageQuad::try_new(matrix, dst) else {
+        if !mode.is_advanced() {
+            if repeat == ImageRepeat::NoRepeat {
+                let Some(quad) = ImageQuad::try_new(matrix, dst) else {
+                    return;
+                };
+                let Some(uv) = source_uv(src, image, atlas) else {
+                    return;
+                };
+                // A single admitted quad has no unpublished prefix. Keep compatible
+                // consecutive images in the current segment's texture batch.
+                let clip_id = Self::intern_state_clip(segment, order, state);
+                append_image(
+                    segment,
+                    key,
+                    quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                    state,
+                    mode,
+                    filter,
+                );
+                return;
+            }
+
+            let fitted = tile.unwrap_or_else(|| {
+                Rect::from_xywh(dst.left(), dst.top(), src.width(), src.height())
+            });
+            if !valid_rect(fitted) {
+                return;
+            }
+            let Some(columns) = TileAxis::try_new(
+                dst.left(),
+                dst.right(),
+                fitted.left(),
+                fitted.width(),
+                repeat != ImageRepeat::RepeatY,
+            ) else {
                 return;
             };
-            let Some(uv) = source_uv(src, image, atlas) else {
+            let Some(rows) = TileAxis::try_new(
+                dst.top(),
+                dst.bottom(),
+                fitted.top(),
+                fitted.height(),
+                repeat != ImageRepeat::RepeatX,
+            ) else {
                 return;
             };
-            // A single admitted quad has no unpublished prefix. Keep compatible
-            // consecutive images in the current segment's texture batch.
+
             let clip_id = Self::intern_state_clip(segment, order, state);
-            append_image(
-                segment,
-                key,
-                quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
-                state,
-                mode,
-                filter,
-            );
+            let saved_images_len = segment.cached_images.len();
+            let saved_runs_len = segment.runs.len();
+            let saved_last_cached_end = match segment.runs.last() {
+                Some(crate::record::command_ir::RecordedRun {
+                    kind: DrawRun::CachedImage(range),
+                    ..
+                }) => Some(range.end),
+                _ => None,
+            };
+            let rollback = |seg: &mut DrawSegment| {
+                seg.cached_images.truncate(saved_images_len);
+                seg.runs.truncate(saved_runs_len);
+                if let (
+                    Some(end),
+                    Some(crate::record::command_ir::RecordedRun {
+                        kind: DrawRun::CachedImage(range),
+                        ..
+                    }),
+                ) = (saved_last_cached_end, seg.runs.last_mut())
+                {
+                    range.end = end;
+                }
+            };
+
+            for row in rows {
+                let Ok((top, bottom)) = row else {
+                    rollback(segment);
+                    return;
+                };
+                for column in columns.clone() {
+                    let Ok((left, right)) = column else {
+                        rollback(segment);
+                        return;
+                    };
+                    let clipped = Rect::from_ltrb(
+                        left.max(dst.left()),
+                        top.max(dst.top()),
+                        right.min(dst.right()),
+                        bottom.min(dst.bottom()),
+                    );
+                    if !valid_rect(clipped) {
+                        continue;
+                    }
+                    let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
+                        rollback(segment);
+                        return;
+                    };
+                    let map_x = |value: f64| {
+                        (src.left() + (value - left) / fitted.width() * src.width())
+                            .clamp(src.left(), src.right())
+                    };
+                    let map_y = |value: f64| {
+                        (src.top() + (value - top) / fitted.height() * src.height())
+                            .clamp(src.top(), src.bottom())
+                    };
+                    let tile_src = Rect::from_ltrb(
+                        map_x(clipped.left()),
+                        map_y(clipped.top()),
+                        map_x(clipped.right()),
+                        map_y(clipped.bottom()),
+                    );
+                    let Some(uv) = source_uv(tile_src, image, atlas) else {
+                        rollback(segment);
+                        return;
+                    };
+                    if !append_image(
+                        segment,
+                        key.clone(),
+                        quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                        state,
+                        mode,
+                        filter,
+                    ) {
+                        return;
+                    }
+                }
+            }
             return;
         }
         let mut content = segment.empty_sibling();

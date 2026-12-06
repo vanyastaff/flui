@@ -102,6 +102,25 @@ fn sdRoundedBoxNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
     return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
 }
 
+/// Outward unit normal of `sdRoundedSuperellipse` at `p`, in local space.
+///
+/// On the `n = 4` corner curve `ax^4 + ay^4 = 1`, the gradient direction is
+/// `(ax^3, ay^3)`, normalised via `outer / max(outer.x, outer.y)` first so
+/// cubing never underflows or overflows in `f32`.
+fn sdRoundedSuperellipseNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+    let outer = max(q, vec2<f32>(0.0));
+    let u = outer / max(max(outer.x, outer.y), 1e-20);
+    let u3 = u * u * u;
+    let grad = select(outer, u3, r3 > 0.0);
+    let corner = grad / max(length(grad), 1e-20);
+    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    let unsigned = select(side, corner, max(q.x, q.y) > 0.0);
+    return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+}
+
 /// Convert an SDF distance to coverage with ~1 device pixel of antialiasing.
 ///
 /// `p` is the local point `dist` was measured at and `normal` the field's
@@ -203,10 +222,12 @@ fn clipAlpha(
     // rule matches the SDF's own sign convention — a fragment exactly on
     // the boundary is inside. `Clip::AntiAlias` feathers the boundary.
     let hard_alpha = select(0.0, 1.0, clip_dist <= 0.0);
-    // The superellipse takes the rounded box's normal: the two corner curves
-    // differ by a few degrees, which moves the band's width only under an
-    // anisotropic transform and only by the cosine of that angle.
-    let soft_alpha = sdfToAlpha(clip_dist, clip_p, sdRoundedBoxNormal(clip_p, clip_half, radii));
+    let clip_normal = select(
+        sdRoundedBoxNormal(clip_p, clip_half, radii),
+        sdRoundedSuperellipseNormal(clip_p, clip_half, radii),
+        clip_kind == 2u,
+    );
+    let soft_alpha = sdfToAlpha(clip_dist, clip_p, clip_normal);
     let alpha = select(1.0, select(soft_alpha, hard_alpha, clip_hard), clip_active);
     var coverage = alpha;
     var clipped_out = clip_active && alpha <= 0.0;

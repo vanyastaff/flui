@@ -293,6 +293,17 @@ impl CommandRenderer for LayerDispatcher<'_> {
         });
     }
 
+    fn render_rsuperellipse(
+        &mut self,
+        rsuperellipse: flui_foundation::geometry::RSuperellipse,
+        paint: &Paint,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_rsuperellipse(rsuperellipse, paint);
+        });
+    }
+
     fn render_circle(
         &mut self,
         center: Point<f64>,
@@ -538,6 +549,20 @@ impl CommandRenderer for LayerDispatcher<'_> {
     fn render_shadow(&mut self, path: &Path, color: Color, elevation: f32, transform: &Matrix4) {
         self.with_transform(transform, |painter| {
             painter.draw_shadow(path, color, elevation);
+        });
+    }
+
+    fn render_inset_shadow(
+        &mut self,
+        silhouette: RRect,
+        offset: Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: Color,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_inset_shadow(silhouette, offset, sigma, spread, color);
         });
     }
 

@@ -21,7 +21,7 @@ use crate::{
     paint::{Image, Path},
     styling::Color,
 };
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
 use super::Canvas;
 use crate::display_list::{
@@ -49,6 +49,15 @@ impl Canvas {
     pub fn draw_rrect(&mut self, rrect: RRect, paint: &Paint) {
         let paint = self.intern_paint(paint);
         self.record_with(rrect, |rrect| DrawOp::RRect { rrect, paint });
+    }
+
+    /// Draws a rounded superellipse (`n = 4` squircle).
+    pub fn draw_rsuperellipse(&mut self, rsuperellipse: RSuperellipse, paint: &Paint) {
+        let paint = self.intern_paint(paint);
+        self.record_with(rsuperellipse, |rsuperellipse| DrawOp::RSuperellipse {
+            rsuperellipse,
+            paint,
+        });
     }
 
     /// Draws a circle.
@@ -264,6 +273,25 @@ impl Canvas {
             path,
             color,
             elevation,
+        });
+    }
+
+    /// Draws an inner shadow clipped to `silhouette`, displaced by `offset`,
+    /// contracted inward by `spread` logical pixels before blurring with `sigma`.
+    pub fn draw_inset_shadow(
+        &mut self,
+        silhouette: RRect,
+        offset: Offset<f64>,
+        sigma: BlurSigma,
+        spread: f64,
+        color: Color,
+    ) {
+        self.record_with(silhouette, |silhouette| DrawOp::InsetShadow {
+            silhouette,
+            offset,
+            sigma,
+            spread,
+            color,
         });
     }
 

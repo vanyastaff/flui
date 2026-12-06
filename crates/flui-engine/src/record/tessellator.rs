@@ -283,6 +283,9 @@ impl Tessellator {
         path: &Path,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
+        if let Some(ref dash) = paint.dash_pattern {
+            return self.tessellate_dashed_stroke_events(|| path.iter(), paint, dash);
+        }
         self.tessellate_stroke_events(path.iter(), paint)
     }
 
@@ -486,20 +489,7 @@ impl Tessellator {
     /// Tessellate a double rounded rectangle (ring/border with inner cutout)
     ///
     /// Creates a path with two contours: outer (positive winding) and inner
-    /// (negative winding). The result is a ring or border where the inner
-    /// RRect is cut out from the outer RRect.
-    ///
-    /// # Arguments
-    /// * `outer` - Outer rounded rectangle
-    /// * `inner` - Inner rounded rectangle (cutout)
-    /// * `paint` - Paint style (color)
-    ///
-    /// # Returns
-    /// Tuple of (vertices, indices) ready for GPU upload
-    #[expect(
-        clippy::similar_names,
-        reason = "tl_x/tl_y, tr_x/tr_y and the other corner pairs are the geometry's own names"
-    )]
+    /// (negative winding), using `lyon::geom::Arc` cubic Beziers for each corner.
     pub(crate) fn tessellate_drrect(
         &mut self,
         outer: &RRect,
@@ -507,196 +497,24 @@ impl Tessellator {
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
-
-        // Helper to add an RRect to the path builder with specified winding
-        let add_rrect = |builder: &mut lyon::path::path::Builder,
-                         rrect: &RRect,
-                         winding: lyon::path::Winding| {
-            let rect = rrect.rect;
-            let left = rect.left();
-            let top = rect.top();
-            let right = rect.right();
-            let bottom = rect.bottom();
-
-            // Get corner radii (clamp to half the smallest dimension)
-            let max_radius_x = rect.width() / 2.0;
-            let max_radius_y = rect.height() / 2.0;
-
-            let tl_x = rrect.top_left.x.min(max_radius_x);
-            let tl_y = rrect.top_left.y.min(max_radius_y);
-            let tr_x = rrect.top_right.x.min(max_radius_x);
-            let tr_y = rrect.top_right.y.min(max_radius_y);
-            let br_x = rrect.bottom_right.x.min(max_radius_x);
-            let br_y = rrect.bottom_right.y.min(max_radius_y);
-            let bl_x = rrect.bottom_left.x.min(max_radius_x);
-            let bl_y = rrect.bottom_left.y.min(max_radius_y);
-
-            // Build the path based on winding direction
-            match winding {
-                lyon::path::Winding::Positive => {
-                    // Clockwise: top-left -> top-right -> bottom-right -> bottom-left
-                    builder.begin(lyon::geom::point((left + tl_x) as f32, top as f32));
-
-                    // Top edge to top-right corner
-                    builder.line_to(lyon::geom::point((right - tr_x) as f32, top as f32));
-                    // Top-right corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(right as f32, top as f32),
-                        lyon::geom::point(right as f32, (top + tr_y) as f32),
-                    );
-
-                    // Right edge to bottom-right corner
-                    builder.line_to(lyon::geom::point(right as f32, (bottom - br_y) as f32));
-                    // Bottom-right corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(right as f32, bottom as f32),
-                        lyon::geom::point((right - br_x) as f32, bottom as f32),
-                    );
-
-                    // Bottom edge to bottom-left corner
-                    builder.line_to(lyon::geom::point((left + bl_x) as f32, bottom as f32));
-                    // Bottom-left corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(left as f32, bottom as f32),
-                        lyon::geom::point(left as f32, (bottom - bl_y) as f32),
-                    );
-
-                    // Left edge to top-left corner
-                    builder.line_to(lyon::geom::point(left as f32, (top + tl_y) as f32));
-                    // Top-left corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(left as f32, top as f32),
-                        lyon::geom::point((left + tl_x) as f32, top as f32),
-                    );
-
-                    builder.close();
-                }
-                lyon::path::Winding::Negative => {
-                    // Counter-clockwise: top-left -> bottom-left -> bottom-right -> top-right
-                    builder.begin(lyon::geom::point((left + tl_x) as f32, top as f32));
-
-                    // Top-left corner (reverse)
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(left as f32, top as f32),
-                        lyon::geom::point(left as f32, (top + tl_y) as f32),
-                    );
-
-                    // Left edge to bottom-left corner
-                    builder.line_to(lyon::geom::point(left as f32, (bottom - bl_y) as f32));
-                    // Bottom-left corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(left as f32, bottom as f32),
-                        lyon::geom::point((left + bl_x) as f32, bottom as f32),
-                    );
-
-                    // Bottom edge to bottom-right corner
-                    builder.line_to(lyon::geom::point((right - br_x) as f32, bottom as f32));
-                    // Bottom-right corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(right as f32, bottom as f32),
-                        lyon::geom::point(right as f32, (bottom - br_y) as f32),
-                    );
-
-                    // Right edge to top-right corner
-                    builder.line_to(lyon::geom::point(right as f32, (top + tr_y) as f32));
-                    // Top-right corner
-                    builder.quadratic_bezier_to(
-                        lyon::geom::point(right as f32, top as f32),
-                        lyon::geom::point((right - tr_x) as f32, top as f32),
-                    );
-
-                    // Top edge back to start
-                    builder.line_to(lyon::geom::point((left + tl_x) as f32, top as f32));
-
-                    builder.close();
-                }
-            }
-        };
-
-        // Add outer RRect with positive winding (filled)
-        add_rrect(&mut path_builder, outer, lyon::path::Winding::Positive);
-
-        // Add inner RRect with negative winding (cutout)
-        add_rrect(&mut path_builder, inner, lyon::path::Winding::Negative);
+        add_rrect_cubic_contour(&mut path_builder, outer, lyon::path::Winding::Positive);
+        add_rrect_cubic_contour(&mut path_builder, inner, lyon::path::Winding::Negative);
 
         let path = path_builder.build();
-        // The cutout is built from opposite windings, so either fill rule rings
-        // the inner region correctly; use NonZero to match the FLUI
-        // default.
         self.tessellate_fill(&path, paint, FillRule::NonZero)
     }
 
     // ===== Additional methods for FramePainter =====
 
-    /// Tessellate a rounded rectangle (RRect) with per-corner radii
-    ///
-    /// Builds a lyon path with independent corner arcs, supporting
-    /// different radii for each corner of the rectangle.
+    /// Tessellate a rounded rectangle (RRect) with per-corner cubic-Bezier arcs.
     pub(crate) fn tessellate_rrect(
         &mut self,
         rrect: RRect,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
         let mut path_builder = Path::builder();
-
-        let rect = rrect.rect;
-        let left = rect.left();
-        let top = rect.top();
-        let right = rect.right();
-        let bottom = rect.bottom();
-
-        // Clamp corner radii to half the smallest dimension
-        let max_radius_x = rect.width() / 2.0;
-        let max_radius_y = rect.height() / 2.0;
-
-        let tl_x = rrect.top_left.x.min(max_radius_x);
-        let tl_y = rrect.top_left.y.min(max_radius_y);
-        let tr_x = rrect.top_right.x.min(max_radius_x);
-        let tr_y = rrect.top_right.y.min(max_radius_y);
-        let br_x = rrect.bottom_right.x.min(max_radius_x);
-        let br_y = rrect.bottom_right.y.min(max_radius_y);
-        let bl_x = rrect.bottom_left.x.min(max_radius_x);
-        let bl_y = rrect.bottom_left.y.min(max_radius_y);
-
-        // Start at top-left, after the corner arc
-        path_builder.begin(lyon::geom::point((left + tl_x) as f32, top as f32));
-
-        // Top edge to top-right corner
-        path_builder.line_to(lyon::geom::point((right - tr_x) as f32, top as f32));
-        // Top-right corner
-        path_builder.quadratic_bezier_to(
-            lyon::geom::point(right as f32, top as f32),
-            lyon::geom::point(right as f32, (top + tr_y) as f32),
-        );
-
-        // Right edge to bottom-right corner
-        path_builder.line_to(lyon::geom::point(right as f32, (bottom - br_y) as f32));
-        // Bottom-right corner
-        path_builder.quadratic_bezier_to(
-            lyon::geom::point(right as f32, bottom as f32),
-            lyon::geom::point((right - br_x) as f32, bottom as f32),
-        );
-
-        // Bottom edge to bottom-left corner
-        path_builder.line_to(lyon::geom::point((left + bl_x) as f32, bottom as f32));
-        // Bottom-left corner
-        path_builder.quadratic_bezier_to(
-            lyon::geom::point(left as f32, bottom as f32),
-            lyon::geom::point(left as f32, (bottom - bl_y) as f32),
-        );
-
-        // Left edge to top-left corner
-        path_builder.line_to(lyon::geom::point(left as f32, (top + tl_y) as f32));
-        // Top-left corner
-        path_builder.quadratic_bezier_to(
-            lyon::geom::point(left as f32, top as f32),
-            lyon::geom::point((left + tl_x) as f32, top as f32),
-        );
-
-        path_builder.close();
-
+        add_rrect_cubic_contour(&mut path_builder, &rrect, lyon::path::Winding::Positive);
         let path = path_builder.build();
-        // Convex rounded rect: fill rule is moot; pass the FLUI default.
         self.dispatch_on_style(&path, paint)
     }
 
@@ -723,6 +541,9 @@ impl Tessellator {
                 close: true,
             },
         ];
+        if let Some(ref dash) = paint.dash_pattern {
+            return self.tessellate_dashed_stroke_events(|| events.into_iter(), paint, dash);
+        }
         self.tessellate_stroke_events(events, paint)
     }
 
@@ -1155,6 +976,157 @@ where
     }
 }
 
+#[expect(
+    clippy::similar_names,
+    reason = "tl_x/tl_y, tr_x/tr_y and the other corner pairs are the geometry's own names"
+)]
+fn add_rrect_cubic_contour(
+    builder: &mut lyon::path::path::Builder,
+    rrect: &RRect,
+    winding: lyon::path::Winding,
+) {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    let fitted = rrect.normalized();
+    let rect = fitted.rect;
+    let left = rect.left() as f32;
+    let top = rect.top() as f32;
+    let right = rect.right() as f32;
+    let bottom = rect.bottom() as f32;
+
+    let tl_x = fitted.top_left.x as f32;
+    let tl_y = fitted.top_left.y as f32;
+    let tr_x = fitted.top_right.x as f32;
+    let tr_y = fitted.top_right.y as f32;
+    let br_x = fitted.bottom_right.x as f32;
+    let br_y = fitted.bottom_right.y as f32;
+    let bl_x = fitted.bottom_left.x as f32;
+    let bl_y = fitted.bottom_left.y as f32;
+
+    let emit_corner = |builder: &mut lyon::path::path::Builder,
+                       cx: f32,
+                       cy: f32,
+                       rx: f32,
+                       ry: f32,
+                       start_angle: f32,
+                       sweep_angle: f32,
+                       end_pt: lyon::math::Point| {
+        if rx > 0.0 && ry > 0.0 {
+            let arc = lyon::geom::Arc {
+                center: lyon::geom::point(cx, cy),
+                radii: lyon::geom::vector(rx, ry),
+                start_angle: lyon::geom::Angle::radians(start_angle),
+                sweep_angle: lyon::geom::Angle::radians(sweep_angle),
+                x_rotation: lyon::geom::Angle::radians(0.0),
+            };
+            arc.for_each_cubic_bezier(&mut |cubic| {
+                builder.cubic_bezier_to(cubic.ctrl1, cubic.ctrl2, cubic.to);
+            });
+        } else {
+            builder.line_to(end_pt);
+        }
+    };
+
+    match winding {
+        lyon::path::Winding::Positive => {
+            builder.begin(lyon::geom::point(left + tl_x, top));
+            builder.line_to(lyon::geom::point(right - tr_x, top));
+            emit_corner(
+                builder,
+                right - tr_x,
+                top + tr_y,
+                tr_x,
+                tr_y,
+                -FRAC_PI_2,
+                FRAC_PI_2,
+                lyon::geom::point(right, top + tr_y),
+            );
+            builder.line_to(lyon::geom::point(right, bottom - br_y));
+            emit_corner(
+                builder,
+                right - br_x,
+                bottom - br_y,
+                br_x,
+                br_y,
+                0.0,
+                FRAC_PI_2,
+                lyon::geom::point(right - br_x, bottom),
+            );
+            builder.line_to(lyon::geom::point(left + bl_x, bottom));
+            emit_corner(
+                builder,
+                left + bl_x,
+                bottom - bl_y,
+                bl_x,
+                bl_y,
+                FRAC_PI_2,
+                FRAC_PI_2,
+                lyon::geom::point(left, bottom - bl_y),
+            );
+            builder.line_to(lyon::geom::point(left, top + tl_y));
+            emit_corner(
+                builder,
+                left + tl_x,
+                top + tl_y,
+                tl_x,
+                tl_y,
+                PI,
+                FRAC_PI_2,
+                lyon::geom::point(left + tl_x, top),
+            );
+            builder.close();
+        }
+        lyon::path::Winding::Negative => {
+            builder.begin(lyon::geom::point(left + tl_x, top));
+            emit_corner(
+                builder,
+                left + tl_x,
+                top + tl_y,
+                tl_x,
+                tl_y,
+                -FRAC_PI_2,
+                -FRAC_PI_2,
+                lyon::geom::point(left, top + tl_y),
+            );
+            builder.line_to(lyon::geom::point(left, bottom - bl_y));
+            emit_corner(
+                builder,
+                left + bl_x,
+                bottom - bl_y,
+                bl_x,
+                bl_y,
+                PI,
+                -FRAC_PI_2,
+                lyon::geom::point(left + bl_x, bottom),
+            );
+            builder.line_to(lyon::geom::point(right - br_x, bottom));
+            emit_corner(
+                builder,
+                right - br_x,
+                bottom - br_y,
+                br_x,
+                br_y,
+                FRAC_PI_2,
+                -FRAC_PI_2,
+                lyon::geom::point(right, bottom - br_y),
+            );
+            builder.line_to(lyon::geom::point(right, top + tr_y));
+            emit_corner(
+                builder,
+                right - tr_x,
+                top + tr_y,
+                tr_x,
+                tr_y,
+                0.0,
+                -FRAC_PI_2,
+                lyon::geom::point(right - tr_x, top),
+            );
+            builder.line_to(lyon::geom::point(left + tl_x, top));
+            builder.close();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1209,5 +1181,37 @@ mod tests {
             "scratch_dash_paths grew past MAX_DASH_SEGMENTS: {}",
             tessellator.scratch_dash_paths.capacity()
         );
+    }
+
+    #[test]
+    fn drrect_cubic_corner_arcs_stay_within_subpixel_circle_tolerance() {
+        let mut tessellator = Tessellator::new();
+        tessellator.set_max_scale(1.0);
+        let outer = RRect::from_rect_circular(Rect::from_xywh(0.0, 0.0, 100.0, 100.0), 40.0);
+        let inner = RRect::from_rect_circular(Rect::from_xywh(10.0, 10.0, 80.0, 80.0), 30.0);
+        let (verts, indices) = tessellator
+            .tessellate_drrect(&outer, &inner, &Paint::fill(Color::WHITE))
+            .expect("tessellate drrect");
+        assert_ne!(indices, &[] as &[u32]);
+
+        // Every corner vertex in the top-left quadrant (`x < 39.5 && y < 39.5`) lies on either
+        // the outer radius-40 arc or inner radius-30 arc centered at `(40, 40)`.
+        let mut saw_outer_diagonal = false;
+        for v in verts {
+            let [x, y] = v.position;
+            if x < 39.5 && y < 39.5 {
+                let dist = (x - 40.0).hypot(y - 40.0);
+                let err_outer = (dist - 40.0).abs();
+                let err_inner = (dist - 30.0).abs();
+                if err_outer < err_inner && x < 20.0 && y < 20.0 {
+                    saw_outer_diagonal = true;
+                }
+                assert!(
+                    err_outer.min(err_inner) < 0.25,
+                    "corner vertex ({x}, {y}) deviated from true circle (dist={dist})"
+                );
+            }
+        }
+        assert!(saw_outer_diagonal, "expected outer corner arc vertices");
     }
 }

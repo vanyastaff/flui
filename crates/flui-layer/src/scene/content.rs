@@ -1219,6 +1219,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         DrawOp::Line { paint: p, .. }
         | DrawOp::Rect { paint: p, .. }
         | DrawOp::RRect { paint: p, .. }
+        | DrawOp::RSuperellipse { paint: p, .. }
         | DrawOp::Circle { paint: p, .. }
         | DrawOp::Oval { paint: p, .. }
         | DrawOp::Path { paint: p, .. }
@@ -1246,6 +1247,7 @@ fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
         | DrawOp::Texture { .. }
         | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
+        | DrawOp::InsetShadow { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,

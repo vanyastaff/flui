@@ -245,6 +245,14 @@ pub enum DrawOp {
         paint: Arc<Paint>,
     },
 
+    /// Draw a rounded superellipse (`n = 4` squircle).
+    RSuperellipse {
+        /// Rounded superellipse to draw.
+        rsuperellipse: PayloadId<RSuperellipse>,
+        /// Paint style.
+        paint: Arc<Paint>,
+    },
+
     /// Draw a circle.
     Circle {
         /// Center point.
@@ -382,6 +390,20 @@ pub enum DrawOp {
         elevation: f64,
     },
 
+    /// Draw an inner shadow clipped to `silhouette`.
+    InsetShadow {
+        /// Outer box silhouette clipping the shadow.
+        silhouette: PayloadId<RRect>,
+        /// Shadow offset in logical pixels.
+        offset: Offset<f64>,
+        /// Gaussian blur standard deviation in logical pixels.
+        sigma: BlurSigma,
+        /// Inward contraction in logical pixels before blurring.
+        spread: f64,
+        /// Shadow color.
+        color: Color,
+    },
+
     // === Gradient Drawing Commands ===
 
     // === Advanced Primitives ===
@@ -503,8 +525,13 @@ impl DrawOp {
             Self::ClipPath { path, .. } | Self::Path { path, .. } | Self::Shadow { path, .. } => {
                 Some(path.index())
             }
-            Self::ClipRRect { rrect, .. } | Self::RRect { rrect, .. } => Some(rrect.index()),
-            Self::ClipRSuperellipse { rsuperellipse, .. } => Some(rsuperellipse.index()),
+            Self::ClipRRect { rrect, .. }
+            | Self::RRect { rrect, .. }
+            | Self::InsetShadow {
+                silhouette: rrect, ..
+            } => Some(rrect.index()),
+            Self::ClipRSuperellipse { rsuperellipse, .. }
+            | Self::RSuperellipse { rsuperellipse, .. } => Some(rsuperellipse.index()),
             Self::ImageRegion { region, .. } => Some(region.index()),
             Self::ImageNineSlice { placement, .. } => Some(placement.index()),
             Self::Texture { placement, .. } => Some(placement.index()),
@@ -540,10 +567,15 @@ impl DrawOp {
             Self::ClipPath { path, .. } | Self::Path { path, .. } | Self::Shadow { path, .. } => {
                 *path = PayloadId::at(map(path.index()));
             }
-            Self::ClipRRect { rrect, .. } | Self::RRect { rrect, .. } => {
+            Self::ClipRRect { rrect, .. }
+            | Self::RRect { rrect, .. }
+            | Self::InsetShadow {
+                silhouette: rrect, ..
+            } => {
                 *rrect = PayloadId::at(map(rrect.index()));
             }
-            Self::ClipRSuperellipse { rsuperellipse, .. } => {
+            Self::ClipRSuperellipse { rsuperellipse, .. }
+            | Self::RSuperellipse { rsuperellipse, .. } => {
                 *rsuperellipse = PayloadId::at(map(rsuperellipse.index()));
             }
             Self::ImageRegion { region, .. } => *region = PayloadId::at(map(region.index())),

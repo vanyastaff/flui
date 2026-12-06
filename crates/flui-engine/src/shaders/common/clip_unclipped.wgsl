@@ -17,6 +17,22 @@ fn sdRoundedBox(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
     return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0))) - r3;
 }
 
+fn sdRoundedSuperellipse(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+    var distance = min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0)));
+    if (q.x < 0.0 && q.y < 0.0) {
+        distance = max(q.x, q.y) - r3;
+    } else if (r3 > 0.0) {
+        let ax = max(q.x, 0.0) / r3;
+        let ay = max(q.y, 0.0) / r3;
+        let n_norm = sqrt(sqrt(ax * ax * ax * ax + ay * ay * ay * ay));
+        distance = (n_norm - 1.0) * r3;
+    }
+    return distance;
+}
+
 fn sdRoundedBoxNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
     let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
     let r3 = select(r2.x, r2.y, p.y > 0.0);
@@ -24,6 +40,20 @@ fn sdRoundedBoxNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
     let outer = max(q, vec2<f32>(0.0));
     let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
     let unsigned = select(side, outer / max(length(outer), 1e-20), max(q.x, q.y) > 0.0);
+    return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+}
+
+fn sdRoundedSuperellipseNormal(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> vec2<f32> {
+    let r2 = select(vec2<f32>(r.x, r.w), vec2<f32>(r.y, r.z), p.x > 0.0);
+    let r3 = select(r2.x, r2.y, p.y > 0.0);
+    let q = abs(p) - b + vec2<f32>(r3);
+    let outer = max(q, vec2<f32>(0.0));
+    let u = outer / max(max(outer.x, outer.y), 1e-20);
+    let u3 = u * u * u;
+    let grad = select(outer, u3, r3 > 0.0);
+    let corner = grad / max(length(grad), 1e-20);
+    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), q.x > q.y);
+    let unsigned = select(side, corner, max(q.x, q.y) > 0.0);
     return unsigned * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
 }
 

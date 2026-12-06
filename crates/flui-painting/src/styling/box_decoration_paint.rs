@@ -132,15 +132,11 @@ impl BoxDecoration {
         let decoration = self;
         let silhouette = resolve_silhouette(rect, decoration);
 
-        // 1. Shadows (behind everything). Inset shadows are an inner-glow
-        //    effect drawn INSIDE the shape above the background — a
-        //    different compositing path the engine does not expose yet;
-        //    painting them as outer drop shadows would be visually wrong,
-        //    so they are skipped loudly rather than rendered wrongly.
+        // 1. Outer shadows (behind everything). Inset shadows paint after the
+        //    background and decoration image, below the border (CSS Backgrounds 3).
         if let Some(shadows) = &decoration.box_shadow {
             for shadow in shadows {
                 if shadow.inset {
-                    tracing::warn!(?shadow.color, "inset box shadows are not painted yet");
                     continue;
                 }
                 match &silhouette {
@@ -273,6 +269,17 @@ impl BoxDecoration {
                 Silhouette::RRect(_) | Silhouette::Rect => {
                     paint_image_layers(canvas, rect, layers);
                 }
+            }
+        }
+
+        // 3.5. Inset shadows (inside the silhouette, above background and image,
+        //      below the border).
+        if let Some(shadows) = &decoration.box_shadow {
+            for shadow in shadows {
+                if !shadow.inset {
+                    continue;
+                }
+                paint_inset_shadow(canvas, rect, &silhouette, shadow);
             }
         }
 
@@ -446,6 +453,41 @@ fn paint_shadow(canvas: &mut Canvas, rect: Rect<f64>, rrect: Option<RRect>, shad
         shadow.color,
         shadow.blur_radius,
     );
+}
+
+/// Paints an inner box shadow clipped to the decoration's silhouette.
+///
+/// For `BoxShape::Circle`, `RRect::from_rect_circular` with radius equal to half
+/// the diameter evaluates the exact Euclidean circle SDF in the shadow shader.
+fn paint_inset_shadow(
+    canvas: &mut Canvas,
+    rect: Rect<f64>,
+    silhouette: &Silhouette,
+    shadow: &BoxShadow,
+) {
+    use crate::display_list::BlurSigma;
+
+    let outer = match silhouette {
+        Silhouette::Circle(circle) => {
+            let diameter = circle.radius.max(0.0) * 2.0;
+            let bounds = Rect::from_xywh(
+                circle.center.x - circle.radius.max(0.0),
+                circle.center.y - circle.radius.max(0.0),
+                diameter,
+                diameter,
+            );
+            RRect::from_rect_circular(bounds, circle.radius.max(0.0))
+        }
+        Silhouette::RRect(rrect) => *rrect,
+        Silhouette::Rect => RRect::from_rect_circular(rect, 0.0),
+    };
+
+    let (sigma, spread) = match BlurSigma::from_blur_radius(shadow.blur_radius) {
+        Some(sigma) => (sigma, shadow.spread_radius),
+        // Preserve non-finite refusal accounting when `blur_radius` is NaN or infinite.
+        None => (BlurSigma::ZERO, f64::NAN),
+    };
+    canvas.draw_inset_shadow(outer, shadow.offset, sigma, spread, shadow.color);
 }
 
 /// Resolves an alignment-relative [`Gradient`] into a pixel-space

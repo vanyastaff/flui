@@ -19,9 +19,10 @@ use super::{
 impl DrawBatcher {
     /// Record a stroked line segment.
     ///
-    /// Always tessellated (no instanced stroke pipeline); a gradient shader
-    /// paints the tessellated stroke.
-    /// `line` does not read opacity — no opacity baking is performed.
+    /// Undashed `SrcOver` solid lines batch into `segment.rect_batch` as an oriented
+    /// SDF quad (`rect_instanced.wgsl`), giving ~1-device-pixel L2-gradient antialiasing
+    /// at any angle without tessellation. Gradient-shaded, dashed, and non-`SrcOver`
+    /// lines route through `lyon` stroke tessellation.
     pub(crate) fn draw_line(
         &mut self,
         segment: &mut DrawSegment,
@@ -32,6 +33,14 @@ impl DrawBatcher {
         paint: &Paint,
     ) {
         if segment.recording_result().is_err() {
+            return;
+        }
+
+        if paint.blend_mode == BlendMode::SrcOver
+            && !paint.has_shader()
+            && paint.dash_pattern.is_none()
+            && Self::try_draw_sdf_line(segment, draw_order, state, p1, p2, paint)
+        {
             return;
         }
 
@@ -118,7 +127,7 @@ impl DrawBatcher {
         // bands and hardens exactly at the low elevations Material uses most —
         // a 1.0-elevation card otherwise gets a single ~0.75px-offset copy,
         // i.e. no visible soft shadow at all.
-        if let Some(rrect) = path.rrect_hint() {
+        if let Some(rrect) = path.analytic_shadow_rrect() {
             Self::draw_analytic_rrect_shadow(segment, state, &rrect, color, elevation);
             return;
         }
@@ -233,6 +242,230 @@ impl DrawBatcher {
             corner_radius as f32,
             &params,
         );
+    }
+
+    /// Record an analytical single-pass inner shadow clipped to `silhouette` (`shadow.wgsl`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "borrow-seam design: segment/state/opacity are disjoint FramePainter fields"
+    )]
+    pub(crate) fn draw_inset_shadow(
+        segment: &mut DrawSegment,
+        state: &GpuStateStack,
+        opacity: f32,
+        silhouette: flui_foundation::geometry::RRect,
+        offset: Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: Color,
+    ) {
+        if segment.recording_result().is_err() || color.opacity() <= 0.0 {
+            return;
+        }
+        if ![offset.dx, offset.dy, spread]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return;
+        }
+
+        let silhouette = silhouette.normalized();
+        let scale = f64::from(state.max_scale());
+        if !(scale > 0.0 && scale.is_finite()) {
+            return;
+        }
+
+        let top_left =
+            state.apply_transform(Point::new(silhouette.rect.left(), silhouette.rect.top()));
+        let bottom_right = state.apply_transform(Point::new(
+            silhouette.rect.right(),
+            silhouette.rect.bottom(),
+        ));
+        let ordered = |a: f64, b: f64| (a.min(b), a.max(b));
+        let ((left, right), (top, bottom)) = if state.is_axis_aligned() {
+            (
+                ordered(top_left.x, bottom_right.x),
+                ordered(top_left.y, bottom_right.y),
+            )
+        } else {
+            ((top_left.x, bottom_right.x), (top_left.y, bottom_right.y))
+        };
+        let outer_w = right - left;
+        let outer_h = bottom - top;
+        if !(outer_w > 0.0 && outer_h > 0.0 && outer_w.is_finite() && outer_h.is_finite()) {
+            return;
+        }
+
+        let shifted = state.apply_transform(Point::new(
+            silhouette.rect.left() + offset.dx,
+            silhouette.rect.top() + offset.dy,
+        ));
+        let dev_offset_x = shifted.x - top_left.x;
+        let dev_offset_y = shifted.y - top_left.y;
+        let spread_dev = spread * scale;
+        let blur_sigma = (f64::from(sigma.get()) * scale) as f32;
+        if blur_sigma <= 1e-5
+            && dev_offset_x.abs() <= 1e-6
+            && dev_offset_y.abs() <= 1e-6
+            && spread_dev <= 0.0
+        {
+            return;
+        }
+
+        let mean_corner = 0.25
+            * (silhouette.top_left.x.max(silhouette.top_left.y)
+                + silhouette.top_right.x.max(silhouette.top_right.y)
+                + silhouette.bottom_right.x.max(silhouette.bottom_right.y)
+                + silhouette.bottom_left.x.max(silhouette.bottom_left.y));
+        let outer_r = (mean_corner * scale).clamp(0.0, 0.5 * outer_w.min(outer_h));
+        let inner_w = (outer_w - 2.0 * spread_dev).max(0.0);
+        let inner_h = (outer_h - 2.0 * spread_dev).max(0.0);
+        let inner_r = if inner_w > 0.0 && inner_h > 0.0 {
+            (outer_r - spread_dev).clamp(0.0, 0.5 * inner_w.min(inner_h))
+        } else {
+            0.0
+        };
+
+        let tinted = if opacity < 1.0 {
+            color.with_opacity(f64::from(color.opacity() * opacity))
+        } else {
+            color
+        };
+        let params = crate::record::effects::ShadowParams::new(
+            glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32),
+            blur_sigma,
+            tinted,
+        );
+        let instance = crate::record::instancing::ShadowInstance::new_inset(
+            [left as f32, top as f32],
+            [outer_w as f32, outer_h as f32],
+            outer_r as f32,
+            [inner_w as f32, inner_h as f32],
+            inner_r as f32,
+            &params,
+        );
+        let _ = segment.shadow_batch.add(instance);
+        segment.record_run(
+            super::super::command_ir::DrawRun::Shadow(
+                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
+            ),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
+    }
+
+    fn try_draw_sdf_line(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        p1: Point<f64>,
+        p2: Point<f64>,
+        paint: &Paint,
+    ) -> bool {
+        if ![p1.x, p1.y, p2.x, p2.y, paint.stroke_width]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return false;
+        }
+        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
+            return false;
+        }
+
+        let scale = f64::from(state.max_scale().max(f32::EPSILON));
+        let effective_width = if paint.stroke_width <= 0.0 {
+            1.0 / scale
+        } else {
+            paint.stroke_width
+        };
+        if !(effective_width > 0.0 && effective_width.is_finite()) {
+            return false;
+        }
+
+        let dx = p2.x - p1.x;
+        let dy = p2.y - p1.y;
+        let seg_len = dx.hypot(dy);
+        if !seg_len.is_finite() {
+            return false;
+        }
+        if seg_len <= 1e-9 && paint.stroke_cap == flui_painting::paint::StrokeCap::Butt {
+            return true;
+        }
+
+        let (ux, uy) = if seg_len > 1e-9 {
+            (dx / seg_len, dy / seg_len)
+        } else {
+            (1.0, 0.0)
+        };
+        let (nx, ny) = (-uy, ux);
+        let half_w = effective_width * 0.5;
+        let ext = match paint.stroke_cap {
+            flui_painting::paint::StrokeCap::Butt => 0.0,
+            flui_painting::paint::StrokeCap::Round | flui_painting::paint::StrokeCap::Square => {
+                half_w
+            }
+        };
+        let len_total = seg_len + 2.0 * ext;
+        let corner_r = if paint.stroke_cap == flui_painting::paint::StrokeCap::Round {
+            half_w as f32
+        } else {
+            0.0
+        };
+        let ox = p1.x - ux * ext - nx * half_w;
+        let oy = p1.y - uy * ext - ny * half_w;
+
+        let line_frame = glam::DMat4::from_cols(
+            glam::dvec4(ux, uy, 0.0, 0.0),
+            glam::dvec4(nx, ny, 0.0, 0.0),
+            glam::DVec4::Z,
+            glam::dvec4(ox, oy, 0.0, 1.0),
+        );
+        let combined = matrix * line_frame;
+        let linear = [
+            combined.x_axis.x as f32,
+            combined.x_axis.y as f32,
+            combined.y_axis.x as f32,
+            combined.y_axis.y as f32,
+        ];
+        let trans = [combined.w_axis.x as f32, combined.w_axis.y as f32];
+        let w_f32 = len_total as f32;
+        let h_f32 = effective_width as f32;
+        if !(linear.into_iter().all(f32::is_finite)
+            && trans.into_iter().all(f32::is_finite)
+            && w_f32 > 0.0
+            && w_f32.is_finite()
+            && h_f32 > 0.0
+            && h_f32.is_finite())
+        {
+            return false;
+        }
+        let det = f64::from(linear[0]) * f64::from(linear[3])
+            - f64::from(linear[1]) * f64::from(linear[2]);
+        if !det.is_finite() || det == 0.0 {
+            return false;
+        }
+
+        let mut instance = crate::record::instancing::RectInstance::with_affine_transform(
+            [0.0, 0.0, w_f32, h_f32],
+            paint.color,
+            [corner_r; 4],
+            linear,
+            trans,
+        );
+        if !paint.anti_alias {
+            instance = instance.aliased();
+        }
+        let clip_id = Self::intern_state_clip(segment, draw_order, state);
+        let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+        segment.record_run(
+            super::super::command_ir::DrawRun::Rect(
+                segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
+            ),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
+        true
     }
 
     /// Record a filled or stroked path, using the per-frame tessellation cache

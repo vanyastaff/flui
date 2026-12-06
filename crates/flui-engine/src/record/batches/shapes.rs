@@ -492,6 +492,141 @@ impl DrawBatcher {
         }
     }
 
+    /// Record a filled or stroked rounded superellipse (`n = 4` squircle).
+    ///
+    /// Circular-corner `SrcOver` solid fills batch into `segment.rect_batch` via the
+    /// `sdRoundedSuperellipse` SDF path (`RectInstance::superellipse`); shader fills,
+    /// non-`SrcOver` blends, elliptical corners, and strokes route through
+    /// `Path::from_rsuperellipse`.
+    pub(crate) fn draw_rsuperellipse(
+        &mut self,
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        opacity: f32,
+        rsuperellipse: flui_foundation::geometry::RSuperellipse,
+        paint: &Paint,
+    ) {
+        if segment.recording_result().is_err() {
+            return;
+        }
+
+        let corners = [
+            rsuperellipse.tl_radius(),
+            rsuperellipse.tr_radius(),
+            rsuperellipse.br_radius(),
+            rsuperellipse.bl_radius(),
+        ];
+        let circular_corners = corners
+            .iter()
+            .all(|r| r.x.is_finite() && r.y.is_finite() && (r.x - r.y).abs() <= 1e-6);
+
+        if paint.style == PaintStyle::Fill
+            && paint.blend_mode == BlendMode::SrcOver
+            && !paint.has_shader()
+            && circular_corners
+        {
+            let fitted = RRect::from_rect_and_corners(
+                rsuperellipse.outer_rect(),
+                corners[0],
+                corners[1],
+                corners[2],
+                corners[3],
+            )
+            .normalized();
+            let color = if opacity < 1.0 {
+                paint
+                    .color
+                    .with_opacity(f64::from(paint.color.opacity() * opacity))
+            } else {
+                paint.color
+            };
+            let radii = [
+                fitted.top_left.x as f32,
+                fitted.top_right.x as f32,
+                fitted.bottom_right.x as f32,
+                fitted.bottom_left.x as f32,
+            ];
+            let matrix = state.current_transform_matrix().m;
+            let translation_only = state.is_translate_scale()
+                && matrix[0] == 1.0
+                && matrix[5] == 1.0
+                && matrix[1] == 0.0
+                && matrix[4] == 0.0;
+            let mut instance = if translation_only {
+                let top_left =
+                    state.apply_transform(Point::new(fitted.rect.left(), fitted.rect.top()));
+                let device_rect = if paint.anti_alias {
+                    Rect::from_xywh(
+                        top_left.x,
+                        top_left.y,
+                        fitted.rect.width(),
+                        fitted.rect.height(),
+                    )
+                } else {
+                    let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
+                        Point::new(
+                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
+                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
+                        ),
+                        Point::new(
+                            flui_foundation::geometry::DeviceCoord::from_raw(
+                                top_left.x + fitted.rect.width(),
+                            ),
+                            flui_foundation::geometry::DeviceCoord::from_raw(
+                                top_left.y + fitted.rect.height(),
+                            ),
+                        ),
+                    ));
+                    Rect::from_ltrb(
+                        snapped.left().get(),
+                        snapped.top().get(),
+                        snapped.right().get(),
+                        snapped.bottom().get(),
+                    )
+                };
+                crate::record::instancing::RectInstance::rounded_rect_corners(
+                    device_rect,
+                    color,
+                    radii[0],
+                    radii[1],
+                    radii[2],
+                    radii[3],
+                )
+            } else {
+                let Some(instance) =
+                    affine_rect_instance(segment, state, fitted.rect, color, radii)
+                else {
+                    return;
+                };
+                instance
+            }
+            .superellipse();
+            if !paint.anti_alias {
+                instance = instance.aliased();
+            }
+            let clip_id = Self::intern_state_clip(segment, draw_order, state);
+            let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+            segment.record_run(
+                DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
+                state.clip_chain_ref(),
+            );
+            DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
+            return;
+        }
+
+        let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
+        if opacity < 1.0 && paint.style == PaintStyle::Fill && !paint.has_shader() {
+            let mut modulated = paint.clone();
+            modulated.color = paint
+                .color
+                .with_opacity(f64::from(paint.color.opacity() * opacity));
+            self.draw_path(segment, draw_order, state, &path, &modulated);
+        } else {
+            self.draw_path(segment, draw_order, state, &path, paint);
+        }
+    }
+
     /// Record a filled circle or a stroked circle.
     ///
     /// Shader/gradient fills are dispatched first: when `paint.style` is

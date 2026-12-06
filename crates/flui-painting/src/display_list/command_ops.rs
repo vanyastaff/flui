@@ -193,6 +193,7 @@ impl DrawOp {
             Self::Line { .. }
             | Self::Rect { .. }
             | Self::RRect { .. }
+            | Self::RSuperellipse { .. }
             | Self::Circle { .. }
             | Self::Oval { .. }
             | Self::Path { .. }
@@ -205,6 +206,7 @@ impl DrawOp {
             | Self::ImageFiltered { .. }
             | Self::Texture { .. }
             | Self::Shadow { .. }
+            | Self::InsetShadow { .. }
             | Self::Arc { .. }
             | Self::DRRect { .. }
             | Self::Points { .. }
@@ -257,6 +259,14 @@ impl DrawOp {
                     .bounding_rect()
                     .expand(stroke(paint)),
             ),
+            DrawOp::RSuperellipse {
+                rsuperellipse,
+                paint,
+            } => bounded(
+                resolve(payloads, *rsuperellipse)
+                    .outer_rect()
+                    .expand(stroke(paint)),
+            ),
             DrawOp::DRRect { rrects, paint } => bounded(
                 resolve(payloads, *rrects)
                     .outer
@@ -290,6 +300,9 @@ impl DrawOp {
                 rect: resolve(payloads, *path).compute_bounds(),
                 spread: *elevation * SHADOW_REACH,
             }),
+            DrawOp::InsetShadow { silhouette, .. } => {
+                bounded(resolve(payloads, *silhouette).bounding_rect())
+            }
             DrawOp::Paragraph {
                 paragraph, offset, ..
             } => {
@@ -384,6 +397,17 @@ impl DrawOp {
                 let outset = paint.effective_stroke_width() * 0.5;
                 Some(resolve(payloads, *rrect).bounding_rect().expand(outset))
             }
+            DrawOp::RSuperellipse {
+                rsuperellipse,
+                paint,
+            } => {
+                let outset = paint.effective_stroke_width() * 0.5;
+                Some(
+                    resolve(payloads, *rsuperellipse)
+                        .outer_rect()
+                        .expand(outset),
+                )
+            }
             DrawOp::DRRect { rrects, paint } => {
                 let outset = paint.effective_stroke_width() * 0.5;
                 Some(
@@ -420,6 +444,9 @@ impl DrawOp {
             DrawOp::Shadow {
                 path, elevation, ..
             } => Some(resolve(payloads, *path).compute_bounds().expand(*elevation)),
+            DrawOp::InsetShadow { silhouette, .. } => {
+                Some(resolve(payloads, *silhouette).bounding_rect())
+            }
             DrawOp::Points { points, paint, .. } => {
                 let stroke_half = paint.effective_stroke_width() * 0.5;
                 point_bounds(points.iter()).map(|b| b.expand(stroke_half))

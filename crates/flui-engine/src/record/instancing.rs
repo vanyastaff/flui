@@ -54,7 +54,8 @@ pub(crate) struct RectInstance {
     /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
 
-    /// Paint's aliased edge flag (`1` = hard edge, `0` = anti-aliased).
+    /// Packed flags: bit 0 (`1`) = hard paint edge (`Paint::anti_alias == false`),
+    /// bit 1 (`2`) = `n = 4` rounded superellipse SDF (`RSuperellipse`).
     pub aliased: u32,
 }
 
@@ -82,7 +83,14 @@ impl RectInstance {
     /// anti-aliasing (`Paint::anti_alias == false`).
     #[must_use]
     pub(crate) const fn aliased(mut self) -> Self {
-        self.aliased = 1;
+        self.aliased |= 1;
+        self
+    }
+
+    /// Evaluates the `n = 4` rounded-superellipse SDF instead of the circular-arc rounded box.
+    #[must_use]
+    pub(crate) const fn superellipse(mut self) -> Self {
+        self.aliased |= 2;
         self
     }
 

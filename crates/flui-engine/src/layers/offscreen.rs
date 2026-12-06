@@ -1105,7 +1105,7 @@ pub(crate) fn apply_image_filter_passes(
                 );
                 crate::filters::resample::apply_resample(
                     texel_map,
-                    filter.filter_mode(),
+                    *filter,
                     &acc,
                     fb_dim,
                     decal,

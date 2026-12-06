@@ -97,6 +97,7 @@ pub(crate) fn refusal(op: DrawOp) -> Refused {
         DrawOp::Line { .. }
         | DrawOp::Rect { .. }
         | DrawOp::RRect { .. }
+        | DrawOp::RSuperellipse { .. }
         | DrawOp::Circle { .. }
         | DrawOp::Oval { .. }
         | DrawOp::Path { .. }
@@ -109,6 +110,7 @@ pub(crate) fn refusal(op: DrawOp) -> Refused {
         | DrawOp::ImageFiltered { .. }
         | DrawOp::Texture { .. }
         | DrawOp::Shadow { .. }
+        | DrawOp::InsetShadow { .. }
         | DrawOp::Arc { .. }
         | DrawOp::DRRect { .. }
         | DrawOp::Points { .. }
@@ -147,6 +149,7 @@ impl DrawOp {
                 rect_finite(rect) && paint_finite(paint)
             }
             DrawOp::RRect { paint, .. }
+            | DrawOp::RSuperellipse { paint, .. }
             | DrawOp::Path { paint, .. }
             | DrawOp::DRRect { paint, .. } => paint_finite(paint),
             DrawOp::Circle {
@@ -166,6 +169,9 @@ impl DrawOp {
             DrawOp::ImageFiltered { dst, paint, .. } => rect_finite(dst) && optional_paint(paint),
             DrawOp::Texture { .. } => true,
             DrawOp::Shadow { elevation, .. } => elevation.is_finite(),
+            DrawOp::InsetShadow { offset, spread, .. } => {
+                offset_finite(offset) && spread.is_finite()
+            }
             DrawOp::Arc {
                 rect,
                 start_angle,

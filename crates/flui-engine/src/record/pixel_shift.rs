@@ -195,10 +195,10 @@ impl Shift for ShadowInstance {
             rect_pos,
             rect_size: _,
             corner_radius: _,
-            padding1: _,
+            inner_rect_and_radius: _,
             shadow_offset: _,
             blur_sigma: _,
-            padding2: _,
+            inset_mode: _,
             shadow_color: _,
         } = &mut self;
         by.apply(bounds);

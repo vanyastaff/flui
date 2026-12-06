@@ -595,7 +595,7 @@ impl GpuReplay {
                 (
                     crate::filters::resample::apply_resample(
                         texel_map,
-                        filter.filter_mode(),
+                        filter,
                         &source,
                         texture_size,
                         // The pad already reads transparent past the attachment.

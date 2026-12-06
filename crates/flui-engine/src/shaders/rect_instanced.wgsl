@@ -156,20 +156,22 @@ fn vs_main(
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Convert UV [0,1] to centered coordinates [-size/2, size/2]
     let p = (in.uv - 0.5) * in.rect_size;
+    let half = in.rect_size * 0.5;
+    let is_superellipse = (in.aliased & 2u) != 0u;
 
-    // Compute signed distance to rounded rectangle
-    // Negative = inside, Positive = outside, 0 = on edge
-    let dist = sdRoundedBox(p, in.rect_size * 0.5, in.corner_radii);
-
-    // Convert distance to alpha with adaptive antialiasing
-    // The L2 screen-space gradient automatically adjusts AA based on zoom level and pixel density
-    // An aliased paint takes coverage from the sign of the distance alone:
-    // fully in or fully out, no edge ramp. The SDF still decides the SHAPE,
-    // including its corner radii, so a hard-edged rounded rect is still
-    // rounded — just not smoothed. The clip's own coverage below keeps its
-    // smoothing either way; that is the clip's contract, not the paint's.
-    let normal = sdRoundedBoxNormal(p, in.rect_size * 0.5, in.corner_radii);
-    let alpha = select(sdfToAlpha(dist, p, normal), step(dist, 0.0), in.aliased == 1u);
+    // Evaluate both distance fields unconditionally so screen-space derivatives
+    // inside `sdfToAlpha` stay in uniform control flow for WebGPU/Tint.
+    let dist = select(
+        sdRoundedBox(p, half, in.corner_radii),
+        sdRoundedSuperellipse(p, half, in.corner_radii),
+        is_superellipse,
+    );
+    let normal = select(
+        sdRoundedBoxNormal(p, half, in.corner_radii),
+        sdRoundedSuperellipseNormal(p, half, in.corner_radii),
+        is_superellipse,
+    );
+    let alpha = select(sdfToAlpha(dist, p, normal), step(dist, 0.0), (in.aliased & 1u) != 0u);
 
     // Clip coverage via per-segment clip_table (0 = unclipped).
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);

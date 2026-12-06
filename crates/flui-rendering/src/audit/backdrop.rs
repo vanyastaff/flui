@@ -663,6 +663,25 @@ impl Walk<'_> {
                         &current,
                     );
                 }
+                DrawOp::RSuperellipse {
+                    rsuperellipse,
+                    paint,
+                } => {
+                    let rse = command.payload(*rsuperellipse);
+                    let inscribed = RRect::from_rect_and_corners(
+                        rse.outer_rect(),
+                        rse.tl_radius(),
+                        rse.tr_radius(),
+                        rse.br_radius(),
+                        rse.bl_radius(),
+                    );
+                    self.fill(
+                        Region::of_rrect(&transform, &inscribed),
+                        paint,
+                        stroke(paint),
+                        &current,
+                    );
+                }
                 DrawOp::Color { color, blend_mode } => {
                     let solid = (*blend_mode == BlendMode::SrcOver).then_some(*color);
                     self.flood(solid, &current);
@@ -715,6 +734,10 @@ impl Walk<'_> {
                         .payload(*path)
                         .compute_bounds()
                         .inflate(spread, spread);
+                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                }
+                DrawOp::InsetShadow { silhouette, .. } => {
+                    let local = command.payload(*silhouette).bounding_rect();
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
                 DrawOp::Image { dst, .. }

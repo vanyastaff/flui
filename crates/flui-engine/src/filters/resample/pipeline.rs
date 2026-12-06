@@ -22,6 +22,7 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
     assert!(std::mem::offset_of!(resample::ResampleUniforms, map_y) == 16);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, decal) == 32);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 48);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, cubic_bc) == 56);
 };
 
 /// Render pipeline for the resample pass.

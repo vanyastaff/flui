@@ -59,28 +59,29 @@ impl ShadowParams {
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct ShadowInstance {
-    /// Shadow bounds (expanded by blur radius)
+    /// Quad bounds in device pixels (expanded by `3 * blur_sigma` for drop shadows;
+    /// equal to the outer box for inset shadows).
     pub bounds: [f32; 4],
-    /// Actual rectangle position
+    /// Outer rectangle position in device pixels.
     pub rect_pos: [f32; 2],
-    /// Actual rectangle size
+    /// Outer rectangle size in device pixels.
     pub rect_size: [f32; 2],
-    /// Corner radius (uniform for now)
+    /// Outer corner radius in device pixels.
     pub corner_radius: f32,
-    /// Padding
-    pub padding1: [f32; 3],
-    /// Shadow offset
+    /// Inner lit cutout `[width, height, corner_radius]` in device pixels for inset shadows.
+    pub inner_rect_and_radius: [f32; 3],
+    /// Shadow offset in device pixels.
     pub shadow_offset: [f32; 2],
-    /// Blur sigma
+    /// Gaussian blur standard deviation in device pixels.
     pub blur_sigma: f32,
-    /// Padding
-    pub padding2: f32,
-    /// Shadow color
+    /// `0.0` for outer drop shadows, `1.0` for inset shadows.
+    pub inset_mode: f32,
+    /// Shadow color in linear RGBA `[0, 1]`.
     pub shadow_color: [f32; 4],
 }
 
 impl ShadowInstance {
-    /// Create a new shadow instance
+    /// Create a new drop-shadow instance.
     ///
     /// Automatically calculates expanded shadow bounds using 3-sigma rule.
     pub(crate) fn new(
@@ -103,10 +104,32 @@ impl ShadowInstance {
             rect_pos,
             rect_size,
             corner_radius,
-            padding1: [0.0; 3],
+            inner_rect_and_radius: [0.0; 3],
             shadow_offset: [params.offset().x, params.offset().y],
             blur_sigma: params.blur_sigma(),
-            padding2: 0.0,
+            inset_mode: 0.0,
+            shadow_color: params.color().to_rgba_f32_array(),
+        }
+    }
+
+    /// Create an analytical single-pass inset shadow clipped to `(rect_pos, rect_size, corner_radius)`.
+    pub(crate) fn new_inset(
+        rect_pos: [f32; 2],
+        rect_size: [f32; 2],
+        corner_radius: f32,
+        inner_size: [f32; 2],
+        inner_corner_radius: f32,
+        params: &ShadowParams,
+    ) -> Self {
+        Self {
+            bounds: [rect_pos[0], rect_pos[1], rect_size[0], rect_size[1]],
+            rect_pos,
+            rect_size,
+            corner_radius,
+            inner_rect_and_radius: [inner_size[0], inner_size[1], inner_corner_radius],
+            shadow_offset: [params.offset().x, params.offset().y],
+            blur_sigma: params.blur_sigma(),
+            inset_mode: 1.0,
             shadow_color: params.color().to_rgba_f32_array(),
         }
     }

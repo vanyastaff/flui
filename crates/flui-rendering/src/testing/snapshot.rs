@@ -248,6 +248,20 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             ),
         },
 
+        DrawOp::RSuperellipse {
+            rsuperellipse,
+            paint,
+        } => {
+            let rse = cmd.payload(*rsuperellipse);
+            DrawCommandSummary {
+                line: format!(
+                    "DrawRSuperellipse rect={} {}",
+                    fmt_rect(rse.outer_rect()),
+                    summarize_paint(paint),
+                ),
+            }
+        }
+
         DrawOp::Circle {
             center,
             radius,
@@ -421,6 +435,24 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
                 fmt_rect(cmd.payload(*path).compute_bounds()),
                 hex_color(*color),
                 f(*elevation),
+            ),
+        },
+
+        DrawOp::InsetShadow {
+            silhouette,
+            offset,
+            sigma,
+            spread,
+            color,
+        } => DrawCommandSummary {
+            line: format!(
+                "DrawInsetShadow rrect={} offset=({},{}) sigma={} spread={} color={}",
+                fmt_rrect(cmd.payload(*silhouette)),
+                f(offset.dx),
+                f(offset.dy),
+                f(f64::from(sigma.get())),
+                f(*spread),
+                hex_color(*color),
             ),
         },
 

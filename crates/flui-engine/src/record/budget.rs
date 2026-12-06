@@ -263,6 +263,17 @@ impl<T> BudgetVec<T> {
         self.charged_elements = 0;
     }
 
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len < self.values.len() {
+            let removed = self.values.len() - len;
+            self.values.truncate(len);
+            if let Some(budget) = &self.budget {
+                budget.release(0, removed);
+            }
+            self.charged_elements -= removed;
+        }
+    }
+
     /// Clear elements while retaining heap capacity for reuse under `budget`.
     /// Oversized arenas (> 512 KiB) are shrunk so transient spikes do not pin memory.
     pub(crate) fn reset_with_budget(&mut self, budget: &Arc<RecordingBudget>) {

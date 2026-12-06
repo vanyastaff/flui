@@ -42,6 +42,12 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
         DrawOp::RRect { rrect, paint } => {
             renderer.render_rrect(*command.payload(*rrect), paint, transform);
         }
+        DrawOp::RSuperellipse {
+            rsuperellipse,
+            paint,
+        } => {
+            renderer.render_rsuperellipse(*command.payload(*rsuperellipse), paint, transform);
+        }
         DrawOp::Circle {
             center,
             radius,
@@ -113,6 +119,22 @@ fn dispatch_command<R: CommandRenderer + ?Sized>(command: DrawCommand<'_>, rende
             elevation,
         } => {
             renderer.render_shadow(command.payload(*path), *color, *elevation as f32, transform);
+        }
+        DrawOp::InsetShadow {
+            silhouette,
+            offset,
+            sigma,
+            spread,
+            color,
+        } => {
+            renderer.render_inset_shadow(
+                *command.payload(*silhouette),
+                *offset,
+                *sigma,
+                *spread,
+                *color,
+                transform,
+            );
         }
         DrawOp::Arc {
             rect,

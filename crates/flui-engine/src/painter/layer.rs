@@ -345,7 +345,6 @@ impl FramePainter {
             if output_support.is_empty() {
                 return Ok(None);
             }
-            let frame = frame.intersect(&required).unwrap_or(Rect::ZERO);
             let grid = passes.iter().fold(2.0_f64, |acc, pass| match pass {
                 ImageFilterPass::Blur {
                     sigma_x,

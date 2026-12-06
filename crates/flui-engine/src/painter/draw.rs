@@ -73,6 +73,23 @@ impl super::FramePainter {
         );
     }
 
+    /// Draw a filled or stroked rounded superellipse (`n = 4` squircle).
+    pub fn draw_rsuperellipse(
+        &mut self,
+        rsuperellipse: flui_foundation::geometry::RSuperellipse,
+        paint: &flui_painting::paint::Paint,
+    ) {
+        let opacity = self.compositor.current_opacity();
+        self.batcher.draw_rsuperellipse(
+            &mut self.current_segment,
+            &mut self.draw_order,
+            &self.state,
+            opacity,
+            rsuperellipse,
+            paint,
+        );
+    }
+
     /// Draw a filled or stroked circle.
     ///
     /// The circle is batched as a `CircleInstance` via the SDF pipeline —
@@ -348,31 +365,54 @@ impl super::FramePainter {
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
             && !paint.has_shader()
-            && let Some(rrect) = path.rrect_hint()
-            && rrect.bounding_rect().is_finite()
-            && rrect.bounding_rect().width() > 0.0
-            && rrect.bounding_rect().height() > 0.0
-            && [
-                rrect.top_left,
-                rrect.top_right,
-                rrect.bottom_right,
-                rrect.bottom_left,
-            ]
-            .into_iter()
-            .all(|radius| {
-                radius.x == radius.y
-                    && radius.x.is_finite()
-                    && radius.x >= 0.0
-                    && radius.x
-                        <= rrect
-                            .bounding_rect()
-                            .width()
-                            .min(rrect.bounding_rect().height())
-                            * 0.5
-            })
         {
-            self.draw_rrect(rrect, paint);
-            return;
+            if let Some(rrect) = path.rrect_hint()
+                && rrect.bounding_rect().is_finite()
+                && rrect.bounding_rect().width() > 0.0
+                && rrect.bounding_rect().height() > 0.0
+                && [
+                    rrect.top_left,
+                    rrect.top_right,
+                    rrect.bottom_right,
+                    rrect.bottom_left,
+                ]
+                .into_iter()
+                .all(|radius| {
+                    radius.x == radius.y
+                        && radius.x.is_finite()
+                        && radius.x >= 0.0
+                        && radius.x
+                            <= rrect
+                                .bounding_rect()
+                                .width()
+                                .min(rrect.bounding_rect().height())
+                                * 0.5
+                })
+            {
+                self.draw_rrect(rrect, paint);
+                return;
+            }
+            if let Some(rse) = path.rsuperellipse_hint()
+                && rse.outer_rect().is_finite()
+                && rse.outer_rect().width() > 0.0
+                && rse.outer_rect().height() > 0.0
+                && [
+                    rse.tl_radius(),
+                    rse.tr_radius(),
+                    rse.br_radius(),
+                    rse.bl_radius(),
+                ]
+                .into_iter()
+                .all(|radius| {
+                    radius.x == radius.y
+                        && radius.x.is_finite()
+                        && radius.x >= 0.0
+                        && radius.x <= rse.outer_rect().width().min(rse.outer_rect().height()) * 0.5
+                })
+            {
+                self.draw_rsuperellipse(rse, paint);
+                return;
+            }
         }
         self.batcher.draw_path(
             &mut self.current_segment,
@@ -561,6 +601,28 @@ impl super::FramePainter {
             path,
             color,
             elevation,
+        );
+    }
+
+    /// Draw an analytical single-pass inner shadow clipped to `silhouette`.
+    pub fn draw_inset_shadow(
+        &mut self,
+        silhouette: flui_foundation::geometry::RRect,
+        offset: flui_foundation::geometry::Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: flui_painting::styling::Color,
+    ) {
+        let opacity = self.compositor.current_opacity();
+        crate::record::batches::DrawBatcher::draw_inset_shadow(
+            &mut self.current_segment,
+            &self.state,
+            opacity,
+            silhouette,
+            offset,
+            sigma,
+            spread,
+            color,
         );
     }
 
