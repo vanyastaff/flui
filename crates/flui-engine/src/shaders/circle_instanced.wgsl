@@ -87,8 +87,8 @@ var<uniform> viewport: Viewport;
 // Inlined rather than imported: this file reaches the shader compiler with no
 // preprocessor to resolve an import, so a shader that needs an SDF carries its
 // own copy. These three are byte-identical to `rect_instanced.wgsl`'s, so the
-// clip a circle evaluates is literally the same function a rect evaluates — the
-// point of routing both through `ClippableInstance`.
+// clip a circle evaluates is the exact same function a rect evaluates via the
+// shared `ClipTable` slot (`shaders/common/clip.wgsl`).
 
 // =============================================================================
 // SDF Functions (inline for this shader, can be extracted to common library)

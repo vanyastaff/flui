@@ -9,7 +9,7 @@
 //! All of them are specs over [`crate::pipelines::set::create_unit_quad_pipeline`],
 //! the shared unit-quad instanced constructor.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
 
 use rustc_hash::FxHashMap;
 
@@ -17,12 +17,10 @@ use flui_painting::paint::BlendMode;
 
 use crate::pipelines::PipelineDevice;
 use crate::pipelines::set::{
-    QuadPipelineSpec, create_unit_quad_pipeline, create_unit_quad_pipeline_from_module,
-    create_unit_quad_pipeline_with_targets_from_module,
+    ModuleQuadSpec, QuadPipelineSpec, create_unit_quad_pipeline,
+    create_unit_quad_pipeline_from_module, create_unit_quad_pipeline_with_targets_from_module,
 };
-use crate::pipelines::variants::{
-    CoverageShaderSources, FIXED_FUNCTION_BLEND_MODES, select_coverage_blend,
-};
+use crate::pipelines::variants::{CoverageShaderSources, select_coverage_blend};
 
 /// Create bind group layout for gradient stops: the `rgba32float` texture
 /// `gradients/stops.wgsl` reads with `textureLoad`, which GLES 3.0 and WebGL2
@@ -155,7 +153,7 @@ pub(crate) struct GradientPipelines {
     isolation_viewport_layout: wgpu::BindGroupLayout,
     isolation_stops_layout: wgpu::BindGroupLayout,
     driver_cache: Option<wgpu::PipelineCache>,
-    mid_frame_builds: AtomicU32,
+    mid_frame_builds: Cell<u32>,
 }
 
 impl GradientPipelines {
@@ -237,31 +235,12 @@ impl GradientPipelines {
             isolation_viewport_layout: viewport_bind_group_layout.clone(),
             isolation_stops_layout: gradient_bind_group_layout.clone(),
             driver_cache: gpu.owned_cache(),
-            mid_frame_builds: AtomicU32::new(0),
+            mid_frame_builds: Cell::new(0),
         };
 
-        let targets = crate::pipelines::variants::isolation_targets(surface_format);
-
         for kind in GradientKind::ALL {
-            for mode in FIXED_FUNCTION_BLEND_MODES {
-                let p = pipelines.create(device, kind, mode);
-                pipelines.cache.insert((kind, mode), p);
-            }
-            if let Some(iso_layout) = pipelines.isolation_layout.as_ref()
-                && let Some(iso_shader) = pipelines.shaders_for(kind).isolation.as_ref()
-            {
-                let iso = create_unit_quad_pipeline_with_targets_from_module(
-                    PipelineDevice::new(device, pipelines.driver_cache.as_ref()),
-                    iso_layout,
-                    iso_shader,
-                    "Gradient isolation pipeline",
-                    kind.instance_layout(),
-                    &[],
-                    &targets,
-                    "vs_isolation",
-                );
-                pipelines.isolation_cache.insert(kind, iso);
-            }
+            let p = pipelines.create(device, kind, BlendMode::SrcOver);
+            pipelines.cache.insert((kind, BlendMode::SrcOver), p);
         }
 
         pipelines
@@ -276,7 +255,7 @@ impl GradientPipelines {
     }
 
     pub(crate) fn take_mid_frame_builds(&self) -> u32 {
-        self.mid_frame_builds.swap(0, Ordering::Relaxed)
+        self.mid_frame_builds.replace(0)
     }
 
     /// Ensure the pipeline for `(kind, mode)` exists.
@@ -291,7 +270,8 @@ impl GradientPipelines {
         }
         let pipeline = self.create(device, kind, mode);
         self.cache.insert((kind, mode), pipeline);
-        self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+        self.mid_frame_builds
+            .set(self.mid_frame_builds.get().saturating_add(1));
     }
 
     /// The pipeline for `(kind, mode)`.
@@ -346,18 +326,22 @@ impl GradientPipelines {
             self.isolation_layout
                 .as_ref()
                 .expect("BUG: isolation layout created above"),
-            self.shaders_for(kind)
-                .isolation
-                .as_ref()
-                .expect("BUG: isolation shader created above"),
-            "Gradient isolation pipeline",
-            kind.instance_layout(),
-            &[],
             &targets,
-            "vs_isolation",
+            ModuleQuadSpec {
+                shader: self
+                    .shaders_for(kind)
+                    .isolation
+                    .as_ref()
+                    .expect("BUG: isolation shader created above"),
+                pipeline_label: "Gradient isolation pipeline",
+                vertex_entry: "vs_isolation",
+                instance_layout: kind.instance_layout(),
+                constants: &[],
+            },
         );
         self.isolation_cache.insert(kind, pipeline);
-        self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+        self.mid_frame_builds
+            .set(self.mid_frame_builds.get().saturating_add(1));
     }
 
     pub(crate) fn isolation(&self, kind: GradientKind) -> &wgpu::RenderPipeline {
@@ -379,11 +363,14 @@ impl GradientPipelines {
             PipelineDevice::new(device, self.driver_cache.as_ref()),
             self.surface_format,
             &self.layout,
-            selection.shader,
-            kind.pipeline_label(),
-            kind.instance_layout(),
             selection.blend_state,
-            selection.constants,
+            ModuleQuadSpec {
+                shader: selection.shader,
+                pipeline_label: kind.pipeline_label(),
+                vertex_entry: "vs_main",
+                instance_layout: kind.instance_layout(),
+                constants: selection.constants,
+            },
         )
     }
 }

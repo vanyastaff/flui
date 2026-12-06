@@ -8,7 +8,9 @@ use std::sync::{
 };
 
 use crossbeam_channel::{Sender, TrySendError};
-use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel, panic::FirstPanic};
+#[cfg(not(target_arch = "wasm32"))]
+use flui_foundation::panic::FirstPanic;
+use flui_foundation::{SurfaceGeneration, memory::MemoryPressureLevel};
 use parking_lot::{Condvar, Mutex, MutexGuard};
 use web_time::Instant;
 

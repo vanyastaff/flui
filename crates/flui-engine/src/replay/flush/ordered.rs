@@ -438,13 +438,16 @@ impl super::GpuReplay {
                             segment,
                             range.clone(),
                             &effective_clip_table,
-                            viewport_size,
-                            device,
-                            queue,
-                            pipelines,
-                            resources,
-                            encoder,
                             view,
+                            &mut crate::replay::ReplayContext {
+                                viewport_size,
+                                surface_format: pipelines.surface_format(),
+                                device,
+                                queue,
+                                pipelines,
+                                resources,
+                                encoder,
+                            },
                         )?;
                     }
                     DrawRun::ExternalImage(_) if external_images_buffer.is_none() => {}

@@ -4,7 +4,7 @@
 use std::num::NonZeroU64;
 
 use flui_foundation::memory::MemoryPressureLevel;
-use flui_painting::spatial3d::{Mesh3d, Vertex3d};
+use flui_painting::scene3d::{Mesh3d, Vertex3d};
 use rustc_hash::FxHashMap;
 use wgpu::util::DeviceExt;
 
@@ -55,6 +55,10 @@ pub(super) struct FallbackTextures {
 /// vectors owned by [`crate::resources::GpuResources`].
 pub(crate) struct Scene3dResources {
     pub(super) meshes: FxHashMap<NonZeroU64, CachedGpuMesh>,
+    /// Current-frame overflow meshes when a single frame exceeds `MAX_CACHED_MESHES`
+    /// or `MAX_MESH_CACHE_BYTES`, keeping persistent `meshes` within cap while never
+    /// dropping draws in the active frame.
+    pub(super) frame_overflow_meshes: FxHashMap<NonZeroU64, CachedGpuMesh>,
     total_mesh_bytes: usize,
     current_frame: u64,
     fallbacks: Option<FallbackTextures>,
@@ -98,6 +102,7 @@ impl Scene3dResources {
 
         Self {
             meshes: FxHashMap::default(),
+            frame_overflow_meshes: FxHashMap::default(),
             total_mesh_bytes: 0,
             current_frame: 0,
             fallbacks: None,
@@ -118,7 +123,8 @@ impl Scene3dResources {
     }
 
     pub(crate) fn end_frame(&mut self) {
-        self.current_frame = self.current_frame.wrapping_add(1);
+        self.frame_overflow_meshes.clear();
+        self.current_frame = self.current_frame.saturating_add(1);
         let frame = self.current_frame;
         let evict_if_idle = |slot: &mut Option<CachedAttachment>| {
             if slot.as_ref().is_some_and(|att| {
@@ -141,6 +147,7 @@ impl Scene3dResources {
     }
 
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
+        self.frame_overflow_meshes.clear();
         self.msaa_color = None;
         self.depth_attachment = None;
         self.wboit_accum = None;
@@ -268,29 +275,42 @@ impl Scene3dResources {
         entry.1.clone()
     }
 
+    pub(super) fn get_mesh(&self, id: &NonZeroU64) -> Option<&CachedGpuMesh> {
+        self.meshes
+            .get(id)
+            .or_else(|| self.frame_overflow_meshes.get(id))
+    }
+
     pub(super) fn ensure_mesh(&mut self, device: &wgpu::Device, mesh: &Mesh3d) {
         let frame = self.current_frame;
         if let Some(existing) = self.meshes.get_mut(&mesh.id()) {
             existing.last_used_frame = frame;
             return;
         }
+        if self.frame_overflow_meshes.contains_key(&mesh.id()) {
+            return;
+        }
         let vertex_bytes = mesh.vertices().len() * std::mem::size_of::<GpuVertex3d>();
         let index_bytes = std::mem::size_of_val(mesh.indices());
         let byte_size = vertex_bytes.saturating_add(index_bytes);
 
-        while (self.meshes.len() >= MAX_CACHED_MESHES
-            || self.total_mesh_bytes.saturating_add(byte_size) > MAX_MESH_CACHE_BYTES)
-            && !self.meshes.is_empty()
-        {
-            let Some((&oldest_id, _)) = self
-                .meshes
-                .iter()
-                .min_by_key(|(_, entry)| entry.last_used_frame)
-            else {
-                break;
-            };
-            if let Some(evicted) = self.meshes.remove(&oldest_id) {
-                self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
+        if byte_size <= MAX_MESH_CACHE_BYTES {
+            while (self.meshes.len() >= MAX_CACHED_MESHES
+                || self.total_mesh_bytes.saturating_add(byte_size) > MAX_MESH_CACHE_BYTES)
+                && !self.meshes.is_empty()
+            {
+                // Never evict a mesh already uploaded or touched in the current frame.
+                let Some((&oldest_id, _)) = self
+                    .meshes
+                    .iter()
+                    .filter(|(_, entry)| entry.last_used_frame < frame)
+                    .min_by_key(|(_, entry)| entry.last_used_frame)
+                else {
+                    break;
+                };
+                if let Some(evicted) = self.meshes.remove(&oldest_id) {
+                    self.total_mesh_bytes = self.total_mesh_bytes.saturating_sub(evicted.byte_size);
+                }
             }
         }
 
@@ -321,17 +341,22 @@ impl Scene3dResources {
             contents: bytemuck::cast_slice(mesh.indices()),
             usage: wgpu::BufferUsages::INDEX,
         });
-        self.total_mesh_bytes = self.total_mesh_bytes.saturating_add(byte_size);
-        self.meshes.insert(
-            mesh.id(),
-            CachedGpuMesh {
-                vertex_buffer,
-                index_buffer,
-                index_count: mesh.indices().len() as u32,
-                byte_size,
-                last_used_frame: frame,
-            },
-        );
+        let gpu_mesh = CachedGpuMesh {
+            vertex_buffer,
+            index_buffer,
+            index_count: mesh.indices().len() as u32,
+            byte_size,
+            last_used_frame: frame,
+        };
+
+        if self.meshes.len() < MAX_CACHED_MESHES
+            && self.total_mesh_bytes.saturating_add(byte_size) <= MAX_MESH_CACHE_BYTES
+        {
+            self.total_mesh_bytes = self.total_mesh_bytes.saturating_add(byte_size);
+            self.meshes.insert(mesh.id(), gpu_mesh);
+        } else {
+            self.frame_overflow_meshes.insert(mesh.id(), gpu_mesh);
+        }
     }
 
     pub(super) fn ensure_attachment<'a>(

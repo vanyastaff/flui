@@ -170,7 +170,7 @@ fn an_offscreen_frame_with_damage_off_records_every_chunk() {
         context
             .render(slot, drawn_frame(), &scene, DamageRegion::Full(reason))
             .expect("the slot draws");
-        let counters = context.slot_counters();
+        let counters = context.slot_counters(slot);
         (counters.chunks_recorded, counters.recording_cache_hits)
     };
     for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
@@ -183,7 +183,7 @@ fn an_offscreen_frame_with_damage_off_records_every_chunk() {
     assert_eq!(draw(FullReason::FirstFrame), (0, 1), "the next replays");
     assert_eq!(draw(FullReason::DamageOff), (1, 0), "damage off records");
     assert_eq!(draw(FullReason::FirstFrame), (0, 1), "and the next replays");
-    let gpu = context.slot_counters().gpu;
+    let gpu = context.slot_counters(slot).gpu;
     assert_eq!(
         (gpu.render_passes, gpu.texture_copies),
         (1, 0),
@@ -228,7 +228,7 @@ fn a_slot_of_another_format_replays_the_recordings_of_the_first() {
     context
         .render(bgra, drawn_frame(), &scene, full())
         .expect("the second slot draws");
-    let counters = context.slot_counters();
+    let counters = context.slot_counters(bgra);
     assert_eq!(
         (counters.chunks_recorded, counters.recording_cache_hits),
         (0, 1),
@@ -242,6 +242,45 @@ fn a_slot_of_another_format_replays_the_recordings_of_the_first() {
         fresh.read_slot(bgra).expect("readback"),
         "the replay draws what a fresh context draws"
     );
+}
+
+#[cfg(feature = "testing")]
+#[test]
+fn unread_counters_are_keyed_per_slot_rather_than_shared() {
+    use crate::executor::{RasterBackend, SlotMint};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let scene = one_chunk_scene();
+    let mut mint = SlotMint::default();
+    let slot_a = mint.mint().expect("slot a");
+    let slot_b = mint.mint().expect("slot b");
+    context
+        .attach_offscreen(slot_a, (32, 32), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("slot a attaches");
+    context
+        .attach_offscreen(slot_b, (32, 32), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("slot b attaches");
+
+    context
+        .render(
+            slot_a,
+            drawn_frame(),
+            &scene,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        )
+        .expect("slot a renders");
+
+    assert!(
+        context.take_last_counters(slot_b).is_none(),
+        "slot b has not rendered and must not steal slot a's unread tally"
+    );
+    let tally_a = context
+        .take_last_counters(slot_a)
+        .expect("slot a still holds its unread tally");
+    assert_eq!(tally_a.chunks_recorded, 1);
+    assert!(context.take_last_counters(slot_a).is_none());
 }
 
 /// A frame of `scene` for the slot at `address`, stamped with `generation`.

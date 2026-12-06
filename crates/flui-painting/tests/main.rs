@@ -196,12 +196,12 @@ mod path_geometry;
 mod recording;
 #[path = "rich_text_example.rs"]
 mod rich_text_example;
+#[path = "scene3d_contract.rs"]
+mod scene3d_contract;
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
 mod shapes_contract;
-#[path = "spatial3d_contract.rs"]
-mod spatial3d_contract;
 #[path = "text_boundaries.rs"]
 mod text_boundaries;
 #[path = "text_context.rs"]
@@ -1151,10 +1151,10 @@ fn shape_cache_contract() {
 }
 
 #[test]
-fn spatial3d_contract() {
-    use spatial3d_contract as s3d;
+fn scene3d_contract() {
+    use scene3d_contract as s3d;
     run_cases(
-        "spatial3d",
+        "scene3d",
         &[
             (
                 "glb_roundtrip_and_malformed_chunk_rejection",
@@ -1165,8 +1165,8 @@ fn spatial3d_contract() {
                 s3d::bvh_sah_split_and_watertight_raycast,
             ),
             (
-                "spatial_draw_ops_bounds_finiteness_and_fingerprint",
-                s3d::spatial_draw_ops_bounds_finiteness_and_fingerprint,
+                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
             ),
             (
                 "security_and_validator_hardening",

@@ -1303,7 +1303,7 @@ impl std::error::Error for ParseColorError {}
 /// above `1.0` represent HDR specular or emissive headroom).
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
-pub struct HdrColor {
+pub struct LinearRgba {
     r: f32,
     g: f32,
     b: f32,
@@ -1311,16 +1311,16 @@ pub struct HdrColor {
 }
 
 #[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for HdrColor {
+impl<'de> serde::Deserialize<'de> for LinearRgba {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(serde::Deserialize)]
-        struct HdrColorWire {
+        struct LinearRgbaWire {
             r: f32,
             g: f32,
             b: f32,
             a: f32,
         }
-        let wire = HdrColorWire::deserialize(deserializer)?;
+        let wire = LinearRgbaWire::deserialize(deserializer)?;
         if !wire.r.is_finite()
             || !wire.g.is_finite()
             || !wire.b.is_finite()
@@ -1328,14 +1328,14 @@ impl<'de> serde::Deserialize<'de> for HdrColor {
             || !(0.0..=1.0).contains(&wire.a)
         {
             return Err(serde::de::Error::custom(
-                "HdrColor channels must be finite with alpha in 0.0..=1.0",
+                "LinearRgba channels must be finite with alpha in 0.0..=1.0",
             ));
         }
         Ok(Self::from_linear_rgba(wire.r, wire.g, wire.b, wire.a))
     }
 }
 
-impl HdrColor {
+impl LinearRgba {
     /// Creates an extended-range linear-light sRGB color, clamping non-finite
     /// values to `0.0` and alpha to `0.0..=1.0`.
     #[must_use]
@@ -1349,7 +1349,7 @@ impl HdrColor {
         }
     }
 
-    /// Creates an `HdrColor` from sRGB-encoded [`Color`] scaled by linear `exposure`
+    /// Creates a `LinearRgba` from sRGB-encoded [`Color`] scaled by linear `exposure`
     /// (`1.0` = SDR white, `> 1.0` = HDR boost).
     #[must_use]
     pub fn from_srgb(color: Color, exposure: f32) -> Self {
@@ -1367,7 +1367,7 @@ impl HdrColor {
         )
     }
 
-    /// Creates an `HdrColor` from sRGB-transfer `Display P3` components, keeping
+    /// Creates a `LinearRgba` from sRGB-transfer `Display P3` components, keeping
     /// out-of-sRGB-gamut negative/super-unity linear sRGB primaries intact for
     /// `Rgba16Float` wide-gamut / HDR surfaces.
     #[must_use]
@@ -1440,10 +1440,10 @@ impl HdrColor {
 impl Color {
     /// Converts a `Display P3` (sRGB transfer, D65 white) color into normalized
     /// sRGB [`Color`], clamping out-of-gamut channels to `0.0..=1.0`.
-    /// For lossless wide-gamut / HDR preservation use [`HdrColor::from_display_p3`].
+    /// For lossless wide-gamut / HDR preservation use [`LinearRgba::from_display_p3`].
     #[must_use]
     pub fn from_display_p3(r: f32, g: f32, b: f32, a: f32) -> Self {
-        let hdr = HdrColor::from_display_p3(r, g, b, a);
+        let hdr = LinearRgba::from_display_p3(r, g, b, a);
         let [lr, lg, lb, alpha] = hdr.to_linear_rgba();
         Self::from_rgba_f32_array([
             normalized(linear_to_srgb(lr.max(0.0))),

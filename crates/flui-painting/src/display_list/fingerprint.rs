@@ -8,10 +8,11 @@
 //! face key, as the glyph caches read it, not by its bytes. Equal within one
 //! build of the program, not across builds.
 
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
 use std::mem;
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Radius, Rect, Size};
+use rustc_hash::FxHasher;
 
 use super::command::DrawOp;
 use super::payload::{ImageRegionPlacement, NestedRRects, StoredPayload};
@@ -30,7 +31,7 @@ impl DisplayList {
     /// builds. A path that has not built its curves builds them here.
     #[must_use]
     pub fn fingerprint(&self) -> u64 {
-        let mut fp = Fingerprint(DefaultHasher::new());
+        let mut fp = Fingerprint(FxHasher::default());
         for command in self {
             fp.matrix(command.transform);
             fp.op(command.op);
@@ -47,7 +48,7 @@ impl DisplayList {
 }
 
 /// The hasher a fingerprint is taken with, and how each value feeds it.
-pub(crate) struct Fingerprint(DefaultHasher);
+pub(crate) struct Fingerprint(FxHasher);
 
 impl Fingerprint {
     pub(crate) fn f64(&mut self, value: f64) {
@@ -305,7 +306,18 @@ impl Fingerprint {
     fn image(&mut self, image: &Image) {
         self.0.write_u32(image.width());
         self.0.write_u32(image.height());
+        self.bool(image.wants_mipmaps());
         self.bytes(image.data());
+        self.tag(&image.ktx2());
+        if let Some(ktx2) = image.ktx2() {
+            ktx2.format().hash(&mut self.0);
+            self.len(ktx2.levels().len());
+            for level in ktx2.levels() {
+                self.0.write_u32(level.width());
+                self.0.write_u32(level.height());
+                self.bytes(level.bytes());
+            }
+        }
     }
 
     fn color_filter(&mut self, filter: &ColorFilter) {
@@ -428,17 +440,17 @@ impl Fingerprint {
                 self.tag(spatial);
                 match spatial {
                     super::payload::SpatialPlacement::Scene3d(scene) => {
-                        self.scene_3d(scene);
+                        self.scene3d(scene);
                     }
-                    super::payload::SpatialPlacement::Spatial2d(group) => {
-                        self.spatial_2d(group);
+                    super::payload::SpatialPlacement::CardScene3d(group) => {
+                        self.card_scene3d(group);
                     }
                 }
             }
         }
     }
 
-    fn camera_3d(&mut self, cam: &crate::spatial3d::Camera3d) {
+    fn camera_3d(&mut self, cam: &crate::scene3d::Camera3d) {
         for v in cam.eye {
             self.f64(v);
         }
@@ -450,7 +462,7 @@ impl Fingerprint {
         }
         self.tag(&cam.projection);
         match cam.projection {
-            crate::spatial3d::Projection3d::Perspective {
+            crate::scene3d::Projection3d::Perspective {
                 fov_y_radians,
                 z_near,
                 z_far,
@@ -459,7 +471,7 @@ impl Fingerprint {
                 self.f64(z_near);
                 self.f64(z_far);
             }
-            crate::spatial3d::Projection3d::Orthographic {
+            crate::scene3d::Projection3d::Orthographic {
                 half_height,
                 z_near,
                 z_far,
@@ -471,7 +483,7 @@ impl Fingerprint {
         }
     }
 
-    fn scene_3d(&mut self, scene: &crate::spatial3d::Scene3d) {
+    fn scene3d(&mut self, scene: &crate::scene3d::Scene3d) {
         self.camera_3d(scene.camera());
         self.0.write_u32(scene.msaa_samples());
         self.color(scene.clear_color());
@@ -509,18 +521,13 @@ impl Fingerprint {
             }
             self.bool(mat.alpha_blend);
             self.bool(mat.double_sided);
+            self.0.write_u32(mat.surface_size.0);
+            self.0.write_u32(mat.surface_size.1);
             self.tag(&mat.base_color_texture);
             match &mat.base_color_texture {
-                Some(crate::spatial3d::Surface2dSource::Image(img)) => self.image(img),
-                Some(crate::spatial3d::Surface2dSource::DisplayList {
-                    list,
-                    width,
-                    height,
-                    background,
-                }) => {
+                Some(crate::scene3d::SurfaceContent::Image(img)) => self.image(img),
+                Some(crate::scene3d::SurfaceContent::Picture { list, background }) => {
                     self.0.write_u64(list.fingerprint());
-                    self.0.write_u32(*width);
-                    self.0.write_u32(*height);
                     self.color(*background);
                 }
                 None => {}
@@ -536,7 +543,7 @@ impl Fingerprint {
         }
     }
 
-    fn spatial_2d(&mut self, group: &crate::spatial3d::SpatialScene2d) {
+    fn card_scene3d(&mut self, group: &crate::scene3d::CardScene3d) {
         self.tag(&group.explicit_camera());
         if let Some(cam) = group.explicit_camera() {
             self.camera_3d(cam);
@@ -552,11 +559,11 @@ impl Fingerprint {
             self.bool(card.double_sided);
             self.tag(&card.content);
             match &card.content {
-                crate::spatial3d::Card2dContent::Picture { list, background } => {
+                crate::scene3d::SurfaceContent::Picture { list, background } => {
                     self.0.write_u64(list.fingerprint());
                     self.color(*background);
                 }
-                crate::spatial3d::Card2dContent::Image(img) => self.image(img),
+                crate::scene3d::SurfaceContent::Image(img) => self.image(img),
             }
             self.tag(&card.custom_shader);
             if let Some(shader) = &card.custom_shader {

@@ -28,10 +28,6 @@ mod pipeline;
 
 use generated::blur;
 
-/// Threshold above which isotropic and near-isotropic blurs switch from full
-/// 1D separable Gaussian convolution to the Dual Kawase mip pyramid.
-pub(crate) const DUAL_KAWASE_MIN_SIGMA: f32 = 12.0;
-
 /// Encode [`TileMode`] into the shader's `u.tile_mode` discriminant.
 #[inline]
 #[must_use]
@@ -48,29 +44,12 @@ pub(crate) const fn encode_tile_mode(tile_mode: TileMode) -> u32 {
 /// centers invariant under viewport cropping and integer scene translation.
 #[must_use]
 pub(crate) fn blur_grid_alignment(sigma_x: f32, sigma_y: f32, tile_mode: TileMode) -> f64 {
-    let Some(levels) = desired_kawase_levels(sigma_x, sigma_y, tile_mode) else {
+    let Some(levels) =
+        flui_painting::paint::ImageFilter::desired_kawase_levels(sigma_x, sigma_y, tile_mode)
+    else {
         return 2.0;
     };
     f64::from(1_u32 << levels)
-}
-
-fn desired_kawase_levels(sigma_x: f32, sigma_y: f32, tile_mode: TileMode) -> Option<u32> {
-    if sigma_x <= DUAL_KAWASE_MIN_SIGMA
-        || sigma_y <= DUAL_KAWASE_MIN_SIGMA
-        || sigma_x.max(sigma_y) > 1.5 * sigma_x.min(sigma_y)
-        || !matches!(tile_mode, TileMode::Decal | TileMode::Clamp)
-    {
-        return None;
-    }
-    let max_sigma = sigma_x.max(sigma_y);
-    let levels = if max_sigma <= 17.0 {
-        3
-    } else if max_sigma <= 35.0 {
-        4
-    } else {
-        5
-    };
-    Some(levels)
 }
 
 /// Select pyramid depth `L` (`1..=5`) and variance-matched Kawase tap offsets
@@ -83,7 +62,8 @@ pub(crate) fn kawase_pyramid_plan(
     tile_mode: TileMode,
     fb_dim: (u32, u32),
 ) -> Option<(u32, [f32; 2])> {
-    let desired = desired_kawase_levels(sigma_x, sigma_y, tile_mode)?;
+    let desired =
+        flui_painting::paint::ImageFilter::desired_kawase_levels(sigma_x, sigma_y, tile_mode)?;
     let (fb_w, fb_h) = fb_dim;
     let mut levels = desired;
     while levels > 0 && ((fb_w >> levels) < 4 || (fb_h >> levels) < 4) {
@@ -104,6 +84,40 @@ pub(crate) fn kawase_pyramid_plan(
         return None;
     }
     Some((levels, [offset_x.max(0.35), offset_y.max(0.35)]))
+}
+
+/// Exact `(texture_fetches, subpasses)` executed by [`apply_blur`] over `fb_dim`,
+/// or `None` on arithmetic overflow.
+///
+/// Dual Kawase executes `levels` 5-tap downsamples and `levels` 8-tap upsamples
+/// across `1/4^l` mip targets (`O(pixels)` fetches independent of `sigma`);
+/// separable Gaussian executes `(2 * gx + 2 * gy + 2)` fetches per pixel across
+/// two full-resolution passes.
+#[must_use]
+pub(crate) fn blur_sampling_work(
+    sigma_x: f32,
+    sigma_y: f32,
+    tile_mode: TileMode,
+    fb_dim: (u32, u32),
+) -> Option<(usize, usize)> {
+    let pixels = (fb_dim.0 as usize).checked_mul(fb_dim.1 as usize)?;
+    if let Some((levels, _)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim) {
+        let mut total = pixels.checked_mul(8)?;
+        for lvl in 1..=levels {
+            let mw = (fb_dim.0 >> lvl).max(1) as usize;
+            let mh = (fb_dim.1 >> lvl).max(1) as usize;
+            let mip_pixels = mw.checked_mul(mh)?;
+            let taps_per_mip = if lvl < levels { 5 + 8 } else { 5 };
+            total = total.checked_add(mip_pixels.checked_mul(taps_per_mip)?)?;
+        }
+        let subpasses = (levels as usize).checked_mul(2)?;
+        Some((total, subpasses))
+    } else {
+        let gx = crate::record::effects::kernel_radius(sigma_x) as usize;
+        let gy = crate::record::effects::kernel_radius(sigma_y) as usize;
+        let taps = gx.checked_add(gy)?.checked_mul(2)?.checked_add(2)?;
+        Some((pixels.checked_mul(taps)?, 2))
+    }
 }
 
 /// Apply a blur to `source_tex` (Dual Kawase pyramid for large radii, separable
@@ -145,13 +159,15 @@ pub(crate) fn apply_blur(
     if let Some((levels, kawase_offset)) = kawase_pyramid_plan(sigma_x, sigma_y, tile_mode, fb_dim)
     {
         return apply_dual_kawase_pyramid(
-            levels,
-            kawase_offset,
-            tile_code,
-            content_rect_uv_h,
+            KawasePyramidSpec {
+                levels,
+                offset: kawase_offset,
+                tile_code,
+                content_rect_uv_0: content_rect_uv_h,
+                fb_dim,
+                surface_format,
+            },
             source_tex,
-            fb_dim,
-            surface_format,
             pipeline,
             resources,
             device,
@@ -231,19 +247,21 @@ pub(crate) fn apply_blur(
         };
         run_blur_sub_pass(
             uniform,
-            src_view,
-            dst_view,
-            wgpu::Operations {
-                load: att.load,
-                store: att.store,
+            BlurPassTarget {
+                src_view,
+                dst_view,
+                ops: wgpu::Operations {
+                    load: att.load,
+                    store: att.store,
+                },
+                render_pipeline: &pipeline.pipeline,
+                label: compiled_pass.label,
             },
-            &pipeline.pipeline,
             pipeline,
             uniform_pool,
             profiler,
             device,
             encoder,
-            compiled_pass.label,
         );
     }
     transients.release();
@@ -251,27 +269,36 @@ pub(crate) fn apply_blur(
     v_tex
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Dual Kawase pyramid threads pyramid parameters alongside pooled GPU state"
-)]
-fn apply_dual_kawase_pyramid(
+#[derive(Clone, Copy)]
+struct KawasePyramidSpec {
     levels: u32,
-    kawase_offset: [f32; 2],
+    offset: [f32; 2],
     tile_code: u32,
     content_rect_uv_0: [f32; 4],
-    source_tex: &PooledTexture,
     fb_dim: (u32, u32),
     surface_format: wgpu::TextureFormat,
+}
+
+fn apply_dual_kawase_pyramid(
+    spec: KawasePyramidSpec,
+    source_tex: &PooledTexture,
     pipeline: &BlurPipeline,
     resources: &mut GpuResources,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> PooledTexture {
+    let KawasePyramidSpec {
+        levels,
+        offset: kawase_offset,
+        tile_code,
+        content_rect_uv_0,
+        fb_dim,
+        surface_format,
+    } = spec;
     struct KawaseStageSpec {
-        pass_id: crate::graph::GraphPassId,
-        src_tex: crate::graph::GraphTextureId,
-        dst_tex: crate::graph::GraphTextureId,
+        pass_id: crate::graph::PassId,
+        src_tex: crate::graph::TextureHandle,
+        dst_tex: crate::graph::TextureHandle,
         src_dim: (u32, u32),
         uv_clamp: [f32; 4],
         is_upsample: bool,
@@ -405,19 +432,21 @@ fn apply_dual_kawase_pyramid(
                 tile_code,
                 0,
             ),
-            src_view,
-            dst_view,
-            wgpu::Operations {
-                load: att.load,
-                store: att.store,
+            BlurPassTarget {
+                src_view,
+                dst_view,
+                ops: wgpu::Operations {
+                    load: att.load,
+                    store: att.store,
+                },
+                render_pipeline,
+                label: compiled_pass.label,
             },
-            render_pipeline,
             pipeline,
             uniform_pool,
             profiler,
             device,
             encoder,
-            compiled_pass.label,
         );
     }
     transients.release();
@@ -425,23 +454,31 @@ fn apply_dual_kawase_pyramid(
     out_tex
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "GPU sub-pass needs the uniform, src/dst views, ops, pipeline, pools, device, encoder, and label"
-)]
+#[derive(Clone, Copy)]
+struct BlurPassTarget<'a> {
+    src_view: &'a wgpu::TextureView,
+    dst_view: &'a wgpu::TextureView,
+    ops: wgpu::Operations<wgpu::Color>,
+    render_pipeline: &'a wgpu::RenderPipeline,
+    label: &'static str,
+}
+
 fn run_blur_sub_pass(
     uniform: blur::BlurUniforms,
-    src_view: &wgpu::TextureView,
-    dst_view: &wgpu::TextureView,
-    ops: wgpu::Operations<wgpu::Color>,
-    render_pipeline: &wgpu::RenderPipeline,
+    target: BlurPassTarget<'_>,
     pipeline: &BlurPipeline,
     uniform_pool: &mut UniformPool,
     profiler: &mut crate::device::pass_profiler::GpuPassProfiler,
     device: &Arc<wgpu::Device>,
     encoder: &mut crate::frame::encoder::FrameEncoder,
-    pass_label: &'static str,
 ) {
+    let BlurPassTarget {
+        src_view,
+        dst_view,
+        ops,
+        render_pipeline,
+        label: pass_label,
+    } = target;
     let uniform_slice = uniform_pool.alloc(cast_slice(&[uniform]));
 
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {

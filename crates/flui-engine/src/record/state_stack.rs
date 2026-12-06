@@ -36,41 +36,9 @@ pub(crate) struct GpuStateStack {
     /// `None` means no axis-aligned scissor clip is active.
     current_scissor: crate::record::command_ir::ScissorRect,
 
-    /// Active SDF rounded-rectangle clip uniform. All-zeros means no clip.
-    current_rrect_clip: [f32; 8],
-    /// Whether the active SDF clip has a hard edge (`Clip::HardEdge`) rather
-    /// than a feathered one (`Clip::AntiAlias`).
-    ///
-    /// Saved and restored with the clip itself, so a hard clip nested inside a
-    /// smooth one does not leak its mode outward on `restore`.
-    current_clip_hard: bool,
-
-    /// Active SDF superellipse clip uniform. All-zeros means no clip.
-    current_rsuperellipse_clip: [f32; 12],
-
-    /// Maps a device-space point into the space the active clip's bounds and
-    /// radii are expressed in: `[a, b, c, d, tx, ty]`, columns first, so
-    /// `local = (a, b) * p.x + (c, d) * p.y + (tx, ty)`.
-    ///
-    /// The clip slots hold LOCAL bounds — the shape the caller asked for,
-    /// untransformed — and this is the inverse of the CTM that was current
-    /// when the clip was set. Storing device-space bounds instead cannot
-    /// express a rotation (an axis-aligned box has no rotated form) and
-    /// mangles a non-uniform scale (a scaled circular corner is an ellipse,
-    /// and one radius per corner cannot hold one).
-    ///
-    /// The drawn rrect already worked this way — `with_affine_transform` sends
-    /// local bounds plus the affine and lets the shader place them. This is
-    /// the same information, inverted, because the fragment stage starts from
-    /// a device-space position and has to get back.
-    ///
-    /// Identity is `[1, 0, 0, 1, 0, 0]`.
-    current_clip_inv: [f32; 6],
-
-    /// Active SDF clip kind (`0` = none, `1` = rrect, `2` = rsuperellipse),
-    /// kept in sync with `current_rrect_clip` and `current_rsuperellipse_clip`
-    /// so unclipped draws skip 20 float comparisons and 72-byte `ResolvedClip` copies.
-    sdf_clip_kind: u8,
+    /// Active analytic SDF clip (at most one of `RRect` or `RSuperellipse`),
+    /// together with its hard-edge mode and device-to-local inverse affine.
+    sdf_clip: ActiveSdfClip,
 
     /// Whether a scissor, an SDF clip, a clip link or a clip group was
     /// installed since [`Self::take_clip_opened`] last read it: a chunk that
@@ -80,16 +48,27 @@ pub(crate) struct GpuStateStack {
     clip_opened: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum ActiveSdfClip {
+    None,
+    RRect {
+        slots: [f32; 8],
+        hard: bool,
+        device_to_local: [f32; 6],
+    },
+    RSuperellipse {
+        slots: [f32; 12],
+        hard: bool,
+        device_to_local: [f32; 6],
+    },
+}
+
 #[derive(Debug, Clone)]
 struct SavedState {
     clip_chain: crate::record::clip_chain::ClipChain,
     transform: glam::DMat4,
     scissor: crate::record::command_ir::ScissorRect,
-    rrect_clip: [f32; 8],
-    rsuperellipse_clip: [f32; 12],
-    clip_hard: bool,
-    device_to_local: [f32; 6],
-    sdf_clip_kind: u8,
+    sdf_clip: ActiveSdfClip,
 }
 
 /// Identity device-to-clip-local mapping: columns `(1, 0)`, `(0, 1)`, no
@@ -111,7 +90,7 @@ pub(crate) struct ResolvedClip {
     /// `Clip::AntiAlias`. The vertex stages pack the two into one varying —
     /// see `CLIP_HARD_BIT` in `shaders/common/clip.wgsl`.
     pub(crate) kind: [u32; 4],
-    /// Device-to-clip-local mapping — see `GpuStateStack::current_clip_inv`.
+    /// Device-to-clip-local inverse affine `[a, b, c, d, tx, ty]`.
     pub(crate) device_to_local: [f32; 6],
 }
 
@@ -134,18 +113,10 @@ impl GpuStateStack {
             clip_chain: parent.clone(),
             transform: self.current_transform,
             scissor: self.current_scissor,
-            rrect_clip: self.current_rrect_clip,
-            rsuperellipse_clip: self.current_rsuperellipse_clip,
-            clip_hard: self.current_clip_hard,
-            device_to_local: self.current_clip_inv,
-            sdf_clip_kind: self.sdf_clip_kind,
+            sdf_clip: self.sdf_clip,
         });
         self.current_scissor = None;
-        self.current_rrect_clip = [0.0; 8];
-        self.current_rsuperellipse_clip = [0.0; 12];
-        self.current_clip_hard = false;
-        self.current_clip_inv = CLIP_INV_IDENTITY;
-        self.sdf_clip_kind = 0;
+        self.sdf_clip = ActiveSdfClip::None;
         parent
     }
 
@@ -165,11 +136,7 @@ impl GpuStateStack {
         if let Some(parent) = self.clip_groups.pop() {
             self.current_clip_chain = parent.clip_chain;
             self.current_scissor = parent.scissor;
-            self.current_rrect_clip = parent.rrect_clip;
-            self.current_rsuperellipse_clip = parent.rsuperellipse_clip;
-            self.current_clip_hard = parent.clip_hard;
-            self.current_clip_inv = parent.device_to_local;
-            self.sdf_clip_kind = parent.sdf_clip_kind;
+            self.sdf_clip = parent.sdf_clip;
         }
     }
 
@@ -227,11 +194,7 @@ impl GpuStateStack {
             clip_groups: Vec::new(),
             current_transform: glam::DMat4::IDENTITY,
             current_scissor: None,
-            current_rrect_clip: [0.0; 8],
-            current_clip_hard: false,
-            current_rsuperellipse_clip: [0.0; 12],
-            current_clip_inv: CLIP_INV_IDENTITY,
-            sdf_clip_kind: 0,
+            sdf_clip: ActiveSdfClip::None,
             clip_opened: false,
         }
     }
@@ -248,11 +211,7 @@ impl GpuStateStack {
         self.current_clip_chain = crate::record::clip_chain::ClipChain::default();
         self.clip_groups.clear();
         self.current_scissor = None;
-        self.current_rrect_clip = [0.0; 8];
-        self.current_clip_hard = false;
-        self.current_rsuperellipse_clip = [0.0; 12];
-        self.current_clip_inv = CLIP_INV_IDENTITY;
-        self.sdf_clip_kind = 0;
+        self.sdf_clip = ActiveSdfClip::None;
         // Identity is the construction-time value. Reset to the same initial
         // value so no cross-frame CTM leak can occur.
         self.current_transform = glam::DMat4::IDENTITY;
@@ -306,11 +265,7 @@ impl GpuStateStack {
             clip_chain: self.current_clip_chain.clone(),
             transform: self.current_transform,
             scissor: self.current_scissor,
-            rrect_clip: self.current_rrect_clip,
-            rsuperellipse_clip: self.current_rsuperellipse_clip,
-            clip_hard: self.current_clip_hard,
-            device_to_local: self.current_clip_inv,
-            sdf_clip_kind: self.sdf_clip_kind,
+            sdf_clip: self.sdf_clip,
         });
     }
 
@@ -330,11 +285,7 @@ impl GpuStateStack {
         self.current_clip_chain = saved.clip_chain;
         self.current_transform = saved.transform;
         self.current_scissor = saved.scissor;
-        self.current_rrect_clip = saved.rrect_clip;
-        self.current_rsuperellipse_clip = saved.rsuperellipse_clip;
-        self.current_clip_hard = saved.clip_hard;
-        self.current_clip_inv = saved.device_to_local;
-        self.sdf_clip_kind = saved.sdf_clip_kind;
+        self.sdf_clip = saved.sdf_clip;
 
         #[cfg(debug_assertions)]
         tracing::trace!("GpuStateStack::restore: depth={}", self.saved.len());
@@ -612,18 +563,18 @@ impl GpuStateStack {
         )
     }
 
-    /// Device-space axis-aligned bounding box typed in [`geometry::DeviceF64`].
+    /// Device-space axis-aligned bounding box typed in [`geometry::DeviceCoord`].
     #[must_use]
-    pub(crate) fn device_bounds_typed(&self, rect: Rect<f64>) -> Rect<geometry::DeviceF64> {
+    pub(crate) fn device_bounds_typed(&self, rect: Rect<f64>) -> Rect<geometry::DeviceCoord> {
         let raw = self.device_bounds(rect);
         Rect::from_min_max(
             Point::new(
-                geometry::DeviceF64::from_raw(raw.left()),
-                geometry::DeviceF64::from_raw(raw.top()),
+                geometry::DeviceCoord::from_raw(raw.left()),
+                geometry::DeviceCoord::from_raw(raw.top()),
             ),
             Point::new(
-                geometry::DeviceF64::from_raw(raw.right()),
-                geometry::DeviceF64::from_raw(raw.bottom()),
+                geometry::DeviceCoord::from_raw(raw.right()),
+                geometry::DeviceCoord::from_raw(raw.bottom()),
             ),
         )
     }
@@ -686,15 +637,15 @@ impl GpuStateStack {
     pub(crate) fn clip_rrect(&mut self, rrect: RRect, surface_size: (u32, u32), hard: bool) {
         self.clip_opened = true;
         let resolved = self.resolve_rrect_clip(rrect, hard);
-        self.current_clip_hard = hard;
-        self.current_rrect_clip = resolved.rrect;
-        self.current_clip_inv = resolved.device_to_local;
-        // Clearing the superellipse clip prevents `active_clip` from
-        // continuing to apply the squircle SDF after the caller switches to a
-        // plain rrect. The two clip kinds are mutually exclusive at the
-        // per-instance `clip_kind` level.
-        self.current_rsuperellipse_clip = [0.0; 12];
-        self.sdf_clip_kind = u8::from(self.current_rrect_clip != [0.0; 8]);
+        self.sdf_clip = if resolved.rrect == [0.0; 8] {
+            ActiveSdfClip::None
+        } else {
+            ActiveSdfClip::RRect {
+                slots: resolved.rrect,
+                hard,
+                device_to_local: resolved.device_to_local,
+            }
+        };
 
         // Bounding-box scissor in front of the SDF, covering every pixel the
         // clip touches (ADR-0098 §6): the SDF does the exact work, so the
@@ -803,22 +754,18 @@ impl GpuStateStack {
         surface_size: (u32, u32),
         hard: bool,
     ) {
-        // Assigned, not left alone: without this the squircle inherits
-        // whatever mode an enclosing rounded clip set inside the same save,
-        // which is a different clip's answer.
-        self.current_clip_hard = hard;
         let rect = rse.outer_rect();
 
         self.clip_opened = true;
-        self.current_rsuperellipse_clip = Self::rsuperellipse_slots(rse);
-        self.current_clip_inv = Self::device_to_local(self.current_transform());
-        // Clear the rrect clip to prevent `active_clip` from falling
-        // back to it. Mirror of the corresponding clear in `clip_rrect`.
-        self.current_rrect_clip = [0.0; 8];
-        self.sdf_clip_kind = if self.current_rsuperellipse_clip == [0.0; 12] {
-            0
+        let slots = Self::rsuperellipse_slots(rse);
+        self.sdf_clip = if slots == [0.0; 12] {
+            ActiveSdfClip::None
         } else {
-            2
+            ActiveSdfClip::RSuperellipse {
+                slots,
+                hard,
+                device_to_local: Self::device_to_local(self.current_transform()),
+            }
         };
 
         // Covering, for the reason spelled out in `clip_rrect`.
@@ -860,38 +807,40 @@ impl GpuStateStack {
         ]
     }
 
-    /// Fast 1-byte check for whether an analytic SDF clip (`rrect` or `rsuperellipse`)
-    /// is currently active.
+    /// Fast discriminant check for whether an analytic SDF clip (`rrect` or
+    /// `rsuperellipse`) is currently active.
     #[inline]
     pub(crate) const fn has_sdf_clip(&self) -> bool {
-        self.sdf_clip_kind != 0
+        !matches!(self.sdf_clip, ActiveSdfClip::None)
     }
 
     /// The currently-active SDF clip, resolved to the single form every
     /// consumer stores.
     ///
-    /// Branch order: a non-trivial `current_rsuperellipse_clip` wins
-    /// (`kind = 2`), otherwise the rrect slot is used (`kind = 1` when
-    /// non-zero, `kind = 0` when both are zero).
-    ///
-    /// This is the ONE place that selection happens. Instanced primitives
-    /// intern its output into the segment `ClipTable`; tessellated geometry,
-    /// which has no instance slot, reads it directly for its batch uniform.
+    /// Instanced primitives intern its output into the segment `ClipTable`;
+    /// tessellated geometry, which has no instance slot, reads it directly for
+    /// its batch uniform.
     #[inline]
     pub(crate) fn active_clip(&self) -> ResolvedClip {
-        match self.sdf_clip_kind {
-            0 => ResolvedClip::NONE,
-            2 => ResolvedClip {
-                rrect: crate::record::instancing::reduce_superellipse_clip(
-                    self.current_rsuperellipse_clip,
-                ),
-                kind: [2, 0, u32::from(self.current_clip_hard), 0],
-                device_to_local: self.current_clip_inv,
+        match self.sdf_clip {
+            ActiveSdfClip::None => ResolvedClip::NONE,
+            ActiveSdfClip::RRect {
+                slots,
+                hard,
+                device_to_local,
+            } => ResolvedClip {
+                rrect: slots,
+                kind: [1, 0, u32::from(hard), 0],
+                device_to_local,
             },
-            _ => ResolvedClip {
-                rrect: self.current_rrect_clip,
-                kind: [1, 0, u32::from(self.current_clip_hard), 0],
-                device_to_local: self.current_clip_inv,
+            ActiveSdfClip::RSuperellipse {
+                slots,
+                hard,
+                device_to_local,
+            } => ResolvedClip {
+                rrect: crate::record::instancing::reduce_superellipse_clip(slots),
+                kind: [2, 0, u32::from(hard), 0],
+                device_to_local,
             },
         }
     }
@@ -911,7 +860,7 @@ mod tests {
     }
 
     // =========================================================================
-    // P1: area_scale() correctness
+    // area_scale() and scissor snapping correctness
     // =========================================================================
 
     /// A hard rect clip keeps a pixel exactly when its centre is inside, under

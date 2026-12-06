@@ -451,7 +451,7 @@ pub enum DrawOp {
     },
 
     /// Draw a `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective
-    /// card group (`SpatialScene2d`) into `dst`.
+    /// card group (`CardScene3d`) into `dst`.
     Spatial {
         /// Logical destination viewport rectangle.
         dst: Rect<f64>,

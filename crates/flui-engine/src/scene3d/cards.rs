@@ -1,42 +1,36 @@
 //! `2D-in-3D` perspective `Mat4` card projection with `Depth32Float` Z-testing
-//! and McGuire-Bavoil Weighted Blended Order-Independent Transparency (`WBOIT`).
+//! and McGuire-Bavoil Weighted Blended Order-Independent Transparency,
+//! scheduled through `RenderGraph`.
 
 use std::sync::Arc;
 
 use bytemuck::bytes_of;
-use flui_painting::spatial3d::{Card2dContent, SpatialScene2d};
+use flui_painting::scene3d::{CardScene3d, SurfaceContent};
+use smallvec::SmallVec;
 
 use crate::{
     error::Result,
-    graph::{PassKind, TransientTextureDesc},
+    graph::{CompiledPass, PassKind, TransientTextureDesc},
     pipelines::set::PipelineSet,
     replay::GpuReplay,
     resources::{GpuResources, texture_pool::PooledTexture},
 };
 
 use super::{
-    DEPTH_FORMAT, RecordedSubSurface, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT, load_material_image,
+    DEPTH_FORMAT, IsolatedSurface, WBOIT_ACCUM_FORMAT, WBOIT_REVEAL_FORMAT, load_material_image,
     resources::{AttachmentKey, Scene3dResources},
     uniforms::ProjectiveCardUniforms,
 };
 
 impl GpuReplay {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "disjoint borrows of spatial 2D card group, sub-surfaces, pipelines, and GPU resources"
-    )]
-    pub(super) fn render_spatial_2d_to_transient(
+    pub(super) fn render_card_scene3d_to_transient(
         &mut self,
-        group: &SpatialScene2d,
-        card_surfaces: &mut [Option<RecordedSubSurface>],
+        group: &CardScene3d,
+        card_surfaces: &mut [Option<IsolatedSurface>],
+        card_surface_indices: &[Option<usize>],
         vp_px: (u32, u32),
         logical_size: (f64, f64),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let (vp_w, vp_h) = vp_px;
         let aspect = if logical_size.1 > 1e-4 {
@@ -47,33 +41,40 @@ impl GpuReplay {
         let cam = group.effective_camera(logical_size.1.max(1.0));
         let vp_mat = cam.view_projection_matrix(aspect);
 
-        // Step 1: Rasterize all 2D `Picture` / `custom_shader` cards into transient textures.
+        // Step 1: Rasterize deduplicated 2D `Picture` / `custom_shader` cards into transient textures.
         let mut rendered_cards: Vec<Option<PooledTexture>> =
             Vec::with_capacity(card_surfaces.len());
         for slot in card_surfaces.iter_mut() {
             if let Some(sub) = slot.take() {
-                let tex = self.rasterize_sub_surface(
-                    sub,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    encoder,
-                )?;
+                let tex = self.rasterize_isolated_surface(sub, ctx)?;
                 rendered_cards.push(Some(tex));
             } else {
                 rendered_cards.push(None);
             }
         }
 
-        let Some(pipes_3d) = pipelines.scene3d.as_ref() else {
+        let surface_format = ctx.surface_format;
+        let crate::replay::ReplayContext {
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx;
+        let device: &Arc<wgpu::Device> = device;
+        let queue: &Arc<wgpu::Queue> = queue;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
+
+        let Some(pipes_3d) = pipelines.ensure_scene3d(device) else {
             let fallback_out =
                 resources
                     .layer_texture_pool_mut()
                     .acquire(vp_w, vp_h, surface_format);
             let _clear_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Spatial2d Downlevel Clear"),
+                label: Some("FLUI CardScene3d Downlevel Clear"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: fallback_out.view(),
                     resolve_target: None,
@@ -106,9 +107,14 @@ impl GpuReplay {
 
         let mut loaded_any_image = false;
         for (idx, card) in group.cards().iter().enumerate() {
-            let (tex_view, is_premul) = if let Some(ref pooled) = rendered_cards[idx] {
+            let rendered_slot = card_surface_indices
+                .get(idx)
+                .and_then(|&s| s)
+                .and_then(|s_idx| rendered_cards.get(s_idx))
+                .and_then(Option::as_ref);
+            let (tex_view, is_premul) = if let Some(pooled) = rendered_slot {
                 (pooled.view().clone(), 1.0_f32)
-            } else if let Card2dContent::Image(ref img) = card.content {
+            } else if let SurfaceContent::Image(ref img) = card.content {
                 loaded_any_image = true;
                 let v =
                     load_material_image(resources, img).unwrap_or_else(|| white_fallback.clone());
@@ -165,12 +171,12 @@ impl GpuReplay {
         let has_wboit = !wboit_cards.is_empty();
 
         // Step 3: Compile declarative `RenderGraph` (`Opaque Z-Buffer` -> `WBOIT Accum` -> `WBOIT Resolve`).
-        {
+        let (opaque_pass_id, accum_pass_id, resolve_pass_id, scheduled_passes) = {
             let graph = &mut resources.scene3d_mut().graph;
             graph.reset();
-            let out_tex = graph.import_texture("Spatial2d Output", true);
+            let out_tex = graph.import_texture("CardScene3d Output", true);
             let depth_id = graph.create_transient(
-                "Spatial2d Depth32Float",
+                "CardScene3d Depth32Float",
                 TransientTextureDesc {
                     width: vp_w,
                     height: vp_h,
@@ -178,12 +184,14 @@ impl GpuReplay {
                     sample_count: 1,
                 },
             );
-            graph.add_pass("Spatial2d Opaque Depth Pass", PassKind::Render3d, |b| {
-                b.write_color(out_tex, Some(wgpu::Color::TRANSPARENT));
-                b.write_depth(depth_id, Some(1.0));
-            });
+            let opaque_id =
+                graph.add_pass("CardScene3d Opaque Depth Pass", PassKind::Render3d, |b| {
+                    b.write_color(out_tex, Some(wgpu::Color::TRANSPARENT));
+                    b.write_depth(depth_id, Some(1.0));
+                });
+            let (mut accum_id_opt, mut resolve_id_opt) = (None, None);
             if has_wboit {
-                let accum_id = graph.create_transient(
+                let accum_tex = graph.create_transient(
                     "WBOIT Accum Rgba16Float",
                     TransientTextureDesc {
                         width: vp_w,
@@ -192,7 +200,7 @@ impl GpuReplay {
                         sample_count: 1,
                     },
                 );
-                let reveal_id = graph.create_transient(
+                let reveal_tex = graph.create_transient(
                     "WBOIT Reveal R8Unorm",
                     TransientTextureDesc {
                         width: vp_w,
@@ -201,46 +209,49 @@ impl GpuReplay {
                         sample_count: 1,
                     },
                 );
-                graph.add_pass("Spatial2d WBOIT Accum Pass", PassKind::Render3d, |b| {
-                    b.write_color(accum_id, Some(wgpu::Color::TRANSPARENT));
-                    b.write_color(
-                        reveal_id,
-                        Some(wgpu::Color {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 1.0,
+                accum_id_opt =
+                    Some(
+                        graph.add_pass("CardScene3d WBOIT Accum Pass", PassKind::Render3d, |b| {
+                            b.write_color(accum_tex, Some(wgpu::Color::TRANSPARENT));
+                            b.write_color(
+                                reveal_tex,
+                                Some(wgpu::Color {
+                                    r: 1.0,
+                                    g: 1.0,
+                                    b: 1.0,
+                                    a: 1.0,
+                                }),
+                            );
+                            b.write_depth(depth_id, None);
                         }),
                     );
-                });
-                graph.add_pass("Spatial2d WBOIT Resolve Pass", PassKind::Composite, |b| {
-                    b.read(accum_id);
-                    b.read(reveal_id);
-                    b.write_color(out_tex, None);
-                });
+                resolve_id_opt = Some(graph.add_pass(
+                    "CardScene3d WBOIT Resolve Pass",
+                    PassKind::Composite,
+                    |b| {
+                        b.read(accum_tex);
+                        b.read(reveal_tex);
+                        b.write_color(out_tex, None);
+                    },
+                ));
             }
-            let _schedule = graph
+            let schedule = graph
                 .compile()
-                .expect("BUG: Spatial2d RenderGraph is acyclic");
-        }
+                .expect("BUG: CardScene3d RenderGraph is acyclic");
+            let passes: SmallVec<[CompiledPass; 3]> = schedule.passes.iter().cloned().collect();
+            (opaque_id, accum_id_opt, resolve_id_opt, passes)
+        };
 
         let resolved = resources
             .layer_texture_pool_mut()
             .acquire(vp_w, vp_h, surface_format);
-
-        // Step 4: Opaque / Z-writing Projective 2D Cards Pass (`Depth32Float`).
-        let depth_store = if has_wboit {
-            wgpu::StoreOp::Store
-        } else {
-            wgpu::StoreOp::Discard
-        };
         let depth_view = {
             let s3d = resources.scene3d_mut();
             let frame = s3d.current_frame();
             Scene3dResources::ensure_attachment(
                 &mut s3d.depth_attachment,
                 device,
-                "FLUI Spatial2d Depth Attachment",
+                "FLUI CardScene3d Depth Attachment",
                 AttachmentKey {
                     width: vp_w,
                     height: vp_h,
@@ -252,121 +263,139 @@ impl GpuReplay {
             )
             .clone()
         };
-        let ts_opaque = resources
-            .pass_profiler_mut()
-            .pass_writes("Spatial2d Opaque Depth Pass");
-
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("FLUI Spatial2d Opaque Depth Pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: resolved.view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
+        let wboit_views = has_wboit.then(|| {
+            let s3d = resources.scene3d_mut();
+            let frame = s3d.current_frame();
+            let av = Scene3dResources::ensure_attachment(
+                &mut s3d.wboit_accum,
+                device,
+                "FLUI WBOIT Accum Attachment",
+                AttachmentKey {
+                    width: vp_w,
+                    height: vp_h,
+                    format: WBOIT_ACCUM_FORMAT,
+                    samples: 1,
+                },
+                true,
+                frame,
+            )
+            .clone();
+            let rv = Scene3dResources::ensure_attachment(
+                &mut s3d.wboit_reveal,
+                device,
+                "FLUI WBOIT Reveal Attachment",
+                AttachmentKey {
+                    width: vp_w,
+                    height: vp_h,
+                    format: WBOIT_REVEAL_FORMAT,
+                    samples: 1,
+                },
+                true,
+                frame,
+            )
+            .clone();
+            let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("FLUI WBOIT Resolve BG"),
+                layout: &pipes_3d.wboit_resolve_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&av),
                     },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: depth_store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: ts_opaque,
-                occlusion_query_set: None,
-                multiview_mask: None,
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&rv),
+                    },
+                ],
             });
-            for (double_sided, bg) in &opaque_cards {
-                pass.set_pipeline(if *double_sided {
-                    &pipes_3d.card_opaque_twosided
-                } else {
-                    &pipes_3d.card_opaque_cull
-                });
-                pass.set_bind_group(0, bg, &[]);
-                pass.draw(0..6, 0..1);
-            }
-        }
+            (av, rv, resolve_bg)
+        });
 
-        // Step 5: Weighted Blended OIT Accumulation + Resolve Passes.
-        if has_wboit {
-            let (accum_view, reveal_view) = {
-                let s3d = resources.scene3d_mut();
-                let frame = s3d.current_frame();
-                let av = Scene3dResources::ensure_attachment(
-                    &mut s3d.wboit_accum,
-                    device,
-                    "FLUI WBOIT Accum Attachment",
-                    AttachmentKey {
-                        width: vp_w,
-                        height: vp_h,
-                        format: WBOIT_ACCUM_FORMAT,
-                        samples: 1,
-                    },
-                    true,
-                    frame,
-                )
-                .clone();
-                let rv = Scene3dResources::ensure_attachment(
-                    &mut s3d.wboit_reveal,
-                    device,
-                    "FLUI WBOIT Reveal Attachment",
-                    AttachmentKey {
-                        width: vp_w,
-                        height: vp_h,
-                        format: WBOIT_REVEAL_FORMAT,
-                        samples: 1,
-                    },
-                    true,
-                    frame,
-                )
-                .clone();
-                (av, rv)
-            };
-
-            let ts_accum = resources
-                .pass_profiler_mut()
-                .pass_writes("Spatial2d WBOIT Accum Pass");
-            {
+        // Step 4: Execute all passes strictly from the compiled `RenderGraph` schedule.
+        for compiled_pass in &scheduled_passes {
+            if compiled_pass.id == opaque_pass_id {
+                let color_decl = compiled_pass.color_attachments[0];
+                let depth_decl = compiled_pass
+                    .depth_attachment
+                    .expect("BUG: opaque card pass declares depth attachment");
+                let ts = resources
+                    .pass_profiler_mut()
+                    .pass_writes(compiled_pass.label);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("FLUI Spatial2d WBOIT Accum Pass"),
+                    label: Some(compiled_pass.label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: resolved.view(),
+                        resolve_target: None,
+                        depth_slice: None,
+                        ops: wgpu::Operations {
+                            load: color_decl.load,
+                            store: color_decl.store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: depth_decl.load,
+                            store: depth_decl.store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: ts,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                for (double_sided, bg) in &opaque_cards {
+                    pass.set_pipeline(if *double_sided {
+                        &pipes_3d.card_opaque_twosided
+                    } else {
+                        &pipes_3d.card_opaque_cull
+                    });
+                    pass.set_bind_group(0, bg, &[]);
+                    pass.draw(0..6, 0..1);
+                }
+            } else if Some(compiled_pass.id) == accum_pass_id {
+                let (ref accum_view, ref reveal_view, _) = *wboit_views
+                    .as_ref()
+                    .expect("BUG: WBOIT views allocated when accum pass exists");
+                let accum_decl = compiled_pass.color_attachments[0];
+                let reveal_decl = compiled_pass.color_attachments[1];
+                let depth_decl = compiled_pass
+                    .depth_attachment
+                    .expect("BUG: WBOIT accum pass declares depth attachment");
+                let ts = resources
+                    .pass_profiler_mut()
+                    .pass_writes(compiled_pass.label);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(compiled_pass.label),
                     color_attachments: &[
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &accum_view,
+                            view: accum_view,
                             resolve_target: None,
                             depth_slice: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
+                                load: accum_decl.load,
+                                store: accum_decl.store,
                             },
                         }),
                         Some(wgpu::RenderPassColorAttachment {
-                            view: &reveal_view,
+                            view: reveal_view,
                             resolve_target: None,
                             depth_slice: None,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color {
-                                    r: 1.0,
-                                    g: 1.0,
-                                    b: 1.0,
-                                    a: 1.0,
-                                }),
-                                store: wgpu::StoreOp::Store,
+                                load: reveal_decl.load,
+                                store: reveal_decl.store,
                             },
                         }),
                     ],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &depth_view,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Discard,
+                            load: depth_decl.load,
+                            store: depth_decl.store,
                         }),
                         stencil_ops: None,
                     }),
-                    timestamp_writes: ts_accum,
+                    timestamp_writes: ts,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
@@ -379,44 +408,32 @@ impl GpuReplay {
                     pass.set_bind_group(0, bg, &[]);
                     pass.draw(0..6, 0..1);
                 }
-            }
-
-            let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("FLUI WBOIT Resolve BG"),
-                layout: &pipes_3d.wboit_resolve_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&accum_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&reveal_view),
-                    },
-                ],
-            });
-            let ts_res = resources
-                .pass_profiler_mut()
-                .pass_writes("Spatial2d WBOIT Resolve Pass");
-            {
+            } else if Some(compiled_pass.id) == resolve_pass_id {
+                let (_, _, ref resolve_bg) = *wboit_views
+                    .as_ref()
+                    .expect("BUG: WBOIT views allocated when resolve pass exists");
+                let color_decl = compiled_pass.color_attachments[0];
+                let ts = resources
+                    .pass_profiler_mut()
+                    .pass_writes(compiled_pass.label);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("FLUI Spatial2d WBOIT Resolve Pass"),
+                    label: Some(compiled_pass.label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: resolved.view(),
                         resolve_target: None,
                         depth_slice: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
+                            load: color_decl.load,
+                            store: color_decl.store,
                         },
                     })],
                     depth_stencil_attachment: None,
-                    timestamp_writes: ts_res,
+                    timestamp_writes: ts,
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
                 pass.set_pipeline(&pipes_3d.wboit_resolve_pipeline);
-                pass.set_bind_group(0, &resolve_bg, &[]);
+                pass.set_bind_group(0, resolve_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
         }

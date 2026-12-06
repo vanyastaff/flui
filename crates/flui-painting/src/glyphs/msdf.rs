@@ -22,9 +22,11 @@ const COLOR_WHITE: u8 = CHANNEL_R | CHANNEL_G | CHANNEL_B;
 
 /// Minimum cross-product sin(angle) (`~17 deg`) that marks a sharp contour corner.
 const CORNER_SIN_THRESHOLD: f32 = 0.29;
+const MAX_MSDF_AXIS: u32 = 512;
+const MAX_MSDF_SEGMENTS: usize = 4_096;
 
 #[derive(Clone, Copy)]
-enum RawEdge {
+enum RawSegment {
     Line {
         p0: Point,
         p1: Point,
@@ -45,7 +47,7 @@ enum RawEdge {
     },
 }
 
-impl RawEdge {
+impl RawSegment {
     fn start_dir(self) -> Point {
         match self {
             Self::Line { p0, p1, .. } => normalize(p1 - p0),
@@ -187,7 +189,7 @@ impl RawEdge {
 /// Flattened line segment carrying its edge colour and whether `p0` / `p1` sit
 /// at contour corners (where tangent pseudo-distance extends past the endpoint).
 #[derive(Clone, Copy)]
-struct FlatSeg {
+struct FlatSegment {
     p0: Point,
     p1: Point,
     dir: Point,
@@ -198,13 +200,13 @@ struct FlatSeg {
 }
 
 #[derive(Clone, Copy)]
-struct MinDist {
+struct NearestSegment {
     dist: f32,
     dot: f32,
     pseudo: f32,
 }
 
-impl Default for MinDist {
+impl Default for NearestSegment {
     fn default() -> Self {
         Self {
             dist: f32::INFINITY,
@@ -214,7 +216,7 @@ impl Default for MinDist {
     }
 }
 
-impl MinDist {
+impl NearestSegment {
     #[inline]
     fn consider(&mut self, dist: f32, dot: f32, pseudo: f32) {
         let eps = 1e-4;
@@ -249,14 +251,16 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
 
     for mut contour in contours {
         color_contour(&mut contour);
-        flatten_colored_contour(
+        if !flatten_colored_contour(
             &contour,
             &mut segments,
             &mut min_x,
             &mut min_y,
             &mut max_x,
             &mut max_y,
-        );
+        ) {
+            return None;
+        }
     }
 
     if segments.is_empty() || !min_x.is_finite() || !max_x.is_finite() {
@@ -294,7 +298,6 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
     if width == 0 || height == 0 {
         return GlyphImage::try_new(left, top, 0, 0, GlyphContent::Msdf, Vec::new()).ok();
     }
-    const MAX_MSDF_AXIS: u32 = 2048;
     if width > MAX_MSDF_AXIS || height > MAX_MSDF_AXIS {
         return None;
     }
@@ -313,9 +316,9 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
             let p = Point::new(px, py);
 
             let mut winding = 0i32;
-            let mut ch_r = MinDist::default();
-            let mut ch_g = MinDist::default();
-            let mut ch_b = MinDist::default();
+            let mut ch_r = NearestSegment::default();
+            let mut ch_g = NearestSegment::default();
+            let mut ch_b = NearestSegment::default();
             let mut true_min = f32::INFINITY;
 
             for seg in &segments {
@@ -396,7 +399,7 @@ pub(super) fn generate_msdf(outline: &OutlineBuf, px_range: f32) -> Option<Glyph
     GlyphImage::try_new(left, top, width, height, GlyphContent::Msdf, data).ok()
 }
 
-fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawEdge>> {
+fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawSegment>> {
     let mut contours = Vec::new();
     let mut current = Vec::new();
     let mut pos = 0usize;
@@ -417,7 +420,7 @@ fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawEdge>> {
                 let next = outline.points[pos];
                 pos += 1;
                 if (next - cur).length() > 1e-5 {
-                    current.push(RawEdge::Line {
+                    current.push(RawSegment::Line {
                         p0: cur,
                         p1: next,
                         color: COLOR_WHITE,
@@ -430,7 +433,7 @@ fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawEdge>> {
                 let next = outline.points[pos + 1];
                 pos += 2;
                 if (next - cur).length() > 1e-5 || (c - cur).length() > 1e-5 {
-                    current.push(RawEdge::Quad {
+                    current.push(RawSegment::Quad {
                         p0: cur,
                         p1: c,
                         p2: next,
@@ -448,7 +451,7 @@ fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawEdge>> {
                     || (c0 - cur).length() > 1e-5
                     || (c1 - cur).length() > 1e-5
                 {
-                    current.push(RawEdge::Cubic {
+                    current.push(RawSegment::Cubic {
                         p0: cur,
                         p1: c0,
                         p2: c1,
@@ -460,7 +463,7 @@ fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawEdge>> {
             }
             Verb::Close => {
                 if (start - cur).length() > 1e-5 {
-                    current.push(RawEdge::Line {
+                    current.push(RawSegment::Line {
                         p0: cur,
                         p1: start,
                         color: COLOR_WHITE,
@@ -475,7 +478,7 @@ fn parse_contours(outline: &OutlineBuf) -> Vec<Vec<RawEdge>> {
     }
     if !current.is_empty() {
         if (start - cur).length() > 1e-5 {
-            current.push(RawEdge::Line {
+            current.push(RawSegment::Line {
                 p0: cur,
                 p1: start,
                 color: COLOR_WHITE,
@@ -501,7 +504,7 @@ fn switch_color(current: u8, banned: u8) -> u8 {
     COLOR_CYAN
 }
 
-fn color_contour(edges: &mut Vec<RawEdge>) {
+fn color_contour(edges: &mut Vec<RawSegment>) {
     let n = edges.len();
     if n == 0 {
         return;
@@ -575,22 +578,75 @@ fn color_contour(edges: &mut Vec<RawEdge>) {
     }
 }
 
+struct FlatContourSink<'a> {
+    out: &'a mut Vec<FlatSegment>,
+    min_x: &'a mut f32,
+    min_y: &'a mut f32,
+    max_x: &'a mut f32,
+    max_y: &'a mut f32,
+    overflowed: bool,
+}
+
+impl FlatContourSink<'_> {
+    fn push_seg(
+        &mut self,
+        p0: Point,
+        p1: Point,
+        color: u8,
+        extend_start: bool,
+        extend_end: bool,
+        min_len: f32,
+    ) -> bool {
+        if self.out.len() >= MAX_MSDF_SEGMENTS {
+            self.overflowed = true;
+            return false;
+        }
+        let d = p1 - p0;
+        let len = d.length();
+        if !len.is_finite() || len <= min_len {
+            return false;
+        }
+        *self.min_x = self.min_x.min(p0.x).min(p1.x);
+        *self.min_y = self.min_y.min(p0.y).min(p1.y);
+        *self.max_x = self.max_x.max(p0.x).max(p1.x);
+        *self.max_y = self.max_y.max(p0.y).max(p1.y);
+        self.out.push(FlatSegment {
+            p0,
+            p1,
+            dir: Point::new(d.x / len, d.y / len),
+            len,
+            color,
+            extend_start,
+            extend_end,
+        });
+        true
+    }
+}
+
 fn flatten_colored_contour(
-    contour: &[RawEdge],
-    out: &mut Vec<FlatSeg>,
+    contour: &[RawSegment],
+    out: &mut Vec<FlatSegment>,
     min_x: &mut f32,
     min_y: &mut f32,
     max_x: &mut f32,
     max_y: &mut f32,
-) {
+) -> bool {
     let n = contour.len();
     if n == 0 {
-        return;
+        return true;
     }
-    let color_of = |e: RawEdge| match e {
-        RawEdge::Line { color, .. }
-        | RawEdge::Quad { color, .. }
-        | RawEdge::Cubic { color, .. } => color,
+    let mut sink = FlatContourSink {
+        out,
+        min_x,
+        min_y,
+        max_x,
+        max_y,
+        overflowed: false,
+    };
+    let color_of = |e: RawSegment| match e {
+        RawSegment::Line { color, .. }
+        | RawSegment::Quad { color, .. }
+        | RawSegment::Cubic { color, .. } => color,
     };
 
     for i in 0..n {
@@ -602,22 +658,10 @@ fn flatten_colored_contour(
         let end_is_corner = next_color != cur_color;
 
         match cur {
-            RawEdge::Line { p0, p1, color } => {
-                let _ = push_seg(
-                    out,
-                    p0,
-                    p1,
-                    color,
-                    start_is_corner,
-                    end_is_corner,
-                    1e-5,
-                    min_x,
-                    min_y,
-                    max_x,
-                    max_y,
-                );
+            RawSegment::Line { p0, p1, color } => {
+                let _ = sink.push_seg(p0, p1, color, start_is_corner, end_is_corner, 1e-5);
             }
-            RawEdge::Quad { p0, p1, p2, color } => {
+            RawSegment::Quad { p0, p1, p2, color } => {
                 let steps = curve_steps_quad(p0, p1, p2);
                 let mut prev = p0;
                 let mut first_pending = start_is_corner;
@@ -625,25 +669,20 @@ fn flatten_colored_contour(
                     let t = (s as f32) / (steps as f32);
                     let next = eval_quad(p0, p1, p2, t);
                     let min_len = if s == steps { 1e-7 } else { 1e-5 };
-                    if push_seg(
-                        out,
+                    if sink.push_seg(
                         prev,
                         next,
                         color,
                         first_pending,
                         s == steps && end_is_corner,
                         min_len,
-                        min_x,
-                        min_y,
-                        max_x,
-                        max_y,
                     ) {
                         prev = next;
                         first_pending = false;
                     }
                 }
             }
-            RawEdge::Cubic {
+            RawSegment::Cubic {
                 p0,
                 p1,
                 p2,
@@ -657,18 +696,13 @@ fn flatten_colored_contour(
                     let t = (s as f32) / (steps as f32);
                     let next = eval_cubic(p0, p1, p2, p3, t);
                     let min_len = if s == steps { 1e-7 } else { 1e-5 };
-                    if push_seg(
-                        out,
+                    if sink.push_seg(
                         prev,
                         next,
                         color,
                         first_pending,
                         s == steps && end_is_corner,
                         min_len,
-                        min_x,
-                        min_y,
-                        max_x,
-                        max_y,
                     ) {
                         prev = next;
                         first_pending = false;
@@ -676,45 +710,11 @@ fn flatten_colored_contour(
                 }
             }
         }
+        if sink.overflowed {
+            return false;
+        }
     }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "private contour-flattening helper updating segment list and AABB bounds in place"
-)]
-fn push_seg(
-    out: &mut Vec<FlatSeg>,
-    p0: Point,
-    p1: Point,
-    color: u8,
-    extend_start: bool,
-    extend_end: bool,
-    min_len: f32,
-    min_x: &mut f32,
-    min_y: &mut f32,
-    max_x: &mut f32,
-    max_y: &mut f32,
-) -> bool {
-    let d = p1 - p0;
-    let len = d.length();
-    if !len.is_finite() || len <= min_len {
-        return false;
-    }
-    *min_x = min_x.min(p0.x).min(p1.x);
-    *min_y = min_y.min(p0.y).min(p1.y);
-    *max_x = max_x.max(p0.x).max(p1.x);
-    *max_y = max_y.max(p0.y).max(p1.y);
-    out.push(FlatSeg {
-        p0,
-        p1,
-        dir: Point::new(d.x / len, d.y / len),
-        len,
-        color,
-        extend_start,
-        extend_end,
-    });
-    true
+    !sink.overflowed
 }
 
 #[inline]
@@ -798,4 +798,70 @@ fn curve_steps_cubic(p0: Point, p1: Point, p2: Point, p3: Point) -> usize {
     )]
     let steps = (dev / 0.05).sqrt().ceil() as usize;
     steps.clamp(3, 32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn median3(a: u8, b: u8, c: u8) -> u8 {
+        a.max(b).min(a.min(b).max(c))
+    }
+
+    #[test]
+    fn sharp_right_angle_corner_preserves_distinct_edge_channels_over_true_sdf() {
+        // Y-up square `[0.5, 16.5] x [0.5, 16.5]` so texel centres `(x + 0.5, y + 0.5)`
+        // align cleanly with the corner apex `(16.5, 16.5)` and exterior diagonal `(17.5, 17.5)`.
+        let outline = OutlineBuf {
+            points: vec![
+                Point::new(0.5, 0.5),
+                Point::new(16.5, 0.5),
+                Point::new(16.5, 16.5),
+                Point::new(0.5, 16.5),
+            ],
+            verbs: vec![
+                Verb::MoveTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::LineTo,
+                Verb::Close,
+            ],
+        };
+
+        let img = generate_msdf(&outline, 4.0).expect("MSDF generates for square outline");
+        assert_eq!(img.content(), GlyphContent::Msdf);
+
+        // 1. Diagonal `(17.5, 17.5)` (`(1, 1)` outside the `(16.5, 16.5)` right-angle apex):
+        //    tangent-extended MSDF `median(r, g, b)` reconstructs `-1.0` (`~64`), whereas
+        //    Euclidean SDF `a` rounds the corner to `-sqrt(2) = -1.414` (`~37`).
+        let px_x = (17 - img.left()) as u32;
+        let px_y = (img.top() - 18) as u32;
+        let idx = ((px_y * img.width() + px_x) * 4) as usize;
+        let [r, g, b, a] = [
+            img.data()[idx],
+            img.data()[idx + 1],
+            img.data()[idx + 2],
+            img.data()[idx + 3],
+        ];
+        let med = median3(r, g, b);
+        assert!(
+            med > a + 15 && med.abs_diff(64) <= 3 && a.abs_diff(37) <= 3,
+            "MSDF median ({med}) must reconstruct sharp `-1.0` corner over rounded Euclidean SDF ({a})"
+        );
+
+        // 2. Asymmetric exterior `(18.5, 17.5)` (`dx = 2, dy = 1` from apex): the two
+        //    adjacent edges sit at perpendicular distances `2.0` (`0`) and `1.0` (`64`),
+        //    so R, G, B carry distinct per-edge values rather than a single SDF scalar.
+        let idx_asym = ((px_y * img.width() + (px_x + 1)) * 4) as usize;
+        let [r2, g2, b2] = [
+            img.data()[idx_asym],
+            img.data()[idx_asym + 1],
+            img.data()[idx_asym + 2],
+        ];
+        assert!(
+            !(r2 == g2 && g2 == b2),
+            "adjacent sharp-corner edges must carry distinct MSDF channel values off the bisector, got {:?}",
+            [r2, g2, b2]
+        );
+    }
 }

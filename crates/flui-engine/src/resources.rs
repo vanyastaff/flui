@@ -192,22 +192,30 @@ impl GpuResources {
         let mut subpasses = 0usize;
         for pass in passes {
             let (rx, ry) = pass.support_radius()?;
-            let (taps, count) = match pass {
-                ImageFilterPass::Blur { .. } | ImageFilterPass::Morph { .. } => {
+            let (pass_work, count) = match pass {
+                ImageFilterPass::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode,
+                } => crate::filters::blur::blur_sampling_work(
+                    *sigma_x, *sigma_y, *tile_mode, dimensions,
+                )
+                .ok_or_else(overflow)?,
+                ImageFilterPass::Morph { .. } => {
                     let taps = (rx as usize)
                         .checked_add(ry as usize)
                         .and_then(|r| r.checked_mul(2))
                         .and_then(|r| r.checked_add(2))
                         .ok_or_else(overflow)?;
-                    (taps, 2)
+                    (pixels.checked_mul(taps).ok_or_else(overflow)?, 2)
                 }
-                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (1, 1),
-                ImageFilterPass::Resample { filter, .. } => (filter.taps(), 1),
+                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pixels, 1),
+                ImageFilterPass::Resample { filter, .. } => {
+                    (pixels.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
+                }
                 ImageFilterPass::Identity => (0, 0),
             };
-            work = work
-                .checked_add(pixels.checked_mul(taps).ok_or_else(overflow)?)
-                .ok_or_else(overflow)?;
+            work = work.checked_add(pass_work).ok_or_else(overflow)?;
             subpasses = subpasses.checked_add(count).ok_or_else(overflow)?;
         }
         budget.admit_effect_work(work)?;
@@ -479,7 +487,7 @@ impl GpuResources {
 
     /// Advance frame recency clocks and sweep idle 3D attachments.
     pub(crate) fn end_frame_caches(&mut self) {
-        self.lut_frame = self.lut_frame.wrapping_add(1);
+        self.lut_frame = self.lut_frame.saturating_add(1);
         self.scene3d.end_frame();
     }
 

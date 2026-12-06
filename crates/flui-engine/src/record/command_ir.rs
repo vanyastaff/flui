@@ -1051,20 +1051,20 @@ pub(crate) enum DrawItem {
     /// are flushed to the target before the filter result is composited on top.
     Filter(Box<FilterOp>),
     /// Tiled `Shader::Image` or validated user `Shader::Fragment` draw operation.
-    CustomShader(Box<CustomShaderOp>),
-    /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`SpatialScene2d`).
+    ShaderFill(Box<ShaderFillOp>),
+    /// `3D-in-2D` PBR viewport (`Scene3d`) or `2D-in-3D` perspective card group (`CardScene3d`).
     Spatial(Box<crate::scene3d::SpatialOp>),
 }
 
-/// Specific shader payload carried by [`CustomShaderOp`].
-pub(crate) enum CustomShaderPayload {
+/// Specific shader payload carried by [`ShaderFillOp`].
+pub(crate) enum ShaderFillPayload {
     Image(flui_painting::paint::ImageShader),
     Fragment(flui_painting::paint::FragmentShader),
 }
 
 /// Ordered draw operation for `Shader::Image` and `Shader::Fragment`.
-pub(crate) struct CustomShaderOp {
-    pub(crate) payload: CustomShaderPayload,
+pub(crate) struct ShaderFillOp {
+    pub(crate) payload: ShaderFillPayload,
     pub(crate) bounds: [f32; 4],
     pub(crate) corner_radii: [f32; 4],
     pub(crate) transform: [f32; 4],

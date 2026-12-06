@@ -1,15 +1,22 @@
-//! Record-time capture of `DrawOp::Spatial` (`Scene3d` and `SpatialScene2d`),
-//! pre-recording live 2D `DisplayList` textures and `ProjectedCard2d` pictures.
+//! Record-time capture of `DrawOp::Spatial` (`Scene3d` and `CardScene3d`),
+//! pre-recording live 2D `DisplayList` textures and `Card3d` pictures with
+//! `Arc`-pointer deduplication.
 
 use std::sync::Arc;
 
-use flui_painting::spatial3d::{Card2dContent, ProjectedCard2d, Surface2dSource};
+use flui_painting::scene3d::{Card3d, SurfaceContent};
+use rustc_hash::FxHashMap;
 
-use super::{RecordedSubSurface, SpatialOp, SpatialPayload};
+use super::{IsolatedSurface, SpatialOp, SpatialPayload};
+
+/// Key identifying an identical `(DisplayList, width, height, background)` surface
+/// within one `Scene3d` or `CardScene3d` so shared `Arc<DisplayList>`s are recorded
+/// and rasterized once rather than `O(N^depth)` times.
+type SharedSurfaceKey = (usize, u32, u32, [u8; 4]);
 
 /// Records `DrawOp::Spatial` on [`crate::painter::FramePainter`], pre-recording
-/// any live 2D `DisplayList` textures or `ProjectedCard2d` pictures (and custom
-/// `FragmentShader` overlays) into self-contained [`RecordedSubSurface`]s.
+/// any live 2D `DisplayList` textures or `Card3d` pictures into deduplicated
+/// [`IsolatedSurface`]s.
 pub(crate) fn record_spatial_draw(
     painter: &mut crate::painter::FramePainter,
     dst: flui_foundation::geometry::Rect<f64>,
@@ -86,44 +93,65 @@ pub(crate) fn record_spatial_draw(
             if !scene.is_finite() {
                 return;
             }
-            let mut live_surfaces = Vec::with_capacity(scene.instances().len());
+            let mut dedup: FxHashMap<SharedSurfaceKey, usize> = FxHashMap::default();
+            let mut live_surfaces: Vec<Option<IsolatedSurface>> = Vec::new();
+            let mut instance_surfaces = Vec::with_capacity(scene.instances().len());
             for inst in scene.instances() {
-                let sub = match &inst.material.base_color_texture {
-                    Some(Surface2dSource::DisplayList {
-                        list,
-                        width,
-                        height,
-                        background,
-                    }) => Some(painter.record_isolated_2d_surface(
-                        list,
-                        (*width).clamp(1, 4096),
-                        (*height).clamp(1, 4096),
-                        *background,
-                        None,
-                    )),
+                let surface_idx = match &inst.material.base_color_texture {
+                    Some(SurfaceContent::Picture { list, background }) => {
+                        let w = inst.material.surface_size.0.clamp(1, 4096);
+                        let h = inst.material.surface_size.1.clamp(1, 4096);
+                        let key = (
+                            Arc::as_ptr(list.as_arc()) as usize,
+                            w,
+                            h,
+                            background.to_rgba8(),
+                        );
+                        if let Some(&existing) = dedup.get(&key) {
+                            Some(existing)
+                        } else {
+                            let idx = live_surfaces.len();
+                            let recorded =
+                                painter.record_isolated_2d_surface(list, w, h, *background, None);
+                            live_surfaces.push(Some(recorded));
+                            dedup.insert(key, idx);
+                            Some(idx)
+                        }
+                    }
                     _ => None,
                 };
-                live_surfaces.push(sub);
+                instance_surfaces.push(surface_idx);
             }
             SpatialPayload::Scene3d {
                 scene: Arc::clone(scene),
                 live_surfaces,
+                instance_surfaces,
             }
         }
-        flui_painting::SpatialPlacement::Spatial2d(group) => {
+        flui_painting::SpatialPlacement::CardScene3d(group) => {
             if !group.is_finite() || group.cards().is_empty() {
                 return;
             }
             let scale_x = (f64::from(px_w) / dst.width()).clamp(0.25, 8.0);
             let scale_y = (f64::from(px_h) / dst.height()).clamp(0.25, 8.0);
-            let mut card_surfaces = Vec::with_capacity(group.cards().len());
+            let mut dedup: FxHashMap<SharedSurfaceKey, usize> = FxHashMap::default();
+            let mut card_surfaces: Vec<Option<IsolatedSurface>> = Vec::new();
+            let mut card_surface_indices = Vec::with_capacity(group.cards().len());
             for card in group.cards() {
-                let sub = record_card_2d_surface(painter, card, scale_x, scale_y);
-                card_surfaces.push(sub);
+                let idx = record_card_2d_surface(
+                    painter,
+                    card,
+                    scale_x,
+                    scale_y,
+                    &mut dedup,
+                    &mut card_surfaces,
+                );
+                card_surface_indices.push(idx);
             }
-            SpatialPayload::Spatial2d {
+            SpatialPayload::CardScene3d {
                 group: Arc::clone(group),
                 card_surfaces,
+                card_surface_indices,
             }
         }
     };
@@ -143,10 +171,12 @@ pub(crate) fn record_spatial_draw(
 
 fn record_card_2d_surface(
     painter: &mut crate::painter::FramePainter,
-    card: &ProjectedCard2d,
+    card: &Card3d,
     scale_x: f64,
     scale_y: f64,
-) -> Option<RecordedSubSurface> {
+    dedup: &mut FxHashMap<SharedSurfaceKey, usize>,
+    card_surfaces: &mut Vec<Option<IsolatedSurface>>,
+) -> Option<usize> {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -161,10 +191,39 @@ fn record_card_2d_surface(
     let ch = (card.height * scale_y).round().clamp(1.0, 4096.0) as u32;
 
     match (&card.content, &card.custom_shader) {
-        (Card2dContent::Picture { list, background }, custom_shader) => Some(
-            painter.record_isolated_2d_surface(list, cw, ch, *background, custom_shader.as_ref()),
-        ),
-        (Card2dContent::Image(img), Some(shader)) => {
+        (SurfaceContent::Picture { list, background }, None) => {
+            let key = (
+                Arc::as_ptr(list.as_arc()) as usize,
+                cw,
+                ch,
+                background.to_rgba8(),
+            );
+            if let Some(&existing) = dedup.get(&key) {
+                return Some(existing);
+            }
+            let idx = card_surfaces.len();
+            card_surfaces.push(Some(painter.record_isolated_2d_surface(
+                list,
+                cw,
+                ch,
+                *background,
+                None,
+            )));
+            dedup.insert(key, idx);
+            Some(idx)
+        }
+        (SurfaceContent::Picture { list, background }, Some(shader)) => {
+            let idx = card_surfaces.len();
+            card_surfaces.push(Some(painter.record_isolated_2d_surface(
+                list,
+                cw,
+                ch,
+                *background,
+                Some(shader),
+            )));
+            Some(idx)
+        }
+        (SurfaceContent::Image(img), Some(shader)) => {
             let mut c = flui_painting::Canvas::new();
             c.draw_image(
                 img.clone(),
@@ -172,13 +231,15 @@ fn record_card_2d_surface(
                 None,
             );
             let dl = c.finish();
-            Some(painter.record_isolated_2d_surface(
+            let idx = card_surfaces.len();
+            card_surfaces.push(Some(painter.record_isolated_2d_surface(
                 &dl,
                 cw,
                 ch,
                 flui_painting::styling::Color::TRANSPARENT,
                 Some(shader),
-            ))
+            )));
+            Some(idx)
         }
         _ => None,
     }

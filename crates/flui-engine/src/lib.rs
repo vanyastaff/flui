@@ -184,7 +184,7 @@ mod tests;
 // Primary embedder entry points and error types live at the crate root.
 // Protocol, device, and surface detail types live in `device`, `executor`,
 // and `surface`.
-pub use device::{GpuBackend, GpuInit, PassTiming};
+pub use device::{GpuBackend, GpuInit};
 pub use error::{Error, ExternalTextureError, GeometryError, Recoverability, Result};
 #[cfg(not(target_arch = "wasm32"))]
 pub use executor::ExecutorHandle;
@@ -212,11 +212,10 @@ pub mod prelude {
         DeviceHealth, DeviceProbe, DeviceRetryStats, GpuBackend, GpuDevice, GpuInit,
     };
     pub use crate::executor::{
-        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, GpuWork, PainterEpoch,
-        PresentOutcome, RasterBackend, RasterCommand, RasterCounters, RasterExecutor,
-        RasterPlacement, RasterSendError, RasterSender, SendOutcome, SlotChange, SlotConfig,
-        SlotId, SlotPhase, SlotSize, SlotStatus, SlotSurface, SlotTarget, SlotVisibility,
-        StepOutcome,
+        ExecutorHealth, FontReset, FrameOutcome, FrameStatus, PainterEpoch, PresentOutcome,
+        RasterBackend, RasterCommand, RasterExecutor, RasterPlacement, RasterSendError,
+        RasterSender, SendOutcome, SlotChange, SlotConfig, SlotId, SlotPhase, SlotSize, SlotStatus,
+        SlotSurface, SlotTarget, SlotVisibility, StepOutcome,
     };
     pub use crate::surface::{
         FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory, SurfaceState,

@@ -45,7 +45,11 @@ pub enum Ktx2Format {
     Rgba8Unorm,
     /// Uncompressed 8-bit sRGB RGBA (`4` bytes per texel).
     Rgba8Srgb,
-    /// Block-compressed linear `BC1` / `DXT1` (`8` bytes per `4x4` block).
+    /// Block-compressed linear `BC1` / `DXT1` RGB with opaque alpha (`alpha = 1`, `8` bytes per `4x4` block).
+    Bc1RgbUnorm,
+    /// Block-compressed sRGB `BC1` / `DXT1` RGB with opaque alpha (`alpha = 1`, `8` bytes per `4x4` block).
+    Bc1RgbSrgb,
+    /// Block-compressed linear `BC1` / `DXT1` RGBA with 1-bit punch-through alpha (`8` bytes per `4x4` block).
     Bc1RgbaUnorm,
     /// Block-compressed sRGB `BC1` / `DXT1` (`8` bytes per `4x4` block).
     Bc1RgbaSrgb,
@@ -75,7 +79,9 @@ impl Ktx2Format {
     pub const fn block_dimensions(self) -> (u32, u32) {
         match self {
             Self::Rgba8Unorm | Self::Rgba8Srgb => (1, 1),
-            Self::Bc1RgbaUnorm
+            Self::Bc1RgbUnorm
+            | Self::Bc1RgbSrgb
+            | Self::Bc1RgbaUnorm
             | Self::Bc1RgbaSrgb
             | Self::Bc3RgbaUnorm
             | Self::Bc3RgbaSrgb
@@ -94,7 +100,7 @@ impl Ktx2Format {
     pub const fn block_bytes(self) -> u32 {
         match self {
             Self::Rgba8Unorm | Self::Rgba8Srgb => 4,
-            Self::Bc1RgbaUnorm | Self::Bc1RgbaSrgb => 8,
+            Self::Bc1RgbUnorm | Self::Bc1RgbSrgb | Self::Bc1RgbaUnorm | Self::Bc1RgbaSrgb => 8,
             Self::Bc3RgbaUnorm
             | Self::Bc3RgbaSrgb
             | Self::Bc5RgUnorm
@@ -113,6 +119,7 @@ impl Ktx2Format {
         matches!(
             self,
             Self::Rgba8Srgb
+                | Self::Bc1RgbSrgb
                 | Self::Bc1RgbaSrgb
                 | Self::Bc3RgbaSrgb
                 | Self::Bc7RgbaSrgb
@@ -128,6 +135,8 @@ impl Ktx2Format {
             self,
             Self::Rgba8Unorm
                 | Self::Rgba8Srgb
+                | Self::Bc1RgbUnorm
+                | Self::Bc1RgbSrgb
                 | Self::Bc1RgbaUnorm
                 | Self::Bc1RgbaSrgb
                 | Self::Bc3RgbaUnorm
@@ -156,6 +165,8 @@ impl Ktx2Format {
         match self {
             Self::Rgba8Unorm => VK_FORMAT_R8G8B8A8_UNORM,
             Self::Rgba8Srgb => VK_FORMAT_R8G8B8A8_SRGB,
+            Self::Bc1RgbUnorm => VK_FORMAT_BC1_RGB_UNORM_BLOCK,
+            Self::Bc1RgbSrgb => VK_FORMAT_BC1_RGB_SRGB_BLOCK,
             Self::Bc1RgbaUnorm => VK_FORMAT_BC1_RGBA_UNORM_BLOCK,
             Self::Bc1RgbaSrgb => VK_FORMAT_BC1_RGBA_SRGB_BLOCK,
             Self::Bc3RgbaUnorm => VK_FORMAT_BC3_UNORM_BLOCK,
@@ -174,10 +185,10 @@ impl Ktx2Format {
         match vk {
             VK_FORMAT_R8G8B8A8_UNORM => Some(Self::Rgba8Unorm),
             VK_FORMAT_R8G8B8A8_SRGB => Some(Self::Rgba8Srgb),
-            VK_FORMAT_BC1_RGB_UNORM_BLOCK | VK_FORMAT_BC1_RGBA_UNORM_BLOCK => {
-                Some(Self::Bc1RgbaUnorm)
-            }
-            VK_FORMAT_BC1_RGB_SRGB_BLOCK | VK_FORMAT_BC1_RGBA_SRGB_BLOCK => Some(Self::Bc1RgbaSrgb),
+            VK_FORMAT_BC1_RGB_UNORM_BLOCK => Some(Self::Bc1RgbUnorm),
+            VK_FORMAT_BC1_RGBA_UNORM_BLOCK => Some(Self::Bc1RgbaUnorm),
+            VK_FORMAT_BC1_RGB_SRGB_BLOCK => Some(Self::Bc1RgbSrgb),
+            VK_FORMAT_BC1_RGBA_SRGB_BLOCK => Some(Self::Bc1RgbaSrgb),
             VK_FORMAT_BC3_UNORM_BLOCK => Some(Self::Bc3RgbaUnorm),
             VK_FORMAT_BC3_SRGB_BLOCK => Some(Self::Bc3RgbaSrgb),
             VK_FORMAT_BC5_UNORM_BLOCK => Some(Self::Bc5RgUnorm),
@@ -205,7 +216,7 @@ pub enum Ktx2Error {
         /// Raw `vkFormat` field from the KTX2 header.
         vk_format: u32,
     },
-    /// Unsupported supercompression scheme (`0` None and `2` ZLIB are supported).
+    /// Unsupported supercompression scheme (`0` None and `3` ZLIB are supported).
     #[error("unsupported KTX2 supercompression scheme {scheme}")]
     UnsupportedSupercompression {
         /// Raw `supercompressionScheme` field from the KTX2 header.
@@ -296,7 +307,8 @@ impl Ktx2Image {
         {
             return Err(Ktx2Error::DimensionsOutOfBounds { width, height });
         }
-        if !matches!(supercompression, 0 | 2) {
+        // Khronos KTX 2.0 §3.10: 0 = None, 1 = BasisLZ, 2 = Zstandard, 3 = ZLIB.
+        if !matches!(supercompression, 0 | 3) {
             return Err(Ktx2Error::UnsupportedSupercompression {
                 scheme: supercompression,
             });
@@ -575,7 +587,10 @@ impl Ktx2Image {
         let src = mip.bytes();
         match self.format {
             Ktx2Format::Rgba8Unorm | Ktx2Format::Rgba8Srgb => Some(src.to_vec()),
-            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb => Some(decode_bc1(w, h, src)),
+            Ktx2Format::Bc1RgbUnorm | Ktx2Format::Bc1RgbSrgb => Some(decode_bc1(w, h, src, true)),
+            Ktx2Format::Bc1RgbaUnorm | Ktx2Format::Bc1RgbaSrgb => {
+                Some(decode_bc1(w, h, src, false))
+            }
             Ktx2Format::Bc3RgbaUnorm | Ktx2Format::Bc3RgbaSrgb => Some(decode_bc3(w, h, src)),
             Ktx2Format::Bc5RgUnorm => Some(decode_bc5(w, h, src)),
             Ktx2Format::Bc7RgbaUnorm
@@ -608,7 +623,7 @@ fn unpack_rgb565(v: u16) -> [u8; 3] {
     ]
 }
 
-fn decode_bc1(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
+fn decode_bc1(width: u32, height: u32, blocks: &[u8], opaque_alpha: bool) -> Vec<u8> {
     let blocks_x = width.div_ceil(4);
     let blocks_y = height.div_ceil(4);
     let mut out = vec![0u8; (width * height * 4) as usize];
@@ -652,7 +667,7 @@ fn decode_bc1(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
                         u16::midpoint(u16::from(p0[2]), u16::from(p1[2])) as u8,
                         255,
                     ],
-                    [0, 0, 0, 0],
+                    [0, 0, 0, if opaque_alpha { 255 } else { 0 }],
                 ]
             };
             for py in 0..4 {
@@ -712,7 +727,7 @@ fn decode_bc3(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
         for bx in 0..blocks_x {
             let off = ((by * blocks_x + bx) * 16) as usize;
             let alphas = decode_bc4_channel(&blocks[off..off + 8]);
-            let color_tile = decode_bc1(4, 4, &blocks[off + 8..off + 16]);
+            let color_tile = decode_bc1(4, 4, &blocks[off + 8..off + 16], true);
             for py in 0..4 {
                 let dy = by * 4 + py;
                 if dy >= height {
@@ -768,7 +783,7 @@ fn decode_bc5(width: u32, height: u32, blocks: &[u8]) -> Vec<u8> {
     out
 }
 
-fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
+pub(crate) fn decompress_zlib_exact(compressed: &[u8], expected: usize) -> Option<Vec<u8>> {
     struct BoundedVecWriter<'a> {
         out: &'a mut Vec<u8>,
         limit: usize,

@@ -44,7 +44,7 @@
 //! (`replay/ordered.rs::prepare_pooled_gradient_bind_group`), keeping
 //! `PipelineSet` immutable during replay.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
 
 use rustc_hash::FxHashMap;
 
@@ -60,7 +60,7 @@ use crate::{
     filters::resample::ResamplePipeline,
     pipelines::PipelineDevice,
     pipelines::effects::GradientPipelines,
-    pipelines::variants::{FIXED_FUNCTION_BLEND_MODES, PipelineVariants, blend_state_for},
+    pipelines::variants::{PipelineVariants, blend_state_for},
     replay::ssaa::SsaaDownsamplePipeline,
 };
 
@@ -247,7 +247,8 @@ pub(crate) struct PipelineSet {
     /// distinct from the morphology pipeline (`NonFiltering` nearest).
     pub(crate) blur: BlurPipeline,
     pub(crate) lut: crate::filters::lut::LutPipeline,
-    pub(crate) custom_shaders: Option<crate::pipelines::custom_shader::CustomShaderPipelines>,
+    pub(crate) fragment_programs:
+        Option<crate::pipelines::fragment_program::FragmentProgramPipelines>,
     pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
 
     // ── SSAA tile composite pipeline cache ───────────────────────────────────
@@ -283,7 +284,7 @@ pub(crate) struct PipelineSet {
     driver_cache: Option<wgpu::PipelineCache>,
 
     /// Count of fallback pipelines built after [`Self::new`] completed.
-    mid_frame_builds: AtomicU32,
+    mid_frame_builds: Cell<u32>,
 }
 
 impl PipelineSet {
@@ -295,13 +296,59 @@ impl PipelineSet {
     }
 
     pub(crate) fn take_pipeline_builds(&self) -> u32 {
-        self.mid_frame_builds.swap(0, Ordering::Relaxed)
+        self.mid_frame_builds.replace(0)
             + self.shape_cache.take_mid_frame_builds()
             + self.gradients.take_mid_frame_builds()
+            + self.fragment_programs.as_ref().map_or(
+                0,
+                crate::pipelines::fragment_program::FragmentProgramPipelines::take_mid_frame_builds,
+            )
     }
 
     pub(crate) fn clip_mask(&self) -> Option<&crate::replay::clip_mask::ClipMaskPipeline> {
         self.clip_mask.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) const fn surface_format(&self) -> wgpu::TextureFormat {
+        self.ssaa_tile_surface_format
+    }
+
+    pub(crate) fn ensure_fragment_programs(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<&mut crate::pipelines::fragment_program::FragmentProgramPipelines> {
+        if self.fragment_programs.is_none()
+            && device.limits().max_bind_groups >= 3
+            && device.limits().max_uniform_buffers_per_shader_stage >= 3
+        {
+            self.fragment_programs = Some(
+                crate::pipelines::fragment_program::FragmentProgramPipelines::new(
+                    PipelineDevice::new(device, self.driver_cache.as_ref()),
+                    self.ssaa_tile_surface_format,
+                    self.shape_cache.viewport_bind_group_layout(),
+                    &self.clip_table_bind_group_layout,
+                ),
+            );
+        }
+        self.fragment_programs.as_mut()
+    }
+
+    pub(crate) fn ensure_scene3d(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<&crate::scene3d::Scene3dPipelines> {
+        if self.scene3d.is_none()
+            && device.limits().max_bind_groups >= 2
+            && device.limits().max_sampled_textures_per_shader_stage >= 4
+            && device.limits().max_color_attachments >= 2
+        {
+            self.scene3d = crate::scene3d::Scene3dPipelines::try_new(
+                PipelineDevice::new(device, self.driver_cache.as_ref()),
+                self.ssaa_tile_surface_format,
+            );
+        }
+        self.scene3d.as_ref()
     }
 
     pub(crate) fn image_isolation(
@@ -324,7 +371,8 @@ impl PipelineSet {
                 &self.image_filter_layout,
                 filtered,
             );
-            self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
             if filtered {
                 self.filtered_image_isolation = Some(built);
             } else {
@@ -348,7 +396,7 @@ impl PipelineSet {
         let driver_cache = self.driver_cache.as_ref();
         let format = self.ssaa_tile_surface_format;
         self.portable_coverage.get_or_insert_with(|| {
-            mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+            mid_frame_builds.set(mid_frame_builds.get().saturating_add(1));
             crate::replay::portable_coverage::PortableCoveragePipeline::new(
                 PipelineDevice::new(device, driver_cache),
                 format,
@@ -691,31 +739,13 @@ impl PipelineSet {
                 immediate_size: 0,
             });
 
-        let mut texture_composite_cache =
-            FxHashMap::with_capacity_and_hasher(14, rustc_hash::FxBuildHasher);
-        for mode in FIXED_FUNCTION_BLEND_MODES {
-            if mode == BlendMode::SrcOver {
-                continue;
-            }
-            let p = create_instanced_texture_pipeline_from_module(
-                gpu,
-                surface_format,
-                &ssaa_tile_composite_layout,
-                &texture_shader_module,
-                "SSAA Tile Composite Pipeline",
-                TextureSourceAlpha::Premultiplied {
-                    blend: blend_state_for(mode),
-                    replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                },
-            );
-            texture_composite_cache.insert(mode, p);
-        }
+        let texture_composite_cache = FxHashMap::default();
 
         let image_filter_layout = crate::filters::image_source::layout(device);
         let can_filter_image =
             crate::filters::image_source::ImageSourceFilter::can_build_pipelines(device);
         let mut filtered_texture_composite_cache =
-            FxHashMap::with_capacity_and_hasher(14, rustc_hash::FxBuildHasher);
+            FxHashMap::with_capacity_and_hasher(2, rustc_hash::FxBuildHasher);
         let filtered_texture_layout = if can_filter_image {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Filtered decoded image"),
@@ -732,79 +762,38 @@ impl PipelineSet {
                     label: Some("Filtered decoded image"),
                     source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_FILTERED.into()),
                 });
-            for mode in FIXED_FUNCTION_BLEND_MODES {
-                let source = TextureSourceAlpha::Premultiplied {
-                    blend: blend_state_for(mode),
-                    replaces_destination: !mode.keeps_destination_under_transparent_source(),
-                };
-                let p = create_unit_quad_pipeline_from_module(
-                    gpu,
-                    surface_format,
-                    &layout,
-                    &filtered_texture_shader,
-                    "Filtered decoded image",
-                    crate::record::instancing::TextureInstance::layout(),
-                    source.blend(),
-                    source.constants(),
-                );
-                filtered_texture_composite_cache.insert(mode, p);
-            }
+            let source = TextureSourceAlpha::Premultiplied {
+                blend: blend_state_for(BlendMode::SrcOver),
+                replaces_destination: false,
+            };
+            let p = create_unit_quad_pipeline_from_module(
+                gpu,
+                surface_format,
+                &layout,
+                source.blend(),
+                ModuleQuadSpec {
+                    shader: &filtered_texture_shader,
+                    pipeline_label: "Filtered decoded image",
+                    vertex_entry: "vs_main",
+                    instance_layout: crate::record::instancing::TextureInstance::layout(),
+                    constants: source.constants(),
+                },
+            );
+            filtered_texture_composite_cache.insert(BlendMode::SrcOver, p);
             Some(layout)
         } else {
             None
         };
 
-        let can_cover =
-            crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
-                device,
-                surface_format,
-            )
-            .is_ok();
-        let portable_coverage = can_cover.then(|| {
-            crate::replay::portable_coverage::PortableCoveragePipeline::new(gpu, surface_format)
-        });
-        let image_isolation = can_cover.then(|| {
-            create_image_isolation_pair(
-                gpu,
-                surface_format,
-                shape_cache.viewport_bind_group_layout(),
-                &texture_bind_group_layout,
-                &image_filter_layout,
-                false,
-            )
-        });
-        let filtered_image_isolation = (can_cover && can_filter_image).then(|| {
-            create_image_isolation_pair(
-                gpu,
-                surface_format,
-                shape_cache.viewport_bind_group_layout(),
-                &texture_bind_group_layout,
-                &image_filter_layout,
-                true,
-            )
-        });
+        let portable_coverage = None;
+        let image_isolation = None;
+        let filtered_image_isolation = None;
         let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
             .is_ok()
             .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(gpu));
         let lut = crate::filters::lut::LutPipeline::new(gpu, surface_format);
-        let can_custom_shader = device.limits().max_bind_groups >= 3
-            && device.limits().max_uniform_buffers_per_shader_stage >= 3;
-        let custom_shaders = can_custom_shader.then(|| {
-            crate::pipelines::custom_shader::CustomShaderPipelines::new(
-                gpu,
-                surface_format,
-                shape_cache.viewport_bind_group_layout(),
-                &clip_table_bind_group_layout,
-            )
-        });
-        let can_scene3d = device.limits().max_bind_groups >= 2
-            && device.limits().max_sampled_textures_per_shader_stage >= 4
-            && device.limits().max_color_attachments >= 2;
-        let scene3d = if can_scene3d {
-            crate::scene3d::Scene3dPipelines::try_new(gpu, surface_format)
-        } else {
-            None
-        };
+        let fragment_programs = None;
+        let scene3d = None;
 
         Self {
             shape_cache,
@@ -833,7 +822,7 @@ impl PipelineSet {
             resample,
             blur,
             lut,
-            custom_shaders,
+            fragment_programs,
             scene3d,
             mode,
             gamma,
@@ -850,7 +839,7 @@ impl PipelineSet {
             filtered_texture_composite_cache,
             texture_composite_cache,
             driver_cache: gpu.owned_cache(),
-            mid_frame_builds: AtomicU32::new(0),
+            mid_frame_builds: Cell::new(0),
         }
     }
 
@@ -908,7 +897,8 @@ impl PipelineSet {
 
         // `FxHashMap::entry` does a single lookup on both miss and hit paths.
         self.texture_composite_cache.entry(mode).or_insert_with(|| {
-            self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
             let blend_state = blend_state_for(mode);
             create_instanced_texture_with_blend_state(
                 PipelineDevice::new(device, self.driver_cache.as_ref()),
@@ -967,7 +957,8 @@ impl PipelineSet {
         self.filtered_texture_composite_cache
             .entry(mode)
             .or_insert_with(|| {
-                self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+                self.mid_frame_builds
+                    .set(self.mid_frame_builds.get().saturating_add(1));
                 let source = TextureSourceAlpha::Premultiplied {
                     blend: blend_state_for(mode),
                     replaces_destination: !mode.keeps_destination_under_transparent_source(),
@@ -1049,10 +1040,10 @@ impl PipelineLibrary {
         self.sets.len()
     }
 
-    pub(crate) fn reclaim_custom_shaders(&mut self) {
+    pub(crate) fn reclaim_fragment_programs(&mut self) {
         for (_, set) in &mut self.sets {
-            if let Some(custom) = set.custom_shaders.as_mut() {
-                custom.reclaim();
+            if let Some(fp) = set.fragment_programs.as_mut() {
+                fp.reclaim();
             }
         }
     }
@@ -1296,70 +1287,55 @@ fn create_unit_quad_pipeline_with_depth(
         })
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared shader module helper takes explicit device, format, layout, module, label, vertex layout, blend, and constants"
-)]
+/// Pre-compiled shader module and specialization parameters for a unit-quad pipeline.
+pub(crate) struct ModuleQuadSpec<'a> {
+    pub shader: &'a wgpu::ShaderModule,
+    pub pipeline_label: &'a str,
+    pub vertex_entry: &'static str,
+    pub instance_layout: wgpu::VertexBufferLayout<'static>,
+    pub constants: &'a [(&'static str, f64)],
+}
+
 pub(crate) fn create_unit_quad_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    pipeline_label: &str,
-    instance_layout: wgpu::VertexBufferLayout<'static>,
     blend: wgpu::BlendState,
-    constants: &[(&'static str, f64)],
+    spec: ModuleQuadSpec<'_>,
 ) -> wgpu::RenderPipeline {
     let targets = [Some(wgpu::ColorTargetState {
         format: surface_format,
         blend: Some(blend),
         write_mask: wgpu::ColorWrites::ALL,
     })];
-    create_unit_quad_pipeline_with_targets_from_module(
-        gpu,
-        layout,
-        shader,
-        pipeline_label,
-        instance_layout,
-        constants,
-        &targets,
-        "vs_main",
-    )
+    create_unit_quad_pipeline_with_targets_from_module(gpu, layout, &targets, spec)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper taking pre-compiled ShaderModule and explicit pipeline specialization parameters"
-)]
 pub(crate) fn create_unit_quad_pipeline_with_targets_from_module(
     gpu: PipelineDevice<'_>,
     layout: &wgpu::PipelineLayout,
-    shader: &wgpu::ShaderModule,
-    pipeline_label: &str,
-    instance_layout: wgpu::VertexBufferLayout<'static>,
-    constants: &[(&'static str, f64)],
     targets: &[Option<wgpu::ColorTargetState>],
-    vertex_entry: &'static str,
+    spec: ModuleQuadSpec<'_>,
 ) -> wgpu::RenderPipeline {
     gpu.device()
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(pipeline_label),
+            label: Some(spec.pipeline_label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some(vertex_entry),
+                module: spec.shader,
+                entry_point: Some(spec.vertex_entry),
                 buffers: &[
                     Some(unit_quad_vertex_buffer_layout()),
-                    Some(instance_layout),
+                    Some(spec.instance_layout),
                 ],
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: shader,
+                module: spec.shader,
                 entry_point: Some("fs_main"),
                 targets,
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
+                    constants: spec.constants,
                     ..Default::default()
                 },
             }),
@@ -1387,12 +1363,14 @@ pub(crate) fn create_unit_quad_pipeline_with_targets(
     create_unit_quad_pipeline_with_targets_from_module(
         gpu,
         layout,
-        &shader,
-        spec.pipeline_label,
-        spec.instance_layout.clone(),
-        spec.constants,
         targets,
-        vertex_entry,
+        ModuleQuadSpec {
+            shader: &shader,
+            pipeline_label: spec.pipeline_label,
+            vertex_entry,
+            instance_layout: spec.instance_layout.clone(),
+            constants: spec.constants,
+        },
     )
 }
 
@@ -1641,11 +1619,14 @@ fn create_instanced_texture_pipeline_from_module(
         gpu,
         surface_format,
         layout,
-        shader,
-        pipeline_label,
-        crate::record::instancing::TextureInstance::layout(),
         source.blend(),
-        source.constants(),
+        ModuleQuadSpec {
+            shader,
+            pipeline_label,
+            vertex_entry: "vs_main",
+            instance_layout: crate::record::instancing::TextureInstance::layout(),
+            constants: source.constants(),
+        },
     )
 }
 

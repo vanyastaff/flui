@@ -1,10 +1,8 @@
-//! Unified `RenderGraph` execution for `3D-in-2D` PBR scenes ([`Scene3d`]) and
-//! `2D-in-3D` perspective `Mat4` card groups ([`SpatialScene2d`]).
+//! `RenderGraph`-scheduled execution for `3D-in-2D` PBR scenes ([`Scene3d`])
+//! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`]).
 //!
-//! Render pipelines (`SCENE3D_SHADOW_DEPTH`, `SCENE3D_PBR`,
-//! `SCENE3D_PROJECTIVE_CARD`, and `SCENE3D_WBOIT_RESOLVE`) are AOT-compiled at
-//! [`PipelineSet`](crate::pipelines::set::PipelineSet) construction so zero
-//! shader modules or pipelines are compiled during frame execution.
+//! Shader modules are compiled upfront and 3D render pipelines are built lazily
+//! on first 3D draw and cached for the lifetime of [`PipelineSet`].
 
 mod cards;
 mod pbr;
@@ -22,7 +20,7 @@ use std::sync::Arc;
 use flui_foundation::geometry::Rect;
 use flui_painting::{
     paint::{BlendMode, Image},
-    spatial3d::{Scene3d, SpatialScene2d},
+    scene3d::{CardScene3d, Scene3d},
 };
 
 use crate::{
@@ -44,9 +42,9 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 const WBOIT_ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const WBOIT_REVEAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
-/// Self-contained 2D offscreen sub-recording produced at record time for a live
-/// 2D `DisplayList` texture on a 3D PBR mesh or a `ProjectedCard2d`.
-pub(crate) struct RecordedSubSurface {
+/// Self-contained 2D offscreen recording produced at record time for a live 2D
+/// `DisplayList` texture on a 3D PBR mesh or a `Card3d`.
+pub(crate) struct IsolatedSurface {
     pub(crate) items: Vec<DrawItem>,
     pub(crate) final_segment: SealedSegment,
     pub(crate) width: u32,
@@ -57,11 +55,17 @@ pub(crate) struct RecordedSubSurface {
 pub(crate) enum SpatialPayload {
     Scene3d {
         scene: Arc<Scene3d>,
-        live_surfaces: Vec<Option<RecordedSubSurface>>,
+        /// Deduplicated live 2D surfaces referenced by `instance_surfaces`.
+        live_surfaces: Vec<Option<IsolatedSurface>>,
+        /// Per-instance index into `live_surfaces` (`None` when using an `Image` or solid color).
+        instance_surfaces: Vec<Option<usize>>,
     },
-    Spatial2d {
-        group: Arc<SpatialScene2d>,
-        card_surfaces: Vec<Option<RecordedSubSurface>>,
+    CardScene3d {
+        group: Arc<CardScene3d>,
+        /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
+        card_surfaces: Vec<Option<IsolatedSurface>>,
+        /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
+        card_surface_indices: Vec<Option<usize>>,
     },
 }
 
@@ -83,20 +87,10 @@ pub(crate) struct SpatialOp {
 }
 
 impl GpuReplay {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "GPU replay passes disjoint frame borrows into 3D/spatial execution"
-    )]
     pub(crate) fn replay_spatial(
         &mut self,
         op: &mut SpatialOp,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        ctx: &mut crate::replay::ReplayContext<'_>,
         target: RenderTarget<'_>,
     ) -> Result<()> {
         let (vp_w, vp_h) = op.viewport_px;
@@ -108,34 +102,44 @@ impl GpuReplay {
             SpatialPayload::Scene3d {
                 scene,
                 live_surfaces,
-            } => self.render_scene_3d_to_transient(
+                instance_surfaces,
+            } => self.render_scene3d_to_transient(
                 scene,
                 live_surfaces,
+                instance_surfaces,
                 (vp_w, vp_h),
                 op.logical_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
+                ctx,
             )?,
-            SpatialPayload::Spatial2d {
+            SpatialPayload::CardScene3d {
                 group,
                 card_surfaces,
-            } => self.render_spatial_2d_to_transient(
+                card_surface_indices,
+            } => self.render_card_scene3d_to_transient(
                 group,
                 card_surfaces,
+                card_surface_indices,
                 (vp_w, vp_h),
                 op.logical_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
+                ctx,
             )?,
         };
+
+        let viewport_size = ctx.viewport_size;
+        let surface_format = ctx.surface_format;
+        let crate::replay::ReplayContext {
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx;
+        let device = *device;
+        let queue = *queue;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
 
         let is_axis_aligned = op.origin_and_x[3].abs() <= 1e-4
             && op.axis_y[0].abs() <= 1e-4
@@ -151,23 +155,27 @@ impl GpuReplay {
             );
             return self.composite_group_texture_mapped(
                 resolved_1x,
-                bounds,
-                [0.0, 0.0, 1.0, 1.0],
-                wgpu::FilterMode::Linear,
-                op.opacity,
-                [1.0, 1.0, 1.0],
-                BlendMode::SrcOver,
-                op.clip.as_ref(),
-                op.attachment_to_root,
-                viewport_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
+                crate::replay::GroupCompositeSpec {
+                    bounds,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    foreground_sampling: wgpu::FilterMode::Linear,
+                    opacity: op.opacity,
+                    tint: [1.0, 1.0, 1.0],
+                    mode: BlendMode::SrcOver,
+                    clip: op.clip.as_ref(),
+                    attachment_to_root: op.attachment_to_root,
+                    scissor: op.scissor,
+                },
+                &mut crate::replay::ReplayContext {
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                },
                 target,
-                op.scissor,
             );
         }
 
@@ -207,18 +215,23 @@ impl GpuReplay {
         );
         let _ = self.texture_batch.add(quad_inst);
         self.flush_texture_batch_premultiplied_with_mode_and_clip(
-            BlendMode::SrcOver,
+            crate::replay::TextureBatchDraw {
+                mode: BlendMode::SrcOver,
+                view: target.view,
+                texture_view: resolved_1x.view(),
+                sampling: wgpu::FilterMode::Linear,
+                scissor: op.scissor,
+            },
             None,
-            device,
-            queue,
-            pipelines,
-            resources,
-            viewport_size,
-            encoder,
-            target.view,
-            resolved_1x.view(),
-            wgpu::FilterMode::Linear,
-            op.scissor,
+            &mut crate::replay::ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
         );
         if !chain.is_unclipped()
             && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
@@ -228,19 +241,10 @@ impl GpuReplay {
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "replays a self-contained 2D DisplayList sub-surface into a PooledTexture"
-    )]
-    pub(super) fn rasterize_sub_surface(
+    pub(super) fn rasterize_isolated_surface(
         &mut self,
-        sub: RecordedSubSurface,
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        sub: IsolatedSurface,
+        ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> Result<PooledTexture> {
         let dim = (sub.width.max(1), sub.height.max(1));
         let prev_origin = std::mem::take(&mut self.attachment_origin);
@@ -260,12 +264,12 @@ impl GpuReplay {
         let out = self.render_layer_to_offscreen(
             &mut layer,
             dim,
-            surface_format,
-            device,
-            queue,
-            pipelines,
-            resources,
-            encoder,
+            ctx.surface_format,
+            ctx.device,
+            ctx.queue,
+            ctx.pipelines,
+            ctx.resources,
+            ctx.encoder,
         );
         self.attachment_origin = prev_origin;
         self.uniform_size = prev_size;

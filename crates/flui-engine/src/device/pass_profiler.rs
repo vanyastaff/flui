@@ -74,17 +74,18 @@ impl TimestampRingSlot {
 
 /// Double-buffered per-pass GPU profiler owned by `GpuResources`.
 pub(crate) struct GpuPassProfiler {
-    hw: Option<HwPassTimestamps>,
+    hw: Option<TimestampQueries>,
     completed: Vec<PassTiming>,
     fallback_labels: Vec<&'static str>,
 }
 
-struct HwPassTimestamps {
+struct TimestampQueries {
     period_ns: f64,
     slots: [TimestampRingSlot; RING_DEPTH],
     next_slot: usize,
     active_slot: Option<usize>,
     active_count: usize,
+    pending_bytes: u64,
 }
 
 impl GpuPassProfiler {
@@ -92,7 +93,7 @@ impl GpuPassProfiler {
         let hw = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             let period_ns = f64::from(queue.get_timestamp_period());
             if period_ns.is_finite() && period_ns > 0.0 {
-                Some(HwPassTimestamps {
+                Some(TimestampQueries {
                     period_ns,
                     slots: [
                         TimestampRingSlot::new(device),
@@ -101,6 +102,7 @@ impl GpuPassProfiler {
                     next_slot: 0,
                     active_slot: None,
                     active_count: 0,
+                    pending_bytes: 0,
                 })
             } else {
                 None
@@ -181,8 +183,13 @@ impl GpuPassProfiler {
         let Some(hw) = self.hw.as_mut() else {
             return;
         };
-        hw.active_slot = None;
+        if let Some(prev) = hw.active_slot.take()
+            && hw.slots[prev].state.load(Ordering::Acquire) == MAP_IDLE
+        {
+            hw.slots[prev].labels.clear();
+        }
         hw.active_count = 0;
+        hw.pending_bytes = 0;
         for offset in 0..RING_DEPTH {
             let idx = (hw.next_slot + offset) % RING_DEPTH;
             if hw.slots[idx].state.load(Ordering::Acquire) == MAP_IDLE {
@@ -197,11 +204,12 @@ impl GpuPassProfiler {
     /// Discards any in-progress frame batch when an encoder is dropped without submission.
     pub(crate) fn abort_frame(&mut self) {
         self.fallback_labels.clear();
-        if let Some(hw) = self.hw.as_mut()
-            && let Some(idx) = hw.active_slot.take()
-        {
-            hw.slots[idx].labels.clear();
+        if let Some(hw) = self.hw.as_mut() {
+            if let Some(idx) = hw.active_slot.take() {
+                hw.slots[idx].labels.clear();
+            }
             hw.active_count = 0;
+            hw.pending_bytes = 0;
         }
     }
 
@@ -232,36 +240,31 @@ impl GpuPassProfiler {
         })
     }
 
-    /// Encodes query resolution and arms `map_buffer_on_submit` immediately before
-    /// `encoder` is submitted to the GPU queue.
+    /// Encodes query resolution and staging copy into `encoder` before finishing it.
+    ///
+    /// Does not mark the readback slot `MAP_IN_FLIGHT` or request mapping yet:
+    /// [`Self::submitted`] transitions the slot only after `Queue::submit`
+    /// succeeds, so a failed `prepare` or `submit` reclaims the slot via
+    /// [`Self::abort_frame`].
     pub(crate) fn resolve_before_submit(
         &mut self,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) {
         if let Some(hw) = self.hw.as_mut() {
-            if let Some(slot_idx) = hw.active_slot.take()
-                && hw.active_count > 0
-            {
-                let query_end = (hw.active_count * 2) as u32;
-                let byte_len = u64::from(query_end) * u64::from(wgpu::QUERY_SIZE);
-                hw.active_count = 0;
-                let slot = &hw.slots[slot_idx];
-                let raw = encoder.untallied();
-                raw.resolve_query_set(&slot.queries, 0..query_end, &slot.resolve, 0);
-                raw.copy_buffer_to_buffer(&slot.resolve, 0, &slot.readback, 0, byte_len);
-                slot.state.store(MAP_IN_FLIGHT, Ordering::Release);
-                let flag = Arc::clone(&slot.state);
-                raw.map_buffer_on_submit(
-                    &slot.readback,
-                    wgpu::MapMode::Read,
-                    ..byte_len,
-                    move |res| {
-                        flag.store(
-                            if res.is_ok() { MAP_READY } else { MAP_FAILED },
-                            Ordering::Release,
-                        );
-                    },
-                );
+            if let Some(slot_idx) = hw.active_slot {
+                if hw.active_count > 0 {
+                    let query_end = (hw.active_count * 2) as u32;
+                    let byte_len = u64::from(query_end) * u64::from(wgpu::QUERY_SIZE);
+                    hw.active_count = 0;
+                    hw.pending_bytes = byte_len;
+                    let slot = &hw.slots[slot_idx];
+                    let raw = encoder.untallied();
+                    raw.resolve_query_set(&slot.queries, 0..query_end, &slot.resolve, 0);
+                    raw.copy_buffer_to_buffer(&slot.resolve, 0, &slot.readback, 0, byte_len);
+                } else {
+                    hw.active_slot = None;
+                    hw.pending_bytes = 0;
+                }
             }
             return;
         }
@@ -275,9 +278,70 @@ impl GpuPassProfiler {
         }
     }
 
+    /// Arms asynchronous readback mapping once the resolved command buffer has
+    /// been accepted by `Queue::submit`.
+    pub(crate) fn submitted(&mut self) {
+        let Some(hw) = self.hw.as_mut() else {
+            return;
+        };
+        let Some(slot_idx) = hw.active_slot.take() else {
+            return;
+        };
+        let byte_len = std::mem::take(&mut hw.pending_bytes);
+        if byte_len == 0 {
+            return;
+        }
+        let slot = &hw.slots[slot_idx];
+        slot.state.store(MAP_IN_FLIGHT, Ordering::Release);
+        let flag = Arc::clone(&slot.state);
+        slot.readback
+            .slice(..byte_len)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                flag.store(
+                    if res.is_ok() { MAP_READY } else { MAP_FAILED },
+                    Ordering::Release,
+                );
+            });
+    }
+
     /// Drains the latest resolved [`PassTiming`] records.
     pub(crate) fn take_timings(&mut self) -> Vec<PassTiming> {
         self.collect_ready();
         std::mem::take(&mut self.completed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aborted_resolved_frames_do_not_leak_ring_slots() {
+        let (device, queue) = crate::tests::support::test_device_and_queue("Pass Profiler Test");
+        let mut profiler = GpuPassProfiler::new(&device, &queue);
+
+        for _ in 0..4 {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            profiler.begin_frame();
+            let _writes = profiler.pass_writes("test-pass");
+            profiler.resolve_before_submit(&mut encoder);
+            drop(encoder);
+            profiler.abort_frame();
+        }
+
+        // After 4 aborted submissions on a 2-slot ring, the 5th frame still
+        // acquires an idle slot (when hardware timestamps exist) or records its
+        // fallback label.
+        profiler.begin_frame();
+        let has_writes = profiler.pass_writes("fifth-frame-pass").is_some();
+        if profiler.hw.is_some() {
+            assert!(
+                has_writes,
+                "ring slots remained MAP_IDLE across aborted submissions"
+            );
+        } else {
+            assert_eq!(profiler.fallback_labels, vec!["fifth-frame-pass"]);
+        }
+        profiler.abort_frame();
     }
 }

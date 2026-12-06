@@ -18,16 +18,30 @@ mod version_readback;
 #[cfg(feature = "testing")]
 mod aa_oracle;
 #[cfg(feature = "testing")]
+mod atlas_readback;
+#[cfg(feature = "testing")]
 mod blur_filter;
+#[cfg(feature = "testing")]
+mod card_scene_readback;
+#[cfg(feature = "testing")]
+mod color_lut_filter;
 #[cfg(feature = "testing")]
 mod color_matrix_filter;
 #[cfg(feature = "testing")]
 mod compositing_readback;
 #[cfg(feature = "testing")]
+mod fragment_program_readback;
+#[cfg(feature = "testing")]
+mod gradient_oklab_readback;
+#[cfg(feature = "testing")]
+mod hdr_readback;
+#[cfg(feature = "testing")]
+mod ktx2_readback;
+#[cfg(feature = "testing")]
+mod mipmap_readback;
+#[cfg(feature = "testing")]
 mod morphology_filter;
 #[cfg(feature = "testing")]
-mod p1_shaders_and_luts;
+mod pixel_diff;
 #[cfg(feature = "testing")]
-mod p1_textures_and_hdr;
-#[cfg(feature = "testing")]
-mod p2_spatial_3d;
+mod scene3d_readback;

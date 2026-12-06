@@ -842,6 +842,94 @@ impl ImageFilter {
     pub fn color_lut(lut: ColorLut) -> Self {
         Self::ColorLut(lut)
     }
+
+    /// Desired Dual Kawase pyramid depth (`3..=5`) for `(sigma_x, sigma_y, tile_mode)`,
+    /// or `None` when the renderer executes two-pass separable Gaussian convolution.
+    ///
+    /// Shared by `flui-layer`'s damage closure and `flui-engine`'s blur planner so
+    /// kernel support and damage growth cannot drift.
+    #[must_use]
+    pub fn desired_kawase_levels(
+        sigma_x: f32,
+        sigma_y: f32,
+        tile_mode: super::TileMode,
+    ) -> Option<u32> {
+        const DUAL_KAWASE_MIN_SIGMA: f32 = 12.0;
+        if !sigma_x.is_finite()
+            || !sigma_y.is_finite()
+            || sigma_x <= DUAL_KAWASE_MIN_SIGMA
+            || sigma_y <= DUAL_KAWASE_MIN_SIGMA
+            || sigma_x.max(sigma_y) > 1.5 * sigma_x.min(sigma_y)
+            || !matches!(tile_mode, super::TileMode::Decal | super::TileMode::Clamp)
+        {
+            return None;
+        }
+        let max_sigma = sigma_x.max(sigma_y);
+        let levels = if max_sigma <= 17.0 {
+            3
+        } else if max_sigma <= 35.0 {
+            4
+        } else {
+            5
+        };
+        let variance_scale = ((1_u32 << (2 * levels)) - 1) as f32 / 3.0;
+        let solve_offset =
+            |s: f32| -> f32 { (((s * s / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0)).sqrt() };
+        if solve_offset(sigma_x) > 2.6 || solve_offset(sigma_y) > 2.6 {
+            return None;
+        }
+        Some(levels)
+    }
+
+    /// Conservative per-axis GPU blur halo reach `(reach_x, reach_y)` in device pixels
+    /// for `(sigma_x, sigma_y, tile_mode)`, covering both the separable Gaussian
+    /// (`ceil(sqrt(3) * sigma)`) and every valid Dual Kawase pyramid depth (`1..=L`)
+    /// plus its mip-grid alignment.
+    #[must_use]
+    pub fn blur_renderer_reach(
+        sigma_x: f64,
+        sigma_y: f64,
+        tile_mode: super::TileMode,
+    ) -> (f64, f64) {
+        const KERNEL_RADIUS_PER_SIGMA: f64 = 1.732_050_807_568_877_2;
+        let sx = sigma_x.abs();
+        let sy = sigma_y.abs();
+        if !sx.is_finite() || !sy.is_finite() {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let mut rx = if sx > 0.0 {
+            (sx * KERNEL_RADIUS_PER_SIGMA).ceil()
+        } else {
+            0.0
+        };
+        let mut ry = if sy > 0.0 {
+            (sy * KERNEL_RADIUS_PER_SIGMA).ceil()
+        } else {
+            0.0
+        };
+
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Kawase eligibility only triggers in finite f32 range"
+        )]
+        if let Some(desired) = Self::desired_kawase_levels(sx as f32, sy as f32, tile_mode) {
+            let align = f64::from(1_u32 << desired);
+            for levels in 1..=desired {
+                let variance_scale = f64::from((1_u32 << (2 * levels)) - 1) / 3.0;
+                let solve_offset = |s: f64| -> f64 {
+                    (((s * s / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0)).sqrt()
+                };
+                let ox = solve_offset(sx);
+                let oy = solve_offset(sy);
+                if ox <= 2.6 && oy <= 2.6 {
+                    let span = f64::from((1_u32 << levels) - 1);
+                    rx = rx.max((span * (5.0 + 2.5 * ox.max(0.35)) + align).ceil());
+                    ry = ry.max((span * (5.0 + 2.5 * oy.max(0.35)) + align).ceil());
+                }
+            }
+        }
+        (rx, ry)
+    }
 }
 
 /// An invertible 2D affine transform with finite coefficients, as

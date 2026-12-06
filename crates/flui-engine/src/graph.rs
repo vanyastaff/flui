@@ -1,20 +1,22 @@
-//! Unified declarative `RenderGraph` DAG for 2D and 3D passes.
+//! Declarative `RenderGraph` DAG for multi-pass offscreen pipelines (`Blur`,
+//! `Scene3d`, `CardScene3d`).
 //!
-//! Resolves pass execution order, culls dead passes, folds standalone clear passes
-//! into the first geometry pass, synthesizes `StoreOp::Discard` for transient TBDR
-//! attachments after their final consumer, and aliases non-overlapping transient
-//! textures onto shared physical [`crate::resources::texture_pool::PooledTexture`] slots.
+//! Resolves pass execution order (RAW, WAR, and WAW edges), culls dead passes,
+//! folds standalone clear passes into the first geometry pass, synthesizes
+//! `StoreOp::Discard` for transient TBDR attachments after their final consumer,
+//! and aliases non-overlapping transient textures onto shared physical
+//! [`crate::resources::texture_pool::PooledTexture`] slots.
 
 pub(crate) mod compile;
 pub(crate) mod node;
 pub(crate) mod transient;
 
-pub(crate) use compile::CompiledSchedule;
 #[cfg(test)]
-use compile::GraphCompileError;
+use compile::CompileError;
+pub(crate) use compile::{CompiledPass, Schedule};
 pub(crate) use node::{
-    ColorWriteDecl, DepthWriteDecl, GraphPassId, GraphPassNode, GraphTextureId, GraphTextureKind,
-    GraphTextureNode, PassKind, TransientTextureDesc,
+    ColorWriteDecl, DepthWriteDecl, PassId, PassKind, PassNode, TextureBacking, TextureHandle,
+    TextureNode, TransientTextureDesc,
 };
 pub(crate) use transient::TransientBindings;
 
@@ -27,10 +29,10 @@ use smallvec::SmallVec;
 /// once warmed.
 #[derive(Default, Debug)]
 pub(crate) struct RenderGraph {
-    textures: Vec<GraphTextureNode>,
-    passes: Vec<GraphPassNode>,
+    textures: Vec<TextureNode>,
+    passes: Vec<PassNode>,
     scratch: compile::CompileScratch,
-    schedule: CompiledSchedule,
+    schedule: Schedule,
 }
 
 impl RenderGraph {
@@ -49,11 +51,11 @@ impl RenderGraph {
     }
 
     /// Import an external texture (swapchain view, retained target, or slot texture).
-    pub(crate) fn import_texture(&mut self, label: &'static str, exported: bool) -> GraphTextureId {
-        let id = GraphTextureId(self.textures.len() as u32);
-        self.textures.push(GraphTextureNode {
+    pub(crate) fn import_texture(&mut self, label: &'static str, exported: bool) -> TextureHandle {
+        let id = TextureHandle(self.textures.len() as u32);
+        self.textures.push(TextureNode {
             label,
-            kind: GraphTextureKind::Imported { exported },
+            kind: TextureBacking::Imported { exported },
         });
         id
     }
@@ -63,11 +65,11 @@ impl RenderGraph {
         &mut self,
         label: &'static str,
         desc: TransientTextureDesc,
-    ) -> GraphTextureId {
-        let id = GraphTextureId(self.textures.len() as u32);
-        self.textures.push(GraphTextureNode {
+    ) -> TextureHandle {
+        let id = TextureHandle(self.textures.len() as u32);
+        self.textures.push(TextureNode {
             label,
-            kind: GraphTextureKind::Transient(desc),
+            kind: TextureBacking::Transient(desc),
         });
         id
     }
@@ -78,9 +80,9 @@ impl RenderGraph {
         label: &'static str,
         kind: PassKind,
         build: impl FnOnce(&mut PassBuilder<'_>),
-    ) -> GraphPassId {
-        let id = GraphPassId(self.passes.len() as u32);
-        let mut node = GraphPassNode {
+    ) -> PassId {
+        let id = PassId(self.passes.len() as u32);
+        let mut node = PassNode {
             label,
             kind,
             reads: SmallVec::new(),
@@ -95,7 +97,7 @@ impl RenderGraph {
     }
 
     /// Compile the recorded DAG into a topologically sorted, culled, merged schedule.
-    pub(crate) fn compile(&mut self) -> Result<&CompiledSchedule, compile::GraphCompileError> {
+    pub(crate) fn compile(&mut self) -> Result<&Schedule, compile::CompileError> {
         compile::compile_graph(
             &self.textures,
             &self.passes,
@@ -106,19 +108,19 @@ impl RenderGraph {
     }
 
     /// Borrow the virtual texture table and compiled schedule simultaneously.
-    pub(crate) fn textures_and_schedule(&self) -> (&[GraphTextureNode], &CompiledSchedule) {
+    pub(crate) fn textures_and_schedule(&self) -> (&[TextureNode], &Schedule) {
         (&self.textures, &self.schedule)
     }
 }
 
 /// Scoped pass declaration builder passed to [`RenderGraph::add_pass`].
 pub(crate) struct PassBuilder<'a> {
-    node: &'a mut GraphPassNode,
+    node: &'a mut PassNode,
 }
 
 impl PassBuilder<'_> {
     /// Declare that this pass samples or copies from `texture`.
-    pub(crate) fn read(&mut self, texture: GraphTextureId) -> &mut Self {
+    pub(crate) fn read(&mut self, texture: TextureHandle) -> &mut Self {
         if !self.node.reads.contains(&texture) {
             self.node.reads.push(texture);
         }
@@ -128,7 +130,7 @@ impl PassBuilder<'_> {
     /// Declare a color attachment write on `target`.
     pub(crate) fn write_color(
         &mut self,
-        target: GraphTextureId,
+        target: TextureHandle,
         clear_color: Option<wgpu::Color>,
     ) -> &mut Self {
         self.node.color_writes.push(ColorWriteDecl {
@@ -142,8 +144,8 @@ impl PassBuilder<'_> {
     /// Declare an MSAA color attachment write on `msaa_target` resolving into `resolve_target`.
     pub(crate) fn write_msaa_color(
         &mut self,
-        msaa_target: GraphTextureId,
-        resolve_target: GraphTextureId,
+        msaa_target: TextureHandle,
+        resolve_target: TextureHandle,
         clear_color: Option<wgpu::Color>,
     ) -> &mut Self {
         self.node.color_writes.push(ColorWriteDecl {
@@ -157,7 +159,7 @@ impl PassBuilder<'_> {
     /// Declare a depth attachment write on `target`.
     pub(crate) fn write_depth(
         &mut self,
-        target: GraphTextureId,
+        target: TextureHandle,
         clear_depth: Option<f32>,
     ) -> &mut Self {
         self.node.depth_write = Some(DepthWriteDecl {
@@ -262,6 +264,44 @@ mod tests {
     }
 
     #[test]
+    fn orders_reader_before_later_writer_via_war_dependency() {
+        let mut graph = RenderGraph::new();
+        let imported_src = graph.import_texture("imported_src", false);
+        let surface = graph.import_texture("surface", true);
+        let copy_buf = graph.create_transient(
+            "copy_buf",
+            TransientTextureDesc {
+                width: 64,
+                height: 64,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                sample_count: 1,
+            },
+        );
+
+        let reader = graph.add_pass("read_imported_before_overwrite", PassKind::Filter, |b| {
+            b.read(imported_src).write_color(copy_buf, None);
+        });
+        let overwriter = graph.add_pass("overwrite_imported", PassKind::Render2d, |b| {
+            b.write_color(imported_src, Some(wgpu::Color::RED));
+        });
+        let combine = graph.add_pass("combine_both", PassKind::Composite, |b| {
+            b.read(imported_src)
+                .read(copy_buf)
+                .write_color(surface, Some(wgpu::Color::BLACK));
+        });
+
+        let schedule = graph.compile().expect("WAR DAG compiles");
+        let order: Vec<PassId> = schedule.passes.iter().map(|p| p.id).collect();
+        let reader_pos = order.iter().position(|&id| id == reader).unwrap();
+        let writer_pos = order.iter().position(|&id| id == overwriter).unwrap();
+        let combine_pos = order.iter().position(|&id| id == combine).unwrap();
+        assert!(
+            reader_pos < writer_pos && writer_pos < combine_pos,
+            "WAR edge must keep reader ({reader_pos}) before overwriter ({writer_pos}): {order:?}"
+        );
+    }
+
+    #[test]
     fn synthesizes_tbdr_discard_and_aliases_disjoint_transients() {
         let mut graph = RenderGraph::new();
         let surface = graph.import_texture("surface", true);
@@ -284,24 +324,19 @@ mod tests {
         let t3 = graph.create_transient("filter_stage_3", desc);
         let depth = graph.create_transient("scene_3d_depth", depth_desc);
 
-        // Pass 0: 3D scene writes t0 + depth (depth is never read again -> Discard!).
         graph.add_pass("scene_3d", PassKind::Render3d, |b| {
             b.write_color(t0, Some(wgpu::Color::TRANSPARENT))
                 .write_depth(depth, Some(1.0));
         });
-        // Pass 1: t0 -> t1
         graph.add_pass("blur_h1", PassKind::Filter, |b| {
             b.read(t0).write_color(t1, None);
         });
-        // Pass 2: t1 -> t2 (t0 is dead before step 2 -> t2 aliases t0's physical slot!)
         graph.add_pass("blur_v1", PassKind::Filter, |b| {
             b.read(t1).write_color(t2, None);
         });
-        // Pass 3: t2 -> t3 (t1 is dead before step 3 -> t3 aliases t1's physical slot!)
         graph.add_pass("color_matrix", PassKind::Filter, |b| {
             b.read(t2).write_color(t3, None);
         });
-        // Pass 4: composite t3 -> surface
         graph.add_pass("composite_to_2d", PassKind::Composite, |b| {
             b.read(t3).write_color(surface, Some(wgpu::Color::BLACK));
         });
@@ -309,14 +344,11 @@ mod tests {
         let schedule = graph.compile().expect("valid DAG");
         assert_eq!(schedule.passes.len(), 5);
 
-        // Transient depth attachment is never sampled later -> StoreOp::Discard!
         let depth_att = schedule.passes[0]
             .depth_attachment
             .expect("depth attachment present");
         assert_eq!(depth_att.store, wgpu::StoreOp::Discard);
 
-        // 4 sequential color transients + 1 depth transient:
-        // The 4 color transients must pack into at most 2 physical RGBA8 slots!
         let color_slots: std::collections::BTreeSet<usize> = schedule
             .transients
             .iter()
@@ -338,7 +370,7 @@ mod tests {
         graph.add_pass("self_loop", PassKind::Filter, |b| {
             b.read(a).write_color(a, None);
         });
-        assert_eq!(graph.compile(), Err(GraphCompileError::CycleDetected));
+        assert_eq!(graph.compile(), Err(CompileError::CycleDetected));
     }
 
     #[cfg(feature = "testing")]
@@ -384,11 +416,8 @@ mod tests {
             p.read(c).write_color(surface, Some(wgpu::Color::BLACK));
         });
 
-        let schedule = graph.compile().expect("compiles");
+        let _ = graph.compile().expect("compiles");
         let mut bindings = TransientBindings::default();
-        // Borrow split via clone of schedule summary or calling before reset:
-        // `graph.compile()` returned `&CompiledSchedule`, so inspect via helper.
-        let _ = schedule;
         bindings.materialize(&graph.textures, &graph.schedule, &mut pool);
         assert_eq!(bindings.physical_count(), 2);
         bindings.release();

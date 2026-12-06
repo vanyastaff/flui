@@ -1,6 +1,10 @@
-//! Warm-frame CPU allocation gate for `FramePainter`: recording a warm UI frame
-//! (50 rects + 1 linear gradient + 1 shaped paragraph) must allocate ZERO times
-//! on the CPU heap during recording.
+//! Warm-frame CPU allocation gates for `FramePainter` recording (50 clipped rects +
+//! tessellated stroke + path + gradient + text) and `RenderGraph` compilation +
+//! `TransientBindings::materialize`.
+//!
+//! Note: `wgpu::CommandEncoder` and `Device::create_bind_group` inside `render_to_view`
+//! allocate inside `wgpu-core`; FLUI's own warm recording stage and `RenderGraph`
+//! scheduler perform zero heap allocations.
 
 #![cfg(feature = "testing")]
 
@@ -174,4 +178,15 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
     queue.submit([enc.finish()]);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
     painter.finish_frame();
+
+    let rg_spent = flui_engine::testing::measure_warm_render_graph(&device, |step| {
+        let before = HeapCounts::now();
+        step();
+        HeapCounts::now().since(before)
+    });
+    assert_eq!(
+        rg_spent.allocations, 0,
+        "warm RenderGraph build + compile + materialize must perform 0 heap allocations, got {} ({} bytes)",
+        rg_spent.allocations, rg_spent.allocated_bytes
+    );
 }

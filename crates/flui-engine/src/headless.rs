@@ -236,12 +236,12 @@ impl HeadlessRenderer {
         capture.context.precompile_fragment_program(program)
     }
 
-    /// Drains resolved per-pass GPU [`PassTiming`](crate::PassTiming) records
+    /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
     /// from the most recent 3D / spatial `RenderGraph` execution.
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
-    pub fn take_pass_timings(&self) -> Result<Vec<crate::PassTiming>> {
+    pub fn take_pass_timings(&self) -> Result<Vec<crate::device::PassTiming>> {
         let mut capture = self
             .capture
             .try_borrow_mut()

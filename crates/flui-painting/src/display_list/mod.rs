@@ -141,6 +141,9 @@ pub struct DisplayList {
     /// The ops refused at record because they were not finite — see
     /// [`Self::non_finite`].
     pub(crate) non_finite: NonFiniteOps,
+
+    /// Maximum transitive 2D-in-3D surface nesting depth inside this list (`0` if flat 2D).
+    pub(crate) surface_depth: u8,
 }
 
 /// Folds one command's bounds into an accumulating union: the one place that
@@ -189,6 +192,7 @@ impl DisplayList {
             damage: None,
             volatile: None,
             non_finite: NonFiniteOps::default(),
+            surface_depth: 0,
         }
     }
 
@@ -202,6 +206,7 @@ impl DisplayList {
         self.damage = None;
         self.volatile = None;
         self.non_finite = NonFiniteOps::default();
+        self.surface_depth = 0;
         self.transforms.clear();
         self.payloads.clear();
         self.commands.clear();
@@ -290,6 +295,14 @@ impl DisplayList {
     #[must_use]
     pub fn volatile_extent(&self) -> Option<DamageExtent> {
         self.volatile
+    }
+
+    /// Maximum transitive 2D-in-3D surface nesting depth carried by commands
+    /// in this list (`0` when no `DrawOp::Spatial` holds a live 2D surface).
+    #[inline]
+    #[must_use]
+    pub const fn surface_depth(&self) -> u8 {
+        self.surface_depth
     }
 
     /// Records `op` under `ctm`: the canvas's one way in.
@@ -387,6 +400,7 @@ impl DisplayList {
             &mut self.bounds,
             &mut self.damage,
             &mut self.volatile,
+            &mut self.surface_depth,
             DrawCommand {
                 transform: ctm,
                 op: &op,
@@ -413,7 +427,9 @@ impl DisplayList {
             self.bounds = other.bounds;
             self.damage = other.damage;
             self.volatile = other.volatile;
+            self.surface_depth = other.surface_depth;
         } else if !other.commands.is_empty() {
+            self.surface_depth = self.surface_depth.max(other.surface_depth);
             let offset = self.transforms.len();
             let payload_offset = self.payloads.len();
             self.transforms.append(&mut other.transforms);
@@ -493,8 +509,16 @@ fn account(
     bounds: &mut Option<Rect<f64>>,
     damage: &mut Option<DamageExtent>,
     volatile: &mut Option<DamageExtent>,
+    surface_depth: &mut u8,
     command: DrawCommand<'_>,
 ) {
+    if let DrawOp::Spatial { spatial, .. } = command.op {
+        let depth = match command.payload(*spatial) {
+            payload::SpatialPlacement::Scene3d(scene) => scene.max_surface_depth(),
+            payload::SpatialPlacement::CardScene3d(group) => group.max_surface_depth(),
+        };
+        *surface_depth = (*surface_depth).max(depth);
+    }
     if let Some(cmd_bounds) = command.bounds() {
         accumulate_bounds(bounds, cmd_bounds);
     }
@@ -504,7 +528,7 @@ fn account(
             DrawOp::Texture { .. } => true,
             DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
                 payload::SpatialPlacement::Scene3d(scene) => scene.has_texture(),
-                payload::SpatialPlacement::Spatial2d(group) => group.has_texture(),
+                payload::SpatialPlacement::CardScene3d(group) => group.has_texture(),
             },
             _ => false,
         };

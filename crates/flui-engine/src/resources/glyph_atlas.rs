@@ -45,8 +45,20 @@ use flui_painting::{glyphs::GlyphContent, glyphs::GlyphImage, glyphs::GlyphRaste
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Transparent texel moat reserved on each side of a packed glyph slot when
-/// `size + 2 * GUTTER_TEXELS` fits inside `max_texture_dimension_2d`.
+/// `size + 2 * GUTTER_TEXELS` fits inside `max_page_dimension`.
 const GUTTER_TEXELS: u32 = 1;
+
+/// Upper bound on a glyph atlas page edge (`4096`), capping the row-band staging
+/// buffer (`shadow`) to `16 MiB` (mask) and `64 MiB` (colour) even on adapters
+/// reporting `max_texture_dimension_2d = 16384`.
+const MAX_GLYPH_PAGE_DIMENSION: u32 = 4096;
+
+fn max_page_dimension(device: &wgpu::Device) -> u32 {
+    device
+        .limits()
+        .max_texture_dimension_2d
+        .min(MAX_GLYPH_PAGE_DIMENSION)
+}
 
 /// How the fragment shader interprets a [`GlyphSlot`]'s texels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +157,7 @@ impl Page {
                 Self::INITIAL_MASK_SIZE,
             )
         };
-        let size = initial.min(device.limits().max_texture_dimension_2d);
+        let size = initial.min(max_page_dimension(device));
         let bpp = if is_color { 4usize } else { 1usize };
         let texture = create_page_texture(device, format, size, label);
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -315,7 +327,7 @@ impl Page {
         queue: &wgpu::Queue,
         rasterizer: &mut R,
     ) -> bool {
-        let max = device.limits().max_texture_dimension_2d;
+        let max = max_page_dimension(device);
         if self.size >= max {
             return false;
         }
@@ -330,8 +342,10 @@ impl Page {
         self.shadow = vec![0u8; (new_size as usize) * (new_size as usize) * bpp];
         self.dirty = None;
 
-        // Re-rasterise rather than keep a CPU copy of every bitmap: a grow is
-        // rare and the rasterizer is deterministic for a key.
+        // Re-query `rasterizer` for each live entry so any glyph whose bitmap or
+        // dimensions no longer match its recorded slot is detected and retired
+        // cleanly, then stage all valid glyphs into `self.shadow` for a single
+        // `flush` upload.
         let mut mismatched = Vec::new();
         for (key, entry) in entries.iter() {
             if entry.slot.kind.uses_color_page() != self.is_color || entry.slot.is_empty() {
@@ -614,7 +628,7 @@ impl<R: GlyphRasterizer> GlyphAtlas<R> {
         color_page: bool,
         image: &GlyphImage,
     ) -> Option<(etagere::Allocation, u32)> {
-        let max = self.device.limits().max_texture_dimension_2d;
+        let max = max_page_dimension(&self.device);
         if image.width() > max || image.height() > max {
             if !self.reported_full {
                 self.reported_full = true;

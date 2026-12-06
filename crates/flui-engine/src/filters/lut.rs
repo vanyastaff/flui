@@ -284,21 +284,28 @@ pub(crate) fn upload_lut(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "GPU filter pass threads LUT handle, offscreen dimensions, pipeline, and resource pools"
-)]
+/// Disjoint GPU execution borrows for a LUT filter pass.
+pub(crate) struct LutGpuEnv<'a> {
+    pub resources: &'a mut GpuResources,
+    pub device: &'a Arc<wgpu::Device>,
+    pub queue: &'a Arc<wgpu::Queue>,
+    pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
+}
+
 pub(crate) fn apply_lut(
     lut: &ColorLut,
     source_tex: &PooledTexture,
     fb_dim: (u32, u32),
     surface_format: wgpu::TextureFormat,
     pipeline: &LutPipeline,
-    resources: &mut GpuResources,
-    device: &Arc<wgpu::Device>,
-    queue: &Arc<wgpu::Queue>,
-    encoder: &mut crate::frame::encoder::FrameEncoder,
+    env: LutGpuEnv<'_>,
 ) -> PooledTexture {
+    let LutGpuEnv {
+        resources,
+        device,
+        queue,
+        encoder,
+    } = env;
     let out_tex = resources
         .layer_texture_pool_mut()
         .acquire(fb_dim.0, fb_dim.1, surface_format);

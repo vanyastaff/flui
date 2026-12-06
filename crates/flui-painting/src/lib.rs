@@ -92,7 +92,7 @@ pub mod glyphs;
 mod image_placement;
 mod lerp_impls;
 pub mod paint;
-pub mod spatial3d;
+pub mod scene3d;
 pub mod styling;
 pub mod text_boundaries;
 mod text_layout;

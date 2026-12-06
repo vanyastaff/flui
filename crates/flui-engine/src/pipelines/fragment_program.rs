@@ -1,7 +1,6 @@
-//! Pipelines for `Shader::Image(ImageShader)` (AOT pre-compiled) and
-//! `Shader::Fragment(FragmentShader)` (`naga`-validated, AOT pre-compilable).
+//! Pipelines for `Shader::Image(ImageShader)` and `Shader::Fragment(FragmentShader)`.
 
-use std::num::NonZeroU64;
+use std::{cell::Cell, num::NonZeroU64};
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::paint::{BlendMode, FragmentProgram};
@@ -27,10 +26,10 @@ pub(crate) struct ImageShaderUniforms {
 
 const _: () = assert!(std::mem::size_of::<ImageShaderUniforms>() == 144);
 
-/// GPU uniform block matching `CustomFragmentHost` in `custom_fragment_host.wgsl` (4192 bytes).
+/// GPU uniform block matching `FragmentProgramHost` in `fragment_program_host.wgsl` (4192 bytes).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
-pub(crate) struct CustomFragmentHostUniforms {
+pub(crate) struct FragmentProgramHostUniforms {
     pub(crate) bounds: [f32; 4],
     pub(crate) corner_radii: [f32; 4],
     pub(crate) transform: [f32; 4],
@@ -40,10 +39,10 @@ pub(crate) struct CustomFragmentHostUniforms {
     pub(crate) user_vec4s: [[f32; 4]; 256],
 }
 
-const _: () = assert!(std::mem::size_of::<CustomFragmentHostUniforms>() == 4192);
+const _: () = assert!(std::mem::size_of::<FragmentProgramHostUniforms>() == 4192);
 
-/// Maximum compiled user `FragmentProgram` pipelines retained per `CustomShaderPipelines`.
-const MAX_CUSTOM_PIPELINES: usize = 128;
+/// Maximum compiled user `FragmentProgram` pipelines retained before LRU eviction.
+const MAX_FRAGMENT_PIPELINES: usize = 128;
 
 const MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
     format: wgpu::VertexFormat::Float32x2,
@@ -51,8 +50,13 @@ const MESH_VERTEX_ATTRS: &[wgpu::VertexAttribute] = &[wgpu::VertexAttribute {
     shader_location: 0,
 }];
 
+struct CachedFragmentPipeline {
+    pipeline: wgpu::RenderPipeline,
+    last_used: u64,
+}
+
 /// Pipelines and layouts for `Shader::Image` and `Shader::Fragment`.
-pub(crate) struct CustomShaderPipelines {
+pub(crate) struct FragmentProgramPipelines {
     surface_format: wgpu::TextureFormat,
     pub(crate) image_shader_layout: wgpu::BindGroupLayout,
     image_shader_pipe_layout: wgpu::PipelineLayout,
@@ -61,12 +65,14 @@ pub(crate) struct CustomShaderPipelines {
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) nearest_sampler: wgpu::Sampler,
 
-    pub(crate) custom_host_layout: wgpu::BindGroupLayout,
-    custom_host_pipe_layout: wgpu::PipelineLayout,
-    custom_fragment_pipelines: FxHashMap<(u64, BlendMode, bool), wgpu::RenderPipeline>,
+    pub(crate) host_layout: wgpu::BindGroupLayout,
+    host_pipe_layout: wgpu::PipelineLayout,
+    fragment_pipelines: FxHashMap<(u64, BlendMode, bool), CachedFragmentPipeline>,
+    access_serial: u64,
+    mid_frame_builds: Cell<u32>,
 }
 
-impl CustomShaderPipelines {
+impl FragmentProgramPipelines {
     pub(crate) fn new(
         gpu: PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
@@ -161,31 +167,29 @@ impl CustomShaderPipelines {
             ..Default::default()
         });
 
-        let custom_host_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("FLUI CustomFragment Bind Group Layout"),
-                entries: &[wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: NonZeroU64::new(4192),
-                    },
-                    count: None,
-                }],
-            });
+        let host_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("FLUI FragmentProgram Bind Group Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(4192),
+                },
+                count: None,
+            }],
+        });
 
-        let custom_host_pipe_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("FLUI CustomFragment Pipeline Layout"),
-                bind_group_layouts: &[
-                    Some(viewport_layout),
-                    Some(&custom_host_layout),
-                    Some(clip_table_layout),
-                ],
-                immediate_size: 0,
-            });
+        let host_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("FLUI FragmentProgram Pipeline Layout"),
+            bind_group_layouts: &[
+                Some(viewport_layout),
+                Some(&host_layout),
+                Some(clip_table_layout),
+            ],
+            immediate_size: 0,
+        });
 
         Self {
             surface_format,
@@ -195,10 +199,16 @@ impl CustomShaderPipelines {
             image_shader_pipelines,
             linear_sampler,
             nearest_sampler,
-            custom_host_layout,
-            custom_host_pipe_layout,
-            custom_fragment_pipelines: FxHashMap::default(),
+            host_layout,
+            host_pipe_layout,
+            fragment_pipelines: FxHashMap::default(),
+            access_serial: 0,
+            mid_frame_builds: Cell::new(0),
         }
+    }
+
+    pub(crate) fn take_mid_frame_builds(&self) -> u32 {
+        self.mid_frame_builds.replace(0)
     }
 
     fn build_pipeline(
@@ -255,9 +265,11 @@ impl CustomShaderPipelines {
         let format = self.surface_format;
         let layout = &self.image_shader_pipe_layout;
         let module = &self.image_shader_module;
+        let builds = &self.mid_frame_builds;
         self.image_shader_pipelines
             .entry((mode, is_mesh))
             .or_insert_with(|| {
+                builds.set(builds.get().saturating_add(1));
                 Self::build_pipeline(
                     gpu,
                     "FLUI ImageShader Pipeline",
@@ -270,25 +282,35 @@ impl CustomShaderPipelines {
             })
     }
 
-    /// Validate `program` with `naga` and pre-compile its `RenderPipeline` for `(mode, is_mesh)`.
-    pub(crate) fn ensure_custom_fragment(
+    /// Validate `program` with `naga` and ensure its `RenderPipeline` for `(mode, is_mesh)`.
+    pub(crate) fn ensure_fragment_program(
         &mut self,
         gpu: PipelineDevice<'_>,
         program: &FragmentProgram,
         mode: BlendMode,
         is_mesh: bool,
     ) -> Result<&wgpu::RenderPipeline> {
+        self.access_serial = self.access_serial.saturating_add(1);
+        let serial = self.access_serial;
         let key = (program.id().get(), mode, is_mesh);
-        if !self.custom_fragment_pipelines.contains_key(&key) {
-            if self.custom_fragment_pipelines.len() >= MAX_CUSTOM_PIPELINES {
-                self.custom_fragment_pipelines.clear();
+
+        if !self.fragment_pipelines.contains_key(&key) {
+            if self.fragment_pipelines.len() >= MAX_FRAGMENT_PIPELINES
+                && let Some((&lru_key, _)) = self
+                    .fragment_pipelines
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+            {
+                self.fragment_pipelines.remove(&lru_key);
             }
+
             let full_wgsl = format!(
                 "{}\n{}\n{}",
-                crate::shaders::CUSTOM_FRAGMENT_PREFIX,
+                crate::shaders::FRAGMENT_PROGRAM_PREFIX,
                 program.wgsl_source(),
-                crate::shaders::CUSTOM_FRAGMENT_SUFFIX,
+                crate::shaders::FRAGMENT_PROGRAM_SUFFIX,
             );
+            #[cfg(not(target_arch = "wasm32"))]
             {
                 use wgpu::naga::valid::{Capabilities, ValidationFlags, Validator};
                 let parsed = wgpu::naga::front::wgsl::parse_str(&full_wgsl).map_err(|err| {
@@ -314,21 +336,108 @@ impl CustomShaderPipelines {
             let pipeline = Self::build_pipeline(
                 gpu,
                 program.label(),
-                &self.custom_host_pipe_layout,
+                &self.host_pipe_layout,
                 &shader,
                 self.surface_format,
                 mode,
                 is_mesh,
             );
-            self.custom_fragment_pipelines.insert(key, pipeline);
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
+            self.fragment_pipelines.insert(
+                key,
+                CachedFragmentPipeline {
+                    pipeline,
+                    last_used: serial,
+                },
+            );
         }
-        Ok(self
-            .custom_fragment_pipelines
-            .get(&key)
-            .expect("BUG: custom fragment pipeline just inserted"))
+
+        let entry = self
+            .fragment_pipelines
+            .get_mut(&key)
+            .expect("BUG: fragment program pipeline just inserted");
+        entry.last_used = serial;
+        Ok(&entry.pipeline)
     }
 
     pub(crate) fn reclaim(&mut self) {
-        self.custom_fragment_pipelines.clear();
+        self.fragment_pipelines.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use flui_painting::paint::{BlendMode, FragmentProgram};
+
+    use super::{FragmentProgramPipelines, MAX_FRAGMENT_PIPELINES};
+    use crate::pipelines::{PipelineDevice, set::PipelineSet};
+
+    #[test]
+    fn fragment_program_cache_evicts_least_recently_used_and_counts_builds() {
+        let (device, _queue) = crate::tests::support::test_device_and_queue("FragLRU");
+        let gpu = PipelineDevice::uncached(&device);
+        let set = PipelineSet::new(gpu, wgpu::TextureFormat::Rgba8Unorm);
+        let mut cache = FragmentProgramPipelines::new(
+            gpu,
+            wgpu::TextureFormat::Rgba8Unorm,
+            set.viewport_bind_group_layout(),
+            &set.clip_table_bind_group_layout,
+        );
+
+        let programs: Vec<FragmentProgram> = (0..=MAX_FRAGMENT_PIPELINES)
+            .map(|i| {
+                FragmentProgram::try_new(
+                    format!("prog_{i}"),
+                    format!(
+                        "fn flui_fragment(coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {{ \
+                         return vec4<f32>({}.0 / 255.0, uv.x, uv.y, 1.0); }}",
+                        i % 255
+                    ),
+                    0,
+                )
+                .unwrap()
+            })
+            .collect();
+
+        for p in &programs[..MAX_FRAGMENT_PIPELINES] {
+            cache
+                .ensure_fragment_program(gpu, p, BlendMode::SrcOver, false)
+                .unwrap();
+        }
+        assert_eq!(
+            cache.take_mid_frame_builds() as usize,
+            MAX_FRAGMENT_PIPELINES
+        );
+
+        // Touch program 0 so program 1 becomes LRU.
+        cache
+            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, false)
+            .unwrap();
+        assert_eq!(cache.take_mid_frame_builds(), 0);
+
+        // Insert 129th program: only program 1 should be evicted, not the whole cache!
+        cache
+            .ensure_fragment_program(
+                gpu,
+                &programs[MAX_FRAGMENT_PIPELINES],
+                BlendMode::SrcOver,
+                false,
+            )
+            .unwrap();
+        assert_eq!(cache.take_mid_frame_builds(), 1);
+        assert_eq!(cache.fragment_pipelines.len(), MAX_FRAGMENT_PIPELINES);
+
+        // Program 0 and program 2..128 must still hit without rebuilding!
+        cache
+            .ensure_fragment_program(gpu, &programs[0], BlendMode::SrcOver, false)
+            .unwrap();
+        cache
+            .ensure_fragment_program(gpu, &programs[2], BlendMode::SrcOver, false)
+            .unwrap();
+        assert_eq!(cache.take_mid_frame_builds(), 0);
+        let _ = Arc::strong_count(&device);
     }
 }

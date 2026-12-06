@@ -3,24 +3,25 @@
 use crate::resources::texture_pool::{PooledTexture, TexturePool};
 
 use super::{
-    compile::CompiledSchedule,
-    node::{GraphTextureId, GraphTextureKind, GraphTextureNode},
+    compile::Schedule,
+    node::{TextureBacking, TextureHandle, TextureNode, TransientTextureDesc},
 };
 
 /// Acquires the minimal aliased set of physical `PooledTexture`s for a compiled
-/// [`CompiledSchedule`] and maps each virtual [`GraphTextureId`] to its physical slot.
+/// [`Schedule`] and maps each virtual [`TextureHandle`] to its physical slot.
 #[derive(Default, Debug)]
 pub(crate) struct TransientBindings {
     physical: Vec<Option<PooledTexture>>,
     virtual_to_physical: Vec<Option<usize>>,
+    slot_descs: Vec<Option<TransientTextureDesc>>,
 }
 
 impl TransientBindings {
     /// Materialize single-sample color transient textures for `schedule` from `pool`.
     pub(crate) fn materialize(
         &mut self,
-        textures: &[GraphTextureNode],
-        schedule: &CompiledSchedule,
+        textures: &[TextureNode],
+        schedule: &Schedule,
         pool: &mut TexturePool,
     ) {
         self.release();
@@ -36,26 +37,24 @@ impl TransientBindings {
             return;
         }
 
-        // Record the descriptor of each physical slot without compacting indices so
-        // `physical[slot]` aligns 1:1 with `interval.physical_slot` even when MSAA
-        // or depth transients are backed outside `TexturePool`.
-        let mut slot_descs = vec![None; slot_count];
+        // Retain `slot_descs` across frames so warm materialization allocates zero heap bytes.
+        self.slot_descs.clear();
+        self.slot_descs.resize(slot_count, None);
         for interval in &schedule.transients {
-            let GraphTextureKind::Transient(desc) = textures[interval.texture.0 as usize].kind
-            else {
+            let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
                 continue;
             };
             let is_poolable_color =
                 desc.sample_count == 1 && !desc.format.is_depth_stencil_format();
             if is_poolable_color {
-                slot_descs[interval.physical_slot] = Some(desc);
+                self.slot_descs[interval.physical_slot] = Some(desc);
                 self.virtual_to_physical[interval.texture.0 as usize] =
                     Some(interval.physical_slot);
             }
         }
 
         self.physical.reserve(slot_count);
-        for maybe_desc in slot_descs {
+        for &maybe_desc in &self.slot_descs {
             self.physical
                 .push(maybe_desc.map(|desc| pool.acquire(desc.width, desc.height, desc.format)));
         }
@@ -67,8 +66,8 @@ impl TransientBindings {
         self.physical.iter().filter(|slot| slot.is_some()).count()
     }
 
-    /// Resolve a transient [`GraphTextureId`] to its physical [`PooledTexture`].
-    pub(crate) fn get(&self, id: GraphTextureId) -> Option<&PooledTexture> {
+    /// Resolve a transient [`TextureHandle`] to its physical [`PooledTexture`].
+    pub(crate) fn get(&self, id: TextureHandle) -> Option<&PooledTexture> {
         let slot = (*self.virtual_to_physical.get(id.0 as usize)?)?;
         self.physical.get(slot)?.as_ref()
     }
@@ -77,5 +76,6 @@ impl TransientBindings {
     pub(crate) fn release(&mut self) {
         self.physical.clear();
         self.virtual_to_physical.clear();
+        self.slot_descs.clear();
     }
 }

@@ -256,10 +256,8 @@ pub struct GpuContext {
     /// When set, the next torn painter's drop panics.
     #[cfg(test)]
     panic_in_next_cleanup: bool,
-    /// Counters from the most recently rendered slot frame.
-    slot_counters: crate::frame::protocol::RasterCounters,
-    /// Whether `slot_counters` holds an unread frame tally.
-    has_unread_counters: bool,
+    /// Unread frame tallies keyed by the slot that rendered them.
+    unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
     /// How many of the next device rebuilds fail.
     #[cfg(test)]
     rebuilds_failing: u32,
@@ -424,8 +422,7 @@ impl GpuContext {
             panics_ahead: 0,
             #[cfg(test)]
             panic_in_next_cleanup: false,
-            slot_counters: crate::frame::protocol::RasterCounters::default(),
-            has_unread_counters: false,
+            unread_counters: FxHashMap::default(),
             #[cfg(test)]
             panic_in_next_setup: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -605,6 +602,7 @@ impl GpuContext {
         // The timers' queries and readbacks are the lost device's, and so are
         // the times they had not read back.
         self.gpu_timers.clear();
+        self.unread_counters.clear();
         for kept in self.textures.values_mut() {
             kept.leave_device();
         }
@@ -854,6 +852,7 @@ impl GpuContext {
     pub(crate) fn detach(&mut self, slot: SlotId) -> bool {
         self.textures.remove(&slot);
         self.gpu_timers.remove(&slot);
+        self.unread_counters.remove(&slot);
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
         {
@@ -1106,15 +1105,14 @@ impl GpuContext {
             self.flush_texture_writes();
         }
         let counters = drawn?;
-        self.slot_counters = counters;
-        self.has_unread_counters = true;
+        self.unread_counters.insert(slot, counters);
         Ok(())
     }
 
-    /// What the last offscreen frame's walk and recording did.
+    /// What `slot`'s last offscreen frame walk and recording did.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn slot_counters(&self) -> crate::frame::protocol::RasterCounters {
-        self.slot_counters
+    pub(crate) fn slot_counters(&self, slot: SlotId) -> crate::frame::protocol::RasterCounters {
+        self.unread_counters.get(&slot).copied().unwrap_or_default()
     }
 
     /// Render `scene` into window `slot` and present it, repainting at least
@@ -1244,8 +1242,7 @@ impl GpuContext {
         }
         let (outcome, counters) = rendered?;
         if let Some(counters) = counters {
-            self.slot_counters = counters;
-            self.has_unread_counters = true;
+            self.unread_counters.insert(slot, counters);
         }
         Ok(outcome)
     }
@@ -1287,9 +1284,9 @@ impl GpuContext {
         painter.precompile_fragment_program(program)
     }
 
-    /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::PassTiming)
+    /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
     /// records from `RenderGraph` execution.
-    pub fn take_pass_timings(&mut self) -> Vec<crate::PassTiming> {
+    pub fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
         let _ = self.domain.poll();
         let Some(painter) = self.painter.as_mut() else {
             return Vec::new();
@@ -1858,9 +1855,9 @@ impl RasterBackend for GpuContext {
 
     fn take_last_counters(
         &mut self,
-        _slot: SlotId,
+        slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
-        std::mem::take(&mut self.has_unread_counters).then_some(self.slot_counters)
+        self.unread_counters.remove(&slot)
     }
 }
 

@@ -66,7 +66,7 @@ impl Ray3d {
 
 /// Ray hit in a [`Mesh3d`](super::mesh::Mesh3d)'s local object space.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LocalMeshHit {
+pub struct MeshHit {
     /// Parametric distance `t` along the local-space ray.
     pub distance: f64,
     /// Index of the hit triangle (`0 .. index_count / 3`).
@@ -81,7 +81,7 @@ pub struct LocalMeshHit {
 
 /// World-space hit result returned by [`Scene3d::raycast`](super::scene::Scene3d::raycast).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RaycastHit3d {
+pub struct SceneHit {
     /// World-space distance from the camera ray origin.
     pub distance: f64,
     /// Index of the hit [`MeshInstance3d`](super::scene::MeshInstance3d) in `Scene3d::instances`.
@@ -99,13 +99,13 @@ pub struct RaycastHit3d {
     pub surface_2d_point: Option<Point<f64>>,
 }
 
-/// Hit result returned by [`SpatialScene2d::raycast`](super::scene::SpatialScene2d::raycast)
+/// Hit result returned by [`CardScene3d::raycast`](super::scene::CardScene3d::raycast)
 /// against 3D-projected 2D UI cards.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SpatialHit2d {
+pub struct CardHit {
     /// World-space ray distance (nearest card wins under perspective depth test).
     pub distance: f64,
-    /// Index of the hit [`ProjectedCard2d`](super::scene::ProjectedCard2d) in `SpatialScene2d::cards`.
+    /// Index of the hit [`Card3d`](super::scene::Card3d) in `CardScene3d::cards`.
     pub card_index: usize,
     /// Hit point in the card's own 2D logical coordinates (`(0..width, 0..height)`).
     pub local_point: Point<f64>,
@@ -173,16 +173,12 @@ impl MeshBvh {
 
         let mut tri_order: Vec<u32> = (0..tri_count as u32).collect();
         let mut nodes = Vec::with_capacity(tri_count * 2);
-        build_recursive(
-            &mut nodes,
-            &mut tri_order,
-            0,
-            tri_count,
-            0,
-            &tri_min,
-            &tri_max,
-            &tri_centroid,
-        );
+        let bounds = TriBounds {
+            min: &tri_min,
+            max: &tri_max,
+            centroid: &tri_centroid,
+        };
+        build_recursive(&mut nodes, &mut tri_order, 0, tri_count, 0, bounds);
         Self { nodes, tri_order }
     }
 
@@ -200,7 +196,7 @@ impl MeshBvh {
         indices: &[u32],
         ray: Ray3d,
         cull_backfaces: bool,
-    ) -> Option<LocalMeshHit> {
+    ) -> Option<MeshHit> {
         self.intersect_signed(vertices, indices, ray, cull_backfaces, 1.0)
     }
 
@@ -214,7 +210,7 @@ impl MeshBvh {
         ray: Ray3d,
         cull_backfaces: bool,
         winding_sign: f64,
-    ) -> Option<LocalMeshHit> {
+    ) -> Option<MeshHit> {
         if self.nodes.is_empty() {
             return None;
         }
@@ -224,7 +220,7 @@ impl MeshBvh {
             1.0 / ray.direction[2],
         ];
         let mut closest_t = f64::INFINITY;
-        let mut best_hit: Option<LocalMeshHit> = None;
+        let mut best_hit: Option<MeshHit> = None;
 
         let mut stack = [0u32; 64];
         let mut sp = 1usize;
@@ -272,7 +268,7 @@ impl MeshBvh {
                         let nz =
                             bary_w * v0.normal[2] + bary_u * v1.normal[2] + bary_v * v2.normal[2];
                         let nlen = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-8);
-                        best_hit = Some(LocalMeshHit {
+                        best_hit = Some(MeshHit {
                             distance: hit_t,
                             triangle_index: tri_idx,
                             barycentric: [bary_u, bary_v],
@@ -328,20 +324,26 @@ impl MeshBvh {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal recursive BVH builder passes precomputed triangle bounds slices"
-)]
+#[derive(Clone, Copy)]
+struct TriBounds<'a> {
+    min: &'a [[f32; 3]],
+    max: &'a [[f32; 3]],
+    centroid: &'a [[f32; 3]],
+}
+
 fn build_recursive(
     nodes: &mut Vec<BvhNode>,
     tri_order: &mut [u32],
     start: usize,
     end: usize,
     depth: usize,
-    tri_min: &[[f32; 3]],
-    tri_max: &[[f32; 3]],
-    tri_centroid: &[[f32; 3]],
+    bounds: TriBounds<'_>,
 ) -> u32 {
+    let TriBounds {
+        min: tri_min,
+        max: tri_max,
+        centroid: tri_centroid,
+    } = bounds;
     let node_idx = nodes.len() as u32;
     let mut bmin = [f32::INFINITY; 3];
     let mut bmax = [f32::NEG_INFINITY; 3];
@@ -487,26 +489,8 @@ fn build_recursive(
         mid = start + count / 2;
     }
 
-    let left_child = build_recursive(
-        nodes,
-        tri_order,
-        start,
-        mid,
-        depth + 1,
-        tri_min,
-        tri_max,
-        tri_centroid,
-    );
-    let right_child = build_recursive(
-        nodes,
-        tri_order,
-        mid,
-        end,
-        depth + 1,
-        tri_min,
-        tri_max,
-        tri_centroid,
-    );
+    let left_child = build_recursive(nodes, tri_order, start, mid, depth + 1, bounds);
+    let right_child = build_recursive(nodes, tri_order, mid, end, depth + 1, bounds);
     nodes[node_idx as usize].left_or_first = left_child;
     nodes[node_idx as usize].right_child = right_child;
     nodes[node_idx as usize].tri_count = 0;

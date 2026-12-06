@@ -146,12 +146,13 @@ impl BufferPool {
             device,
             encoder,
             &mut self.staging_belt,
-            label,
-            contents,
-            BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            (
+                label,
+                contents,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             &mut self.vertex_buffers,
-            &mut self.allocations,
-            &mut self.reuses,
+            (&mut self.allocations, &mut self.reuses),
             self.current_frame,
         )
     }
@@ -175,24 +176,26 @@ impl BufferPool {
             device,
             encoder,
             &mut self.staging_belt,
-            vertex_label,
-            vertex_contents,
-            BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            (
+                vertex_label,
+                vertex_contents,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             &mut self.vertex_buffers,
-            &mut self.allocations,
-            &mut self.reuses,
+            (&mut self.allocations, &mut self.reuses),
             current_frame,
         );
         let index_buf = Self::get_buffer_internal_belt(
             device,
             encoder,
             &mut self.staging_belt,
-            index_label,
-            index_contents,
-            BufferUsages::INDEX | BufferUsages::COPY_DST,
+            (
+                index_label,
+                index_contents,
+                BufferUsages::INDEX | BufferUsages::COPY_DST,
+            ),
             &mut self.index_buffers,
-            &mut self.allocations,
-            &mut self.reuses,
+            (&mut self.allocations, &mut self.reuses),
             current_frame,
         );
         (vertex_buf, index_buf)
@@ -203,22 +206,17 @@ impl BufferPool {
         self.staging_belt.finish();
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the pool, belt, and counters are disjoint fields of `self` borrowed separately"
-    )]
     fn get_buffer_internal_belt<'a>(
         device: &Device,
         encoder: &mut wgpu::CommandEncoder,
         staging_belt: &mut wgpu::util::StagingBelt,
-        label: &str,
-        contents: &[u8],
-        usage: BufferUsages,
+        payload: (&str, &[u8], BufferUsages),
         pool: &'a mut KindPool,
-        allocations: &mut usize,
-        reuses: &mut usize,
+        counters: (&mut usize, &mut usize),
         current_frame: u64,
     ) -> &'a Buffer {
+        let (label, contents, usage) = payload;
+        let (allocations, reuses) = counters;
         debug_assert!(
             contents.len().is_multiple_of(4),
             "pooled buffer payload length {} must be 4-byte aligned (wgpu COPY_BUFFER_ALIGNMENT)",
@@ -273,12 +271,13 @@ impl BufferPool {
         Self::get_buffer_internal(
             device,
             queue,
-            label,
-            contents,
-            BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            (
+                label,
+                contents,
+                BufferUsages::VERTEX | BufferUsages::COPY_DST,
+            ),
             &mut self.vertex_buffers,
-            &mut self.allocations,
-            &mut self.reuses,
+            (&mut self.allocations, &mut self.reuses),
             self.current_frame,
         )
     }
@@ -293,21 +292,16 @@ impl BufferPool {
     /// entry (taken by value, so the split-borrow accessor can hand it to both
     /// calls without an extra borrow).
     #[cfg(all(test, feature = "testing"))]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the pool and both counters are disjoint fields of the caller, borrowed separately so that `self` is not borrowed whole"
-    )]
     fn get_buffer_internal<'a>(
         device: &Device,
         queue: &wgpu::Queue,
-        label: &str,
-        contents: &[u8],
-        usage: BufferUsages,
+        payload: (&str, &[u8], BufferUsages),
         pool: &'a mut KindPool,
-        allocations: &mut usize,
-        reuses: &mut usize,
+        counters: (&mut usize, &mut usize),
         current_frame: u64,
     ) -> &'a Buffer {
+        let (label, contents, usage) = payload;
+        let (allocations, reuses) = counters;
         debug_assert!(
             contents.len().is_multiple_of(4),
             "pooled buffer payload length {} must be 4-byte aligned (wgpu COPY_BUFFER_ALIGNMENT)",
@@ -354,7 +348,6 @@ impl BufferPool {
         self.vertex_buffers.reset();
         self.index_buffers.reset();
         self.staging_belt.recall();
-        let _ = self.device.poll(wgpu::PollType::Poll);
         self.needs_recall_before_write = true;
     }
 

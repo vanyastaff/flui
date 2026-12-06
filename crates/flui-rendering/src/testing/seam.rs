@@ -267,9 +267,9 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
                         scene.msaa_samples()
                     )
                 }
-                flui_painting::SpatialPlacement::Spatial2d(group) => {
+                flui_painting::SpatialPlacement::CardScene3d(group) => {
                     format!(
-                        "Spatial2d(cards: {}, wboit: {})",
+                        "CardScene3d(cards: {}, wboit: {})",
                         group.cards().len(),
                         group.uses_wboit()
                     )

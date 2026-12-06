@@ -291,13 +291,13 @@ fn decode_png_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let stride = (width as usize * bits_per_pixel).div_ceil(8);
     let bpp_filter = bits_per_pixel.div_ceil(8).max(1);
     let expected_raw = (height as usize).checked_mul(stride.checked_add(1)?)?;
-    // Cap inflated buffer to guard against decompression bombs.
+    // Cap inflated buffer to the exact filtered scanline byte count (`height * (1 + stride)`).
     let max_inflated = (MAX_BITMAP_AXIS as usize) * (MAX_BITMAP_AXIS as usize) * 8 + 8192;
     if expected_raw > max_inflated {
         return None;
     }
 
-    let inflated = decompress_zlib_bounded(&idat, expected_raw, max_inflated)?;
+    let inflated = crate::paint::ktx2::decompress_zlib_exact(&idat, expected_raw)?;
 
     let mut prev_row = vec![0u8; stride];
     let mut cur_row = vec![0u8; stride];
@@ -440,51 +440,44 @@ fn decode_scanline_to_rgba(
     Some(())
 }
 
-fn decompress_zlib_bounded(
-    compressed: &[u8],
-    min_expected: usize,
-    max_expected: usize,
-) -> Option<Vec<u8>> {
-    struct BoundedVecWriter<'a> {
-        out: &'a mut Vec<u8>,
-        limit: usize,
-    }
-    impl std::io::Write for BoundedVecWriter<'_> {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            if self.out.len().saturating_add(buf.len()) > self.limit {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::WriteZero,
-                    "PNG IDAT zlib stream exceeds declared raw byte bound",
-                ));
-            }
-            self.out.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let mut out = Vec::with_capacity(min_expected.min(65_536));
-    let mut decoder = yazi::Decoder::new();
-    decoder.set_format(yazi::Format::Zlib);
-    let checksum = {
-        let mut writer = BoundedVecWriter {
-            out: &mut out,
-            limit: max_expected,
-        };
-        let mut stream = decoder.stream(&mut writer);
-        stream.write(compressed).ok()?;
-        let (_, checksum) = stream.finish().ok()?;
-        checksum
-    };
-    if out.len() < min_expected {
-        return None;
+    #[test]
+    fn png_idat_zlib_bomb_aborts_at_scanline_byte_cap() {
+        // Craft a 1x1 8-bit RGBA PNG (`5` scanline bytes expected) whose IDAT zlib
+        // payload expands to 256 KiB.
+        let bomb_raw = vec![0u8; 262_144];
+        let idat_zlib = yazi::compress(
+            &bomb_raw,
+            yazi::Format::Zlib,
+            yazi::CompressionLevel::BestSpeed,
+        )
+        .expect("compress synthetic PNG IDAT bomb");
+
+        let mut png = Vec::new();
+        png.extend_from_slice(&PNG_SIG);
+        // IHDR: 1x1, 8-bit RGBA (color_type = 6)
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.extend_from_slice(&1u32.to_be_bytes());
+        png.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&0u32.to_be_bytes()); // CRC (not read by decoder)
+        // IDAT
+        png.extend_from_slice(&(idat_zlib.len() as u32).to_be_bytes());
+        png.extend_from_slice(b"IDAT");
+        png.extend_from_slice(&idat_zlib);
+        png.extend_from_slice(&0u32.to_be_bytes());
+        // IEND
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(b"IEND");
+        png.extend_from_slice(&0u32.to_be_bytes());
+
+        assert!(
+            decode_png_rgba(&png).is_none(),
+            "PNG IDAT expanding past declared IHDR scanline bytes must abort"
+        );
     }
-    if let Some(expected_adler) = checksum
-        && yazi::Adler32::from_buf(&out).finish() != expected_adler
-    {
-        return None;
-    }
-    Some(out)
 }

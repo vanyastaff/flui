@@ -136,9 +136,10 @@ impl Chunk {
             },
         };
         self.textures.clear();
+        let mut visited_lists = rustc_hash::FxHashSet::default();
         let mut destination = false;
         for command in &self.commands {
-            collect_command_textures(&command, &mut self.textures, 0);
+            collect_command_textures(&command, &mut self.textures, &mut visited_lists);
             destination |= reads_destination(command);
         }
         self.reads_destination = destination;
@@ -191,11 +192,8 @@ impl Chunk {
 fn collect_command_textures(
     command: &flui_painting::DrawCommand<'_>,
     textures: &mut SmallVec<[TextureId; 1]>,
-    depth: u8,
+    visited_lists: &mut rustc_hash::FxHashSet<usize>,
 ) {
-    if depth > 8 {
-        return;
-    }
     match command.op {
         DrawOp::Texture { texture_id, .. } => {
             if !textures.contains(texture_id) {
@@ -205,24 +203,24 @@ fn collect_command_textures(
         DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
             flui_painting::SpatialPlacement::Scene3d(scene) => {
                 for inst in scene.instances() {
-                    if let Some(flui_painting::spatial3d::Surface2dSource::DisplayList {
-                        list,
-                        ..
-                    }) = &inst.material.base_color_texture
+                    if let Some(flui_painting::scene3d::SurfaceContent::Picture { list, .. }) =
+                        &inst.material.base_color_texture
+                        && visited_lists.insert(Arc::as_ptr(list.as_arc()) as usize)
                     {
-                        for sub_cmd in list.as_ref() {
-                            collect_command_textures(&sub_cmd, textures, depth + 1);
+                        for sub_cmd in &**list {
+                            collect_command_textures(&sub_cmd, textures, visited_lists);
                         }
                     }
                 }
             }
-            flui_painting::SpatialPlacement::Spatial2d(group) => {
+            flui_painting::SpatialPlacement::CardScene3d(group) => {
                 for card in group.cards() {
-                    if let flui_painting::spatial3d::Card2dContent::Picture { list, .. } =
+                    if let flui_painting::scene3d::SurfaceContent::Picture { list, .. } =
                         &card.content
+                        && visited_lists.insert(Arc::as_ptr(list.as_arc()) as usize)
                     {
-                        for sub_cmd in list.as_ref() {
-                            collect_command_textures(&sub_cmd, textures, depth + 1);
+                        for sub_cmd in &**list {
+                            collect_command_textures(&sub_cmd, textures, visited_lists);
                         }
                     }
                 }

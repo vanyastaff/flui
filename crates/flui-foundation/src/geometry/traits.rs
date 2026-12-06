@@ -14,11 +14,11 @@ mod sealed {
 }
 
 // ============================================================================
-// DEVICEF64 - continuous raster-target coordinate space (ADR-0098 §5)
+// DEVICECOORD - continuous raster-target coordinate space (ADR-0098 §5)
 // ============================================================================
 
-/// A coordinate on a raster target's continuous pixel lattice, before rounding
-/// to whole device pixels ([`DevicePoint`](crate::geometry::DevicePoint),
+/// A continuous coordinate in device pixels on a raster target, before rounding
+/// to the integer device-pixel grid ([`DevicePoint`](crate::geometry::DevicePoint),
 /// [`DeviceRect`](crate::geometry::DeviceRect)).
 ///
 /// Arithmetic with logical `f64` does not compile: the only ways in are
@@ -27,15 +27,15 @@ mod sealed {
 /// device transform.
 ///
 /// ```compile_fail
-/// use flui_foundation::geometry::DeviceF64;
+/// use flui_foundation::geometry::DeviceCoord;
 ///
-/// let _ = 10.0_f64 + DeviceF64::from_raw(5.0);
+/// let _ = 10.0_f64 + DeviceCoord::from_raw(5.0);
 /// ```
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
-pub struct DeviceF64(f64);
+pub struct DeviceCoord(f64);
 
-impl DeviceF64 {
+impl DeviceCoord {
     /// Zero on the continuous device lattice.
     pub const ZERO: Self = Self(0.0);
 
@@ -75,7 +75,7 @@ impl DeviceF64 {
     }
 }
 
-impl Add for DeviceF64 {
+impl Add for DeviceCoord {
     type Output = Self;
 
     #[inline]
@@ -84,7 +84,7 @@ impl Add for DeviceF64 {
     }
 }
 
-impl Sub for DeviceF64 {
+impl Sub for DeviceCoord {
     type Output = Self;
 
     #[inline]
@@ -93,7 +93,7 @@ impl Sub for DeviceF64 {
     }
 }
 
-impl Neg for DeviceF64 {
+impl Neg for DeviceCoord {
     type Output = Self;
 
     #[inline]
@@ -102,7 +102,7 @@ impl Neg for DeviceF64 {
     }
 }
 
-impl Mul<f64> for DeviceF64 {
+impl Mul<f64> for DeviceCoord {
     type Output = Self;
 
     #[inline]
@@ -111,7 +111,7 @@ impl Mul<f64> for DeviceF64 {
     }
 }
 
-impl Div<f64> for DeviceF64 {
+impl Div<f64> for DeviceCoord {
     type Output = Self;
 
     #[inline]
@@ -123,18 +123,20 @@ impl Div<f64> for DeviceF64 {
 impl sealed::Sealed for f32 {}
 impl sealed::Sealed for f64 {}
 impl sealed::Sealed for i32 {}
-impl sealed::Sealed for DeviceF64 {}
+impl sealed::Sealed for DeviceCoord {}
 
 // ============================================================================
-// UNIT - the scalar a geometry type is built from
+// COORDINATESPACE - the scalar a geometry type is built from
 // ============================================================================
 
-/// The scalar a geometry type is built from: `f64` for logical coordinates,
-/// [`DeviceF64`] for continuous device coordinates, `f32` for GPU data, and
-/// `i32` for the integer device-pixel grid (ADR-0098 §5).
+/// The coordinate space a geometry type is built over: `f64` for logical
+/// coordinates, [`DeviceCoord`] for continuous device coordinates, `f32` for GPU
+/// data, and `i32` for the integer device-pixel grid (ADR-0098 §5).
 ///
 /// Sealed so downstream crates cannot add unvalidated coordinate spaces.
-pub trait Unit: sealed::Sealed + Copy + Clone + Debug + Default + PartialEq + PartialOrd {
+pub trait CoordinateSpace:
+    sealed::Sealed + Copy + Clone + Debug + Default + PartialEq + PartialOrd
+{
     /// Returns zero.
     fn zero() -> Self {
         Self::default()
@@ -151,7 +153,7 @@ pub trait Unit: sealed::Sealed + Copy + Clone + Debug + Default + PartialEq + Pa
 }
 
 /// A scalar with arithmetic.
-pub trait NumericUnit: Unit + Add<Output = Self> + Sub<Output = Self> {
+pub trait NumericUnit: CoordinateSpace + Add<Output = Self> + Sub<Output = Self> {
     /// Returns the absolute value.
     fn abs(self) -> Self;
 
@@ -180,7 +182,7 @@ pub trait FloatUnit: NumericUnit + Into<f64> {
 macro_rules! impl_float_scalar {
     ($($ty:ty),+) => {
         $(
-            impl Unit for $ty {
+            impl CoordinateSpace for $ty {
                 fn one() -> Self {
                     1.0
                 }
@@ -210,7 +212,7 @@ macro_rules! impl_float_scalar {
 
 impl_float_scalar!(f32, f64);
 
-impl Unit for i32 {
+impl CoordinateSpace for i32 {
     fn one() -> Self {
         1
     }
@@ -259,7 +261,7 @@ impl FloatUnit for f64 {
     }
 }
 
-impl Unit for DeviceF64 {
+impl CoordinateSpace for DeviceCoord {
     fn one() -> Self {
         Self(1.0)
     }
@@ -267,7 +269,7 @@ impl Unit for DeviceF64 {
     const MAX: Self = Self(f64::MAX);
 }
 
-impl NumericUnit for DeviceF64 {
+impl NumericUnit for DeviceCoord {
     #[inline]
     fn abs(self) -> Self {
         Self(self.0.abs())
@@ -359,7 +361,7 @@ impl Half for i32 {
     }
 }
 
-impl Half for DeviceF64 {
+impl Half for DeviceCoord {
     #[inline]
     fn half(self) -> Self {
         Self(self.0 * 0.5)
@@ -410,7 +412,7 @@ impl Double for i32 {
     }
 }
 
-impl Double for DeviceF64 {
+impl Double for DeviceCoord {
     #[inline]
     fn double(self) -> Self {
         Self(self.0 * 2.0)
@@ -460,7 +462,7 @@ impl IsZero for i32 {
     }
 }
 
-impl IsZero for DeviceF64 {
+impl IsZero for DeviceCoord {
     #[inline]
     fn is_zero(&self) -> bool {
         self.0.abs() < f64::EPSILON
@@ -574,7 +576,7 @@ impl Sign for i32 {
     }
 }
 
-impl Sign for DeviceF64 {
+impl Sign for DeviceCoord {
     #[inline]
     fn is_positive(&self) -> bool {
         self.0 > 0.0
@@ -651,7 +653,7 @@ impl ApproxEq for i32 {
     }
 }
 
-impl ApproxEq for DeviceF64 {
+impl ApproxEq for DeviceCoord {
     #[inline]
     fn approx_eq_eps(&self, other: &Self, epsilon: f64) -> bool {
         (self.0 - other.0).abs() < epsilon

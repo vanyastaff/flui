@@ -53,6 +53,7 @@ pub(crate) use gradients::MAX_GRADIENT_STOPS;
 use gradients::ShaderGeometry;
 pub(crate) use text::{GlyphCull, GlyphInk, outside_scissor};
 mod images;
+pub(crate) use images::ExternalTexturePlacement;
 mod paths;
 mod shapes;
 mod text;

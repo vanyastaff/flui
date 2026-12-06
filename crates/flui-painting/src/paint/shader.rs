@@ -462,6 +462,12 @@ pub enum FragmentShaderError {
         /// Offending identifier.
         ident: String,
     },
+    /// WGSL syntax or type validation failed in `naga`.
+    #[error("invalid WGSL fragment program: {reason}")]
+    InvalidWgsl {
+        /// Diagnostic reported by `naga`.
+        reason: String,
+    },
     /// Program identity counter exhausted.
     #[error("fragment program identity space exhausted")]
     IdExhausted,
@@ -605,12 +611,24 @@ impl FragmentProgram {
     }
 }
 
-/// Lexically validates untrusted user WGSL source (after stripping line and
-/// nested block comments) so whitespace/comment tricks cannot smuggle `@`
-/// attributes (`@vertex`, `@fragment`, `@compute`, `@group`, `@binding`),
-/// looping constructs (`loop`, `while`, `for`, `continuing`), `discard`, or
-/// engine-internal host bindings.
+/// Validates untrusted user WGSL source against the host wrapper contract:
+/// parses and type-checks with `naga` (on native targets) and enforces an
+/// allow-list over module entry points, global variables, overrides, and
+/// statement kinds so user code supplies pure fragment shading (`flui_fragment`
+/// plus optional helper functions, structs, constants, and bounded `for` loops)
+/// without declaring bindings, extra entry points, host collisions, `discard`,
+/// or infinite `loop {}` blocks.
 fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
+    scan_wgsl_tokens(source)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    validate_user_wgsl_naga(source)?;
+    Ok(())
+}
+
+/// Comment-aware token check shared across native and `wasm32`: verifies balanced
+/// comments, absence of `@` attributes in user code, presence of `fn flui_fragment`,
+/// and absence of host-reserved top-level names before `naga` parses the wrapped module.
+fn scan_wgsl_tokens(source: &str) -> Result<(), FragmentShaderError> {
     let bytes = source.as_bytes();
     let mut i = 0usize;
     let mut prev_ident_was_fn = false;
@@ -618,7 +636,6 @@ fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
 
     while i < bytes.len() {
         let b = bytes[i];
-        // Line comment `// ...`
         if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
             i += 2;
             while i < bytes.len() && bytes[i] != b'\n' {
@@ -626,7 +643,6 @@ fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
             }
             continue;
         }
-        // Nested block comment `/* ... */` (WGSL §2.4 nests block comments).
         if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
             i += 2;
             let mut depth = 1usize;
@@ -650,9 +666,6 @@ fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
             i += 1;
             continue;
         }
-        // User fragment functions never need `@` attributes; rejecting `@`
-        // prevents entry-point (`@fragment`/`@compute`/`@vertex`) and resource
-        // (`@group`/`@binding`) escapes regardless of whitespace or comments.
         if b == b'@' {
             return Err(FragmentShaderError::ForbiddenStageAttribute);
         }
@@ -663,28 +676,15 @@ fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
                 i += 1;
             }
             let ident = &source[start..i];
-            match ident {
-                "loop" | "while" | "for" | "continuing" => {
-                    return Err(FragmentShaderError::UnboundedLoop);
-                }
-                "flui_host"
-                | "viewport"
-                | "final_clip_mask"
-                | "final_clip_consumer"
-                | "clip_table"
-                | "shadeFragment"
-                | "fs_main"
-                | "vs_main"
-                | "sdRoundedBox"
-                | "sdfToAlpha"
-                | "clipAlpha"
-                | "clipAlphaFromTable"
-                | "discard" => {
-                    return Err(FragmentShaderError::ReservedHostIdentifier {
-                        ident: ident.to_owned(),
-                    });
-                }
-                _ => {}
+            if ident == "discard" {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: ident.to_owned(),
+                });
+            }
+            if is_host_reserved_ident(ident) {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: ident.to_owned(),
+                });
             }
             if prev_ident_was_fn && ident == "flui_fragment" {
                 saw_flui_fragment_fn = true;
@@ -700,6 +700,191 @@ fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
         return Err(FragmentShaderError::MissingEntryFunction);
     }
     Ok(())
+}
+
+fn is_host_reserved_ident(ident: &str) -> bool {
+    matches!(
+        ident,
+        "ClipMaskConsumer"
+            | "final_clip_mask"
+            | "final_clip_consumer"
+            | "finalClipCoverage"
+            | "CLIP_KIND_MASK"
+            | "CLIP_HARD_BIT"
+            | "sdRoundedBox"
+            | "sdRoundedSuperellipse"
+            | "sdRoundedBoxNormal"
+            | "sdfToAlpha"
+            | "clipAlpha"
+            | "ClipTableEntry"
+            | "ClipTableUniform"
+            | "clip_table"
+            | "clipAlphaFromTable"
+            | "ShadedFragment"
+            | "premultipliedSource"
+            | "GRADIENT_MESH_BIT"
+            | "gradientStopCount"
+            | "gradientEdgeCoverage"
+            | "Viewport"
+            | "viewport"
+            | "CustomFragmentHost"
+            | "FragmentProgramHost"
+            | "flui_host"
+            | "VertexOutput"
+            | "buildHostVertexOutput"
+            | "vs_main"
+            | "vs_mesh"
+            | "shadeFragment"
+            | "fs_main"
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_user_wgsl_naga(source: &str) -> Result<(), FragmentShaderError> {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    const HOST_VALIDATION_PREFIX: &str = "\
+struct FragmentProgramHost { user_vec4s: array<vec4<f32>, 256>, }
+@group(1) @binding(0) var<uniform> flui_host: FragmentProgramHost;
+fn flui_uniform(index: u32) -> vec4<f32> {
+    return flui_host.user_vec4s[min(index, 255u)];
+}
+";
+    const HOST_VALIDATION_SUFFIX: &str = "
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return flui_fragment(pos.xy, pos.xy);
+}
+";
+
+    let wrapped = format!("{HOST_VALIDATION_PREFIX}{source}{HOST_VALIDATION_SUFFIX}");
+    let module =
+        naga::front::wgsl::parse_str(&wrapped).map_err(|err| FragmentShaderError::InvalidWgsl {
+            reason: err.emit_to_string(&wrapped),
+        })?;
+
+    // Allow-list module-scope declarations: only the single host uniform and the
+    // single host fragment entry point may exist; no overrides or extra globals.
+    if module.entry_points.len() != 1 || module.entry_points[0].name != "fs_main" {
+        return Err(FragmentShaderError::ForbiddenStageAttribute);
+    }
+    if !module.overrides.is_empty() {
+        return Err(FragmentShaderError::ForbiddenStageAttribute);
+    }
+    for (_, global) in module.global_variables.iter() {
+        if global.name.as_deref() != Some("flui_host") {
+            return Err(FragmentShaderError::ReservedHostIdentifier {
+                ident: global.name.clone().unwrap_or_else(|| "var".to_owned()),
+            });
+        }
+    }
+
+    let mut found_entry = false;
+    for (_, func) in module.functions.iter() {
+        let name = func.name.as_deref().unwrap_or("");
+        if name == "flui_uniform" {
+            continue;
+        }
+        if name == "flui_fragment" {
+            found_entry = true;
+        }
+        validate_naga_block(&func.body)?;
+    }
+    if !found_entry {
+        return Err(FragmentShaderError::MissingEntryFunction);
+    }
+
+    let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
+    validator
+        .validate(&module)
+        .map_err(|err| FragmentShaderError::InvalidWgsl {
+            reason: err.to_string(),
+        })?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_naga_block(block: &naga::Block) -> Result<(), FragmentShaderError> {
+    use naga::Statement;
+    for stmt in block {
+        match stmt {
+            Statement::Emit(_)
+            | Statement::Break
+            | Statement::Continue
+            | Statement::Return { .. }
+            | Statement::Store { .. }
+            | Statement::Call { .. } => {}
+            Statement::Block(inner) => validate_naga_block(inner)?,
+            Statement::If { accept, reject, .. } => {
+                validate_naga_block(accept)?;
+                validate_naga_block(reject)?;
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    validate_naga_block(&case.body)?;
+                }
+            }
+            Statement::Loop {
+                body,
+                continuing,
+                break_if,
+            } => {
+                // Only `for (init; cond; step)` (non-empty `continuing` plus a loop exit)
+                // or `continuing { break if cond; }` is admitted; raw `loop {}` and `while`
+                // constructs have empty `continuing` with `break_if: None` and are refused.
+                let has_bounded_structure =
+                    break_if.is_some() || (!continuing.is_empty() && block_has_loop_exit(body));
+                if !has_bounded_structure {
+                    return Err(FragmentShaderError::UnboundedLoop);
+                }
+                validate_naga_block(body)?;
+                validate_naga_block(continuing)?;
+            }
+            Statement::Kill => {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: "discard".to_owned(),
+                });
+            }
+            _ => {
+                return Err(FragmentShaderError::ForbiddenStageAttribute);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn block_has_loop_exit(block: &naga::Block) -> bool {
+    use naga::Statement;
+    block.iter().any(|stmt| match stmt {
+        Statement::Break | Statement::Return { .. } => true,
+        Statement::Block(inner) => block_has_loop_exit(inner),
+        Statement::If { accept, reject, .. } => {
+            block_has_loop_exit(accept) || block_has_loop_exit(reject)
+        }
+        Statement::Switch { cases, .. } => {
+            // A `break` inside `switch` exits the switch, only `return` exits the enclosing loop.
+            cases.iter().any(|c| block_has_return(&c.body))
+        }
+        _ => false,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn block_has_return(block: &naga::Block) -> bool {
+    use naga::Statement;
+    block.iter().any(|stmt| match stmt {
+        Statement::Return { .. } => true,
+        Statement::Block(inner) => block_has_return(inner),
+        Statement::If { accept, reject, .. } => {
+            block_has_return(accept) || block_has_return(reject)
+        }
+        Statement::Switch { cases, .. } => cases.iter().any(|c| block_has_return(&c.body)),
+        Statement::Loop {
+            body, continuing, ..
+        } => block_has_return(body) || block_has_return(continuing),
+        _ => false,
+    })
 }
 
 /// Bound instance of a [`FragmentProgram`] with typed uniform payload bytes.

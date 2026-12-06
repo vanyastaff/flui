@@ -53,7 +53,7 @@ impl TextureKey {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AtlasSlotRef {
     pub page: usize,
-    pub image_id: u32,
+    pub image_id: crate::resources::atlas::AtlasImageId,
 }
 
 #[derive(Debug)]
@@ -213,7 +213,7 @@ impl TextureCache {
             {
                 page.deallocate(slot.image_id);
             }
-            self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
+            self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         }
 
         if self.textures.contains_key(&key) {
@@ -273,7 +273,11 @@ impl TextureCache {
                 let queue = &self.queue;
 
                 if crate::resources::atlas::fits_in_atlas(width, height) {
-                    let mut packed: Option<(usize, u32, crate::resources::atlas::AtlasRect)> = None;
+                    let mut packed: Option<(
+                        usize,
+                        crate::resources::atlas::AtlasImageId,
+                        crate::resources::atlas::AtlasRect,
+                    )> = None;
                     for (page_idx, page) in self.atlas_pages.iter_mut().enumerate() {
                         if let Some((image_id, rect)) = page.allocate(width, height) {
                             packed = Some((page_idx, image_id, rect));
@@ -472,9 +476,9 @@ impl TextureCache {
             && base_aligned
         {
             let levels = ktx2.levels();
-            // Keep only mip levels whose dimensions stay aligned or stop where wgpu
-            // requires physical block alignment: in WebGPU, `write_texture` `size`
-            // on compressed mips is rounded up to `(bw, bh)` physical texels!
+            // Upload every mip level at its physical block-aligned extent:
+            // WebGPU requires `write_texture` sizes on compressed textures to
+            // be multiples of `(bw, bh)`.
             let mip_count = levels.len() as u32;
             let texture = self.device.create_texture(&TextureDescriptor {
                 label: Some("Cached KTX2 Compressed Texture"),
@@ -634,7 +638,7 @@ impl TextureCache {
         }
 
         if evicted > 0 {
-            self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
+            self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         }
         evicted
     }
@@ -650,7 +654,7 @@ impl TextureCache {
             page.deallocate(slot.image_id);
             self.atlas_full = false;
         }
-        self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
+        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         true
     }
 
@@ -662,7 +666,7 @@ impl TextureCache {
     }
 
     pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
-        self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
+        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         if level == MemoryPressureLevel::Moderate {
             self.textures
                 .retain(|_, texture| texture.is_atlas_entry() || texture.drawn_last_frame);
@@ -706,12 +710,12 @@ impl TextureCache {
             true
         });
         for page in &mut self.atlas_pages {
-            if page.occupancy_permille() == 0 {
+            if page.is_empty() {
                 page.reset();
             }
         }
         self.atlas_full = false;
-        self.bind_group_epoch = self.bind_group_epoch.wrapping_add(1);
+        self.bind_group_epoch = self.bind_group_epoch.saturating_add(1);
         true
     }
 

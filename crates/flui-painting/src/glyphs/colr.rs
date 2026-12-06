@@ -26,7 +26,10 @@ use super::rasterizer::OutlineBuf;
 use super::{GlyphContent, GlyphImage};
 
 /// Maximum colour glyph dimension per axis admitted by the software compositor.
-const MAX_COLR_AXIS: u32 = 2048;
+const MAX_COLR_AXIS: u32 = 512;
+const MAX_COLR_LAYERS: usize = 8;
+const MAX_COLR_CLIPS: usize = 16;
+const MAX_COLR_LAYER_PIXELS: usize = 512 * 512 * 4;
 
 /// OpenType `CPAL` special index meaning "use caller foreground colour".
 const FOREGROUND_PALETTE_INDEX: u16 = 0xFFFF;
@@ -149,10 +152,14 @@ impl Aabb {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "reuses FontRasterizer's outline, zeno scratch, and mask buffers without reallocating"
-)]
+/// Reusable scratch buffers borrowed from [`super::FontRasterizer`] during
+/// `COLRv0` / `COLRv1` glyph composition.
+pub(super) struct ColrScratch<'a> {
+    pub outline: &'a mut OutlineBuf,
+    pub scratch: &'a mut Scratch,
+    pub mask_buf: &'a mut Vec<u8>,
+}
+
 pub(super) fn rasterize_color_glyph(
     font: &FontRef<'_>,
     glyph_id: GlyphId,
@@ -160,10 +167,13 @@ pub(super) fn rasterize_color_glyph(
     location: LocationRef<'_>,
     offset: Vector,
     skew: Option<ZenoTransform>,
-    outline: &mut OutlineBuf,
-    scratch: &mut Scratch,
-    mask_buf: &mut Vec<u8>,
+    work: ColrScratch<'_>,
 ) -> Option<GlyphImage> {
+    let ColrScratch {
+        outline,
+        scratch,
+        mask_buf,
+    } = work;
     let color_glyph = font.color_glyphs().get(glyph_id)?;
     let upem = f32::from(font.head().ok()?.units_per_em());
     if upem <= 0.0 {
@@ -235,11 +245,12 @@ pub(super) fn rasterize_color_glyph(
         height,
         ctm_stack: vec![root_ctm],
         clip_stack: Vec::new(),
-        layer_stack: vec![LayerBuf {
+        layer_stack: vec![LayerBuffer {
             mode: CompositeMode::SrcOver,
             pixels: vec![[0.0; 4]; pixel_count],
         }],
         overflow_layers: 0,
+        overflow_clips: 0,
     };
     color_glyph.paint(location, &mut canvas).ok()?;
 
@@ -369,7 +380,7 @@ impl ColorPainter for BoundsPainter<'_, '_> {
     fn pop_layer(&mut self) {}
 }
 
-struct LayerBuf {
+struct LayerBuffer {
     mode: CompositeMode,
     /// Premultiplied linear-ish `[r, g, b, a]` in `[0.0, 1.0]`.
     pixels: Vec<[f32; 4]>,
@@ -388,8 +399,9 @@ struct ColrCanvas<'a, 'b> {
     height: u32,
     ctm_stack: Vec<Affine2d>,
     clip_stack: Vec<Vec<u8>>,
-    layer_stack: Vec<LayerBuf>,
+    layer_stack: Vec<LayerBuffer>,
     overflow_layers: u32,
+    overflow_clips: u32,
 }
 
 impl ColrCanvas<'_, '_> {
@@ -482,6 +494,10 @@ impl ColorPainter for ColrCanvas<'_, '_> {
     }
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
+        if self.clip_stack.len() >= MAX_COLR_CLIPS {
+            self.overflow_clips = self.overflow_clips.saturating_add(1);
+            return;
+        }
         let pixel_count = (self.width * self.height) as usize;
         let mask = if let Some(glyph) = self.outlines.get(glyph_id) {
             self.outline.clear();
@@ -501,6 +517,10 @@ impl ColorPainter for ColrCanvas<'_, '_> {
     }
 
     fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        if self.clip_stack.len() >= MAX_COLR_CLIPS {
+            self.overflow_clips = self.overflow_clips.saturating_add(1);
+            return;
+        }
         self.outline.clear();
         self.outline.points.extend_from_slice(&[
             Point::new(clip_box.x_min, clip_box.y_min),
@@ -522,6 +542,10 @@ impl ColorPainter for ColrCanvas<'_, '_> {
     }
 
     fn pop_clip(&mut self) {
+        if self.overflow_clips > 0 {
+            self.overflow_clips -= 1;
+            return;
+        }
         self.clip_stack.pop();
     }
 
@@ -603,13 +627,15 @@ impl ColorPainter for ColrCanvas<'_, '_> {
     }
 
     fn push_layer(&mut self, composite_mode: CompositeMode) {
-        const MAX_COLR_LAYERS: usize = 16;
-        if self.layer_stack.len() >= MAX_COLR_LAYERS {
+        let pixel_count = (self.width * self.height) as usize;
+        let current_pixels = self.layer_stack.len().saturating_mul(pixel_count);
+        if self.layer_stack.len() >= MAX_COLR_LAYERS
+            || current_pixels.saturating_add(pixel_count) > MAX_COLR_LAYER_PIXELS
+        {
             self.overflow_layers = self.overflow_layers.saturating_add(1);
             return;
         }
-        let pixel_count = (self.width * self.height) as usize;
-        self.layer_stack.push(LayerBuf {
+        self.layer_stack.push(LayerBuffer {
             mode: composite_mode,
             pixels: vec![[0.0; 4]; pixel_count],
         });

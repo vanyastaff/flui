@@ -63,6 +63,10 @@ fn finish_dashed_contour(
     }
 }
 
+/// Maximum dash subpaths emitted for a single dashed stroke before falling back
+/// to a solid stroke, bounding `Tessellator::scratch_dash_paths` memory.
+const MAX_DASH_SEGMENTS: usize = 4_096;
+
 /// Device-space chord-error budget for curve flattening, in device pixels.
 ///
 /// Mirrors Impeller's `kCircleTolerance = 0.1f` (`impeller/tessellator/
@@ -749,7 +753,7 @@ impl Tessellator {
             },
         ];
         let result = if let Some(ref dash) = paint.dash_pattern {
-            self.tessellate_dashed_stroke_events(events.into_iter(), paint, dash)
+            self.tessellate_dashed_stroke_events(|| events.into_iter(), paint, dash)
         } else {
             self.tessellate_stroke_events(events, paint)
         };
@@ -774,7 +778,7 @@ impl Tessellator {
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
         self.tessellate_fill_events(
-            FluiPathEvents::new(flui_path.commands()),
+            LyonPathEvents::new(flui_path.commands()),
             paint,
             fill_rule_for(flui_path.fill_type()),
         )
@@ -786,7 +790,7 @@ impl Tessellator {
         flui_path: &flui_painting::paint::Path,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
-        self.tessellate_stroke_events(FluiPathEvents::new(flui_path.commands()), paint)
+        self.tessellate_stroke_events(LyonPathEvents::new(flui_path.commands()), paint)
     }
 
     /// Tessellate a FLUI Path with a dash pattern (stroked).
@@ -797,27 +801,28 @@ impl Tessellator {
         dash_pattern: &flui_painting::paint::DashPattern,
     ) -> Result<(&[Vertex], &[u32])> {
         self.tessellate_dashed_stroke_events(
-            FluiPathEvents::new(flui_path.commands()),
+            || LyonPathEvents::new(flui_path.commands()),
             paint,
             dash_pattern,
         )
     }
 
-    fn tessellate_dashed_stroke_events<I>(
+    fn tessellate_dashed_stroke_events<I, F>(
         &mut self,
-        events: I,
+        make_events: F,
         paint: &Paint,
         dash_pattern: &flui_painting::paint::DashPattern,
     ) -> Result<(&[Vertex], &[u32])>
     where
         I: Iterator<Item = lyon::path::PathEvent>,
+        F: Fn() -> I,
     {
         use lyon::path::PathEvent;
         use lyon::path::iterator::PathIterator;
         use lyon::tessellation::{LineCap, LineJoin};
 
         if !dash_pattern.is_valid() {
-            return self.tessellate_stroke_events(events, paint);
+            return self.tessellate_stroke_events(make_events(), paint);
         }
 
         let intervals = &dash_pattern.intervals;
@@ -832,9 +837,10 @@ impl Tessellator {
 
         let cycle_length: f32 = self.scratch_dash_intervals.iter().sum();
         if cycle_length <= 0.0 {
-            return self.tessellate_stroke_events(events, paint);
+            return self.tessellate_stroke_events(make_events(), paint);
         }
 
+        let events = make_events();
         self.scratch_dash_paths.clear();
         let mut phase = dash_pattern.phase as f32 % cycle_length;
         if phase < 0.0 {
@@ -886,6 +892,10 @@ impl Tessellator {
                         contour_start,
                         false,
                     );
+                    if self.scratch_dash_paths.len() > MAX_DASH_SEGMENTS {
+                        self.scratch_dash_paths.clear();
+                        return self.tessellate_stroke_events(make_events(), paint);
+                    }
                     continue;
                 }
                 PathEvent::Quadratic { .. } | PathEvent::Cubic { .. } => continue,
@@ -933,6 +943,10 @@ impl Tessellator {
 
                     if remaining <= f32::EPSILON {
                         if drawing && started_subpath {
+                            if self.scratch_dash_paths.len() >= MAX_DASH_SEGMENTS {
+                                self.scratch_dash_paths.clear();
+                                return self.tessellate_stroke_events(make_events(), paint);
+                            }
                             if let Some(mut builder) = current_builder.take() {
                                 builder.end(false);
                                 self.scratch_dash_paths.push(builder.build());
@@ -958,6 +972,10 @@ impl Tessellator {
                     contour_start,
                     starts_on_dash && ends_on_dash,
                 );
+                if self.scratch_dash_paths.len() > MAX_DASH_SEGMENTS {
+                    self.scratch_dash_paths.clear();
+                    return self.tessellate_stroke_events(make_events(), paint);
+                }
             }
         }
 
@@ -1003,7 +1021,8 @@ impl Tessellator {
 
 /// Stack-allocated zero-allocation adapter from [`flui_painting::paint::PathCommand`]
 /// streams to `lyon::path::PathEvent` streams (ADR-0098 §2, §7).
-struct FluiPathEvents<I> {
+#[derive(Clone)]
+struct LyonPathEvents<I> {
     commands: I,
     pending: Option<lyon::path::PathEvent>,
     pen: lyon::math::Point,
@@ -1011,7 +1030,7 @@ struct FluiPathEvents<I> {
     has_begun: bool,
 }
 
-impl<I> FluiPathEvents<I> {
+impl<I> LyonPathEvents<I> {
     fn new(commands: I) -> Self {
         let origin = lyon::geom::point(0.0_f32, 0.0);
         Self {
@@ -1024,7 +1043,7 @@ impl<I> FluiPathEvents<I> {
     }
 }
 
-impl<I> Iterator for FluiPathEvents<I>
+impl<I> Iterator for LyonPathEvents<I>
 where
     I: Iterator<Item = flui_painting::paint::PathCommand>,
 {
@@ -1167,6 +1186,28 @@ mod tests {
             ((max_y - min_y) - 0.5).abs() < 1e-4,
             "expected 0.5 logical width for 2x hairline, got {}",
             max_y - min_y
+        );
+    }
+
+    #[test]
+    fn dashed_stroke_caps_emitted_segments_and_falls_back_to_solid_stroke() {
+        let mut tessellator = Tessellator::new();
+        let dash = flui_painting::paint::DashPattern::new(vec![0.01, 0.01], 0.0);
+        let mut paint = Paint::stroke(Color::WHITE, 2.0);
+        paint.dash_pattern = Some(dash.clone());
+        let mut path = flui_painting::paint::Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.line_to(Point::new(100_000.0, 0.0));
+
+        let (vertices, indices) = tessellator
+            .tessellate_flui_path_dashed_stroke(&path, &paint, &dash)
+            .expect("excessive dash count falls back to solid stroke");
+        assert!(!vertices.is_empty());
+        assert_ne!(indices, &[] as &[u32]);
+        assert!(
+            tessellator.scratch_dash_paths.capacity() <= MAX_DASH_SEGMENTS * 2,
+            "scratch_dash_paths grew past MAX_DASH_SEGMENTS: {}",
+            tessellator.scratch_dash_paths.capacity()
         );
     }
 }

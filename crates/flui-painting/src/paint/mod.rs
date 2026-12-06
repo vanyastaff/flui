@@ -8,7 +8,7 @@ mod effects;
 mod image;
 #[cfg(feature = "decode")]
 mod image_decode;
-mod ktx2;
+pub(crate) mod ktx2;
 mod path;
 mod shader;
 mod shapes;

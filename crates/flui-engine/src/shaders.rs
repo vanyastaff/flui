@@ -341,16 +341,16 @@ shader_texts! {
     SCENE3D_WBOIT_RESOLVE = wgsl_source!("scene3d/wboit_resolve.wgsl");
 }
 
-/// Stripped host prefix prepended before a custom `FragmentProgram`'s WGSL body.
-pub(crate) const CUSTOM_FRAGMENT_PREFIX: &str = concat!(
+/// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
+pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
     wgsl_source!("common/clip.wgsl"),
     wgsl_source!("common/clip_table.wgsl"),
     wgsl_source!("common/coverage.wgsl"),
-    wgsl_source!("custom_fragment_host.wgsl"),
+    wgsl_source!("fragment_program_host.wgsl"),
 );
 
-/// Stripped fragment entry suffix appended after a custom `FragmentProgram`'s WGSL body.
-pub(crate) const CUSTOM_FRAGMENT_SUFFIX: &str = wgsl_source!("common/fragment_folded.wgsl");
+/// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
+pub(crate) const FRAGMENT_PROGRAM_SUFFIX: &str = wgsl_source!("common/fragment_folded.wgsl");
 
 #[cfg(test)]
 mod tests {

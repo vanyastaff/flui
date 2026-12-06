@@ -1,7 +1,7 @@
-//! `Scene3d` (`3D-in-2D` PBR viewport) and `SpatialScene2d` (`2D-in-3D`
-//! perspective `Mat4` cards with shared `Depth32Float` Z-testing and `WBOIT`).
+//! `Scene3d` (`3D-in-2D` PBR viewport) and `CardScene3d` (`2D-in-3D`
+//! perspective `Mat4` cards with shared `Depth32Float` Z-testing and order-independent transparency).
 
-use std::{num::NonZeroU64, sync::Arc};
+use std::{num::NonZeroU64, ops::Deref, sync::Arc};
 
 use flui_foundation::{
     AtomicIdMint,
@@ -15,7 +15,7 @@ use crate::{
 };
 
 use super::{
-    bvh::{RaycastHit3d, SpatialHit2d, moller_trumbore},
+    bvh::{CardHit, SceneHit, moller_trumbore},
     camera::Camera3d,
     mesh::Mesh3d,
 };
@@ -32,79 +32,99 @@ fn mint_spatial_id() -> NonZeroU64 {
         .expect("BUG: 64-bit spatial scene identity space exhausted")
 }
 
-/// Source for a 3D PBR material's `base_color` texture: either a static/compressed
-/// [`Image`] or a live 2D [`DisplayList`] rasterized inside the same `RenderGraph` frame.
+/// Maximum nesting depth of 2D [`DisplayList`] surfaces embedded inside 3D
+/// [`Scene3d`] materials or [`CardScene3d`] cards (`8`).
+pub const MAX_SURFACE_DEPTH: u8 = 8;
+
+/// Error returned when attaching a [`DisplayList`] whose transitive nested
+/// surface depth would exceed [`MAX_SURFACE_DEPTH`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("nested 2D surface depth {depth} exceeds MAX_SURFACE_DEPTH ({MAX_SURFACE_DEPTH})")]
+pub struct SurfaceDepthExceeded {
+    /// Resulting nesting depth (`> MAX_SURFACE_DEPTH`).
+    pub depth: u8,
+}
+
+/// Depth-validated [`Arc<DisplayList>`] carried by [`SurfaceContent::Picture`].
+///
+/// Guarantees at construction that transitive 2D-in-3D nesting never exceeds
+/// [`MAX_SURFACE_DEPTH`], so layer scene inspection and GPU replay agree on
+/// every reachable surface without silent truncation.
 #[derive(Clone, Debug)]
+pub struct SurfacePicture(Arc<DisplayList>);
+
+impl SurfacePicture {
+    /// Wraps `list` if `list.surface_depth() + 1 <= MAX_SURFACE_DEPTH`.
+    ///
+    /// # Errors
+    /// Returns [`SurfaceDepthExceeded`] when nesting would exceed [`MAX_SURFACE_DEPTH`].
+    pub fn try_new(list: Arc<DisplayList>) -> Result<Self, SurfaceDepthExceeded> {
+        let depth = list.surface_depth().saturating_add(1);
+        if depth > MAX_SURFACE_DEPTH {
+            return Err(SurfaceDepthExceeded { depth });
+        }
+        Ok(Self(list))
+    }
+
+    /// Borrows the underlying shared [`Arc<DisplayList>`].
+    #[inline]
+    #[must_use]
+    pub const fn as_arc(&self) -> &Arc<DisplayList> {
+        &self.0
+    }
+}
+
+impl Deref for SurfacePicture {
+    type Target = DisplayList;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl PartialEq for SurfacePicture {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.fingerprint() == other.0.fingerprint()
+    }
+}
+
+/// 2D visual content carried by a [`PbrMaterial`] texture slot or a [`Card3d`]:
+/// either a pre-decoded [`Image`] or a live [`DisplayList`] with a clear color.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum Surface2dSource {
+pub enum SurfaceContent {
     /// Decoded RGBA8, mipmapped, or `KTX2` GPU-compressed [`Image`].
     Image(Image),
-    /// Live 2D [`DisplayList`] rendered into a transient offscreen attachment
-    /// (`width x height` texels) before the 3D PBR pass samples it.
-    DisplayList {
-        /// Recorded 2D commands.
-        list: Arc<DisplayList>,
-        /// Target width in texels (`>= 1`).
-        width: u32,
-        /// Target height in texels (`>= 1`).
-        height: u32,
+    /// Live 2D [`DisplayList`] rendered into an offscreen attachment before 3D sampling.
+    Picture {
+        /// Validated 2D command list (`surface_depth <= MAX_SURFACE_DEPTH`).
+        list: SurfacePicture,
         /// Clear color applied before replaying `list`.
         background: Color,
     },
 }
 
-impl PartialEq for Surface2dSource {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Image(a), Self::Image(b)) => a == b,
-            (
-                Self::DisplayList {
-                    list: a,
-                    width: aw,
-                    height: ah,
-                    background: ab,
-                },
-                Self::DisplayList {
-                    list: b,
-                    width: bw,
-                    height: bh,
-                    background: bb,
-                },
-            ) => {
-                aw == bw
-                    && ah == bh
-                    && ab == bb
-                    && (Arc::ptr_eq(a, b) || a.fingerprint() == b.fingerprint())
-            }
-            _ => false,
-        }
-    }
-}
-
-impl Surface2dSource {
-    /// Creates a live 2D [`DisplayList`] texture attachment of `(width, height)` texels.
+impl SurfaceContent {
+    /// Wraps a static or compressed [`Image`].
+    #[inline]
     #[must_use]
-    pub fn display_list(
+    pub const fn image(image: Image) -> Self {
+        Self::Image(image)
+    }
+
+    /// Validates `list` against [`MAX_SURFACE_DEPTH`] and wraps it with `background`.
+    ///
+    /// # Errors
+    /// Returns [`SurfaceDepthExceeded`] when nesting exceeds [`MAX_SURFACE_DEPTH`].
+    pub fn try_picture(
         list: Arc<DisplayList>,
-        width: u32,
-        height: u32,
         background: Color,
-    ) -> Self {
-        Self::DisplayList {
-            list,
-            width: width.max(1),
-            height: height.max(1),
+    ) -> Result<Self, SurfaceDepthExceeded> {
+        Ok(Self::Picture {
+            list: SurfacePicture::try_new(list)?,
             background,
-        }
-    }
-
-    /// Logical `(width, height)` when backed by a live 2D [`DisplayList`].
-    #[must_use]
-    pub const fn live_2d_size(&self) -> Option<(u32, u32)> {
-        match self {
-            Self::Image(_) => None,
-            Self::DisplayList { width, height, .. } => Some((*width, *height)),
-        }
+        })
     }
 }
 
@@ -120,8 +140,11 @@ pub struct PbrMaterial {
     pub roughness: f32,
     /// Linear emissive radiance `[r, g, b]`.
     pub emissive: [f32; 3],
-    /// Optional albedo / live 2D UI texture multiplied by `base_color`.
-    pub base_color_texture: Option<Surface2dSource>,
+    /// Optional albedo / live 2D UI surface multiplied by `base_color`.
+    pub base_color_texture: Option<SurfaceContent>,
+    /// Offscreen target dimensions `(width, height)` in texels when `base_color_texture`
+    /// is [`SurfaceContent::Picture`] (`(256, 256)` by default).
+    pub surface_size: (u32, u32),
     /// Optional glTF metallic (`B`) + roughness (`G`) map.
     pub metallic_roughness_texture: Option<Image>,
     /// Optional tangent-space normal map (`RGB`).
@@ -140,6 +163,7 @@ impl Default for PbrMaterial {
             roughness: 0.5,
             emissive: [0.0, 0.0, 0.0],
             base_color_texture: None,
+            surface_size: (256, 256),
             metallic_roughness_texture: None,
             normal_texture: None,
             alpha_blend: false,
@@ -183,23 +207,24 @@ impl PbrMaterial {
     /// Attaches an [`Image`] as `base_color_texture`.
     #[must_use]
     pub fn base_color_image(mut self, image: Image) -> Self {
-        self.base_color_texture = Some(Surface2dSource::Image(image));
+        self.base_color_texture = Some(SurfaceContent::Image(image));
         self
     }
 
-    /// Attaches a live 2D [`DisplayList`] rendered each frame as `base_color_texture`.
-    #[must_use]
-    pub fn live_2d_surface(
+    /// Attaches a live 2D [`DisplayList`] rendered each frame at `(width, height)` texels.
+    ///
+    /// # Errors
+    /// Returns [`SurfaceDepthExceeded`] if `list` exceeds [`MAX_SURFACE_DEPTH`].
+    pub fn try_live_2d_surface(
         mut self,
         list: Arc<DisplayList>,
         width: u32,
         height: u32,
         background: Color,
-    ) -> Self {
-        self.base_color_texture = Some(Surface2dSource::display_list(
-            list, width, height, background,
-        ));
-        self
+    ) -> Result<Self, SurfaceDepthExceeded> {
+        self.surface_size = (width.max(1), height.max(1));
+        self.base_color_texture = Some(SurfaceContent::try_picture(list, background)?);
+        Ok(self)
     }
 
     /// Attaches a tangent-space normal map [`Image`].
@@ -234,7 +259,9 @@ impl PbrMaterial {
     #[must_use]
     pub fn is_finite(&self) -> bool {
         let surface_ok = match &self.base_color_texture {
-            Some(Surface2dSource::DisplayList { list, .. }) => list.non_finite().is_empty(),
+            Some(SurfaceContent::Picture { list, .. }) => {
+                self.surface_size.0 > 0 && self.surface_size.1 > 0 && list.non_finite().is_empty()
+            }
             _ => true,
         };
         surface_ok
@@ -516,6 +543,21 @@ impl Scene3d {
         self.clear_color
     }
 
+    /// Maximum nested 2D surface depth across all materials in this scene (`0` if none).
+    #[must_use]
+    pub fn max_surface_depth(&self) -> u8 {
+        self.instances
+            .iter()
+            .filter_map(|inst| match &inst.material.base_color_texture {
+                Some(SurfaceContent::Picture { list, .. }) => {
+                    Some(list.surface_depth().saturating_add(1))
+                }
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Whether camera, lights, environment, and instance transforms/materials are finite
     /// and representable in `f32` GPU world coordinates.
     #[must_use]
@@ -539,18 +581,18 @@ impl Scene3d {
         self.instances.iter().any(|inst| {
             matches!(
                 &inst.material.base_color_texture,
-                Some(Surface2dSource::DisplayList { list, .. }) if list.volatile_extent().is_some()
+                Some(SurfaceContent::Picture { list, .. }) if list.volatile_extent().is_some()
             )
         })
     }
 
     /// Casts a ray from logical `viewport_pt` inside `viewport` through every
-    /// [`MeshInstance3d`]'s SAH BVH, returning the nearest hit and mapped 2D
-    /// surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
+    /// [`MeshInstance3d`]'s SAH BVH, returning the nearest [`SceneHit`] and mapped
+    /// 2D surface coordinate (when the hit mesh displays a live 2D [`DisplayList`]).
     #[must_use]
-    pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<RaycastHit3d> {
+    pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SceneHit> {
         let world_ray = self.camera.screen_to_ray(viewport_pt, viewport)?;
-        let mut closest: Option<RaycastHit3d> = None;
+        let mut closest: Option<SceneHit> = None;
 
         for (inst_idx, inst) in self.instances.iter().enumerate() {
             let det = inst.transform.determinant();
@@ -579,7 +621,6 @@ impl Scene3d {
                 let dz = world_pt[2] - world_ray.origin[2];
                 let world_dist = (dx * dx + dy * dy + dz * dz).sqrt();
                 if closest.is_none_or(|prev| world_dist < prev.distance) {
-                    // Transform normal by inverse-transpose upper 3x3 of `inst.transform`.
                     let it = inv_model.transpose();
                     let [nx, ny, nz] = [
                         f64::from(local_hit.normal[0]),
@@ -591,19 +632,19 @@ impl Scene3d {
                     let wnz = (it.m[2] * nx + it.m[6] * ny + it.m[10] * nz) * winding_sign;
                     let wn_len = (wnx * wnx + wny * wny + wnz * wnz).sqrt().max(1e-12);
 
-                    let surface_2d_point = inst
-                        .material
-                        .base_color_texture
-                        .as_ref()
-                        .and_then(Surface2dSource::live_2d_size)
-                        .map(|(w, h)| {
-                            Point::new(
-                                f64::from(local_hit.uv[0].clamp(0.0, 1.0)) * f64::from(w),
-                                f64::from(local_hit.uv[1].clamp(0.0, 1.0)) * f64::from(h),
-                            )
-                        });
+                    let surface_2d_point = matches!(
+                        &inst.material.base_color_texture,
+                        Some(SurfaceContent::Picture { .. })
+                    )
+                    .then(|| {
+                        let (w, h) = inst.material.surface_size;
+                        Point::new(
+                            f64::from(local_hit.uv[0].clamp(0.0, 1.0)) * f64::from(w.max(1)),
+                            f64::from(local_hit.uv[1].clamp(0.0, 1.0)) * f64::from(h.max(1)),
+                        )
+                    });
 
-                    closest = Some(RaycastHit3d {
+                    closest = Some(SceneHit {
                         distance: world_dist,
                         instance_index: inst_idx,
                         triangle_index: local_hit.triangle_index,
@@ -620,44 +661,10 @@ impl Scene3d {
 }
 
 // ============================================================================
-// 2D-in-3D: Projected 2D UI Cards with Mat4 Perspective, Depth32Float & WBOIT
+// 2D-in-3D: Projected 2D UI Cards with Mat4 Perspective, Depth32Float & OIT
 // ============================================================================
 
-/// 2D visual content carried by a [`ProjectedCard2d`].
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub enum Card2dContent {
-    /// Recorded 2D [`DisplayList`] rasterized at `(width, height)` texels before 3D projection.
-    Picture {
-        /// Recorded 2D commands (`Picture` / `Layer` content).
-        list: Arc<DisplayList>,
-        /// Clear color of the card's offscreen surface (`Color::TRANSPARENT` by default).
-        background: Color,
-    },
-    /// Pre-rasterized [`Image`] (`RGBA8`, mipmapped, or `KTX2`).
-    Image(Image),
-}
-
-impl PartialEq for Card2dContent {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (
-                Self::Picture {
-                    list: a,
-                    background: ab,
-                },
-                Self::Picture {
-                    list: b,
-                    background: bb,
-                },
-            ) => ab == bb && (Arc::ptr_eq(a, b) || a.fingerprint() == b.fingerprint()),
-            (Self::Image(a), Self::Image(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-/// One 2D UI layer (`Picture` or `Image`) placed in 3D space under a full `4x4`
+/// One 2D UI card (`Picture` or `Image`) placed in 3D space under a `4x4`
 /// projective [`Matrix4`], depth-tested against sibling cards via `Depth32Float`.
 ///
 /// Card local coordinates span `(0..width, 0..height)` on the `z = 0` plane
@@ -666,51 +673,50 @@ impl PartialEq for Card2dContent {
 /// `Matrix4::rotation_y(angle)` rotates around the card's center).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub struct ProjectedCard2d {
+pub struct Card3d {
     /// 2D content (`DisplayList` or `Image`).
-    pub content: Card2dContent,
+    pub content: SurfaceContent,
     /// Logical card width (`> 0.0`).
     pub width: f64,
     /// Logical card height (`> 0.0`).
     pub height: f64,
     /// 3D model/projective transform applied around the card's center (`z = 0`).
     pub transform: Matrix4,
-    /// Card opacity (`0.0..=1.0`); values `< 1.0` participate in `WBOIT` when enabled.
+    /// Card opacity (`0.0..=1.0`); values `< 1.0` participate in OIT when enabled.
     pub opacity: f32,
-    /// Optional validated custom [`FragmentShader`] shading the projected 3D card.
+    /// Optional validated [`FragmentShader`] shading the projected 3D card.
     pub custom_shader: Option<FragmentShader>,
     /// Whether back-facing orientations remain visible (`true` by default for UI cards).
     pub double_sided: bool,
 }
 
-impl ProjectedCard2d {
+impl Card3d {
     /// Creates a 3D-projected 2D [`DisplayList`] card of `(width, height)` logical pixels.
-    #[must_use]
-    pub fn from_picture(
+    ///
+    /// # Errors
+    /// Returns [`SurfaceDepthExceeded`] if `list` exceeds [`MAX_SURFACE_DEPTH`].
+    pub fn try_from_picture(
         list: Arc<DisplayList>,
         width: f64,
         height: f64,
         transform: Matrix4,
-    ) -> Self {
-        Self {
-            content: Card2dContent::Picture {
-                list,
-                background: Color::TRANSPARENT,
-            },
+    ) -> Result<Self, SurfaceDepthExceeded> {
+        Ok(Self {
+            content: SurfaceContent::try_picture(list, Color::TRANSPARENT)?,
             width,
             height,
             transform,
             opacity: 1.0,
             custom_shader: None,
             double_sided: true,
-        }
+        })
     }
 
     /// Creates a 3D-projected [`Image`] card of `(width, height)` logical pixels.
     #[must_use]
     pub fn from_image(image: Image, width: f64, height: f64, transform: Matrix4) -> Self {
         Self {
-            content: Card2dContent::Image(image),
+            content: SurfaceContent::Image(image),
             width,
             height,
             transform,
@@ -723,7 +729,7 @@ impl ProjectedCard2d {
     /// Sets the card's offscreen background clear color (when backed by a `DisplayList`).
     #[must_use]
     pub fn background(mut self, background: Color) -> Self {
-        if let Card2dContent::Picture {
+        if let SurfaceContent::Picture {
             background: ref mut bg,
             ..
         } = self.content
@@ -740,7 +746,7 @@ impl ProjectedCard2d {
         self
     }
 
-    /// Attaches a custom [`FragmentShader`] evaluated in perspective-correct card UV space.
+    /// Attaches a [`FragmentShader`] evaluated in perspective-correct card UV space.
     #[must_use]
     pub fn custom_shader(mut self, shader: FragmentShader) -> Self {
         self.custom_shader = Some(shader);
@@ -776,12 +782,12 @@ impl ProjectedCard2d {
         })
     }
 
-    /// Whether dimensions, transform, opacity, content, and optional custom shader are finite.
+    /// Whether dimensions, transform, opacity, content, and optional fragment shader are finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
         let content_ok = match &self.content {
-            Card2dContent::Picture { list, .. } => list.non_finite().is_empty(),
-            Card2dContent::Image(_) => true,
+            SurfaceContent::Picture { list, .. } => list.non_finite().is_empty(),
+            SurfaceContent::Image(_) => true,
         };
         content_ok
             && self.width.is_finite()
@@ -804,19 +810,19 @@ impl ProjectedCard2d {
     }
 }
 
-/// Group of `2D-in-3D` [`ProjectedCard2d`] layers sharing a single perspective
+/// 3D rendering context of [`Card3d`] layers sharing a single perspective
 /// [`Camera3d`], a `Depth32Float` Z-buffer (for exact per-pixel intersection
-/// between tilted UI cards), and optional Weighted Blended OIT (`WBOIT`).
+/// between tilted UI cards), and optional Weighted Blended OIT.
 #[derive(Clone, Debug)]
-pub struct SpatialScene2d {
+pub struct CardScene3d {
     id: NonZeroU64,
     camera: Option<Camera3d>,
     perspective_distance: f64,
-    cards: Vec<ProjectedCard2d>,
+    cards: Vec<Card3d>,
     wboit: bool,
 }
 
-impl PartialEq for SpatialScene2d {
+impl PartialEq for CardScene3d {
     fn eq(&self, other: &Self) -> bool {
         self.id == other.id
             || (self.camera == other.camera
@@ -826,15 +832,15 @@ impl PartialEq for SpatialScene2d {
     }
 }
 
-impl Default for SpatialScene2d {
+impl Default for CardScene3d {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl SpatialScene2d {
-    /// Creates a [`SpatialScene2d`] with automatic UI perspective (`distance = 600.0` px)
-    /// and Weighted Blended OIT (`WBOIT`) enabled for translucent cards.
+impl CardScene3d {
+    /// Creates a [`CardScene3d`] with automatic UI perspective (`distance = 600.0` px)
+    /// and Weighted Blended OIT enabled for translucent cards.
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -846,7 +852,7 @@ impl SpatialScene2d {
         }
     }
 
-    /// Unique fingerprint key for this immutable spatial group.
+    /// Unique fingerprint key for this immutable spatial card group.
     #[inline]
     #[must_use]
     pub const fn id(&self) -> NonZeroU64 {
@@ -870,15 +876,15 @@ impl SpatialScene2d {
         self
     }
 
-    /// Appends a [`ProjectedCard2d`] to the shared 3D depth space.
+    /// Appends a [`Card3d`] to the shared 3D depth space.
     #[must_use]
-    pub fn with_card(mut self, card: ProjectedCard2d) -> Self {
+    pub fn with_card(mut self, card: Card3d) -> Self {
         self.cards.push(card);
         self.id = mint_spatial_id();
         self
     }
 
-    /// Enables or disables Weighted Blended Order-Independent Transparency (`WBOIT`)
+    /// Enables or disables Weighted Blended Order-Independent Transparency
     /// for cards with `opacity < 1.0`.
     #[must_use]
     pub fn with_wboit(mut self, enabled: bool) -> Self {
@@ -894,14 +900,14 @@ impl SpatialScene2d {
             .unwrap_or_else(|| Camera3d::ui_perspective(viewport_height, self.perspective_distance))
     }
 
-    /// Cards in this spatial 3D group.
+    /// Cards in this 3D card group.
     #[inline]
     #[must_use]
-    pub fn cards(&self) -> &[ProjectedCard2d] {
+    pub fn cards(&self) -> &[Card3d] {
         &self.cards
     }
 
-    /// Whether `WBOIT` is enabled for translucent cards.
+    /// Whether Weighted Blended OIT is enabled for translucent cards.
     #[inline]
     #[must_use]
     pub const fn uses_wboit(&self) -> bool {
@@ -922,6 +928,21 @@ impl SpatialScene2d {
         self.perspective_distance
     }
 
+    /// Maximum nested 2D surface depth across all cards in this group (`0` if none).
+    #[must_use]
+    pub fn max_surface_depth(&self) -> u8 {
+        self.cards
+            .iter()
+            .filter_map(|card| match &card.content {
+                SurfaceContent::Picture { list, .. } => {
+                    Some(list.surface_depth().saturating_add(1))
+                }
+                SurfaceContent::Image(_) => None,
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// Whether camera parameters and all cards are finite.
     #[must_use]
     pub fn is_finite(&self) -> bool {
@@ -929,7 +950,7 @@ impl SpatialScene2d {
             && self.perspective_distance > 0.0
             && self.perspective_distance <= 1e6
             && self.camera.as_ref().is_none_or(Camera3d::is_finite)
-            && self.cards.iter().all(ProjectedCard2d::is_finite)
+            && self.cards.iter().all(Card3d::is_finite)
     }
 
     /// Whether any projected card's 2D [`DisplayList`] references an external texture.
@@ -938,36 +959,27 @@ impl SpatialScene2d {
         self.cards.iter().any(|card| {
             matches!(
                 &card.content,
-                Card2dContent::Picture { list, .. } if list.volatile_extent().is_some()
+                SurfaceContent::Picture { list, .. } if list.volatile_extent().is_some()
             )
         })
     }
 
     /// Hit-tests `viewport_pt` (in logical coordinates inside `viewport`) against
-    /// all [`ProjectedCard2d`]s under perspective projection, returning the
-    /// depth-nearest hit card and the `(x, y)` point in that card's 2D space.
+    /// all [`Card3d`]s under perspective projection, returning the depth-nearest
+    /// [`CardHit`] and the `(x, y)` point in that card's 2D space.
     #[must_use]
-    pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<SpatialHit2d> {
+    pub fn raycast(&self, viewport_pt: Point<f64>, viewport: Rect<f64>) -> Option<CardHit> {
         let cam = self.effective_camera(viewport.height());
         let ray = cam.screen_to_ray(viewport_pt, viewport)?;
-        let mut best: Option<SpatialHit2d> = None;
+        let mut best: Option<CardHit> = None;
 
         for (idx, card) in self.cards.iter().enumerate() {
             let corners = card.world_corners();
             let cull = !card.double_sided;
-            // Quad split into two triangles: (0, 3, 2) and (0, 2, 1) with CCW front normal (+Z).
-            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], cull).map(
-                |(t, bu, bv)| {
-                    // v0=(0,0), v1=(0,1), v2=(1,1) -> u = bv, v = bu + bv
-                    (t, f64::from(bv), f64::from(bu + bv))
-                },
-            );
-            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], cull).map(
-                |(t, bu, bv)| {
-                    // v0=(0,0), v1=(1,1), v2=(1,0) -> u = bu + bv, v = bu
-                    (t, f64::from(bu + bv), f64::from(bu))
-                },
-            );
+            let tri_a = moller_trumbore(ray, corners[0], corners[3], corners[2], cull)
+                .map(|(t, bu, bv)| (t, f64::from(bv), f64::from(bu + bv)));
+            let tri_b = moller_trumbore(ray, corners[0], corners[2], corners[1], cull)
+                .map(|(t, bu, bv)| (t, f64::from(bu + bv), f64::from(bu)));
             let hit = match (tri_a, tri_b) {
                 (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
                 (Some(a), None) => Some(a),
@@ -977,7 +989,7 @@ impl SpatialScene2d {
             if let Some((dist, u, v)) = hit
                 && best.is_none_or(|prev| dist < prev.distance)
             {
-                best = Some(SpatialHit2d {
+                best = Some(CardHit {
                     distance: dist,
                     card_index: idx,
                     local_point: Point::new(

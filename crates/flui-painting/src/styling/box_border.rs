@@ -2,7 +2,7 @@
 
 use crate::styling::BorderSide;
 use flui_foundation::TextDirection;
-use flui_foundation::geometry::traits::{NumericUnit, Unit};
+use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 
 /// A border for a box, with a separate side for each edge.
 ///
@@ -33,7 +33,7 @@ use flui_foundation::geometry::traits::{NumericUnit, Unit};
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Border<T: Unit = f64> {
+pub struct Border<T: CoordinateSpace = f64> {
     /// The top side of this border.
     pub top: Option<BorderSide<T>>,
 
@@ -47,7 +47,7 @@ pub struct Border<T: Unit = f64> {
     pub left: Option<BorderSide<T>>,
 }
 
-impl<T: Unit> Border<T> {
+impl<T: CoordinateSpace> Border<T> {
     /// Creates a border with all sides having the same border side.
     #[inline]
     pub const fn all(side: BorderSide<T>) -> Self {
@@ -121,7 +121,7 @@ impl<T: Unit> Border<T> {
     }
 }
 
-impl<T: Unit> Default for Border<T> {
+impl<T: CoordinateSpace> Default for Border<T> {
     #[inline]
     fn default() -> Self {
         Self::none()
@@ -183,7 +183,7 @@ where
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct BorderDirectional<T: Unit = f64> {
+pub struct BorderDirectional<T: CoordinateSpace = f64> {
     /// The start side of this border (left in LTR, right in RTL).
     pub start: Option<BorderSide<T>>,
 
@@ -197,7 +197,7 @@ pub struct BorderDirectional<T: Unit = f64> {
     pub bottom: Option<BorderSide<T>>,
 }
 
-impl<T: Unit> BorderDirectional<T> {
+impl<T: CoordinateSpace> BorderDirectional<T> {
     /// Creates a directional border with all sides having the same border side.
     #[inline]
     pub const fn all(side: BorderSide<T>) -> Self {
@@ -262,7 +262,7 @@ impl<T: Unit> BorderDirectional<T> {
     }
 }
 
-impl<T: Unit> Default for BorderDirectional<T> {
+impl<T: CoordinateSpace> Default for BorderDirectional<T> {
     #[inline]
     fn default() -> Self {
         Self::none()
@@ -270,12 +270,12 @@ impl<T: Unit> Default for BorderDirectional<T> {
 }
 
 /// Common trait for border types.
-pub trait BoxBorder<T: Unit> {
+pub trait BoxBorder<T: CoordinateSpace> {
     /// Returns true if this border is uniform (all sides the same).
     fn is_uniform(&self) -> bool;
 }
 
-impl<T: Unit> BoxBorder<T> for Border<T> {
+impl<T: CoordinateSpace> BoxBorder<T> for Border<T> {
     #[inline]
     fn is_uniform(&self) -> bool {
         Border::is_uniform(self)

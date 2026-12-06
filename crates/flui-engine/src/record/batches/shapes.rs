@@ -141,12 +141,16 @@ impl DrawBatcher {
                         let snapped =
                             flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
                                 Point::new(
-                                    flui_foundation::geometry::DeviceF64::from_raw(top_left.x),
-                                    flui_foundation::geometry::DeviceF64::from_raw(top_left.y),
+                                    flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
+                                    flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
                                 ),
                                 Point::new(
-                                    flui_foundation::geometry::DeviceF64::from_raw(bottom_right.x),
-                                    flui_foundation::geometry::DeviceF64::from_raw(bottom_right.y),
+                                    flui_foundation::geometry::DeviceCoord::from_raw(
+                                        bottom_right.x,
+                                    ),
+                                    flui_foundation::geometry::DeviceCoord::from_raw(
+                                        bottom_right.y,
+                                    ),
                                 ),
                             ));
                         Rect::from_ltrb(
@@ -414,14 +418,14 @@ impl DrawBatcher {
                 } else {
                     let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
                         Point::new(
-                            flui_foundation::geometry::DeviceF64::from_raw(top_left.x),
-                            flui_foundation::geometry::DeviceF64::from_raw(top_left.y),
+                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
+                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
                         ),
                         Point::new(
-                            flui_foundation::geometry::DeviceF64::from_raw(
+                            flui_foundation::geometry::DeviceCoord::from_raw(
                                 top_left.x + rrect.rect.width(),
                             ),
-                            flui_foundation::geometry::DeviceF64::from_raw(
+                            flui_foundation::geometry::DeviceCoord::from_raw(
                                 top_left.y + rrect.rect.height(),
                             ),
                         ),

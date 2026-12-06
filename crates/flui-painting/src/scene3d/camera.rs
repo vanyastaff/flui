@@ -152,7 +152,7 @@ impl Camera3d {
     /// (`fov_y = 2 * atan((viewport_height * 0.5) / distance)`).
     ///
     /// World coordinates stay right-handed (`+X` right, `+Y` up, `+Z` toward the
-    /// viewer); [`ProjectedCard2d`](super::scene::ProjectedCard2d) maps top-down
+    /// viewer); [`Card3d`](super::scene::Card3d) maps top-down
     /// `(0..width, 0..height)` card coordinates onto centered `XY` geometry around
     /// `(0, 0, 0)`.
     #[must_use]

@@ -355,9 +355,13 @@ enum MembershipKind {
 
 pub(crate) struct ClipMaskPipeline {
     layout: wgpu::BindGroupLayout,
+    pipeline_layout: wgpu::PipelineLayout,
+    shader: wgpu::ShaderModule,
     // Rect-only, curves (with rectangles), general (including paths).
-    // Pre-built at startup; bounded by geometry kind, never by tape contents.
-    pipelines: [wgpu::RenderPipeline; 3],
+    // Bounded by geometry kind, never by tape contents or sample count.
+    pipelines: [std::cell::OnceCell<wgpu::RenderPipeline>; 3],
+    /// The driver's pipeline cache the three pipelines are created through.
+    driver_cache: Option<wgpu::PipelineCache>,
 }
 
 fn limit(resource: &'static str, requested: usize, cap: usize) -> Error {
@@ -487,67 +491,61 @@ impl ClipMaskPipeline {
             label: Some("Clip Mask Membership"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::CLIP_MASK)),
         });
-        let pipelines = [
-            MembershipKind::Rect,
-            MembershipKind::Curved,
-            MembershipKind::General,
-        ]
-        .map(|kind| Self::create_pipeline(gpu, &pipeline_layout, &shader, kind));
-        Self { layout, pipelines }
+        Self {
+            layout,
+            pipeline_layout,
+            shader,
+            pipelines: std::array::from_fn(|_| std::cell::OnceCell::new()),
+            driver_cache: gpu.owned_cache(),
+        }
     }
 
-    fn create_pipeline(
-        gpu: crate::pipelines::PipelineDevice<'_>,
-        pipeline_layout: &wgpu::PipelineLayout,
-        shader: &wgpu::ShaderModule,
-        kind: MembershipKind,
-    ) -> wgpu::RenderPipeline {
-        gpu.device()
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Clip Mask Resolve"),
-                layout: Some(pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs_main"),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+    fn create_pipeline(&self, device: &wgpu::Device, kind: MembershipKind) -> wgpu::RenderPipeline {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("Clip Mask Resolve"),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::R8Unorm,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[
+                        (
+                            "HAS_PATHS",
+                            if matches!(kind, MembershipKind::General) {
+                                1.0
+                            } else {
+                                0.0
+                            },
+                        ),
+                        (
+                            "HAS_CURVES",
+                            if matches!(kind, MembershipKind::Rect) {
+                                0.0
+                            } else {
+                                1.0
+                            },
+                        ),
+                    ],
+                    ..Default::default()
                 },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some("fs_main"),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::R8Unorm,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &[
-                            (
-                                "HAS_PATHS",
-                                if matches!(kind, MembershipKind::General) {
-                                    1.0
-                                } else {
-                                    0.0
-                                },
-                            ),
-                            (
-                                "HAS_CURVES",
-                                if matches!(kind, MembershipKind::Rect) {
-                                    0.0
-                                } else {
-                                    1.0
-                                },
-                            ),
-                        ],
-                        ..Default::default()
-                    },
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: gpu.cache(),
-            })
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: self.driver_cache.as_ref(),
+        })
     }
 
     #[expect(
@@ -728,6 +726,14 @@ impl ClipMaskPipeline {
         } else {
             MembershipKind::Rect
         };
+        if self.pipelines[kind as usize].get().is_none() {
+            resources.reserve_prepared(PreparedCost {
+                gpu_bytes: 0,
+                cpu_bytes: 0,
+                objects: 1,
+            })?;
+            let _ = self.pipelines[kind as usize].set(self.create_pipeline(device, kind));
+        }
         let node_bytes = bytemuck::cast_slice(nodes);
         let edge_bytes = bytemuck::cast_slice(edges);
         // Every allocation below follows admission; pooled uniform buffers are
@@ -777,7 +783,11 @@ impl ClipMaskPipeline {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&self.pipelines[kind as usize]);
+            pass.set_pipeline(
+                self.pipelines[kind as usize]
+                    .get()
+                    .expect("BUG: clip pipeline admitted"),
+            );
             pass.set_bind_group(0, &binding, &[]);
             pass.draw(0..3, 0..1);
         }

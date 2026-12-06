@@ -160,7 +160,7 @@ impl GpuReplay {
         }
     }
 
-    /// Renders an [`AdvancedShapeOp`] into a tight offscreen foreground texture
+    /// Renders an `AdvancedShapeOp` into a tight offscreen foreground texture
     /// sized to `op.device_bounds ∩ attachment` and composites it via
     /// `flush_advanced_layer`.
     pub(crate) fn flush_advanced_shape(
@@ -561,9 +561,8 @@ impl GpuReplay {
                 //
                 // Deliberately no `_` arm: a new `Slice` variant must fail to
                 // compile here rather than be silently skipped during folding.
-                DrawItem::CustomShader(op) => {
-                    self.replay_custom_shader(
-                        &op,
+                DrawItem::ShaderFill(op) => {
+                    let mut ctx = crate::replay::ReplayContext {
                         viewport_size,
                         surface_format,
                         device,
@@ -571,12 +570,15 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         encoder,
+                    };
+                    self.replay_shader_fill(
+                        &op,
+                        &mut ctx,
                         RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
                     )?;
                 }
                 DrawItem::Spatial(mut op) => {
-                    self.replay_spatial(
-                        &mut op,
+                    let mut ctx = crate::replay::ReplayContext {
                         viewport_size,
                         surface_format,
                         device,
@@ -584,6 +586,10 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         encoder,
+                    };
+                    self.replay_spatial(
+                        &mut op,
+                        &mut ctx,
                         RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
                     )?;
                 }
@@ -1051,10 +1057,12 @@ pub(crate) fn apply_image_filter_passes(
                 fb_dim,
                 surface_format,
                 &pipelines.lut,
-                resources,
-                device,
-                queue,
-                encoder,
+                crate::filters::lut::LutGpuEnv {
+                    resources,
+                    device,
+                    queue,
+                    encoder,
+                },
             ),
 
             ImageFilterPass::ColorMatrix(matrix) => {

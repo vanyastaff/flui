@@ -81,7 +81,7 @@ impl HintingCache {
             None => (oldest_index, false),
         };
         let entry = entries.get_mut(entry_ix)?;
-        self.serial = self.serial.wrapping_add(1);
+        self.serial = self.serial.saturating_add(1);
         entry.serial = self.serial;
         if !is_current {
             entry.id = id;
@@ -406,9 +406,11 @@ impl GlyphRasterizer for FontRasterizer {
                 location,
                 offset,
                 skew,
-                &mut self.outline,
-                &mut self.scratch,
-                &mut self.mask_buf,
+                super::colr::ColrScratch {
+                    outline: &mut self.outline,
+                    scratch: &mut self.scratch,
+                    mask_buf: &mut self.mask_buf,
+                },
             )
         {
             return Some(colr_image);

@@ -7,7 +7,10 @@
 //! preserving a 1-texel transparent [`GUTTER`] on the right and bottom of every
 //! packed image so bilinear sampling never bleeds across neighbours.
 
+use std::num::NonZeroU64;
+
 use etagere::{AllocId, AtlasAllocator, size2};
+use flui_foundation::IdMint;
 use rustc_hash::FxHashMap;
 use wgpu::{
     Device, Extent3d, Queue, Texture, TextureDescriptor, TextureDimension, TextureFormat,
@@ -75,6 +78,11 @@ pub(crate) fn fits_in_atlas(width: u32, height: u32) -> bool {
     width <= ATLAS_MAX_DIMENSION && height <= ATLAS_MAX_DIMENSION && width > 0 && height > 0
 }
 
+/// Typed identity of an entry packed inside a [`TextureAtlas`] page, minted by
+/// [`IdMint`] so stale handles never collide after eviction or page reset.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct AtlasImageId(NonZeroU64);
+
 /// One `2048x2048` dynamic atlas page backed by `etagere::AtlasAllocator`.
 pub(crate) struct TextureAtlas {
     texture: Texture,
@@ -82,8 +90,8 @@ pub(crate) struct TextureAtlas {
     width: u32,
     height: u32,
     allocator: AtlasAllocator,
-    entries: FxHashMap<u32, AtlasEntry>,
-    next_image_id: u32,
+    entries: FxHashMap<AtlasImageId, AtlasEntry>,
+    image_ids: IdMint<NonZeroU64>,
 }
 
 impl TextureAtlas {
@@ -111,13 +119,17 @@ impl TextureAtlas {
             height,
             allocator: AtlasAllocator::new(size2(width as i32, height as i32)),
             entries: FxHashMap::default(),
-            next_image_id: 1,
+            image_ids: IdMint::new(),
         }
     }
 
     /// Allocates space (`width + GUTTER`, `height + GUTTER`) for an image,
     /// returning `(image_id, rect)` on hit.
-    pub(crate) fn allocate(&mut self, width: u32, height: u32) -> Option<(u32, AtlasRect)> {
+    pub(crate) fn allocate(
+        &mut self,
+        width: u32,
+        height: u32,
+    ) -> Option<(AtlasImageId, AtlasRect)> {
         let footprint_w = i32::try_from(width.saturating_add(GUTTER)).ok()?;
         let footprint_h = i32::try_from(height.saturating_add(GUTTER)).ok()?;
         let alloc = self.allocator.allocate(size2(footprint_w, footprint_h))?;
@@ -129,10 +141,13 @@ impl TextureAtlas {
             self.allocator.deallocate(alloc.id);
             return None;
         }
+        let Ok(raw_id) = self.image_ids.next() else {
+            self.allocator.deallocate(alloc.id);
+            return None;
+        };
 
         let rect = AtlasRect::new(x, y, width, height);
-        let image_id = self.next_image_id;
-        self.next_image_id = self.next_image_id.wrapping_add(1).max(1);
+        let image_id = AtlasImageId(raw_id);
         self.entries.insert(
             image_id,
             AtlasEntry {
@@ -143,10 +158,16 @@ impl TextureAtlas {
         Some((image_id, rect))
     }
 
+    /// Whether this atlas page currently holds zero live allocations.
+    #[must_use]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     /// Frees a single previously allocated `image_id`, returning its rectangle
     /// to `etagere::AtlasAllocator` for immediate reuse without resetting live
     /// entries on this page.
-    pub(crate) fn deallocate(&mut self, image_id: u32) -> bool {
+    pub(crate) fn deallocate(&mut self, image_id: AtlasImageId) -> bool {
         let Some(entry) = self.entries.remove(&image_id) else {
             return false;
         };
@@ -154,15 +175,15 @@ impl TextureAtlas {
         true
     }
 
-    /// Reclaims the entire page, invalidating all outstanding `image_id`s.
+    /// Reclaims the entire page, invalidating all outstanding `image_id`s
+    /// without resetting [`IdMint`] so retired ids are never reissued.
     pub(crate) fn reset(&mut self) {
         self.entries.clear();
         self.allocator.clear();
-        self.next_image_id = 1;
     }
 
     /// Uploads `RGBA8` pixels and zeroes the surrounding `GUTTER` strips.
-    pub(crate) fn upload_image(&self, queue: &Queue, image_id: u32, data: &[u8]) {
+    pub(crate) fn upload_image(&self, queue: &Queue, image_id: AtlasImageId, data: &[u8]) {
         let Some(entry) = self.entries.get(&image_id) else {
             return;
         };

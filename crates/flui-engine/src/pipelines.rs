@@ -3,8 +3,8 @@
 //! they are created on, and the driver's pipeline cache that is stored between
 //! runs and warmed on a worker.
 
-pub(crate) mod custom_shader;
 pub(crate) mod effects;
+pub(crate) mod fragment_program;
 pub(crate) mod set;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod store;

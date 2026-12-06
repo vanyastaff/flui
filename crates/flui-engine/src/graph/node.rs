@@ -4,11 +4,11 @@ use smallvec::SmallVec;
 
 /// Virtual texture handle inside a [`super::RenderGraph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct GraphTextureId(pub(crate) u32);
+pub(crate) struct TextureHandle(pub(crate) u32);
 
 /// Virtual pass handle inside a [`super::RenderGraph`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct GraphPassId(pub(crate) u32);
+pub(crate) struct PassId(pub(crate) u32);
 
 /// High-level category of a render graph pass, shared across 2D and 3D stages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,13 @@ pub(crate) enum PassKind {
     /// Standalone background clear candidate for folding into the next draw pass.
     ClearOnly,
     /// 2D vector, instanced quad, glyph, or cached-image pass.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "exercised by RenderGraph schedule compiler contracts"
+        )
+    )]
     Render2d,
     /// 3D perspective mesh or 2D-in-3D depth-tested pass.
     Render3d,
@@ -49,7 +56,7 @@ pub(crate) struct TransientTextureDesc {
 
 /// Origin and lifetime backing of a virtual texture node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GraphTextureKind {
+pub(crate) enum TextureBacking {
     /// External/persistent target (swapchain view, retained target, slot texture).
     Imported {
         /// Whether final contents must be preserved after the graph completes.
@@ -60,42 +67,47 @@ pub(crate) enum GraphTextureKind {
 }
 
 /// Virtual texture metadata stored in the graph.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct GraphTextureNode {
-    #[expect(
-        dead_code,
-        reason = "diagnostic label retained on GraphTextureNode for schedule inspection"
-    )]
+#[derive(Clone, Copy)]
+pub(crate) struct TextureNode {
     pub(crate) label: &'static str,
-    pub(crate) kind: GraphTextureKind,
+    pub(crate) kind: TextureBacking,
+}
+
+impl std::fmt::Debug for TextureNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextureNode")
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .finish()
+    }
 }
 
 /// Color attachment write declaration on a graph pass.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ColorWriteDecl {
     /// Virtual target texture written by this attachment slot.
-    pub(crate) target: GraphTextureId,
+    pub(crate) target: TextureHandle,
     /// Optional explicit clear color requested by the pass author.
     pub(crate) clear_color: Option<wgpu::Color>,
     /// Optional MSAA resolve destination.
-    pub(crate) resolve_target: Option<GraphTextureId>,
+    pub(crate) resolve_target: Option<TextureHandle>,
 }
 
 /// Depth attachment write declaration on a graph pass.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DepthWriteDecl {
     /// Virtual depth texture (`Depth32Float`).
-    pub(crate) target: GraphTextureId,
+    pub(crate) target: TextureHandle,
     /// Initial depth clear value (`1.0` for standard Z, `0.0` for reverse-Z).
     pub(crate) clear_depth: Option<f32>,
 }
 
 /// Declarative pass node recorded before graph compilation.
 #[derive(Clone, Debug)]
-pub(crate) struct GraphPassNode {
+pub(crate) struct PassNode {
     pub(crate) label: &'static str,
     pub(crate) kind: PassKind,
-    pub(crate) reads: SmallVec<[GraphTextureId; 4]>,
+    pub(crate) reads: SmallVec<[TextureHandle; 4]>,
     pub(crate) color_writes: SmallVec<[ColorWriteDecl; 2]>,
     pub(crate) depth_write: Option<DepthWriteDecl>,
     /// Force execution even if no exported target transitively depends on it.

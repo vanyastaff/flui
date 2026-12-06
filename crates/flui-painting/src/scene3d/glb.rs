@@ -24,7 +24,12 @@ const CHUNK_JSON: u32 = 0x4E4F_534A; // "JSON"
 const CHUNK_BIN: u32 = 0x004E_4942; // "BIN\0"
 const MAX_GLB_BYTES: usize = 256 * 1024 * 1024;
 const MAX_JSON_DEPTH: usize = 32;
+const MAX_NODE_DEPTH: usize = 64;
 const MAX_SCENE_INSTANCES: usize = 16_384;
+/// Maximum triangle mesh primitives admitted across a single `.glb` asset (`1_024`).
+pub const MAX_GLB_PRIMITIVES: usize = 1_024;
+/// Maximum decoded vertices admitted across all primitives in a `.glb` asset (`1_048_576`).
+pub const MAX_GLB_TOTAL_VERTICES: usize = 1_048_576;
 
 /// Error returned when parsing or encoding a binary glTF 2.0 (`.glb`) container.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -115,7 +120,7 @@ impl Scene3d {
         let parsed_meshes = parse_meshes(root_obj, &accessors, &views, bin_slice, &materials)?;
 
         let mut scene = Scene3d::new(Camera3d::default());
-        let nodes = root_obj.get("nodes").and_then(JsonVal::as_arr);
+        let nodes = root_obj.get("nodes").and_then(JsonValue::as_arr);
 
         if let Some(node_list) = nodes
             && !node_list.is_empty()
@@ -342,10 +347,10 @@ struct Accessor {
     elem_count: usize,
 }
 
-type JsonObject = FxHashMap<String, JsonVal>;
+type JsonObject = FxHashMap<String, JsonValue>;
 
 fn parse_buffer_views(root: &JsonObject) -> Result<Vec<BufferView>, GlbError> {
-    let Some(arr) = root.get("bufferViews").and_then(JsonVal::as_arr) else {
+    let Some(arr) = root.get("bufferViews").and_then(JsonValue::as_arr) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len());
@@ -353,13 +358,13 @@ fn parse_buffer_views(root: &JsonObject) -> Result<Vec<BufferView>, GlbError> {
         let obj = item.as_obj().ok_or(GlbError::MalformedChunk)?;
         let offset = obj
             .get("byteOffset")
-            .and_then(JsonVal::as_usize)
+            .and_then(JsonValue::as_usize)
             .unwrap_or(0);
         let length = obj
             .get("byteLength")
-            .and_then(JsonVal::as_usize)
+            .and_then(JsonValue::as_usize)
             .ok_or(GlbError::MalformedChunk)?;
-        let stride = obj.get("byteStride").and_then(JsonVal::as_usize);
+        let stride = obj.get("byteStride").and_then(JsonValue::as_usize);
         out.push(BufferView {
             offset,
             length,
@@ -370,7 +375,7 @@ fn parse_buffer_views(root: &JsonObject) -> Result<Vec<BufferView>, GlbError> {
 }
 
 fn parse_accessors(root: &JsonObject) -> Result<Vec<Accessor>, GlbError> {
-    let Some(arr) = root.get("accessors").and_then(JsonVal::as_arr) else {
+    let Some(arr) = root.get("accessors").and_then(JsonValue::as_arr) else {
         return Ok(Vec::new());
     };
     let mut out = Vec::with_capacity(arr.len());
@@ -378,21 +383,21 @@ fn parse_accessors(root: &JsonObject) -> Result<Vec<Accessor>, GlbError> {
         let obj = item.as_obj().ok_or(GlbError::InvalidAccessor)?;
         let view = obj
             .get("bufferView")
-            .and_then(JsonVal::as_usize)
+            .and_then(JsonValue::as_usize)
             .unwrap_or(usize::MAX);
         let offset = obj
             .get("byteOffset")
-            .and_then(JsonVal::as_usize)
+            .and_then(JsonValue::as_usize)
             .unwrap_or(0);
         let component_type = obj
             .get("componentType")
-            .and_then(JsonVal::as_u32)
+            .and_then(JsonValue::as_u32)
             .ok_or(GlbError::InvalidAccessor)?;
         let count = obj
             .get("count")
-            .and_then(JsonVal::as_usize)
+            .and_then(JsonValue::as_usize)
             .ok_or(GlbError::InvalidAccessor)?;
-        let elem_count = match obj.get("type").and_then(JsonVal::as_str) {
+        let elem_count = match obj.get("type").and_then(JsonValue::as_str) {
             Some("SCALAR") => 1,
             Some("VEC2") => 2,
             Some("VEC3") => 3,
@@ -416,7 +421,7 @@ fn parse_embedded_images(
     views: &[BufferView],
     bin: &[u8],
 ) -> Vec<Option<Image>> {
-    let Some(arr) = root.get("images").and_then(JsonVal::as_arr) else {
+    let Some(arr) = root.get("images").and_then(JsonValue::as_arr) else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(arr.len());
@@ -424,7 +429,7 @@ fn parse_embedded_images(
         let decoded = item
             .as_obj()
             .and_then(|obj| obj.get("bufferView"))
-            .and_then(JsonVal::as_usize)
+            .and_then(JsonValue::as_usize)
             .and_then(|v_idx| views.get(v_idx))
             .and_then(|bv| {
                 let end = bv.offset.checked_add(bv.length)?;
@@ -446,33 +451,33 @@ fn parse_embedded_images(
 }
 
 fn parse_textures(root: &JsonObject) -> Vec<Option<usize>> {
-    let Some(arr) = root.get("textures").and_then(JsonVal::as_arr) else {
+    let Some(arr) = root.get("textures").and_then(JsonValue::as_arr) else {
         return Vec::new();
     };
     arr.iter()
         .map(|item| {
             let obj = item.as_obj()?;
-            obj.get("source").and_then(JsonVal::as_usize).or_else(|| {
+            obj.get("source").and_then(JsonValue::as_usize).or_else(|| {
                 obj.get("extensions")
-                    .and_then(JsonVal::as_obj)
+                    .and_then(JsonValue::as_obj)
                     .and_then(|ext| ext.get("KHR_texture_basisu"))
-                    .and_then(JsonVal::as_obj)
+                    .and_then(JsonValue::as_obj)
                     .and_then(|khr| khr.get("source"))
-                    .and_then(JsonVal::as_usize)
+                    .and_then(JsonValue::as_usize)
             })
         })
         .collect::<Vec<Option<usize>>>()
 }
 
 fn resolve_tex_image(
-    info_val: Option<&JsonVal>,
+    info_val: Option<&JsonValue>,
     textures: &[Option<usize>],
     images: &[Option<Image>],
 ) -> Option<Image> {
     let tex_idx = info_val?
         .as_obj()?
         .get("index")
-        .and_then(JsonVal::as_usize)?;
+        .and_then(JsonValue::as_usize)?;
     let img_idx = (*textures.get(tex_idx)?)?;
     images.get(img_idx)?.clone()
 }
@@ -482,21 +487,24 @@ fn parse_materials(
     textures: &[Option<usize>],
     images: &[Option<Image>],
 ) -> Vec<PbrMaterial> {
-    let Some(arr) = root.get("materials").and_then(JsonVal::as_arr) else {
+    let Some(arr) = root.get("materials").and_then(JsonValue::as_arr) else {
         return Vec::new();
     };
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let mut mat = PbrMaterial::default();
         if let Some(obj) = item.as_obj() {
-            if let Some(pbr) = obj.get("pbrMetallicRoughness").and_then(JsonVal::as_obj) {
-                if let Some(bc) = pbr.get("baseColorFactor").and_then(JsonVal::as_f32_n::<4>) {
+            if let Some(pbr) = obj.get("pbrMetallicRoughness").and_then(JsonValue::as_obj) {
+                if let Some(bc) = pbr
+                    .get("baseColorFactor")
+                    .and_then(JsonValue::as_f32_n::<4>)
+                {
                     mat.base_color = bc;
                 }
-                if let Some(met) = pbr.get("metallicFactor").and_then(JsonVal::as_f32) {
+                if let Some(met) = pbr.get("metallicFactor").and_then(JsonValue::as_f32) {
                     mat.metallic = met.clamp(0.0, 1.0);
                 }
-                if let Some(rgh) = pbr.get("roughnessFactor").and_then(JsonVal::as_f32) {
+                if let Some(rgh) = pbr.get("roughnessFactor").and_then(JsonValue::as_f32) {
                     mat.roughness = rgh.clamp(0.04, 1.0);
                 }
                 if let Some(img) = resolve_tex_image(pbr.get("baseColorTexture"), textures, images)
@@ -509,16 +517,16 @@ fn parse_materials(
                     mat = mat.metallic_roughness_map(mr);
                 }
             }
-            if let Some(em) = obj.get("emissiveFactor").and_then(JsonVal::as_f32_n::<3>) {
+            if let Some(em) = obj.get("emissiveFactor").and_then(JsonValue::as_f32_n::<3>) {
                 mat.emissive = em;
             }
             if let Some(nrm) = resolve_tex_image(obj.get("normalTexture"), textures, images) {
                 mat = mat.normal_map(nrm);
             }
-            if obj.get("alphaMode").and_then(JsonVal::as_str) == Some("BLEND") {
+            if obj.get("alphaMode").and_then(JsonValue::as_str) == Some("BLEND") {
                 mat.alpha_blend = true;
             }
-            if obj.get("doubleSided").and_then(JsonVal::as_bool) == Some(true) {
+            if obj.get("doubleSided").and_then(JsonValue::as_bool) == Some(true) {
                 mat.double_sided = true;
             }
         }
@@ -534,50 +542,68 @@ fn parse_meshes(
     bin: &[u8],
     materials: &[PbrMaterial],
 ) -> Result<Vec<Vec<(Mesh3d, PbrMaterial)>>, GlbError> {
-    let Some(mesh_arr) = root.get("meshes").and_then(JsonVal::as_arr) else {
+    let Some(mesh_arr) = root.get("meshes").and_then(JsonValue::as_arr) else {
         return Err(GlbError::EmptyScene);
     };
+    let mut total_primitives = 0usize;
+    let mut total_vertices = 0usize;
     let mut all_meshes = Vec::with_capacity(mesh_arr.len());
     for m_val in mesh_arr {
         let m_obj = m_val.as_obj().ok_or(GlbError::MalformedChunk)?;
-        let Some(prims) = m_obj.get("primitives").and_then(JsonVal::as_arr) else {
+        let Some(prims) = m_obj.get("primitives").and_then(JsonValue::as_arr) else {
             all_meshes.push(Vec::new());
             continue;
         };
-        let mut prim_out = Vec::with_capacity(prims.len());
+        let mut prim_out = Vec::with_capacity(prims.len().min(MAX_GLB_PRIMITIVES));
         for p_val in prims {
             let p_obj = p_val.as_obj().ok_or(GlbError::MalformedChunk)?;
             // Mode 4 is TRIANGLES (default in glTF 2.0).
-            let mode = p_obj.get("mode").and_then(JsonVal::as_u32).unwrap_or(4);
+            let mode = p_obj.get("mode").and_then(JsonValue::as_u32).unwrap_or(4);
             if mode != 4 {
                 continue;
             }
+            total_primitives = total_primitives
+                .checked_add(1)
+                .ok_or(GlbError::MalformedChunk)?;
+            if total_primitives > MAX_GLB_PRIMITIVES {
+                return Err(GlbError::MalformedChunk);
+            }
             let attrs = p_obj
                 .get("attributes")
-                .and_then(JsonVal::as_obj)
+                .and_then(JsonValue::as_obj)
                 .ok_or(GlbError::InvalidAccessor)?;
             let pos_acc_idx = attrs
                 .get("POSITION")
-                .and_then(JsonVal::as_usize)
+                .and_then(JsonValue::as_usize)
                 .ok_or(GlbError::InvalidAccessor)?;
-            let positions = read_f32_vec::<3>(accessors, views, bin, pos_acc_idx)?;
-            if positions.is_empty() || positions.len() > MAX_MESH_VERTICES {
+            let pos_count = accessors
+                .get(pos_acc_idx)
+                .ok_or(GlbError::InvalidAccessor)?
+                .count;
+            if pos_count == 0 || pos_count > MAX_MESH_VERTICES {
                 return Err(GlbError::InvalidAccessor);
             }
+            total_vertices = total_vertices
+                .checked_add(pos_count)
+                .ok_or(GlbError::InvalidAccessor)?;
+            if total_vertices > MAX_GLB_TOTAL_VERTICES {
+                return Err(GlbError::InvalidAccessor);
+            }
+            let positions = read_f32_vec::<3>(accessors, views, bin, pos_acc_idx)?;
 
             let normals = attrs
                 .get("NORMAL")
-                .and_then(JsonVal::as_usize)
+                .and_then(JsonValue::as_usize)
                 .map(|idx| read_f32_vec::<3>(accessors, views, bin, idx))
                 .transpose()?;
             let tangents = attrs
                 .get("TANGENT")
-                .and_then(JsonVal::as_usize)
+                .and_then(JsonValue::as_usize)
                 .map(|idx| read_f32_vec::<4>(accessors, views, bin, idx))
                 .transpose()?;
             let uvs = attrs
                 .get("TEXCOORD_0")
-                .and_then(JsonVal::as_usize)
+                .and_then(JsonValue::as_usize)
                 .map(|idx| read_uv_vec(accessors, views, bin, idx))
                 .transpose()?;
 
@@ -591,7 +617,7 @@ fn parse_meshes(
             }
 
             let indices: Vec<u32> =
-                if let Some(idx_acc) = p_obj.get("indices").and_then(JsonVal::as_usize) {
+                if let Some(idx_acc) = p_obj.get("indices").and_then(JsonValue::as_usize) {
                     read_indices(accessors, views, bin, idx_acc)?
                 } else {
                     (0..positions.len() as u32).collect::<Vec<u32>>()
@@ -599,6 +625,7 @@ fn parse_meshes(
             if indices.is_empty()
                 || !indices.len().is_multiple_of(3)
                 || indices.len() > MAX_MESH_INDICES
+                || indices.iter().any(|&idx| (idx as usize) >= positions.len())
             {
                 return Err(GlbError::InvalidAccessor);
             }
@@ -629,7 +656,7 @@ fn parse_meshes(
             let mesh = Mesh3d::try_new(vertices, indices).map_err(|_| GlbError::InvalidAccessor)?;
             let mat = p_obj
                 .get("material")
-                .and_then(JsonVal::as_usize)
+                .and_then(JsonValue::as_usize)
                 .and_then(|i| materials.get(i).cloned())
                 .unwrap_or_default();
             prim_out.push((mesh, mat));
@@ -639,16 +666,16 @@ fn parse_meshes(
     Ok(all_meshes)
 }
 
-fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonVal]) -> Vec<usize> {
+fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonValue]) -> Vec<usize> {
     let node_count = nodes.len();
-    let scene_idx = root.get("scene").and_then(JsonVal::as_usize).unwrap_or(0);
-    if let Some(scenes) = root.get("scenes").and_then(JsonVal::as_arr)
-        && let Some(sc_obj) = scenes.get(scene_idx).and_then(JsonVal::as_obj)
-        && let Some(n_arr) = sc_obj.get("nodes").and_then(JsonVal::as_arr)
+    let scene_idx = root.get("scene").and_then(JsonValue::as_usize).unwrap_or(0);
+    if let Some(scenes) = root.get("scenes").and_then(JsonValue::as_arr)
+        && let Some(sc_obj) = scenes.get(scene_idx).and_then(JsonValue::as_obj)
+        && let Some(n_arr) = sc_obj.get("nodes").and_then(JsonValue::as_arr)
     {
         return n_arr
             .iter()
-            .filter_map(JsonVal::as_usize)
+            .filter_map(JsonValue::as_usize)
             .filter(|&idx| idx < node_count)
             .collect::<Vec<usize>>();
     }
@@ -657,7 +684,7 @@ fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonVal]) -> Vec<usize> {
         if let Some(children) = node_val
             .as_obj()
             .and_then(|o| o.get("children"))
-            .and_then(JsonVal::as_arr)
+            .and_then(JsonValue::as_arr)
         {
             for child in children {
                 if let Some(c_idx) = child.as_usize()
@@ -674,7 +701,7 @@ fn resolve_scene_roots(root: &JsonObject, nodes: &[JsonVal]) -> Vec<usize> {
 }
 
 fn collect_node_instances(
-    nodes: &[JsonVal],
+    nodes: &[JsonValue],
     node_idx: usize,
     parent_transform: Matrix4,
     depth: usize,
@@ -682,7 +709,7 @@ fn collect_node_instances(
     parsed_meshes: &[Vec<(Mesh3d, PbrMaterial)>],
     scene: &mut Scene3d,
 ) -> Result<(), GlbError> {
-    if depth > 64 || node_idx >= nodes.len() {
+    if depth > MAX_NODE_DEPTH || node_idx >= nodes.len() {
         return Err(GlbError::NodeHierarchyCycle);
     }
     if visited[node_idx] {
@@ -690,7 +717,7 @@ fn collect_node_instances(
     }
     visited[node_idx] = true;
 
-    let Some(node_obj) = nodes.get(node_idx).and_then(JsonVal::as_obj) else {
+    let Some(node_obj) = nodes.get(node_idx).and_then(JsonValue::as_obj) else {
         return Err(GlbError::MalformedChunk);
     };
     let local = parse_node_transform(node_obj)?;
@@ -703,7 +730,7 @@ fn collect_node_instances(
         return Err(GlbError::MalformedChunk);
     }
 
-    if let Some(m_idx) = node_obj.get("mesh").and_then(JsonVal::as_usize)
+    if let Some(m_idx) = node_obj.get("mesh").and_then(JsonValue::as_usize)
         && let Some(prims) = parsed_meshes.get(m_idx)
     {
         for (mesh, mat) in prims {
@@ -714,7 +741,7 @@ fn collect_node_instances(
         }
     }
 
-    if let Some(children) = node_obj.get("children").and_then(JsonVal::as_arr) {
+    if let Some(children) = node_obj.get("children").and_then(JsonValue::as_arr) {
         for child in children {
             let c_idx = child.as_usize().ok_or(GlbError::MalformedChunk)?;
             collect_node_instances(
@@ -732,7 +759,7 @@ fn collect_node_instances(
 }
 
 fn parse_node_transform(node_obj: &JsonObject) -> Result<Matrix4, GlbError> {
-    if let Some(mat_vals) = node_obj.get("matrix").and_then(JsonVal::as_f64_n::<16>) {
+    if let Some(mat_vals) = node_obj.get("matrix").and_then(JsonValue::as_f64_n::<16>) {
         if !mat_vals
             .iter()
             .all(|v| v.is_finite() && (*v as f32).is_finite())
@@ -743,15 +770,15 @@ fn parse_node_transform(node_obj: &JsonObject) -> Result<Matrix4, GlbError> {
     }
     let tr = node_obj
         .get("translation")
-        .and_then(JsonVal::as_f64_n::<3>)
+        .and_then(JsonValue::as_f64_n::<3>)
         .unwrap_or([0.0, 0.0, 0.0]);
     let rot = node_obj
         .get("rotation")
-        .and_then(JsonVal::as_f64_n::<4>)
+        .and_then(JsonValue::as_f64_n::<4>)
         .unwrap_or([0.0, 0.0, 0.0, 1.0]);
     let sc = node_obj
         .get("scale")
-        .and_then(JsonVal::as_f64_n::<3>)
+        .and_then(JsonValue::as_f64_n::<3>)
         .unwrap_or([1.0, 1.0, 1.0]);
 
     let qlen = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
@@ -830,9 +857,10 @@ fn read_f32_vec<const N: usize>(
             .offset
             .checked_add(i.checked_mul(stride).ok_or(GlbError::InvalidAccessor)?)
             .ok_or(GlbError::InvalidAccessor)?;
-        let raw = view_slice
-            .get(off..off + elem_bytes)
+        let end = off
+            .checked_add(elem_bytes)
             .ok_or(GlbError::InvalidAccessor)?;
+        let raw = view_slice.get(off..end).ok_or(GlbError::InvalidAccessor)?;
         let mut item = [0.0_f32; N];
         for (slot, chunk) in item.iter_mut().zip(raw.as_chunks::<4>().0) {
             *slot = f32::from_le_bytes(*chunk);
@@ -879,9 +907,10 @@ fn read_uv_vec(
             .offset
             .checked_add(i.checked_mul(stride).ok_or(GlbError::InvalidAccessor)?)
             .ok_or(GlbError::InvalidAccessor)?;
-        let raw = view_slice
-            .get(off..off + elem_bytes)
+        let end = off
+            .checked_add(elem_bytes)
             .ok_or(GlbError::InvalidAccessor)?;
+        let raw = view_slice.get(off..end).ok_or(GlbError::InvalidAccessor)?;
         let uv = if comp_bytes == 1 {
             [f32::from(raw[0]) / 255.0, f32::from(raw[1]) / 255.0]
         } else {
@@ -929,9 +958,10 @@ fn read_indices(
             .offset
             .checked_add(i.checked_mul(stride).ok_or(GlbError::InvalidAccessor)?)
             .ok_or(GlbError::InvalidAccessor)?;
-        let raw = view_slice
-            .get(off..off + comp_bytes)
+        let end = off
+            .checked_add(comp_bytes)
             .ok_or(GlbError::InvalidAccessor)?;
+        let raw = view_slice.get(off..end).ok_or(GlbError::InvalidAccessor)?;
         let val = match comp_bytes {
             1 => u32::from(raw[0]),
             2 => u32::from(u16::from_le_bytes([raw[0], raw[1]])),
@@ -951,16 +981,16 @@ fn read_u32_le(bytes: &[u8], offset: usize) -> Result<u32, GlbError> {
 
 // ─── Minimal Bounded RFC-8259 JSON Reader ────────────────────────────────────
 
-enum JsonVal {
+enum JsonValue {
     Null,
     Bool(bool),
     Num(f64),
     Str(String),
-    Arr(Vec<JsonVal>),
+    Arr(Vec<JsonValue>),
     Obj(JsonObject),
 }
 
-impl JsonVal {
+impl JsonValue {
     fn as_obj(&self) -> Option<&JsonObject> {
         if let Self::Obj(o) = self {
             Some(o)
@@ -969,7 +999,7 @@ impl JsonVal {
         }
     }
 
-    fn as_arr(&self) -> Option<&[JsonVal]> {
+    fn as_arr(&self) -> Option<&[JsonValue]> {
         if let Self::Arr(a) = self {
             Some(a)
         } else {
@@ -1054,7 +1084,7 @@ impl JsonVal {
     }
 }
 
-fn parse_json(src: &str) -> Option<JsonVal> {
+fn parse_json(src: &str) -> Option<JsonValue> {
     let mut pos = 0usize;
     let val = parse_json_value(src, &mut pos, 0)?;
     skip_ws(src.as_bytes(), &mut pos);
@@ -1071,7 +1101,7 @@ fn skip_ws(bytes: &[u8], pos: &mut usize) {
     }
 }
 
-fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal> {
+fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonValue> {
     if depth > MAX_JSON_DEPTH {
         return None;
     }
@@ -1084,7 +1114,7 @@ fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal>
             let mut map = JsonObject::default();
             if *bytes.get(*pos)? == b'}' {
                 *pos += 1;
-                return Some(JsonVal::Obj(map));
+                return Some(JsonValue::Obj(map));
             }
             loop {
                 skip_ws(bytes, pos);
@@ -1101,7 +1131,7 @@ fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal>
                     b',' => *pos += 1,
                     b'}' => {
                         *pos += 1;
-                        return Some(JsonVal::Obj(map));
+                        return Some(JsonValue::Obj(map));
                     }
                     _ => return None,
                 }
@@ -1113,7 +1143,7 @@ fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal>
             let mut list = Vec::new();
             if *bytes.get(*pos)? == b']' {
                 *pos += 1;
-                return Some(JsonVal::Arr(list));
+                return Some(JsonValue::Arr(list));
             }
             loop {
                 let val = parse_json_value(src, pos, depth + 1)?;
@@ -1123,24 +1153,24 @@ fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal>
                     b',' => *pos += 1,
                     b']' => {
                         *pos += 1;
-                        return Some(JsonVal::Arr(list));
+                        return Some(JsonValue::Arr(list));
                     }
                     _ => return None,
                 }
             }
         }
-        b'"' => parse_json_string(src, pos).map(JsonVal::Str),
+        b'"' => parse_json_string(src, pos).map(JsonValue::Str),
         b't' if bytes.get(*pos..*pos + 4) == Some(b"true") => {
             *pos += 4;
-            Some(JsonVal::Bool(true))
+            Some(JsonValue::Bool(true))
         }
         b'f' if bytes.get(*pos..*pos + 5) == Some(b"false") => {
             *pos += 5;
-            Some(JsonVal::Bool(false))
+            Some(JsonValue::Bool(false))
         }
         b'n' if bytes.get(*pos..*pos + 4) == Some(b"null") => {
             *pos += 4;
-            Some(JsonVal::Null)
+            Some(JsonValue::Null)
         }
         b'-' | b'0'..=b'9' => {
             let start = *pos;
@@ -1154,7 +1184,7 @@ fn parse_json_value(src: &str, pos: &mut usize, depth: usize) -> Option<JsonVal>
             }
             let s = src.get(start..*pos)?;
             let n: f64 = s.parse().ok()?;
-            n.is_finite().then_some(JsonVal::Num(n))
+            n.is_finite().then_some(JsonValue::Num(n))
         }
         _ => None,
     }

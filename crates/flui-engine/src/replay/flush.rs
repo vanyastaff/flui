@@ -20,6 +20,16 @@ use crate::{
     resources::GpuResources,
 };
 
+/// Target views, sampling, blend mode, and scissor for a texture-batch flush.
+#[derive(Clone, Copy)]
+pub(crate) struct TextureBatchDraw<'a> {
+    pub mode: flui_painting::paint::BlendMode,
+    pub view: &'a wgpu::TextureView,
+    pub texture_view: &'a wgpu::TextureView,
+    pub sampling: wgpu::FilterMode,
+    pub scissor: ScissorRect,
+}
+
 struct PreparedTess {
     vertex_buffer: wgpu::Buffer,
     index_buffer: wgpu::Buffer,
@@ -513,22 +523,13 @@ impl GpuReplay {
     }
 
     /// Flush filtered texture-cache image draws recorded in the segment.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "disjoint borrows of segment, clip binding, device, queue, pipelines, resources and encoder"
-    )]
     pub(super) fn flush_segment_cached_images(
         &mut self,
         segment: &DrawSegment,
         range: std::ops::Range<usize>,
         clip_table_binding: &wgpu::BindGroup,
-        viewport_size: (u32, u32),
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
         view: &wgpu::TextureView,
+        ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let pending_images = &segment.cached_images[range];
 
@@ -557,22 +558,21 @@ impl GpuReplay {
             {
                 if let Some(texture_view) = active_texture_view.as_ref() {
                     self.flush_cached_texture_batch(
-                        active_mode,
+                        TextureBatchDraw {
+                            mode: active_mode,
+                            view,
+                            texture_view,
+                            sampling: wgpu::FilterMode::Linear,
+                            scissor: active_scissor,
+                        },
                         active_filter,
                         clip_table_binding,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        viewport_size,
-                        encoder,
-                        view,
-                        texture_view,
-                        active_scissor,
+                        ctx,
                     )?;
                 }
                 active_texture_id = Some(texture_id.clone());
-                active_texture_view = resources
+                active_texture_view = ctx
+                    .resources
                     .texture_cache_mut()
                     .get(texture_id)
                     .map(|cached| cached.view.clone());
@@ -585,36 +585,32 @@ impl GpuReplay {
                 && self.texture_batch.add(*instance)
             {
                 self.flush_cached_texture_batch(
-                    active_mode,
+                    TextureBatchDraw {
+                        mode: active_mode,
+                        view,
+                        texture_view,
+                        sampling: wgpu::FilterMode::Linear,
+                        scissor: active_scissor,
+                    },
                     active_filter,
                     clip_table_binding,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    viewport_size,
-                    encoder,
-                    view,
-                    texture_view,
-                    active_scissor,
+                    ctx,
                 )?;
             }
         }
 
         if let Some(texture_view) = active_texture_view.as_ref() {
             self.flush_cached_texture_batch(
-                active_mode,
+                TextureBatchDraw {
+                    mode: active_mode,
+                    view,
+                    texture_view,
+                    sampling: wgpu::FilterMode::Linear,
+                    scissor: active_scissor,
+                },
                 active_filter,
                 clip_table_binding,
-                device,
-                queue,
-                pipelines,
-                resources,
-                viewport_size,
-                encoder,
-                view,
-                texture_view,
-                active_scissor,
+                ctx,
             )?;
         }
         Ok(())
@@ -979,80 +975,50 @@ impl GpuReplay {
         scissor: ScissorRect,
     ) {
         self.flush_texture_batch_with_filter_binding(
-            mode,
+            TextureBatchDraw {
+                mode,
+                view,
+                texture_view,
+                sampling,
+                scissor,
+            },
             None,
             None,
-            device,
-            queue,
-            pipelines,
-            resources,
-            viewport_size,
-            encoder,
-            view,
-            texture_view,
-            sampling,
-            scissor,
+            &mut crate::replay::ReplayContext {
+                viewport_size,
+                surface_format: pipelines.surface_format(),
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
         );
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors flush_texture_batch_premultiplied_with_mode plus an explicit clip-table binding"
-    )]
     pub(crate) fn flush_texture_batch_premultiplied_with_mode_and_clip(
         &mut self,
-        mode: flui_painting::paint::BlendMode,
+        draw: TextureBatchDraw<'_>,
         clip_table_binding: Option<&wgpu::BindGroup>,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        viewport_size: (u32, u32),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
-        texture_view: &wgpu::TextureView,
-        sampling: wgpu::FilterMode,
-        scissor: ScissorRect,
+        ctx: &mut crate::replay::ReplayContext<'_>,
     ) {
-        self.flush_texture_batch_with_filter_binding(
-            mode,
-            None,
-            clip_table_binding,
-            device,
-            queue,
-            pipelines,
-            resources,
-            viewport_size,
-            encoder,
-            view,
-            texture_view,
-            sampling,
-            scissor,
-        );
+        self.flush_texture_batch_with_filter_binding(draw, None, clip_table_binding, ctx);
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "disjoint borrows of filter, clip binding, device, queue, pipelines, resources and encoder"
-    )]
     fn flush_cached_texture_batch(
         &mut self,
-        mode: flui_painting::paint::BlendMode,
+        draw: TextureBatchDraw<'_>,
         filter: Option<crate::filters::image_source::ImageSourceFilter>,
         clip_table_binding: &wgpu::BindGroup,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        viewport_size: (u32, u32),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
-        texture_view: &wgpu::TextureView,
-        scissor: ScissorRect,
+        ctx: &mut crate::replay::ReplayContext<'_>,
     ) -> crate::error::Result<()> {
         let binding = match filter
             .map(|filter| {
-                filter.prepare_bind_group(device, &pipelines.image_filter_layout, resources)
+                filter.prepare_bind_group(
+                    ctx.device,
+                    &ctx.pipelines.image_filter_layout,
+                    ctx.resources,
+                )
             })
             .transpose()
         {
@@ -1063,43 +1029,40 @@ impl GpuReplay {
             }
         };
         self.flush_texture_batch_with_filter_binding(
-            mode,
+            draw,
             binding.as_ref(),
             Some(clip_table_binding),
-            device,
-            queue,
-            pipelines,
-            resources,
-            viewport_size,
-            encoder,
-            view,
-            texture_view,
-            wgpu::FilterMode::Linear,
-            scissor,
+            ctx,
         );
         Ok(())
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "disjoint borrows of filter, clip binding, device, queue, pipelines, resources and encoder"
-    )]
     fn flush_texture_batch_with_filter_binding(
         &mut self,
-        mode: flui_painting::paint::BlendMode,
+        draw: TextureBatchDraw<'_>,
         filter_binding: Option<&wgpu::BindGroup>,
         clip_table_binding: Option<&wgpu::BindGroup>,
-        device: &Arc<wgpu::Device>,
-        _queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        viewport_size: (u32, u32),
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        view: &wgpu::TextureView,
-        texture_view: &wgpu::TextureView,
-        sampling: wgpu::FilterMode,
-        scissor: ScissorRect,
+        ctx: &mut crate::replay::ReplayContext<'_>,
     ) {
+        let TextureBatchDraw {
+            mode,
+            view,
+            texture_view,
+            sampling,
+            scissor,
+        } = draw;
+        let viewport_size = ctx.viewport_size;
+        let crate::replay::ReplayContext {
+            device,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx;
+        let device = *device;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
         if self.texture_batch.is_empty() {
             return;
         }

@@ -1,47 +1,73 @@
-//! Deterministic RGBA8 golden-image comparison and pixel-diff generation for
-//! 2D, 3D PBR, and 2D-in-3D regression suites.
+//! Deterministic RGBA8 pixel comparison for GPU readback tests.
 
-/// Pixel-by-pixel comparison report between an actual GPU readback and a
-/// reference golden buffer.
+/// Pixel-by-pixel comparison summary between an actual GPU readback and an
+/// expected RGBA8 reference buffer.
 #[derive(Clone, Debug, PartialEq)]
-pub struct GoldenDiff {
-    /// Image width in pixels.
-    pub width: u32,
-    /// Image height in pixels.
-    pub height: u32,
-    /// Maximum absolute channel difference (`max(|a - e|)`) across all pixels.
-    pub max_channel_diff: u8,
-    /// Count of pixels where any channel differed by more than `channel_tolerance`.
-    pub mismatched_pixels: usize,
-    /// Fraction (`0.0..=1.0`) of mismatched pixels.
-    pub mismatch_ratio: f64,
-    /// Visual diff RGBA8 image (`[255, 0, 128, 255]` on mismatched pixels, dimmed
-    /// grayscale of `expected` elsewhere).
-    pub diff_rgba8: Vec<u8>,
+pub(crate) struct PixelDiff {
+    width: u32,
+    height: u32,
+    max_channel_diff: u8,
+    mismatched_pixels: usize,
+    mismatch_ratio: f64,
+    diff_rgba8: Vec<u8>,
 }
 
-impl GoldenDiff {
+impl PixelDiff {
+    /// Image width in pixels.
+    #[must_use]
+    pub(crate) const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Image height in pixels.
+    #[must_use]
+    pub(crate) const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Maximum absolute channel difference (`max(|a - e|)`) across all pixels.
+    #[must_use]
+    pub(crate) const fn max_channel_diff(&self) -> u8 {
+        self.max_channel_diff
+    }
+
+    /// Count of pixels where any channel differed by more than `channel_tolerance`.
+    #[must_use]
+    pub(crate) const fn mismatched_pixels(&self) -> usize {
+        self.mismatched_pixels
+    }
+
+    /// Fraction (`0.0..=1.0`) of mismatched pixels.
+    #[must_use]
+    pub(crate) const fn mismatch_ratio(&self) -> f64 {
+        self.mismatch_ratio
+    }
+
+    /// Visual diff RGBA8 buffer (`[255, 0, 128, 255]` on mismatched pixels,
+    /// dimmed luma of `expected` elsewhere).
+    #[must_use]
+    pub(crate) fn diff_rgba8(&self) -> &[u8] {
+        &self.diff_rgba8
+    }
+
     /// Whether the number of pixels exceeding `channel_tolerance` is at most
     /// `max_mismatched_pixels`.
     #[must_use]
-    pub const fn is_within(&self, max_mismatched_pixels: usize) -> bool {
+    pub(crate) const fn is_within(&self, max_mismatched_pixels: usize) -> bool {
         self.mismatched_pixels <= max_mismatched_pixels
     }
 }
 
 /// Compares `actual` and `expected` tightly-packed `RGBA8` buffers (`width * height * 4`
 /// bytes) under per-channel tolerance `channel_tolerance`.
-///
-/// # Panics
-/// Panics if either slice length differs from `width * height * 4`.
 #[must_use]
-pub fn compare_rgba8_golden(
+pub(crate) fn compare_rgba8(
     actual: &[u8],
     expected: &[u8],
     width: u32,
     height: u32,
     channel_tolerance: u8,
-) -> GoldenDiff {
+) -> PixelDiff {
     let pixel_count = (width as usize)
         .checked_mul(height as usize)
         .expect("RGBA8 buffer dimensions overflow usize");
@@ -90,7 +116,7 @@ pub fn compare_rgba8_golden(
         (mismatched_pixels as f64) / (pixel_count as f64)
     };
 
-    GoldenDiff {
+    PixelDiff {
         width,
         height,
         max_channel_diff,

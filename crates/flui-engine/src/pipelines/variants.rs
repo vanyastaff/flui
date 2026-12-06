@@ -12,32 +12,13 @@
 //! `wgpu::PipelineCache` is the driver's compiled-pipeline cache that
 //! `pipelines/store.rs` keeps between runs.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::cell::Cell;
 
 use rustc_hash::FxHashMap;
 
 use flui_painting::paint::CoverageClass;
 use flui_painting::{paint::BlendMode, paint::Paint};
 use wgpu::RenderPipeline;
-
-/// Every fixed-function Porter-Duff [`BlendMode`] pre-warmed at pipeline set
-/// construction so no frame compiles a blend variant at runtime.
-pub(crate) const FIXED_FUNCTION_BLEND_MODES: [BlendMode; 14] = [
-    BlendMode::Clear,
-    BlendMode::Src,
-    BlendMode::Dst,
-    BlendMode::SrcOver,
-    BlendMode::DstOver,
-    BlendMode::SrcIn,
-    BlendMode::DstIn,
-    BlendMode::SrcOut,
-    BlendMode::DstOut,
-    BlendMode::SrcATop,
-    BlendMode::DstATop,
-    BlendMode::Xor,
-    BlendMode::Plus,
-    BlendMode::Modulate,
-];
 
 /// Pipeline key identifying a specific pipeline variant
 ///
@@ -508,7 +489,7 @@ pub(crate) struct PipelineVariants {
     driver_cache: Option<wgpu::PipelineCache>,
 
     /// Count of fallback pipelines compiled after [`Self::new`] completed.
-    mid_frame_builds: AtomicU32,
+    mid_frame_builds: Cell<u32>,
 }
 
 impl PipelineVariants {
@@ -585,22 +566,17 @@ impl PipelineVariants {
             viewport_bind_group_layout,
             clip_bind_group_layout,
             driver_cache: gpu.owned_cache(),
-            mid_frame_builds: AtomicU32::new(0),
+            mid_frame_builds: Cell::new(0),
         };
 
-        // Pre-warm every 1x tessellated shape variant so frames never compile shaders.
+        // Pre-warm opaque and SrcOver 1x tessellated shape variants from the
+        // pre-compiled ShaderModules; rarer Porter-Duff modes specialize on first use.
         let opaque_key = PipelineKey::opaque();
         let opaque_pipeline = variants.create_pipeline(device, opaque_key);
         variants.cache.insert(opaque_key, opaque_pipeline);
-        for mode in FIXED_FUNCTION_BLEND_MODES {
-            let key = PipelineKey::with_blend(mode);
-            let pipeline = variants.create_pipeline(device, key);
-            variants.cache.insert(key, pipeline);
-        }
-        if can_isolate {
-            let iso = variants.create_pipeline_inner(device, opaque_key, true);
-            variants.isolation_cache.insert(1, iso);
-        }
+        let src_over_key = PipelineKey::with_blend(BlendMode::SrcOver);
+        let src_over_pipeline = variants.create_pipeline(device, src_over_key);
+        variants.cache.insert(src_over_key, src_over_pipeline);
 
         variants
     }
@@ -633,14 +609,15 @@ impl PipelineVariants {
         if !self.cache.contains_key(&key) {
             let pipeline = self.create_pipeline(device, key);
             self.cache.insert(key, pipeline);
-            self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
         }
         // Safety: just inserted above on miss path.
         &self.cache[&key]
     }
 
     pub(crate) fn take_mid_frame_builds(&self) -> u32 {
-        self.mid_frame_builds.swap(0, Ordering::Relaxed)
+        self.mid_frame_builds.replace(0)
     }
 
     pub(crate) fn isolation_bind_group_layout(&self) -> &wgpu::BindGroupLayout {
@@ -658,7 +635,8 @@ impl PipelineVariants {
         if !self.isolation_cache.contains_key(&key.msaa_samples()) {
             let pipeline = self.create_pipeline_inner(device, key, true);
             self.isolation_cache.insert(key.msaa_samples(), pipeline);
-            self.mid_frame_builds.fetch_add(1, Ordering::Relaxed);
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
         }
     }
 

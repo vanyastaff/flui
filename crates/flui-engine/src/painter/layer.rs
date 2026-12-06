@@ -293,11 +293,28 @@ impl FramePainter {
                 matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
                     || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
             });
+            let has_periodic_blur = passes.iter().any(|pass| {
+                matches!(
+                    pass,
+                    ImageFilterPass::Blur { tile_mode, .. }
+                        if matches!(
+                            *tile_mode,
+                            flui_painting::paint::TileMode::Repeat
+                                | flui_painting::paint::TileMode::Mirror
+                        )
+                )
+            });
             let input_support = if creates_alpha {
                 required
             } else {
                 source.map_or(required, |bounds| {
-                    bounds.intersect(&required).unwrap_or(Rect::ZERO)
+                    if has_periodic_blur {
+                        // Periodic tile modes wrap over the full content box, so
+                        // clipping `source` to `required` would alter the tile period.
+                        bounds
+                    } else {
+                        bounds.intersect(&required).unwrap_or(Rect::ZERO)
+                    }
                 })
             };
             if input_support.is_empty() && !creates_alpha {

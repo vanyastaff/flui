@@ -429,7 +429,7 @@ impl FramePainter {
                 .evict_over_budget(crate::resources::buffer_pool::DEFAULT_BUDGET_BYTES / 2);
         } else {
             self.resources.buffer_pool_mut().evict_over_budget(0);
-            self.pipelines.reclaim_custom_shaders();
+            self.pipelines.reclaim_fragment_programs();
             self.glyph_atlas.reset();
             self.state.clear_clip_pool();
             self.batcher.pool.clear();
@@ -879,8 +879,8 @@ impl FramePainter {
         height: u32,
         background: flui_painting::styling::Color,
         custom_shader: Option<&flui_painting::paint::FragmentShader>,
-    ) -> crate::scene3d::RecordedSubSurface {
-        struct SubSurfaceRestore<'a> {
+    ) -> crate::scene3d::IsolatedSurface {
+        struct IsolatedSurfaceGuard<'a> {
             painter: &'a mut FramePainter,
             saved_segment: Option<Box<DrawSegment>>,
             saved_order: Vec<DrawItem>,
@@ -890,7 +890,7 @@ impl FramePainter {
             saved_suppressed: usize,
             saved_capturing: bool,
         }
-        impl Drop for SubSurfaceRestore<'_> {
+        impl Drop for IsolatedSurfaceGuard<'_> {
             fn drop(&mut self) {
                 if let Some(seg) = self.saved_segment.take() {
                     self.painter.current_segment = seg;
@@ -914,7 +914,7 @@ impl FramePainter {
         let saved_suppressed = std::mem::replace(&mut self.suppressed_layer_depth, 0);
         let saved_capturing = std::mem::replace(&mut self.capturing, false);
 
-        let mut guard = SubSurfaceRestore {
+        let mut guard = IsolatedSurfaceGuard {
             painter: self,
             saved_segment: Some(saved_segment),
             saved_order,
@@ -949,13 +949,13 @@ impl FramePainter {
         let parent_seg = guard
             .saved_segment
             .take()
-            .expect("BUG: SubSurfaceRestore owns parent segment");
+            .expect("BUG: IsolatedSurfaceGuard owns parent segment");
         let parent_order = std::mem::take(&mut guard.saved_order);
         let finished_sub_seg = std::mem::replace(&mut guard.painter.current_segment, parent_seg);
         let items = std::mem::replace(&mut guard.painter.draw_order, parent_order);
         drop(guard);
 
-        crate::scene3d::RecordedSubSurface {
+        crate::scene3d::IsolatedSurface {
             items,
             final_segment: finished_sub_seg.seal_boxed(),
             width,
@@ -1137,13 +1137,17 @@ impl FramePainter {
         // Copy the cache clone if needed without borrowing `self.pipelines` twice.
         let cache = gpu.owned_cache();
         let gpu = crate::pipelines::PipelineDevice::new(&self.device, cache.as_ref());
-        let Some(custom) = self.pipelines.current_mut().custom_shaders.as_mut() else {
+        let Some(frag_pipes) = self
+            .pipelines
+            .current_mut()
+            .ensure_fragment_programs(&self.device)
+        else {
             return Err(crate::error::Error::InvalidFragmentShader {
                 label: program.label().to_owned(),
-                reason: "custom shader pipelines unavailable for target format".to_owned(),
+                reason: "fragment program pipelines unavailable for target format".to_owned(),
             });
         };
-        custom.ensure_custom_fragment(
+        frag_pipes.ensure_fragment_program(
             gpu,
             program,
             flui_painting::paint::BlendMode::SrcOver,
@@ -1200,7 +1204,7 @@ impl FramePainter {
                 | DrawItem::AdvancedShape(_)
                 | DrawItem::SsaaPath(_)
                 | DrawItem::Filter(_)
-                | DrawItem::CustomShader(_)
+                | DrawItem::ShaderFill(_)
                 | DrawItem::Spatial(_) => out.extend_from_slice(b"<item>"),
             }
         }
@@ -1255,7 +1259,10 @@ impl FramePainter {
                 }
             };
         match self.domain.submit(prepared) {
-            Ok(idx) => Ok(idx),
+            Ok(idx) => {
+                self.resources.pass_profiler_mut().submitted();
+                Ok(idx)
+            }
             Err(err) => {
                 self.resources.pass_profiler_mut().abort_frame();
                 Err(err.into())

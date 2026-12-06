@@ -354,8 +354,29 @@ impl ImageFilterPass {
         };
         match self {
             Self::Blur {
-                sigma_x, sigma_y, ..
-            } => Ok((validate(*sigma_x, true)?, validate(*sigma_y, true)?)),
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
+                let _ = validate(*sigma_x, true)?;
+                let _ = validate(*sigma_y, true)?;
+                let (rx, ry) = flui_painting::paint::ImageFilter::blur_renderer_reach(
+                    f64::from(*sigma_x),
+                    f64::from(*sigma_y),
+                    *tile_mode,
+                );
+                if rx >= f64::from(i32::MAX) || ry >= f64::from(i32::MAX) {
+                    return Err(GeometryError::Unrepresentable {
+                        context: "image filter sampling extent",
+                    });
+                }
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "validated non-negative finite reach below i32::MAX"
+                )]
+                Ok((rx as u32, ry as u32))
+            }
             Self::Morph { radius, .. } => {
                 let radius = validate(*radius, false)?;
                 Ok((radius, radius))

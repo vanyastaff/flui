@@ -9,7 +9,7 @@ use std::{
 use super::{
     Point, Vec2,
     axis::Axis,
-    traits::{Along, FloatUnit, Half, IsZero, NumericUnit, Unit},
+    traits::{Along, CoordinateSpace, FloatUnit, Half, IsZero, NumericUnit},
 };
 
 /// A 2D size with width and height.
@@ -31,7 +31,7 @@ use super::{
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(C)]
-pub struct Size<T: Unit = f64> {
+pub struct Size<T: CoordinateSpace = f64> {
     /// Width dimension.
     pub width: T,
     /// Height dimension.
@@ -61,7 +61,7 @@ impl Size<f64> {
 // Basic Constructors (generic)
 // ============================================================================
 
-impl<T: Unit> Size<T> {
+impl<T: CoordinateSpace> Size<T> {
     /// Creates a size with the given width and height.
     #[inline]
     #[must_use]
@@ -84,7 +84,7 @@ impl<T: Unit> Size<T> {
 // Size-specific operations (generic with NumericUnit)
 // ============================================================================
 
-impl<T: Unit> Size<T> {
+impl<T: CoordinateSpace> Size<T> {
     /// Creates a square size with the given side length.
     ///
     /// # Examples
@@ -268,7 +268,7 @@ where
 // Conversions (generic)
 // ============================================================================
 
-impl<T: Unit> Size<T> {
+impl<T: CoordinateSpace> Size<T> {
     /// Casts this size to a different unit type.
     ///
     /// # Examples
@@ -282,7 +282,7 @@ impl<T: Unit> Size<T> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn cast<U: Unit>(self) -> Size<U>
+    pub fn cast<U: CoordinateSpace>(self) -> Size<U>
     where
         T: Into<U>,
     {
@@ -335,7 +335,7 @@ where
 }
 
 // From Point<T> for Size<T>
-impl<T: Unit> From<Point<T>> for Size<T> {
+impl<T: CoordinateSpace> From<Point<T>> for Size<T> {
     #[inline]
     fn from(p: Point<T>) -> Self {
         Size {
@@ -346,7 +346,7 @@ impl<T: Unit> From<Point<T>> for Size<T> {
 }
 
 // From Vec2<T> for Size<T>
-impl<T: Unit> From<Vec2<T>> for Size<T> {
+impl<T: CoordinateSpace> From<Vec2<T>> for Size<T> {
     #[inline]
     fn from(v: Vec2<T>) -> Self {
         Size {
@@ -360,7 +360,7 @@ impl<T: Unit> From<Vec2<T>> for Size<T> {
 // Additional accessors (generic)
 // ============================================================================
 
-impl<T: Unit> Size<T> {
+impl<T: CoordinateSpace> Size<T> {
     /// Returns a size with a new width value.
     #[inline]
     #[must_use]
@@ -598,13 +598,13 @@ impl Size<f64> {
 // Generic map function
 // ============================================================================
 
-impl<T: Unit> Size<T> {
+impl<T: CoordinateSpace> Size<T> {
     /// Maps a function over both dimensions.
     #[inline]
     #[must_use]
     pub fn map<U>(self, f: impl Fn(T) -> U) -> Size<U>
     where
-        U: Unit,
+        U: CoordinateSpace,
     {
         Size {
             width: f(self.width),
@@ -660,7 +660,7 @@ impl<T: NumericUnit> SubAssign for Size<T> {
 // Generic Mul/Div for any Rhs that T supports
 impl<T, Rhs> Mul<Rhs> for Size<T>
 where
-    T: Unit + Mul<Rhs, Output = T>,
+    T: CoordinateSpace + Mul<Rhs, Output = T>,
     Rhs: Copy,
 {
     type Output = Self;
@@ -676,7 +676,7 @@ where
 
 impl<T, Rhs> Div<Rhs> for Size<T>
 where
-    T: Unit + Div<Rhs, Output = T>,
+    T: CoordinateSpace + Div<Rhs, Output = T>,
     Rhs: Copy,
 {
     type Output = Self;
@@ -692,7 +692,7 @@ where
 
 impl<T, Rhs> MulAssign<Rhs> for Size<T>
 where
-    T: Unit + MulAssign<Rhs>,
+    T: CoordinateSpace + MulAssign<Rhs>,
     Rhs: Copy,
 {
     #[inline]
@@ -704,7 +704,7 @@ where
 
 impl<T, Rhs> DivAssign<Rhs> for Size<T>
 where
-    T: Unit + DivAssign<Rhs>,
+    T: CoordinateSpace + DivAssign<Rhs>,
     Rhs: Copy,
 {
     #[inline]
@@ -764,7 +764,7 @@ impl From<Size<f64>> for [f64; 2] {
 // ============================================================================
 
 /// `360x48`, each side in its own `Display` (Rust's shortest round-trip form for a float).
-impl<T: Unit + Display> Display for Size<T> {
+impl<T: CoordinateSpace + Display> Display for Size<T> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}x{}", self.width, self.height)
@@ -775,7 +775,7 @@ impl<T: Unit + Display> Display for Size<T> {
 // Default (generic)
 // ============================================================================
 
-impl<T: Unit> Default for Size<T> {
+impl<T: CoordinateSpace> Default for Size<T> {
     #[inline]
     fn default() -> Self {
         Self {
@@ -800,7 +800,7 @@ pub const fn size(width: f64, height: f64) -> Size<f64> {
 // Along trait - Axis-based access (generic)
 // ============================================================================
 
-impl<T: Unit> Along for Size<T> {
+impl<T: CoordinateSpace> Along for Size<T> {
     type Unit = T;
 
     #[inline]
@@ -824,7 +824,7 @@ impl<T: Unit> Along for Size<T> {
 // Half trait - Compute half value
 // ============================================================================
 
-impl<T: Unit> super::traits::Half for Size<T>
+impl<T: CoordinateSpace> super::traits::Half for Size<T>
 where
     T: super::traits::Half,
 {
@@ -841,7 +841,7 @@ where
 // IsZero trait - Zero check
 // ============================================================================
 
-impl<T: Unit> super::traits::IsZero for Size<T>
+impl<T: CoordinateSpace> super::traits::IsZero for Size<T>
 where
     T: super::traits::IsZero,
 {
@@ -855,7 +855,7 @@ where
 // Double trait - Double the value
 // ============================================================================
 
-impl<T: Unit> super::traits::Double for Size<T>
+impl<T: CoordinateSpace> super::traits::Double for Size<T>
 where
     T: super::traits::Double,
 {
@@ -872,7 +872,7 @@ where
 // ApproxEq trait - Approximate equality
 // ============================================================================
 
-impl<T: Unit> super::traits::ApproxEq for Size<T>
+impl<T: CoordinateSpace> super::traits::ApproxEq for Size<T>
 where
     T: super::traits::ApproxEq,
 {

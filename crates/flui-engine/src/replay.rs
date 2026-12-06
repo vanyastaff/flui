@@ -44,6 +44,18 @@ use crate::{
     resources::glyph_atlas::TextAtlas,
 };
 
+/// Disjoint per-frame GPU borrows passed through 2D and 3D replay stages
+/// without heap allocation.
+pub(crate) struct ReplayContext<'a> {
+    pub viewport_size: (u32, u32),
+    pub surface_format: wgpu::TextureFormat,
+    pub device: &'a Arc<wgpu::Device>,
+    pub queue: &'a Arc<wgpu::Queue>,
+    pub pipelines: &'a mut PipelineSet,
+    pub resources: &'a mut GpuResources,
+    pub encoder: &'a mut crate::frame::encoder::FrameEncoder,
+}
+
 struct CapturedExternalBinding {
     // Strong identity prevents allocation-pointer ABA while the cache lives.
     _lease: crate::resources::external_textures::ExternalAllocationLease,
@@ -658,10 +670,9 @@ impl GpuReplay {
                 // replay time, never held in the IR. Both drop at arm end, returning
                 // to the pool. A growing pass holds source/H/V concurrently;
                 // chain length does not increase that per-operation peak.
-                DrawItem::CustomShader(op) => {
+                DrawItem::ShaderFill(op) => {
                     let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                    self.replay_custom_shader(
-                        &op,
+                    let mut ctx = ReplayContext {
                         viewport_size,
                         surface_format,
                         device,
@@ -669,13 +680,12 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         encoder,
-                        target,
-                    )?;
+                    };
+                    self.replay_shader_fill(&op, &mut ctx, target)?;
                 }
                 DrawItem::Spatial(mut op) => {
                     let _ = std::mem::replace(&mut initial_load, wgpu::LoadOp::Load);
-                    self.replay_spatial(
-                        &mut op,
+                    let mut ctx = ReplayContext {
                         viewport_size,
                         surface_format,
                         device,
@@ -683,8 +693,8 @@ impl GpuReplay {
                         pipelines,
                         resources,
                         encoder,
-                        target,
-                    )?;
+                    };
+                    self.replay_spatial(&mut op, &mut ctx, target)?;
                 }
                 DrawItem::Filter(mut op) => {
                     // 1. Render the isolated input segment to a grown-bounds offscreen,
@@ -792,22 +802,27 @@ impl GpuReplay {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "GPU replay passes device, queue, pipelines, resources, encoder, and target as disjoint borrows"
-    )]
-    pub(crate) fn replay_custom_shader(
+    pub(crate) fn replay_shader_fill(
         &mut self,
-        op: &crate::record::command_ir::CustomShaderOp,
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &std::sync::Arc<wgpu::Device>,
-        queue: &std::sync::Arc<wgpu::Queue>,
-        pipelines: &mut crate::pipelines::set::PipelineSet,
-        resources: &mut crate::resources::GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
+        op: &crate::record::command_ir::ShaderFillOp,
+        ctx: &mut ReplayContext<'_>,
         target: crate::frame::RenderTarget<'_>,
     ) -> crate::error::Result<()> {
+        let viewport_size = ctx.viewport_size;
+        let surface_format = ctx.surface_format;
+        let ReplayContext {
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx;
+        let device = *device;
+        let queue = *queue;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
         use bytemuck::cast_slice;
         use flui_foundation::geometry::Rect;
         use flui_painting::paint::{BlendMode, FilterQuality, TileMode};
@@ -821,9 +836,9 @@ impl GpuReplay {
                 .acquire_vertex_and_index_buffers_with_belt(
                     device,
                     encoder.untallied(),
-                    "FLUI CustomShader Mesh VB",
+                    "FLUI ShaderFill Mesh VB",
                     cast_slice(positions),
-                    "FLUI CustomShader Mesh IB",
+                    "FLUI ShaderFill Mesh IB",
                     cast_slice(indices),
                 );
             Some((vb.clone(), ib.clone(), indices.len() as u32))
@@ -842,7 +857,7 @@ impl GpuReplay {
         };
 
         let prepared_image = match &op.payload {
-            crate::record::command_ir::CustomShaderPayload::Image(img_shader) => {
+            crate::record::command_ir::ShaderFillPayload::Image(img_shader) => {
                 let Some(image) = &img_shader.image else {
                     return Ok(());
                 };
@@ -875,7 +890,7 @@ impl GpuReplay {
                     img_shader,
                 ))
             }
-            crate::record::command_ir::CustomShaderPayload::Fragment(_) => None,
+            crate::record::command_ir::ShaderFillPayload::Fragment(_) => None,
         };
 
         let draw_mode = if needs_isolated_composite {
@@ -887,7 +902,7 @@ impl GpuReplay {
         let (offscreen, prev_origin, prev_uniform_size, pass_vp, pass_scissor) =
             if needs_isolated_composite {
                 let Some(dev_bounds) =
-                    custom_shader_device_bounds(op, viewport_size, self.attachment_origin)
+                    shader_fill_device_bounds(op, viewport_size, self.attachment_origin)
                 else {
                     return Ok(());
                 };
@@ -947,11 +962,13 @@ impl GpuReplay {
             };
 
         let draw_result = (|| -> crate::error::Result<()> {
-            let gpu_dev = crate::pipelines::PipelineDevice::new(device, None);
-            let Some(custom_pipes) = pipelines.custom_shaders.as_mut() else {
+            let gpu_dev = pipelines.pipeline_device(device);
+            let cache = gpu_dev.owned_cache();
+            let gpu_dev = crate::pipelines::PipelineDevice::new(device, cache.as_ref());
+            let Some(frag_pipes) = pipelines.ensure_fragment_programs(device) else {
                 return Err(crate::error::Error::InvalidFragmentShader {
-                    label: "custom_shader".to_owned(),
-                    reason: "custom shader pipelines unavailable for target format".to_owned(),
+                    label: "fragment_program".to_owned(),
+                    reason: "fragment program pipelines unavailable for target format".to_owned(),
                 });
             };
 
@@ -973,7 +990,7 @@ impl GpuReplay {
                     | (u32::from(is_standalone) << 1)
                     | (u32::from(is_mesh) << 2);
                 let (inv_row0, inv_row1) = invert_3x3_affine(img_shader.transform);
-                let u = crate::pipelines::custom_shader::ImageShaderUniforms {
+                let u = crate::pipelines::fragment_program::ImageShaderUniforms {
                     bounds: op.bounds,
                     corner_radii: op.corner_radii,
                     transform: op.transform,
@@ -991,13 +1008,13 @@ impl GpuReplay {
                 };
                 let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[u]));
                 let sampler = if use_nearest {
-                    &custom_pipes.nearest_sampler
+                    &frag_pipes.nearest_sampler
                 } else {
-                    &custom_pipes.linear_sampler
+                    &frag_pipes.linear_sampler
                 };
                 let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("FLUI ImageShader BindGroup"),
-                    layout: &custom_pipes.image_shader_layout,
+                    layout: &frag_pipes.image_shader_layout,
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
@@ -1013,8 +1030,7 @@ impl GpuReplay {
                         },
                     ],
                 });
-                let render_pipe =
-                    custom_pipes.get_or_build_image_shader(gpu_dev, draw_mode, is_mesh);
+                let render_pipe = frag_pipes.get_or_build_image_shader(gpu_dev, draw_mode, is_mesh);
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("FLUI ImageShader Pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1055,10 +1071,9 @@ impl GpuReplay {
                 } else {
                     pass.draw(0..6, 0..1);
                 }
-            } else if let crate::record::command_ir::CustomShaderPayload::Fragment(frag) =
-                &op.payload
+            } else if let crate::record::command_ir::ShaderFillPayload::Fragment(frag) = &op.payload
             {
-                let mut host = crate::pipelines::custom_shader::CustomFragmentHostUniforms {
+                let mut host = crate::pipelines::fragment_program::FragmentProgramHostUniforms {
                     bounds: op.bounds,
                     corner_radii: op.corner_radii,
                     transform: op.transform,
@@ -1080,21 +1095,21 @@ impl GpuReplay {
                 }
                 let u_slice = resources.uniform_pool_mut().alloc(cast_slice(&[host]));
                 let bg1 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("FLUI CustomFragment BindGroup"),
-                    layout: &custom_pipes.custom_host_layout,
+                    label: Some("FLUI FragmentProgram BindGroup"),
+                    layout: &frag_pipes.host_layout,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
                         resource: u_slice.as_binding_resource(),
                     }],
                 });
-                let render_pipe = custom_pipes.ensure_custom_fragment(
+                let render_pipe = frag_pipes.ensure_fragment_program(
                     gpu_dev,
                     frag.program(),
                     draw_mode,
                     is_mesh,
                 )?;
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("FLUI CustomFragment Pass"),
+                    label: Some("FLUI FragmentProgram Pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: pass_view,
                         resolve_target: None,
@@ -1157,31 +1172,35 @@ impl GpuReplay {
                 });
             self.composite_group_texture_mapped(
                 pooled,
-                tile_bounds,
-                uv,
-                wgpu::FilterMode::Nearest,
-                1.0,
-                [1.0; 3],
-                op.blend,
-                group_clip.as_ref(),
-                op.attachment_to_root,
-                viewport_size,
-                surface_format,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
+                crate::replay::composite::GroupCompositeSpec {
+                    bounds: tile_bounds,
+                    uv,
+                    foreground_sampling: wgpu::FilterMode::Nearest,
+                    opacity: 1.0,
+                    tint: [1.0; 3],
+                    mode: op.blend,
+                    clip: group_clip.as_ref(),
+                    attachment_to_root: op.attachment_to_root,
+                    scissor: op.scissor,
+                },
+                &mut ReplayContext {
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                },
                 target,
-                op.scissor,
             )?;
         }
         Ok(())
     }
 }
 
-fn custom_shader_device_bounds(
-    op: &crate::record::command_ir::CustomShaderOp,
+fn shader_fill_device_bounds(
+    op: &crate::record::command_ir::ShaderFillOp,
     viewport_size: (u32, u32),
     origin: (i64, i64),
 ) -> Option<flui_foundation::geometry::Rect<f64>> {
@@ -1246,6 +1265,8 @@ fn invert_3x3_affine(matrix: Option<[[f64; 3]; 3]>) -> ([f32; 4], [f32; 4]) {
 pub(crate) mod clip;
 pub(crate) mod clip_mask;
 mod composite;
+pub(crate) use composite::GroupCompositeSpec;
 mod flush;
+pub(crate) use flush::TextureBatchDraw;
 pub(crate) mod portable_coverage;
 pub(crate) mod ssaa;

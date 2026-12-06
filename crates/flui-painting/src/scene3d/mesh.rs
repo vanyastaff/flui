@@ -5,7 +5,7 @@ use std::{num::NonZeroU64, sync::Arc};
 
 use flui_foundation::AtomicIdMint;
 
-use super::bvh::{LocalMeshHit, MeshBvh, Ray3d};
+use super::bvh::{MeshBvh, MeshHit, Ray3d};
 
 static MESH_3D_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
 
@@ -202,7 +202,7 @@ impl Mesh3d {
 
     /// Intersects `local_ray` against this mesh's SAH BVH.
     #[must_use]
-    pub fn raycast(&self, local_ray: Ray3d, cull_backfaces: bool) -> Option<LocalMeshHit> {
+    pub fn raycast(&self, local_ray: Ray3d, cull_backfaces: bool) -> Option<MeshHit> {
         self.bvh
             .intersect(&self.vertices, &self.indices, local_ray, cull_backfaces)
     }
@@ -212,7 +212,7 @@ impl Mesh3d {
         local_ray: Ray3d,
         cull_backfaces: bool,
         winding_sign: f64,
-    ) -> Option<LocalMeshHit> {
+    ) -> Option<MeshHit> {
         self.bvh.intersect_signed(
             &self.vertices,
             &self.indices,

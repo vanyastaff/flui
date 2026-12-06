@@ -309,7 +309,7 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
         StoredPayload::ColorFilter(filter) => color_filter_finite(filter),
         StoredPayload::Spatial(spatial) => match spatial {
             super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
-            super::payload::SpatialPlacement::Spatial2d(group) => group.is_finite(),
+            super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),
         },
     }
 }

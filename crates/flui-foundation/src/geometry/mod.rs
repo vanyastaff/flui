@@ -73,7 +73,8 @@ pub const PRECISION_ERROR_TOLERANCE: f64 = 1e-10;
 pub mod prelude {
     pub use super::axis::Axis;
     pub use super::traits::{
-        Along, DeviceF64, FloatUnit, GeometryOps, Half, IsZero, NumericUnit, Sign, Unit,
+        Along, CoordinateSpace, DeviceCoord, FloatUnit, GeometryOps, Half, IsZero, NumericUnit,
+        Sign,
     };
     pub use super::{
         bounds::Bounds,
@@ -131,8 +132,8 @@ pub use snap::{
     snap_point,
 };
 pub use traits::{
-    Along, ApproxEq, DeviceF64, Double, FloatUnit, GeometryOps, Half, IsZero, NumericUnit, Sign,
-    Unit,
+    Along, ApproxEq, CoordinateSpace, DeviceCoord, Double, FloatUnit, GeometryOps, Half, IsZero,
+    NumericUnit, Sign,
 };
 pub use transform::Transform;
 pub use vector::{Vec2, vec2};

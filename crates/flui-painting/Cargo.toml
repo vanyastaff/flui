@@ -60,6 +60,11 @@ rustc-hash = { workspace = true }
 # The canvas paint pool, inline for the few paints one recording holds.
 smallvec = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native WGSL AST + type validation in `FragmentProgram::try_new`; wasm32 leaves
+# `wgsl-in` off so browser builds delegate WGSL compilation to WebGPU/Tint.
+naga = { workspace = true }
+
 [dev-dependencies]
 # `testing::heap::CountingAllocator`, the global allocator of the test target and the fuzz target.
 flui-foundation = { workspace = true, features = ["testing"] }

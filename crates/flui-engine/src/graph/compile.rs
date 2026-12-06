@@ -3,14 +3,14 @@
 use smallvec::SmallVec;
 
 use super::node::{
-    GraphPassId, GraphPassNode, GraphTextureId, GraphTextureKind, GraphTextureNode, PassKind,
+    PassId, PassKind, PassNode, TextureBacking, TextureHandle, TextureNode, TransientTextureDesc,
 };
 
 /// Graph compilation error when pass dependencies form a cycle or invalid edge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum GraphCompileError {
+pub(crate) enum CompileError {
     /// A virtual texture handle referenced by a pass does not exist in the graph.
-    InvalidTexture(GraphTextureId),
+    InvalidTexture(TextureHandle),
     /// Pass read/write dependencies contain a cycle.
     CycleDetected,
 }
@@ -18,8 +18,8 @@ pub(crate) enum GraphCompileError {
 /// Synthesized attachment operations for a compiled color target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CompiledColorAttachment {
-    pub(crate) target: GraphTextureId,
-    pub(crate) resolve_target: Option<GraphTextureId>,
+    pub(crate) target: TextureHandle,
+    pub(crate) resolve_target: Option<TextureHandle>,
     pub(crate) load: wgpu::LoadOp<wgpu::Color>,
     pub(crate) store: wgpu::StoreOp,
 }
@@ -27,7 +27,7 @@ pub(crate) struct CompiledColorAttachment {
 /// Synthesized attachment operations for a compiled depth target.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct CompiledDepthAttachment {
-    pub(crate) target: GraphTextureId,
+    pub(crate) target: TextureHandle,
     pub(crate) load: wgpu::LoadOp<f32>,
     pub(crate) store: wgpu::StoreOp,
 }
@@ -35,7 +35,7 @@ pub(crate) struct CompiledDepthAttachment {
 /// One scheduled pass in topological execution order after culling and merging.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CompiledPass {
-    pub(crate) id: GraphPassId,
+    pub(crate) id: PassId,
     pub(crate) label: &'static str,
     pub(crate) kind: PassKind,
     pub(crate) color_attachments: SmallVec<[CompiledColorAttachment; 2]>,
@@ -45,7 +45,7 @@ pub(crate) struct CompiledPass {
 /// Inclusive `[first_step, last_step]` execution interval of a transient texture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LivenessInterval {
-    pub(crate) texture: GraphTextureId,
+    pub(crate) texture: TextureHandle,
     pub(crate) first_step: usize,
     pub(crate) last_step: usize,
     /// Physical alias slot assigned by the interval packer (`0..physical_count`).
@@ -57,6 +57,7 @@ pub(crate) struct LivenessInterval {
 #[derive(Default, Debug)]
 pub(crate) struct CompileScratch {
     last_writer: Vec<Option<usize>>,
+    last_readers: Vec<SmallVec<[usize; 4]>>,
     edges: Vec<SmallVec<[usize; 4]>>,
     reverse_edges: Vec<SmallVec<[usize; 4]>>,
     in_degree: Vec<u32>,
@@ -69,16 +70,17 @@ pub(crate) struct CompileScratch {
     first_touch_step: Vec<Option<usize>>,
     queue: Vec<usize>,
     topo_order: Vec<usize>,
+    physical_slots: Vec<(TransientTextureDesc, usize)>,
 }
 
 /// Compiled execution schedule and transient liveness table.
 #[derive(Default, Debug, PartialEq)]
-pub(crate) struct CompiledSchedule {
+pub(crate) struct Schedule {
     pub(crate) passes: Vec<CompiledPass>,
     pub(crate) transients: Vec<LivenessInterval>,
 }
 
-impl CompiledSchedule {
+impl Schedule {
     pub(crate) fn clear(&mut self) {
         self.passes.clear();
         self.transients.clear();
@@ -86,11 +88,11 @@ impl CompiledSchedule {
 }
 
 pub(crate) fn compile_graph(
-    textures: &[GraphTextureNode],
-    passes: &[GraphPassNode],
+    textures: &[TextureNode],
+    passes: &[PassNode],
     scratch: &mut CompileScratch,
-    out: &mut CompiledSchedule,
-) -> Result<(), GraphCompileError> {
+    out: &mut Schedule,
+) -> Result<(), CompileError> {
     out.clear();
     let tex_count = textures.len();
     let pass_count = passes.len();
@@ -98,35 +100,42 @@ pub(crate) fn compile_graph(
         return Ok(());
     }
 
-    // Validate all texture handles upfront.
     for pass in passes {
         for &read_tex in &pass.reads {
             if (read_tex.0 as usize) >= tex_count {
-                return Err(GraphCompileError::InvalidTexture(read_tex));
+                return Err(CompileError::InvalidTexture(read_tex));
             }
         }
         for cw in &pass.color_writes {
             if (cw.target.0 as usize) >= tex_count {
-                return Err(GraphCompileError::InvalidTexture(cw.target));
+                return Err(CompileError::InvalidTexture(cw.target));
             }
             if let Some(resolve) = cw.resolve_target
                 && (resolve.0 as usize) >= tex_count
             {
-                return Err(GraphCompileError::InvalidTexture(resolve));
+                return Err(CompileError::InvalidTexture(resolve));
             }
         }
         if let Some(dw) = pass.depth_write
             && (dw.target.0 as usize) >= tex_count
         {
-            return Err(GraphCompileError::InvalidTexture(dw.target));
+            return Err(CompileError::InvalidTexture(dw.target));
         }
     }
 
     scratch.last_writer.clear();
     scratch.last_writer.resize(tex_count, None);
-    scratch.edges.clear();
+    for list in &mut scratch.last_readers {
+        list.clear();
+    }
+    scratch.last_readers.resize_with(tex_count, SmallVec::new);
+    for list in &mut scratch.edges {
+        list.clear();
+    }
     scratch.edges.resize_with(pass_count, SmallVec::new);
-    scratch.reverse_edges.clear();
+    for list in &mut scratch.reverse_edges {
+        list.clear();
+    }
     scratch.reverse_edges.resize_with(pass_count, SmallVec::new);
     scratch.in_degree.clear();
     scratch.in_degree.resize(pass_count, 0);
@@ -139,8 +148,8 @@ pub(crate) fn compile_graph(
         }
     };
 
-    // Build RAW (write -> read) and WAW (write -> write) dependency edges in
-    // submission order so sequential passes touching the same attachment stay ordered.
+    // Build RAW (write -> read), WAR (read -> write), and WAW (write -> write)
+    // dependency edges in submission order.
     for (pass_idx, pass) in passes.iter().enumerate() {
         for &read_tex in &pass.reads {
             if pass
@@ -149,32 +158,42 @@ pub(crate) fn compile_graph(
                 .any(|cw| cw.target == read_tex || cw.resolve_target == Some(read_tex))
                 || pass.depth_write.is_some_and(|dw| dw.target == read_tex)
             {
-                return Err(GraphCompileError::CycleDetected);
+                return Err(CompileError::CycleDetected);
             }
-            if let Some(writer) = scratch.last_writer[read_tex.0 as usize] {
+            let slot = read_tex.0 as usize;
+            if let Some(writer) = scratch.last_writer[slot] {
                 if writer == pass_idx {
-                    return Err(GraphCompileError::CycleDetected);
+                    return Err(CompileError::CycleDetected);
                 }
                 add_edge(writer, pass_idx, scratch);
             }
+            if !scratch.last_readers[slot].contains(&pass_idx) {
+                scratch.last_readers[slot].push(pass_idx);
+            }
         }
-        for cw in &pass.color_writes {
-            if let Some(prev_writer) = scratch.last_writer[cw.target.0 as usize] {
+
+        let record_write = |slot: usize, pass_idx: usize, scratch: &mut CompileScratch| {
+            if let Some(prev_writer) = scratch.last_writer[slot] {
                 add_edge(prev_writer, pass_idx, scratch);
             }
-            scratch.last_writer[cw.target.0 as usize] = Some(pass_idx);
+            let readers = std::mem::take(&mut scratch.last_readers[slot]);
+            for &reader in &readers {
+                add_edge(reader, pass_idx, scratch);
+            }
+            let mut empty = readers;
+            empty.clear();
+            scratch.last_readers[slot] = empty;
+            scratch.last_writer[slot] = Some(pass_idx);
+        };
+
+        for cw in &pass.color_writes {
+            record_write(cw.target.0 as usize, pass_idx, scratch);
             if let Some(resolve) = cw.resolve_target {
-                if let Some(prev_writer) = scratch.last_writer[resolve.0 as usize] {
-                    add_edge(prev_writer, pass_idx, scratch);
-                }
-                scratch.last_writer[resolve.0 as usize] = Some(pass_idx);
+                record_write(resolve.0 as usize, pass_idx, scratch);
             }
         }
         if let Some(dw) = pass.depth_write {
-            if let Some(prev_writer) = scratch.last_writer[dw.target.0 as usize] {
-                add_edge(prev_writer, pass_idx, scratch);
-            }
-            scratch.last_writer[dw.target.0 as usize] = Some(pass_idx);
+            record_write(dw.target.0 as usize, pass_idx, scratch);
         }
     }
 
@@ -184,7 +203,7 @@ pub(crate) fn compile_graph(
     scratch.queue.clear();
 
     for (tex_idx, tex) in textures.iter().enumerate() {
-        if matches!(tex.kind, GraphTextureKind::Imported { exported: true })
+        if matches!(tex.kind, TextureBacking::Imported { exported: true })
             && let Some(writer) = scratch.last_writer[tex_idx]
             && !scratch.live_pass[writer]
         {
@@ -211,7 +230,6 @@ pub(crate) fn compile_graph(
         }
     }
 
-    // Recompute in-degrees restricted to live passes and run Kahn's topological sort.
     scratch.in_degree.fill(0);
     for from in 0..pass_count {
         if !scratch.live_pass[from] {
@@ -249,11 +267,9 @@ pub(crate) fn compile_graph(
     }
 
     if scratch.topo_order.len() != live_total {
-        return Err(GraphCompileError::CycleDetected);
+        return Err(CompileError::CycleDetected);
     }
 
-    // Fold standalone `ClearOnly` passes into the next compatible render pass on
-    // the same single attachment (provided no intermediate pass reads that target).
     scratch.folded_clear.clear();
     scratch.folded_clear.resize(pass_count, false);
     scratch.pending_clear.clear();
@@ -269,12 +285,10 @@ pub(crate) fn compile_graph(
             && let Some(clear_color) = pass.color_writes[0].clear_color
         {
             let target = pass.color_writes[0].target;
-            // Look ahead in topo_order for the next pass touching `target`.
             let mut can_fold = false;
             for &later_idx in &scratch.topo_order[pos + 1..] {
                 let later = &passes[later_idx];
                 if later.reads.contains(&target) {
-                    // Destination is sampled before any geometry pass can own the clear.
                     break;
                 }
                 if let Some(cw) = later.color_writes.iter().find(|cw| cw.target == target) {
@@ -295,9 +309,6 @@ pub(crate) fn compile_graph(
         }
     }
 
-    // Compute final execution step indices (excluding folded ClearOnly passes)
-    // and track transient first/last touch and last read for `StoreOp::Discard`
-    // and liveness-interval aliasing.
     scratch.first_touch_step.clear();
     scratch.first_touch_step.resize(tex_count, None);
     scratch.last_touch_step.clear();
@@ -311,7 +322,7 @@ pub(crate) fn compile_graph(
             continue;
         }
         let pass = &passes[pass_idx];
-        let mut note_touch = |tex: GraphTextureId| {
+        let mut note_touch = |tex: TextureHandle| {
             let slot = tex.0 as usize;
             if scratch.first_touch_step[slot].is_none() {
                 scratch.first_touch_step[slot] = Some(exec_step);
@@ -334,7 +345,6 @@ pub(crate) fn compile_graph(
         exec_step += 1;
     }
 
-    // Emit compiled passes with synthesized LoadOp and TBDR StoreOp::Discard.
     scratch.has_initialized.clear();
     scratch.has_initialized.resize(tex_count, false);
 
@@ -351,7 +361,7 @@ pub(crate) fn compile_graph(
             let load = if let Some(color) = cw.clear_color.or(folded) {
                 wgpu::LoadOp::Clear(color)
             } else if !scratch.has_initialized[slot]
-                && matches!(textures[slot].kind, GraphTextureKind::Transient(_))
+                && matches!(textures[slot].kind, TextureBacking::Transient(_))
             {
                 wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
             } else {
@@ -360,10 +370,8 @@ pub(crate) fn compile_graph(
             scratch.has_initialized[slot] = true;
 
             let store = match textures[slot].kind {
-                GraphTextureKind::Imported { exported: true } => wgpu::StoreOp::Store,
-                GraphTextureKind::Imported { exported: false } | GraphTextureKind::Transient(_) => {
-                    // When an MSAA attachment resolves into `resolve_target` and no
-                    // later pass reads the MSAA buffer itself, discard tile memory.
+                TextureBacking::Imported { exported: true } => wgpu::StoreOp::Store,
+                TextureBacking::Imported { exported: false } | TextureBacking::Transient(_) => {
                     let needed_later = scratch.last_reader_step[slot]
                         .is_some_and(|last_read| last_read > step)
                         || (cw.resolve_target.is_none()
@@ -401,7 +409,7 @@ pub(crate) fn compile_graph(
                 .is_some_and(|last_read| last_read > step)
                 || scratch.last_touch_step[slot].is_some_and(|last_touch| last_touch > step);
             let store = match textures[slot].kind {
-                GraphTextureKind::Imported { exported: true } => wgpu::StoreOp::Store,
+                TextureBacking::Imported { exported: true } => wgpu::StoreOp::Store,
                 _ if needed_later => wgpu::StoreOp::Store,
                 _ => wgpu::StoreOp::Discard,
             };
@@ -413,7 +421,7 @@ pub(crate) fn compile_graph(
         });
 
         out.passes.push(CompiledPass {
-            id: GraphPassId(pass_idx as u32),
+            id: PassId(pass_idx as u32),
             label: pass.label,
             kind: pass.kind,
             color_attachments,
@@ -422,11 +430,8 @@ pub(crate) fn compile_graph(
         step += 1;
     }
 
-    // Greedy interval coloring for transient texture aliasing: two transients
-    // with identical `TransientTextureDesc` and disjoint `[first_step, last_step]`
-    // intervals share the same physical pool texture!
     for (tex_idx, tex) in textures.iter().enumerate() {
-        let GraphTextureKind::Transient(desc) = tex.kind else {
+        let TextureBacking::Transient(desc) = tex.kind else {
             continue;
         };
         let (Some(first_step), Some(last_step)) = (
@@ -436,7 +441,7 @@ pub(crate) fn compile_graph(
             continue;
         };
         out.transients.push(LivenessInterval {
-            texture: GraphTextureId(tex_idx as u32),
+            texture: TextureHandle(tex_idx as u32),
             first_step,
             last_step,
             physical_slot: usize::MAX,
@@ -445,26 +450,24 @@ pub(crate) fn compile_graph(
     }
 
     out.transients.sort_by_key(|interval| interval.first_step);
-    // Track `(TransientTextureDesc, busy_until_step)` per physical slot.
-    let mut physical_slots: SmallVec<[(super::node::TransientTextureDesc, usize); 8]> =
-        SmallVec::new();
+    scratch.physical_slots.clear();
     for interval in &mut out.transients {
-        let GraphTextureKind::Transient(desc) = textures[interval.texture.0 as usize].kind else {
+        let TextureBacking::Transient(desc) = textures[interval.texture.0 as usize].kind else {
             unreachable!("BUG: only transient textures enter out.transients");
         };
-        if let Some((slot_idx, (_, busy_until))) =
-            physical_slots
-                .iter_mut()
-                .enumerate()
-                .find(|(_, (slot_desc, busy_until))| {
-                    *slot_desc == desc && *busy_until < interval.first_step
-                })
+        if let Some((slot_idx, (_, busy_until))) = scratch
+            .physical_slots
+            .iter_mut()
+            .enumerate()
+            .find(|(_, (slot_desc, busy_until))| {
+                *slot_desc == desc && *busy_until < interval.first_step
+            })
         {
             *busy_until = interval.last_step;
             interval.physical_slot = slot_idx;
         } else {
-            let slot_idx = physical_slots.len();
-            physical_slots.push((desc, interval.last_step));
+            let slot_idx = scratch.physical_slots.len();
+            scratch.physical_slots.push((desc, interval.last_step));
             interval.physical_slot = slot_idx;
         }
     }

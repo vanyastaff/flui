@@ -14,7 +14,7 @@ pub(super) struct GpuVertex3d {
 
 const _: () = assert!(std::mem::size_of::<GpuVertex3d>() == 48);
 const _: () = assert!(
-    std::mem::size_of::<GpuVertex3d>() == std::mem::size_of::<flui_painting::spatial3d::Vertex3d>()
+    std::mem::size_of::<GpuVertex3d>() == std::mem::size_of::<flui_painting::scene3d::Vertex3d>()
 );
 
 #[repr(C)]

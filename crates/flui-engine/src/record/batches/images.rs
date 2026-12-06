@@ -16,6 +16,13 @@ use flui_painting::{
     styling::Color,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct ExternalTexturePlacement {
+    pub dst: Rect<f64>,
+    pub src: Option<Rect<f64>>,
+    pub opacity: f32,
+}
+
 #[derive(Clone)]
 struct TileAxis {
     current: f64,
@@ -744,20 +751,15 @@ impl DrawBatcher {
         publish(segment, order, content, bounds, mode);
     }
     /// Record an already resolved allocation and effective sampling policy.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "borrows disjoint segment, draw_order, and state stack alongside resolved texture lease"
-    )]
     pub(crate) fn draw_texture(
         segment: &mut DrawSegment,
         order: &mut Vec<DrawItem>,
         state: &GpuStateStack,
         lease: crate::resources::external_textures::ExternalAllocationLease,
         sampling: crate::resources::external_textures::ExternalSampling,
-        dst: Rect<f64>,
-        src: Option<Rect<f64>>,
-        opacity: f32,
+        placement: ExternalTexturePlacement,
     ) {
+        let ExternalTexturePlacement { dst, src, opacity } = placement;
         if segment.recording_result().is_err() {
             return;
         }

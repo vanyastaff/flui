@@ -14,6 +14,21 @@ use flui_foundation::geometry::Rect;
 use flui_painting::paint::BlendMode;
 use std::sync::Arc;
 
+/// Geometry, sampling, tint, blend mode, and clip parameters for compositing
+/// an offscreen group texture onto a target.
+#[derive(Clone, Copy)]
+pub(crate) struct GroupCompositeSpec<'a> {
+    pub bounds: Rect<f64>,
+    pub uv: [f32; 4],
+    pub foreground_sampling: wgpu::FilterMode,
+    pub opacity: f32,
+    pub tint: [f32; 3],
+    pub mode: BlendMode,
+    pub clip: Option<&'a GroupClip>,
+    pub attachment_to_root: [f64; 6],
+    pub scissor: crate::record::command_ir::ScissorRect,
+}
+
 impl GpuReplay {
     #[expect(
         clippy::too_many_arguments,
@@ -42,6 +57,38 @@ impl GpuReplay {
     ) -> Result<()> {
         self.composite_group_texture_mapped(
             texture,
+            GroupCompositeSpec {
+                bounds,
+                uv,
+                foreground_sampling,
+                opacity,
+                tint,
+                mode,
+                clip,
+                attachment_to_root: context.attachment_to_root,
+                scissor,
+            },
+            &mut crate::replay::ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
+            target,
+        )
+    }
+
+    pub(crate) fn composite_group_texture_mapped(
+        &mut self,
+        texture: PooledTexture,
+        spec: GroupCompositeSpec<'_>,
+        ctx: &mut crate::replay::ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let GroupCompositeSpec {
             bounds,
             uv,
             foreground_sampling,
@@ -49,44 +96,24 @@ impl GpuReplay {
             tint,
             mode,
             clip,
-            context.attachment_to_root,
-            viewport_size,
-            surface_format,
+            attachment_to_root,
+            scissor,
+        } = spec;
+        let viewport_size = ctx.viewport_size;
+        let surface_format = ctx.surface_format;
+        let crate::replay::ReplayContext {
             device,
             queue,
             pipelines,
             resources,
             encoder,
-            target,
-            scissor,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the sampling, tint and clip of one group composite are independent values, and the GPU handles are separate borrows of the frame state"
-    )]
-    pub(crate) fn composite_group_texture_mapped(
-        &mut self,
-        texture: PooledTexture,
-        bounds: Rect<f64>,
-        uv: [f32; 4],
-        foreground_sampling: wgpu::FilterMode,
-        opacity: f32,
-        tint: [f32; 3],
-        mode: BlendMode,
-        clip: Option<&GroupClip>,
-        attachment_to_root: [f64; 6],
-        viewport_size: (u32, u32),
-        surface_format: wgpu::TextureFormat,
-        device: &Arc<wgpu::Device>,
-        queue: &Arc<wgpu::Queue>,
-        pipelines: &mut PipelineSet,
-        resources: &mut GpuResources,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-        target: RenderTarget<'_>,
-        scissor: crate::record::command_ir::ScissorRect,
-    ) -> Result<()> {
+            ..
+        } = ctx;
+        let device = *device;
+        let queue = *queue;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
         let (bounds, uv) = if let Some((x, y, w, h)) = scissor {
             let cut = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
             let Some(cropped) = bounds.intersect(&cut).filter(|rect| !rect.is_empty()) else {
@@ -182,18 +209,23 @@ impl GpuReplay {
             );
             let _ = self.texture_batch.add(instance);
             self.flush_texture_batch_premultiplied_with_mode_and_clip(
-                mode,
+                crate::replay::TextureBatchDraw {
+                    mode,
+                    view: target.view,
+                    texture_view: texture.view(),
+                    sampling: foreground_sampling,
+                    scissor,
+                },
                 None,
-                device,
-                queue,
-                pipelines,
-                resources,
-                viewport_size,
-                encoder,
-                target.view,
-                texture.view(),
-                foreground_sampling,
-                scissor,
+                &mut crate::replay::ReplayContext {
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                },
             );
             Ok(())
         };

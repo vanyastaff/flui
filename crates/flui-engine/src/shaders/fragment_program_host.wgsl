@@ -11,7 +11,7 @@ struct Viewport {
 @group(0) @binding(0)
 var<uniform> viewport: Viewport;
 
-struct CustomFragmentHost {
+struct FragmentProgramHost {
     bounds: vec4<f32>,
     corner_radii: vec4<f32>,
     transform: vec4<f32>,
@@ -24,7 +24,7 @@ struct CustomFragmentHost {
 }
 
 @group(1) @binding(0)
-var<uniform> flui_host: CustomFragmentHost;
+var<uniform> flui_host: FragmentProgramHost;
 
 fn flui_uniform(index: u32) -> vec4<f32> {
     return flui_host.user_vec4s[min(index, 255u)];

@@ -2399,6 +2399,7 @@ dependencies = [
  "kurbo",
  "libfuzzer-sys",
  "lru",
+ "naga",
  "parking_lot",
  "parley",
  "proptest",

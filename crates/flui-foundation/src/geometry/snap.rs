@@ -17,7 +17,7 @@
 //! The functions work in whatever space their input is in; the caller converts to
 //! raster-target coordinates first (ADR-0098 §6 "Where to snap").
 
-use crate::geometry::{DeviceF64, DevicePoint, DeviceRect, DeviceSize, Point, Rect, Size};
+use crate::geometry::{DeviceCoord, DevicePoint, DeviceRect, DeviceSize, Point, Rect, Size};
 
 /// The ratio between device pixels and logical pixels.
 ///
@@ -63,17 +63,17 @@ impl DevicePixelRatio {
         self.0
     }
 
-    /// `logical` in continuous device pixels, typed as [`DeviceF64`].
+    /// `logical` in continuous device pixels, typed as [`DeviceCoord`].
     #[inline]
     #[must_use]
-    pub fn to_device_px(self, logical: f64) -> DeviceF64 {
-        DeviceF64::from_raw(logical * self.0)
+    pub fn to_device_px(self, logical: f64) -> DeviceCoord {
+        DeviceCoord::from_raw(logical * self.0)
     }
 
-    /// `device` in logical pixels from typed [`DeviceF64`].
+    /// `device` in logical pixels from typed [`DeviceCoord`].
     #[inline]
     #[must_use]
-    pub fn from_device_px(self, device: DeviceF64) -> f64 {
+    pub fn from_device_px(self, device: DeviceCoord) -> f64 {
         device.get() / self.0
     }
 
@@ -86,7 +86,7 @@ impl DevicePixelRatio {
     /// `device` in logical pixels.
     #[must_use]
     pub fn to_logical(self, device: f64) -> f64 {
-        self.from_device_px(DeviceF64::from_raw(device))
+        self.from_device_px(DeviceCoord::from_raw(device))
     }
 }
 
@@ -138,21 +138,21 @@ pub fn cover(rect: Rect) -> Rect {
 /// `x` on the continuous device lattice rounded to the nearest integer, ties toward +∞.
 #[inline]
 #[must_use]
-pub fn snap_device(x: DeviceF64) -> DeviceF64 {
-    DeviceF64::from_raw(snap(x.get()))
+pub fn snap_device(x: DeviceCoord) -> DeviceCoord {
+    DeviceCoord::from_raw(snap(x.get()))
 }
 
 /// `point` in continuous device space with each coordinate snapped.
 #[inline]
 #[must_use]
-pub fn snap_device_point(point: Point<DeviceF64>) -> Point<DeviceF64> {
+pub fn snap_device_point(point: Point<DeviceCoord>) -> Point<DeviceCoord> {
     Point::new(snap_device(point.x), snap_device(point.y))
 }
 
 /// `rect` in continuous device space with each edge snapped independently.
 #[inline]
 #[must_use]
-pub fn snap_device_edges(rect: Rect<DeviceF64>) -> Rect<DeviceF64> {
+pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord> {
     Rect::from_min_max(
         Point::new(snap_device(rect.left()), snap_device(rect.top())),
         Point::new(snap_device(rect.right()), snap_device(rect.bottom())),
@@ -162,7 +162,7 @@ pub fn snap_device_edges(rect: Rect<DeviceF64>) -> Rect<DeviceF64> {
 /// Smallest pixel-aligned device rectangle containing `rect` (floor min, ceil max).
 #[inline]
 #[must_use]
-pub fn cover_device(rect: Rect<DeviceF64>) -> Rect<DeviceF64> {
+pub fn cover_device(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord> {
     Rect::from_min_max(
         Point::new(rect.left().floor(), rect.top().floor()),
         Point::new(rect.right().ceil(), rect.bottom().ceil()),
@@ -237,7 +237,7 @@ pub fn device_size(size: Size, ratio: DevicePixelRatio) -> DeviceSize {
 pub fn resolve_stroke_width(width: f64, ratio: DevicePixelRatio) -> f64 {
     let device = ratio.to_device_px(width);
     let whole = if !device.is_finite() || device.get() <= 1.0 {
-        DeviceF64::from_raw(1.0)
+        DeviceCoord::from_raw(1.0)
     } else {
         device.floor()
     };

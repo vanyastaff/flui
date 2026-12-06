@@ -14,7 +14,7 @@ use flui_foundation::geometry::{Matrix4, Point, RRect, RSuperellipse, Rect};
 
 use super::{BlendMode, ColorFilter, FilterQuality, ImageRepeat};
 use crate::paint::Path;
-use crate::spatial3d::{Scene3d, SpatialScene2d};
+use crate::scene3d::{CardScene3d, Scene3d};
 use crate::styling::Color;
 
 /// Names a payload of kind `T` in the display list that recorded it.
@@ -234,8 +234,8 @@ impl SpriteAtlas {
 pub enum SpatialPlacement {
     /// `3D-in-2D` PBR viewport (`Scene3d`).
     Scene3d(std::sync::Arc<Scene3d>),
-    /// `2D-in-3D` perspective `Mat4` card group (`SpatialScene2d`).
-    Spatial2d(std::sync::Arc<SpatialScene2d>),
+    /// `2D-in-3D` perspective `Mat4` card group (`CardScene3d`).
+    CardScene3d(std::sync::Arc<CardScene3d>),
 }
 
 /// A kind of payload a display list keeps beside its commands: [`Path`],

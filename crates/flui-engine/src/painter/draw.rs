@@ -711,9 +711,7 @@ impl super::FramePainter {
                 &self.state,
                 lease,
                 effective,
-                dst,
-                src,
-                opacity,
+                crate::record::batches::ExternalTexturePlacement { dst, src, opacity },
             ),
             Err(error) => self.current_segment.record_external_error(error),
         }

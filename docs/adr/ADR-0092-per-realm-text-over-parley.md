@@ -28,6 +28,9 @@
   [ADR-0371](ADR-0371-before-the-first-release-no-xtask-gate-holds-a-rule-about-the-sources.md)
   for the `xtask globals` and `xtask reach` gates only (§10, Verification): the rule stands and
   its reader confirms it.
+  [ADR-0413](ADR-0413-glyph-rasterization-over-skrifa-and-zeno.md) for §5's `swash` rasterizer
+  choice only: `FontRasterizer` draws outlines, `COLRv0`/`COLRv1`, bitmap strikes and 3-channel
+  `MSDF` directly over Parley's `skrifa` and `zeno`.
   [ADR-0408](ADR-0408-a-lock-is-parking-lots-which-does-not-poison.md) for step 6a's
   "`parking_lot` leaves flui-painting" only: flui-painting's host face cache, off the text path, locks with
   `parking_lot`.
