@@ -579,7 +579,7 @@ impl GpuResources {
         &mut self.scene3d
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn pass_profiler(&self) -> &crate::device::pass_profiler::GpuPassProfiler {
         &self.pass_profiler
     }

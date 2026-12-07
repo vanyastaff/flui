@@ -84,7 +84,7 @@ pub(crate) struct GpuPassProfiler {
     completed: Vec<PassTiming>,
     fallback_labels: Vec<&'static str>,
     /// Total `map_async` readbacks armed over this profiler's lifetime.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     map_async_calls: u64,
 }
 
@@ -202,7 +202,7 @@ impl GpuPassProfiler {
             state: ProfilerState::Off,
             completed: Vec::new(),
             fallback_labels: Vec::new(),
-            #[cfg(test)]
+            #[cfg(all(test, feature = "testing"))]
             map_async_calls: 0,
         }
     }
@@ -222,7 +222,7 @@ impl GpuPassProfiler {
     }
 
     /// Whether per-pass GPU profiling is active.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) const fn is_enabled(&self) -> bool {
         matches!(self.state, ProfilerState::On(_))
     }
@@ -234,7 +234,7 @@ impl GpuPassProfiler {
     }
 
     /// Total `map_async` readbacks armed over this profiler's lifetime.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) const fn map_async_calls(&self) -> u64 {
         self.map_async_calls
     }
@@ -376,7 +376,7 @@ impl GpuPassProfiler {
         if byte_len == 0 {
             return;
         }
-        #[cfg(test)]
+        #[cfg(all(test, feature = "testing"))]
         {
             self.map_async_calls = self.map_async_calls.saturating_add(1);
         }

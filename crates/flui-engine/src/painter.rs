@@ -1040,7 +1040,7 @@ impl FramePainter {
         self.resources.pass_profiler_mut().set_enabled(enabled);
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     #[must_use]
     pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
         self.resources.pass_profiler().map_async_calls()

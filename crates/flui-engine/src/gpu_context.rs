@@ -1345,7 +1345,7 @@ impl GpuContext {
         self.pass_profiling
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
         self.painter
             .as_ref()
