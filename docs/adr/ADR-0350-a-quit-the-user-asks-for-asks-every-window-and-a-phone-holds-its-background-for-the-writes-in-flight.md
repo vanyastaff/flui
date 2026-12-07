@@ -108,9 +108,12 @@ pub enum SessionEndSupport {
   expires it (reported), or when the scene comes back. `IOS_BACKGROUND_WINDOW` is under the
   thirty seconds UIKit grants. Android holds nothing: `ANDROID_BACKGROUND_WINDOW` is under the
   delay after which the cached-app freezer stops a stopped process.
-- `flui-app` flushes inline within the budget as before; when writes are still in flight it
-  answers `Block`, and a thread waits for them (`WritesInFlight::wait_until`) until the window
-  passes, logs by name every value still not stored, and wakes the owner, whose turn releases the
+- `flui-app` flushes inline within the budget as before; when a value is still unstored (a write
+  in flight, or bytes a failed or refused write kept owed) it answers `Block`, and a thread of its
+  own stores them (`UnstoredWrites::store_until`): it waits for the writes in flight and writes
+  the owed values again, in passes that back off from 100 ms, off the owner thread, which a
+  stopped Android Activity gives no turn. When every value is stored or the window passes, it
+  logs by name every value still not stored and wakes the owner, whose turn releases the
   platform. A later trip's session end replaces the hold, so an earlier trip's writes never
   release a later one.
 
@@ -133,7 +136,7 @@ pub enum SessionEndSupport {
   `a_refused_quit_waits_for_the_record_then_exits` and
   `a_quit_the_window_stays_open_for_is_cancelled`, each for a quit from the application and from
   the platform.
-- `runner_teardown`: `a_phone_holds_its_background_for_the_writes_in_flight`.
+- `runner_teardown`: `a_phone_holds_its_background_until_what_is_unstored_is_stored`.
 - `owner::background` tests: `background_window_ends_each_task_exactly_once`,
   `background_window_hands_back_a_task_it_cannot_hold`.
 - The AppKit and UIKit paths are compiled by CI only; their device runs are rows of

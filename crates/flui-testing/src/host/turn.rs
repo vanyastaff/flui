@@ -14,7 +14,7 @@ use flui_runtime::owner_turn::{
     SettledStep, settled_steps,
 };
 use flui_runtime::ui_runtime::UiRuntime;
-use flui_view::__runtime::{FlushWrite, WritesInFlight};
+use flui_view::__runtime::{FlushWrite, UnstoredWrites};
 use flui_view::CloseReason;
 
 use super::{HeadlessHost, HeadlessWindowId, session_end_support_of};
@@ -85,8 +85,9 @@ impl HeadlessHost {
     ///   is written and the host retires; on a phone (`Background`) the
     ///   documents are written with every window kept open for the user's
     ///   return, and the answer is [`Block`](SessionEndAnswer::Block) while
-    ///   writes are still in flight: the hold is released at the turn after
-    ///   they end ([`session_end_releases`](Self::session_end_releases)), and
+    ///   anything published is unstored: the hold is released at the first turn
+    ///   with no queued write ([`session_end_releases`](Self::session_end_releases)),
+    ///   without the runner's retry of what failed, and
     ///   a later trip's session end replaces it.
     ///
     /// The budget of `Ending` runs on the host's [`clock`](Self::clock),
@@ -372,13 +373,13 @@ impl SessionEndHost for HeadlessSessionEnd<'_> {
 
     /// The queued writes run, then what every document still owes; a write
     /// the storage holds is not waited for, since nothing on this thread can
-    /// finish it, and is handed back as in flight.
-    fn flush(&mut self, _deadline: web_time::Instant) -> Option<WritesInFlight> {
+    /// finish it, and is handed back with what failed as unstored.
+    fn flush(&mut self, _deadline: web_time::Instant) -> Option<UnstoredWrites> {
         self.host.write_published();
         self.host
             .flush
             .as_ref()
-            .and_then(flui_view::__runtime::FlushHost::writes_in_flight)
+            .and_then(flui_view::__runtime::FlushHost::unstored)
     }
 
     fn is_runtime_busy(&self) -> bool {
@@ -395,7 +396,7 @@ impl SessionEndHost for HeadlessSessionEnd<'_> {
     /// Held until the queued writes end, which the turn after releases.
     fn hold_background(
         &mut self,
-        _writes: WritesInFlight,
+        _writes: UnstoredWrites,
         _until: web_time::Instant,
     ) -> SessionEndAnswer {
         self.host.background_hold = true;
