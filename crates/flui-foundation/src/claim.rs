@@ -124,9 +124,8 @@ impl<T> Inner<T> {
     /// the first abandonment transition this slot ever sees.
     fn notify_abandoned(&self) -> Result<(), Payload> {
         if !self.wake_fired.swap(true, Ordering::AcqRel) {
-            let mut first = FirstPanic::new();
-            first.contain(|| (self.wake)());
-            return first.into_payload().map_or(Ok(()), Err);
+            crate::panic::catch(|| (self.wake)())
+                .map_err(crate::panic::CaughtPanic::into_payload)?;
         }
         Ok(())
     }

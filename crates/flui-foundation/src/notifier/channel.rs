@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::notifier::ListenerCallback;
-use crate::panic::{FirstPanic, PanicRecovery};
+use crate::panic::PanicRecovery;
 use crate::sequence::IdMint;
 use crate::sequence::ListenerId;
 use smallvec::SmallVec;
@@ -794,14 +794,13 @@ impl<Arg> Notifier<Arg> {
                 if storage.is_disposed.get() || !storage.entries.borrow().contains(*id) {
                     continue;
                 }
-                let mut escaped = FirstPanic::new();
-                escaped.contain(|| callback.invoke(arg, recovery));
-                if let Some(payload) = escaped.into_payload() {
-                    let failure_text = crate::panic::payload_text(payload.as_ref())
+                if let Err(caught) = crate::panic::catch(|| callback.invoke(arg, recovery)) {
+                    let failure_text = caught
+                        .text()
                         .unwrap_or("<non-string panic payload>")
                         .to_owned();
                     // Own the failure before diagnostics or nested retirement.
-                    recovery.capture(payload);
+                    recovery.capture(caught.into_payload());
                     recovery.run(|| {
                         tracing::error!(
                             target: "flui.notifier",

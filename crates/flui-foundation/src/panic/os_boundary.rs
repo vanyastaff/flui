@@ -24,7 +24,7 @@
 
 use std::fmt;
 
-use super::{FirstPanic, payload_text};
+use super::catch;
 
 /// What a log says of a payload that carries no text (one raised with
 /// [`std::panic::panic_any`]).
@@ -174,19 +174,18 @@ fn contained<R>(
     args: Option<&dyn fmt::Debug>,
     body: impl FnOnce() -> R,
 ) -> Option<R> {
-    let mut failure = FirstPanic::new();
-    let value = failure.contain(body);
-    if let Some(payload) = failure.held() {
-        log_contained(|| {
-            tracing::error!(
-                entry,
-                args = args.map(|args| format!("{args:?}")),
-                panic = payload_text(payload).unwrap_or(OPAQUE_PAYLOAD),
-                "an OS entry panicked"
-            );
-        });
-    }
-    value
+    catch(body)
+        .map_err(|caught| {
+            log_contained(|| {
+                tracing::error!(
+                    entry,
+                    args = args.map(|args| format!("{args:?}")),
+                    panic = caught.text().unwrap_or(OPAQUE_PAYLOAD),
+                    "an OS entry panicked"
+                );
+            });
+        })
+        .ok()
 }
 
 /// End the process from inside an entry that has nothing to answer.
@@ -206,5 +205,5 @@ fn end_process(entry: &'static str, args: Option<&dyn fmt::Debug>, why: &'static
 /// here: its payload is discarded under containment and nothing more is
 /// logged of it.
 fn log_contained(log: impl FnOnce()) {
-    FirstPanic::new().contain(log);
+    drop(catch(log));
 }
