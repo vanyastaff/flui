@@ -520,7 +520,7 @@ jobs:
     needs: [plan]
     if: contains(fromJSON('["wide","full"]'), needs.plan.outputs.lane)
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1982,21 +1982,24 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # cross-typecheck — clippy over the whole workspace for each shipped native
-  # triple, with its tests, examples and benches: once with default features,
-  # as the `clippy` job runs on Linux, then with every feature, which reaches
-  # the `testing` code and the targets behind `required-features`. Clippy does
-  # not execute native targets, but C build scripts still need target headers.
-  # Linux uses MSVC cross tools (cargo-xwin) and the bundled NDK. Both Apple
-  # targets use genuine Xcode SDKs, including os/log.h for optional macOS
-  # logging. Runtime and GPU validation remain local; a green leg proves
-  # compilation under the enabled features, not native runtime behavior.
+  # triple (x86 and x86_64 Android through armv7 and aarch64, whose cfgs they
+  # share), with its tests, examples and benches: once with default features,
+  # as the `clippy` job runs on Linux, then libraries and binaries alone with
+  # default features, the build an application gets, then every target with
+  # every feature, which reaches the `testing` code and the targets behind
+  # `required-features`. Clippy does not execute native targets, but C build
+  # scripts still need target headers. Linux uses MSVC cross tools
+  # (cargo-xwin) and the bundled NDK. The Apple targets use genuine Xcode
+  # SDKs, including os/log.h for optional macOS logging. Runtime and GPU
+  # validation remain local; a green leg proves compilation under the enabled
+  # features, not native runtime behavior.
   # ─────────────────────────────────────────────────────────────────────────
   cross-typecheck:
     name: cross-typecheck (${{ matrix.target }})
     needs: [checks, plan]
     if: needs.plan.outputs.lane == 'full'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # The cargo-xwin release, which fixes the default MSVC version and so
       # names the SDK cache. Not `XWIN_VERSION`: cargo-xwin reads that as its
