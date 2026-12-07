@@ -202,5 +202,9 @@ fn a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals() {
             first_pass.count(reason) + second_pass.count(reason),
             "the builds for {reason:?} in both passes"
         );
+        assert!(
+            both.by_reason.iter().any(|&(listed, _)| listed == reason),
+            "the report of both passes lists {reason:?}: {both:?}"
+        );
     }
 }
