@@ -14,7 +14,7 @@ fn units(text: &str) -> Vec<u16> {
 }
 
 fn a_textarea_change_is_one_edit() {
-    let edit = |old: &str, new: &str| diff(&units(old), &units(new));
+    let edit = |old: &str, new: &str| diff(&units(old), &units(new), None);
     let at = |start, old_end, new_end| {
         Some(TextDiff {
             start,
@@ -41,6 +41,50 @@ fn a_textarea_change_is_one_edit() {
 
 /// A protected field reads as bullets of the field's length, so the browser's
 /// surface starts with the offsets the field has instead of empty.
+/// An edit inside a run of equal units slides back along the run to end at
+/// the new caret; it stops at the run's edge and never moves a surrogate.
+fn an_edit_in_a_run_lands_at_the_caret() {
+    let edit = |old: &str, new: &str, caret| diff(&units(old), &units(new), Some(caret));
+    let at = |start, old_end, new_end| {
+        Some(TextDiff {
+            start,
+            old_end,
+            new_end,
+        })
+    };
+    assert_eq!(
+        edit("•••", "••", 0),
+        at(0, 1, 0),
+        "a backspace after the first"
+    );
+    assert_eq!(
+        edit("•••", "••", 1),
+        at(1, 2, 1),
+        "a backspace after the second"
+    );
+    assert_eq!(edit("•••", "••", 2), at(2, 3, 2), "the run's end");
+    assert_eq!(
+        edit("aa", "aaa", 1),
+        at(0, 0, 1),
+        "an insertion before the caret"
+    );
+    assert_eq!(
+        edit("ab•••", "ab••", 0),
+        at(2, 3, 2),
+        "not past the run's edge"
+    );
+    assert_eq!(
+        edit("x•y", "xy", 0),
+        at(1, 2, 1),
+        "an edit outside any run stays"
+    );
+    assert_eq!(
+        edit("😀😀", "😀", 0),
+        at(2, 4, 2),
+        "a surrogate pair is never moved"
+    );
+}
+
 fn a_protected_field_is_mirrored_as_bullets() {
     let store = InMemoryTextStore::new("secret");
     store.set_protected(true);
@@ -99,6 +143,10 @@ fn mirror_text_table() {
             (
                 "a_textarea_change_is_one_edit",
                 a_textarea_change_is_one_edit,
+            ),
+            (
+                "an_edit_in_a_run_lands_at_the_caret",
+                an_edit_in_a_run_lands_at_the_caret,
             ),
             (
                 "a_protected_field_is_mirrored_as_bullets",

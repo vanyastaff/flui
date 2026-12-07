@@ -532,6 +532,23 @@ fn offsets_never_split_a_surrogate_pair() {
     assert_eq!(store.text(), "ab");
 }
 
+/// A protected field mirrors a bullet per unit, so a backspace in the middle
+/// of it is told by the caret: the store loses the character before the
+/// caret, not the last one.
+fn a_protected_deletion_takes_the_unit_before_the_caret() {
+    let store = InMemoryTextStore::new("abc");
+    store.set_protected(true);
+    store.app_select(Selection::collapsed(offset(2)));
+    let (ledger, mut mirror) = focus(&store);
+    let bullets = PROTECTED_UNIT.to_string();
+    let edit = mirror
+        .report(&state(&bullets.repeat(2), (1, 1), None))
+        .expect("current");
+    assert_eq!(edit.replaced, Some((range(1, 2), String::new())));
+    assert_eq!(replay(&store, &ledger, edit).get(), Some(Replayed::Applied));
+    assert_eq!(store.text(), "ac");
+}
+
 /// A report that changes nothing but the caret is an edit with no
 /// replacement; one with no selection span puts the caret at the end.
 fn a_caret_move_replaces_nothing() {
@@ -935,6 +952,10 @@ fn android_ime_adapter() {
             (
                 "a_refused_step_asks_for_a_new_snapshot",
                 a_refused_step_asks_for_a_new_snapshot,
+            ),
+            (
+                "a_protected_deletion_takes_the_unit_before_the_caret",
+                a_protected_deletion_takes_the_unit_before_the_caret,
             ),
             (
                 "offsets_never_split_a_surrogate_pair",

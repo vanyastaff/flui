@@ -363,10 +363,10 @@ fn an_edit_context_composition_reaches_the_store() {
 fn a_textarea_composition_reaches_the_store() {
     let store = InMemoryTextStore::new("ab");
     let mut mirror = FieldValue::of(&units("ab"), false);
-    let change = field_change(&mut mirror, &units("abか"));
+    let change = field_change(&mut mirror, &units("abか"), None);
     assert_eq!(mirror.shown(), units("abか").as_slice());
     assert_eq!(
-        field_change(&mut mirror, &units("abか")),
+        field_change(&mut mirror, &units("abか"), None),
         None,
         "no change is no edit"
     );
@@ -392,7 +392,7 @@ fn a_textarea_change_inside_the_preedit_keeps_the_composition() {
     let store = InMemoryTextStore::new("ab");
     let mut mirror = FieldValue::of(&units("ab"), false);
     for (value, composition) in [("abに", (2, 3)), ("abにほ", (2, 4)), ("abに", (2, 3))] {
-        let change = field_change(&mut mirror, &units(value));
+        let change = field_change(&mut mirror, &units(value), None);
         let caret = Selection::collapsed(Utf16Offset::new(composition.1));
         edit(&store, move |session| {
             field_edit(session, change.as_ref(), caret, true)
