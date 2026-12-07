@@ -938,9 +938,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 > **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)
 
 - A scroll fling rests within half a device pixel: `Tolerance::for_device_pixel_ratio` gives `0.5 / dpr` logical pixels (`crates/flui-animation/src/simulation.rs`, used by `crates/flui-widgets/src/scroll/scroll_physics.rs`; ADR-0155, ADR-0200). At a ratio of 3 that is about 0.17 logical pixels.
-- Animated geometry rests within a fixed 0.01 logical pixels whatever the display: the converters' rest thresholds in `crates/flui-animation/src/motion_value.rs` (ADR-0186). That is about 17 times finer than the fling at a ratio of 3. The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is on the controller's unitless value and is not part of this gap.
-- [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) (Proposed) makes half a device pixel the one rule, with the ratio carried by the presentation's `Vsync`.
-- The entry closes when the code follows ADR-0415, with its tests.
+- Animated geometry rests within a fixed 0.01 logical pixels whatever the display, and an `f64` length (`AnimatedContainer`'s width and height, `AnimatedPositioned`'s edges) within 0.001: the converters' rest thresholds in `crates/flui-animation/src/motion_value.rs` (ADR-0186). That is 17 and 167 times finer than the fling at a ratio of 3. [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) makes half a device pixel the one rule.
+- The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. No record decides its rest.
+- The entry closes when the code follows ADR-0415 and a record decides the controller's rest, with a test of each.
 
 ### The notification transport has no production listener or sender
 
