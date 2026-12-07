@@ -112,6 +112,29 @@ impl ClipTable {
         Some(idx)
     }
 
+    /// Whether `clip` is already interned or can be inserted without sealing the segment.
+    #[inline]
+    pub(crate) fn can_intern(&self, clip: ResolvedClip) -> bool {
+        if clip.kind[0] == 0 {
+            return true;
+        }
+        let entry = GpuClipEntry::from_resolved(clip);
+        if let Some(last) = self.entries.last()
+            && *last == entry
+        {
+            return true;
+        }
+        if self
+            .entries
+            .iter()
+            .skip(1)
+            .any(|existing| *existing == entry)
+        {
+            return true;
+        }
+        self.entries.len().max(1) < MAX_SEGMENT_CLIPS
+    }
+
     /// Whether `additional` distinct non-NONE entries are guaranteed to fit
     /// without overflowing [`MAX_SEGMENT_CLIPS`].
     #[inline]

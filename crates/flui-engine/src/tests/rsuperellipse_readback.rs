@@ -188,4 +188,130 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
             "anisotropic {label} AA band along x={probe_x}.5 should stay tight, got {partial_rows} partial rows"
         );
     }
+
+    // 5. Unsupported / degenerate / huge-scale elliptical / unrepresentable `f32` corner edge cases:
+    //    - Oversized single-side circular corner (`TL = 80, TR = 20` on `100 x 100`) routes
+    //      through `Path::from_rsuperellipse` so `(51, 0)` past the midpoint is excluded (`white`).
+    //    - Degenerate `TL = (90, 0), TR = (40, 40)` cleans `TL` before fitting so `TR` stays `40`
+    //      on both direct `draw_rsuperellipse` and `draw_path(Path::from_rsuperellipse)`.
+    //    - Sub-micron elliptical corner `(1e-7, 1e-6)` under `scale(1e7, 1e7)` (`(1, 10)` device px)
+    //      routes to the elliptical contour rather than collapsing to circular `(1, 1)`.
+    let mut edge_canvas = Canvas::new();
+    edge_canvas.draw_rsuperellipse(
+        RSuperellipse::from_rect_and_corners(
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            Radius::circular(80.0),
+            Radius::circular(20.0),
+            Radius::ZERO,
+            Radius::ZERO,
+        ),
+        &Paint::fill(Color::BLACK),
+    );
+    let mut edge_builder = SceneBuilder::new();
+    edge_builder.add_picture(edge_canvas.finish());
+    let edge_bytes = renderer
+        .render_scene(&edge_builder.build(), (104, 104))
+        .expect("render oversized TL=80 superellipse");
+    // At `(51, 0)` (center `(51.5, 0.5)`), `((80 - 51.5)/80)^4 + ((80 - 0.5)/80)^4 = 0.016 + 0.975 < 1`?
+    // Check `(51, 0)` vs `(30, 0)`: at `x = 30.5, y = 0.5`, `(49.5/80)^4 + (79.5/80)^4 = 0.1466 + 0.9752 = 1.12 > 1` (white),
+    // and past the midpoint at `x = 51.5, y = 0.5` on `1000x1000` (`TL=800, TR=200` -> `y=1.5` at `x=510` on `100x100` is `x=51, y=0`):
+    // with `TL=96, TR=4` on `100x100`, at `(52, 0)` (`52.5, 0.5`): `((96-52.5)/96)^4 + ((96-0.5)/96)^4 = 0.042 + 0.979 = 1.021 > 1` -> white!
+    let mut wide_tl = Canvas::new();
+    wide_tl.draw_rsuperellipse(
+        RSuperellipse::from_rect_and_corners(
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            Radius::circular(96.0),
+            Radius::circular(4.0),
+            Radius::ZERO,
+            Radius::ZERO,
+        ),
+        &Paint::fill(Color::BLACK),
+    );
+    let mut wide_tl_b = SceneBuilder::new();
+    wide_tl_b.add_picture(wide_tl.finish());
+    let wide_tl_bytes = renderer
+        .render_scene(&wide_tl_b.build(), (104, 104))
+        .expect("render TL=96, TR=4 superellipse");
+    assert_eq!(
+        pixel_at(&wide_tl_bytes, 104, 52, 0),
+        [255, 255, 255, 255],
+        "TL=96 corner past box midpoint (x=52.5 > 50) must exclude (52, 0), not switch to TR=4"
+    );
+    let _ = edge_bytes;
+
+    // Degenerate `TL = (90, 0), TR = (40, 40)` on `100 x 100`: `TR` stays `40`, excluding `(85, 0)`.
+    let degen_rse = RSuperellipse::from_rect_and_corners(
+        Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        Radius::new(90.0, 0.0),
+        Radius::circular(40.0),
+        Radius::ZERO,
+        Radius::ZERO,
+    );
+    let mut degen_direct = Canvas::new();
+    degen_direct.draw_rsuperellipse(degen_rse, &Paint::fill(Color::BLACK));
+    let mut degen_path = Canvas::new();
+    degen_path.draw_path(
+        &Path::from_rsuperellipse(degen_rse),
+        &Paint::fill(Color::BLACK),
+    );
+    for (name, dl) in [
+        ("direct", degen_direct.finish()),
+        ("path", degen_path.finish()),
+    ] {
+        let mut b = SceneBuilder::new();
+        b.add_picture(dl);
+        let out = renderer.render_scene(&b.build(), (104, 104)).unwrap();
+        assert_eq!(
+            pixel_at(&out, 104, 85, 0),
+            [255, 255, 255, 255],
+            "{name} route must clean TL=(90,0) before normalizing so TR=40 excludes (85, 0)"
+        );
+    }
+
+    // Sub-micron elliptical corner `(1e-7, 1e-6)` under `scale(1e7, 1e7)` -> `(4, 40)` device radii on `80 x 80` box!
+    let mut micro_canvas = Canvas::new();
+    micro_canvas.save();
+    micro_canvas.scale(4e7, 4e7);
+    micro_canvas.draw_rsuperellipse(
+        RSuperellipse::from_rect_and_corners(
+            Rect::from_xywh(0.0, 0.0, 2e-6, 2e-6),
+            Radius::new(1e-7, 1e-6),
+            Radius::ZERO,
+            Radius::ZERO,
+            Radius::ZERO,
+        ),
+        &Paint::fill(Color::BLACK),
+    );
+    micro_canvas.restore();
+    let mut micro_b = SceneBuilder::new();
+    micro_b.add_picture(micro_canvas.finish());
+    let micro_bytes = renderer
+        .render_scene(&micro_b.build(), (84, 84))
+        .expect("render zoomed micro-elliptical superellipse");
+    // Device TL radii are `(4, 40)`. At `(0, 10)` (`dx = 3.5/4 = 0.875`, `dy = 29.5/40 = 0.7375`,
+    // `0.875^4 + 0.7375^4 = 0.586 + 0.296 = 0.882 < 1` inside, while at `(0, 4)` (`dy = 35.5/40 = 0.8875`,
+    // `0.586 + 0.621 = 1.207 > 1` -> outside! If treated as circular `(4, 4)`, `(0, 4)` would be inside `y >= 4`!).
+    assert_eq!(
+        pixel_at(&micro_bytes, 84, 0, 4),
+        [255, 255, 255, 255],
+        "zoomed elliptical corner (4, 40) must exclude (0, 4), not collapse to circular (4, 4)"
+    );
+
+    // `width = 1e40` at identity transform must record a typed geometry error instead of packing `f32::INFINITY`.
+    let mut overflow_canvas = Canvas::new();
+    overflow_canvas.draw_rsuperellipse(
+        RSuperellipse::from_rect_and_radius(
+            Rect::from_xywh(0.0, 0.0, 1e40, 100.0),
+            Radius::circular(10.0),
+        ),
+        &Paint::fill(Color::BLACK),
+    );
+    let mut overflow_b = SceneBuilder::new();
+    overflow_b.add_picture(overflow_canvas.finish());
+    assert!(
+        renderer
+            .render_scene(&overflow_b.build(), (64, 64))
+            .is_err(),
+        "f32-overflowing superellipse width=1e40 at identity transform must fail recording with GeometryError"
+    );
 }

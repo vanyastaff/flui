@@ -247,11 +247,18 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
     let rot30_bytes = renderer
         .render_scene(&b_rot30.build(), (96, 96))
         .expect("render 30-deg rotated inset shadow");
-    // `(72, 26)` is outside the 30-deg rotated `60x30` box (`p_local ≈ (9.8, -31.0)`), so it must stay green!
+    // `(72, 26)` is outside the 30-deg rotated `60x30` box (`p_local ≈ (9.8, -31.0)`), so it must stay green,
+    // while `(25, 34)` (`p_local ≈ (-27.0, 0.0)`) is inside the left shadow band (`< 120`) and center `(48, 48)` stays white!
     let outside_rot30 = pixel_at(&rot30_bytes, 96, 72, 26);
+    let inside_rot30_shadow = pixel_at(&rot30_bytes, 96, 25, 34);
+    let inside_rot30_center = pixel_at(&rot30_bytes, 96, 48, 48);
     assert!(
         outside_rot30[0] < 5 && outside_rot30[1] > 250 && outside_rot30[2] < 5,
         "30-deg rotated inset shadow bled outside rotated box at (72,26): {outside_rot30:?}"
+    );
+    assert!(
+        inside_rot30_shadow[0] < 140 && inside_rot30_center[0] > 240,
+        "30-deg rotated inset shadow must darken inner edge (25,34)={inside_rot30_shadow:?} while leaving center (48,48)={inside_rot30_center:?} lit"
     );
 
     // 5. Crisp `BoxShape::Circle` inset shadow + single-pass analytical drop shadows (`Rect`,
@@ -326,5 +333,168 @@ fn inset_box_shadow_renders_per_corner_rotated_and_bordered_in_single_pass() {
             && pixel_at(&drop_bytes, 64, 47, 16)[0] < 220
             && pixel_at(&drop_bytes, 64, 32, 48)[0] < 220,
         "all three analytical drop shadows (Rect, Oval, pill RSuperellipse) must darken their interiors"
+    );
+    // Corner discrimination: `Oval` top-left bounding box `(36, 8)` curves away from the corner
+    // and must be strictly lighter than `Rect` top-left `(6, 8)`.
+    let rect_corner_lum = pixel_at(&drop_bytes, 64, 6, 8)[0];
+    let oval_corner_lum = pixel_at(&drop_bytes, 64, 36, 8)[0];
+    assert!(
+        oval_corner_lum > rect_corner_lum + 10,
+        "oval drop shadow corner ({oval_corner_lum}) must be lighter than rectangle corner ({rect_corner_lum})"
+    );
+
+    // Compare `RSuperellipse` (`n = 4`) vs inscribed `RRect` (`n = 2`) drop shadow at the corner shoulder:
+    // the squircle extends further toward the corner, casting a strictly darker shadow there!
+    let mut rse_vs_rr = Canvas::new();
+    rse_vs_rr.draw_shadow(
+        &Path::from_rsuperellipse(RSuperellipse::from_rect_and_radius(
+            Rect::from_xywh(6.0, 6.0, 40.0, 40.0),
+            Radius::circular(20.0),
+        )),
+        Color::BLACK,
+        2.0,
+    );
+    rse_vs_rr.draw_shadow(
+        &Path::from_rrect(RRect::from_rect_circular(
+            Rect::from_xywh(54.0, 6.0, 40.0, 40.0),
+            20.0,
+        )),
+        Color::BLACK,
+        2.0,
+    );
+    let mut b_cmp = SceneBuilder::new();
+    b_cmp.add_picture(rse_vs_rr.finish());
+    let cmp_bytes = renderer
+        .render_scene(&b_cmp.build(), (104, 56))
+        .expect("render superellipse vs rrect shadow");
+    let rse_shoulder_lum = pixel_at(&cmp_bytes, 104, 11, 12)[0];
+    let rr_shoulder_lum = pixel_at(&cmp_bytes, 104, 59, 12)[0];
+    assert!(
+        rse_shoulder_lum + 8 < rr_shoulder_lum,
+        "superellipse drop shadow shoulder ({rse_shoulder_lum}) must be darker than inscribed RRect ({rr_shoulder_lum})"
+    );
+
+    // 6. Edge cases:
+    //    - Anisotropic `scale(4.0, 1.0)` drop shadow chooses the nearest face in device space (no penumbra jump).
+    //    - Negative-width `Path::rectangle(Rect::from_xywh(40, 20, -20, 20))` still casts its shadow.
+    //    - Oversized single corner `TL = 56` on `64x64`: collapsed cutout excludes `(36, 1)` past midpoint,
+    //      and zero-spread cutout preserves `TL = 56` penumbra at `(24, 10)`.
+    //    - Crisp `sigma = 0, spread = 0, offset = (8, 0)` box inset shadow cancels shared top edge `(32, 8)`.
+    let mut aniso_sh = Canvas::new();
+    aniso_sh.save();
+    aniso_sh.scale(4.0, 1.0);
+    aniso_sh.draw_shadow(
+        &Path::rectangle(Rect::from_xywh(4.0, 10.0, 20.0, 20.0)),
+        Color::BLACK,
+        4.0,
+    );
+    aniso_sh.restore();
+    let mut b_aniso = SceneBuilder::new();
+    b_aniso.add_picture(aniso_sh.finish());
+    let aniso_bytes = renderer
+        .render_scene(&b_aniso.build(), (128, 64))
+        .expect("render anisotropic drop shadow");
+    // Offset center in device space: `rect` is `[16..96] x [10..30]`, center `(56, 20)`,
+    // `dev_offset.y = 4 * 0.5 * 4 = +8` -> shifted center `(56, 28)`.
+    // Displacements `(+32, +7.5)` -> pixel `(88, 35)` and `(+32, +8.5)` -> pixel `(88, 36)` must be continuous!
+    let seam_a = pixel_at(&aniso_bytes, 128, 88, 35)[0];
+    let seam_b = pixel_at(&aniso_bytes, 128, 88, 36)[0];
+    assert!(
+        seam_a.abs_diff(seam_b) <= 20,
+        "anisotropic scale(4,1) drop shadow must not jump across local face diagonal: y=35 ({seam_a}) vs y=36 ({seam_b})"
+    );
+
+    let mut neg_rect_sh = Canvas::new();
+    neg_rect_sh.draw_shadow(
+        &Path::rectangle(Rect::from_xywh(40.0, 20.0, -20.0, 20.0)),
+        Color::BLACK,
+        4.0,
+    );
+    let mut b_neg = SceneBuilder::new();
+    b_neg.add_picture(neg_rect_sh.finish());
+    let neg_bytes = renderer
+        .render_scene(&b_neg.build(), (64, 64))
+        .expect("render negative-width rect_hint shadow");
+    assert!(
+        pixel_at(&neg_bytes, 64, 30, 32)[0] < 220,
+        "negative-width Path::rectangle hint must still cast its shadow"
+    );
+
+    let big_tl = RRect::from_rect_and_corners(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        Radius::circular(56.0),
+        Radius::ZERO,
+        Radius::ZERO,
+        Radius::ZERO,
+    );
+    let mut c_zone = Canvas::new();
+    c_zone.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::rgb(0, 255, 0)),
+    );
+    c_zone.draw_inset_shadow(
+        big_tl,
+        Offset::ZERO,
+        flui_painting::BlurSigma::ZERO,
+        40.0,
+        Color::BLACK,
+    );
+    let mut b_zone = SceneBuilder::new();
+    b_zone.add_picture(c_zone.finish());
+    let zone_bytes = renderer
+        .render_scene(&b_zone.build(), (64, 64))
+        .expect("render big TL collapsed cutout");
+    assert_eq!(
+        pixel_at(&zone_bytes, 64, 36, 1),
+        [0, 255, 0, 255],
+        "pixel (36, 1) past box midpoint but outside TL=56 corner must remain green"
+    );
+
+    let mut c_zero_spread = Canvas::new();
+    c_zero_spread.draw_rrect(big_tl, &Paint::fill(Color::WHITE));
+    c_zero_spread.draw_inset_shadow(
+        big_tl,
+        Offset::ZERO,
+        flui_painting::BlurSigma::try_new(2.0).unwrap(),
+        0.0,
+        Color::BLACK,
+    );
+    let mut b_zs = SceneBuilder::new();
+    b_zs.add_picture(c_zero_spread.finish());
+    let zs_bytes = renderer
+        .render_scene(&b_zs.build(), (64, 64))
+        .expect("render big TL zero-spread penumbra");
+    assert!(
+        pixel_at(&zs_bytes, 64, 24, 10)[0] < 225,
+        "zero-spread cutout must preserve TL=56 radius so (24, 10) receives penumbra: {:?}",
+        pixel_at(&zs_bytes, 64, 24, 10)
+    );
+
+    let mut c_shared = Canvas::new();
+    c_shared.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::WHITE),
+    );
+    c_shared.draw_inset_shadow(
+        RRect::from_rect_circular(Rect::from_xywh(8.0, 8.0, 48.0, 48.0), 0.0),
+        Offset::new(8.0, 0.0),
+        flui_painting::BlurSigma::ZERO,
+        0.0,
+        Color::BLACK,
+    );
+    let mut b_shared = SceneBuilder::new();
+    b_shared.add_picture(c_shared.finish());
+    let shared_bytes = renderer
+        .render_scene(&b_shared.build(), (64, 64))
+        .expect("render crisp shared-edge inset shadow");
+    assert_eq!(
+        pixel_at(&shared_bytes, 64, 12, 32),
+        [0, 0, 0, 255],
+        "8px horizontal shadow strip at (12, 32) must be opaque black"
+    );
+    assert!(
+        pixel_at(&shared_bytes, 64, 32, 8)[0] >= 250,
+        "coincident top edge of silhouette and cutout at (32, 8) must cancel without 50% fringe: {:?}",
+        pixel_at(&shared_bytes, 64, 32, 8)
     );
 }

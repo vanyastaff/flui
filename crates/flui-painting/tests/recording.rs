@@ -479,6 +479,56 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Refusal::Omitted,
         ),
         (
+            "decoration_inset_shadow_nan_border_radius",
+            Box::new(move |c| {
+                let dec = flui_painting::styling::BoxDecoration::new()
+                    .set_border_radius(Some(flui_painting::styling::BorderRadius::all(
+                        flui_foundation::geometry::Radius::circular(NAN),
+                    )))
+                    .set_box_shadow(Some(vec![flui_painting::styling::BoxShadow {
+                        color: Color::BLACK,
+                        offset: Offset::ZERO,
+                        blur_radius: 4.0,
+                        spread_radius: 0.0,
+                        inset: true,
+                    }]));
+                dec.paint(
+                    c,
+                    rect,
+                    flui_painting::styling::DecorationPaintOptions::default(),
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "path_from_rrect_nan_corner",
+            Box::new(move |c| {
+                let bad_rrect = RRect::from_rect_and_corners(
+                    rect,
+                    flui_foundation::geometry::Radius::new(NAN, 4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                );
+                c.draw_path(&Path::from_rrect(bad_rrect), &fill());
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "path_from_rsuperellipse_nan_corner",
+            Box::new(move |c| {
+                let bad_rse = flui_foundation::geometry::RSuperellipse::from_rect_and_corners(
+                    rect,
+                    flui_foundation::geometry::Radius::new(NAN, 4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                );
+                c.draw_path(&Path::from_rsuperellipse(bad_rse), &fill());
+            }),
+            Refusal::Omitted,
+        ),
+        (
             "points",
             Box::new(move |c| {
                 c.draw_points_with_mode(PointMode::Points, vec![Point::new(NAN, 0.0)], &fill());

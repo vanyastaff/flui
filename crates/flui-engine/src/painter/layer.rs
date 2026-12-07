@@ -11,7 +11,7 @@ use flui_painting::paint::Paint;
 use super::FramePainter;
 use crate::layers::compositor::RestoreOutcome;
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, FilterOp, ImageFilterPass, ImageFilterSpec, LayerFilter,
+    DrawItem, DrawSegment, FilterFrame, FilterOp, ImageFilterPass, ImageFilterSpec, LayerFilter,
     LayerFilterChain, PendingOpacityLayer,
 };
 
@@ -321,10 +321,12 @@ impl FramePainter {
                 return Ok(None);
             }
             // Each intermediate support is what the passes before it draw, cut
-            // to what the passes after it read; the framebuffer holds every
-            // stage, which a moving pass need not keep inside the input.
+            // to what the passes after it read. Stationary passes share one
+            // compact framebuffer epoch; each `Resample` pass transitions to a
+            // new epoch so distant translations never union across empty space.
+            let mut stage_supports: SmallVec<[Rect<f64>; 5]> = SmallVec::new();
             let mut support = input_support;
-            let mut frame = input_support;
+            stage_supports.push(support);
             for (pass, demand) in passes.iter().zip(&demands[1..]) {
                 support = if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
                     || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
@@ -339,40 +341,83 @@ impl FramePainter {
                         .map_err(RecordError::Geometry)?
                 };
                 support = support.intersect(demand).unwrap_or(Rect::ZERO);
-                frame = frame.union(&support);
+                stage_supports.push(support);
             }
             let output_support = support;
             if output_support.is_empty() {
                 return Ok(None);
             }
-            let has_resample = passes
-                .iter()
-                .any(|pass| matches!(pass, ImageFilterPass::Resample { .. }));
-            let frame = if has_resample {
-                let mut bounded = input_support.intersect(&required).unwrap_or(Rect::ZERO);
-                for demand in &demands[1..] {
-                    bounded = bounded.union(&demand.expand_to_int());
+
+            let epoch_fb = |start: usize, end: usize| -> Result<Option<FilterFrame>, RecordError> {
+                let mut union_rect = stage_supports[start];
+                for s in &stage_supports[start + 1..=end] {
+                    union_rect = union_rect.union(s);
                 }
-                frame.intersect(&bounded).unwrap_or(Rect::ZERO)
-            } else {
-                frame.intersect(&required).unwrap_or(Rect::ZERO)
+                let ceiling = demands[start].expand_to_int();
+                let mut bounded = union_rect.intersect(&ceiling).unwrap_or(Rect::ZERO);
+                if bounded.is_empty() {
+                    if creates_alpha {
+                        bounded = ceiling;
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                let grid = passes[start..end]
+                    .iter()
+                    .fold(2.0_f64, |acc, pass| match pass {
+                        ImageFilterPass::Blur {
+                            sigma_x,
+                            sigma_y,
+                            tile_mode,
+                        } => acc.max(crate::filters::blur::blur_grid_alignment(
+                            *sigma_x, *sigma_y, *tile_mode,
+                        )),
+                        _ => acc,
+                    });
+                let (origin, dim) = self.filter_fb_rect(bounded, grid)?;
+                Ok(Some(FilterFrame { origin, dim }))
             };
-            let grid = passes.iter().fold(2.0_f64, |acc, pass| match pass {
-                ImageFilterPass::Blur {
-                    sigma_x,
-                    sigma_y,
-                    tile_mode,
-                } => acc.max(crate::filters::blur::blur_grid_alignment(
-                    *sigma_x, *sigma_y, *tile_mode,
-                )),
-                _ => acc,
-            });
-            let (fb_origin, fb_dim) = self.filter_fb_rect(frame, grid)?;
+
+            let mut pass_frames: SmallVec<[FilterFrame; 4]> = SmallVec::new();
+            let mut first_fb: Option<FilterFrame> = None;
+            let mut epoch_start = 0usize;
+            for (idx, pass) in passes.iter().enumerate() {
+                if matches!(pass, ImageFilterPass::Resample { .. }) {
+                    let Some(fb) = epoch_fb(epoch_start, idx)? else {
+                        return Ok(None);
+                    };
+                    if epoch_start == 0 {
+                        first_fb = Some(fb);
+                    } else {
+                        // Target frame of the preceding `Resample` pass (`epoch_start - 1`).
+                        pass_frames.push(fb);
+                    }
+                    for _ in epoch_start..idx {
+                        pass_frames.push(fb);
+                    }
+                    epoch_start = idx + 1;
+                }
+            }
+            let Some(tail_fb) = epoch_fb(epoch_start, passes.len())? else {
+                return Ok(None);
+            };
+            let initial_fb = if epoch_start == 0 {
+                tail_fb
+            } else {
+                pass_frames.push(tail_fb);
+                first_fb.expect("BUG: non-zero epoch_start always sets first_fb")
+            };
+            for _ in epoch_start..passes.len() {
+                pass_frames.push(tail_fb);
+            }
+            debug_assert_eq!(pass_frames.len(), passes.len());
+            let (fb_origin, fb_dim) = (initial_fb.origin, initial_fb.dim);
             Ok(Some(FilterOp {
                 composite_clip,
                 input: input.seal_boxed(),
                 items,
                 passes,
+                pass_frames,
                 input_support,
                 source_support: source,
                 required_input_bounds: required,

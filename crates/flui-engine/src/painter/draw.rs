@@ -362,27 +362,13 @@ impl super::FramePainter {
         // shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep them in step. A
         // stroke, another paint or a clip of such a shape reads its curves, which each
         // recorded clone then builds for itself.
-        let is_direct_circular_box = |bounds: flui_foundation::geometry::Rect<f64>,
-                                      radii: [flui_foundation::geometry::Radius<f64>; 4]|
-         -> bool {
-            let fits = bounds.width().min(bounds.height()) * 0.5;
-            bounds.is_finite()
-                && bounds.width() > 0.0
-                && bounds.height() > 0.0
-                && radii.into_iter().all(|radius| {
-                    radius.x == radius.y
-                        && radius.x.is_finite()
-                        && radius.x >= 0.0
-                        && radius.x <= fits
-                })
-        };
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
             && !paint.has_shader()
         {
             if let Some(rrect) = path.rrect_hint()
-                && is_direct_circular_box(
+                && crate::record::instancing::is_direct_circular_box(
                     rrect.bounding_rect(),
                     [
                         rrect.top_left,
@@ -396,7 +382,7 @@ impl super::FramePainter {
                 return;
             }
             if let Some(rse) = path.rsuperellipse_hint()
-                && is_direct_circular_box(
+                && crate::record::instancing::is_direct_circular_box(
                     rse.outer_rect(),
                     [
                         rse.tl_radius(),

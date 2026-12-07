@@ -60,61 +60,113 @@ fn erf_approx(x: f32) -> f32 {
     return s * (1.0 - poly * exp(-a * a));
 }
 
-/// Returns `(dist_local, normal_local.x, normal_local.y)` for a 4-corner elliptical
-/// rounded box (`is_superellipse == false`) or `n = 4` superellipse (`true`).
-fn shadowShapeDistanceAndNormal(
+/// Evaluates one active corner zone (`csgn` in `{(-1,-1), (1,-1), (1,1), (-1,1)}`),
+/// updating `cur = (dist_dev, dev_normal.x, dev_normal.y)` with `max` over the CSG
+/// intersection `Box ∩ Corner_0 ∩ Corner_1 ∩ Corner_2 ∩ Corner_3`.
+fn evalShadowCorner(
+    p: vec2<f32>,
+    b: vec2<f32>,
+    rx: f32,
+    ry: f32,
+    csgn: vec2<f32>,
+    inv_linear: vec4<f32>,
+    is_superellipse: bool,
+    cur: vec3<f32>,
+) -> vec3<f32> {
+    if (rx <= 0.0 || ry <= 0.0) {
+        return cur;
+    }
+    let q = csgn * p - b + vec2<f32>(rx, ry);
+    if (q.x <= 0.0 || q.y <= 0.0) {
+        return cur;
+    }
+    let u = vec2<f32>(q.x / rx, q.y / ry);
+    let m = max(u.x, u.y);
+    let v = u / m;
+    var d_local: f32;
+    var n_local: vec2<f32>;
+    if (is_superellipse) {
+        let v2 = v * v;
+        let norm4 = sqrt(sqrt(v2.x * v2.x + v2.y * v2.y));
+        let norm_u = m * norm4;
+        let grad = vec2<f32>(v.x * v2.x / rx, v.y * v2.y / ry)
+            / max(norm4 * norm4 * norm4, 1e-20);
+        let grad_len = max(length(grad), 1e-20);
+        d_local = (norm_u - 1.0) / grad_len;
+        n_local = (grad / grad_len) * csgn;
+    } else {
+        let lv = max(length(v), 1e-20);
+        let norm_u = m * lv;
+        let grad = vec2<f32>(v.x / rx, v.y / ry) / lv;
+        let grad_len = max(length(grad), 1e-20);
+        d_local = (norm_u - 1.0) / grad_len;
+        n_local = (grad / grad_len) * csgn;
+    }
+    let slope = vec2<f32>(
+        dot(n_local, inv_linear.xy),
+        dot(n_local, inv_linear.zw),
+    );
+    let px_step = max(length(slope), 1e-12);
+    let d_dev = d_local / px_step;
+    if (d_dev > cur.x) {
+        return vec3<f32>(d_dev, slope / px_step);
+    }
+    return cur;
+}
+
+/// Returns `(dist_dev, dev_normal.x, dev_normal.y)` in device pixels for a 4-corner
+/// elliptical rounded box (`is_superellipse == false`) or `n = 4` superellipse (`true`).
+///
+/// Face distances are converted to device pixels before choosing the active face so
+/// anisotropic scales (`scale(sx, sy)`) never produce a penumbra seam, and corners are
+/// matched by their normalized radius zones (`RRect::contains`) rather than the midpoint.
+fn shadowShapeDeviceField(
     p: vec2<f32>,
     b: vec2<f32>,
     rx_all: vec4<f32>,
     ry_all: vec4<f32>,
+    inv_linear: vec4<f32>,
     is_superellipse: bool,
 ) -> vec3<f32> {
-    let rx2 = select(vec2<f32>(rx_all.x, rx_all.w), vec2<f32>(rx_all.y, rx_all.z), p.x > 0.0);
-    let ry2 = select(vec2<f32>(ry_all.x, ry_all.w), vec2<f32>(ry_all.y, ry_all.z), p.x > 0.0);
-    let raw_rx = select(rx2.x, rx2.y, p.y > 0.0);
-    let raw_ry = select(ry2.x, ry2.y, p.y > 0.0);
-    let valid_corner = raw_rx > 0.0 && raw_ry > 0.0;
-    let rx = select(0.0, raw_rx, valid_corner);
-    let ry = select(0.0, raw_ry, valid_corner);
-
     let ap = abs(p);
-    let q = ap - b + vec2<f32>(rx, ry);
     let sgn = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
-
-    if (q.x > 0.0 && q.y > 0.0 && valid_corner) {
-        let u = vec2<f32>(q.x / rx, q.y / ry);
-        let m = max(u.x, u.y);
-        let v = u / m;
-        if (is_superellipse) {
-            let v2 = v * v;
-            let norm4 = sqrt(sqrt(v2.x * v2.x + v2.y * v2.y));
-            let norm_u = m * norm4;
-            let grad = vec2<f32>(v.x * v2.x / rx, v.y * v2.y / ry)
-                / max(norm4 * norm4 * norm4, 1e-20);
-            let grad_len = max(length(grad), 1e-20);
-            return vec3<f32>((norm_u - 1.0) / grad_len, (grad / grad_len) * sgn);
-        } else {
-            let lv = max(length(v), 1e-20);
-            let norm_u = m * lv;
-            let grad = vec2<f32>(v.x / rx, v.y / ry) / lv;
-            let grad_len = max(length(grad), 1e-20);
-            return vec3<f32>((norm_u - 1.0) / grad_len, (grad / grad_len) * sgn);
-        }
-    }
-
     let dx = ap.x - b.x;
     let dy = ap.y - b.y;
-    if (dx <= 0.0 && dy <= 0.0) {
-        let normal = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), dx > dy) * sgn;
-        return vec3<f32>(max(dx, dy), normal);
+
+    let slope_x = sgn.x * vec2<f32>(inv_linear.x, inv_linear.z);
+    let slope_y = sgn.y * vec2<f32>(inv_linear.y, inv_linear.w);
+    let step_x = max(length(slope_x), 1e-12);
+    let step_y = max(length(slope_y), 1e-12);
+    let dx_dev = dx / step_x;
+    let dy_dev = dy / step_y;
+    let n_dev_x = slope_x / step_x;
+    let n_dev_y = slope_y / step_y;
+
+    var field: vec3<f32>;
+    if (dx > 0.0 && dy > 0.0) {
+        let inv_det = inv_linear.x * inv_linear.w - inv_linear.y * inv_linear.z;
+        if (abs(inv_det) > 1e-20) {
+            let delta_local = vec2<f32>(dx * sgn.x, dy * sgn.y);
+            let delta_dev = vec2<f32>(
+                inv_linear.w * delta_local.x - inv_linear.z * delta_local.y,
+                -inv_linear.y * delta_local.x + inv_linear.x * delta_local.y,
+            ) / inv_det;
+            let dist_dev = length(delta_dev);
+            field = vec3<f32>(dist_dev, delta_dev / max(dist_dev, 1e-12));
+        } else {
+            let pick_x = dx_dev > dy_dev;
+            field = vec3<f32>(select(dy_dev, dx_dev, pick_x), select(n_dev_y, n_dev_x, pick_x));
+        }
+    } else {
+        let pick_x = dx_dev > dy_dev;
+        field = vec3<f32>(select(dy_dev, dx_dev, pick_x), select(n_dev_y, n_dev_x, pick_x));
     }
 
-    let ox = max(dx, 0.0);
-    let oy = max(dy, 0.0);
-    let dist = length(vec2<f32>(ox, oy));
-    let side = select(vec2<f32>(0.0, 1.0), vec2<f32>(1.0, 0.0), dx > dy);
-    let unsigned_n = select(side, vec2<f32>(ox, oy) / max(dist, 1e-20), dist > 0.0);
-    return vec3<f32>(dist, unsigned_n * sgn);
+    field = evalShadowCorner(p, b, rx_all.x, ry_all.x, vec2<f32>(-1.0, -1.0), inv_linear, is_superellipse, field);
+    field = evalShadowCorner(p, b, rx_all.y, ry_all.y, vec2<f32>(1.0, -1.0), inv_linear, is_superellipse, field);
+    field = evalShadowCorner(p, b, rx_all.z, ry_all.z, vec2<f32>(1.0, 1.0), inv_linear, is_superellipse, field);
+    field = evalShadowCorner(p, b, rx_all.w, ry_all.w, vec2<f32>(-1.0, 1.0), inv_linear, is_superellipse, field);
+    return field;
 }
 
 fn gaussianCoverage(dist_dev: f32, sigma_dev: f32) -> f32 {
@@ -167,19 +219,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     var shadow_alpha: f32;
     if (is_inset) {
         let outer_p = inv_m * in.d_dev;
-        let outer_field = shadowShapeDistanceAndNormal(
+        let outer_field = shadowShapeDeviceField(
             outer_p,
             in.local_size * 0.5,
             in.outer_radii_x,
             in.outer_radii_y,
+            in.inv_linear,
             is_superellipse,
         );
-        let outer_slope = vec2<f32>(
-            dot(outer_field.yz, in.inv_linear.xy),
-            dot(outer_field.yz, in.inv_linear.zw),
-        );
-        let outer_px_step = max(length(outer_slope), 1e-12);
-        let outer_dist_dev = outer_field.x / outer_px_step;
+        let outer_dist_dev = outer_field.x;
         let outer_cov = 1.0 - smoothstep(-0.5, 0.5, outer_dist_dev);
 
         let inner_size = in.inner_and_offset.xy;
@@ -187,33 +235,48 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             shadow_alpha = outer_cov;
         } else {
             let inner_b = inner_size * 0.5;
-            let inner_rx = select(
-                clamp(in.outer_radii_x - vec4<f32>(spread_local), vec4<f32>(0.0), vec4<f32>(inner_b.x)),
+            let raw_irx = select(
+                max(in.outer_radii_x - vec4<f32>(spread_local), vec4<f32>(0.0)),
                 vec4<f32>(0.0),
                 in.outer_radii_x <= vec4<f32>(0.0),
             );
-            let inner_ry = select(
-                clamp(in.outer_radii_y - vec4<f32>(spread_local), vec4<f32>(0.0), vec4<f32>(inner_b.y)),
+            let raw_iry = select(
+                max(in.outer_radii_y - vec4<f32>(spread_local), vec4<f32>(0.0)),
                 vec4<f32>(0.0),
                 in.outer_radii_y <= vec4<f32>(0.0),
             );
+            let max_sum = max(
+                max(
+                    (raw_irx.x + raw_irx.y) / max(inner_size.x, 1e-12),
+                    (raw_irx.w + raw_irx.z) / max(inner_size.x, 1e-12),
+                ),
+                max(
+                    (raw_iry.x + raw_iry.w) / max(inner_size.y, 1e-12),
+                    (raw_iry.y + raw_iry.z) / max(inner_size.y, 1e-12),
+                ),
+            );
+            let fit = min(1.0, 1.0 / max(max_sum, 1e-12));
+            let inner_rx = raw_irx * fit;
+            let inner_ry = raw_iry * fit;
+
             let hole_p = inv_m * (in.d_dev - offset_dev);
-            let hole_field = shadowShapeDistanceAndNormal(
+            let hole_field = shadowShapeDeviceField(
                 hole_p,
                 inner_b,
                 inner_rx,
                 inner_ry,
+                in.inv_linear,
                 is_superellipse,
             );
-            let hole_slope = vec2<f32>(
-                dot(hole_field.yz, in.inv_linear.xy),
-                dot(hole_field.yz, in.inv_linear.zw),
-            );
-            let hole_px_step = max(length(hole_slope), 1e-12);
-            let hole_dist_dev = hole_field.x / hole_px_step;
+            let hole_dist_dev = hole_field.x;
             if (sigma_dev <= 1e-5) {
-                let csg_dist_dev = max(outer_dist_dev, -hole_dist_dev);
-                shadow_alpha = 1.0 - smoothstep(-0.5, 0.5, csg_dist_dev);
+                let hole_cov = 1.0 - smoothstep(-0.5, 0.5, hole_dist_dev);
+                let align = clamp(dot(outer_field.yz, hole_field.yz), 0.0, 1.0);
+                shadow_alpha = mix(
+                    outer_cov * (1.0 - hole_cov),
+                    max(outer_cov - hole_cov, 0.0),
+                    align,
+                );
             } else {
                 let inner_lit = gaussianCoverage(hole_dist_dev, sigma_dev);
                 shadow_alpha = outer_cov * (1.0 - inner_lit);
@@ -221,19 +284,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         }
     } else {
         let sample_p = inv_m * (in.d_dev - offset_dev);
-        let field = shadowShapeDistanceAndNormal(
+        let field = shadowShapeDeviceField(
             sample_p,
             in.local_size * 0.5,
             in.outer_radii_x,
             in.outer_radii_y,
+            in.inv_linear,
             is_superellipse,
         );
-        let slope = vec2<f32>(
-            dot(field.yz, in.inv_linear.xy),
-            dot(field.yz, in.inv_linear.zw),
-        );
-        let px_step = max(length(slope), 1e-12);
-        shadow_alpha = gaussianCoverage(field.x / px_step, sigma_dev);
+        shadow_alpha = gaussianCoverage(field.x, sigma_dev);
     }
 
     return vec4<f32>(

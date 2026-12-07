@@ -455,6 +455,17 @@ fn paint_inset_shadow(
         canvas.refuse_non_finite_draw();
         return;
     };
+    if let Some(bdr) = border {
+        for side in [&bdr.left, &bdr.top, &bdr.right, &bdr.bottom] {
+            if let Some(s) = side
+                && s.style.is_solid()
+                && !s.width.is_finite()
+            {
+                canvas.refuse_non_finite_draw();
+                return;
+            }
+        }
+    }
 
     let side_width = |side: &Option<crate::styling::BorderSide>| {
         side.filter(|s| s.style.is_solid())
@@ -463,6 +474,13 @@ fn paint_inset_shadow(
 
     let padding_box = match silhouette {
         Silhouette::Circle(circle) => {
+            if !circle.center.x.is_finite()
+                || !circle.center.y.is_finite()
+                || !circle.radius.is_finite()
+            {
+                canvas.refuse_non_finite_draw();
+                return;
+            }
             let inset = match border {
                 Some(b) if b.is_uniform() => side_width(&b.top),
                 _ => 0.0,
@@ -488,7 +506,35 @@ fn paint_inset_shadow(
             RRect::from_rect_circular(bounds, inner_radius)
         }
         Silhouette::RRect(rrect) => {
-            let base = rrect.normalized();
+            let raw_corners = [
+                rrect.top_left,
+                rrect.top_right,
+                rrect.bottom_right,
+                rrect.bottom_left,
+            ];
+            if !rrect.rect.is_finite()
+                || !raw_corners
+                    .into_iter()
+                    .all(|rad| rad.x.is_finite() && rad.y.is_finite())
+            {
+                canvas.refuse_non_finite_draw();
+                return;
+            }
+            let clean = |rad: Radius<f64>| {
+                if rad.x > 0.0 && rad.y > 0.0 {
+                    rad
+                } else {
+                    Radius::ZERO
+                }
+            };
+            let base = RRect::from_rect_and_corners(
+                rrect.rect,
+                clean(raw_corners[0]),
+                clean(raw_corners[1]),
+                clean(raw_corners[2]),
+                clean(raw_corners[3]),
+            )
+            .normalized();
             let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
                 (
                     side_width(&bdr.left),

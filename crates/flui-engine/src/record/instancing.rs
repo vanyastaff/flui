@@ -66,6 +66,26 @@ pub(crate) const RECT_FLAG_SUPERELLIPSE: u32 = 2;
 
 const _: () = assert!(std::mem::size_of::<RectInstance>() == 80);
 
+/// Whether a box and its four corner radii qualify for the direct circular-corner
+/// instanced SDF route (`sdRoundedBox` / `sdRoundedSuperellipse`).
+///
+/// Both SDFs select the active corner by the box midpoint (`p.x > 0`, `p.y > 0`) and
+/// carry one scalar radius per corner, so every corner must be circular (`x == y`),
+/// non-negative, finite, and at most half the shorter side (`<= min(w, h) * 0.5`).
+#[inline]
+pub(crate) fn is_direct_circular_box(
+    bounds: Rect<f64>,
+    radii: [flui_foundation::geometry::Radius<f64>; 4],
+) -> bool {
+    let fits = bounds.width().min(bounds.height()) * 0.5;
+    bounds.is_finite()
+        && bounds.width() > 0.0
+        && bounds.height() > 0.0
+        && radii.into_iter().all(|radius| {
+            radius.x == radius.y && radius.x.is_finite() && radius.x >= 0.0 && radius.x <= fits
+        })
+}
+
 impl RectInstance {
     /// Create a simple rectangular instance (baked-AABB fast path).
     #[must_use]

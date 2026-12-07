@@ -208,30 +208,152 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         "vertical Catmull-Rom negative lobe ({min_catmull_g}) must undershoot B-spline ({min_bspline_g}) and linear ({min_linear_g})"
     );
 
-    // Catmull-Rom on an opaque black-on-transparent edge must clamp `alpha <= 1.0` so
-    // `SrcOver` over white never dips below black or wraps.
-    let mut alpha_edge_builder = SceneBuilder::new();
-    let mut white_bg = Canvas::new();
-    white_bg.draw_rect(
-        Rect::from_xywh(0.0, 0.0, 32.0, 32.0),
-        &Paint::fill(Color::WHITE),
-    );
-    alpha_edge_builder.add_picture(white_bg.finish());
-    alpha_edge_builder.push_image_filter(ImageFilter::Transform {
-        transform: ImageTransform::try_scale_about(Point::ORIGIN, 2.0, 2.0).expect("valid 2x"),
-        sampling: ImageSampling::CATMULL_ROM,
-    });
-    let mut black_sq = Canvas::new();
-    black_sq.draw_rect(
-        Rect::from_xywh(4.0, 4.0, 4.0, 4.0),
-        &Paint::fill(Color::BLACK),
-    );
-    alpha_edge_builder.add_picture(black_sq.finish());
-    alpha_edge_builder.pop();
-    let edge_bytes = renderer
-        .render_scene(&alpha_edge_builder.build(), (32, 32))
-        .expect("render alpha-edge Catmull-Rom");
-    assert_eq!(pixel_at(&edge_bytes, 32, 12, 12), [0, 0, 0, 255]);
+    // Direct `Rgba16Float` readback over transparent clear (no 8-bit target saturation,
+    // no opaque backdrop) pins both `clamp(acc.a, 0.0, 1.0)` and `clamp(acc.rgb, 0.0, alpha)`.
+    {
+        fn f32_to_f16_bits(val: f32) -> u16 {
+            let bits = val.to_bits();
+            let sign = ((bits >> 16) & 0x8000) as u16;
+            let exp = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+            let mant = bits & 0x7f_ffff;
+            if exp <= 0 {
+                return sign;
+            }
+            if exp >= 31 {
+                return sign | 0x7c00;
+            }
+            let round = ((mant >> 12) & 1) + 0x0fff;
+            let h_mant = (mant + round) >> 13;
+            if h_mant >= 0x0400 {
+                sign | (((exp + 1) as u16) << 10)
+            } else {
+                sign | ((exp as u16) << 10) | (h_mant as u16)
+            }
+        }
+        fn f16_bits_to_f32(h: u16) -> f32 {
+            let sign = u32::from(h & 0x8000) << 16;
+            let exp = i32::from((h >> 10) & 0x1f);
+            let mant = u32::from(h & 0x03ff);
+            if exp == 0 {
+                if mant == 0 {
+                    return f32::from_bits(sign);
+                }
+                let mut m = mant;
+                let mut e = -14_i32;
+                while (m & 0x0400) == 0 {
+                    m <<= 1;
+                    e -= 1;
+                }
+                m &= 0x03ff;
+                return f32::from_bits(sign | (((e + 127) as u32) << 23) | (m << 13));
+            }
+            if exp == 31 {
+                return f32::from_bits(sign | 0x7f80_0000 | (mant << 13));
+            }
+            f32::from_bits(sign | (((exp - 15 + 127) as u32) << 23) | (mant << 13))
+        }
+
+        let domain = std::sync::Arc::clone(renderer.context().domain());
+        let device = std::sync::Arc::clone(domain.device());
+        let queue = std::sync::Arc::clone(domain.queue());
+        let mut resources = crate::resources::GpuResources::new(domain);
+        let pipeline = crate::filters::resample::ResamplePipeline::new(
+            crate::pipelines::PipelineDevice::uncached(&device),
+            wgpu::TextureFormat::Rgba16Float,
+        );
+        let src_tex =
+            resources
+                .layer_texture_pool_mut()
+                .acquire(8, 8, wgpu::TextureFormat::Rgba16Float);
+        let mut src_f16 = vec![0_u16; 8 * 8 * 4];
+        for y in 0..8_usize {
+            for x in 0..8_usize {
+                let rgba = if y < 4 {
+                    // Top band: transparent left (`x <= 1`), opaque white right (`x >= 2`).
+                    // At `src_x = 2.75`, unclamped Catmull-Rom produces `alpha = 1.0703125 > 1.0`.
+                    if x <= 1 {
+                        [0.0, 0.0, 0.0, 0.0]
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    }
+                } else {
+                    // Bottom band: premultiplied half-alpha green (`x <= 1`) next to 0.6-alpha red (`x >= 2`).
+                    // At `src_x = 2.75`, unclamped Catmull-Rom produces `raw_alpha = 0.60703125`,
+                    // `raw_red = 0.6421875 > raw_alpha`, and `raw_green = -0.03515625 < 0.0`.
+                    if x <= 1 {
+                        [0.0, 0.5, 0.0, 0.5]
+                    } else {
+                        [0.6, 0.0, 0.0, 0.6]
+                    }
+                };
+                let base = (y * 8 + x) * 4;
+                for ch in 0..4 {
+                    src_f16[base + ch] = f32_to_f16_bits(rgba[ch]);
+                }
+            }
+        }
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: src_tex.texture(),
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytemuck::cast_slice(&src_f16),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8 * 8),
+                rows_per_image: Some(8),
+            },
+            wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
+        );
+        // Map output pixel `(0, 0)` (center `(0.5, 0.5)`) -> `(2.75, 1.5)` (top band)
+        // and output pixel `(0, 1)` (center `(0.5, 1.5)`) -> `(2.75, 5.5)` (bottom band).
+        let map = glam::DAffine2::from_cols_array(&[1.0, 0.0, 0.0, 4.0, 2.25, -0.5]);
+        let mut encoder =
+            crate::frame::encoder::FrameEncoder::new(&device, Some("f16 cubic clamp test"));
+        let out_tex = crate::filters::resample::apply_resample(
+            map,
+            crate::filters::resample::ResampleFilter::Cubic(CubicResampler::CATMULL_ROM),
+            &src_tex,
+            (8, 8),
+            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
+            (2, 2),
+            wgpu::TextureFormat::Rgba16Float,
+            &pipeline,
+            &mut resources,
+            &device,
+            &mut encoder,
+        );
+        queue.submit(std::iter::once(encoder.finish()));
+        let raw_out =
+            crate::tests::support::readback_texels(&device, &queue, out_tex.texture(), 2, 2, 8);
+        let read_f16_px = |px: usize, py: usize| -> [f32; 4] {
+            let off = (py * 2 + px) * 8;
+            std::array::from_fn(|c| {
+                let lo = raw_out[off + c * 2];
+                let hi = raw_out[off + c * 2 + 1];
+                f16_bits_to_f32(u16::from_le_bytes([lo, hi]))
+            })
+        };
+        let top_ring = read_f16_px(0, 0);
+        assert!(
+            (top_ring[3] - 1.0).abs() <= 2e-3,
+            "FP16 Catmull-Rom alpha overshoot (unclamped ~1.0703) must clamp to 1.0: {top_ring:?}"
+        );
+        let bot_ring = read_f16_px(0, 1);
+        assert!(
+            (bot_ring[3] - 0.6070).abs() <= 4e-3
+                && (bot_ring[0] - bot_ring[3]).abs() <= 4e-3
+                && bot_ring[0] <= bot_ring[3] + 1e-4
+                && bot_ring[1].abs() <= 1e-3,
+            "premultiplied Catmull-Rom clamp must cap RGB<=alpha (~0.607, unclamped R~0.642) and G>=0 (unclamped ~-0.035): {bot_ring:?}"
+        );
+    }
 
     // `BackdropFilterLayer` cubic resampling preserves both interior peaks and the outer
     // `[1.0, 2.0)`-texel support band past the attachment edge (`pad_reach = 2`).
@@ -286,13 +408,50 @@ fn cubic_resamplers_match_2d_four_channel_oracle_and_feather_backdrop_edges() {
         .render_layer_tree(&tree_zoom, (32, 32))
         .expect("render zoomed backdrop edge");
     // Output `x = 7` has center `7.5`, mapping to `(7.5 - 16.0) / 8.0 = -1.0625` (strictly in `[-2.0, -1.0)`!):
-    // distance to texel `0` (`0.5`) is `1.5625`, B-spline weight is `(2 - 1.5625)^3 / 6 * (1) = 0.01395` -> alpha >= 3!
+    // distance to texel `0` (`0.5`) is `1.5625`, B-spline weight is `(2 - 1.5625)^3 / 6 = 0.01395` -> alpha ≈ 4!
     let outer_ring_px = pixel_at(&bd_zoom_bytes, 32, 7, 16);
     assert!(
-        outer_ring_px[3] >= 2,
-        "backdrop cubic outer [1..2] texel ring must feather instead of clipping to 0 at -1.0: {outer_ring_px:?} (unzoomed={:?})",
+        (2..=10).contains(&outer_ring_px[3]),
+        "backdrop cubic outer [1..2] texel ring must match zero-border B-spline tail (~4/255, rejecting 0 and 255): {outer_ring_px:?} (unzoomed={:?})",
         pixel_at(&bd_edge_bytes, 32, 5, 16)
     );
+}
+
+#[test]
+fn distant_resample_translation_allocates_compact_stage_frames() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    // Source sits far beyond `max_texture_dimension_2d` (`-2 * max_dim`), translated
+    // into `[0, 64]`: per-epoch stage frames keep both offscreens ~64x64 instead of
+    // allocating a >2*max_dim union texture and failing with `RecordError::Limit`.
+    let shift = f64::from(renderer.max_texture_dimension()) * 2.0;
+    let mut builder = SceneBuilder::new();
+    builder.push_image_filter(ImageFilter::Compose(vec![
+        ImageFilter::Transform {
+            transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, shift * 0.5, 0.0)
+                .expect("half shift"),
+            sampling: ImageSampling::CATMULL_ROM,
+        },
+        ImageFilter::Transform {
+            transform: ImageTransform::try_new(1.0, 0.0, 0.0, 1.0, shift * 0.5, 0.0)
+                .expect("half shift"),
+            sampling: ImageSampling::CATMULL_ROM,
+        },
+    ]));
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(-shift + 8.0, 8.0, 48.0, 48.0),
+        &Paint::fill(Color::rgb(220, 20, 60)),
+    );
+    builder.add_picture(canvas.finish());
+    builder.pop();
+
+    let bytes = renderer
+        .render_scene(&builder.build(), (64, 64))
+        .expect("distant resample translation must not fail frame recording");
+    assert_eq!(pixel_at(&bytes, 64, 32, 32), [220, 20, 60, 255]);
+    assert_eq!(pixel_at(&bytes, 64, 2, 2), [255, 255, 255, 255]);
 }
 
 #[test]

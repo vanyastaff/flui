@@ -1432,6 +1432,63 @@ fn a_removed_shadow_under_a_non_uniform_scale_leaves_no_penumbra() {
     );
 }
 
+#[test]
+fn a_removed_hairline_square_cap_under_a_non_uniform_scale_leaves_no_ink() {
+    use flui_foundation::geometry::Point;
+    use flui_painting::paint::StrokeCap;
+
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+    let (root, card) = (ContentToken::mint(), ContentToken::mint());
+    let hairline = |canvas: &mut Canvas| {
+        canvas.scale(4.0, 0.125);
+        canvas.draw_line(
+            Point::new(10.0, 164.0),
+            Point::new(20.0, 164.0),
+            &Paint::stroke(Color::BLACK, 0.0).with_stroke_cap(StrokeCap::Square),
+        );
+    };
+    let before = scene(
+        &root,
+        &[Boundary {
+            id: 2,
+            token: &card,
+            at: Offset::new(0.0, 20.0),
+            paint: &hairline,
+        }],
+        None,
+    );
+    let after = scene(&root, &[], None);
+
+    let mut partial = renderer
+        .retained_capture((SIDE, SIDE))
+        .expect("capture target");
+    let mut differ = LayerDiffer::default();
+    let region = differ.diff(&before.tree, (SIDE, SIDE));
+    frame(&mut partial, &before, region, |plan| {
+        plan == FramePlan::Direct
+    });
+    warm(&mut partial, &before);
+    assert_ne!(
+        px(&partial.read_rgba().expect("readback"), 60, 40),
+        WHITE,
+        "precondition: hairline paints at (60, 40)"
+    );
+    let region = differ.diff(&after.tree, (SIDE, SIDE));
+    frame(&mut partial, &after, region, |plan| {
+        matches!(plan, FramePlan::RetainedPartial(_))
+    });
+    let partial_pixels = partial.read_rgba().expect("readback");
+    let full_pixels = full_frame_pixels(&renderer, &after);
+
+    let stale = mismatches(&partial_pixels, &full_pixels, 0);
+    assert!(
+        stale.is_empty(),
+        "stale square-cap hairline pixels survived outside partial damage: {stale:?}"
+    );
+}
+
 /// Removed text leaves no ink behind when its glyphs stand far outside its
 /// line box: under a line height a third of the font size, ascenders and
 /// descenders reach well past half a line.

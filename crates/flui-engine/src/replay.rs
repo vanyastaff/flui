@@ -712,12 +712,10 @@ impl GpuReplay {
                         encoder,
                     )?;
 
-                    // 2. Fold the pass chain over the grown-bounds intermediate.
-                    //    Identity returns content_tex unchanged.
-                    //    Blur/Morph: each sub-pass acquires a fb_dim texture and uses
-                    //    fb-local UV for the content_rect decal.
+                    // 2. Fold the pass chain over the stage intermediates.
                     let filtered_tex = apply_image_filter_passes(
                         &op.passes,
+                        &op.pass_frames,
                         content_tex,
                         op.input_support,
                         op.fb_origin,
@@ -733,13 +731,16 @@ impl GpuReplay {
                     // Restrict the final composite, independently of the wider
                     // input/intermediate working frame. Integer texel-grid UVs
                     // preserve a 1:1 sample at fractional source boundaries.
+                    let out_fb = op.output_fb();
                     let dst_rect = op.output_support;
                     let uv = [
-                        ((dst_rect.left() - op.fb_origin.0 as f64) / f64::from(op.fb_dim.0)) as f32,
-                        ((dst_rect.top() - op.fb_origin.1 as f64) / f64::from(op.fb_dim.1)) as f32,
-                        ((dst_rect.right() - op.fb_origin.0 as f64) / f64::from(op.fb_dim.0))
+                        ((dst_rect.left() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
                             as f32,
-                        ((dst_rect.bottom() - op.fb_origin.1 as f64) / f64::from(op.fb_dim.1))
+                        ((dst_rect.top() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                            as f32,
+                        ((dst_rect.right() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                            as f32,
+                        ((dst_rect.bottom() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
                             as f32,
                     ];
                     self.composite_group_texture(

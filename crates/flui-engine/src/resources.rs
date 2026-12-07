@@ -170,27 +170,34 @@ impl GpuResources {
     /// reusable idle pool residency remains a separate accounting scope.
     pub(crate) fn admit_foreground_filter(
         &mut self,
-        dimensions: (u32, u32),
+        input_dim: (u32, u32),
         format: wgpu::TextureFormat,
         passes: &[crate::record::command_ir::ImageFilterPass],
+        pass_frames: &[crate::record::command_ir::FilterFrame],
         budget: &crate::record::budget::RecordingBudget,
     ) -> crate::error::Result<()> {
         use crate::record::command_ir::ImageFilterPass;
         let limit = self.domain.device().limits().max_texture_dimension_2d;
-        if dimensions.0 == 0 || dimensions.1 == 0 || dimensions.0.max(dimensions.1) > limit {
-            return Err(crate::error::Error::PreparedResourceLimit {
-                resource: "foreground filter dimension",
-                requested: dimensions.0.max(dimensions.1) as usize,
-                limit: limit as usize,
-            });
-        }
+        let check_dim = |dim: (u32, u32)| -> crate::error::Result<usize> {
+            if dim.0 == 0 || dim.1 == 0 || dim.0.max(dim.1) > limit {
+                return Err(crate::error::Error::PreparedResourceLimit {
+                    resource: "foreground filter dimension",
+                    requested: dim.0.max(dim.1) as usize,
+                    limit: limit as usize,
+                });
+            }
+            (dim.0 as usize)
+                .checked_mul(dim.1 as usize)
+                .ok_or(crate::error::Error::PreparedResourceOverflow)
+        };
         let overflow = || crate::error::Error::PreparedResourceOverflow;
-        let pixels = (dimensions.0 as usize)
-            .checked_mul(dimensions.1 as usize)
-            .ok_or_else(overflow)?;
+        let mut max_pixels = check_dim(input_dim)?;
         let mut work = 0usize;
         let mut subpasses = 0usize;
-        for pass in passes {
+        for (idx, pass) in passes.iter().enumerate() {
+            let pass_dim = pass_frames.get(idx).map_or(input_dim, |frame| frame.dim);
+            let pass_pixels = check_dim(pass_dim)?;
+            max_pixels = max_pixels.max(pass_pixels);
             let (rx, ry) = pass.support_radius()?;
             let (pass_work, count) = match pass {
                 ImageFilterPass::Blur {
@@ -198,7 +205,7 @@ impl GpuResources {
                     sigma_y,
                     tile_mode,
                 } => crate::filters::blur::blur_sampling_work(
-                    *sigma_x, *sigma_y, *tile_mode, dimensions,
+                    *sigma_x, *sigma_y, *tile_mode, pass_dim,
                 )
                 .ok_or_else(overflow)?,
                 ImageFilterPass::Morph { .. } => {
@@ -207,12 +214,15 @@ impl GpuResources {
                         .and_then(|r| r.checked_mul(2))
                         .and_then(|r| r.checked_add(2))
                         .ok_or_else(overflow)?;
-                    (pixels.checked_mul(taps).ok_or_else(overflow)?, 2)
+                    (pass_pixels.checked_mul(taps).ok_or_else(overflow)?, 2)
                 }
-                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pixels, 1),
-                ImageFilterPass::Resample { filter, .. } => {
-                    (pixels.checked_mul(filter.taps()).ok_or_else(overflow)?, 1)
-                }
+                ImageFilterPass::ColorMatrix(_) | ImageFilterPass::Lut(_) => (pass_pixels, 1),
+                ImageFilterPass::Resample { filter, .. } => (
+                    pass_pixels
+                        .checked_mul(filter.taps())
+                        .ok_or_else(overflow)?,
+                    1,
+                ),
                 ImageFilterPass::Identity => (0, 0),
             };
             work = work.checked_add(pass_work).ok_or_else(overflow)?;
@@ -222,7 +232,7 @@ impl GpuResources {
         let texel_bytes = format.block_copy_size(None).ok_or_else(overflow)? as usize;
         let uniform_bytes = subpasses.checked_mul(80).ok_or_else(overflow)?;
         let destinations = if subpasses == 0 { 0 } else { 2 };
-        let bytes = pixels
+        let bytes = max_pixels
             .checked_mul(texel_bytes)
             .and_then(|v| v.checked_mul(destinations))
             .and_then(|v| v.checked_add(uniform_bytes))

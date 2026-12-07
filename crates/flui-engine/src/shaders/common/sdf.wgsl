@@ -36,7 +36,10 @@ fn sdRoundedSuperellipse(p: vec2<f32>, b: vec2<f32>, r: vec4<f32>) -> f32 {
         if (m > 0.0) {
             let u = outer / m;
             let u2 = u * u;
-            distance = m * sqrt(sqrt(u2.x * u2.x + u2.y * u2.y)) - r3;
+            let norm4 = sqrt(sqrt(u2.x * u2.x + u2.y * u2.y));
+            let u3 = u * u2;
+            let grad_len = max(length(u3) / max(norm4 * norm4 * norm4, 1e-20), 1e-6);
+            distance = (m * norm4 - r3) / grad_len;
         } else {
             distance = -r3;
         }

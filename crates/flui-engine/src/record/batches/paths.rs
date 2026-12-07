@@ -133,6 +133,14 @@ impl DrawBatcher {
         // take the analytical single-pass Gaussian path (`shadow.wgsl`): one instance
         // with per-corner elliptical radii and exact `n = 2` / `n = 4` distance under
         // the full 2D affine CTM.
+        let orient_rect = |rect: flui_foundation::geometry::Rect<f64>| {
+            flui_foundation::geometry::Rect::from_ltrb(
+                rect.left().min(rect.right()),
+                rect.top().min(rect.bottom()),
+                rect.left().max(rect.right()),
+                rect.top().max(rect.bottom()),
+            )
+        };
         let analytic_shape = if let Some(rrect) = path.rrect_hint() {
             Some((rrect, 0_u32))
         } else if let Some(rse) = path.rsuperellipse_hint() {
@@ -148,23 +156,24 @@ impl DrawBatcher {
             ))
         } else if let Some(rect) = path.rect_hint() {
             Some((
-                flui_foundation::geometry::RRect::from_rect_circular(rect, 0.0),
+                flui_foundation::geometry::RRect::from_rect_circular(orient_rect(rect), 0.0),
                 0_u32,
             ))
         } else {
             path.oval_hint().map(|rect| {
+                let oriented = orient_rect(rect);
                 (
                     flui_foundation::geometry::RRect::from_rect_elliptical(
-                        rect,
-                        rect.width() * 0.5,
-                        rect.height() * 0.5,
+                        oriented,
+                        oriented.width() * 0.5,
+                        oriented.height() * 0.5,
                     ),
                     0_u32,
                 )
             })
         };
         if let Some((rrect, shape_flag)) = analytic_shape {
-            if rrect.rect.width() <= 0.0 || rrect.rect.height() <= 0.0 {
+            if rrect.rect.width() == 0.0 || rrect.rect.height() == 0.0 {
                 return;
             }
             if Self::try_draw_analytic_box_shadow(
@@ -259,7 +268,9 @@ impl DrawBatcher {
             return false;
         }
 
-        let fitted = rrect.normalized();
+        let Some(fitted) = Self::fit_shadow_rrect(rrect) else {
+            return false;
+        };
         let sigma_dev = (f64::from(elevation) * scale) as f32;
         let dev_offset = glam::Vec2::new(0.0, elevation * 0.5 * (scale as f32));
         if !(sigma_dev.is_finite() && dev_offset.is_finite()) {
@@ -297,6 +308,40 @@ impl DrawBatcher {
         );
         DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
         true
+    }
+
+    fn fit_shadow_rrect(
+        rrect: &flui_foundation::geometry::RRect,
+    ) -> Option<flui_foundation::geometry::RRect> {
+        let corners = [
+            rrect.top_left,
+            rrect.top_right,
+            rrect.bottom_right,
+            rrect.bottom_left,
+        ];
+        if !corners
+            .into_iter()
+            .all(|r| r.x.is_finite() && r.y.is_finite())
+        {
+            return None;
+        }
+        let clean = |r: flui_foundation::geometry::Radius<f64>| {
+            if r.x > 0.0 && r.y > 0.0 {
+                r
+            } else {
+                flui_foundation::geometry::Radius::ZERO
+            }
+        };
+        Some(
+            flui_foundation::geometry::RRect::from_rect_and_corners(
+                rrect.rect,
+                clean(corners[0]),
+                clean(corners[1]),
+                clean(corners[2]),
+                clean(corners[3]),
+            )
+            .normalized(),
+        )
     }
 
     fn clean_shadow_radii(fitted: &flui_foundation::geometry::RRect) -> ([f32; 4], [f32; 4]) {
@@ -436,7 +481,9 @@ impl DrawBatcher {
         if !(scale > 0.0 && scale.is_finite()) {
             return;
         }
-        let fitted = silhouette.normalized();
+        let Some(fitted) = Self::fit_shadow_rrect(&silhouette) else {
+            return;
+        };
         let sigma_dev = (f64::from(sigma.get()) * scale) as f32;
         let dev_offset_x = matrix.x_axis.x * offset.dx + matrix.y_axis.x * offset.dy;
         let dev_offset_y = matrix.x_axis.y * offset.dx + matrix.y_axis.y * offset.dy;
@@ -532,55 +579,90 @@ impl DrawBatcher {
             return true;
         }
 
-        let (ux, uy) = if seg_len > 0.0 {
-            (dx / seg_len, dy / seg_len)
+        let (w_f32, h_f32, corner_r, linear, trans) = if paint.stroke_width <= 0.0 {
+            // ADR-0098 §6: a hairline is 1 device pixel wide in device space, and any
+            // Round/Square cap extends 0.5 device pixels along the device stroke axis so
+            // anisotropic scales never stretch hairline caps beyond `DrawOp::Line` damage.
+            let tx = matrix.w_axis.x;
+            let ty = matrix.w_axis.y;
+            let d1x = m00 * p1.x + m10 * p1.y + tx;
+            let d1y = m01 * p1.x + m11 * p1.y + ty;
+            let d2x = m00 * p2.x + m10 * p2.y + tx;
+            let d2y = m01 * p2.x + m11 * p2.y + ty;
+            let ddx = d2x - d1x;
+            let ddy = d2y - d1y;
+            let (dux, duy) = if dev_len > 0.0 {
+                (ddx / dev_len, ddy / dev_len)
+            } else {
+                (1.0, 0.0)
+            };
+            let (dnx, dny) = (-duy, dux);
+            let ext_dev = match paint.stroke_cap {
+                flui_painting::paint::StrokeCap::Butt => 0.0,
+                flui_painting::paint::StrokeCap::Round
+                | flui_painting::paint::StrokeCap::Square => 0.5,
+            };
+            let cr = if paint.stroke_cap == flui_painting::paint::StrokeCap::Round {
+                0.5_f32
+            } else {
+                0.0_f32
+            };
+            (
+                (dev_len + 2.0 * ext_dev) as f32,
+                1.0_f32,
+                cr,
+                [dux as f32, duy as f32, dnx as f32, dny as f32],
+                [
+                    (d1x - dux * ext_dev - dnx * 0.5) as f32,
+                    (d1y - duy * ext_dev - dny * 0.5) as f32,
+                ],
+            )
         } else {
-            (1.0, 0.0)
-        };
-        let effective_width = if paint.stroke_width <= 0.0 {
-            // ADR-0098 §6: a hairline is 1 device pixel perpendicular to the stroke
-            // direction under any invertible affine transform (`||M u|| / |det(M)|`).
-            let mu_len = (m00 * ux + m10 * uy).hypot(m01 * ux + m11 * uy);
-            mu_len / abs_det
-        } else {
-            paint.stroke_width
-        };
-        if !(effective_width > 0.0 && effective_width.is_finite()) {
-            return false;
-        }
-        let (nx, ny) = (-uy, ux);
-        let half_w = effective_width * 0.5;
-        let ext = match paint.stroke_cap {
-            flui_painting::paint::StrokeCap::Butt => 0.0,
-            flui_painting::paint::StrokeCap::Round | flui_painting::paint::StrokeCap::Square => {
-                half_w
+            let (ux, uy) = if seg_len > 0.0 {
+                (dx / seg_len, dy / seg_len)
+            } else {
+                (1.0, 0.0)
+            };
+            let effective_width = paint.stroke_width;
+            if !(effective_width > 0.0 && effective_width.is_finite()) {
+                return false;
             }
-        };
-        let len_total = seg_len + 2.0 * ext;
-        let corner_r = if paint.stroke_cap == flui_painting::paint::StrokeCap::Round {
-            half_w as f32
-        } else {
-            0.0
-        };
-        let ox = p1.x - ux * ext - nx * half_w;
-        let oy = p1.y - uy * ext - ny * half_w;
+            let (nx, ny) = (-uy, ux);
+            let half_w = effective_width * 0.5;
+            let ext = match paint.stroke_cap {
+                flui_painting::paint::StrokeCap::Butt => 0.0,
+                flui_painting::paint::StrokeCap::Round
+                | flui_painting::paint::StrokeCap::Square => half_w,
+            };
+            let len_total = seg_len + 2.0 * ext;
+            let cr = if paint.stroke_cap == flui_painting::paint::StrokeCap::Round {
+                half_w as f32
+            } else {
+                0.0
+            };
+            let ox = p1.x - ux * ext - nx * half_w;
+            let oy = p1.y - uy * ext - ny * half_w;
 
-        let line_frame = glam::DMat4::from_cols(
-            glam::dvec4(ux, uy, 0.0, 0.0),
-            glam::dvec4(nx, ny, 0.0, 0.0),
-            glam::DVec4::Z,
-            glam::dvec4(ox, oy, 0.0, 1.0),
-        );
-        let combined = matrix * line_frame;
-        let linear = [
-            combined.x_axis.x as f32,
-            combined.x_axis.y as f32,
-            combined.y_axis.x as f32,
-            combined.y_axis.y as f32,
-        ];
-        let trans = [combined.w_axis.x as f32, combined.w_axis.y as f32];
-        let w_f32 = len_total as f32;
-        let h_f32 = effective_width as f32;
+            let line_frame = glam::DMat4::from_cols(
+                glam::dvec4(ux, uy, 0.0, 0.0),
+                glam::dvec4(nx, ny, 0.0, 0.0),
+                glam::DVec4::Z,
+                glam::dvec4(ox, oy, 0.0, 1.0),
+            );
+            let combined = matrix * line_frame;
+            (
+                len_total as f32,
+                effective_width as f32,
+                cr,
+                [
+                    combined.x_axis.x as f32,
+                    combined.x_axis.y as f32,
+                    combined.y_axis.x as f32,
+                    combined.y_axis.y as f32,
+                ],
+                [combined.w_axis.x as f32, combined.w_axis.y as f32],
+            )
+        };
         if !(linear.into_iter().all(f32::is_finite)
             && trans.into_iter().all(f32::is_finite)
             && w_f32 > 0.0

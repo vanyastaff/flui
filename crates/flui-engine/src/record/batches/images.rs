@@ -365,17 +365,21 @@ impl DrawBatcher {
                 return;
             };
 
-            let checkpoint = segment.checkpoint_cached_images();
+            let mut checkpoint = None;
             let mut resolved_clip_id: Option<u32> = None;
 
             for row in rows {
                 let Ok((top, bottom)) = row else {
-                    segment.restore_cached_images(checkpoint);
+                    if let Some(cp) = checkpoint {
+                        segment.restore_cached_images(cp);
+                    }
                     return;
                 };
                 for column in columns.clone() {
                     let Ok((left, right)) = column else {
-                        segment.restore_cached_images(checkpoint);
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
                         return;
                     };
                     let unclipped = Rect::from_ltrb(left, top, right, bottom);
@@ -396,7 +400,9 @@ impl DrawBatcher {
                         if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some() {
                             continue;
                         }
-                        segment.restore_cached_images(checkpoint);
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
                         return;
                     };
                     let map_x = |value: f64| {
@@ -417,11 +423,27 @@ impl DrawBatcher {
                         if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
                             continue;
                         }
-                        segment.restore_cached_images(checkpoint);
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
                         return;
                     };
-                    let clip_id = *resolved_clip_id
-                        .get_or_insert_with(|| Self::intern_state_clip(segment, order, state));
+                    let clip_id = if let Some(id) = resolved_clip_id {
+                        id
+                    } else {
+                        // If `active_clip` would overflow `segment.clip_table`, seal
+                        // `segment` BEFORE taking `checkpoint` so every tile and any
+                        // subsequent rollback operate on the exact same `DrawSegment`.
+                        if state.has_sdf_clip()
+                            && !segment.clip_table.can_intern(state.active_clip())
+                        {
+                            Self::finish_current_segment(segment, order);
+                        }
+                        checkpoint = Some(segment.checkpoint_cached_images());
+                        let id = Self::intern_state_clip(segment, order, state);
+                        resolved_clip_id = Some(id);
+                        id
+                    };
                     if !append_image(
                         segment,
                         key.clone(),
@@ -430,6 +452,9 @@ impl DrawBatcher {
                         mode,
                         filter,
                     ) {
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
                         return;
                     }
                 }

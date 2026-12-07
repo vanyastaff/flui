@@ -14,4 +14,4 @@
 ### Fixed
 
 - `tessellate_rrect` and `tessellate_drrect` in `flui-engine` share `flui_painting::paint::Path`'s cubic-Bezier corner arc builder instead of single quadratic Beziers, and stroked `Rect`, `RRect`, `Circle`, `Oval` and `Arc` primitives honor `Paint::dash_pattern`.
-- `ImageFilter::Transform` chains in `flui-engine` bound `FilterOp`'s offscreen framebuffer by `required` unioned with visible stage demands instead of clipping upscaled or translated outputs back to `required_input_bounds`, while non-resample filter chains retain `required` bounding.
+- `ImageFilter::Transform` chains in `flui-engine` allocate per-epoch compact stage framebuffers (`FilterOp::pass_frames`) bounded by each stage's backwards demand instead of clipping upscaled or translated outputs to `required_input_bounds` or unioning distant input and output regions into one oversized texture.

@@ -354,15 +354,9 @@ impl<S: BuildHasher> PathCache<S> {
 /// identity bucket.
 #[must_use]
 fn quantize_scale(max_scale: f32) -> u64 {
-    // Mirror `Tessellator::set_max_scale`'s guard (`> f32::EPSILON`) so the
-    // cache bucket and the tessellation tolerance agree on the effective
-    // scale: a degenerate scale in `(0, EPSILON]` falls back to 1.0 in both,
-    // keeping the cached geometry consistent with its key.
-    let s = if max_scale.is_finite() && max_scale > f32::EPSILON {
-        max_scale
-    } else {
-        1.0
-    };
+    // Share `clamp_tessellation_scale` with `Tessellator::set_max_scale` so the
+    // cache bucket and the tessellation tolerance agree on the effective scale.
+    let s = crate::record::tessellator::clamp_tessellation_scale(max_scale);
     // Two-decimal bucket; `round` keeps adjacent sub-pixel scales together.
     (s * 100.0).round() as u64
 }

@@ -28,8 +28,8 @@ use crate::{
 mod filter;
 
 pub(crate) use filter::{
-    FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, LayerFilterChain,
-    MorphOp,
+    FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
+    LayerFilterChain, MorphOp,
 };
 
 /// Scissor rect type (x, y, width, height) in physical pixels.

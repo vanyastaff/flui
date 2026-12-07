@@ -47,6 +47,7 @@ fn affine_rect_instance(
     if values
         .iter()
         .any(|&value| !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0))
+        || !radii.iter().all(|r| r.is_finite())
     {
         segment
             .budget
@@ -482,6 +483,26 @@ impl DrawBatcher {
             if !(device_rect.width() > 0.0 && device_rect.height() > 0.0) {
                 return;
             }
+            let packed = [
+                device_rect.left(),
+                device_rect.top(),
+                device_rect.width(),
+                device_rect.height(),
+            ];
+            if packed
+                .iter()
+                .any(|&v| !(v as f32).is_finite() || (v != 0.0 && v as f32 == 0.0))
+                || !radii.iter().all(|r| r.is_finite())
+            {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "shape rect packing",
+                        },
+                    ));
+                return;
+            }
             crate::record::instancing::RectInstance::rounded_rect_corners(
                 device_rect,
                 color,
@@ -536,32 +557,15 @@ impl DrawBatcher {
             rsuperellipse.br_radius(),
             rsuperellipse.bl_radius(),
         ];
-        let circular_corners = corners.iter().all(|r| {
-            r.x.is_finite()
-                && r.y.is_finite()
-                && ((r.x <= 0.0 || r.y <= 0.0) || (r.x - r.y).abs() <= 1e-6)
-        });
 
         if paint.style == PaintStyle::Fill
             && paint.blend_mode == BlendMode::SrcOver
             && !paint.has_shader()
-            && circular_corners
-        {
-            let clean = |r: flui_foundation::geometry::Radius<f64>| {
-                if r.x > 0.0 && r.y > 0.0 {
-                    r
-                } else {
-                    flui_foundation::geometry::Radius::ZERO
-                }
-            };
-            let fitted = RRect::from_rect_and_corners(
+            && crate::record::instancing::is_direct_circular_box(
                 rsuperellipse.outer_rect(),
-                clean(corners[0]),
-                clean(corners[1]),
-                clean(corners[2]),
-                clean(corners[3]),
+                corners,
             )
-            .normalized();
+        {
             let color = if opacity < 1.0 {
                 paint
                     .color
@@ -570,16 +574,16 @@ impl DrawBatcher {
                 paint.color
             };
             let radii = [
-                fitted.top_left.x as f32,
-                fitted.top_right.x as f32,
-                fitted.bottom_right.x as f32,
-                fitted.bottom_left.x as f32,
+                corners[0].x as f32,
+                corners[1].x as f32,
+                corners[2].x as f32,
+                corners[3].x as f32,
             ];
             Self::record_rounded_box_fill(
                 segment,
                 draw_order,
                 state,
-                fitted.rect,
+                rsuperellipse.outer_rect(),
                 color,
                 radii,
                 paint.anti_alias,

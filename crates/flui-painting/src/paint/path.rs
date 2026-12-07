@@ -580,9 +580,20 @@ impl Path {
     /// joined to the edges around it.
     fn add_rrect_contour(&mut self, rrect: RRect) {
         use std::f64::consts::{FRAC_PI_2, PI};
-        let rrect = rrect.normalized();
-        let rect = rrect.bounding_rect();
-        let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let raw_corners = [
+            rrect.top_left,
+            rrect.top_right,
+            rrect.bottom_right,
+            rrect.bottom_left,
+        ];
+        if !rrect.rect.is_finite()
+            || !raw_corners
+                .into_iter()
+                .all(|rad| rad.x.is_finite() && rad.y.is_finite())
+        {
+            self.move_to(Point::new(f64::NAN, f64::NAN));
+            return;
+        }
         let clean = |rad: flui_foundation::geometry::Radius<f64>| {
             if rad.x > 0.0 && rad.y > 0.0 {
                 rad
@@ -590,11 +601,21 @@ impl Path {
                 flui_foundation::geometry::Radius::ZERO
             }
         };
+        let rrect = RRect::from_rect_and_corners(
+            rrect.rect,
+            clean(raw_corners[0]),
+            clean(raw_corners[1]),
+            clean(raw_corners[2]),
+            clean(raw_corners[3]),
+        )
+        .normalized();
+        let rect = rrect.bounding_rect();
+        let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
         let (tl, tr, br, bl) = (
-            clean(rrect.top_left),
-            clean(rrect.top_right),
-            clean(rrect.bottom_right),
-            clean(rrect.bottom_left),
+            rrect.top_left,
+            rrect.top_right,
+            rrect.bottom_right,
+            rrect.bottom_left,
         );
         let corner = |path: &mut Self, x: f64, y: f64, rx: f64, ry: f64, start: f64| {
             if rx > 0.0 && ry > 0.0 {
@@ -634,9 +655,20 @@ impl Path {
     /// corner quadrant at `X = Y = 2^(-1/4)` into two smooth Hermite cubic halves so neither
     /// endpoint suffers a tangent singularity and every control point stays inside `outer_rect()`.
     fn add_rsuperellipse_contour(&mut self, rsuperellipse: RSuperellipse) {
-        let shape = rsuperellipse.normalized();
-        let rect = shape.outer_rect();
-        let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let raw_corners = [
+            rsuperellipse.tl_radius(),
+            rsuperellipse.tr_radius(),
+            rsuperellipse.br_radius(),
+            rsuperellipse.bl_radius(),
+        ];
+        if !rsuperellipse.outer_rect().is_finite()
+            || !raw_corners
+                .into_iter()
+                .all(|rad| rad.x.is_finite() && rad.y.is_finite())
+        {
+            self.move_to(Point::new(f64::NAN, f64::NAN));
+            return;
+        }
         let clean_corner = |r: flui_foundation::geometry::Radius<f64>| {
             if r.x > 0.0 && r.y > 0.0 {
                 r
@@ -644,11 +676,21 @@ impl Path {
                 flui_foundation::geometry::Radius::ZERO
             }
         };
+        let shape = RSuperellipse::from_rect_and_corners(
+            rsuperellipse.outer_rect(),
+            clean_corner(raw_corners[0]),
+            clean_corner(raw_corners[1]),
+            clean_corner(raw_corners[2]),
+            clean_corner(raw_corners[3]),
+        )
+        .normalized();
+        let rect = shape.outer_rect();
+        let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
         let (tl, tr, br, bl) = (
-            clean_corner(shape.tl_radius()),
-            clean_corner(shape.tr_radius()),
-            clean_corner(shape.br_radius()),
-            clean_corner(shape.bl_radius()),
+            shape.tl_radius(),
+            shape.tr_radius(),
+            shape.br_radius(),
+            shape.bl_radius(),
         );
 
         let mid = 0.5_f64.powf(0.25);
@@ -1814,5 +1856,54 @@ mod tests {
             !donut.contains(Point::new(50.0, 50.0)),
             "donut center hole is outside"
         );
+    }
+
+    #[test]
+    fn negative_and_non_finite_corners_clean_or_preserve_non_finiteness() {
+        let box_rect = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        // Minor #9: negative corner `TL = (-30, -30)` with `TR = BR = BL = (20, 20)` must
+        // clean to sharp `TL = 0` before fitting rather than producing a negative fit factor.
+        let neg_rse = RSuperellipse::from_rect_and_corners(
+            box_rect,
+            flui_foundation::geometry::Radius::circular(-30.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+        );
+        let neg_path = Path::from_rsuperellipse(neg_rse);
+        assert!(neg_path.is_finite());
+        for cmd in neg_path.commands() {
+            let pts: &[Point<f64>] = match &cmd {
+                PathCommand::MoveTo(p) | PathCommand::LineTo(p) => std::slice::from_ref(p),
+                PathCommand::QuadraticTo(c, p) => &[*c, *p],
+                PathCommand::CubicTo(c1, c2, p) => &[*c1, *c2, *p],
+                PathCommand::Close => &[],
+            };
+            for pt in pts {
+                assert!(
+                    pt.x >= -1e-6 && pt.x <= 100.0 + 1e-6 && pt.y >= -1e-6 && pt.y <= 100.0 + 1e-6,
+                    "negative corner radius produced out-of-bounds contour point: {pt:?}"
+                );
+            }
+        }
+
+        // Minor #10: non-finite corner radius (`NaN`) must keep the generated Path non-finite.
+        let nan_rrect = RRect::from_rect_and_corners(
+            box_rect,
+            flui_foundation::geometry::Radius::new(f64::NAN, 10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+        );
+        assert!(!Path::from_rrect(nan_rrect).is_finite());
+
+        let nan_rse = RSuperellipse::from_rect_and_corners(
+            box_rect,
+            flui_foundation::geometry::Radius::new(f64::NAN, 10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+        );
+        assert!(!Path::from_rsuperellipse(nan_rse).is_finite());
     }
 }
