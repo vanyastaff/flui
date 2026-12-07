@@ -1614,40 +1614,41 @@ pub(crate) fn overshooting_size_stays_non_negative() {
 
 /// Owning motion refuses non-finite components before changing live goals.
 pub(crate) fn non_finite_container_targets_preserve_the_last_admitted_layout() {
-    let registry = Vsync::new();
-    let mut animated = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
+    let mut t = mount(
+        probe(
+            VIEW,
             AnimatedContainer::new()
                 .child(SizedBox::new(10.0, 10.0))
                 .width(f64::NAN)
                 .height(f64::NAN),
         ),
         loose(200.0),
-        registry.clone(),
     );
-    assert_eq!(animated.size(animated.current_root()).width, 10.0);
+    assert_eq!(size_of(&mut t, VIEW).width, 10.0);
     let tree = |width, height| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::square(10.0))
-                .width(width)
-                .height(height)
-                .duration(RUN)
-                .curve(curves::LINEAR),
+        framed(
+            probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::square(10.0))
+                    .width(width)
+                    .height(height)
+                    .duration(RUN)
+                    .curve(curves::LINEAR),
+            ),
+            loose(200.0),
         )
     };
-    animated.pump_widget(tree(20.0, 30.0));
-    animated.pump_widget(tree(100.0, 90.0));
-    animated.pump_for(Duration::from_millis(1));
-    animated.pump_for(Duration::from_millis(40));
-    let seam = animated.size(animated.current_root());
+    t.replace_root(tree(20.0, 30.0));
+    t.replace_root(tree(100.0, 90.0));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let seam = size_of(&mut t, VIEW);
     assert!(seam.width > 20.0 && seam.width < 100.0);
-    animated.pump_widget(tree(40.0, f64::INFINITY));
-    assert_eq!(animated.size(animated.current_root()), seam);
-    animated.pump_for(Duration::from_millis(60));
-    let settled = animated.size(animated.current_root());
+    t.replace_root(tree(40.0, f64::INFINITY));
+    assert_eq!(size_of(&mut t, VIEW), seam);
+    t.pump_for(Duration::from_millis(60));
+    let settled = size_of(&mut t, VIEW);
     assert_eq!((settled.width, settled.height), (100.0, 90.0));
 }
 
@@ -1655,63 +1656,30 @@ pub(crate) fn non_finite_container_targets_preserve_the_last_admitted_layout() {
 // AnimatedContainer transform
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct TransformProbe {
-    vsync: Vsync,
-    transform: Arc<Mutex<Matrix4>>,
-    color: Arc<Mutex<Color>>,
-}
-
-struct TransformProbeState {
-    probe: TransformProbe,
-}
-
-impl StatefulView for TransformProbe {
-    type State = TransformProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        TransformProbeState {
-            probe: self.clone(),
-        }
-    }
-}
-
-impl ViewState<TransformProbe> for TransformProbeState {
-    fn build(&self, _view: &TransformProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        VsyncScope::new(
-            self.probe.vsync.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::new(10.0, 10.0))
-                .transform(*self.probe.transform.lock())
-                .color(*self.probe.color.lock())
-                .duration(RUN)
-                .curve(curves::LINEAR),
-        )
-    }
+/// A linear container of `transform` and `color`, laid out under `loose(200)`.
+fn transformed(transform: Matrix4, color: Color) -> Constrain {
+    framed(
+        AnimatedContainer::new()
+            .child(SizedBox::new(10.0, 10.0))
+            .transform(transform)
+            .color(color)
+            .duration(RUN)
+            .curve(curves::LINEAR),
+        loose(200.0),
+    )
 }
 
 /// A scale-in from a collapsed transform: every intermediate layer matrix is the
 /// finite uniform scale `scaling(s, s, 1)`, with `s` growing strictly between the
 /// ends.
 pub(crate) fn animated_container_animates_its_transform() {
-    let vsync = Vsync::new();
-    let transform = Arc::new(Mutex::new(Matrix4::scaling(0.0, 0.0, 1.0)));
-    let probe = TransformProbe {
-        vsync: vsync.clone(),
-        transform: Arc::clone(&transform),
-        color: Arc::new(Mutex::new(Color::BLACK)),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *transform.lock() = Matrix4::IDENTITY;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
+    let mut t = Tester::mount(transformed(Matrix4::scaling(0.0, 0.0, 1.0), Color::BLACK));
+    t.replace_root(transformed(Matrix4::IDENTITY, Color::BLACK));
+    t.pump_for(FRAME); // detection
     let mut scales = Vec::new();
     for _ in 0..3 {
-        laid.pump_for(FRAME);
-        let matrices = laid.transform_layer_matrices();
-        let [matrix] = matrices.as_slice() else {
-            panic!("one transform layer expected, got {matrices:?}");
-        };
+        t.pump_for(FRAME);
+        let matrix = transform(&mut t);
         let s = matrix.m[0];
         assert!(s > 0.0 && s < 1.0, "intermediate scale {s} in {matrix:?}");
         let expected = Matrix4::scaling(s, s, 1.0);
@@ -1742,27 +1710,17 @@ fn layer_scale(laid: &mut LaidOut) -> f64 {
 /// A change to another property restarts the shared controller; the running
 /// transform re-anchors at the scale shown now instead of snapping back to its start.
 pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
-    let vsync = Vsync::new();
-    let transform = Arc::new(Mutex::new(Matrix4::scaling(0.0, 0.0, 1.0)));
-    let color = Arc::new(Mutex::new(Color::BLACK));
-    let probe = TransformProbe {
-        vsync: vsync.clone(),
-        transform: Arc::clone(&transform),
-        color: Arc::clone(&color),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *transform.lock() = Matrix4::IDENTITY;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME);
-    let before = layer_scale(&mut laid);
+    let mut t = Tester::mount(transformed(Matrix4::scaling(0.0, 0.0, 1.0), Color::BLACK));
+    t.replace_root(transformed(Matrix4::IDENTITY, Color::BLACK));
+    t.pump_for(FRAME); // detection
+    t.pump_for(FRAME);
+    t.pump_for(FRAME);
+    let before = scale(&mut t);
     assert!(before > 0.3 && before < 1.0, "half way: scale {before}");
-    *color.lock() = Color::WHITE;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(FRAME);
-    let after = layer_scale(&mut laid);
+    t.replace_root(transformed(Matrix4::IDENTITY, Color::WHITE));
+    t.pump_for(FRAME); // detection
+    t.pump_for(FRAME);
+    let after = scale(&mut t);
     assert!(
         after >= before && after < 1.0,
         "the transform continues from {before}: now {after}"
@@ -1772,23 +1730,18 @@ pub(crate) fn animated_container_reanchors_unchanged_properties_on_restart() {
 /// A colour change restarts the shared controller; an unchanged collapsed, rotated
 /// transform keeps its exact matrix on every frame instead of dropping its rotation.
 pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_restart() {
-    let vsync = Vsync::new();
     let collapsed = Matrix4::rotation_z(1.0) * Matrix4::scaling(0.0, 1.0, 1.0);
-    let color = Arc::new(Mutex::new(Color::BLACK));
-    let probe = TransformProbe {
-        vsync: vsync.clone(),
-        transform: Arc::new(Mutex::new(collapsed)),
-        color: Arc::clone(&color),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *color.lock() = Color::WHITE;
-    laid.pump();
-    laid.pump_for(FRAME); // detection
+    let mut t = Tester::mount(transformed(collapsed, Color::BLACK));
+    t.replace_root(transformed(collapsed, Color::WHITE));
+    t.pump_for(FRAME); // detection
     for frame in 0..3 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
         // A collapsed matrix paints no layer, so read the render object.
-        let container = laid.find_by_render_type("RenderContainer");
-        let shown = laid.container_transform(container);
+        let [(_, shown)] = <[_; 1]>::try_from(
+            t.frame()
+                .read_all::<RenderContainer, Option<Matrix4>>(RenderContainer::transform),
+        )
+        .expect("one container");
         assert_eq!(shown.map(|m| m.m), Some(collapsed.m), "frame {frame}");
     }
 }
@@ -1797,38 +1750,16 @@ pub(crate) fn animated_container_keeps_an_unchanged_collapsed_transform_on_resta
 // AnimatedRotation
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct RotationProbe {
-    vsync: Vsync,
-    angle: Arc<Mutex<Angle>>,
-    path: Arc<Mutex<RotationPath>>,
-}
-
-struct RotationProbeState {
-    probe: RotationProbe,
-}
-
-impl StatefulView for RotationProbe {
-    type State = RotationProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        RotationProbeState {
-            probe: self.clone(),
-        }
-    }
-}
-
-impl ViewState<RotationProbe> for RotationProbeState {
-    fn build(&self, _view: &RotationProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        VsyncScope::new(
-            self.probe.vsync.clone(),
-            AnimatedRotation::new(*self.probe.angle.lock())
-                .child(SizedBox::new(10.0, 10.0))
-                .path(*self.probe.path.lock())
-                .duration(RUN)
-                .curve(curves::LINEAR),
-        )
-    }
+/// A linear rotation to `angle` along `path`, laid out under `loose(200)`.
+fn rotated(angle: Angle, path: RotationPath) -> Constrain {
+    framed(
+        AnimatedRotation::new(angle)
+            .child(SizedBox::new(10.0, 10.0))
+            .path(path)
+            .duration(RUN)
+            .curve(curves::LINEAR),
+        loose(200.0),
+    )
 }
 
 /// The Z-rotation in turns of the one transform layer, `atan2(m[1][0], m[0][0])`;
@@ -1845,19 +1776,11 @@ fn layer_turns(laid: &mut LaidOut) -> f64 {
 /// Rotate 0 → ¾ turn and read the child's rotation, in turns, half way through
 /// the run.
 fn rotation_at_half_way(path: RotationPath) -> f64 {
-    let vsync = Vsync::new();
-    let angle = Arc::new(Mutex::new(Angle::ZERO));
-    let probe = RotationProbe {
-        vsync: vsync.clone(),
-        angle: Arc::clone(&angle),
-        path: Arc::new(Mutex::new(path)),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *angle.lock() = Angle::from_turns(0.75);
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(RUN / 2);
-    layer_turns(&mut laid)
+    let mut t = Tester::mount(rotated(Angle::ZERO, path));
+    t.replace_root(rotated(Angle::from_turns(0.75), path));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    turns(&mut t)
 }
 
 /// `Shorter` reaches ¾ turn by turning back: half way it shows −⅛ turn.
@@ -1882,44 +1805,35 @@ pub(crate) fn animated_rotation_takes_the_numeric_arc() {
 /// `Numeric` 0 → ¾ turn switched to `Shorter` a quarter of the way brakes its
 /// incoming velocity before turning back to the nearest equivalent.
 pub(crate) fn animated_rotation_retargets_on_a_path_change() {
-    let vsync = Vsync::new();
-    let angle = Arc::new(Mutex::new(Angle::ZERO));
-    let path = Arc::new(Mutex::new(RotationPath::Numeric));
-    let probe = RotationProbe {
-        vsync: vsync.clone(),
-        angle: Arc::clone(&angle),
-        path: Arc::clone(&path),
-    };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *angle.lock() = Angle::from_turns(0.75);
-    laid.pump();
-    laid.pump_for(FRAME); // detection
-    laid.pump_for(RUN / 4);
-    let before = layer_turns(&mut laid);
+    let three_quarters = Angle::from_turns(0.75);
+    let mut t = Tester::mount(rotated(Angle::ZERO, RotationPath::Numeric));
+    t.replace_root(rotated(three_quarters, RotationPath::Numeric));
+    t.pump_for(FRAME); // detection
+    t.pump_for(RUN / 4);
+    let before = turns(&mut t);
     assert!(
         before > 0.1 && before < 0.3,
         "a quarter of the way: {before} turns"
     );
-    *path.lock() = RotationPath::Shorter;
-    laid.pump();
-    assert!((layer_turns(&mut laid) - before).abs() < 1e-12);
-    laid.pump_for(Duration::from_micros(100));
+    t.replace_root(rotated(three_quarters, RotationPath::Shorter));
+    assert!((turns(&mut t) - before).abs() < 1e-12);
+    t.pump_for(Duration::from_micros(100));
     assert!(
-        layer_turns(&mut laid) > before,
+        turns(&mut t) > before,
         "changing the path preserves the incoming direction at the seam"
     );
     // Kept short so both candidate angles stay inside (-½, ½] turn, where the
     // read-back rotation is unambiguous.
-    laid.pump_for(RUN / 2);
-    let after = layer_turns(&mut laid);
+    t.pump_for(RUN / 2);
+    let after = turns(&mut t);
     assert!(
         after < before,
         "the shorter arc turns back from {before}: now {after} turns"
     );
     assert!(after > 0.0, "still short of the target: {after} turns");
-    laid.pump_for(RUN);
+    t.pump_for(RUN);
     assert!(
-        (layer_turns(&mut laid) + 0.25).abs() < 1e-12,
+        (turns(&mut t) + 0.25).abs() < 1e-12,
         "the shorter path settles at the nearest equivalent"
     );
 }
