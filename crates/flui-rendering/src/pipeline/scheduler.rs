@@ -4,7 +4,8 @@
 //! This module owns:
 //!
 //! - The two [`DirtySets`] pairs (`dirty` and `mid_layout_marks`).
-//! - The three `debug_doing_*` phase-guard flags.
+//! - The three phase flags (`is_laying_out`, `is_painting`,
+//!   `is_assembling_semantics`).
 //! - A clone of the pipeline's [`SharedNotifier`] (the wake sink — the owner
 //!   holds its own clone for the callback setters; both share one notifier).
 //!
@@ -14,7 +15,7 @@
 //! admission first; mark wrappers or the scoped owner then deliver an owned
 //! snapshot outside the notifier lock. A duplicate mark
 //! (the frame is already scheduled) fires *no* second wake. Mid-phase marks
-//! (when a `debug_doing_*` flag is true) route into the matching
+//! (while a phase flag is set) route into the matching
 //! `mid_layout_marks` side queue and are drained back into `dirty` at phase
 //! exit via [`DirtyTracker::drain_mid_marks`].
 //!
@@ -64,7 +65,7 @@ impl LayoutStamp {
     }
 }
 
-/// Identifies one of the three pipeline phases that set a `debug_doing_*`
+/// Identifies one of the three pipeline phases that set a phase
 /// flag.
 ///
 /// Compositing does NOT have its own flag — mid-compositing marks route via
@@ -98,7 +99,7 @@ pub(super) struct DirtyTracker {
 
     /// Side queue for marks made WHILE a phase is running.
     ///
-    /// When a `debug_doing_*` flag is true the outer phase loop is iterating
+    /// While a phase flag is set the outer phase loop is iterating
     /// its dirty snapshot — pushing into `dirty` mid-iteration would either be
     /// silently ignored (the loop already snapshot via `std::mem::take`) or
     /// processed in the wrong order. Marks made in that window route here;
@@ -170,7 +171,7 @@ impl DirtyTracker {
     // Phase entry / exit
     // =========================================================================
 
-    /// Sets the `debug_doing_*` flag for `phase`.
+    /// Sets the flag of `phase`.
     ///
     /// Call at the top of a `run_*` method, before the phase loop starts.
     /// Pair with [`Self::exit_phase`] to clear the flag and drain mid-phase
@@ -186,7 +187,7 @@ impl DirtyTracker {
         }
     }
 
-    /// Clears the `debug_doing_*` flag for `phase` and drains mid-phase marks
+    /// Clears the flag of `phase` and drains mid-phase marks
     /// back into `dirty`.
     ///
     /// Returns the number of mid-phase entries moved (informational). All

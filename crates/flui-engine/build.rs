@@ -18,7 +18,7 @@
 //! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
 //! | effects/mode.wgsl   | mode_generated.rs             | 32 bytes     | color_filter   |
 //! | image_source_filter_layout.wgsl | image_source_filter_generated.rs | 112 bytes | color_filter |
-//! | advanced_blend.wgsl | advanced_blend_generated.rs   | 128 bytes    | blend_math  |
+//! | advanced_blend.wgsl | advanced_blend_generated.rs   | 128 bytes    | blend_math     |
 //!
 //! ## Import resolution for the composed shaders
 //!

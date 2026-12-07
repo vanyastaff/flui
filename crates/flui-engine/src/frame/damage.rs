@@ -68,7 +68,7 @@ impl DamageTracker {
         match DamageRect::try_enclosing(rect, surface) {
             Ok(Some(rect)) => self.mark_rect(rect),
             Ok(None) => {}
-            Err(flui_layer::NonFiniteRectError) => self.mark_full_repaint(),
+            Err(flui_layer::NonFiniteError) => self.mark_full_repaint(),
         }
     }
 

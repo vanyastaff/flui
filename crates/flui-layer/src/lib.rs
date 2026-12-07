@@ -85,7 +85,7 @@ pub use compositor::SceneBuilder;
 #[cfg(feature = "testing")]
 pub use damage::{Closure, Closures, LayerDiffer, MAX_CLOSURE_ROUNDS, close_over, read_closure};
 pub use damage::{
-    DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteRectError, RasterBase, Region,
+    DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
     ResyncReason,
 };
 pub use flui_foundation::LayerId;

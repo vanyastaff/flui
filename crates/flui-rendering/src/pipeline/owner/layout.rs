@@ -506,15 +506,14 @@ impl PipelineOwner {
     ///   the failure tips the child over its layout-poison budget, in
     ///   which case the failed child (and its direct layout parent) have
     ///   the flag cleared by the poison bookkeeping below and the child
-    ///   is skipped in later walks.  The `BoxChildLayoutCallback`
-    ///   signature is `Fn(_) -> Size`, not `Fn(_) -> Result<Size, _>`,
-    ///   so callback failures can't propagate as typed `Err` through
-    ///   the parent's `perform_layout` body; instead they reach this
-    ///   method through the arena's failure sink as
-    ///   `(parent, failed, kind)` triples, which is what the poison
-    ///   counters consume.  Surfacing the typed error
-    ///   to the outer caller requires widening `BoxChildLayoutCallback`
-    ///   to `Result`; deferred to Core.1.
+    ///   is skipped in later walks.  The child layout callback returns
+    ///   a `RenderResult`, but the walk's `settle` answers a descendant
+    ///   failure with an `Ok` stand-in (`Size::ZERO`) and records it in
+    ///   the arena's failure sink as a `(parent, failed, kind)` triple,
+    ///   which is what the poison counters consume.  A recoverable error
+    ///   (`RenderError::is_recoverable_layout_error`: busy or pending
+    ///   text, a text layout error, a changed viewport offset) reaches
+    ///   the parent's `perform_layout` as `Err`.
     /// - **Stale tree state** (id not in tree → `NodeNotFound`; id is
     ///   present but wrong protocol → `ProtocolMismatch`).
     ///

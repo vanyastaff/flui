@@ -252,7 +252,6 @@ impl PipelineOwner {
 
     /// Returns whether semantics update is currently being performed.
     #[inline]
-    #[doc(alias = "debugDoingSemantics")]
     pub fn is_assembling_semantics(&self) -> bool {
         self.scheduler.is_assembling_semantics()
     }
