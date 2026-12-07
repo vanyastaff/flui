@@ -2464,6 +2464,48 @@ pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
     }
 }
 
+/// A page holding a local history entry still leaves when a `go` drops it:
+/// the sweep pops the entry, then the page, and the page's result arrives as
+/// `Ok(None)`. Flutter 3.50.1's `popUntilWithResult` handles the same case by
+/// keeping its result from a route that handles a pop internally.
+pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() {
+    use crate::navigator::local_history::HandleProbe;
+    use flui_widgets::__test_access::LocalHistoryEntry;
+
+    let home = Probe::default();
+    let sink = Rc::new(RefCell::new(None));
+    let capture = Rc::clone(&sink);
+    let other_pages = pages(&home);
+    let mut laid = mount(Router::new(AppRoute::Home, move |route, ctx| match route {
+        AppRoute::Note { .. } => HandleProbe {
+            sink: Rc::clone(&capture),
+        }
+        .into_view()
+        .boxed(),
+        other => other_pages(other, ctx),
+    }));
+    let router = home.handle();
+    let result = router
+        .push_for_result::<u32>(AppRoute::Note { id: 1 })
+        .expect("mounted router");
+    settle(&mut laid);
+    let local = sink
+        .borrow()
+        .clone()
+        .expect("the page provides its local history");
+    let removed = Rc::new(Cell::new(0));
+    let count = Rc::clone(&removed);
+    let _entry = local.add(LocalHistoryEntry::new().on_remove(move || {
+        count.set(count.get() + 1);
+    }));
+
+    assert_eq!(router.go("/"), Ok(()));
+    settle(&mut laid);
+    assert_eq!(removed.get(), 1, "the entry is popped once");
+    assert_eq!(router.stack(), vec![AppRoute::Home], "the page left too");
+    assert_eq!(result.try_take(), Some(Ok(None)));
+}
+
 /// A result still awaited when its router unmounts resolves to `Ok(None)` and
 /// wakes its task, so no caller waits for a page that can no longer leave.
 pub(crate) fn an_unmounted_router_resolves_its_pending_results_to_none() {

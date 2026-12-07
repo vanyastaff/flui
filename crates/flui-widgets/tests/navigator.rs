@@ -272,8 +272,8 @@ pub(crate) mod local_history {
     /// is provided *inside* the built page subtree, so the page **builder**'s
     /// context cannot see it — only a mounted descendant's can.
     #[derive(Clone)]
-    struct HandleProbe {
-        sink: Rc<RefCell<Option<LocalHistoryHandle>>>,
+    pub(crate) struct HandleProbe {
+        pub(crate) sink: Rc<RefCell<Option<LocalHistoryHandle>>>,
     }
 
     impl View for HandleProbe {
@@ -292,7 +292,7 @@ pub(crate) mod local_history {
         }
     }
 
-    struct HandleProbeState {
+    pub(crate) struct HandleProbeState {
         sink: Rc<RefCell<Option<LocalHistoryHandle>>>,
     }
 
