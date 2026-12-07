@@ -566,3 +566,60 @@ fn a_covered_barrier_pops_nothing() {
     assert!(!popup_result.is_completed(), "the covered popup stays");
     t.finish();
 }
+
+/// A barrier builder wraps the barrier the popup built: the wrapper is shown,
+/// it reads the route's animation at its end once the entrance settles, and
+/// the barrier inside keeps its "Dismiss" button and its tap, which pops the
+/// popup with no value.
+#[test]
+fn a_barrier_builder_wraps_the_barrier_and_keeps_its_dismissal() {
+    use std::cell::Cell;
+
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let seen = Rc::new(Cell::new(f64::NAN));
+    let record = Rc::clone(&seen);
+    let route =
+        popup()
+            .barrier_dismissible(true)
+            .barrier_builder(move |_ctx, animation, barrier| {
+                record.set(animation.value());
+                Semantics::new()
+                    .container(true)
+                    .label("Frosted")
+                    .child(barrier)
+                    .into_view()
+                    .boxed()
+            });
+    let result = show(&mut t, &page, route);
+    t.expect(&find::text("Frosted"), matcher::count(1));
+    t.expect(&find::button("Dismiss"), matcher::count(1));
+    assert_eq!(seen.get(), 1.0, "the builder reads the settled entrance");
+
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::gone());
+    t.expect(&find::text("Frosted"), matcher::gone());
+    assert!(
+        matches!(result.try_take(), Some(Ok(None))),
+        "the wrapped barrier's tap popped the popup with no value"
+    );
+    t.finish();
+}
+
+/// A barrier builder that drops the barrier it is given drops its dismissal:
+/// a tap where the barrier was leaves the popup up.
+#[test]
+fn a_barrier_builder_that_replaces_the_barrier_replaces_its_dismissal() {
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let route = popup()
+        .barrier_dismissible(true)
+        .barrier_builder(|_ctx, _animation, _barrier| SizedBox::expand().into_view().boxed());
+    let result = show(&mut t, &page, route);
+    t.expect(&find::button("Dismiss"), matcher::gone());
+
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::exists());
+    assert!(result.try_take().is_none(), "the popup is still up");
+    t.finish();
+}
