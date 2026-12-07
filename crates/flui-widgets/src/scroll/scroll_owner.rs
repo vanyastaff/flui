@@ -1118,26 +1118,37 @@ impl ScrollOwner {
 
     /// A key, a wheel pulse or a move stepped the offset and started no run
     /// of its own: its activity ends after the frame that lays the offset
-    /// out, unless code that took the owner over drives a run now or a run
-    /// starts before that frame. Called before the caller resumes
-    /// `failure`, so a listener that panicked on the step still sees the
-    /// scroll end.
-    fn end_pulse_at_rest(&self, failure: &mut FirstPanic) {
-        if self.runs_motion() {
+    /// out, if the scroll still rests then. A drag under way, now or begun
+    /// before that frame, and a run, of code that took the owner over or
+    /// started before that frame, carry the scroll on: their end ends it.
+    /// Called before the caller resumes `failure`, so a listener that
+    /// panicked on the step still sees the scroll end.
+    fn end_pulse_at_rest(self: &Rc<Self>, failure: &mut FirstPanic) {
+        if !self.rests() {
             return;
         }
         let post_frame = self.env.post_frame.borrow().clone();
+        // An owner replaced by that frame handed its contact and its run to
+        // its successor or ended them: the end then stands.
+        let owner = Rc::downgrade(self);
         self.env.activity.end_after_frame(
             &self.controller,
-            &self.fling,
             post_frame.as_ref(),
+            move || owner.upgrade().is_none_or(|owner| owner.rests()),
             failure,
         );
     }
 
+    /// Whether nothing carries a scroll of this owner on: no contact is
+    /// down, the owner drives no run and its fling controller runs none
+    /// (a programmatic animation is the controller's own).
+    fn rests(&self) -> bool {
+        self.contact().is_none() && !self.runs_motion() && !self.fling.status().is_directional()
+    }
+
     /// A wheel or trackpad packet stepped the offset with no easing: its
     /// pulse ends as a key's does.
-    pub(crate) fn end_wheel_pulse(&self) {
+    pub(crate) fn end_wheel_pulse(self: &Rc<Self>) {
         let mut failure = FirstPanic::new();
         self.end_pulse_at_rest(&mut failure);
         failure.resume();

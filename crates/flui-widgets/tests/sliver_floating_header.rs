@@ -1619,7 +1619,11 @@ fn a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls() {
 
     release_at_rest(&mut t, &finger);
     t.settle();
-    assert_eq!(shrink(), HEADER, "the first view's end snaps nothing either");
+    assert_eq!(
+        shrink(),
+        HEADER,
+        "the first view's end snaps nothing either"
+    );
     let other = HeldPointer::touch();
     other.press(&mut t, at(300.0));
     drag_to(&mut t, &other, 320.0);
@@ -1630,5 +1634,49 @@ fn a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls() {
         0.0,
         "the end of a user scroll back on the second view snaps the header open"
     );
+    t.finish();
+}
+
+/// A key's step taken while a finger drags the view starts no deferred end
+/// of its own: the drag carries the scroll on, the view goes on following
+/// the finger as a scroll, and the lift ends it where the drag left it.
+#[test]
+fn a_key_pressed_during_a_drag_leaves_the_drag_scrolling() {
+    let controller = ScrollController::new();
+    let slivers = (0..20)
+        .map(|index| item(&format!("Item {index}")))
+        .collect::<Vec<BoxedView>>();
+    let mut t = Tester::mount(
+        Constrain::tight(WINDOW).child(
+            CustomScrollView::new(slivers)
+                .controller(controller.clone())
+                .autofocus(true),
+        ),
+    );
+    let position = controller.position();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(300.0));
+    drag_to(&mut t, &finger, 260.0);
+    drag_to(&mut t, &finger, 240.0);
+    assert!(position.is_scrolling(), "premise: the drag scrolls");
+    let dragged = controller.pixels();
+
+    t.press_keys(&["ArrowDown"]);
+    t.pump();
+    let stepped = controller.pixels();
+    assert!(stepped > dragged, "premise: the key steps the view");
+    assert!(
+        position.is_scrolling(),
+        "the frame after the key's step leaves the drag scrolling"
+    );
+    drag_to(&mut t, &finger, 200.0);
+    assert!(
+        controller.pixels() > stepped && position.is_scrolling(),
+        "the drag goes on as a scroll, at {}",
+        controller.pixels()
+    );
+    release_at_rest(&mut t, &finger);
+    t.settle();
+    assert!(!position.is_scrolling(), "the lift ends the scroll");
     t.finish();
 }

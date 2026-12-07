@@ -22,7 +22,6 @@
 
 use std::cell::Cell;
 
-use flui_animation::{Animation, AnimationController};
 use flui_foundation::panic::FirstPanic;
 use flui_rendering::view::ScrollDirection;
 use flui_scheduler::PostFrameHandle;
@@ -111,25 +110,24 @@ impl ScrollActivity {
     }
 
     /// A move (a key, a wheel pulse, an assistive action or a reveal) ended
-    /// where no run carries it on: the activity ends after the frame that
-    /// lays the moved offset out, and at once without a frame to wait for.
-    /// A run of `fling` started before that frame (a wheel notch's easing,
-    /// a programmatic animation) carries the scroll on, and its settle ends
-    /// it instead.
+    /// where nothing carries it on: the activity ends after the frame that
+    /// lays the moved offset out, if the scroll `rests` then, and at once
+    /// without a frame to wait for. What began by that frame (a drag, a run
+    /// of the fling controller) carries the scroll on and ends it.
     pub(crate) fn end_after_frame(
         &self,
         controller: &ScrollController,
-        fling: &AnimationController,
         post_frame: Option<&PostFrameHandle>,
+        rests: impl Fn() -> bool + 'static,
         failure: &mut FirstPanic,
     ) {
         let Some(post_frame) = post_frame else {
             self.end(controller, failure);
             return;
         };
-        let (ending, run) = (controller.clone(), fling.clone());
+        let ending = controller.clone();
         let scheduled = post_frame.schedule(move |_| {
-            if !run.status().is_directional() {
+            if rests() {
                 ending.writer().set_is_scrolling(false);
             }
         });
