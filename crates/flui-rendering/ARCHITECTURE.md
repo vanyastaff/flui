@@ -1156,7 +1156,7 @@ layout and nothing else.
 
 **Alternatives considered:** recording every laid-out node in the arena and marking each, which
 is the literal reading — rejected on two counts. It is redundant: the arena walks the
-subtree of the dirty root, so every node that laid out is already under it, and `try_graft_pass`
+subtree of the dirty root, so every node that laid out is already under it, and `plan_graft_pass`
 re-assembles a marked node's whole subtree. And it is expensive in a way that is easy to miss:
 each `add_node_needing_semantics` delivers the visual-update wake, whose production callback asks
 the platform to redraw, and the graft resolves every marked node by walking its ancestor chain —
@@ -1258,7 +1258,7 @@ differently by hand.
 
 **Rule:** the frame path is synchronous: no lock on per-node render state touched in `perform_layout` / `paint` (`AGENTS.md`, "Design stance"), so no `RwLock<Box<dyn RenderObject<P>>>`.
 
-**Choice:** `RenderEntry<P>::render_object` is a plain `Box<dyn RenderObject<P>>` (see [`src/storage/entry.rs`](src/storage/entry.rs)). Mutable access goes through `&mut self`, which only the owner obtains, from the `RenderTree` it holds; code outside the crate edits a node through the owner's operations (`PipelineOwner::update_render_object`, `update_parent_data`), which apply the impact the edit reports. Re-entrant access from a parent to a child during layout goes through the `SubtreeArena` disjoint-borrow substrate (the underlying `unsafe` is local and disjoint-keys-invariant — see [Thread safety](#thread-safety)). Debug-build re-entrancy checks live in `PipelineOwner::is_laying_out` / `is_painting` (see [`src/pipeline/owner/mod.rs`](src/pipeline/owner/mod.rs)).
+**Choice:** `RenderEntry<P>::render_object` is a plain `Box<dyn RenderObject<P>>` (see [`src/storage/entry.rs`](src/storage/entry.rs)). Mutable access goes through `&mut self`, which only the owner obtains, from the `RenderTree` it holds; code outside the crate edits a node through the owner's operations (`PipelineOwner::update_render_object`, `update_parent_data`), which apply the impact the edit reports. Re-entrant access from a parent to a child during layout goes through the `SubtreeArena` disjoint-borrow substrate (the underlying `unsafe` is local and disjoint-keys-invariant, see [Thread safety](#thread-safety)). Debug-build re-entrancy checks live in `PipelineOwner::is_laying_out` / `is_painting` (see [`src/pipeline/owner/mod.rs`](src/pipeline/owner/mod.rs)).
 
 **Alternatives considered:**
 - `OnceCell<Box<dyn>>` — rejected. `OnceCell::get()` returns `&T`; the trait still has `&mut self` methods that need mutation, so the lock would have to come back under another name.
@@ -1867,7 +1867,7 @@ control, checking published extents and the cached items' committed geometry.
 | `layout_mark_steps` | `DirtyTracker::commit_needs_layout`, per node it marks | nodes the layout-invalidation walks marked; a walk stops where an earlier one settled the path, so N sibling marks cost N + depth (`sibling_layout_marks_share_one_ancestor_walk`, `tests/layout_dirty_root.rs`) |
 | `nodes_laid_out` | `SubtreeArena`'s box and sliver record sites, drained in `layout_dirty_root` | nodes past the clean-child short-circuit; a cache hit and an intrinsic query do not count |
 | `nodes_painted` | `FragmentComposer`, next to `paint_raw` | nodes whose `paint_raw` ran; a boundary kept as it is is not a paint |
-| `layers_produced` | `FragmentComposer::seal_picture`, `push_layer_node`, and `refresh_boundary`'s patched effects | layers created fresh this pass, including a layer a composited-layer update patches into a kept boundary's content |
+| `layers_produced` | `FragmentComposer::seal_picture`, `push_layer`, and `refresh_boundary`'s patched effects | layers created fresh this pass, including a layer a composited-layer update patches into a kept boundary's content |
 | `layers_reused` | `FragmentComposer::seal_picture` and `refresh_boundary`'s unpatched entries | chunks a repaint kept for the render objects that owed no paint, and entries a composited-layer update shares unchanged with the content it replaces |
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
 | `frames_produced` | `run_frame` | frames that committed a layer tree |

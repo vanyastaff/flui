@@ -1,4 +1,4 @@
-//! `Metadata` — attach an opaque payload to a subtree so a hit test can find it.
+//! `Metadata`, attach an opaque payload to a subtree so a hit test can find it.
 //!
 //! The widget over `RenderMetadata`.
 

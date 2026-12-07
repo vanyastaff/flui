@@ -143,7 +143,7 @@ pub trait PhysicalClipSource: Clone + fmt::Debug + 'static {
     type Shape: PhysicalClipShape;
 
     /// Diagnostics label (`RenderPhysicalModel`,
-    /// `RenderPhysicalShape`) — generic `RenderPhysicalClip<C>` would
+    /// `RenderPhysicalShape`), generic `RenderPhysicalClip<C>` would
     /// otherwise surface an unreadable monomorphised type name.
     const DIAGNOSTIC_NAME: &'static str;
 
@@ -282,7 +282,7 @@ impl PhysicalClipSource for PathClip {
 }
 
 // =============================================================================
-// RenderPhysicalClip<C> — generic render object
+// RenderPhysicalClip<C>, generic render object
 // =============================================================================
 
 /// A render object that casts a drop shadow, fills, and clips its child to a

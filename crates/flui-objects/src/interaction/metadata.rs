@@ -1,4 +1,4 @@
-//! `RenderMetadata` — single-child proxy that attaches an opaque
+//! `RenderMetadata`, single-child proxy that attaches an opaque
 //! piece of user data to the hit-test entry it produces.
 //!
 //! Downstream gesture detectors fish the data back out of the

@@ -408,7 +408,7 @@ impl DrawBatcher {
     /// instanced affine-SDF path and must **not** call this method.
     ///
     /// Coverage-destructive Porter-Duff modes (Clear, Src, SrcIn, DstIn, SrcOut,
-    /// DstAtop, Modulate) must NOT call this method — they keep the tessellated
+    /// DstAtop, Modulate) must NOT call this method, they keep the tessellated
     /// path so transparent tile padding does not destructively write to the
     /// destination outside the geometry boundary.
     ///

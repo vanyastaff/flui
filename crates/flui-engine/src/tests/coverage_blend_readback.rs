@@ -17,7 +17,7 @@
 //! mode's source factor reads source alpha — so the two differ exactly when the
 //! mode's DESTINATION factor cannot absorb `1 − cov`. That is a property of the
 //! factor pair, not of `Clear`: `Clear`, `Src`, `SrcIn`, `SrcOut`, `Modulate`,
-//! `DstIn` and `DstAtop` all fail it, while `DstOut` — the other erase-by-alpha
+//! `DstIn` and `DstAtop` all fail it, while `DstOut`, the other erase-by-alpha
 //! mode — passes, because `(Zero, OneMinusSrcAlpha)` has exactly the absorbing
 //! shape. `crate::pipelines::variants::destination_alpha_scale_for` is the classification
 //! under test; the exhaustive cross-check that it agrees with

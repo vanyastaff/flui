@@ -7,7 +7,6 @@ Crate-local guides for the render pipeline, protocols, and test harness.
 | Document | Topic |
 |----------|-------|
 | [LAYOUT_SYSTEM.md](./LAYOUT_SYSTEM.md) | Layout pipeline and constraints |
-| [HIT_TEST_SYSTEM.md](./HIT_TEST_SYSTEM.md) | Hit testing |
 
 ## Testing
 

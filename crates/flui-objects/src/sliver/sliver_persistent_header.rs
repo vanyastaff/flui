@@ -908,7 +908,7 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 }
 
 // =============================================================================
-// RenderSliverFloatingHeader<M> — the animated pair
+// RenderSliverFloatingHeader<M>, the animated pair
 // =============================================================================
 
 /// A header that shrinks like [`RenderSliverScrollingPersistentHeader`]

@@ -73,12 +73,12 @@ impl LayoutStamp {
 /// without hiding it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PhaseKind {
-    /// The layout phase — sets `is_laying_out`.
+    /// The layout phase, sets `is_laying_out`.
     /// Also governs mid-compositing mark routing.
     Layout,
-    /// The paint phase — sets `is_painting`.
+    /// The paint phase, sets `is_painting`.
     Paint,
-    /// The semantics phase — sets `is_assembling_semantics`.
+    /// The semantics phase, sets `is_assembling_semantics`.
     Semantics,
 }
 

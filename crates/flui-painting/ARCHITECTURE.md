@@ -616,9 +616,8 @@ regular-only face would draw regular.
 a face with no bold weight paints emboldened: default-family, "Roboto" and
 generic bold on the bundled Roboto Regular (decision 16), which cosmic-text
 painted as Regular. The strength is not yet checked against Skia's source per
-platform. Locked by `synthetic_bold_adds_the_interpolated_width` (width gain at
-9, 20, 36 and 144 px) and `synthetic_bold_inks_more_than_regular` (a
-readback, `flui-engine`).
+platform. Locked by `synthetic_bold_inks_more_than_regular` (a readback,
+`flui-engine`).
 
 ### 11. The font collection is app-scoped and passed explicitly; each UI runtime shapes through its own context
 
@@ -750,7 +749,7 @@ The painter shapes with:
   glyphs while the min-content width stays the widest word;
 - an explicit size on every styled run, the default 14 px where no ancestor
   sets one, so a run's letter spacing and line height apply at the size it
-  shapes at (`effective_style`);
+  shapes at (the `default_size` of `validate_request` in `parley_text/shape.rs`);
 - `max_lines` of zero as no limit (`TextPainter::set_max_lines`,
   `ParagraphSpec::max_lines`).
 
