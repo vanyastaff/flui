@@ -44,12 +44,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::marker::PhantomData;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
 use flui_platform::text::store::{
     CommitGate, DEFERRED_LOCK_CAPACITY, LockGrant, LockOutcome, LockTiming, OwnerCalls,
     TextStoreError,
 };
+
+use crate::containment::caught;
 
 /// The lock state machine every text store embeds.
 ///
@@ -270,12 +272,7 @@ impl LockArbiter {
     ) -> usize {
         let mut attempted = 0_usize;
         while !self.locked.get() && self.may_commit() && self.pending() > 0 {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a before-grant callback runs contained so pending grants proceed"
-            )]
-            let prepared = catch_unwind(AssertUnwindSafe(|| before_grant(calls)));
-            if let Err(payload) = prepared {
+            if let Some(payload) = caught(|| before_grant(calls)).into_payload() {
                 calls.keep(payload);
             }
             if self.locked.get() || !self.may_commit() {
@@ -373,12 +370,7 @@ impl LockArbiter {
         // session the owner's code opens after it, or, with no owner gate,
         // resumes once the settle is done.
         let mut settling = OwnerCalls::parking_in(admitting);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the store owner's settle runs contained after the grant"
-        )]
-        let settled = catch_unwind(AssertUnwindSafe(|| settle(&mut settling)));
-        if let Err(payload) = settled {
+        if let Some(payload) = caught(|| settle(&mut settling)).into_payload() {
             settling.keep(payload);
         }
         settling.resume();
