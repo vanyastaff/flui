@@ -69,8 +69,17 @@ pub(crate) struct TextDiff {
 /// of what remains, the longest common suffix are kept. `None` when the
 /// texts are equal. A surrogate pair is never split: an edit boundary inside
 /// one moves outward.
+///
+/// An edit inside a run of equal units has several places that give the same
+/// `new` (one bullet of `•••` deleted), and the longest prefix puts it at the
+/// run's end. `caret`, the new text's collapsed caret, picks the place: the
+/// edit slides back along the run until it ends there, where a backspace, a
+/// forward delete and a typed character all leave the caret, or until the
+/// run's start. A run of surrogate pairs does not slide, so a pair is never
+/// split. A field whose mirror holds one bullet per unit of a protected text
+/// needs it, since the run is the whole text.
 #[must_use]
-pub(crate) fn diff(old: &[u16], new: &[u16]) -> Option<TextDiff> {
+pub(crate) fn diff(old: &[u16], new: &[u16], caret: Option<usize>) -> Option<TextDiff> {
     if old == new {
         return None;
     }
@@ -95,11 +104,32 @@ pub(crate) fn diff(old: &[u16], new: &[u16]) -> Option<TextDiff> {
     if suffix > 0 && is_low_surrogate(old[old.len() - suffix]) {
         suffix -= 1;
     }
+    let (mut old_end, mut new_end) = (old.len() - suffix, new.len() - suffix);
+    if let Some(caret) = caret {
+        // Each step moves the unit before the edit to after it, which keeps
+        // both texts when that unit equals the edit's last unit on each side
+        // (on a side the edit leaves empty, the unit before it is that unit).
+        // A surrogate is never moved, so no pair is split.
+        while start > 0
+            && new_end > caret
+            && !is_surrogate(old[start - 1])
+            && old[start - 1] == old[old_end - 1]
+            && new[start - 1] == new[new_end - 1]
+        {
+            start -= 1;
+            old_end -= 1;
+            new_end -= 1;
+        }
+    }
     Some(TextDiff {
         start,
-        old_end: old.len() - suffix,
-        new_end: new.len() - suffix,
+        old_end,
+        new_end,
     })
+}
+
+const fn is_surrogate(unit: u16) -> bool {
+    matches!(unit, 0xD800..=0xDFFF)
 }
 
 const fn is_high_surrogate(unit: u16) -> bool {
