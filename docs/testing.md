@@ -827,10 +827,22 @@ pipeline did per phase — layout passes and roots, nodes laid out and painted,
 layers produced and grafted from retained boundaries, semantics nodes
 published, frames produced — as monotonic totals (a frame's work is the
 difference across it; see `crates/flui-rendering/ARCHITECTURE.md`, "Phase
-counters"). After `Tester::pump(dt)` drives a frame of the UI runtime,
-`Frame::report` pairs that difference with `BuildOwner::last_frame_build_report()`
-(distinct elements rebuilt and builds run) and the cost of the frame's scene
-patch. `crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
+counters"). A `FrameReport` is the difference of every running total of the
+window, read on both sides of what it reports: the pipeline's counters,
+`BuildOwner::build_totals()` (elements built in each build pass, builds run per
+cause, elements mounted and unmounted), the test-only probes of the pipeline
+and the text context (`PipelineOwner::probes()`: render objects created and
+render nodes hit-tested; the text context's paragraphs shaped) and the retained
+scene's totals (the damage is the last patch's). `Frame::report` is that
+difference across the frames of the tester's last move of its clock
+(`Tester::pump`, `pump_for`, `freeze_at`) or its last `replace_root`.
+`Tester::measure` returns a `Measured`: its `cost()` (what the steps asked of the
+heap, and the window a hold counts instructions in) and its `report()`, the
+difference across the whole window, so every frame a step ran (an action's, an
+`expect`'s, a settle's) and the hit test of input delivered outside any frame
+count there and not in `Frame::report`
+(`a_measured_window_reports_the_frames_and_hit_tests_of_its_steps`).
+`crates/flui-view/tests/perf.rs` reads its frames that way; the scenarios
 of `crates/flui-widgets/tests/perf.rs` still count with the deprecated
 `LaidOut::pump_report`, which counts a frame alike
 (`measure_unobserved_matches_pump_report`).

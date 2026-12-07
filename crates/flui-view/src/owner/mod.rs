@@ -29,7 +29,7 @@ mod rebuild_handle;
 mod recovered_panic;
 mod unmount_hooks;
 
-pub use build_owner::{BuildOwner, FrameBuildReport};
+pub use build_owner::{BuildOwner, BuildTotals, FrameBuildReport};
 pub use external_build_inbox::BuildPremise;
 pub use presentation_capabilities::{CapabilitySource, PresentationCapabilities};
 // `OwnerTag`/`claim_and_register`/`release_and_unregister` (ADR-0043) stay

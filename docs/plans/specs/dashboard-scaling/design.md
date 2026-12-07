@@ -77,8 +77,9 @@ gui-bench, `IDIOMS.md`):
 итоги (`PipelineCounters`, итоги сборки, итоги сцены, итоги hit-test и шейпинга), на
 закрытии снимает их снова, и отчёт окна является разностью. Так ввод, его hit-test и все
 кадры шага попадают в отчёт, сколько бы кадров шаг ни запустил, и сумма по кадрам вручную
-(`AddAssign` отчёта) не нужна. Форма API выбирается в DS2: отчёт окна может ехать рядом с
-`Cost` или внутри него.
+(`AddAssign` отчёта) не нужна. `Tester::measure` возвращает `perf::Measured`: `cost()` и
+`report()` рядом. Итоги снимает один тип `WorkTotals` (`flui-testing`, `host/work_totals.rs`),
+и `pump_reported_into` считает отчёт кадра той же разностью.
 
 Каждое окно открывается на свежем монтировании: каждый размер и каждое взаимодействие
 монтирует своё приложение через `Tester::mount_unobserved` в окне 1280×800 и доводит его до
@@ -170,7 +171,7 @@ DS10 добавляет глагол: тестер меняет логическ
 |---|---|---|
 | `elements_mounted` | `flui-view`, монотонный итог `BuildOwner` | элементы, смонтированные с создания владельца |
 | `elements_unmounted` | `flui-view`, монотонный итог `BuildOwner` | элементы, снятые с создания владельца |
-| `render_objects_created` | `flui-rendering`, `PipelineCounters` | render-объекты, вставленные в дерево |
+| `render_objects_created` | `flui-rendering`, итог `PipelineOwner::probes` за `testing` | render-объекты, вставленные в дерево |
 | `hit_test_nodes_visited` | `flui-rendering`, итог обхода hit-test дерева render-объектов | узлы, которые прошёл hit-test, при доставке ввода и при повторной проверке неподвижного указателя |
 | `paragraphs_shaped` | `flui-painting`, существующий счётчик `shaped` в `TextContext` | абзацы, отшейпленные заново, а не взятые из кэша |
 
@@ -182,8 +183,8 @@ DS10 добавляет глагол: тестер меняет логическ
 `paragraphs_shaped` не заводит второй счётчик того же события: он читает существующий
 `shaped` (`cfg(feature = "testing")`, его читают `testing::text_context_shapings` и
 `tests/shape_cache.rs`). Путь до окна: `flui-testing` включает фичу `testing` у
-`flui-painting`, а UI runtime под `testing` отдаёт итог шейпинга `TextContext` своей
-презентации, как отдаёт счётчики конвейера. Шов выбирается в DS2 по коду `flui-runtime`.
+`flui-painting` и читает `shaped` через существующий `UiRuntime::text_context_for_test`: у
+UI runtime один `TextContext`, и презентации держат ручку на него же.
 
 `flui-view` не входит в список крейтов правила «Build what is accepted before designing
 further», и его итоги собираются всегда, как остальные итоги сборки. `flui-rendering` и

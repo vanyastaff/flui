@@ -121,6 +121,7 @@ impl ElementTree {
         let node = ElementNode::new(element, None, 0);
 
         let slab_index = self.nodes.insert(node);
+        owner.element_counts.mounted_one();
         // Mint the generational id from the slot's current generation
         // (fresh slot → gen 1; reused slot → the bumped post-free value).
         let id = self.alloc_id(slab_index);
@@ -403,6 +404,7 @@ impl ElementTree {
             node.set_depth(parent_depth + 1);
 
             let slab_index = self.nodes.insert(node);
+            owner.element_counts.mounted_one();
             let id = self.alloc_id(slab_index);
 
             // Same self-id stamping as mount_root.

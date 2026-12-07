@@ -42,7 +42,7 @@ and the readers of it in `flui-rendering` and `flui-engine`. At `e5ba8fe8f`:
 | The runs of inline render objects merge into one picture per boundary, so nothing holds a render object's position once | `paint.rs:804`, `:1501-1503` |
 | The engine reinstalls the CTM unless the matrix equals the previous command's (16 comparisons per command); it composes in `f64` and narrows to `f32` after composing | `crates/flui-engine/src/layers/dispatcher.rs:134-161`; `crates/flui-engine/src/record/batches/shapes.rs:35`, `:60`, `:69`; `crates/flui-engine/src/record/batches/text.rs:67-83` |
 | A non-finite rectangle is recorded as given; the engine refuses it with `GeometryError::NonFinite`, and the layer walk returns that error, so the frame is not drawn | `drawing.rs:42-46`; `crates/flui-engine/src/record/clip_geometry.rs:257-275`; `crates/flui-engine/src/layers/walk.rs:105-108`, `:186` |
-| `Canvas::draw_picture` has no production caller: one bench and one engine readback test | `drawing.rs:358-380`; `crates/flui-painting/benches/display_list_record.rs:82-95`; `crates/flui-engine/src/clip_layer_readback_tests.rs:726` |
+| `Canvas::draw_picture` has no production caller: one bench and one engine readback test | `drawing.rs:358-380`; `crates/flui-painting/benches/display_list_record.rs:82-95`; `crates/flui-engine/src/tests/clip_layer_readback.rs` |
 
 How is a recorded command represented so that its size is a checked bound, a render object's
 position is held by one transform rather than by each of its commands, and the geometry keeps the
@@ -298,13 +298,13 @@ code, after the list is complete.
   counts the reason), `a_destructor_that_panics_during_reset_leaves_the_canvas_empty` and
   `a_destructor_that_panics_during_clear_leaves_the_list_empty`.
 - In `flui-engine`: `inline_picture_replay_owns_its_root_clips`
-  (`crates/flui-engine/src/clip_layer_readback_tests.rs:726`) is rewritten over `append_isolated`
+  (`crates/flui-engine/src/tests/clip_layer_readback.rs`) is rewritten over `append_isolated`
   with its name and assertions; `a_non_finite_op_is_omitted_and_the_frame_draws`
   renders a list holding a NaN rectangle beside a finite one and reads the finite one back;
   `commands_under_one_entry_reuse_the_installed_transform_by_address`
   (`crates/flui-engine/src/painter/tests/command_transform.rs`) dispatches three draws under one
   entry and one under another and counts one comparison by value.
-- The clip applied at the splice, in `crates/flui-engine/src/version_readback_tests.rs`:
+- The clip applied at the splice, in `crates/flui-engine/src/tests/version_readback.rs`:
   `scroll_one_row_under_fixed_clip` scrolls a list of boxed labels by one row and by one pixel a
   frame under a clip whose edges cut a row and its glyphs: once admitted, every row the clip shows
   replays, the cut ones included, none records again, and each frame equals one drawn with the

@@ -31,7 +31,7 @@
 ## Context
 
 §1, §2 and §5 would have moved the scene-level backend trait and the GPU-free lowering of
-ADR-0006 §5 to `flui-layer` (the Command IR staying in the engine), moved `PresentDisposition`
+ADR-0006 §5 to `flui-layer` (the Command IR staying in the engine), moved `PresentOutcome`
 (ADR-0068) and the home of `RasterBackend` (ADR-0045 §1) there with it, and replaced the
 single-rasteriser stance of `crates/flui-engine/ARCHITECTURE.md` ("No other rasteriser … is
 planned, and nothing here exists to make one pluggable"). They were never accepted; ADR-0305
@@ -42,8 +42,8 @@ keeps wgpu the only rasteriser and `RasterBackend` in `flui-engine`.
 `crates/flui-engine/ARCHITECTURE.md:8-13` says wgpu "is the engine, not a backend behind one",
 that no other rasteriser is planned, and that `RasterBackend` is "a GPU-free test seam for the
 application frame loop, not a plugin point". The seam is real and already used that way:
-`RasterBackend: Send` (`crates/flui-engine/src/raster.rs:100`) returns
-`Result<PresentDisposition, EngineError>` (`raster.rs:111`), `PresentDisposition` is defined next
+`RasterBackend: Send` (then `crates/flui-engine/src/raster.rs:100`) returns
+`Result<PresentOutcome, flui_engine::Error>` (`raster.rs:111`), `PresentOutcome` is defined next
 to it (`raster.rs:54`), and it has one production implementation (`impl RasterBackend for
 crate::Renderer`, `raster.rs:179`) and seven test doubles, four in `flui-app`
 (the former `raster_lane.rs:501`,
@@ -51,7 +51,7 @@ crate::Renderer`, `raster.rs:179`) and seven test doubles, four in `flui-app`
 `flui-engine` (`raster.rs:230`, the former `raster_owner.rs:1775`,
 the former `raster_backpressure_allocation.rs:95`), plus a bench and a compile-fail fixture.
 `flui-app` imports all three names from the engine
-(the former `raster_lane.rs:59`). `EngineError` is wgpu-shaped: 18 lines of
+(the former `raster_lane.rs:59`). `flui_engine::Error` is wgpu-shaped: 18 lines of
 `crates/flui-engine/src/error.rs` mention wgpu.
 
 The GPU-free half of lowering a `Scene` — traversal order, clip and opacity discipline, effect
@@ -88,10 +88,10 @@ engine (`crates/flui-engine/src/frame/damage.rs:22`) with `mark_dirty`, `mark_fu
 
 ### 1. The raster contract lives in `flui-layer`
 
-- `RasterBackend` (with its `Send` supertrait, ADR-0045 §1), `PresentDisposition` (unchanged,
+- `RasterBackend` (with its `Send` supertrait, ADR-0045 §1), `PresentOutcome` (unchanged,
   ADR-0068) and a new wgpu-free `RasterError` (`#[non_exhaustive]`) move to `flui-layer`.
-  `render_scene` returns `Result<PresentDisposition, RasterError>`. `flui-engine` maps its
-  `EngineError` into `RasterError` at the trait boundary and keeps `EngineError` for its own
+  `render_scene` returns `Result<PresentOutcome, RasterError>`. `flui-engine` maps its
+  `flui_engine::Error` into `RasterError` at the trait boundary and keeps `flui_engine::Error` for its own
   API.
 - A `flui_layer::lower` module takes the GPU-free lowering: traversal order, the clip/opacity
   and save-layer discipline, effect decomposition into neutral steps, and the renderer and state
@@ -204,8 +204,8 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
 - ADR-0061's decision stands and gains its producer; its "pairing does not exist" context is
   historical. ADR-0006 §5 stays true inside the engine (no device trait); the scene-level trait
   it did not forbid moves to `flui-layer`.
-- **Breaks.** `flui_engine::{RasterBackend, PresentDisposition}` become
-  `flui_layer::{RasterBackend, PresentDisposition}`; every implementation changes its error type
+- **Breaks.** `flui_engine::{RasterBackend, PresentOutcome}` become
+  `flui_layer::{RasterBackend, PresentOutcome}`; every implementation changes its error type
   to `RasterError` (one production impl, the test doubles, and
   the `raster_backend_requires_send` compile-fail test; the `raster_backpressure` bench is deleted with the former raster owner). A match on `DamageRegion` must handle
   `Partial` or keep its wildcard arm.
@@ -244,7 +244,7 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
   `fill_style_lines_and_points_reach_their_stroke_width`, `atlas_extent_covers_the_sprite_destination`; `flui-app`'s raster-lane tests
   `a_changed_boundary_reaches_the_backend_as_a_dirty_rect`, `an_identical_scene_does_not_present`,
   `damage_off_sends_every_frame_full_and_retains_nothing`, `the_damage_variable_selects_the_mode`.
-- §4: `flui-engine`'s `damage_readback_tests.rs`
+- §4: `flui-engine`'s `src/tests/damage_readback.rs`
   (`a_moved_box_repaints_its_old_and_new_positions_only`,
   `the_partial_clear_runs_before_content`, `an_invalid_target_promotes_to_full`,
   `partial_equals_full_inside_damage`, `a_removed_shadow_leaves_no_penumbra`,
@@ -277,7 +277,7 @@ Still to do:
 - The `flui-layer` conformance suite passes on both backends, including `BackdropFilter`,
   `ShaderMask` and `Follower`, or lists each as a named gap.
 - A per-app `AppConfig` off switch in place of `FLUI_DAMAGE`. A hot-reload plugin frame needs
-  no `forget()`: `WindowSlot::render_lent`, the path it renders through, makes the next frame
+  no `forget()`: `RasterExecutor::render_immediate`, the path it renders through, makes the next frame
   full.
 - A partial frame observed in a real window (`RUST_LOG=flui.gpu=trace` shows
   `Damage scissor applied`), and a readback run on a second adapter and backend.

@@ -519,9 +519,207 @@ fn measure_unobserved_matches_pump_report() {
     );
     t.pump();
     number.set(1);
-    let _cost = t.measure(|t| t.pump());
+    let window = t.measure(|t| t.pump());
     let measured = t.frame().report().clone();
     assert_eq!(measured.counters(), expected.counters());
+    assert_eq!(
+        window
+            .report()
+            .expect("a headless window reads its totals")
+            .counters(),
+        measured.counters(),
+        "a window of one pump reports that pump's frame"
+    );
+    t.finish();
+}
+
+/// A paragraph laid out at the width a test sets.
+#[derive(Clone, StatefulView)]
+struct Wrapped {
+    width: SharedSignal<u32>,
+}
+
+struct WrappedState {
+    width: SharedSignal<u32>,
+}
+
+impl StatefulView for Wrapped {
+    type State = WrappedState;
+
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        WrappedState {
+            width: self.width.clone(),
+        }
+    }
+}
+
+impl ViewState<Wrapped> for WrappedState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.width.bind(ctx);
+    }
+
+    fn build(&self, _view: &Wrapped, ctx: &dyn BuildContext) -> impl IntoView {
+        Center::new().child(
+            SizedBox::new(f64::from(self.width.get(ctx)), 200.0).child(Text::new(
+                "A paragraph long enough to wrap at either width it is laid out at.",
+            )),
+        )
+    }
+}
+
+/// The paragraphs a frame shapes are its report's `paragraphs_shaped`: laid out at two widths
+/// the paragraph shapes twice, and laid out at a width whose layout the text context keeps (the
+/// third layout at one width, since a layout is kept on its second) it shapes none.
+///
+/// Fails if the report does not read the UI runtime's text context, or counts a layout the shape
+/// cache served.
+#[test]
+fn a_frame_counts_the_paragraphs_it_shapes() {
+    let width = SharedSignal::new(200);
+    let mut t = Tester::mount_unobserved(
+        Wrapped {
+            width: width.clone(),
+        },
+        TestWindow::default(),
+    );
+    let two_widths = t.measure(|t| {
+        width.set(100);
+        t.pump();
+        width.set(200);
+        t.pump();
+    });
+    let two_widths = two_widths
+        .report()
+        .expect("a headless window reads its totals");
+    assert_eq!(
+        two_widths.probes.paragraphs_shaped, 2,
+        "laid out at 100 and again at 200: {two_widths:?}"
+    );
+    width.set(100);
+    t.pump();
+    assert_eq!(
+        t.frame().report().probes.paragraphs_shaped,
+        1,
+        "the second layout at 100 is shaped, and kept"
+    );
+    width.set(200);
+    t.pump();
+    assert_eq!(
+        t.frame().report().probes.paragraphs_shaped,
+        0,
+        "the third layout at 200 shares the kept one"
+    );
+    t.finish();
+}
+
+/// The height of a [`HoverRow`].
+const HOVER_ROW_HEIGHT: f64 = 20.0;
+
+/// A row that shades itself while the mouse is over it: its region's enter and exit write a
+/// signal of its own that its build reads, so an enter or an exit rebuilds this row alone.
+#[derive(Clone, StatefulView)]
+struct HoverRow;
+
+struct HoverRowState {
+    hovered: flui_view::Signal<bool>,
+}
+
+impl StatefulView for HoverRow {
+    type State = HoverRowState;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        HoverRowState {
+            hovered: ctx.signal(false),
+        }
+    }
+}
+
+impl ViewState<HoverRow> for HoverRowState {
+    fn build(&self, _view: &HoverRow, ctx: &dyn BuildContext) -> impl IntoView {
+        let hovered = self.hovered;
+        let shade = if hovered.get(ctx) {
+            Color::rgb(70, 110, 150)
+        } else {
+            Color::rgb(40, 80, 120)
+        };
+        flui_widgets::MouseRegion::new()
+            .on_enter(move |ctx, _pointer, _position| hovered.set(ctx, true))
+            .on_exit(move |ctx, _pointer, _position| hovered.set(ctx, false))
+            .child(SizedBox::new(f64::INFINITY, HOVER_ROW_HEIGHT).child(ColoredBox::new(shade)))
+    }
+}
+
+/// Moves the mouse to the middle of hover row `row`, below the [`Shown`] number at the top.
+fn hover_row(
+    t: &mut Tester<flui_testing::scenario::Headless<flui_testing::scenario::Unobserved>>,
+    row: usize,
+) {
+    let at = LogicalPoint::new(10.0, 100.0 + (row as f64 + 0.5) * HOVER_ROW_HEIGHT);
+    t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
+}
+
+/// A measured window reports everything its steps ran: a pointer move over a list of hover rows
+/// rebuilds the row it leaves and the row it enters in the frames the move runs, and hit-tests
+/// the rows to deliver it, and the window's report shows both, while the frame report of the
+/// last pump before it shows neither. A pump while the mouse rests over a row re-hit-tests it
+/// after the frame, and its frame report counts those nodes.
+///
+/// Fails if the window's report is read from the last pump instead of the window's own totals,
+/// if an action's frames or a delivery's hit test are left out of it, or if the resting
+/// pointer's hit test after a frame is not counted.
+#[test]
+fn a_measured_window_reports_the_frames_and_hit_tests_of_its_steps() {
+    let number = SharedSignal::new(0);
+    let mut children = vec![
+        SizedBox::new(f64::INFINITY, 100.0)
+            .child(Shown {
+                number: number.clone(),
+            })
+            .into_view()
+            .boxed(),
+    ];
+    children.extend((0..4).map(|_| HoverRow.into_view().boxed()));
+    let mut t = Tester::mount_unobserved(Column::new(children), TestWindow::default());
+    hover_row(&mut t, 0);
+    t.pump();
+    let last_pump = t.frame().report().clone();
+
+    let moved = t.measure(|t| hover_row(t, 1));
+    let window = moved.report().expect("a headless window reads its totals");
+    assert_eq!(
+        window.build.count(flui_view::RebuildReason::SignalChange),
+        2,
+        "the move rebuilt the row it left and the row it entered: {window:?}"
+    );
+    assert!(
+        window.probes.hit_test_nodes_visited > 0,
+        "the move's delivery hit-tested the rows: {window:?}"
+    );
+    assert_eq!(
+        t.frame().report(),
+        &last_pump,
+        "an action leaves the frame report of the last pump"
+    );
+    assert_eq!(
+        last_pump
+            .build
+            .count(flui_view::RebuildReason::SignalChange),
+        0,
+        "the pump before the window rebuilt no row: {last_pump:?}"
+    );
+
+    number.set(1);
+    t.pump();
+    let resting = t.frame().report().clone();
+    assert_eq!(
+        resting.build.count(flui_view::RebuildReason::SignalChange),
+        1,
+        "the frame rebuilt the number alone: {resting:?}"
+    );
+    assert!(
+        resting.probes.hit_test_nodes_visited > 0,
+        "the resting mouse is hit-tested again after the frame: {resting:?}"
+    );
     t.finish();
 }
 
@@ -615,7 +813,7 @@ fn measure_counts_no_allocation_of_the_testers_own_steps() {
         }
     });
     assert_eq!(
-        idle.heap(),
+        idle.cost().heap(),
         HeapCounts::default(),
         "100 pumps of a retained scene with nothing due"
     );
@@ -629,7 +827,11 @@ fn measure_counts_no_allocation_of_the_testers_own_steps() {
         report.pipeline.frames_produced == 1 && report.build.builds_run == 0,
         "the tick presents a frame and rebuilds nothing: {report:?}"
     );
-    assert_eq!(tick.heap(), HeapCounts::default(), "a steady slide tick");
+    assert_eq!(
+        tick.cost().heap(),
+        HeapCounts::default(),
+        "a steady slide tick"
+    );
     t.finish();
 }
 
@@ -684,7 +886,7 @@ fn a_measured_rebuild_costs_the_tester_what_it_costs_a_bare_host() {
         "the last frame rebuilt: {:?}",
         t.frame().report()
     );
-    assert_eq!(pumped.heap(), bare.heap(), "four rebuilding frames");
+    assert_eq!(pumped.cost().heap(), bare.heap(), "four rebuilding frames");
     t.finish();
 }
 

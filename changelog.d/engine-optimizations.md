@@ -5,7 +5,7 @@
 - `flui-engine`: size `OpacityLayer` and `AdvancedShape` offscreens to the integer intersection of layer bounds and parent attachment, and cache samplers and bind-group layouts on `ModePipeline` and `GammaPipeline`.
 - `flui-engine`: add a painter's-order Early-Z pass (`replay/early_z.rs`) with compact GPU instances (`CompactOpaqueRectInstance` 36 B, `CompactRoundedRectInstance` 52 B, `CompactCircleInstance` 32 B, `CompactGlyphInstance` 48 B) and non-interleaving `LinearGradient` batching.
 - `flui-engine`: add O(1) pointer-keyed `PathCache` lookup, batched `GlyphAtlas` dirty-rect uploads with hot/cold `slot` split, bilinear tap-paired and downsampled Gaussian blur, single-pass `ExternalImage`/`CachedImage` batching, and direct 2x SSAA compositing for tile-safe blend modes.
-- `flui-engine`: `WgpuPainter::draw_paragraph` now borrows `&ShapedParagraph` instead of taking `Arc<ShapedParagraph>`.
+- `flui-engine`: `FramePainter::draw_paragraph` now borrows `&ShapedParagraph` instead of taking `Arc<ShapedParagraph>`.
 - `flui-painting`: move `RRect`, `ClipRRect`, `ClipRSuperellipse`, `ImageNineSlice`, `Texture`, `Vertices`, and `Atlas` data into `StoredPayload` (`DrawOp` shrunk from 112 B to <= 64 B, `RecordedOp` from 120 B to <= 72 B) and cache `ctm_finite` on `Canvas`.
 
 ### Fixed

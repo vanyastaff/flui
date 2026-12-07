@@ -101,6 +101,8 @@ impl PipelineOwner {
             }
             return false;
         };
+        #[cfg(any(test, feature = "testing"))]
+        self.probes.hit_test_node_visited();
 
         // Follower hit-testing: composite-resolved follower transforms. Gated behind
         // both side tables being empty — true for the overwhelming
@@ -541,6 +543,8 @@ impl PipelineOwner {
         let Some(entry) = node.as_sliver() else {
             return false;
         };
+        #[cfg(any(test, feature = "testing"))]
+        self.probes.hit_test_node_visited();
         let Some(geometry) = entry.state().geometry() else {
             return false;
         };

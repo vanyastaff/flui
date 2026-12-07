@@ -426,13 +426,13 @@ fn change_cost(t: &mut UnobservedTester, signal: &SharedSignal<u32>) -> (FrameRe
         signal.set(value);
         t.pump();
     }
-    let cost = t.measure(|t| {
+    let measured = t.measure(|t| {
         for value in 3..3 + SCALING_FRAMES {
             signal.set(value);
             t.pump();
         }
     });
-    (t.frame().report().clone(), cost)
+    (t.frame().report().clone(), measured.cost())
 }
 
 /// Runs `cost` on the small and the large tree, holds both windows, and
@@ -572,13 +572,13 @@ fn equal_write_cost(
         write(signal);
         t.pump();
     }
-    let cost = t.measure(|t| {
+    let measured = t.measure(|t| {
         for _ in 0..SCALING_FRAMES {
             write(signal);
             t.pump();
         }
     });
-    (t.frame().report().clone(), cost)
+    (t.frame().report().clone(), measured.cost())
 }
 
 /// A row's signal is written the value it already holds, through `set`. The
@@ -633,7 +633,7 @@ fn perf_scaling_an_equal_write_compared_first_builds_nothing() {
 fn perf_mounting_1000_rows() {
     let mut t = Tester::mount_unobserved(Leaf, TestWindow::default());
     let tree = rows(1_000, None);
-    let cost = t.measure(|t| t.replace_root(tree));
+    let cost = t.measure(|t| t.replace_root(tree)).cost();
     let work = t.frame().report().clone();
     let _held = baselines().hold_measured("mount_1000_rows", &work.counters(), &cost);
     assert_eq!(
