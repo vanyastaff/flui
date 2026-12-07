@@ -140,16 +140,23 @@ jobs:
           summary=$GITHUB_STEP_SUMMARY
           echo "## Contract semver report against the previous published train" >> "$summary"
           for crate in flui-platform flui-foundation; do
+            current=$(cargo metadata --locked --no-deps --format-version 1 \
+              | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
+            # The newest release below this one; 0.0.0 holds the name on
+            # crates.io and is no train.
             published=$(curl --fail --silent --show-error --retry 3 \
               --user-agent "flui-release-ci (github.com/vanyastaff/flui)" \
-              "https://crates.io/api/v1/crates/$crate" | jq -r '.crate.max_stable_version // empty') || published=
+              "https://crates.io/api/v1/crates/$crate/versions" \
+              | jq -r '.versions[] | select(.yanked | not) | .num' \
+              | { cat; echo "$current"; } | sort -uV | sed -n "/^$current\$/q;p" \
+              | grep -vx '0\.0\.0' | tail -n 1) || published=
             if [ -z "$published" ]; then
-              echo "::notice::$crate has no published release: no train to compare with"
-              echo "- \`$crate\`: no published train yet" >> "$summary"
+              echo "::notice::$crate has no published release below $current: no train to compare with"
+              echo "- \`$crate\` $current: no published train yet" >> "$summary"
               continue
             fi
             log=$RUNNER_TEMP/semver-$crate.log
-            if cargo semver-checks check-release -p "$crate" > "$log" 2>&1; then
+            if cargo semver-checks check-release -p "$crate" --baseline-version "$published" > "$log" 2>&1; then
               echo "- \`$crate\`: no incompatible change against $published" >> "$summary"
             else
               echo "::warning::$crate has incompatible changes against $published"
