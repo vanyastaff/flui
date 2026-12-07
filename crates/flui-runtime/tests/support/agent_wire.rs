@@ -13,7 +13,7 @@ use flui_foundation::testing::CountingWaker;
 use flui_protocol::version::PROTOCOL_VERSION;
 use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    session::AppDescription,
+    envelope::Unread, session::AppDescription,
 };
 use flui_runtime::agent::{Limits, Service, ServiceConfig, Session};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
@@ -270,12 +270,12 @@ pub(crate) fn client_bytes_are_answered_or_refused_in_whole_lines(
 }
 
 /// The id `line` asks under, read as the session reads a line: as a request of the protocol,
-/// whose reader skips a field it does not know without reading it (so bytes there that are no
-/// UTF-8 do not spoil the request), or, where the line is no request, as JSON with an `id`.
+/// or, where the line is no request, as the protocol's [`Unread`], whose id the session's
+/// refusal answers. Both readers skip a field they do not know without reading it, so bytes
+/// there that are no UTF-8 spoil neither.
 fn asked_id(line: &[u8]) -> Option<RequestId> {
     if let Ok(request) = serde_json::from_slice::<Request<Value>>(line) {
         return Some(request.id);
     }
-    let value = serde_json::from_slice::<Value>(line).ok()?;
-    serde_json::from_value::<RequestId>(value.get("id")?.clone()).ok()
+    serde_json::from_slice::<Unread>(line).ok()?.id
 }

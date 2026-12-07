@@ -1408,6 +1408,35 @@ fn a_request_with_bytes_that_are_no_utf8_in_a_field_nobody_reads_is_answered_by_
     client_bytes_are_answered_or_refused_in_whole_lines(true, |_| vec![request]);
 }
 
+/// A line that carries an id but no method is refused as the answer to that id, even when a
+/// field nobody reads holds a byte that is no UTF-8: the session reads such a line's id with
+/// the protocol's `Unread`, which skips that field unread. The nightly fuzzer found this input
+/// where the property read the line as JSON text, found none, and took the refusal for an
+/// answer nobody asked for.
+#[test]
+fn a_line_with_no_method_and_bytes_that_are_no_utf8_is_refused_by_its_id() {
+    let service = service(Limits::default(), None);
+    let (mut host, _agent, _presses) = shown(&service);
+    let waker = Waker::from(CountingWaker::new().shared());
+    let now = Instant::now();
+    let mut session = greeted(&service, now, &waker);
+    let mut line = br#"{"id":6,"meparams":{"n"#.to_vec();
+    line.extend_from_slice(&[0xFE, b'"', b':', b'2', b'}', b'}', b'\n']);
+    assert!(std::str::from_utf8(&line).is_err());
+
+    session.receive(&line, now);
+    let refused = exchange(&mut session, &mut host, now, &waker);
+
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0]["id"], 6, "{refused:?}");
+    assert_eq!(
+        refused[0]["error"]["message"],
+        "a request is a JSON object with an id, a method and its params",
+        "{refused:?}"
+    );
+    client_bytes_are_answered_or_refused_in_whole_lines(true, |_| vec![line]);
+}
+
 /// What the process did with a build, as the agent reports it.
 fn reassembled(revision: u64) -> ReloadEvent {
     ReloadEvent::new(

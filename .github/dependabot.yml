@@ -28,6 +28,17 @@ updates:
       accesskit-cohort:
         patterns: ["accesskit", "accesskit_*"]
         update-types: ["major", "minor", "patch"]
+      # windows-rs ships as one release train: `windows-collections` and the
+      # other split crates must be the version `windows` itself resolves, or a
+      # second `windows-core` lands in every Windows binary (#3244).
+      windows-rs-cohort:
+        patterns: ["windows", "windows-*"]
+        update-types: ["major", "minor", "patch"]
+      # FLUI scales glyphs with the `skrifa` Parley shapes with; a lone skrifa
+      # bump puts two skrifa and two read-fonts in the graph (#3502).
+      parley-cohort:
+        patterns: ["parley", "fontique", "skrifa", "read-fonts", "harfrust"]
+        update-types: ["major", "minor", "patch"]
       # Group patch + minor bumps into one PR per cycle — reduces noise; major
       # bumps still surface as individual PRs for review.
       patch-and-minor:
