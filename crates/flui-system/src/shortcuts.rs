@@ -256,7 +256,7 @@ impl Shortcut {
 /// the system is asked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum MalformedShortcut {
+pub enum ShortcutDefinitionError {
     /// No shortcut, or more than [`GlobalShortcuts::MAX_PER_BINDING`].
     #[error("a binding holds no shortcut or too many")]
     Count,
@@ -292,10 +292,10 @@ impl BoundShortcut {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ShortcutError {
-    /// The shortcuts are malformed, as the [`MalformedShortcut`] says; the
+    /// The shortcuts are malformed, as the [`ShortcutDefinitionError`] says; the
     /// system was not asked.
     #[error("the shortcuts are malformed: {0}")]
-    InvalidRequest(#[from] MalformedShortcut),
+    InvalidRequest(#[from] ShortcutDefinitionError),
     /// The user, or the system's policy, refused the shortcuts.
     #[error("the user or the system refused")]
     Denied,
@@ -563,9 +563,9 @@ impl GlobalShortcuts {
 }
 
 /// The first thing wrong with `shortcuts`.
-fn check(shortcuts: &[Shortcut]) -> Result<(), MalformedShortcut> {
+fn check(shortcuts: &[Shortcut]) -> Result<(), ShortcutDefinitionError> {
     if shortcuts.is_empty() || shortcuts.len() > GlobalShortcuts::MAX_PER_BINDING {
-        return Err(MalformedShortcut::Count);
+        return Err(ShortcutDefinitionError::Count);
     }
     for (index, shortcut) in shortcuts.iter().enumerate() {
         let description = &shortcut.description;
@@ -573,13 +573,13 @@ fn check(shortcuts: &[Shortcut]) -> Result<(), MalformedShortcut> {
             || description.trim().is_empty()
             || description.chars().any(char::is_control)
         {
-            return Err(MalformedShortcut::Description);
+            return Err(ShortcutDefinitionError::Description);
         }
         if shortcuts[..index]
             .iter()
             .any(|earlier| earlier.id == shortcut.id)
         {
-            return Err(MalformedShortcut::DuplicateId);
+            return Err(ShortcutDefinitionError::DuplicateId);
         }
     }
     Ok(())

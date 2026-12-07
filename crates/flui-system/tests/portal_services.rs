@@ -462,7 +462,7 @@ fn autostart_asks_the_background_portal_and_answers_what_it_granted() {
             autostart.request(AutostartRequest::enable().reason(" "))
         ),
         Ok(Err(AutostartError::InvalidRequest(
-            flui_system::autostart::MalformedAutostart::Reason
+            flui_system::autostart::AutostartRequestError::Reason
         ))),
         "a malformed request reaches no portal"
     );

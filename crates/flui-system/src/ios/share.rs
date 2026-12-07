@@ -14,7 +14,7 @@
 //! not shown.
 
 #[cfg(target_os = "ios")]
-pub(crate) use uikit::IOSShare;
+pub(crate) use uikit::IosShare;
 
 #[cfg(target_os = "ios")]
 #[expect(
@@ -40,13 +40,13 @@ mod uikit {
     use flui_foundation::panic::{AfterPanic, os_entry};
 
     /// [`ShareBackend`] over the share sheet.
-    pub(crate) struct IOSShare {
+    pub(crate) struct IosShare {
         mtm: MainThreadMarker,
         queue: Rc<OffOwner>,
         completions: CompletionSource,
     }
 
-    impl IOSShare {
+    impl IosShare {
         pub(crate) fn new(
             mtm: MainThreadMarker,
             queue: Rc<OffOwner>,
@@ -132,7 +132,7 @@ mod uikit {
         });
     }
 
-    impl ShareBackend for IOSShare {
+    impl ShareBackend for IosShare {
         fn share(&self, window: &WindowRef, request: ShareRequest, answer: Resolver<ShareResult>) {
             let mtm = self.mtm;
             share_checked(

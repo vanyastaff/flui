@@ -165,7 +165,7 @@ mod appkit {
         ContentFilter, HasContentTypes, Judged, NameRule, content_filter, unsupported, ut_type,
     };
     use crate::apple::modal::Pending;
-    use crate::apple::version::MacOSVersion;
+    use crate::apple::version::MacOsVersion;
     use crate::apple::{file_url, url_path};
     use crate::dialog::{
         DialogError, DialogHold, FileDialogBackend, OpenRequest, OpenResult, SaveRequest,
@@ -367,7 +367,7 @@ mod appkit {
     impl MacDialogs {
         pub(crate) fn new(
             mtm: MainThreadMarker,
-            version: MacOSVersion,
+            version: MacOsVersion,
             queue: Rc<OffOwner>,
         ) -> Self {
             Self::with_panels(mtm, version, APPKIT_PANELS, queue)
@@ -375,7 +375,7 @@ mod appkit {
 
         fn with_panels(
             mtm: MainThreadMarker,
-            version: MacOSVersion,
+            version: MacOsVersion,
             panels: Panels,
             queue: Rc<OffOwner>,
         ) -> Self {
@@ -668,7 +668,7 @@ mod appkit {
         use objc2_app_kit::{NSOpenPanel, NSSavePanel};
 
         use super::{MacDialogs, Panels};
-        use crate::apple::version::MacOSVersion;
+        use crate::apple::version::MacOsVersion;
         use crate::dialog::{
             DialogError, FileDialogCapability, FileDialogs, OpenRequest, OpenResult, SaveRequest,
             SaveResult,
@@ -712,7 +712,7 @@ mod appkit {
             let owner = TestOwner::new();
             let (window, _closer) = window();
             let dialogs = FileDialogs::try_new(
-                MacDialogs::with_panels(mtm, MacOSVersion::new(14, 0, 0), NO_PANELS, Rc::default()),
+                MacDialogs::with_panels(mtm, MacOsVersion::new(14, 0, 0), NO_PANELS, Rc::default()),
                 &owner.ctx(Some(window)),
             )
             .expect("a window has dialogs");

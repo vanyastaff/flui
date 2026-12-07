@@ -40,8 +40,8 @@ pub use message::{
     MessageBoxes, MessageButtons, MessageLevel,
 };
 pub use request::{
-    FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN, MalformedRequest, OpenRequest, PickedFile,
-    PickedForm, Picks, SaveLocation, SaveRequest,
+    FileDialogRequestError, FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN, OpenRequest,
+    PickedFile, PickedForm, Picks, SaveLocation, SaveRequest,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use write::write_file;
@@ -76,10 +76,10 @@ pub enum DialogError {
     /// The window already shows a dialog; ask again once it answers.
     #[error("the window already shows a dialog")]
     Busy,
-    /// The request is malformed, as the [`MalformedRequest`] says. Nothing
+    /// The request is malformed, as the [`FileDialogRequestError`] says. Nothing
     /// was shown.
     #[error("the dialog request is malformed: {0}")]
-    InvalidRequest(#[from] MalformedRequest),
+    InvalidRequest(#[from] FileDialogRequestError),
     /// The service the backend shows dialogs through is not here (no file
     /// chooser portal), or cannot show this request (a MIME type filter
     /// where the system's dialog filters by name only); the [`Unsupported`]
@@ -298,7 +298,7 @@ impl OpenDialogs {
         self: &Rc<Self>,
         completions: &CompletionSource,
         window: &WindowRef,
-        checked: Result<(), MalformedRequest>,
+        checked: Result<(), FileDialogRequestError>,
         ask: impl FnOnce(&WindowRef, Resolver<Result<T, DialogError>>) -> DialogHold,
         check: impl FnOnce(Result<T, DialogError>) -> Result<T, DialogError> + 'static,
     ) -> Dialog<Result<T, DialogError>> {
@@ -413,7 +413,7 @@ impl DialogScope {
 
     fn show<T: 'static>(
         &self,
-        checked: Result<(), MalformedRequest>,
+        checked: Result<(), FileDialogRequestError>,
         ask: impl FnOnce(&WindowRef, Resolver<Result<T, DialogError>>) -> DialogHold,
         check: impl FnOnce(Result<T, DialogError>) -> Result<T, DialogError> + 'static,
     ) -> Dialog<Result<T, DialogError>> {

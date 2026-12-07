@@ -89,12 +89,12 @@ pub(super) fn exported(placed_as: Option<&str>, contents: &Arc<[u8]>) -> SaveRes
 pub(super) enum ExportInitializer {}
 
 impl crate::apple::version::Gate for ExportInitializer {
-    type System = crate::apple::version::OnIOS;
+    type System = crate::apple::version::OnIos;
     const SINCE: (u32, u32, u32) = (14, 0, 0);
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) use uikit::IOSDialogs;
+pub(crate) use uikit::IosDialogs;
 
 #[cfg(target_os = "ios")]
 #[expect(
@@ -126,7 +126,7 @@ mod uikit {
     };
     use crate::apple::file_url;
     use crate::apple::modal::{Pending, WeakPending};
-    use crate::apple::version::{IOSVersion, Since};
+    use crate::apple::version::{IosVersion, Since};
     use crate::dialog::{
         DialogError, DialogHold, FileDialogBackend, FileDialogCapability, OpenRequest, OpenResult,
         SaveRequest, SaveResult,
@@ -292,7 +292,7 @@ mod uikit {
     }
 
     /// [`FileDialogBackend`] over the document picker.
-    pub(crate) struct IOSDialogs {
+    pub(crate) struct IosDialogs {
         mtm: MainThreadMarker,
         content_types: Option<HasContentTypes>,
         export_initializer: Option<Since<ExportInitializer>>,
@@ -315,10 +315,10 @@ mod uikit {
         DialogHold::new(())
     }
 
-    impl IOSDialogs {
+    impl IosDialogs {
         pub(crate) fn new(
             mtm: MainThreadMarker,
-            version: IOSVersion,
+            version: IosVersion,
             queue: Rc<OffOwner>,
             completions: CompletionSource,
         ) -> Self {
@@ -425,7 +425,7 @@ mod uikit {
             .map(|name| name.to_string())
     }
 
-    impl FileDialogBackend for IOSDialogs {
+    impl FileDialogBackend for IosDialogs {
         fn open(
             &self,
             window: &WindowRef,
@@ -598,7 +598,7 @@ mod tests {
     use flui_platform::{SystemFailure, Unsupported, UnsupportedReason};
 
     use super::{ExportInitializer, export_of, exported, refused_open};
-    use crate::apple::version::IOSVersion;
+    use crate::apple::version::IosVersion;
     use crate::dialog::{
         DialogError, FileDialogCapability, FileFilter, OpenRequest, PickedForm, SaveRequest,
     };
@@ -659,12 +659,12 @@ mod tests {
     #[test]
     fn the_export_initializer_is_there_from_ios_14_on() {
         assert!(
-            IOSVersion::new(13, 7, 0)
+            IosVersion::new(13, 7, 0)
                 .since::<ExportInitializer>()
                 .is_none()
         );
         assert!(
-            IOSVersion::new(14, 0, 0)
+            IosVersion::new(14, 0, 0)
                 .since::<ExportInitializer>()
                 .is_some()
         );

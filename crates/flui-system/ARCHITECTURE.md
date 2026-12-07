@@ -45,8 +45,8 @@ have them:
 - Every handle is owner-thread and every answer settles at an owner turn, never inside the call
   that asked.
 - A malformed request is refused before any backend is asked, with a typed reason
-  (`MalformedRequest`, `MalformedShare`, `MalformedTask`, `MalformedAutostart`,
-  `MalformedShortcut`), each bounded before anything is copied.
+  (`FileDialogRequestError`, `ShareRequestError`, `JumpListTaskError`, `AutostartRequestError`,
+  `ShortcutDefinitionError`), each bounded before anything is copied.
 - A window-bound handle (the dialogs, the message box, the share sheet) refuses a widget in no
   window with `NoWindow` and answers `WindowClosed` once its window closed, without asking. An
   answer the request cannot have (a button the box does not offer, several picks for one, a

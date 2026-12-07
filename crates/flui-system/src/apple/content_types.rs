@@ -165,11 +165,11 @@ pub(crate) fn judge_item(
 /// `NotOnThisDevice`. On arm64 the floor is 11, and the types are always
 /// there.
 #[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
-pub(crate) enum ContentTypesOnMacOS {}
+pub(crate) enum ContentTypesOnMacOs {}
 
 #[cfg(all(any(target_os = "macos", test), not(target_arch = "aarch64")))]
-impl super::version::Gate for ContentTypesOnMacOS {
-    type System = super::version::OnMacOS;
+impl super::version::Gate for ContentTypesOnMacOs {
+    type System = super::version::OnMacOs;
     const SINCE: (u32, u32, u32) = (11, 0, 0);
 }
 
@@ -177,11 +177,11 @@ impl super::version::Gate for ContentTypesOnMacOS {
 /// types, iOS 14: below it an open without filters shows the picker of
 /// every document, and one with filters answers `NotOnThisDevice`.
 #[cfg(any(target_os = "ios", test))]
-pub(crate) enum ContentTypesOnIOS {}
+pub(crate) enum ContentTypesOnIos {}
 
 #[cfg(any(target_os = "ios", test))]
-impl super::version::Gate for ContentTypesOnIOS {
-    type System = super::version::OnIOS;
+impl super::version::Gate for ContentTypesOnIos {
+    type System = super::version::OnIos;
     const SINCE: (u32, u32, u32) = (14, 0, 0);
 }
 
@@ -213,15 +213,15 @@ mod foundation {
             clippy::unnecessary_wraps,
             reason = "the x86_64 build of the same function answers None below macOS 11"
         )]
-        pub(crate) fn on(_version: super::super::version::MacOSVersion) -> Option<Self> {
+        pub(crate) fn on(_version: super::super::version::MacOsVersion) -> Option<Self> {
             Some(Self(()))
         }
 
         /// The evidence on macOS at `version`.
         #[cfg(not(target_arch = "aarch64"))]
-        pub(crate) fn on(version: super::super::version::MacOSVersion) -> Option<Self> {
+        pub(crate) fn on(version: super::super::version::MacOsVersion) -> Option<Self> {
             version
-                .since::<super::ContentTypesOnMacOS>()
+                .since::<super::ContentTypesOnMacOs>()
                 .map(|_| Self(()))
         }
     }
@@ -229,9 +229,9 @@ mod foundation {
     #[cfg(target_os = "ios")]
     impl HasContentTypes {
         /// The evidence on iOS at `version`.
-        pub(crate) fn on(version: super::super::version::IOSVersion) -> Option<Self> {
+        pub(crate) fn on(version: super::super::version::IosVersion) -> Option<Self> {
             version
-                .since::<super::ContentTypesOnIOS>()
+                .since::<super::ContentTypesOnIos>()
                 .map(|_| Self(()))
         }
     }
@@ -567,34 +567,34 @@ mod tests {
     #[cfg(not(target_arch = "aarch64"))]
     #[test]
     fn content_types_are_there_from_macos_11_on() {
-        use super::super::version::MacOSVersion;
-        use super::ContentTypesOnMacOS;
+        use super::super::version::MacOsVersion;
+        use super::ContentTypesOnMacOs;
 
         assert!(
-            MacOSVersion::new(10, 15, 7)
-                .since::<ContentTypesOnMacOS>()
+            MacOsVersion::new(10, 15, 7)
+                .since::<ContentTypesOnMacOs>()
                 .is_none()
         );
         assert!(
-            MacOSVersion::new(11, 0, 0)
-                .since::<ContentTypesOnMacOS>()
+            MacOsVersion::new(11, 0, 0)
+                .since::<ContentTypesOnMacOs>()
                 .is_some()
         );
     }
 
     #[test]
     fn content_types_are_there_from_ios_14_on() {
-        use super::super::version::IOSVersion;
-        use super::ContentTypesOnIOS;
+        use super::super::version::IosVersion;
+        use super::ContentTypesOnIos;
 
         assert!(
-            IOSVersion::new(13, 7, 0)
-                .since::<ContentTypesOnIOS>()
+            IosVersion::new(13, 7, 0)
+                .since::<ContentTypesOnIos>()
                 .is_none()
         );
         assert!(
-            IOSVersion::new(14, 0, 0)
-                .since::<ContentTypesOnIOS>()
+            IosVersion::new(14, 0, 0)
+                .since::<ContentTypesOnIos>()
                 .is_some()
         );
     }

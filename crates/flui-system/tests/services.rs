@@ -10,10 +10,10 @@ use std::time::Duration;
 use flui_platform::capability::scripted::{Answer, Expect, Scenario};
 use flui_platform::capability::{Abandoned, Completion};
 use flui_system::autostart::{
-    AutostartCapability, AutostartError, AutostartRequest, AutostartState, MalformedAutostart,
+    AutostartCapability, AutostartError, AutostartRequest, AutostartRequestError, AutostartState,
 };
 use flui_system::shortcuts::{
-    BoundShortcut, GlobalShortcutCapability, MalformedShortcut, Shortcut, ShortcutError,
+    BoundShortcut, GlobalShortcutCapability, Shortcut, ShortcutDefinitionError, ShortcutError,
     ShortcutEvent, ShortcutFeed, ShortcutId,
 };
 use flui_system::taskbar::{EntryState, Fraction, Progress, TaskbarCapability};
@@ -73,7 +73,7 @@ fn an_autostart_request_reaches_its_system_and_a_malformed_one_does_not() {
                 autostart.request(AutostartRequest::enable().reason(reason))
             ),
             Ok(Err(AutostartError::InvalidRequest(
-                MalformedAutostart::Reason
+                AutostartRequestError::Reason
             ))),
             "{reason:?}"
         );
@@ -138,12 +138,15 @@ fn malformed_shortcuts_end_the_binding_before_the_system_is_asked() {
         .map(|index| Shortcut::new(id(&format!("s{index}")), "One of many"))
         .collect::<Vec<Shortcut>>();
     let cases = [
-        (Vec::new(), MalformedShortcut::Count),
-        (too_many, MalformedShortcut::Count),
-        (vec![record.clone(), record], MalformedShortcut::DuplicateId),
+        (Vec::new(), ShortcutDefinitionError::Count),
+        (too_many, ShortcutDefinitionError::Count),
+        (
+            vec![record.clone(), record],
+            ShortcutDefinitionError::DuplicateId,
+        ),
         (
             vec![Shortcut::new(id("blank"), "  ")],
-            MalformedShortcut::Description,
+            ShortcutDefinitionError::Description,
         ),
     ];
     for (asked, malformed) in cases {

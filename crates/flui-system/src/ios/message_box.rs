@@ -81,7 +81,7 @@ pub(super) fn actions(buttons: MessageButtons) -> &'static [Action] {
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) use uikit::IOSMessageBoxes;
+pub(crate) use uikit::IosMessageBoxes;
 
 #[cfg(target_os = "ios")]
 mod uikit {
@@ -107,11 +107,11 @@ mod uikit {
     use flui_foundation::panic::{AfterPanic, os_entry};
 
     /// [`MessageBoxBackend`] over `UIAlertController`.
-    pub(crate) struct IOSMessageBoxes {
+    pub(crate) struct IosMessageBoxes {
         mtm: MainThreadMarker,
     }
 
-    impl IOSMessageBoxes {
+    impl IosMessageBoxes {
         pub(crate) fn new(mtm: MainThreadMarker) -> Self {
             Self { mtm }
         }
@@ -187,7 +187,7 @@ mod uikit {
         alert
     }
 
-    impl MessageBoxBackend for IOSMessageBoxes {
+    impl MessageBoxBackend for IosMessageBoxes {
         fn show(
             &self,
             window: &WindowRef,
