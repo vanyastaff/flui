@@ -471,7 +471,7 @@ impl RenderBox for RenderSemanticsAnnotations {
         // or its collection) stays one whatever the widget's `container`.
         config.set_semantics_boundary(self.container || self.configuration.is_semantics_boundary());
         config.set_explicit_child_nodes(
-            self.explicit_child_nodes || self.configuration.has_explicit_child_nodes(),
+            self.explicit_child_nodes || self.configuration.explicit_child_nodes(),
         );
         config.set_blocks_user_actions(self.block_user_actions);
         if let Some((position, direction)) = &self.scroll {

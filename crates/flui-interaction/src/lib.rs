@@ -41,7 +41,7 @@
 //! let recognizer = TapGestureRecognizer::builder(arena)
 //!     .on_tap(|details| {
 //!         // The user callback fires only after the arena confirms
-//!         // this recogniser won (`pending_up` deferral).
+//!         // this recogniser won (the Up waits in `TapSequence::up`).
 //!         let _pos = details.global_position;
 //!     })
 //!     .build();

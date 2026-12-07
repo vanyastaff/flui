@@ -16,7 +16,7 @@
 //! | Marker | Description | Use case |
 //! |--------|-------------|----------|
 //! | [`Leaf`] | 0 children | `RenderParagraph`, `RenderColoredBox` |
-//! | [`Optional`] | 0 or 1 child | `RenderSizedBox` |
+//! | [`Optional`] | 0 or 1 child | no render object yet |
 //! | [`Single`] | exactly 1 child | `RenderPadding`, `RenderTransform` |
 //! | [`Exact<N>`] | exactly N children | Custom layouts |
 //! | [`AtLeast<N>`] | N or more children | Min-child layouts |

@@ -363,14 +363,14 @@ impl SemanticsConfiguration {
     /// Returns whether pointer-related user actions are blocked.
     #[inline]
     #[doc(alias = "isBlockingUserActions")]
-    pub fn is_blocking_user_actions(&self) -> bool {
+    pub fn blocks_user_actions(&self) -> bool {
         self.blocks_user_actions
     }
 
     /// Whether this contribution hides preceding siblings in presentation order.
     /// The directive crosses transparent wrappers and stops at a formed boundary;
     /// it does not block this subtree's own labels or actions.
-    pub fn is_blocking_previous_siblings(&self) -> bool {
+    pub fn blocks_previous_siblings(&self) -> bool {
         self.blocks_previous_siblings
     }
 
@@ -458,8 +458,7 @@ impl SemanticsConfiguration {
     /// Returns whether contributing children are requested to form explicit
     /// semantics nodes.
     #[inline]
-    #[doc(alias = "explicitChildNodes")]
-    pub fn has_explicit_child_nodes(&self) -> bool {
+    pub fn explicit_child_nodes(&self) -> bool {
         self.explicit_child_nodes
     }
 
@@ -707,8 +706,7 @@ impl SemanticsConfiguration {
 
     /// Returns whether this node scopes a route.
     #[inline]
-    #[doc(alias = "scopesRoute")]
-    pub fn is_route_scope(&self) -> bool {
+    pub fn scopes_route(&self) -> bool {
         self.attributes.states.scopes_route == Some(true)
     }
 
@@ -720,8 +718,7 @@ impl SemanticsConfiguration {
 
     /// Returns whether this node names a route.
     #[inline]
-    #[doc(alias = "namesRoute")]
-    pub fn is_route_name(&self) -> bool {
+    pub fn names_route(&self) -> bool {
         self.attributes.states.names_route == Some(true)
     }
 
@@ -1581,7 +1578,7 @@ impl SemanticsConfiguration {
     /// absorbs travels up to the same control. A route scope ends it.
     #[must_use]
     pub fn names_a_control(&self, forms_node: bool, enclosing: bool) -> bool {
-        if self.is_route_scope() {
+        if self.scopes_route() {
             return false;
         }
         let role = self.attributes.role;
@@ -1687,7 +1684,7 @@ impl SemanticsConfiguration {
     /// Whether this configuration's role is content that names a control
     /// it is beneath. A route scope never is.
     fn has_naming_role(&self) -> bool {
-        is_naming_role(self.attributes.role) && !self.is_route_scope()
+        is_naming_role(self.attributes.role) && !self.scopes_route()
     }
 
     /// The rules the predicates share, which are symmetric; `roles_fold` says that the two
@@ -1774,7 +1771,7 @@ impl SemanticsConfiguration {
     /// A role, or the route scope a page declares, which a second one
     /// cannot share a node with.
     fn has_explicit_role(&self) -> bool {
-        self.attributes.role != SemanticsRole::None || self.is_route_scope()
+        self.attributes.role != SemanticsRole::None || self.scopes_route()
     }
 
     /// Absorbs the semantic information from another configuration.

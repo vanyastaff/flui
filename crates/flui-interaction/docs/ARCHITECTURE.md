@@ -482,7 +482,7 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   deadline behavior. `public_recognizer_extension_contracts` drives external
   implementations through the same attachment and arbitration path.
   Hit-test contracts are a separate surface.
-- **`on_tap_up` waits for the arena.** Every arena member receives Up events, so a tap stores a `pending_up` and fires `on_tap_up` and `on_tap` only when `accept_gesture` confirms its win. The same holds for per-button slots.
+- **`on_tap_up` waits for the arena.** Every arena member receives Up events, so a tap keeps the Up in its `TapSequence::up` and `deliver_if_won` fires `on_tap_up` and `on_tap` only once `accept_gesture` confirms its win. The same holds for per-button slots.
 - **A tap shows its press before release.** The down callback runs at the
   tap's win or 100 ms after Down while its arena is undecided (the contact's
   deadline), whichever comes first; up and tap still wait for the win. A

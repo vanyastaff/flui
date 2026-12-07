@@ -38,8 +38,8 @@ use flui_system::autostart::{
     AutostartCapability, AutostartError, AutostartRequest, AutostartRequestError,
 };
 use flui_system::dialog::{
-    DialogError, FileDialogCapability, FileDialogRequestError, MessageBoxCapability,
-    MessageBoxRequest, OpenRequest, SaveRequest,
+    DialogError, DialogRequestError, FileDialogCapability, MessageBoxCapability, MessageBoxRequest,
+    OpenRequest, SaveRequest,
 };
 use flui_system::grant::{Grant, GrantCapability, GrantError, GrantKind, GrantResult};
 use flui_system::jump_list::{
@@ -251,7 +251,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
         assert_eq!(
             *dialog.borrow(),
             Some(Ok(Err(DialogError::InvalidRequest(
-                FileDialogRequestError::SuggestedName
+                DialogRequestError::SuggestedName
             ))))
         );
     }
@@ -259,7 +259,7 @@ fn a_malformed_request_is_refused_without_asking_the_system(subject: Subject) {
         assert_eq!(
             *message.borrow(),
             Some(Ok(Err(DialogError::InvalidRequest(
-                FileDialogRequestError::EmptyMessage
+                DialogRequestError::EmptyMessage
             ))))
         );
     }

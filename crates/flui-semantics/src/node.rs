@@ -322,7 +322,7 @@ impl SemanticsNode {
 
     /// Whether no child is painted outside this node's rect.
     #[must_use]
-    pub fn is_clipping_children(&self) -> bool {
+    pub fn clips_children(&self) -> bool {
         self.clips_children
     }
 

@@ -1125,7 +1125,7 @@ impl SemanticsOwner {
         self.tree
             .root()
             .and_then(|root| self.locate(root, at).ok())
-            .is_some_and(|(_, node)| node.config().is_blocking_user_actions())
+            .is_some_and(|(_, node)| node.config().blocks_user_actions())
     }
 
     /// The document that makes selections for the node published as `at`:
@@ -1175,7 +1175,7 @@ impl SemanticsOwner {
             let (_, text) = self.locate(root, text).ok()?;
             // A text that blocks user actions is no end of an assistive
             // selection (ADR-0216 §1).
-            if text.config().is_blocking_user_actions() {
+            if text.config().blocks_user_actions() {
                 return None;
             }
             let anchor = text.config().anchors().first()?;

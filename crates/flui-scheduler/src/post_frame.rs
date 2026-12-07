@@ -1140,12 +1140,12 @@ impl PostFrameHandle {
             .map_or(0, |lane| lane.queue.borrow().len())
     }
 
-    /// Whether this handle targets `other`.
+    /// Whether this handle targets `scheduler`; false once its scheduler is gone.
     #[must_use]
-    pub fn ptr_eq(&self, other: &UpdateScheduler) -> bool {
+    pub fn targets(&self, scheduler: &UpdateScheduler) -> bool {
         self.scheduler
             .upgrade()
-            .is_some_and(|scheduler| scheduler.ptr_eq(other))
+            .is_some_and(|target| target.ptr_eq(scheduler))
     }
 }
 

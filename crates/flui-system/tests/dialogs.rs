@@ -14,9 +14,9 @@ use flui_platform::capability::{
 use flui_platform::{PlatformWindow, SystemFailure};
 use flui_sdk::view::CloseReason;
 use flui_system::dialog::{
-    Dialog, DialogError, DialogHold, FileDialogBackend, FileDialogCapability,
-    FileDialogRequestError, FileDialogs, FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN,
-    OpenRequest, OpenResult, PickedFile, PickedForm, Picks, SaveLocation, SaveRequest, SaveResult,
+    Dialog, DialogError, DialogHold, DialogRequestError, FileDialogBackend, FileDialogCapability,
+    FileDialogs, FileFilter, FolderFile, FolderPath, MAX_TEXT_LEN, OpenRequest, OpenResult,
+    PickedFile, PickedForm, Picks, SaveLocation, SaveRequest, SaveResult,
 };
 use flui_system::testing::{DialogRequest, ScriptedFileDialogs, ScriptedLauncher, ScriptedSystem};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
@@ -642,34 +642,34 @@ fn a_malformed_request_is_refused_without_showing_a_dialog() {
     let opens = [
         (
             OpenRequest::files().filter(FileFilter::new("").extension("png")),
-            FileDialogRequestError::FilterName,
+            DialogRequestError::FilterName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Bell\u{7}").extension("png")),
-            FileDialogRequestError::FilterName,
+            DialogRequestError::FilterName,
         ),
         (
             OpenRequest::files()
                 .filter(FileFilter::new("n".repeat(FileFilter::MAX_NAME_LEN + 1)).extension("png")),
-            FileDialogRequestError::FilterName,
+            DialogRequestError::FilterName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Nothing")),
-            FileDialogRequestError::EmptyFilter,
+            DialogRequestError::EmptyFilter,
         ),
         // A pattern given to a filter of every file would be dropped
         // unseen: the filter would not mean what its author wrote.
         (
             OpenRequest::files().filter(FileFilter::all_files("All files").extension("png")),
-            FileDialogRequestError::PatternOnAllFiles,
+            DialogRequestError::PatternOnAllFiles,
         ),
         (
             OpenRequest::files().filter(FileFilter::all_files("All files").file_name("Makefile")),
-            FileDialogRequestError::PatternOnAllFiles,
+            DialogRequestError::PatternOnAllFiles,
         ),
         (
             OpenRequest::files().filter(FileFilter::all_files("All files").mime_type("image/*")),
-            FileDialogRequestError::PatternOnAllFiles,
+            DialogRequestError::PatternOnAllFiles,
         ),
         (
             OpenRequest::files().filter(
@@ -677,179 +677,179 @@ fn a_malformed_request_is_refused_without_showing_a_dialog() {
                     filter.extension(format!("e{index}"))
                 }),
             ),
-            FileDialogRequestError::TooManyPatterns,
+            DialogRequestError::TooManyPatterns,
         ),
         (
             (0..=FileFilter::MAX_PER_REQUEST).fold(OpenRequest::files(), |request, index| {
                 request.filter(FileFilter::new(format!("F{index}")).extension("png"))
             }),
-            FileDialogRequestError::TooManyFilters,
+            DialogRequestError::TooManyFilters,
         ),
         // A wildcard, a separator or an empty part reads differently on
         // each system, so no extension holds one.
         (
             OpenRequest::files().filter(FileFilter::new("Glob").extension("*.png")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("One").extension("pn?")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Set").extension("[pP]ng")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("List").extension("png;exe")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Path").extension("a/b")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Gap").extension("tar..gz")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Dot").extension(".")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Space").extension("p ng")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Accent").extension("pñg")),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Long").extension(too_long.as_str())),
-            FileDialogRequestError::Extension,
+            DialogRequestError::Extension,
         ),
         // A file name is matched whole, so it holds no wildcard, separator
         // or space, is not a folder's own name, and ends in no dot, which
         // Windows drops.
         (
             OpenRequest::files().filter(FileFilter::new("Glob").file_name("Make*")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Path").file_name("src/Makefile")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("List").file_name("a;b")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Space").file_name("READ ME")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("None").file_name("")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Here").file_name(".")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Up").file_name("..")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Dot").file_name("notes.")),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Long").file_name(too_long.as_str())),
-            FileDialogRequestError::FileName,
+            DialogRequestError::FileName,
         ),
         (
             OpenRequest::files().filter((0..FileFilter::MAX_PATTERNS).fold(
                 FileFilter::new("Many").file_name("Makefile"),
                 |filter, index| filter.extension(format!("e{index}")),
             )),
-            FileDialogRequestError::TooManyPatterns,
+            DialogRequestError::TooManyPatterns,
         ),
         (
             OpenRequest::files().filter(FileFilter::all_files(" ")),
-            FileDialogRequestError::FilterName,
+            DialogRequestError::FilterName,
         ),
         (
             OpenRequest::folders().filter(FileFilter::all_files("All files")),
-            FileDialogRequestError::FiltersOnFolders,
+            DialogRequestError::FiltersOnFolders,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Mime").mime_type("image")),
-            FileDialogRequestError::MimeType,
+            DialogRequestError::MimeType,
         ),
         (
             OpenRequest::files().filter(FileFilter::new("Any").mime_type("*/*")),
-            FileDialogRequestError::MimeType,
+            DialogRequestError::MimeType,
         ),
         (
             OpenRequest::files()
                 .filter(FileFilter::new("Charset").mime_type("text/plain;charset=utf-8")),
-            FileDialogRequestError::MimeType,
+            DialogRequestError::MimeType,
         ),
         (
             OpenRequest::files()
                 .filter(images())
                 .filter(FileFilter::new(" Images ").extension("jpg")),
-            FileDialogRequestError::DuplicateFilterName,
+            DialogRequestError::DuplicateFilterName,
         ),
         (
             OpenRequest::folders().filter(images()),
-            FileDialogRequestError::FiltersOnFolders,
+            DialogRequestError::FiltersOnFolders,
         ),
         (
             OpenRequest::files().directory("relative/dir"),
-            FileDialogRequestError::RelativeDirectory,
+            DialogRequestError::RelativeDirectory,
         ),
         // Windows would show a title up to its NUL; D-Bus refuses one.
         (
             OpenRequest::files().title("Open\0 secretly"),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         (
             OpenRequest::files().accept_label("Two\nlines"),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         (
             OpenRequest::files().title("t".repeat(MAX_TEXT_LEN + 1)),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
     ];
     let saves = [
         (
             SaveRequest::new().suggested_name("dir/name.txt"),
-            FileDialogRequestError::SuggestedName,
+            DialogRequestError::SuggestedName,
         ),
         (
             SaveRequest::new().suggested_name(".."),
-            FileDialogRequestError::SuggestedName,
+            DialogRequestError::SuggestedName,
         ),
         (
             SaveRequest::new().suggested_name("  "),
-            FileDialogRequestError::SuggestedName,
+            DialogRequestError::SuggestedName,
         ),
         (
             SaveRequest::new().filter(FileFilter::new("Images")),
-            FileDialogRequestError::EmptyFilter,
+            DialogRequestError::EmptyFilter,
         ),
         (
             SaveRequest::new().filter(images()).filter(images()),
-            FileDialogRequestError::DuplicateFilterName,
+            DialogRequestError::DuplicateFilterName,
         ),
         (
             SaveRequest::new().directory("relative"),
-            FileDialogRequestError::RelativeDirectory,
+            DialogRequestError::RelativeDirectory,
         ),
         (
             SaveRequest::new().title("Save\u{7}"),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
     ];
     let open_answers = opens.map(|(request, malformed)| (land(handle.open(request)), malformed));

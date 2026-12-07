@@ -11,7 +11,7 @@ use flui_platform::capability::scripted::{Answer, Expect, Scenario};
 use flui_platform::launch::{ExternalUri, Scheme};
 use flui_sdk::view::{CloseReason, LifecycleContext};
 use flui_system::dialog::{
-    DialogError, FileDialogCapability, FileDialogRequestError, MAX_TEXT_LEN, MessageAnswer,
+    DialogError, DialogRequestError, FileDialogCapability, MAX_TEXT_LEN, MessageAnswer,
     MessageBoxCapability, MessageBoxRequest, MessageBoxResult, MessageButtons, MessageLevel,
     OpenRequest,
 };
@@ -105,69 +105,69 @@ fn a_message_box_shares_its_windows_one_dialog_rule_and_answers_only_its_buttons
         Some(Ok(Err(DialogError::Failed(SystemFailure::MalformedAnswer))))
     );
 
-    let refused: Vec<(MessageBoxRequest, FileDialogRequestError)> = vec![
+    let refused: Vec<(MessageBoxRequest, DialogRequestError)> = vec![
         (
             MessageBoxRequest::new("  "),
-            FileDialogRequestError::EmptyMessage,
+            DialogRequestError::EmptyMessage,
         ),
-        (MessageBoxRequest::new("a\0b"), FileDialogRequestError::Text),
+        (MessageBoxRequest::new("a\0b"), DialogRequestError::Text),
         (
             MessageBoxRequest::new("m".repeat(MAX_TEXT_LEN + 1)),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").title("two\nlines"),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").detail("  "),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").detail("a\0b"),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         (
             MessageBoxRequest::new("ok").detail("d".repeat(MAX_TEXT_LEN + 1)),
-            FileDialogRequestError::Text,
+            DialogRequestError::Text,
         ),
         // A default the box does not offer would leave Return to no button.
         (
             MessageBoxRequest::new("ok").default_button(MessageAnswer::Cancel),
-            FileDialogRequestError::DefaultButton,
+            DialogRequestError::DefaultButton,
         ),
         (
             MessageBoxRequest::new("Delete?")
                 .buttons(MessageButtons::YesNo)
                 .default_button(MessageAnswer::Ok),
-            FileDialogRequestError::DefaultButton,
+            DialogRequestError::DefaultButton,
         ),
         // A label names a button of the box, in one line the user can read
         // and tell from the others.
         (
             MessageBoxRequest::new("ok").button_label(MessageAnswer::Yes, "Sure"),
-            FileDialogRequestError::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
         (
             MessageBoxRequest::new("ok").button_label(MessageAnswer::Ok, " "),
-            FileDialogRequestError::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
         (
             MessageBoxRequest::new("ok").button_label(MessageAnswer::Ok, "Two\nlines"),
-            FileDialogRequestError::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
         (
             MessageBoxRequest::new("Delete?")
                 .buttons(MessageButtons::YesNo)
                 .button_label(MessageAnswer::Yes, "Go on")
                 .button_label(MessageAnswer::No, " Go on "),
-            FileDialogRequestError::ButtonLabel,
+            DialogRequestError::ButtonLabel,
         ),
     ];
     let slots = refused
         .into_iter()
         .map(|(request, reason)| (land_dialog(boxes.show(request)), reason))
-        .collect::<Vec<(Slot<MessageBoxResult>, FileDialogRequestError)>>();
+        .collect::<Vec<(Slot<MessageBoxResult>, DialogRequestError)>>();
     // A message keeps its line breaks.
     plugin
         .message_boxes()

@@ -351,7 +351,7 @@ is a sanctioned divergence point): the pipeline carrier goes through
 pipeline's visual-update wake (`flui-rendering/src/pipeline/notifier.rs`,
 an owned snapshot run with no notifier guard held), which invokes the
 closure a presentation registers via `owner.set_on_need_visual_update`
-(`flui-runtime/src/presentation.rs`). That closure captures a
+(`flui-runtime/src/presentation/assembly.rs`). That closure captures a
 `WeakUpdateScheduler` (as `RenderingBinding` holds its scheduler) and calls
 `UpdateScheduler::ensure_visual_update`; only when that returns `true` (phase
 gate passed and frames enabled) does it poke `window.request_redraw()`.

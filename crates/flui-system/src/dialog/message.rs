@@ -8,7 +8,7 @@ use flui_platform::capability::{Capability, ProviderContext, Resolver, WindowRef
 use flui_platform::{SystemFailure, Unsupported};
 
 use super::request::{is_body, is_line};
-use super::{Dialog, DialogError, DialogHold, DialogScope, FileDialogRequestError};
+use super::{Dialog, DialogError, DialogHold, DialogRequestError, DialogScope};
 
 /// The message box capability: `ctx.capability::<MessageBoxCapability>()`
 /// hands out [`MessageBoxes`].
@@ -279,22 +279,22 @@ impl MessageBoxRequest {
     }
 
     /// The first thing wrong with the request, which no box is shown for.
-    fn check(&self) -> Result<(), FileDialogRequestError> {
+    fn check(&self) -> Result<(), DialogRequestError> {
         if self.message.trim().is_empty() {
-            return Err(FileDialogRequestError::EmptyMessage);
+            return Err(DialogRequestError::EmptyMessage);
         }
         let detail_shows = self
             .detail
             .as_deref()
             .is_none_or(|detail| is_body(detail) && !detail.trim().is_empty());
         if !is_body(&self.message) || !self.title.as_deref().is_none_or(is_line) || !detail_shows {
-            return Err(FileDialogRequestError::Text);
+            return Err(DialogRequestError::Text);
         }
         if !self
             .default_button
             .is_none_or(|answer| self.buttons.admits(answer))
         {
-            return Err(FileDialogRequestError::DefaultButton);
+            return Err(DialogRequestError::DefaultButton);
         }
         let mut seen: Vec<&str> = Vec::new();
         for (answer, label) in self.labels.iter() {
@@ -304,7 +304,7 @@ impl MessageBoxRequest {
                 || !is_line(label)
                 || seen.contains(&shown)
             {
-                return Err(FileDialogRequestError::ButtonLabel);
+                return Err(DialogRequestError::ButtonLabel);
             }
             seen.push(shown);
         }

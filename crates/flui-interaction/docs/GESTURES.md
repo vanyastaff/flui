@@ -209,8 +209,8 @@ baseline span, `pair_angle` gives the rotation, `track_focal` feeds the velocity
 - span: mean distance from each pointer to the focal point (half the pointer
   distance for two pointers); horizontal and vertical spans use `|dx|` and `|dy|`;
 - `scale = span / initial_span`, likewise per axis;
-- rotation: the line angle between the two pointers (the mean angle about the
-  focal point for more), minus the baseline angle.
+- rotation: the line angle between the two earliest pointers, minus the
+  baseline angle.
 
 Dropping below two pointers ends a started gesture. `ScaleEndDetails` carries
 `focal_point`, `scale`, `rotation` and `velocity` (scale units per second).

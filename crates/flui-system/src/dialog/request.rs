@@ -31,11 +31,11 @@ pub(super) fn is_body(text: &str) -> bool {
 /// The first title or label of a request that is not a line.
 fn check_lines<'a>(
     lines: impl IntoIterator<Item = Option<&'a str>>,
-) -> Result<(), FileDialogRequestError> {
+) -> Result<(), DialogRequestError> {
     if lines.into_iter().flatten().all(is_line) {
         Ok(())
     } else {
-        Err(FileDialogRequestError::Text)
+        Err(DialogRequestError::Text)
     }
 }
 
@@ -74,7 +74,7 @@ pub struct FileFilter {
 enum Kind {
     /// Every file ([`FileFilter::all_files`]), by no pattern. A pattern
     /// added to it is not kept: that it was added is, and the request is
-    /// refused for it ([`FileDialogRequestError::PatternOnAllFiles`]), since the
+    /// refused for it ([`DialogRequestError::PatternOnAllFiles`]), since the
     /// filter would mean something other than what its author wrote.
     EveryFile { given_pattern: bool },
     /// The files these patterns name.
@@ -121,7 +121,7 @@ impl FileFilter {
     ///
     /// It takes no pattern: a request whose filter of every file was given
     /// an extension, a file name or a MIME type is refused with
-    /// [`FileDialogRequestError::PatternOnAllFiles`]. A request with such a filter
+    /// [`DialogRequestError::PatternOnAllFiles`]. A request with such a filter
     /// admits every pick, whichever filter was selected when the user
     /// accepted.
     #[must_use]
@@ -361,12 +361,12 @@ impl FileFilter {
     /// The first thing wrong with the filter: its name, a pattern given to a
     /// filter of every file, matching nothing, or an extension, file name or
     /// MIME type that is not one.
-    fn check(&self) -> Result<(), FileDialogRequestError> {
+    fn check(&self) -> Result<(), DialogRequestError> {
         if self.name.len() > Self::MAX_NAME_LEN
             || self.name.trim().is_empty()
             || self.name.chars().any(char::is_control)
         {
-            return Err(FileDialogRequestError::FilterName);
+            return Err(DialogRequestError::FilterName);
         }
         let (extensions, file_names, mime_types) = match &self.kind {
             Kind::EveryFile {
@@ -374,7 +374,7 @@ impl FileFilter {
             } => return Ok(()),
             Kind::EveryFile {
                 given_pattern: true,
-            } => return Err(FileDialogRequestError::PatternOnAllFiles),
+            } => return Err(DialogRequestError::PatternOnAllFiles),
             Kind::Patterns {
                 extensions,
                 file_names,
@@ -383,22 +383,22 @@ impl FileFilter {
         };
         let patterns = extensions.len() + file_names.len() + mime_types.len();
         if patterns == 0 {
-            return Err(FileDialogRequestError::EmptyFilter);
+            return Err(DialogRequestError::EmptyFilter);
         }
         if patterns > Self::MAX_PATTERNS {
-            return Err(FileDialogRequestError::TooManyPatterns);
+            return Err(DialogRequestError::TooManyPatterns);
         }
         if !extensions.iter().all(|extension| is_extension(extension)) {
-            return Err(FileDialogRequestError::Extension);
+            return Err(DialogRequestError::Extension);
         }
         if !file_names
             .iter()
             .all(|file_name| is_file_name_pattern(file_name))
         {
-            return Err(FileDialogRequestError::FileName);
+            return Err(DialogRequestError::FileName);
         }
         if !mime_types.iter().all(|mime_type| is_mime_type(mime_type)) {
-            return Err(FileDialogRequestError::MimeType);
+            return Err(DialogRequestError::MimeType);
         }
         Ok(())
     }
@@ -487,9 +487,9 @@ fn is_mime_type(mime_type: &str) -> bool {
 /// show one name, which the user could not tell apart and which a system
 /// that reports the selected filter by its value (the portal) could not
 /// tell apart either.
-fn check_filters(filters: &[FileFilter]) -> Result<(), FileDialogRequestError> {
+fn check_filters(filters: &[FileFilter]) -> Result<(), DialogRequestError> {
     if filters.len() > FileFilter::MAX_PER_REQUEST {
-        return Err(FileDialogRequestError::TooManyFilters);
+        return Err(DialogRequestError::TooManyFilters);
     }
     for (index, filter) in filters.iter().enumerate() {
         filter.check()?;
@@ -498,19 +498,19 @@ fn check_filters(filters: &[FileFilter]) -> Result<(), FileDialogRequestError> {
             .iter()
             .any(|earlier| earlier.name.trim() == name)
         {
-            return Err(FileDialogRequestError::DuplicateFilterName);
+            return Err(DialogRequestError::DuplicateFilterName);
         }
     }
     Ok(())
 }
 
 /// What is wrong with a dialog request that
-/// [`FileDialogs`](super::FileDialogs) refuses before the system is asked:
+/// [`FileDialogs`](super::FileDialogs) or a message box refuses before the system is asked:
 /// the reason [`DialogError::InvalidRequest`](super::DialogError::InvalidRequest)
 /// carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum FileDialogRequestError {
+pub enum DialogRequestError {
     /// A filter's name is blank, longer than [`FileFilter::MAX_NAME_LEN`],
     /// or holds a control character.
     #[error("a filter has no name to show")]
@@ -789,9 +789,9 @@ impl OpenRequest {
 
     /// The first thing wrong with the request, which no dialog is shown
     /// for.
-    pub(super) fn check(&self) -> Result<(), FileDialogRequestError> {
+    pub(super) fn check(&self) -> Result<(), DialogRequestError> {
         if self.picks_folders() && !self.filters.is_empty() {
-            return Err(FileDialogRequestError::FiltersOnFolders);
+            return Err(DialogRequestError::FiltersOnFolders);
         }
         check_filters(&self.filters)?;
         check_lines([self.title.as_deref(), self.accept_label.as_deref()])?;
@@ -800,11 +800,11 @@ impl OpenRequest {
 }
 
 /// A dialog's folder is absolute, when it has one.
-fn check_directory(directory: Option<&Path>) -> Result<(), FileDialogRequestError> {
+fn check_directory(directory: Option<&Path>) -> Result<(), DialogRequestError> {
     if directory.is_none_or(Path::is_absolute) {
         Ok(())
     } else {
-        Err(FileDialogRequestError::RelativeDirectory)
+        Err(DialogRequestError::RelativeDirectory)
     }
 }
 
@@ -918,10 +918,10 @@ impl SaveRequest {
 
     /// The first thing wrong with the request, which no dialog is shown
     /// for.
-    pub(super) fn check(&self) -> Result<(), FileDialogRequestError> {
+    pub(super) fn check(&self) -> Result<(), DialogRequestError> {
         check_filters(&self.filters)?;
         if !self.suggested_name.as_deref().is_none_or(is_file_name) {
-            return Err(FileDialogRequestError::SuggestedName);
+            return Err(DialogRequestError::SuggestedName);
         }
         check_lines([self.title.as_deref(), self.accept_label.as_deref()])?;
         check_directory(self.directory.as_deref())

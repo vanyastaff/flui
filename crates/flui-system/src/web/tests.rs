@@ -2381,13 +2381,13 @@ async fn the_web_providers_keep_the_system_services_contract() {
     assert_eq!(
         *misnamed.borrow(),
         Some(Ok(Err(DialogError::InvalidRequest(
-            crate::dialog::FileDialogRequestError::SuggestedName
+            crate::dialog::DialogRequestError::SuggestedName
         ))))
     );
     assert_eq!(
         *empty_box.borrow(),
         Some(Ok(Err(DialogError::InvalidRequest(
-            crate::dialog::FileDialogRequestError::EmptyMessage
+            crate::dialog::DialogRequestError::EmptyMessage
         ))))
     );
     assert_eq!(
