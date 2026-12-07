@@ -56,7 +56,7 @@ impl PipelineOwner {
         let Some(root_id) = self.root_id else {
             return false;
         };
-        self.hit_test_from(root_id, position, kind, result)
+        self.hit_test_walk(root_id, position, kind, result)
     }
 
     /// [`hit_test`](Self::hit_test) of the subtree under `root`, at `position`
@@ -66,14 +66,62 @@ impl PipelineOwner {
     ///
     /// Expanded hit areas resolve within the subtree, and a render object's
     /// panic is contained and resumed as [`hit_test`](Self::hit_test) states.
-    /// A `root` that is not in the tree (removed, or a stale generation) hits
-    /// nothing.
+    /// A `root` the walk from the tree's root would not reach hits nothing: one
+    /// not in the tree (removed, or a stale generation) or not under its root,
+    /// one that its parent's last layout, or an ancestor's, did not place, and
+    /// one under a follower the last composite hid. A sliver `root` hits
+    /// nothing too: its coordinates are not a box's local space.
     ///
     /// # Panics
     ///
     /// As [`hit_test`](Self::hit_test): the first render-object panic, after
     /// `result` holds every other hit.
     pub fn hit_test_from(
+        &self,
+        root_id: RenderId,
+        position: Offset,
+        kind: flui_interaction::events::PointerKind,
+        result: &mut flui_interaction::pointer::HitTestResult,
+    ) -> bool {
+        if !self.is_placed_box(root_id) {
+            return false;
+        }
+        self.hit_test_walk(root_id, position, kind, result)
+    }
+
+    /// Whether `id` is a box node the walk from the tree's root reaches: its
+    /// ancestors end at that root, each one's last layout placed the node below
+    /// it (the gate the child walk applies at each level), and none of them is a
+    /// follower the last composite hid. O(depth).
+    fn is_placed_box(&self, id: RenderId) -> bool {
+        let Some(node) = self.render_tree.get(id) else {
+            return false;
+        };
+        if node.as_box().is_none() {
+            return false;
+        }
+        let (mut child_id, mut child) = (id, node);
+        loop {
+            if self.last_hidden_follower_ids.contains(&child_id) {
+                return false;
+            }
+            let Some(parent_id) = self.render_tree.parent(child_id) else {
+                // A detached subtree is not under the walk's root.
+                return self.root_id == Some(child_id);
+            };
+            let Some(parent) = self.render_tree.get(parent_id) else {
+                return false;
+            };
+            if !child.was_placed_by(parent_id, parent.layout_generation()) {
+                return false;
+            }
+            (child_id, child) = (parent_id, parent);
+        }
+    }
+
+    /// The walk of [`hit_test`](Self::hit_test) from `root_id`, with the
+    /// expanded areas it found resolved.
+    fn hit_test_walk(
         &self,
         root_id: RenderId,
         position: Offset,

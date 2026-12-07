@@ -107,6 +107,129 @@ pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
         from(&owner, child_id, 10.0, 10.0),
         Vec::<flui_foundation::RenderId>::new()
     );
+
+    // `root`'s own hit-test transform applies: under scale(2,2) about its top
+    // left, (70,70) is the leaf's (35,35), though (70,70) is past the leaf's
+    // 40x40 untransformed. An expanded area inside the subtree resolves there:
+    // (35,45) is 5 px left of the 20x20 leaf at (40,40), within its 10 px slop.
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let outer = owner.insert(
+        Box::new(PlacedParent(vec![Offset::new(30.0, 30.0), Offset::ZERO])) as BoxedRenderObject,
+    );
+    let scaled = owner
+        .insert_child_render_object(
+            outer,
+            Box::new(
+                RenderTransform::scale(2.0, 2.0).with_alignment(flui_painting::Alignment::TOP_LEFT),
+            ),
+        )
+        .expect("transform insert");
+    let scaled_leaf = owner
+        .insert_child_render_object(scaled, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("scaled leaf insert");
+    let inner = owner
+        .insert_child_render_object(outer, Box::new(PlacedParent(vec![Offset::new(40.0, 40.0)])))
+        .expect("inner insert");
+    let slop = owner
+        .insert_child_render_object(
+            inner,
+            Box::new(flui_objects::RenderHitSlop::new(
+                flui_foundation::geometry::EdgeInsets::all(10.0),
+                0.0,
+            )),
+        )
+        .expect("slop insert");
+    let slop_leaf = owner
+        .insert_child_render_object(slop, Box::new(RenderColoredBox::red(20.0, 20.0)))
+        .expect("slop leaf insert");
+    let owner = laid_out(owner, outer);
+    assert_eq!(
+        from(&owner, scaled, 70.0, 70.0),
+        vec![scaled_leaf, scaled],
+        "the root's transform maps the position into its child"
+    );
+    assert_eq!(
+        from(&owner, scaled, 90.0, 90.0),
+        Vec::<flui_foundation::RenderId>::new(),
+        "(90,90) is the leaf's (45,45), past its 40x40"
+    );
+    assert_eq!(
+        from(&owner, inner, 35.0, 45.0).first(),
+        Some(&slop_leaf),
+        "the slop inside the subtree takes the position"
+    );
+    assert_eq!(
+        from(&owner, inner, 25.0, 45.0),
+        Vec::<flui_foundation::RenderId>::new(),
+        "15 px left of the leaf is past its slop"
+    );
+}
+
+/// A root the walk from the tree's root would not reach hits nothing from
+/// its own walk either: one its parent's last layout did not place, and a
+/// sliver, whose positions are not a box's local coordinates.
+pub(crate) fn a_subtree_walk_from_an_unreached_root_hits_nothing() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+
+    let from = |owner: &PipelineOwner, root, x, y| {
+        let mut result = HitTestResult::new();
+        let hit = owner.hit_test_from(root, Offset::new(x, y), PointerKind::Mouse, &mut result);
+        assert_eq!(hit, !result.path().is_empty());
+        result.path().len()
+    };
+
+    // Both leaves laid out and placed, then the parent's next layout places
+    // only the first.
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let parent = owner.insert(
+        Box::new(PlacedParent(vec![Offset::ZERO, Offset::new(50.0, 0.0)])) as BoxedRenderObject,
+    );
+    let placed = owner
+        .insert_child_render_object(parent, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("first leaf insert");
+    let dropped = owner
+        .insert_child_render_object(parent, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("second leaf insert");
+    let mut owner = laid_out(owner, parent);
+    assert_eq!(from(&owner, dropped, 10.0, 10.0), 1, "a placed leaf hits");
+    let _impact = owner
+        .update_render_object::<PlacedParent>(parent, |parent| {
+            parent.0.truncate(1);
+            flui_rendering::RenderUpdateImpact::LAYOUT
+        })
+        .expect("the parent is a PlacedParent");
+    owner.layout_pass().run_layout().expect("layout succeeds");
+    assert_eq!(from(&owner, placed, 10.0, 10.0), 1, "the placed leaf hits");
+    assert_eq!(
+        from(&owner, dropped, 10.0, 10.0),
+        0,
+        "a leaf the last layout did not place hits nothing"
+    );
+
+    // A sliver under a viewport.
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let viewport = owner.insert(Box::new(flui_objects::RenderViewport::with_offset(
+        flui_rendering::constraints::AxisDirection::TopToBottom,
+        flui_rendering::constraints::AxisDirection::LeftToRight,
+        flui_rendering::view::ScrollPosition::fixed(0.0),
+    )) as BoxedRenderObject);
+    let sliver = owner
+        .insert_sliver_child_render_object(
+            viewport,
+            Box::new(flui_objects::RenderSliverToBoxAdapter::new())
+                as crate::common::BoxedSliverObject,
+        )
+        .expect("sliver insert");
+    owner
+        .insert_child_render_object(sliver, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("adapted box insert");
+    let owner = laid_out(owner, viewport);
+    assert!(from(&owner, viewport, 10.0, 10.0) > 0, "the viewport hits");
+    assert_eq!(
+        from(&owner, sliver, 10.0, 10.0),
+        0,
+        "a sliver root hits nothing"
+    );
 }
 
 // ============================================================================
