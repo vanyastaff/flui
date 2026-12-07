@@ -41,7 +41,7 @@ webgl2 = ["wgpu/webgl"]
 
 # testing: the GPU readback/oracle suites (`cargo nextest run -p flui-engine
 # --features testing`, the GPU readback steps of CI's `test` job) and the bench scaffolding they share
-# (`OffscreenRenderer`, `TexturePool`, `PathCache`). Off by default and not
+# (`SurfaceBlitter`, `TexturePool`, `PathCache`). Off by default and not
 # part of the public API; the same name and meaning as in flui-layer and
 # flui-rendering. It turns on wgpu's no-op backend, which only
 # `testing::noop_surface_factory` asks for: surfaces without a GPU or a window.
@@ -59,7 +59,7 @@ flui-platform = { workspace = true }
 wgpu = { workspace = true, default-features = false }
 # `std` is required so `raw_window_handle::HandleError` impls `std::error::Error`
 # (the impl is `#[cfg(feature = "std")]` in raw-window-handle 0.6.2); that lets us
-# box a `HandleError` directly into `EngineError::SurfaceCreation` via the typed
+# box a `HandleError` directly into `flui_engine::Error::SurfaceCreation` via the typed
 # `#[source] Box<dyn Error + Send + Sync + 'static>` ctor instead of stringifying.
 raw-window-handle = { version = "0.6", features = ["std"] }
 # Glyph atlas packer (`crate::resources::glyph_atlas`): the bucketed shelf allocator
@@ -201,8 +201,8 @@ harness = false
 required-features = ["testing"]
 
 # Text-heavy frames end to end (record → encode → submit); the gate for the
-# engine-owned glyph rasteriser (ADR-0067). Drives `WgpuPainter`, which the
-# crate root re-exports only under the test feature.
+# engine-owned glyph rasteriser (ADR-0067). Drives `FramePainter`, which
+# `flui_engine::testing` re-exports under the test feature.
 [[bench]]
 name = "text_throughput"
 harness = false
@@ -222,7 +222,7 @@ workspace = true
 
 [package.metadata.docs.rs]
 # NOT `all-features`: that would enable `testing`, whose
-# `OffscreenRenderer` re-export and test helpers are bench
+# `SurfaceBlitter` re-export and test helpers are bench
 # scaffolding the crate documents as "NOT part of the public API". The
 # per-target wgpu entries in this manifest apply on docs.rs's linux host.
 features = []

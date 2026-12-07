@@ -194,7 +194,7 @@ priority = 100
 # the CI GPU job), and each builds its own `wgpu::Device`. Submitting from
 # several processes at once can saturate that single driver and make an
 # oracle mismatch out of contention rather than out of a real pixel
-# difference — three `coverage_blend_readback_tests` cases failed exactly that
+# difference — three `tests::coverage_blend_readback` cases failed exactly that
 # way locally once the facade gained a readback test of its own, and all nine
 # passed immediately when re-run serially.
 #
@@ -222,7 +222,7 @@ nested-cargo = { max-threads = "num-cpus" }
 trybuild = { max-threads = "num-cpus" }
 
 [[profile.default.overrides]]
-filter = '(binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|image_paint_readback|sliver_clip_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/_readback_tests::/) | test(/blur_filter_tests::foreground::/) | test(=renderer::tests::renderer_surface_selection_and_layer_compositing_read_back_as_specified) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device_domain::tests::prepared_quota_failure_and_retirement) | test(=blur_filter_tests::gpu_tests::kawase_calls_keep_parameters_and_recover_after_admission_failure)))'
+filter = '(binary_id(flui::facade_it) & test(/^(composited_layer_update_readback|image_paint_readback|sliver_clip_readback)::/)) | (binary_id(flui-engine::painter_warm_path_allocation) & test(=warm_path_recording_has_no_per_draw_vertex_allocation)) | (binary_id(flui-engine) & (test(/^(tests::[a-z0-9_]+_readback|tests::layer_effect|headless::[a-z_]+_readback_tests)::/) | test(/^tests::blur_filter::foreground::/) | test(=painter::tests::painter_images_and_offscreen_results_read_back_as_specified) | test(=painter::tests::painter_vertices_use_effective_colors_for_compositing) | test(=painter::tests::painter_solid_shaders_use_effective_colors_for_compositing) | test(=device::domain::tests::prepared_quota_failure_and_retirement)))'
 test-group = 'gpu-readback'
 priority = 90
 

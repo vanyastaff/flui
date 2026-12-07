@@ -282,7 +282,7 @@ the dispatch layer moves there too.
   (`flui-native`'s `owner::wake_deadline`). A window whose
   native surface does not exist yet is taken as released until the platform
   reports one. The development scene plugin draws through
-  `RasterHost::render_lent`, after which the window's next frame draws in
+  `RasterHost::render_immediate`, after which the window's next frame draws in
   full. The `raster_host` tests exercise each over scripted slots.
 - **Resize uses the installed driver's lifetime.** Addressed resize checks out
   the same native driver as frame delivery. Its strong lease restores the exact
@@ -806,8 +806,8 @@ first reveal. Pinned by
 ### Scene rendering discharges the plugin payload lifetime obligation
 
 The host calls unsafe `DevReloadHook::scene_frame` with only its synchronous
-callback that lends the scene to the window's slot (`RasterSlot::render_lent`,
-`RasterHost::render_lent`, ADR-0108, ADR-0305 §10). The engine walks
+callback that lends the scene to the window's slot (`RasterSlot::render_immediate`,
+`RasterHost::render_immediate`, ADR-0108, ADR-0305 §10). The engine walks
 borrowed layers and ignores annotated-region payloads. Cached image bytes
 are concrete `Arc<Vec<u8>>`; glyph face admission copies source bytes into the
 host registry's concrete `Arc<[u8]>`. The callback therefore retains no
