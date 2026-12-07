@@ -290,7 +290,11 @@ impl RenderTreeSliver {
                 .splice(edit.at, edit.removed, edit.inserted, (0, 0.0))
                 .is_err()
             {
-                tracing::error!(?edit, rows = self.virtualizer.len(), "a roster edit falls past its rows; the tree's offset index is reset");
+                tracing::error!(
+                    ?edit,
+                    rows = self.virtualizer.len(),
+                    "a roster edit falls past its rows; the tree's offset index is reset"
+                );
                 return false;
             }
             self.anchor.edit(edit);

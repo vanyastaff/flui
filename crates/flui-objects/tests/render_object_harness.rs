@@ -97,6 +97,7 @@
 //! | `RenderSliverSubtreeAnchor` | `harness_sliver_subtree_anchor_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | — | attach identity, pass-through |
 //! | `RenderSliverList` | `harness_sliver_list_*` | yes | yes | yes | yes | shown record |
 //! | `RenderSliverVariedExtentList` | `harness_varied_extent_list_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, shown record |
+//! | `RenderTreeSliver` | `harness_tree_sliver_*`, `harness_lazy_slivers_*`, `harness_a_lazy_sliver_*` | yes | yes | yes | yes | authored extents, reveals, roster edits, shown record |
 //! | `RenderSliverMainAxisGroup` | `harness_sliver_main_axis_group_*` | yes | — | — | yes | — |
 //! | `RenderSliverCrossAxisGroup` | `harness_sliver_cross_axis_group_*` | yes | yes | yes | — | axes, tracks |
 //! | `RenderSliverOffstage` | `harness_sliver_offstage_*`, `harness_a_sliver_proxy_*`, `harness_a_childless_sliver_proxy_*` | yes | yes | — | yes | pass-through, dropped correction |
@@ -187,6 +188,8 @@ mod sliver_layout_builder;
 mod sliver_pass_through;
 #[path = "harness/sliver_testing.rs"]
 mod sliver_testing;
+#[path = "harness/tree_sliver.rs"]
+mod tree_sliver;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
 #[path = "harness/wrap_overflow.rs"]
@@ -348,6 +351,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderSliverSubtreeAnchor",
     "RenderSliverList",
     "RenderSliverVariedExtentList",
+    "RenderTreeSliver",
     "RenderSliverOffstage",
     "RenderSliverOpacity",
     "RenderSliverAnimatedOpacity",
@@ -9841,6 +9845,7 @@ enum LazySliver {
     Grid,
     Carousel,
     VariedExtentList,
+    Tree,
 }
 
 impl LazySliver {
@@ -9884,6 +9889,14 @@ impl LazySliver {
                 );
                 let _ = list.set_pinned_indices(pinned);
                 sliver_node(list)
+            }
+            Self::Tree => {
+                let mut tree = RenderTreeSliver::new(
+                    tree_sliver::Tree::flat(count, 50.0).revision(),
+                    TreeIndentation::STANDARD,
+                );
+                let _ = tree.set_pinned_indices(pinned);
+                sliver_node(tree)
             }
         }
         .label("sliver");
@@ -9929,6 +9942,11 @@ impl LazySliver {
                     let _ = list.set_pinned_indices(pinned);
                 });
             }
+            Self::Tree => {
+                run.update::<RenderTreeSliver>(sliver, |tree| {
+                    let _ = tree.set_pinned_indices(pinned);
+                });
+            }
         }
     }
 }
@@ -9962,6 +9980,7 @@ fn harness_lazy_slivers_keep_a_pinned_child_out_of_band() {
         LazySliver::Grid,
         LazySliver::Carousel,
         LazySliver::VariedExtentList,
+        LazySliver::Tree,
     ] {
         // The grid fits six tiles a row; give it as many rows as a list.
         let count = match sliver {
@@ -13546,6 +13565,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_layout_builder,
     sliver_pass_through,
     sliver_testing,
+    tree_sliver,
     varied_extent,
     wrap_overflow
 ];
@@ -16207,6 +16227,10 @@ fn family_shown() {
                 shown::harness_varied_extent_list_hits_and_publishes_a_child_only_where_it_paints,
             ),
             (
+                "tree_sliver_hits_and_publishes_a_child_only_where_it_paints",
+                shown::harness_tree_sliver_hits_and_publishes_a_child_only_where_it_paints,
+            ),
+            (
                 "sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints",
                 shown::harness_sliver_fixed_extent_list_hits_and_publishes_a_child_only_where_it_paints,
             ),
@@ -16261,6 +16285,10 @@ fn family_shown() {
             (
                 "varied_extent_list_publishes_its_pinned_child_without_painting_it",
                 shown::harness_varied_extent_list_publishes_its_pinned_child_without_painting_it,
+            ),
+            (
+                "tree_sliver_publishes_its_pinned_child_without_painting_it",
+                shown::harness_tree_sliver_publishes_its_pinned_child_without_painting_it,
             ),
             (
                 "sliver_fixed_extent_list_publishes_its_pinned_child_without_painting_it",
@@ -16685,6 +16713,75 @@ fn family_varied_extent() {
             (
                 "sliver_list_records_each_child_at_its_own_extent",
                 varied_extent::harness_sliver_list_records_each_child_at_its_own_extent,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn family_tree_sliver() {
+    run_family(
+        "tree_sliver",
+        &[
+            (
+                "tree_sliver_indents_a_row_by_its_depth",
+                tree_sliver::harness_tree_sliver_indents_a_row_by_its_depth,
+            ),
+            (
+                "tree_sliver_indents_from_the_right_in_rtl",
+                tree_sliver::harness_tree_sliver_indents_from_the_right_in_rtl,
+            ),
+            (
+                "tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset",
+                tree_sliver::harness_tree_sliver_paints_a_row_at_its_offset_minus_the_scroll_offset,
+            ),
+            (
+                "tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge",
+                tree_sliver::harness_tree_sliver_reveal_clip_starts_at_the_parent_rows_trailing_edge,
+            ),
+            (
+                "tree_sliver_reveal_clip_holds_under_a_scroll_offset",
+                tree_sliver::harness_tree_sliver_reveal_clip_holds_under_a_scroll_offset,
+            ),
+            (
+                "tree_sliver_a_row_under_the_reveal_clip_takes_no_hit",
+                tree_sliver::harness_tree_sliver_a_row_under_the_reveal_clip_takes_no_hit,
+            ),
+            (
+                "tree_sliver_a_nested_reveal_is_clipped_by_both_blocks",
+                tree_sliver::harness_tree_sliver_a_nested_reveal_is_clipped_by_both_blocks,
+            ),
+            (
+                "tree_sliver_a_toggle_asks_only_for_the_rows_it_adds",
+                tree_sliver::harness_tree_sliver_a_toggle_asks_only_for_the_rows_it_adds,
+            ),
+            (
+                "tree_sliver_two_toggles_in_one_update_apply_in_order",
+                tree_sliver::harness_tree_sliver_two_toggles_in_one_update_apply_in_order,
+            ),
+            (
+                "tree_sliver_an_outrun_edit_log_resets_the_index",
+                tree_sliver::harness_tree_sliver_an_outrun_edit_log_resets_the_index,
+            ),
+            (
+                "tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place",
+                tree_sliver::harness_tree_sliver_a_toggle_above_the_viewport_keeps_the_top_row_in_place,
+            ),
+            (
+                "tree_sliver_answers_from_the_revision_it_was_given",
+                tree_sliver::harness_tree_sliver_answers_from_the_revision_it_was_given,
+            ),
+            (
+                "tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index",
+                tree_sliver::harness_tree_sliver_a_replaced_roster_with_the_same_edit_number_resets_the_index,
+            ),
+            (
+                "tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index",
+                tree_sliver::harness_tree_sliver_a_row_that_fails_to_build_does_not_shorten_the_index,
+            ),
+            (
+                "tree_sliver_ignores_an_item_count_that_differs_from_its_revision",
+                tree_sliver::harness_tree_sliver_ignores_an_item_count_that_differs_from_its_revision,
             ),
         ],
     );

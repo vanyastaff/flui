@@ -35,9 +35,7 @@
 //!   item answered sets the estimate, which then moves no offset, to the mean of every answer, for
 //!   the items a larger count adds.
 
-use super::item_extent::{
-    EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions, asked_extent,
-};
+use super::item_extent::{EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions, asked_extent};
 use super::virtualized_band::{
     AuthoredExtents, estimate_at_the_mean_of_every_answer, stored_extent,
 };

@@ -55,7 +55,9 @@ impl Shown {
     /// How far the rows as `map` lays them out moved this point.
     fn shift(self, map: &RevealMap, virtualizer: &Virtualizer) -> f64 {
         match self {
-            Self::Row { row, at } if row < virtualizer.len() => map.row(virtualizer, row).start - at,
+            Self::Row { row, at } if row < virtualizer.len() => {
+                map.row(virtualizer, row).start - at
+            }
             // The rows shrank below it since: its leading edge is the rows' end.
             Self::Row { at, .. } => map.total(virtualizer) - at,
             Self::PastEnd { total } => map.total(virtualizer) - total,
@@ -127,7 +129,12 @@ impl TreeAnchor {
     }
 
     /// The correction a layout at `scroll`, over the rows `map` lays out, owes before it walks.
-    pub(super) fn prepare(&mut self, scroll: f64, map: &RevealMap, virtualizer: &Virtualizer) -> Step {
+    pub(super) fn prepare(
+        &mut self,
+        scroll: f64,
+        map: &RevealMap,
+        virtualizer: &Virtualizer,
+    ) -> Step {
         let from = Shown::at(map, virtualizer, scroll);
         match self.owing {
             Some((at, owed)) if at == scroll => return Step::Walk { owed, from },
@@ -143,7 +150,8 @@ impl TreeAnchor {
         let owed = shown.shift(map, virtualizer);
         if moves(scroll, owed) {
             self.owing = Some((scroll, owed));
-            self.point = Shown::at(map, virtualizer, scroll + owed).map(|shown| (scroll + owed, shown));
+            self.point =
+                Shown::at(map, virtualizer, scroll + owed).map(|shown| (scroll + owed, shown));
             return Step::Alone(owed);
         }
         Step::Walk { owed: 0.0, from }

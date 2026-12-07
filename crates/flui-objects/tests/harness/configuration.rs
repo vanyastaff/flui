@@ -568,6 +568,12 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
             12,
         )))
     }),
+    ("RenderTreeSliver", || {
+        with_items(sliver_node(RenderTreeSliver::new(
+            super::tree_sliver::Tree::flat(12, 40.0).revision(),
+            TreeIndentation::STANDARD,
+        )))
+    }),
     ("RenderSliverOffstage", || {
         in_viewport(sliver_node(RenderSliverOffstage::hidden()).child(adapter()))
     }),
@@ -746,6 +752,9 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderSliverVariedExtentList", "shown", "12"),
     ("RenderSliverVariedExtentList", "exact", "true"),
     ("RenderSliverVariedExtentList", "pending_correction", "0"),
+    ("RenderTreeSliver", "shown", "12"),
+    ("RenderTreeSliver", "exact", "true"),
+    ("RenderTreeSliver", "pending_correction", "0"),
     ("RenderPinnedHeaderSliver", "measured", "true"),
     ("RenderPinnedHeaderSliver", "max_extent", "1000"),
     ("RenderSliverResizingHeader", "shown", "1"),

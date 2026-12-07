@@ -159,7 +159,10 @@ impl RevealMap {
         let mut kept: Vec<(Range<usize>, f64, Option<usize>)> = Vec::with_capacity(ordered.len());
         let mut open: Vec<usize> = Vec::new();
         for (rows, shown) in ordered {
-            while open.last().is_some_and(|&top| kept[top].0.end <= rows.start) {
+            while open
+                .last()
+                .is_some_and(|&top| kept[top].0.end <= rows.start)
+            {
                 open.pop();
             }
             if let Some(&top) = open.last() {
