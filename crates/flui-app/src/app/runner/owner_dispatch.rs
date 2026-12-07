@@ -1,4 +1,3 @@
-use flui_foundation::panic::catch;
 use std::rc::Rc;
 
 use flui_foundation::panic::FirstPanic;
@@ -1134,7 +1133,7 @@ impl ExitWatchdog {
                     );
                 });
                 if let Some(flush) = flush
-                    && let Err(payload) = catch(|| {
+                    && let Err(payload) = flui_foundation::panic::catch(|| {
                         flush.flush_within(
                             std::time::Instant::now() + std::time::Duration::from_secs(1),
                         )

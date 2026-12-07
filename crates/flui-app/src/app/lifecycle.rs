@@ -133,9 +133,9 @@ impl CancellationSignal {
 // Panic containment for spawned work
 // ============================================================================
 
-/// Polls the inner future inside `catch_unwind`, converting a panic into
-/// `Err(())` instead of unwinding into the executor. The panic payload is
-/// intentionally not carried — the lifecycle layer reports *that* work
+/// Polls the inner future inside `catch`, converting a panic into
+/// `Err(())` instead of unwinding into the executor. The caught payload is
+/// discarded when it drops: the lifecycle layer reports *that* work
 /// panicked ([`TaskOutcome::Panicked`]); the panic message itself reaches
 /// the log through the panic hook at the panic site.
 /// Opaque payloads and a future that failed while polling are destroyed under

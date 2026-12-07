@@ -3,8 +3,14 @@
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-use flui_foundation::panic::catch;
 use std::{rc::Rc, sync::Arc};
+
+#[cfg(all(
+    not(target_os = "android"),
+    not(target_os = "ios"),
+    not(target_arch = "wasm32")
+))]
+use flui_foundation::panic::catch;
 
 #[cfg(all(
     not(target_os = "android"),

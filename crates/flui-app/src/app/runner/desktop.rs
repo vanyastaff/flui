@@ -1,6 +1,5 @@
 use crate::app::hot_reload::{CodeReload, RuntimeReload, ScenePlugin};
-use flui_foundation::panic::FirstPanic;
-use flui_foundation::panic::catch;
+use flui_foundation::panic::{FirstPanic, catch};
 use flui_native::HostWindow;
 use flui_platform::PlatformWindow;
 use flui_scheduler::AppLifecycleState;
