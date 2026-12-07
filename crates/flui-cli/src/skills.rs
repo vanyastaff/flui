@@ -1,30 +1,35 @@
 //! The agent-skill lint: every `SKILL.md` under a directory checked against the Agent Skills
-//! format (<https://agentskills.io/specification>), the one Claude Code, Codex, Cursor and
-//! Gemini read.
+//! format (<https://agentskills.io/specification>).
 //!
 //! A skill is a directory holding a `SKILL.md`: YAML front matter between two `---` lines,
 //! then Markdown. The front matter holds `name` (1 to 64 of `a-z`, `0-9` and `-`, no hyphen at
 //! either end or twice in a row, equal to the directory's name) and `description` (1 to 1024
 //! characters), and may hold `license`, `compatibility` (1 to 500 characters), `metadata` (a
-//! map of strings) and `allowed-tools`; any other key is refused, so a misspelt `descripton`
-//! does not leave a skill nobody can find. A relative link in the body names a file that
-//! exists. A directory named `skills` holds only skills: a subdirectory without a `SKILL.md`
-//! is a skill an agent never sees.
+//! map of strings) and `allowed-tools` (a string). A skill under `.claude/skills` is Claude
+//! Code's, whose front matter adds its own keys (`argument-hint`, `model`, a list of
+//! `allowed-tools`, …): there the keys outside the format are accepted and only `name` and
+//! `description` are held to it. Anywhere else any other key is refused, so a misspelt
+//! `descripton` does not leave a skill nobody can find.
+//!
+//! A relative link in the body names a file that exists; in a skill of the format it stays
+//! inside the skill's directory, since a skill is copied as one directory. A directory named
+//! `skills` that holds a skill holds only skills: a subdirectory without a `SKILL.md` is a skill
+//! an agent never sees. A walk does not follow a link to a directory, so a link cycle ends.
 //!
 //! `flui analyze` runs it over a project's skill directories ([`PROJECT_SKILL_DIRS`]), and
-//! `flui analyze --skills <DIR>…` over the directories named; the CLI's tests run it over the
-//! skills this repository ships (the templates' and the official packages').
+//! `flui analyze --skills <DIR>…` over the directories named, each of which has to hold a
+//! skill; the CLI's tests run it over the skills this repository ships and uses.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::Deserialize;
+use serde_json::Value;
 
 /// Where a project keeps its agent skills: the shared location most agents read, Claude
-/// Code's, and a package's own `skills/` (what an application's agent reads from a
-/// dependency).
+/// Code's, and the `skills/` a package ships beside its sources.
 pub(crate) const PROJECT_SKILL_DIRS: [&str; 3] = [".agents/skills", ".claude/skills", "skills"];
 
 /// The file that makes a directory a skill.
@@ -36,25 +41,60 @@ const NAME_MAX: usize = 64;
 const DESCRIPTION_MAX: usize = 1024;
 /// The longest `compatibility`, in characters.
 const COMPATIBILITY_MAX: usize = 500;
+/// The largest `SKILL.md` read, in bytes: an agent loads the whole file into its context, and
+/// the format asks for a body under 500 lines.
+const SKILL_FILE_MAX_BYTES: u64 = 256 * 1024;
 
 /// Directories a walk never enters: build output and version control hold no skill of the
 /// project's own.
 const SKIPPED_DIRS: [&str; 3] = ["target", ".git", "node_modules"];
 
-/// The front matter the format allows; a key outside it fails to parse.
+/// The front matter's keys, with the ones the format does not name kept apart.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+#[serde(rename_all = "kebab-case")]
 struct FrontMatter {
     name: Option<String>,
     description: Option<String>,
-    // Free-form, and read by no rule here: parsed so that its key is accepted.
+    // Free-form, and read by no rule here.
     #[expect(dead_code, reason = "the format allows the key and sets no rule on it")]
     license: Option<String>,
     compatibility: Option<String>,
-    #[expect(dead_code, reason = "the format allows the key and sets no rule on it")]
-    metadata: Option<BTreeMap<String, String>>,
-    #[expect(dead_code, reason = "the format allows the key and sets no rule on it")]
-    allowed_tools: Option<String>,
+    metadata: Option<Value>,
+    allowed_tools: Option<Value>,
+    #[serde(flatten)]
+    other: BTreeMap<String, Value>,
+}
+
+/// Whose rules a `SKILL.md` follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialect {
+    /// The Agent Skills format, every key held.
+    AgentSkills,
+    /// Claude Code's, under `.claude/skills`: the format's `name` and `description`, and keys
+    /// of its own.
+    ClaudeCode,
+}
+
+impl Dialect {
+    /// The dialect of the `SKILL.md` at `file`: Claude Code's when a directory above it is
+    /// `.claude/skills`.
+    fn of(file: &Path) -> Self {
+        let names: Vec<&std::ffi::OsStr> = file
+            .components()
+            .filter_map(|component| match component {
+                Component::Normal(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        let claude = names
+            .windows(2)
+            .any(|pair| pair[0] == ".claude" && pair[1] == "skills");
+        if claude {
+            Self::ClaudeCode
+        } else {
+            Self::AgentSkills
+        }
+    }
 }
 
 /// One rule a skill breaks.
@@ -72,111 +112,212 @@ impl fmt::Display for Finding {
     }
 }
 
-/// Every finding for the skills under `root`, in path order. A `root` that does not exist
-/// holds no skill and has none.
-pub(crate) fn lint(root: &Path) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    if root.is_file() {
-        if root.file_name().is_some_and(|name| name == SKILL_FILE) {
-            lint_skill(root, &mut findings);
-        }
-        return findings;
-    }
-    walk(root, &mut findings);
-    findings
+/// What a lint of one or more roots found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Report {
+    /// The `SKILL.md` files read.
+    pub(crate) skills: usize,
+    /// The rules they break, in path order.
+    pub(crate) findings: Vec<Finding>,
 }
 
-/// Every `SKILL.md` under `dir`, and every subdirectory of a `skills` directory without one.
-fn walk(dir: &Path, findings: &mut Vec<Finding>) {
-    let Ok(entries) = fs::read_dir(dir) else {
+impl Report {
+    fn push(&mut self, path: PathBuf, message: String) {
+        self.findings.push(Finding { path, message });
+    }
+}
+
+/// The skills under each of a project's `roots`. A root that does not exist holds no skill and
+/// has no finding; one reached twice (a link from `.claude/skills` to `.agents/skills`) is read
+/// once.
+pub(crate) fn lint_project(roots: &[PathBuf]) -> Report {
+    let mut report = Report::default();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for root in roots {
+        let Ok(canonical) = fs::canonicalize(root) else {
+            continue;
+        };
+        if seen.contains(&canonical) {
+            continue;
+        }
+        seen.push(canonical);
+        lint_root(root, &mut report);
+    }
+    report
+}
+
+/// The skills under each root a person named: a root that does not exist, a file that is not a
+/// `SKILL.md`, and a directory that holds no skill are findings, so a mistyped path does not
+/// pass for a checked one.
+pub(crate) fn lint_named(roots: &[PathBuf]) -> Report {
+    let mut report = Report::default();
+    for root in roots {
+        let before = report.skills;
+        if !root.exists() {
+            report.push(root.clone(), "does not exist".to_string());
+            continue;
+        }
+        if root.is_file() && root.file_name().is_none_or(|name| name != SKILL_FILE) {
+            report.push(
+                root.clone(),
+                format!("is neither a {SKILL_FILE} nor a directory"),
+            );
+            continue;
+        }
+        lint_root(root, &mut report);
+        if report.skills == before {
+            report.push(root.clone(), format!("holds no {SKILL_FILE}"));
+        }
+    }
+    report
+}
+
+/// The skills under `root`, a directory or a `SKILL.md`, read from its canonical path so that
+/// `.` and `..` have the name of the directory they are.
+fn lint_root(root: &Path, report: &mut Report) {
+    let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if root.is_file() {
+        if root.file_name().is_some_and(|name| name == SKILL_FILE) {
+            lint_skill(&root, report);
+        }
         return;
+    }
+    walk(&root, report);
+}
+
+/// Every `SKILL.md` under `dir`, and every subdirectory of a `skills` directory that holds a
+/// skill but not one of its own. A link to a directory is not followed.
+fn walk(dir: &Path, report: &mut Report) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => return report.push(dir.to_path_buf(), format!("cannot be read: {error}")),
     };
-    let mut children: Vec<PathBuf> = entries
-        .filter_map(|entry| Some(entry.ok()?.path()))
+    let mut children: Vec<(PathBuf, fs::FileType)> = entries
+        .filter_map(|entry| {
+            let entry = entry.ok()?;
+            Some((entry.path(), entry.file_type().ok()?))
+        })
         .collect();
-    children.sort();
-    let is_skills_dir = dir.file_name().is_some_and(|name| name == "skills");
-    for child in children {
-        if child.is_dir() {
-            let name = child
+    children.sort_by(|a, b| a.0.cmp(&b.0));
+    let holds_skills = dir.file_name().is_some_and(|name| name == "skills")
+        && children
+            .iter()
+            .any(|(child, kind)| kind.is_dir() && child.join(SKILL_FILE).is_file());
+    for (child, kind) in children {
+        if kind.is_dir() {
+            if child
                 .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("");
-            if SKIPPED_DIRS.contains(&name) {
+                .is_some_and(|name| SKIPPED_DIRS.iter().any(|skipped| name == *skipped))
+            {
                 continue;
             }
-            if is_skills_dir && !child.join(SKILL_FILE).is_file() {
-                findings.push(Finding {
-                    path: child.clone(),
-                    message: format!("a directory under `skills` holds no {SKILL_FILE}"),
-                });
+            if holds_skills && !child.join(SKILL_FILE).is_file() {
+                report.push(
+                    child.clone(),
+                    format!("a directory under `skills` holds no {SKILL_FILE}"),
+                );
             }
-            walk(&child, findings);
-        } else if child.file_name().is_some_and(|name| name == SKILL_FILE) {
-            lint_skill(&child, findings);
+            walk(&child, report);
+        } else if child.file_name().is_some_and(|name| name == SKILL_FILE) && child.is_file() {
+            lint_skill(&child, report);
         }
     }
 }
 
 /// The findings for one `SKILL.md`.
-fn lint_skill(file: &Path, findings: &mut Vec<Finding>) {
-    let mut report = |message: String| {
-        findings.push(Finding {
-            path: file.to_path_buf(),
-            message,
-        });
-    };
+fn lint_skill(file: &Path, report: &mut Report) {
+    report.skills += 1;
+    let mut found = |message: String| report.push(file.to_path_buf(), message);
+    match fs::metadata(file) {
+        Ok(metadata) if metadata.len() > SKILL_FILE_MAX_BYTES => {
+            return found(format!(
+                "is {} bytes, more than {SKILL_FILE_MAX_BYTES}",
+                metadata.len()
+            ));
+        }
+        Ok(_) => {}
+        Err(error) => return found(format!("cannot be read: {error}")),
+    }
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
-        Err(error) => return report(format!("cannot be read: {error}")),
+        Err(error) => return found(format!("cannot be read: {error}")),
     };
     let Some((front, body)) = split_front_matter(&text) else {
-        return report("does not open with YAML front matter between two `---` lines".to_string());
+        return found("does not open with YAML front matter between two `---` lines".to_string());
     };
     let matter: FrontMatter = match serde_saphyr::from_str(front) {
         Ok(matter) => matter,
-        Err(error) => return report(format!("front matter: {error}")),
+        Err(error) => return found(format!("front matter: {error}")),
     };
+    let dialect = Dialect::of(file);
     let dir_name = file
         .parent()
         .and_then(Path::file_name)
-        .and_then(|name| name.to_str())
-        .unwrap_or("");
+        .map_or_else(Default::default, |name| name.to_string_lossy());
     match matter.name.as_deref() {
-        None => report("front matter has no `name`".to_string()),
+        None => found("front matter has no `name`".to_string()),
         Some(name) => {
             if let Some(problem) = name_problem(name) {
-                report(format!("`name: {name}` {problem}"));
+                found(format!("`name: {name}` {problem}"));
             } else if name != dir_name {
-                report(format!(
+                found(format!(
                     "`name: {name}` differs from its directory `{dir_name}`"
                 ));
             }
         }
     }
     match matter.description.as_deref().map(str::trim) {
-        None | Some("") => report("front matter has no `description`".to_string()),
+        None | Some("") => found("front matter has no `description`".to_string()),
         Some(description) => {
             let length = description.chars().count();
             if length > DESCRIPTION_MAX {
-                report(format!(
+                found(format!(
                     "`description` is {length} characters, more than {DESCRIPTION_MAX}"
                 ));
             }
         }
     }
-    if let Some(compatibility) = matter.compatibility.as_deref() {
-        let length = compatibility.trim().chars().count();
-        if length == 0 || length > COMPATIBILITY_MAX {
-            report(format!(
-                "`compatibility` is {length} characters, not 1 to {COMPATIBILITY_MAX}"
-            ));
+    if dialect == Dialect::AgentSkills {
+        if let Some(compatibility) = matter.compatibility.as_deref() {
+            let length = compatibility.trim().chars().count();
+            if length == 0 || length > COMPATIBILITY_MAX {
+                found(format!(
+                    "`compatibility` is {length} characters, not 1 to {COMPATIBILITY_MAX}"
+                ));
+            }
+        }
+        let strings = |value: &Value| {
+            value
+                .as_object()
+                .is_some_and(|map| map.values().all(Value::is_string))
+        };
+        if matter
+            .metadata
+            .as_ref()
+            .is_some_and(|value| !strings(value))
+        {
+            found("`metadata` is not a map of strings".to_string());
+        }
+        if matter
+            .allowed_tools
+            .as_ref()
+            .is_some_and(|value| !value.is_string())
+        {
+            found("`allowed-tools` is not a string".to_string());
+        }
+        for key in matter.other.keys() {
+            found(format!("front matter key `{key}` is not in the format"));
         }
     }
     let base = file.parent().unwrap_or(Path::new("."));
-    for target in relative_links(body) {
-        if !base.join(&target).exists() {
-            report(format!("links `{target}`, which does not exist"));
+    for target in link_targets(body) {
+        let path = Path::new(&target);
+        if path.has_root() {
+            found(format!("links the absolute path `{target}`"));
+        } else if dialect == Dialect::AgentSkills && leaves_its_directory(path) {
+            found(format!("links `{target}`, outside its skill's directory"));
+        } else if !base.join(path).exists() {
+            found(format!("links `{target}`, which does not exist"));
         }
     }
 }
@@ -190,7 +331,7 @@ fn split_front_matter(text: &str) -> Option<(&str, &str)> {
         .or_else(|| text.strip_prefix("---\r\n"))?;
     let mut offset = 0;
     for line in rest.split_inclusive('\n') {
-        if line.trim_end_matches(['\r', '\n']) == "---" {
+        if line.trim_end() == "---" {
             return Some((&rest[..offset], &rest[offset + line.len()..]));
         }
         offset += line.len();
@@ -218,53 +359,183 @@ fn name_problem(name: &str) -> Option<&'static str> {
     None
 }
 
-/// The targets of the body's inline Markdown links that name a file beside the skill: not a
-/// URL, not an anchor of the same file, and outside fenced code. A target's `#fragment` is
-/// dropped.
-fn relative_links(body: &str) -> Vec<String> {
+/// Whether `path`, relative to a skill's directory, goes above it.
+fn leaves_its_directory(path: &Path) -> bool {
+    let mut depth: usize = 0;
+    for component in path.components() {
+        match component {
+            Component::ParentDir => match depth.checked_sub(1) {
+                Some(up) => depth = up,
+                None => return true,
+            },
+            Component::Normal(_) => depth += 1,
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    false
+}
+
+/// A fence of code: its character and how many open it (CommonMark: a fence closes with at
+/// least as many of the same character).
+#[derive(Debug, Clone, Copy)]
+struct Fence {
+    marker: char,
+    length: usize,
+}
+
+impl Fence {
+    /// The fence `line` opens or closes, when it is one: three or more backticks or tildes after
+    /// at most three spaces.
+    fn of(line: &str) -> Option<Self> {
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if indent > 3 {
+            return None;
+        }
+        let trimmed = &line[indent..];
+        let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
+        let length = trimmed.chars().take_while(|c| *c == marker).count();
+        (length >= 3).then_some(Self { marker, length })
+    }
+
+    fn closes(self, other: Self) -> bool {
+        other.marker == self.marker && other.length >= self.length
+    }
+}
+
+/// The local files the body's inline Markdown links name, outside fenced code and code spans:
+/// not a URL or another scheme, not an anchor of the same file, with the `#fragment` and the
+/// `?query` dropped and percent-escapes decoded.
+fn link_targets(body: &str) -> Vec<String> {
     let mut targets = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut open: Option<Fence> = None;
     for line in body.lines() {
-        let trimmed = line.trim_start();
-        let marker = if trimmed.starts_with("```") {
-            Some("```")
-        } else if trimmed.starts_with("~~~") {
-            Some("~~~")
-        } else {
-            None
-        };
-        if let Some(marker) = marker {
-            match fence {
-                None => fence = Some(marker),
-                Some(open) if open == marker => fence = None,
+        if let Some(fence) = Fence::of(line) {
+            match open {
+                None => open = Some(fence),
+                Some(opened) if opened.closes(fence) => open = None,
                 Some(_) => {}
             }
             continue;
         }
-        if fence.is_some() {
+        if open.is_some() {
             continue;
         }
-        let mut rest = line;
+        let prose = without_code_spans(line);
+        let mut rest = prose.as_str();
         while let Some(start) = rest.find("](") {
             rest = &rest[start + 2..];
-            let Some(end) = rest.find(')') else {
-                break;
-            };
-            let target = rest[..end].trim();
-            rest = &rest[end + 1..];
-            // A title after the target: `[a](file.md "Title")`.
-            let target = target.split_whitespace().next().unwrap_or("");
-            let target = target.trim_start_matches('<').trim_end_matches('>');
-            let path = target.split('#').next().unwrap_or("");
-            if path.is_empty() || path.contains("://") || path.starts_with("mailto:") {
+            let (target, after) = link_destination(rest);
+            rest = after;
+            let path = target.split(['#', '?']).next().unwrap_or("");
+            if path.is_empty() || has_scheme(path) {
                 continue;
             }
-            targets.push(path.to_string());
+            targets.push(percent_decoded(path));
         }
     }
     targets
 }
 
+/// `line` with each code span replaced by a space: a backtick run closes only on a run of the
+/// same length.
+fn without_code_spans(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find('`') {
+        out.push_str(&rest[..start]);
+        let run = rest[start..].chars().take_while(|c| *c == '`').count();
+        let after = &rest[start + run..];
+        let closing = "`".repeat(run);
+        let mut search = after;
+        let mut consumed = 0;
+        let mut closed = None;
+        while let Some(at) = search.find(&closing) {
+            let next_run = search[at..].chars().take_while(|c| *c == '`').count();
+            if next_run == run {
+                closed = Some(consumed + at + run);
+                break;
+            }
+            consumed += at + next_run;
+            search = &search[at + next_run..];
+        }
+        if let Some(end) = closed {
+            out.push(' ');
+            rest = &after[end..];
+        } else {
+            out.push_str(&rest[start..start + run]);
+            rest = after;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The destination at the start of `rest` (after a link's `](`), and what follows the link:
+/// `<…>` up to its `>`, or up to the `)` that balances, the first space ending it before a title.
+fn link_destination(rest: &str) -> (&str, &str) {
+    let rest = rest.trim_start();
+    if let Some(inner) = rest.strip_prefix('<') {
+        let end = inner.find('>').unwrap_or(inner.len());
+        let after = inner[end..]
+            .find(')')
+            .map_or("", |close| &inner[end + close + 1..]);
+        return (&inner[..end], after);
+    }
+    let mut depth: usize = 0;
+    let mut end = rest.len();
+    for (at, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' if depth == 0 => {
+                end = at;
+                break;
+            }
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    let inside = &rest[..end];
+    let target = inside.split_whitespace().next().unwrap_or("");
+    let after = rest.get(end + 1..).unwrap_or("");
+    (target, after)
+}
+
+/// Whether `target` opens with a URI scheme (`https:`, `mailto:`, `tel:`, `data:`, …).
+fn has_scheme(target: &str) -> bool {
+    let Some(colon) = target.find(':') else {
+        return false;
+    };
+    let scheme = &target[..colon];
+    scheme
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
+/// `path` with its `%XX` escapes decoded; an escape that is not one, or bytes that are not
+/// UTF-8, stay as written.
+fn percent_decoded(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let escaped = (bytes[at] == b'%')
+            .then(|| path.get(at + 1..at + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = escaped {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| path.to_string())
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -275,6 +546,10 @@ mod tests {
         let file = path.join(SKILL_FILE);
         fs::write(&file, text).expect("a SKILL.md");
         file
+    }
+
+    fn lint(root: &Path) -> Vec<Finding> {
+        lint_project(&[root.to_path_buf()]).findings
     }
 
     fn messages(root: &Path) -> Vec<String> {
@@ -299,6 +574,10 @@ mod tests {
         for dir in &roots {
             seen += usize::from(dir.is_dir());
             let findings = lint(dir);
+            assert!(
+                !dir.is_dir() || lint_named(std::slice::from_ref(dir)).skills > 0,
+                "{dir:?}"
+            );
             assert!(findings.is_empty(), "{findings:#?}");
         }
         assert!(seen >= 3, "the skill directories moved: {roots:#?}");
@@ -318,7 +597,7 @@ mod tests {
 
     #[test]
     fn each_rule_reports_its_finding() {
-        let cases: [(&str, &str, &str); 11] = [
+        let cases: [(&str, &str, &str); 18] = [
             (
                 "a",
                 "# no front matter\n",
@@ -364,7 +643,42 @@ mod tests {
                 "---\nname: k\ndescription: d\n---\n",
                 "differs from its directory `j`",
             ),
-            ("l", "---\nname: l\ndescripton: d\n---\n", "front matter: "),
+            (
+                "l",
+                "---\nname: l\ndescription: d\ndescripton: d\n---\n",
+                "front matter key `descripton` is not in the format",
+            ),
+            ("n", "---\nname: [n\n---\n", "front matter: "),
+            (
+                "o",
+                "---\nname: o\ndescription: d\nmetadata:\n  version: 1\n---\n",
+                "`metadata` is not a map of strings",
+            ),
+            (
+                "p",
+                "---\nname: p\ndescription: d\nallowed-tools: [Read]\n---\n",
+                "`allowed-tools` is not a string",
+            ),
+            (
+                "q",
+                "---\nname: q\ndescription: d\n---\n[x](../outside.md)\n",
+                "outside its skill",
+            ),
+            (
+                "r",
+                "---\nname: r\ndescription: d\n---\n[x](/etc/passwd)\n",
+                "links the absolute path `/etc/passwd`",
+            ),
+            (
+                "s",
+                "---\nname: \"\"\ndescription: d\n---\n",
+                "is not 1 to 64 characters",
+            ),
+            (
+                "t",
+                "---\nname: t\ndescription: d\ncompatibility: \" \"\n---\n",
+                "`compatibility` is 0 characters",
+            ),
             (
                 "m",
                 "---\nname: m\ndescription: d\n---\n[x](gone.md)\n",
@@ -423,6 +737,12 @@ mod tests {
     fn a_directory_under_skills_without_a_skill_file_is_reported() {
         let root = tempfile::tempdir().expect("a temporary directory");
         fs::create_dir_all(root.path().join("skills/empty")).expect("a directory");
+        skill(
+            root.path(),
+            "skills/full",
+            "---\nname: full\ndescription: d\n---\n",
+        );
+        fs::create_dir_all(root.path().join("game/skills/levels")).expect("a directory");
         fs::create_dir_all(root.path().join("target/skills/built")).expect("a directory");
         let found = lint(root.path());
         assert_eq!(found.len(), 1, "{found:?}");
@@ -439,5 +759,161 @@ mod tests {
         );
         assert_eq!(messages(root.path()), Vec::<String>::new());
         assert_eq!(lint(&root.path().join("absent")), Vec::<Finding>::new());
+        skill(
+            root.path(),
+            "bom",
+            "\u{feff}---\nname: bom\ndescription: d\n--- \nbody\n",
+        );
+        assert_eq!(messages(root.path()), Vec::<String>::new());
+    }
+
+    /// A root a person names is checked: one that does not exist, a file that is not a skill
+    /// and a directory with no skill are findings, and `.` has the name of its directory.
+    #[test]
+    fn a_named_root_that_holds_no_skill_is_a_finding() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        fs::write(root.path().join("README.md"), "# Readme\n").expect("a file");
+        fs::create_dir_all(root.path().join("empty")).expect("a directory");
+        let file = skill(root.path(), "dot", "---\nname: dot\ndescription: d\n---\n");
+        let report = lint_named(&[
+            root.path().join("skils"),
+            root.path().join("README.md"),
+            root.path().join("empty"),
+            file.clone(),
+            file.parent().expect("the skill's directory").join("."),
+        ]);
+        let found: Vec<String> = report.findings.iter().map(|f| f.message.clone()).collect();
+        assert_eq!(
+            found,
+            [
+                "does not exist".to_string(),
+                format!("is neither a {SKILL_FILE} nor a directory"),
+                format!("holds no {SKILL_FILE}"),
+            ]
+        );
+        assert_eq!(report.skills, 2, "the file and `.` are both read");
+    }
+
+    /// A walk does not follow a link to a directory, and a project root reached twice is read
+    /// once.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_is_read_once() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        skill(
+            root.path(),
+            ".agents/skills/one",
+            "---\nname: one\ndescription: d\n---\n",
+        );
+        std::os::unix::fs::symlink(root.path(), root.path().join(".agents/skills/one/loop"))
+            .expect("a link back to the root");
+        fs::create_dir_all(root.path().join(".claude")).expect("a directory");
+        std::os::unix::fs::symlink(
+            root.path().join(".agents/skills"),
+            root.path().join(".claude/skills"),
+        )
+        .expect("a link to the shared skills");
+        let roots: Vec<PathBuf> = PROJECT_SKILL_DIRS
+            .iter()
+            .map(|dir| root.path().join(dir))
+            .collect();
+        let report = lint_project(&roots);
+        assert_eq!(
+            report,
+            Report {
+                skills: 1,
+                findings: Vec::new()
+            }
+        );
+    }
+
+    /// Claude Code's own keys are accepted under `.claude/skills` and refused elsewhere.
+    #[test]
+    fn claude_code_keys_are_accepted_only_under_its_directory() {
+        let text = "---\nname: run\ndescription: d\nargument-hint: \"[path]\"\nallowed-tools: [Read, Grep]\nmodel: sonnet\n---\n[up](../../docs.md)\n";
+        let root = tempfile::tempdir().expect("a temporary directory");
+        skill(root.path(), ".claude/skills/run", text);
+        fs::write(root.path().join(".claude/docs.md"), "# Docs\n").expect("a file");
+        skill(root.path(), ".agents/skills/run", text);
+        let found = lint(root.path());
+        assert!(
+            found.iter().all(
+                |finding| finding.path.starts_with(root.path().join(".agents"))
+                    || finding.path.starts_with(
+                        fs::canonicalize(root.path().join(".agents")).expect("canonical")
+                    )
+            ),
+            "{found:#?}"
+        );
+        let messages: Vec<&str> = found.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "`allowed-tools` is not a string",
+                "front matter key `argument-hint` is not in the format",
+                "front matter key `model` is not in the format",
+                "links `../../docs.md`, outside its skill's directory",
+            ]
+        );
+    }
+
+    /// The forms of a link: code spans, a longer fence around a shorter one, a tilde fence,
+    /// parentheses inside a target, `<…>`, a title, a query, a percent escape and other
+    /// schemes.
+    #[test]
+    fn only_local_link_targets_are_checked() {
+        let body = "\
+`handlers[i](ctx)` and ``a ` b](c)``
+````md
+```
+[x](inside.md)
+```
+````
+~~~
+[y](tilde.md)
+~~~
+[a](file(1).md) [b](<my file.md>) [c](file.md \"Title\") [d](file.md?raw=1)
+[e](my%20file.md) [f](mailto:a@b.c) [g](tel:+1) [h](data:text/plain,x) [i](#top)
+[j](gone.md)
+";
+        assert_eq!(
+            link_targets(body),
+            [
+                "file(1).md",
+                "my file.md",
+                "file.md",
+                "file.md",
+                "my file.md",
+                "gone.md"
+            ]
+        );
+    }
+
+    /// A `compatibility` is counted in characters too.
+    #[test]
+    fn compatibility_is_counted_in_characters() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let fits = "é".repeat(COMPATIBILITY_MAX);
+        skill(
+            root.path(),
+            "fits",
+            &format!("---\nname: fits\ndescription: d\ncompatibility: {fits}\n---\n"),
+        );
+        assert_eq!(messages(root.path()), Vec::<String>::new());
+    }
+
+    /// A file larger than an agent should load is refused before it is read.
+    #[test]
+    fn an_oversized_skill_is_refused() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let padding = "x".repeat(usize::try_from(SKILL_FILE_MAX_BYTES).expect("a small bound"));
+        skill(
+            root.path(),
+            "big",
+            &format!("---\nname: big\ndescription: d\n---\n{padding}\n"),
+        );
+        let found = messages(root.path());
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("bytes, more than"), "{found:?}");
     }
 }

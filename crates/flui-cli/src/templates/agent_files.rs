@@ -102,7 +102,7 @@ fn guide(name: &str, is_library: bool, skills: &[Skill]) -> String {
          ## Commands\n\
          \n\
          {run}\
-         - `flui test`: run the tests, the scenarios in `src/lib.rs` included.\n\
+         - `flui test`: run the tests.\n\
          - `flui analyze`: check the agent skills below, then run clippy.\n\
          - `cargo fmt`: format the code before a commit.\n\
          \n\
@@ -143,7 +143,7 @@ mod tests {
     #[test]
     fn the_bundled_skills_pass_the_lint() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/templates/skills");
-        let findings = crate::skills::lint(&dir);
+        let findings = crate::skills::lint_named(std::slice::from_ref(&dir)).findings;
         assert!(findings.is_empty(), "{findings:#?}");
         for skill in [VIEWS, TESTS, DRIVE] {
             assert!(
@@ -165,7 +165,9 @@ mod tests {
             let plan = add(ProjectPlan::new(), "demo", is_library);
             let root = tempfile::tempdir().expect("a temporary directory");
             plan.write(root.path()).expect("the plan is written");
-            let findings = crate::skills::lint(&root.path().join(".agents/skills"));
+            let report = crate::skills::lint_named(&[root.path().join(".agents/skills")]);
+            assert_eq!(report.skills, expected.len());
+            let findings = report.findings;
             assert!(findings.is_empty(), "{findings:#?}");
             let guide = std::fs::read_to_string(root.path().join("AGENTS.md")).expect("a guide");
             for skill in expected {
@@ -181,7 +183,38 @@ mod tests {
                     .count(),
                 expected.len()
             );
-            assert_eq!(root.path().join(".mcp.json").is_file(), !is_library);
+            assert_eq!(
+                std::fs::read_to_string(root.path().join("CLAUDE.md")).expect("CLAUDE.md"),
+                "@AGENTS.md\n"
+            );
+            match std::fs::read_to_string(root.path().join(".mcp.json")) {
+                Ok(written) => {
+                    assert!(!is_library, "a library registers no MCP server");
+                    let config: serde_json::Value =
+                        serde_json::from_str(&written).expect("valid JSON");
+                    assert_eq!(
+                        config["mcpServers"]["flui"]["args"],
+                        serde_json::json!(["mcp"])
+                    );
+                }
+                Err(_) => assert!(is_library, "an application registers its MCP server"),
+            }
+            for skill in expected {
+                let line = guide
+                    .lines()
+                    .find(|line| line.contains(&format!("[`{skill}`]")))
+                    .expect("the skill's line");
+                let summary = line
+                    .split_once("): ")
+                    .map(|(_, summary)| summary)
+                    .expect("a summary");
+                assert!(
+                    summary.starts_with(char::is_uppercase)
+                        && !summary.contains('\n')
+                        && summary.len() > 20,
+                    "{line}"
+                );
+            }
             assert_eq!(guide.contains("flui run --agent"), !is_library);
         }
     }

@@ -95,7 +95,7 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
-| `flui analyze` | Lints the project's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills`), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <DIR>…` lints only the skills under those directories. |
+| `flui analyze` | Lints the project's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills`), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <PATH>…` lints only the skills under those paths, and fails on a path that holds none. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
 | `flui clean` | Cargo artifacts and every platform's build output; `--platform <android\|ios\|web\|desktop>` cleans one platform's output instead, and `--deep` adds what platform build tools write in `platforms/`. A directory given to `flui build --output` is yours to clean. |
 | `flui add <capability>` | Link a capability crate (`flui add system`): enables its facade feature, prints the `.plugin(…)` line that registers it and what it declares for the manifests. |
@@ -279,7 +279,7 @@ the iOS Simulator. With `--json` it emits `run.agent.ready {endpoint, session, r
 with `forwarded` (the port's address) on Android and `relayed` (the endpoint
 this command serves) in a browser; the token stays out of the stream.
 
-The agent's client launches `flui mcp` in the same project; a project `flui create`
+The agent's client launches `flui mcp` in the same project; an application `flui create`
 made registers it in `.mcp.json`:
 
 ```json
@@ -489,7 +489,7 @@ object with an `event` field; human text, if any, goes to stderr.
 | `run.web.serve {url, dir}`, `run.web.open {browser, url, agent?}` | `run --device browser:…` |
 | `run.agent.ready {endpoint, session, forwarded?, relayed?, run?}` | `run --agent` (`forwarded` on Android, `relayed` in a browser, `run` where it serves reloads) |
 | `build.start`, `build.phase`, `build.done` | `build` |
-| `test.start`, `test.done`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
+| `test.start`, `test.done`, `analyze.skill`, `analyze.done`, `format.done` | `test`, `analyze`, `format` |
 | `clean.removed`, `clean.done` | `clean` |
 | `upgrade.check`, `upgrade.check_dependencies` | `upgrade --check` (crates.io) / `--check --dependencies` (`cargo update --dry-run`) |
 | `platform.added`, `platform.removed`, `platform.list` | `platform` |

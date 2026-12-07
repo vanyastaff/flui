@@ -487,7 +487,12 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: six
+- **Agent files.** `flui create` writes `AGENTS.md`, `CLAUDE.md`, the skills under
+  `src/templates/skills/` (compiled in) and an application's `.mcp.json`; `skills.rs` lints
+  any `SKILL.md` against the Agent Skills format. Its YAML front matter is read by
+  `serde-saphyr` with the `deserialize` feature alone: a parser with input budgets (aliases,
+  depth, size), where a hand-written reader would accept a subset of YAML that agents do not.
+- **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: seven
   tools, no SDK, so the CLI's graph does not grow) and forwards each call as
   one protocol method, its parameters checked against the method's parameter
   type before anything is sent. It connects on the first call and reconnects

@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::error::{CliError, CliResult};
 use crate::runner::{CargoCommand, OutputStyle};
@@ -38,7 +38,7 @@ pub(crate) fn execute(scope: Scope) -> CliResult<()> {
         .iter()
         .map(PathBuf::from)
         .collect();
-    let skills_clean = report_skills(&roots)?;
+    let skills_clean = report_skills(&skills::lint_project(&roots))?;
 
     let mut cmd = CargoCommand::clippy()
         .workspace()
@@ -92,9 +92,9 @@ pub(crate) fn execute(scope: Scope) -> CliResult<()> {
     }
 }
 
-/// `flui analyze --skills <DIR>…`: the skills under `dirs`, and no clippy.
-fn lint_skills_alone(dirs: &[PathBuf]) -> CliResult<()> {
-    if report_skills(dirs)? {
+/// `flui analyze --skills <PATH>…`: the skills under `roots`, and no clippy.
+fn lint_skills_alone(roots: &[PathBuf]) -> CliResult<()> {
+    if report_skills(&skills::lint_named(roots))? {
         ui::emit("analyze.done", &json!({ "ok": true }));
         ui::outro(style("Every agent skill is in the format").green())?;
         Ok(())
@@ -105,18 +105,20 @@ fn lint_skills_alone(dirs: &[PathBuf]) -> CliResult<()> {
     }
 }
 
-/// Prints each finding of the skills under `roots`; `true` when there is none.
-fn report_skills(roots: &[PathBuf]) -> CliResult<bool> {
-    let findings: Vec<skills::Finding> = roots
-        .iter()
-        .flat_map(|root: &PathBuf| skills::lint(Path::new(root)))
-        .collect();
-    for finding in &findings {
+/// Prints how many skills `report` read and each of its findings; `true` when there is none.
+fn report_skills(report: &skills::Report) -> CliResult<bool> {
+    for finding in &report.findings {
         ui::emit(
             "analyze.skill",
-            &json!({ "path": finding.path, "message": finding.message }),
+            &json!({
+                "path": finding.path.display().to_string(),
+                "message": finding.message,
+            }),
         );
         ui::error(finding)?;
     }
-    Ok(findings.is_empty())
+    if report.skills > 0 {
+        ui::info(format!("Checked {} agent skills", report.skills))?;
+    }
+    Ok(report.findings.is_empty())
 }

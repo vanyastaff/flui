@@ -255,8 +255,7 @@ impl TemplateBuilder {
     /// real run would create — including `.gitignore`, `rust-analyzer.toml`,
     /// the agent files (`AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, an
     /// application's `.mcp.json`), an application's `.cargo/config.toml` and,
-    /// for an application
-    /// template, the platform scaffolding
+    /// for an application template, the platform scaffolding
     /// (`platforms/<name>/…`). The template match is exhaustive on
     /// purpose — a new [`Template`] variant must get its own generator
     /// here, not fall back to another template's files.

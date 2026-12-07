@@ -21,6 +21,7 @@ mod tests {
     use super::*;
     use flui::testing::scenario::{Connection, Tester, WindowSpec, find, matcher::exists};
 
+    // The project's root view: `CounterView` in a counter project.
     fn app() -> CounterView {
         CounterView
     }

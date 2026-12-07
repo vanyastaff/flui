@@ -43,6 +43,7 @@ fn a_skill_that_breaks_the_format_fails_with_its_finding() {
         .failure()
         .stdout(predicate::str::contains("analyze.skill"))
         .stdout(predicate::str::contains("`name: Drive` holds a character"))
+        .stdout(predicate::str::contains("SKILL.md\""))
         .stdout(predicate::str::contains(r#""ok":false"#));
 }
 
@@ -53,4 +54,17 @@ fn the_skill_lint_takes_no_clippy_flag() {
         .assert()
         .failure()
         .stderr(predicate::str::contains("cannot be used with"));
+}
+
+/// A mistyped path fails: it holds no skill, so it checked nothing.
+#[test]
+fn a_path_that_holds_no_skill_fails() {
+    let root = skills("drive-app", "---\nname: drive-app\ndescription: d\n---\n");
+    flui()
+        .args(["--json", "analyze", "--skills"])
+        .arg(root.path().join("skils"))
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("does not exist"))
+        .stdout(predicate::str::contains(r#""ok":false"#));
 }
