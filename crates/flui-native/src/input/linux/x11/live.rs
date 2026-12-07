@@ -34,10 +34,11 @@ use super::decode::{
 use crate::input::assembly::{NativeCancel, NativeClock, NativeSurface};
 use crate::input::availability;
 use crate::input::event_timestamp_ns;
-use crate::input::linux::xkb::{Keyboard, KeymapSource};
+use crate::input::linux::xkb::{Keyboard, KeymapSource, core_mask_modifiers};
 use crate::owner::layout_callback::LayoutCallback;
 use crate::owner::linux::x11::{
-    InputTarget, LoopInput, LoopText, PointerRun, WindowRef, X11Connection, X11Key,
+    ForwardedKey, InputTarget, KeyTypist, LoopInput, LoopText, PointerRun, WindowRef,
+    X11Connection, X11Key,
 };
 
 use crate::owner::window_delivery::WindowDelivery;
@@ -1114,6 +1115,37 @@ fn deliver(deliveries: Vec<(Arc<WindowDelivery>, Delivery)>) {
         });
     }
     failure.resume();
+}
+
+impl KeyTypist for X11Input {
+    fn type_key(&self, window: WindowRef, key: ForwardedKey) {
+        let time = EventTime::from_nanos(event_timestamp_ns());
+        let state = if key.release {
+            KeyState::Up
+        } else {
+            KeyState::Down(KeyPress::First)
+        };
+        let typed = self.with_state(|input| {
+            // The X id may already name a later window: only this one hears it.
+            let target = input
+                .windows
+                .get(&window.xid)
+                .filter(|target| target.window.id == window.id)?;
+            let core = input.keyboard.as_ref()?;
+            let event = core.keyboard.forwarded(
+                key.keysym,
+                key.keycode.map(u32::from),
+                core_mask_modifiers(key.state),
+                state,
+                time,
+            );
+            Some((Arc::clone(&target.delivery), event))
+        });
+        // The window's handler runs with no borrow of the input held.
+        if let Some((delivery, event)) = typed {
+            delivery.dispatch_input(PlatformInput::Keyboard(event));
+        }
+    }
 }
 
 impl LoopInput for X11Input {

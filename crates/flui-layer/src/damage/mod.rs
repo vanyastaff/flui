@@ -26,7 +26,7 @@ pub use base::RasterBase;
 pub use closure::{Closure, Closures, MAX_CLOSURE_ROUNDS, close_over, read_closure};
 #[cfg(any(test, feature = "testing"))]
 pub use differ::LayerDiffer;
-pub use region::{DamageRect, DamageRegion, FullReason, NonFinite, Region, ResyncReason};
+pub use region::{DamageRect, DamageRegion, FullReason, NonFiniteError, Region, ResyncReason};
 
 /// Whether the raster side draws damage, and when a region is large
 /// enough that a full repaint is cheaper.

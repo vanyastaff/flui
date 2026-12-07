@@ -238,25 +238,27 @@ impl PipelineOwner {
 
     /// Returns whether layout is currently being performed.
     #[inline]
-    pub fn debug_doing_layout(&self) -> bool {
-        self.scheduler.debug_doing_layout()
+    #[doc(alias = "debugDoingLayout")]
+    pub fn is_laying_out(&self) -> bool {
+        self.scheduler.is_laying_out()
     }
 
     /// Returns whether paint is currently being performed.
     #[inline]
-    pub fn debug_doing_paint(&self) -> bool {
-        self.scheduler.debug_doing_paint()
+    #[doc(alias = "debugDoingPaint")]
+    pub fn is_painting(&self) -> bool {
+        self.scheduler.is_painting()
     }
 
     /// Returns whether semantics update is currently being performed.
     #[inline]
-    pub fn debug_doing_semantics(&self) -> bool {
-        self.scheduler.debug_doing_semantics()
+    pub fn is_assembling_semantics(&self) -> bool {
+        self.scheduler.is_assembling_semantics()
     }
 
     /// Returns whether any pipeline phase is currently active.
     #[inline]
-    pub fn debug_doing_any_phase(&self) -> bool {
-        self.scheduler.debug_doing_any_phase()
+    pub fn is_in_any_phase(&self) -> bool {
+        self.scheduler.is_in_any_phase()
     }
 }

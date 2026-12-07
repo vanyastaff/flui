@@ -73,7 +73,7 @@ impl StatelessView for WaitingForPlugin {
 /// Renders the effects gallery through the headless renderer and writes it to
 /// `path` as an RGBA PNG.
 fn capture_effects(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let renderer = pollster::block_on(flui_engine::HeadlessRenderer::new())?;
+    let renderer = pollster::block_on(flui_engine::HeadlessRenderer::try_new())?;
     let scene = effects::build(f64::from(GALLERY_WIDTH), f64::from(GALLERY_HEIGHT));
     let pixels = renderer.render_scene(&scene, (GALLERY_WIDTH, GALLERY_HEIGHT))?;
     image::save_buffer_with_format(

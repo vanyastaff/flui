@@ -4,7 +4,7 @@ use std::hash::{Hash, Hasher};
 
 use flui_foundation::geometry::{Offset, canonical_bits_f64};
 
-use super::base::ParentData;
+use super::ParentData;
 
 /// Where a `Table`/`RenderTable` cell should be placed vertically within its
 /// row's resolved height.

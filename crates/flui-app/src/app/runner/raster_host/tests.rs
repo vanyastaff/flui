@@ -1437,7 +1437,7 @@ fn a_lent_scene_draws_and_the_next_frame_draws_in_full() {
     let (mut host, slots) = host();
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
-    let lent = flui_layer::Scene::of_version(scene.publication().scene);
+    let lent = flui_layer::Scene::from_version(scene.publication().scene);
     assert!(host.render_immediate(
         address(),
         SIZE,

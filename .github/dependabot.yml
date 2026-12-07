@@ -13,6 +13,12 @@ updates:
       default-days: 7
     open-pull-requests-limit: 5
     labels: ["dependencies", "cargo"]
+    ignore:
+      # FLUI scales glyphs with the skrifa release Parley builds on, and skrifa
+      # publishes before Parley takes it: a bump of its own puts two skrifa and
+      # two read-fonts in the graph (#3502). It moves with a Parley upgrade.
+      - dependency-name: "skrifa"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     groups:
       # accesskit ships as a COHORT and must move as one. The adapters pin an
       # exact `accesskit` minor — accesskit_unix 0.23 requires accesskit
@@ -27,6 +33,12 @@ updates:
       # dependabot classifies it as `major`. Listed first so it wins the match.
       accesskit-cohort:
         patterns: ["accesskit", "accesskit_*"]
+        update-types: ["major", "minor", "patch"]
+      # windows-rs ships as one release train: `windows-collections` and the
+      # other split crates must be the version `windows` itself resolves, or a
+      # second `windows-core` lands in every Windows binary (#3244).
+      windows-rs-cohort:
+        patterns: ["windows", "windows-*"]
         update-types: ["major", "minor", "patch"]
       # Group patch + minor bumps into one PR per cycle — reduces noise; major
       # bumps still surface as individual PRs for review.

@@ -75,7 +75,7 @@
 
 use std::cell::Cell;
 use std::os::fd::{AsFd, OwnedFd};
-use std::rc::Rc;
+use std::rc::{self, Rc};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use flui_platform::input::capabilities::InputCapabilities;
@@ -580,11 +580,36 @@ pub(crate) trait LoopClipboard:
     fn deliver(&self);
 }
 
+/// A key the input method sends the window itself (IBus `ForwardKeyEvent`,
+/// Fcitx5 `ForwardKey`): one it made in place of a key it was asked about,
+/// or one it let through after answering that it took it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ForwardedKey {
+    /// Its keysym, as the input method made it.
+    pub(crate) keysym: u32,
+    /// Its X key code (the kernel's plus 8), when the input method names
+    /// one: IBus does, Fcitx5 does not.
+    pub(crate) keycode: Option<u8>,
+    /// The X modifier mask the input method sends with it.
+    pub(crate) state: u16,
+    /// A release, not a press.
+    pub(crate) release: bool,
+}
+
+/// Types a key the input method forwards into a window, as the input reads
+/// keys (ADR-0151 §10: the owner declares it, the input serves it, and the
+/// text input reaches it only through this seam).
+pub(crate) trait KeyTypist {
+    /// Deliver `key` to `window` as a key the user typed; nothing when the
+    /// window has gone or no keyboard is read.
+    fn type_key(&self, window: WindowRef, key: ForwardedKey);
+}
+
 /// The input of the X11 loop's windows, the input feature's (ADR-0151 §10):
 /// the loop hands it every event first, and a window tells it as it opens
 /// and closes and sets its cursor through it. Every method runs on the owner
 /// thread, and none runs user code with a borrow of its own held.
-pub(crate) trait LoopInput {
+pub(crate) trait LoopInput: KeyTypist {
     /// The input capabilities a window opening now has.
     fn capabilities(&self) -> InputCapabilities;
 
@@ -680,12 +705,14 @@ impl std::fmt::Debug for X11Key {
 /// thread, and none runs user code with a borrow of its own held.
 pub(crate) trait LoopText {
     /// `window` opened at `scale`, its text `text`, the window's text
-    /// position's: its field reaches the input method from now on.
+    /// position's: its field reaches the input method from now on, and a
+    /// key the input method forwards reaches the window through `typist`.
     fn window_opened(
         &self,
         window: WindowRef,
         scale: WindowScale,
         text: Option<Arc<dyn X11WindowText>>,
+        typist: rc::Weak<dyn KeyTypist>,
     );
 
     /// `window` closed: nothing more reaches it, and its keys still held
@@ -727,9 +754,23 @@ pub trait X11WindowText: std::any::Any + Send + Sync {}
 #[derive(Debug)]
 pub(crate) struct KeysAsTyped;
 
+/// With no input method nothing is forwarded: a window no key reaches this
+/// way, for a test of a text input whose keys all arrive as typed.
+#[cfg(test)]
+impl KeyTypist for KeysAsTyped {
+    fn type_key(&self, _: WindowRef, _: ForwardedKey) {}
+}
+
 #[cfg(test)]
 impl LoopText for KeysAsTyped {
-    fn window_opened(&self, _: WindowRef, _: WindowScale, _: Option<Arc<dyn X11WindowText>>) {}
+    fn window_opened(
+        &self,
+        _: WindowRef,
+        _: WindowScale,
+        _: Option<Arc<dyn X11WindowText>>,
+        _: rc::Weak<dyn KeyTypist>,
+    ) {
+    }
 
     fn window_closed(&self, _: WindowRef) {}
 

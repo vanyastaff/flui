@@ -202,7 +202,7 @@ const MIRRORS: [(BlendMode, BlendMode); 7] = [
     (SrcOver, DstOver),
     (SrcIn, DstIn),
     (SrcOut, DstOut),
-    (SrcATop, DstATop),
+    (SrcAtop, DstAtop),
     (Xor, Xor),
     (Plus, Plus),
     (Clear, Clear),

@@ -3,7 +3,7 @@
 //! just that `MaterialShape::to_path` computes the right geometry in
 //! isolation.
 //!
-//! `RenderPhysicalModelBase::hit_test` always tests the resolved clip shape
+//! `RenderPhysicalClip::hit_test` always tests the resolved clip shape
 //! before testing the child (`crates/flui-objects/src/proxy/physical_model.rs`
 //! — a deliberate FLUI-wide divergence from Flutter, which gates this on
 //! `_clipper != null`). For the `PathClip` variant `Material` uses,

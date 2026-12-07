@@ -1,7 +1,7 @@
 //! [`SliverFractionalPadding`] pads a sliver at both main-axis ends by a
 //! fraction of the viewport's main-axis extent.
 
-use flui_objects::{InvalidSliverPaddingFraction, RenderSliverFractionalPadding};
+use flui_objects::{RenderSliverFractionalPadding, SliverPaddingFractionError};
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
 
@@ -23,7 +23,7 @@ impl SliverFractionalPadding {
     /// # Errors
     ///
     /// A fraction that is negative or not finite.
-    pub fn try_new(fraction: f64) -> Result<Self, InvalidSliverPaddingFraction> {
+    pub fn try_new(fraction: f64) -> Result<Self, SliverPaddingFractionError> {
         let fraction = RenderSliverFractionalPadding::try_new(fraction)?.fraction();
         Ok(Self {
             fraction,

@@ -510,25 +510,25 @@ impl Walk<'_> {
             | Layer::Leader(_)
             | Layer::AnnotatedRegion(_) => {}
             Layer::ClipRect(clip) => {
-                if clip.clips() {
+                if clip.is_clipping() {
                     let region = Region::of_rect(&scope.transform, clip.clip_rect());
                     inner.clip = scope.clip.narrowed(&region, ClipOp::Intersect);
                 }
             }
             Layer::ClipRRect(clip) => {
-                if clip.clips() {
+                if clip.is_clipping() {
                     let region = Region::of_rrect(&scope.transform, clip.clip_rrect());
                     inner.clip = scope.clip.narrowed(&region, ClipOp::Intersect);
                 }
             }
             Layer::ClipPath(clip) => {
-                if clip.clips() {
+                if clip.is_clipping() {
                     let region = Region::of_bounds(&scope.transform, clip.bounds());
                     inner.clip = scope.clip.narrowed(&region, ClipOp::Intersect);
                 }
             }
             Layer::ClipSuperellipse(clip) => {
-                if clip.clips() {
+                if clip.is_clipping() {
                     let region = Region::of_bounds(&scope.transform, clip.bounds());
                     inner.clip = scope.clip.narrowed(&region, ClipOp::Intersect);
                 }

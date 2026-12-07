@@ -147,10 +147,10 @@ impl SlotTarget {
 /// use flui_engine::{FrameLatency, SurfaceColor};
 ///
 /// let config = SlotConfig::new()
-///     .with_visibility(SlotVisibility::Shown)
-///     .with_surface_color(SurfaceColor::Srgb8)
-///     .with_display_color(None)
-///     .with_frame_latency(FrameLatency::Low);
+///     .visibility(SlotVisibility::Shown)
+///     .surface_color(SurfaceColor::Srgb8)
+///     .display_color(None)
+///     .frame_latency(FrameLatency::Low);
 /// assert_eq!(config.frame_latency, FrameLatency::Low);
 /// ```
 #[non_exhaustive]
@@ -182,28 +182,28 @@ impl SlotConfig {
 
     /// The configuration with `visibility`.
     #[must_use]
-    pub const fn with_visibility(mut self, visibility: SlotVisibility) -> Self {
+    pub const fn visibility(mut self, visibility: SlotVisibility) -> Self {
         self.visibility = visibility;
         self
     }
 
     /// The configuration asking for `surface_color`.
     #[must_use]
-    pub const fn with_surface_color(mut self, surface_color: SurfaceColor) -> Self {
+    pub const fn surface_color(mut self, surface_color: SurfaceColor) -> Self {
         self.surface_color = surface_color;
         self
     }
 
     /// The configuration on a display reporting `display_color`.
     #[must_use]
-    pub const fn with_display_color(mut self, display_color: Option<DisplayColor>) -> Self {
+    pub const fn display_color(mut self, display_color: Option<DisplayColor>) -> Self {
         self.display_color = display_color;
         self
     }
 
     /// The configuration with `frame_latency`.
     #[must_use]
-    pub const fn with_frame_latency(mut self, frame_latency: FrameLatency) -> Self {
+    pub const fn frame_latency(mut self, frame_latency: FrameLatency) -> Self {
         self.frame_latency = frame_latency;
         self
     }

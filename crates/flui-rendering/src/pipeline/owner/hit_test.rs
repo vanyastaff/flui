@@ -660,7 +660,7 @@ impl PipelineOwner {
             };
             // Attached on the sliver path as well as the box one, with a
             // matching `RenderSliver::metadata` hook so a sliver can actually
-            // supply one. No shipped sliver does today -- `RenderMetaData` is a
+            // supply one. No shipped sliver does today -- `RenderMetadata` is a
             // box proxy -- but a walk that reads a hook no implementor can
             // override is a claim of support that is not there.
             let entry = match render_object.metadata() {

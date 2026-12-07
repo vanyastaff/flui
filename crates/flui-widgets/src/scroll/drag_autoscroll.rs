@@ -19,7 +19,7 @@ use flui_foundation::geometry::{Axis, Vec2};
 use flui_interaction::drag::{Autoscroll, DragPoint, DragView, DropReceiver, DropReceiverSlot};
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::pointer::LocalPayloadTarget;
-use flui_objects::RenderMetaData;
+use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, RenderObjectContext, RenderView, impl_render_view};
@@ -140,7 +140,7 @@ impl DragAutoscrollAnchor {
         Self { receiver, child }
     }
 
-    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetaData) {
+    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetadata) {
         let slot: Rc<dyn Any> = Rc::new(DropReceiverSlot(
             Rc::clone(&self.receiver) as Rc<dyn DropReceiver>
         ));
@@ -165,10 +165,10 @@ impl std::fmt::Debug for DragAutoscrollAnchor {
 
 impl RenderView for DragAutoscrollAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetaData;
+    type RenderObject = RenderMetadata;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetaData::new();
+        let mut render_object = RenderMetadata::new();
         render_object.set_behavior(HitTestBehavior::DeferToChild);
         self.publish(ctx, &mut render_object);
         render_object
