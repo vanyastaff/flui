@@ -14,7 +14,6 @@ use flui_interaction::gesture::{
 };
 use flui_semantics::SemanticsRole;
 use flui_testing::a11y::{Action, ActionRequest, Role, TreeId};
-use flui_testing::replay::MouseScript;
 use flui_view::environment::VsyncScope;
 use flui_view::{BoxedView, ViewExt};
 use flui_widgets::{
@@ -24,7 +23,11 @@ use flui_widgets::{
 };
 
 use crate::common::LaidOut;
-use crate::nested_scroll::{DEVICES, Probe, Seen, at, drag, fling, mounted, settle, slow};
+use crate::nested_scroll::{
+    DEVICES, Device, Probe, Seen, at, drag, mounted, seq, settle, show, slow,
+};
+use flui_protocol::wire::ActionName;
+use flui_testing::scenario::{Tester, find};
 
 /// The header's extents in every row but the degenerate one.
 const COLLAPSED: f64 = 56.0;
@@ -33,11 +36,9 @@ const EXPANDED: f64 = 200.0;
 const ROWS: usize = 8;
 const ROW: f64 = 100.0;
 
-/// A 300×300 window: a header of `extents` with a "Compose" button near its
-/// bottom, above a list of labelled, focusable rows, with `probe` above
-/// both.
-struct Screen {
-    laid: LaidOut,
+/// What a screen's rows read beside the window: the list's controller, the focus nodes whose
+/// geometry places the body and the rows, and the probe above the header.
+struct Parts {
     list: ScrollController,
     /// The body's geometry: its top is the header's extent.
     body: Rc<FocusNode>,
@@ -46,12 +47,105 @@ struct Screen {
     probe: Rc<Probe>,
 }
 
+impl Parts {
+    fn extent(&self) -> f64 {
+        self.body.rect().top()
+    }
+
+    fn row_top(&self, index: usize) -> f64 {
+        self.rows[index].rect().top()
+    }
+}
+
+/// A 300×300 window's content: a header of `extents` with a "Compose" button near its bottom,
+/// above a list of labelled, focusable rows, with a probe above both.
+fn screen_tree(
+    extents: HeaderExtents,
+    configure: impl FnOnce(CollapsingHeader) -> CollapsingHeader,
+    presets: Option<GestureProfiles>,
+    scrollbar: bool,
+) -> (BoxedView, Parts) {
+    let (list, probe) = (ScrollController::new(), Probe::new());
+    let body = FocusNode::with_debug_label("body");
+    let compose = FocusNode::with_debug_label("compose");
+    let rows: Vec<Rc<FocusNode>> = (0..ROWS)
+        .map(|_| FocusNode::with_debug_label("row"))
+        .collect();
+    let header = Column::new(vec![
+        SizedBox::new(300.0, 150.0).boxed(),
+        Semantics::new()
+            .container(true)
+            .role(SemanticsRole::Button)
+            .label("Compose")
+            .child(Focus::new(SizedBox::new(300.0, 40.0)).focus_node(Rc::clone(&compose)))
+            .boxed(),
+        SizedBox::new(300.0, 10.0).boxed(),
+    ]);
+    let content = Column::new(
+        rows.iter()
+            .enumerate()
+            .map(|(index, node)| {
+                Semantics::new()
+                    .container(true)
+                    .label(format!("Row {index}"))
+                    .child(Focus::new(SizedBox::new(300.0, ROW)).focus_node(Rc::clone(node)))
+                    .boxed()
+            })
+            .collect::<Vec<_>>(),
+    );
+    let scrollable = Focus::new(
+        SingleChildScrollView::new()
+            .controller(list.clone())
+            .child(content),
+    )
+    .focus_node(Rc::clone(&body))
+    .can_request_focus(false)
+    .skip_traversal(true);
+    let scrollable: BoxedView = if scrollbar {
+        Scrollbar::new(scrollable).thumb_visibility(true).boxed()
+    } else {
+        scrollable.boxed()
+    };
+    let header =
+        configure(CollapsingHeader::new(extents, header, scrollable)).semantic_label("Inbox");
+    let tree: BoxedView = NestedScroll::new(probe.connection(), header).boxed();
+    let tree = match presets {
+        Some(presets) => crate::scroll::FlingProfile {
+            provider: GestureSettingsSource::new(presets).provider(),
+            child: tree,
+        }
+        .boxed(),
+        None => tree,
+    };
+    let parts = Parts {
+        list,
+        body,
+        rows,
+        compose,
+        probe,
+    };
+    (tree, parts)
+}
+
+/// The screen on the scenario tester.
+struct Screen {
+    t: Tester,
+    parts: Parts,
+}
+
+impl std::ops::Deref for Screen {
+    type Target = Parts;
+    fn deref(&self) -> &Parts {
+        &self.parts
+    }
+}
+
 impl Screen {
     fn new(
         extents: HeaderExtents,
         configure: impl FnOnce(CollapsingHeader) -> CollapsingHeader,
     ) -> Self {
-        Self::under(extents, configure, None)
+        Self::build(extents, configure, None, false)
     }
 
     /// The screen with a scrollbar over its list.
@@ -73,90 +167,75 @@ impl Screen {
         presets: Option<GestureProfiles>,
         scrollbar: bool,
     ) -> Self {
-        let (list, probe, vsync) = (ScrollController::new(), Probe::new(), Vsync::new());
-        let body = FocusNode::with_debug_label("body");
-        let compose = FocusNode::with_debug_label("compose");
-        let rows: Vec<Rc<FocusNode>> = (0..ROWS)
-            .map(|_| FocusNode::with_debug_label("row"))
-            .collect();
-        let header = Column::new(vec![
-            SizedBox::new(300.0, 150.0).boxed(),
-            Semantics::new()
-                .container(true)
-                .role(SemanticsRole::Button)
-                .label("Compose")
-                .child(Focus::new(SizedBox::new(300.0, 40.0)).focus_node(Rc::clone(&compose)))
-                .boxed(),
-            SizedBox::new(300.0, 10.0).boxed(),
-        ]);
-        let content = Column::new(
-            rows.iter()
-                .enumerate()
-                .map(|(index, node)| {
-                    Semantics::new()
-                        .container(true)
-                        .label(format!("Row {index}"))
-                        .child(Focus::new(SizedBox::new(300.0, ROW)).focus_node(Rc::clone(node)))
-                        .boxed()
-                })
-                .collect::<Vec<_>>(),
-        );
-        let scrollable = Focus::new(
-            SingleChildScrollView::new()
-                .controller(list.clone())
-                .child(content),
-        )
-        .focus_node(Rc::clone(&body))
-        .can_request_focus(false)
-        .skip_traversal(true);
-        let scrollable: BoxedView = if scrollbar {
-            Scrollbar::new(scrollable).thumb_visibility(true).boxed()
-        } else {
-            scrollable.boxed()
-        };
-        let header =
-            configure(CollapsingHeader::new(extents, header, scrollable)).semantic_label("Inbox");
-        let tree: BoxedView = NestedScroll::new(probe.connection(), header).boxed();
-        let tree = match presets {
-            Some(presets) => crate::scroll::FlingProfile {
-                provider: GestureSettingsSource::new(presets).provider(),
-                child: tree,
-            }
-            .boxed(),
-            None => tree,
-        };
-        let mut laid = mounted(VsyncScope::new(vsync.clone(), tree).boxed(), vsync);
-        laid.tick();
+        let (tree, parts) = screen_tree(extents, configure, presets, scrollbar);
         Self {
-            laid,
-            list,
-            body,
-            rows,
-            compose,
-            probe,
+            t: show(300.0, 300.0, tree),
+            parts,
         }
     }
 
-    fn extent(&self) -> f64 {
-        self.body.rect().top()
+    fn settle(&mut self) {
+        self.t.settle();
     }
 
-    fn row_top(&self, index: usize) -> f64 {
-        self.rows[index].rect().top()
+    /// A drag that ends at rest, then everything settles.
+    fn drag_up(&mut self, device: Device, distance: f64) {
+        self.t.perform(&seq::slow(
+            device,
+            at(150.0, 290.0),
+            at(150.0, 290.0 - distance),
+        ));
+        self.settle();
+    }
+
+    fn drag_down(&mut self, device: Device, distance: f64) {
+        self.t.perform(&seq::slow(
+            device,
+            at(150.0, 290.0 - distance),
+            at(150.0, 290.0),
+        ));
+        self.settle();
+    }
+}
+
+/// The screen on a host of the test's own, for the rows that read what the scenario tester has
+/// no name for: the scroll actions `ScrollUp` and `ScrollDown` a node offers and takes, and the
+/// window's device pixel ratio.
+struct HostScreen {
+    laid: LaidOut,
+    parts: Parts,
+}
+
+impl std::ops::Deref for HostScreen {
+    type Target = Parts;
+    fn deref(&self) -> &Parts {
+        &self.parts
+    }
+}
+
+impl HostScreen {
+    fn new(
+        extents: HeaderExtents,
+        configure: impl FnOnce(CollapsingHeader) -> CollapsingHeader,
+    ) -> Self {
+        let (tree, parts) = screen_tree(extents, configure, None, false);
+        let vsync = Vsync::new();
+        let mut laid = mounted(VsyncScope::new(vsync.clone(), tree).boxed(), vsync);
+        laid.tick();
+        Self { laid, parts }
     }
 
     fn settle(&mut self) {
         settle(&mut self.laid);
     }
 
-    /// A drag that ends at rest, then everything settles.
-    fn drag_up(&mut self, device: crate::nested_scroll::Device, distance: f64) {
+    fn drag_up(&mut self, device: Device, distance: f64) {
         self.laid
             .replay(&slow(device, at(150.0, 290.0), at(150.0, 290.0 - distance)));
         self.settle();
     }
 
-    fn drag_down(&mut self, device: crate::nested_scroll::Device, distance: f64) {
+    fn drag_down(&mut self, device: Device, distance: f64) {
         self.laid
             .replay(&slow(device, at(150.0, 290.0 - distance), at(150.0, 290.0)));
         self.settle();
@@ -171,15 +250,6 @@ impl Screen {
                 data: None,
             })
             .expect("the request resolves");
-    }
-
-    fn node(&self, label: &str) -> flui_testing::a11y::NodeId {
-        self.laid
-            .a11y_tree()
-            .expect("published semantics")
-            .find_by_label(label)
-            .unwrap_or_else(|error| panic!("{label}: {error:?}"))
-            .id()
     }
 }
 
@@ -200,10 +270,12 @@ pub(crate) fn collapsing_header_collapses_before_or_after_the_content() {
         let list = screen.list.clone();
         let body = Rc::clone(&screen.body);
         let moved_early = Cell::new(false);
-        screen.laid.replay_with(
-            &slow(device, at(150.0, 290.0), at(150.0, 40.0)),
-            |laid, _| {
-                laid.tick();
+        seq::slow_stepped(
+            &mut screen.t,
+            device,
+            at(150.0, 290.0),
+            at(150.0, 40.0),
+            || {
                 if list.pixels() > 0.0 && body.rect().top() > COLLAPSED + 0.5 {
                     moved_early.set(true);
                 }
@@ -237,7 +309,7 @@ pub(crate) fn collapsing_header_collapses_before_or_after_the_content() {
         assert_eq!(screen.extent(), EXPANDED, "{device:?}: the header waits");
         let end = ROWS as f64 * ROW - (300.0 - EXPANDED);
         screen.list.jump_to(end).expect("no build is running");
-        screen.laid.tick();
+        screen.t.pump();
         screen.drag_up(device, 100.0);
         assert!(
             screen.extent() < EXPANDED - 50.0,
@@ -279,7 +351,7 @@ pub(crate) fn collapsing_header_expands_first_or_last() {
                         screen.extent()
                     );
                     screen.list.jump_to(0.0).expect("no build is running");
-                    screen.laid.tick();
+                    screen.t.pump();
                     screen.drag_down(device, 100.0);
                     assert!(
                         screen.extent() > COLLAPSED + 50.0,
@@ -332,22 +404,21 @@ pub(crate) fn collapsing_header_expands_first_or_last() {
     let idle = GestureSettings::default().contactless_latch_idle();
     for pause in [idle + Duration::from_millis(50), Duration::from_millis(50)] {
         let mut screen = Screen::new(extents(), |header| header);
-        let mut wheel = MouseScript::new("wheel down, then up").move_to(at(150.0, 280.0));
-        for _ in 0..2 {
-            wheel = wheel.wheel(1.0).wait(Duration::from_millis(30)).frame();
-        }
-        wheel = wheel.wait(pause).frame();
-        for _ in 0..6 {
-            wheel = wheel.wheel(-1.0).wait(Duration::from_millis(30)).frame();
-        }
-        let wheel = wheel.build().expect("a hovering mouse");
         let list = screen.list.clone();
-        let body = Rc::clone(&screen.body);
         let collapsed = Cell::new(EXPANDED);
-        screen.laid.replay_with(&wheel, |laid, _| {
-            laid.tick();
-            collapsed.set(collapsed.get().min(body.rect().top()));
-        });
+        // A notch at a time, the header read after each, 30 ms apart.
+        let notch = |screen: &mut Screen, lines: f64| {
+            screen.t.perform(&seq::notch(at(150.0, 280.0), lines));
+            collapsed.set(collapsed.get().min(screen.extent()));
+            screen.t.pump_for(Duration::from_millis(30));
+        };
+        for _ in 0..2 {
+            notch(&mut screen, 1.0);
+        }
+        screen.t.pump_for(pause);
+        for _ in 0..6 {
+            notch(&mut screen, -1.0);
+        }
         screen.settle();
         assert!(
             collapsed.get() < EXPANDED - 20.0,
@@ -372,12 +443,13 @@ pub(crate) fn collapsing_header_expands_first_or_last() {
 /// user scroll the header takes first.
 pub(crate) fn collapsing_header_takes_a_wheel_over_the_list_scrollbar() {
     let mut screen = Screen::with_scrollbar(extents());
-    let mut wheel = MouseScript::new("wheel down over the bar").move_to(at(297.0, 280.0));
-    for _ in 0..2 {
-        wheel = wheel.wheel(1.0).wait(Duration::from_millis(30)).frame();
-    }
-    let wheel = wheel.build().expect("a hovering mouse");
-    screen.laid.replay_with(&wheel, |laid, _| laid.tick());
+    screen.t.perform(&seq::notches(
+        at(297.0, 280.0),
+        &[
+            (1.0, Duration::from_millis(30)),
+            (1.0, Duration::from_millis(30)),
+        ],
+    ));
     screen.settle();
     assert!(
         screen.extent() < EXPANDED - 20.0,
@@ -399,8 +471,8 @@ pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
     for device in DEVICES {
         let mut screen = Screen::new(extents(), |header| header);
         screen
-            .laid
-            .replay(&fling(device, at(150.0, 290.0), at(150.0, 230.0)));
+            .t
+            .perform(&seq::fling(device, at(150.0, 290.0), at(150.0, 230.0)));
         let after_contact = screen.extent();
         screen.settle();
         assert!(
@@ -446,8 +518,8 @@ pub(crate) fn collapsing_header_inherits_the_fling_across_its_collapse() {
         assert!(near(screen.extent(), COLLAPSED) && screen.list.pixels() > 50.0);
         screen.probe.take();
         screen
-            .laid
-            .replay(&fling(device, at(150.0, 150.0), at(150.0, 250.0)));
+            .t
+            .perform(&seq::fling(device, at(150.0, 150.0), at(150.0, 250.0)));
         screen.settle();
         assert_eq!(
             screen.list.pixels(),
@@ -516,12 +588,11 @@ pub(crate) fn collapsing_header_snaps_to_an_extent() {
 /// technology's reveal and focus requests do the same (WCAG 2.4.11).
 pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_request() {
     let mut screen = Screen::new(extents(), |header| header);
-    let manager = screen.laid.focus_manager();
     screen.list.jump_to(300.0).expect("no build is running");
-    screen.laid.tick();
+    screen.t.pump();
     let _ = screen.rows[3].request_focus();
     assert!(screen.row_top(2) < EXPANDED, "row 2 starts above the body");
-    assert!(manager.focus_previous(), "Tab back moves focus");
+    screen.t.press_keys(&["Shift+Tab"]);
     assert!(screen.rows[2].has_primary_focus());
     screen.settle();
     assert!(
@@ -536,14 +607,14 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
         "a reveal moves the content, not the header"
     );
 
-    screen.drag_up(crate::nested_scroll::Device::Touch, 250.0);
+    screen.drag_up(Device::Touch, 250.0);
     assert!(near(screen.extent(), COLLAPSED), "collapsed");
     let first_visible = (0..ROWS)
         .find(|&index| screen.row_top(index) >= screen.extent())
         .expect("a row shows");
     let _ = screen.rows[first_visible].request_focus();
     while !screen.compose.has_primary_focus() {
-        assert!(manager.focus_previous(), "Tab back reaches the header");
+        screen.t.press_keys(&["Shift+Tab"]);
     }
     screen.settle();
     assert_eq!(
@@ -553,20 +624,20 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
     );
 
     // Assistive technology.
-    screen.laid.enable_semantics();
-    screen.laid.tick();
+    screen.t.pump();
     // Content the header clips entirely is not published; content it clips
     // in part is, and a reveal request for it expands the header.
     screen.list.jump_to(0.0).expect("no build is running");
-    screen.laid.tick();
-    screen.drag_up(crate::nested_scroll::Device::Touch, 40.0);
+    screen.t.pump();
+    screen.drag_up(Device::Touch, 40.0);
     assert!(
         screen.extent() > 150.0 && screen.extent() < 190.0,
         "the header clips part of the button, at {}",
         screen.extent()
     );
-    let compose = screen.node("Compose");
-    screen.act(Action::ScrollIntoView, compose);
+    screen
+        .t
+        .semantics_action(&find::button("Compose"), ActionName::ScrollIntoView);
     screen.settle();
     assert_eq!(
         screen.extent(),
@@ -575,15 +646,14 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
     );
 
     // Assistive focus on a row scrolled under the header's edge.
-    screen.drag_up(crate::nested_scroll::Device::Touch, 250.0);
+    screen.drag_up(Device::Touch, 250.0);
     assert!(near(screen.extent(), COLLAPSED), "collapsed again");
     assert!(
         screen.row_top(0) < screen.extent(),
         "row 0 is under the header's edge"
     );
-    manager.unfocus();
-    let row = screen.node("Row 0");
-    screen.act(Action::Focus, row);
+    let row = find::text("Row 0");
+    screen.t.semantics_action(&row, ActionName::Focus);
     screen.settle();
     assert!(screen.rows[0].has_primary_focus(), "assistive focus landed");
     assert!(
@@ -593,10 +663,10 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
     );
 
     screen.list.jump_to(300.0).expect("no build is running");
-    screen.laid.tick();
+    screen.t.pump();
     let hidden = screen.list.pixels();
-    let row = screen.node("Row 0");
-    screen.act(Action::ScrollIntoView, row);
+    let row = find::text("Row 0");
+    screen.t.semantics_action(&row, ActionName::ScrollIntoView);
     screen.settle();
     assert!(
         screen.list.pixels() < hidden && screen.row_top(0) >= screen.extent() - 0.5,
@@ -609,10 +679,10 @@ pub(crate) fn collapsing_header_reveals_focused_row_from_tab_and_assistive_reque
 /// up expands it, down collapses it, each offered only where it moves the
 /// header, and neither moves the content.
 pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collapse() {
-    let mut screen = Screen::new(extents(), |header| header);
+    let mut screen = HostScreen::new(extents(), |header| header);
     screen.laid.enable_semantics();
     screen.laid.tick();
-    let banner = |screen: &Screen| {
+    let banner = |screen: &HostScreen| {
         let tree = screen.laid.a11y_tree().expect("published semantics");
         let node = tree.find(Role::Banner).expect("the header is a banner");
         (
@@ -656,7 +726,7 @@ pub(crate) fn collapsing_header_is_a_banner_assistive_scrolls_expand_and_collaps
 pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
     for device in DEVICES {
         let fixed = HeaderExtents::try_new(EXPANDED, EXPANDED).expect("equal extents");
-        let mut screen = Screen::new(fixed, |header| {
+        let mut screen = HostScreen::new(fixed, |header| {
             header
                 .expands(HeaderOrder::BeforeContent)
                 .snap_policy(Rc::new(PageSnap::new(ViewportFraction::FULL)))
@@ -709,7 +779,7 @@ pub(crate) fn collapsing_header_with_equal_extents_takes_no_scroll() {
 pub(crate) fn collapsing_header_rests_within_half_a_device_pixel() {
     for device in DEVICES {
         for (ratio, expanded) in [(0.5, true), (1.0, false)] {
-            let mut screen = Screen::new(extents(), |header| header);
+            let mut screen = HostScreen::new(extents(), |header| header);
             screen.laid.pipeline_owner().with_mut(|owner| {
                 owner.set_device_pixel_ratio(
                     flui_foundation::geometry::DevicePixelRatio::try_new(ratio)
