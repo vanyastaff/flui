@@ -17,7 +17,9 @@
 //!
 //! The module `dashboard` holds the scenarios of the fixture's dashboard, a
 //! screen that grows with its rows, in its own 1280×800 window; the module
-//! `dashboard_startup` holds its start and its frame with nothing to do.
+//! `dashboard_startup` holds its start and its frame with nothing to do, and
+//! `dashboard_linear` its interactions whose work grows with its rows by what
+//! they do.
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
@@ -58,6 +60,8 @@ use crate::app::{AcceptanceApp, Faults};
 mod dashboard;
 #[path = "perf/dashboard_startup.rs"]
 mod dashboard_startup;
+#[path = "perf/dashboard_linear.rs"]
+mod dashboard_linear;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -72,12 +76,33 @@ const SCENARIOS: &[&str] = &[
     "app_start",
     "app_toggle_compact",
     "app_type_title",
+    "dashboard_click_filter_1000",
+    "dashboard_click_filter_300",
+    "dashboard_click_filter_3000",
+    "dashboard_click_sort_1000",
+    "dashboard_click_sort_300",
+    "dashboard_click_sort_3000",
     "dashboard_idle_1000",
     "dashboard_idle_300",
     "dashboard_idle_3000",
+    "dashboard_key_search_1000",
+    "dashboard_key_search_300",
+    "dashboard_key_search_3000",
+    "dashboard_messages_resize_1000",
+    "dashboard_messages_resize_300",
+    "dashboard_messages_resize_3000",
     "dashboard_mounted_1000",
     "dashboard_mounted_300",
     "dashboard_mounted_3000",
+    "dashboard_page_messages_1000",
+    "dashboard_page_messages_300",
+    "dashboard_page_messages_3000",
+    "dashboard_page_overview_1000",
+    "dashboard_page_overview_300",
+    "dashboard_page_overview_3000",
+    "dashboard_resize_1000",
+    "dashboard_resize_300",
+    "dashboard_resize_3000",
     "dashboard_startup_1000",
     "dashboard_startup_300",
     "dashboard_startup_3000",
