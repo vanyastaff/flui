@@ -2283,16 +2283,16 @@ pub(crate) fn wheel_distances_refuse_overflow_and_the_next_packet_recovers() {
     use flui_platform::{
         WheelPreferences, WheelStep, input::keyboard::Modifiers, input::pointer::ScrollUnit,
     };
-    use flui_widgets::{InvalidWheelScrollDistance, WheelScrollDistances};
+    use flui_widgets::{WheelScrollDistanceError, WheelScrollDistances};
 
     for invalid in [0.0, -0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             WheelScrollDistances::try_new(invalid, 7.0),
-            Err(InvalidWheelScrollDistance::Line)
+            Err(WheelScrollDistanceError::Line)
         );
         assert_eq!(
             WheelScrollDistances::try_new(20.0, invalid),
-            Err(InvalidWheelScrollDistance::Character)
+            Err(WheelScrollDistanceError::Character)
         );
     }
     for axis in [Axis::Vertical, Axis::Horizontal] {

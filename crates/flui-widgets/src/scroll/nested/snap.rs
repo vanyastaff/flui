@@ -56,11 +56,11 @@ pub struct ViewportFraction(f64);
 /// Why [`ViewportFraction::try_new`] refused a share of the viewport.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[error("a viewport fraction must be finite and greater than zero, got {fraction}")]
-pub struct InvalidViewportFraction {
+pub struct ViewportFractionError {
     fraction: f64,
 }
 
-impl InvalidViewportFraction {
+impl ViewportFractionError {
     /// The refused share.
     #[must_use]
     pub fn fraction(&self) -> f64 {
@@ -76,13 +76,13 @@ impl ViewportFraction {
     ///
     /// # Errors
     ///
-    /// [`InvalidViewportFraction`] when `fraction` is NaN, infinite, zero or
+    /// [`ViewportFractionError`] when `fraction` is NaN, infinite, zero or
     /// negative.
-    pub fn try_new(fraction: f64) -> Result<Self, InvalidViewportFraction> {
+    pub fn try_new(fraction: f64) -> Result<Self, ViewportFractionError> {
         if fraction.is_finite() && fraction > 0.0 {
             Ok(Self(fraction))
         } else {
-            Err(InvalidViewportFraction { fraction })
+            Err(ViewportFractionError { fraction })
         }
     }
 

@@ -46,7 +46,7 @@ use super::actions::{
     Action, ActionChain, ActionOutcome, Actions, EnclosingActions, Intent, ShowContextMenuIntent,
     resolve,
 };
-use super::companion::{CompanionGap, CompanionLink, LinkedCompanions};
+use super::companion::{CompanionGapError, CompanionLink, LinkedCompanions};
 use super::focus::Focus;
 use super::focus_ring::FocusRing;
 use super::listener::Listener;
@@ -511,9 +511,9 @@ impl CompanionSpec {
     ///
     /// # Errors
     ///
-    /// [`CompanionGap::Unregistered`] when no companion is registered,
-    /// [`CompanionGap::Unavailable`] when none has a node for the command.
-    pub fn node_for(&self, command: &GestureCommand) -> Result<SemanticsAnchor, CompanionGap> {
+    /// [`CompanionGapError::Unregistered`] when no companion is registered,
+    /// [`CompanionGapError::Unavailable`] when none has a node for the command.
+    pub fn node_for(&self, command: &GestureCommand) -> Result<SemanticsAnchor, CompanionGapError> {
         self.link.node_for(command.intent_any())
     }
 }

@@ -12,7 +12,7 @@ use flui_scheduler::{AsyncDriver, FrameTiming, PostFrameHandle, TaskToken};
 use flui_view::__runtime::{UrlOwnerRegistration, UrlOwnerSlot};
 use flui_view::element::ElementKind;
 use flui_view::navigation::{
-    NavigationIntent, NavigationOp, NavigationRefused, RouteParseError, RoutePath, UrlOwner,
+    NavigationError, NavigationIntent, NavigationOp, RouteParseError, RoutePath, UrlOwner,
 };
 use flui_view::prelude::*;
 use flui_view::{BoxedView, BuildContextExt};
@@ -698,24 +698,24 @@ struct RouterUrlOwner<R: Routable> {
 impl<R: Routable> RouterUrlOwner<R> {
     /// Tell the router's `on_unknown` hook of `path` and refuse it. The hook
     /// runs with nothing borrowed, so it may navigate.
-    fn unknown(shared: &RouterShared<R>, path: RoutePath) -> NavigationRefused {
+    fn unknown(shared: &RouterShared<R>, path: RoutePath) -> NavigationError {
         let hook = shared.on_unknown.borrow().clone();
         if let Some(hook) = hook {
             hook(&path);
         }
-        NavigationRefused::NoMatch(path)
+        NavigationError::NoMatch(path)
     }
 
     /// The refusal for an edit the handle refused.
-    fn refused(error: RouterError) -> NavigationRefused {
+    fn refused(error: RouterError) -> NavigationError {
         match error {
-            RouterError::DuringBuild => NavigationRefused::Busy,
+            RouterError::DuringBuild => NavigationError::Busy,
             // A handle edit parses nothing but `go`'s location, which
             // `navigate` reports as unknown before it gets here.
             RouterError::Parse(_)
             | RouterError::Disposed
             | RouterError::NoRouter { .. }
-            | RouterError::EmptyStack => NavigationRefused::NoUrlOwner,
+            | RouterError::EmptyStack => NavigationError::NoUrlOwner,
         }
     }
 }
@@ -727,16 +727,16 @@ enum Refusal {
     /// The handle refused the edit.
     Edit(RouterError),
     /// Refused as it stands.
-    Refused(NavigationRefused),
+    Refused(NavigationError),
 }
 
 impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
-    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused> {
+    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationError> {
         let Some(shared) = self.shared.upgrade() else {
-            return Err(NavigationRefused::NoUrlOwner);
+            return Err(NavigationError::NoUrlOwner);
         };
         if shared.editing.get() > 0 {
-            return Err(NavigationRefused::Busy);
+            return Err(NavigationError::Busy);
         }
         let handle = RouterHandle::new(Rc::clone(&shared));
         let NavigationIntent { op, .. } = intent;
@@ -763,12 +763,12 @@ impl<R: Routable> UrlOwner for RouterUrlOwner<R> {
                 // left to the platform.
                 NavigationOp::Pop => match shared.navigator() {
                     Ok(navigator) if navigator.maybe_pop() => Ok(()),
-                    Ok(_) => Err(Refusal::Refused(NavigationRefused::NothingToPop)),
+                    Ok(_) => Err(Refusal::Refused(NavigationError::NothingToPop)),
                     Err(error) => Err(Refusal::Edit(error)),
                 },
                 // An operation added after this router was written has
                 // nothing here that applies it.
-                _ => Err(Refusal::Refused(NavigationRefused::NoUrlOwner)),
+                _ => Err(Refusal::Refused(NavigationError::NoUrlOwner)),
             }
         };
         applied.map_err(|refusal| match refusal {

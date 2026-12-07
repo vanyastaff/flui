@@ -30,7 +30,7 @@ use flui_view::prelude::*;
 use flui_view::{Provided, RebuildHandle};
 
 use super::actions::FocusRecord;
-use super::focus::{FocusChangeHandler, FocusParent, enclosing_focus_parent, request_autofocus};
+use super::focus::{FocusChangeCallback, FocusParent, enclosing_focus_parent, request_autofocus};
 use super::focus_reveal::{FocusRevealScope, SharedRevealTarget};
 use crate::{WidgetState, WidgetStatesController};
 
@@ -68,9 +68,9 @@ struct Shared {
     /// the *latest* one, so `update` writes here rather than reinstalling the
     /// listener. A handler captured by value would keep firing the one from
     /// the build that mounted it.
-    on_focus_change: Cell<Option<FocusChangeHandler>>,
+    on_focus_change: Cell<Option<FocusChangeCallback>>,
     /// The current `on_visible_focus_change` handler, read the same way.
-    on_visible_focus_change: Cell<Option<FocusChangeHandler>>,
+    on_visible_focus_change: Cell<Option<FocusChangeCallback>>,
     /// The states controller the edges write to, read the same way.
     states: Cell<Option<WidgetStatesController>>,
     /// Generation-checked ownership of the host's attachment: holding the
@@ -154,8 +154,8 @@ pub(crate) struct FocusConfig {
 /// traversal links.
 #[derive(Clone, Default)]
 pub(crate) struct RareFocusConfig {
-    pub(crate) on_focus_change: Option<FocusChangeHandler>,
-    pub(crate) on_visible_focus_change: Option<FocusChangeHandler>,
+    pub(crate) on_focus_change: Option<FocusChangeCallback>,
+    pub(crate) on_visible_focus_change: Option<FocusChangeCallback>,
     pub(crate) on_key_event: Option<FocusKeyHandler>,
     pub(crate) traversal_overrides: Option<FocusTraversalOverrides>,
 }
@@ -168,9 +168,9 @@ pub(crate) struct RareFocusConfig {
 #[derive(Clone, Default)]
 pub(crate) struct FocusEdges {
     /// Called as the node or a descendant gains or loses the focus.
-    pub(crate) focused: Option<FocusChangeHandler>,
+    pub(crate) focused: Option<FocusChangeCallback>,
     /// Called as the node gains or loses the shown primary focus.
-    pub(crate) shown: Option<FocusChangeHandler>,
+    pub(crate) shown: Option<FocusChangeCallback>,
     /// Written on each edge, before its handler runs.
     pub(crate) states: Option<WidgetStatesController>,
 }
@@ -395,7 +395,7 @@ fn report_edge(
     writer: &WriterSource,
     states: Option<&WidgetStatesController>,
     state: WidgetState,
-    handler: Option<&FocusChangeHandler>,
+    handler: Option<&FocusChangeCallback>,
     on: bool,
 ) {
     if states.is_none() && handler.is_none() {

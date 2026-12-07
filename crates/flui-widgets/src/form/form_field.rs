@@ -92,7 +92,7 @@ impl<T> Default for FieldInner<T> {
 /// two simultaneously mounted fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the FormFieldHandle is already attached to another mounted FormField")]
-pub struct FormFieldHandleAlreadyAttached;
+pub struct FormFieldAttachError;
 
 struct FieldAttachment<T: Clone + 'static> {
     inner: Rc<FieldInner<T>>,
@@ -359,11 +359,11 @@ impl<T: Clone + 'static> FormFieldHandle<T> {
     ///
     /// The refused field is isolated behind its own internal handle, so it
     /// cannot mutate this handle's owner.
-    pub fn take_attachment_error(&self) -> Option<FormFieldHandleAlreadyAttached> {
+    pub fn take_attachment_error(&self) -> Option<FormFieldAttachError> {
         self.inner
             .attachment_error_pending
             .replace(false)
-            .then_some(FormFieldHandleAlreadyAttached)
+            .then_some(FormFieldAttachError)
     }
 
     /// Attach the handle to the mounted field that `writer` and `rebuild`

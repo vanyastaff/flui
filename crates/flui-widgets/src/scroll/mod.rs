@@ -92,9 +92,9 @@ pub use interactive_viewer::{
 };
 pub use list_view::ListView;
 pub use nested::{
-    AnchorSnap, AnchorSnapError, FlingHandoff, FlingStep, InvalidViewportFraction, NestedScroll,
-    NestedScrollConnection, NestedScrollState, OverscrollBehavior, PageSnap, ScrollCause,
-    ScrollDevice, ScrollEndReason, ScrollStep, SnapPolicy, ViewportFraction,
+    AnchorSnap, AnchorSnapError, FlingHandoff, FlingStep, NestedScroll, NestedScrollConnection,
+    NestedScrollState, OverscrollBehavior, PageSnap, ScrollCause, ScrollDevice, ScrollEndReason,
+    ScrollStep, SnapPolicy, ViewportFraction, ViewportFractionError,
 };
 pub use page_indicator::{
     PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
@@ -109,7 +109,7 @@ pub use scroll_behavior::{
     DefaultScrollBehavior, ScrollBehavior, ScrollBehaviorDetails, ScrollConfiguration,
     ScrollableDetails,
 };
-pub use scroll_controller::{InvalidExtents, ScrollController};
+pub use scroll_controller::{ScrollController, ScrollExtentsError};
 pub use scroll_listener::{ScrollChange, ScrollListener, ScrollListenerState, ScrollNotification};
 pub use scroll_owner::SharedSnapPolicy;
 pub use scroll_physics::{
@@ -118,7 +118,7 @@ pub use scroll_physics::{
 };
 pub use scroll_position_scope::ScrollPositionScope;
 use scrollable::wheel_axis_delta;
-pub use scrollable::{InvalidWheelScrollDistance, Scrollable, WheelScrollDistances};
+pub use scrollable::{Scrollable, WheelScrollDistanceError, WheelScrollDistances};
 pub use scrollbar::{Scrollbar, ScrollbarOrientation, ScrollbarState};
 pub use single_child_scroll_view::SingleChildScrollView;
 pub use sliver_clip::{SliverClipRRect, SliverClipRect};

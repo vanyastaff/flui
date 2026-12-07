@@ -61,16 +61,16 @@ impl SliverVariedExtentList {
         self
     }
 
-    /// The lazy adaptor this list mounts.
-    fn adaptor(&self) -> flui_view::element::SliverVariedExtentList {
-        let adaptor = flui_view::element::SliverVariedExtentList::new(
+    /// The lazy adapter this list mounts.
+    fn adapter(&self) -> flui_view::element::SliverVariedExtentList {
+        let adapter = flui_view::element::SliverVariedExtentList::new(
             self.item_count,
             Rc::clone(&self.delegate),
             Rc::clone(&self.builder),
         );
         match &self.semantics_label {
-            Some(label) => adaptor.semantics_label(std::sync::Arc::clone(label)),
-            None => adaptor,
+            Some(label) => adapter.semantics_label(std::sync::Arc::clone(label)),
+            None => adapter,
         }
     }
 }
@@ -87,6 +87,6 @@ impl fmt::Debug for SliverVariedExtentList {
 
 impl StatelessView for SliverVariedExtentList {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        self.adaptor()
+        self.adapter()
     }
 }

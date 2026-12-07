@@ -26,7 +26,7 @@ use flui_testing::widgets::SharedSignal;
 use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
-    Actions, Alternative, CallbackAction, ColoredBox, Column, CompanionGap, CompanionLink,
+    Actions, Alternative, CallbackAction, ColoredBox, Column, CompanionGapError, CompanionLink,
     CompanionRegistration, CompanionSpec, ControlPlacement, ControlSpec, Directionality,
     DismissDirection, Dismissible, Expanded, GestureAlternatives, GestureAlternativesError,
     GestureCommand, Intent, MenuRequest, MenuSpec, PageController, PageIntent, PageView, RawButton,
@@ -1613,7 +1613,7 @@ pub(crate) fn a_companion_link_follows_its_registrations() {
             .clone()
     };
     let (next, previous) = (command("Next page"), command("Previous page"));
-    assert_eq!(spec.node_for(&next), Err(CompanionGap::Unregistered));
+    assert_eq!(spec.node_for(&next), Err(CompanionGapError::Unregistered));
     assert!(!link.is_fulfilled());
 
     let (first, second) = (SemanticsAnchor::new(), SemanticsAnchor::new());
@@ -1630,7 +1630,7 @@ pub(crate) fn a_companion_link_follows_its_registrations() {
     drop(earlier);
     assert_eq!(spec.node_for(&previous), Ok(second));
     drop(later);
-    assert_eq!(spec.node_for(&next), Err(CompanionGap::Unregistered));
+    assert_eq!(spec.node_for(&next), Err(CompanionGapError::Unregistered));
     assert_eq!(link, link.clone(), "a clone is the same link");
     assert_ne!(link, CompanionLink::new(), "another link is another");
 
@@ -1649,7 +1649,7 @@ pub(crate) fn a_companion_link_follows_its_registrations() {
     });
     assert_eq!(
         spec.node_for(&next),
-        Err(CompanionGap::Unavailable),
+        Err(CompanionGapError::Unavailable),
         "a read answers for the companions registered when it began"
     );
     assert!(doomed.borrow().is_none(), "and the one that left is gone");

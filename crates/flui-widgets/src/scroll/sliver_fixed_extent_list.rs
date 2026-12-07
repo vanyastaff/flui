@@ -26,7 +26,7 @@ pub struct SliverFixedExtentList {
     item_extent: f64,
     source: Source,
     /// How this sliver's children number themselves for a screen reader.
-    /// `None` leaves the adaptor's default — every child a member, at its own
+    /// `None` leaves the adapter's default — every child a member, at its own
     /// logical index.
     semantics: Option<SemanticSetMapping>,
     /// The list's accessible name.
@@ -160,9 +160,9 @@ impl fmt::Debug for SliverFixedExtentList {
 }
 
 impl SliverFixedExtentList {
-    /// The lazy adaptor this list mounts.
-    pub(crate) fn adaptor(&self) -> flui_view::element::SliverFixedExtentList {
-        let adaptor = match &self.source {
+    /// The lazy adapter this list mounts.
+    pub(crate) fn adapter(&self) -> flui_view::element::SliverFixedExtentList {
+        let adapter = match &self.source {
             Source::Static(children) => {
                 flui_view::element::SliverFixedExtentList::over(self.item_extent, children)
             }
@@ -178,19 +178,19 @@ impl SliverFixedExtentList {
         // Applied after the match so both delegate kinds carry it: a builder
         // delegate numbers its children exactly as a static one does, and the
         // reference's `semanticIndexCallback` is not a property of either.
-        let adaptor = match &self.semantics {
-            Some(mapping) => adaptor.semantics(mapping.clone()),
-            None => adaptor,
+        let adapter = match &self.semantics {
+            Some(mapping) => adapter.semantics(mapping.clone()),
+            None => adapter,
         };
         match &self.semantics_label {
-            Some(label) => adaptor.semantics_label(std::sync::Arc::clone(label)),
-            None => adaptor,
+            Some(label) => adapter.semantics_label(std::sync::Arc::clone(label)),
+            None => adapter,
         }
     }
 }
 
 impl StatelessView for SliverFixedExtentList {
     fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
-        self.adaptor()
+        self.adapter()
     }
 }

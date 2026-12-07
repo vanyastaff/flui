@@ -42,7 +42,7 @@ type NodeResolver<I> = dyn Fn(&I) -> Option<SemanticsAnchor>;
 /// Why a command has no node to activate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, thiserror::Error)]
 #[non_exhaustive]
-pub enum CompanionGap {
+pub enum CompanionGapError {
     /// No companion is registered on the link: the alternatives are
     /// unfulfilled.
     #[error("no companion is registered on the link")]
@@ -107,7 +107,7 @@ pub(super) trait LinkedCompanions {
     /// Whether the link carries intents of the type `intent` has.
     fn accepts(&self, intent: &dyn Any) -> bool;
     /// The node performing `intent` now.
-    fn node_for(&self, intent: &dyn Any) -> Result<SemanticsAnchor, CompanionGap>;
+    fn node_for(&self, intent: &dyn Any) -> Result<SemanticsAnchor, CompanionGapError>;
     /// Whether any companion is registered.
     fn is_fulfilled(&self) -> bool;
 }
@@ -117,18 +117,18 @@ impl<I: Intent> LinkedCompanions for Registry<I> {
         intent.is::<I>()
     }
 
-    fn node_for(&self, intent: &dyn Any) -> Result<SemanticsAnchor, CompanionGap> {
+    fn node_for(&self, intent: &dyn Any) -> Result<SemanticsAnchor, CompanionGapError> {
         let Some(intent) = intent.downcast_ref::<I>() else {
-            return Err(CompanionGap::Unavailable);
+            return Err(CompanionGapError::Unavailable);
         };
         let resolvers = self.resolvers();
         if resolvers.is_empty() {
-            return Err(CompanionGap::Unregistered);
+            return Err(CompanionGapError::Unregistered);
         }
         resolvers
             .iter()
             .find_map(|nodes| nodes(intent))
-            .ok_or(CompanionGap::Unavailable)
+            .ok_or(CompanionGapError::Unavailable)
     }
 
     fn is_fulfilled(&self) -> bool {

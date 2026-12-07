@@ -87,7 +87,7 @@ pub(crate) use chain::{
 };
 pub(crate) use plane::{PlaneSource, presentation_device_pixel_ratio};
 pub use snap::{
-    AnchorSnap, AnchorSnapError, InvalidViewportFraction, PageSnap, SnapPolicy, ViewportFraction,
+    AnchorSnap, AnchorSnapError, PageSnap, SnapPolicy, ViewportFraction, ViewportFractionError,
 };
 pub(crate) use source::SequenceSource;
 

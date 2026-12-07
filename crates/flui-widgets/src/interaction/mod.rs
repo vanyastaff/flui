@@ -43,12 +43,14 @@ pub use actions::{
     SelectAllTextIntent, ShowContextMenuIntent,
 };
 pub use animated_cross_fade::{AnimatedCrossFade, AnimatedCrossFadeState, CrossFadeState};
-pub use companion::{CompanionGap, CompanionLink, CompanionRegistration};
+pub use companion::{CompanionGapError, CompanionLink, CompanionRegistration};
 pub(crate) use draggable::FeedbackFrame;
 pub use draggable::{DragAnchor, DragCommands, Draggable, DraggableState};
 pub use drop_target::{DropCommands, DropHover, DropTarget, DropTargetState};
 pub use first_click::FirstClick;
-pub use focus::{ExcludeFocus, Focus, FocusChangeHandler, FocusScope, FocusScopeState, FocusState};
+pub use focus::{
+    ExcludeFocus, Focus, FocusChangeCallback, FocusScope, FocusScopeState, FocusState,
+};
 pub use focus_ring::{DefaultFocusRingStyle, FocusRing};
 pub use focus_traversal_group::{FocusTraversalGroup, FocusTraversalGroupState};
 pub use gesture_alternatives::{

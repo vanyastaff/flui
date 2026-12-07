@@ -148,7 +148,7 @@ mod wrap;
 // (e.g. `flui_material::Theme`) implements.
 pub use app::{AppBuilder, InheritedTheme, SafeArea, WidgetsApp, WidgetsAppState, app_root};
 pub use magnifier::{
-    InvalidMagnifierScale, MagnifierDecoration, MagnifierScale, MagnifierShape, RawMagnifier,
+    MagnifierDecoration, MagnifierScale, MagnifierScaleError, MagnifierShape, RawMagnifier,
 };
 // Ambient direction + localized-resource infrastructure — see
 // `localization`'s module docs for the sync-only-v1 limits.
@@ -198,12 +198,12 @@ pub use interaction::{
     AbsorbPointer, Action, ActionOutcome, Actions, ActivateIntent, ActivateLinkIntent,
     ActivationPressIntent, Alternative, AlternativeKind, AnimatedCrossFade, AnimatedCrossFadeState,
     BackIntent, ButtonActivateIntent, CallbackAction, CallbackShortcuts, CommandAppearance,
-    CommandHandle, CompanionGap, CompanionLink, CompanionRegistration, CompanionSpec,
+    CommandHandle, CompanionGapError, CompanionLink, CompanionRegistration, CompanionSpec,
     ContactAdmission, ContentShape, ControlPlacement, ControlSpec, CopySelectionTextIntent,
     CrossFadeState, DefaultFocusRingStyle, DefaultFocusTraversal, DefaultFocusTraversalState,
     DirectionalFocusAction, DirectionalFocusIntent, DismissIntent, DragAnchor, DragCommands,
     Draggable, DraggableState, DropCommands, DropHover, DropTarget, DropTargetState, ExcludeFocus,
-    FirstClick, Focus, FocusChangeHandler, FocusRing, FocusScope, FocusScopeState, FocusState,
+    FirstClick, Focus, FocusChangeCallback, FocusRing, FocusScope, FocusScopeState, FocusState,
     FocusTraversalGroup, FocusTraversalGroupState, GestureAlternatives, GestureAlternativesError,
     GestureAlternativesState, GestureCommand, GestureDetector, GestureDetectorState,
     GestureRecognizerFactory, HitSlop, Intent, Listener, MenuCause, MenuItem, MenuPresenter,
@@ -234,9 +234,9 @@ pub use motion::{
 // configuration vocabulary (`Sprite`, `Coverage`, `MAX_CAPACITY`, …) does not
 // crowd the catalog.
 pub use form::{
-    AutovalidateMode, Form, FormField, FormFieldHandle, FormFieldHandleAlreadyAttached,
-    FormFieldSetter, FormFieldState, FormFieldValidator, FormHandle, FormHandleAlreadyAttached,
-    FormState, RawTextFormField, RawTextFormFieldState,
+    AutovalidateMode, Form, FormAttachError, FormField, FormFieldAttachError, FormFieldHandle,
+    FormFieldSetter, FormFieldState, FormFieldValidator, FormHandle, FormState, RawTextFormField,
+    RawTextFormFieldState,
 };
 pub use motion::particles;
 pub use navigator::{
@@ -273,24 +273,24 @@ pub use scroll::{
     CollapsingHeader, CollapsingHeaderState, CustomScrollView, DefaultScrollBehavior,
     DraggableAnchors, DraggableAnchorsBuilder, FlingHandoff, FlingStep, FocusableSliver,
     FocusableSliverParts, GridView, HeaderExtents, HeaderExtentsError, HeaderOrder,
-    IntoFocusableSliver, InvalidExtents, InvalidViewportFraction, InvalidWheelScrollDistance,
-    ListView, NestedScroll, NestedScrollConnection, NestedScrollState, OverscrollBehavior,
-    PageController, PageIndicator, PageIndicatorState, PageIndicatorStyle, PageIndicatorStyleError,
-    PageSnap, PageView, PageViewState, RefreshController, RefreshIndicator, RefreshIndicatorPhase,
-    RefreshIndicatorState, RefreshIndicatorStyle, RefreshIntent, ScrollBehavior,
-    ScrollBehaviorDetails, ScrollCause, ScrollChange, ScrollConfiguration, ScrollController,
-    ScrollDevice, ScrollEndReason, ScrollListener, ScrollListenerState, ScrollMetrics,
-    ScrollNotification, ScrollPhysics, ScrollPhysicsError, ScrollPhysicsParameter, ScrollStep,
-    ScrollView, ScrollViewConfig, Scrollable, ScrollableDetails, Scrollbar, ScrollbarOrientation,
-    ScrollbarState, SharedScrollPhysics, SharedSnapPolicy, ShrinkWrappingViewport,
-    SingleChildScrollView, SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate,
-    SliverClipRRect, SliverClipRect, SliverConstrainedCrossAxis, SliverCrossAxisGroup,
-    SliverCrossAxisItem, SliverFillRemaining, SliverFillRemainingAndOverscroll,
-    SliverFillRemainingWithScrollable, SliverFillViewport, SliverFixedExtentList,
-    SliverFractionalPadding, SliverGrid, SliverIgnorePointer, SliverLayoutBuilder,
-    SliverLayoutDimensions, SliverList, SliverMainAxisGroup, SliverOffstage, SliverOpacity,
-    SliverPadding, SliverPersistentHeader, SliverToBoxAdapter, SliverVisibility, SnapPolicy,
-    Viewport, ViewportFraction, WheelScrollDistances,
+    IntoFocusableSliver, ListView, NestedScroll, NestedScrollConnection, NestedScrollState,
+    OverscrollBehavior, PageController, PageIndicator, PageIndicatorState, PageIndicatorStyle,
+    PageIndicatorStyleError, PageSnap, PageView, PageViewState, RefreshController,
+    RefreshIndicator, RefreshIndicatorPhase, RefreshIndicatorState, RefreshIndicatorStyle,
+    RefreshIntent, ScrollBehavior, ScrollBehaviorDetails, ScrollCause, ScrollChange,
+    ScrollConfiguration, ScrollController, ScrollDevice, ScrollEndReason, ScrollExtentsError,
+    ScrollListener, ScrollListenerState, ScrollMetrics, ScrollNotification, ScrollPhysics,
+    ScrollPhysicsError, ScrollPhysicsParameter, ScrollStep, ScrollView, ScrollViewConfig,
+    Scrollable, ScrollableDetails, Scrollbar, ScrollbarOrientation, ScrollbarState,
+    SharedScrollPhysics, SharedSnapPolicy, ShrinkWrappingViewport, SingleChildScrollView,
+    SliverAnimatedList, SliverAnimatedListState, SliverChildBuilderDelegate, SliverClipRRect,
+    SliverClipRect, SliverConstrainedCrossAxis, SliverCrossAxisGroup, SliverCrossAxisItem,
+    SliverFillRemaining, SliverFillRemainingAndOverscroll, SliverFillRemainingWithScrollable,
+    SliverFillViewport, SliverFixedExtentList, SliverFractionalPadding, SliverGrid,
+    SliverIgnorePointer, SliverLayoutBuilder, SliverLayoutDimensions, SliverList,
+    SliverMainAxisGroup, SliverOffstage, SliverOpacity, SliverPadding, SliverPersistentHeader,
+    SliverToBoxAdapter, SliverVisibility, SnapPolicy, Viewport, ViewportFraction,
+    ViewportFractionError, WheelScrollDistanceError, WheelScrollDistances,
 };
 pub use scroll::{
     Carousel, CarouselAutoplay, CarouselAutoplayError, CarouselController, CarouselItemScope,

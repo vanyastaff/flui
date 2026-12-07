@@ -17,20 +17,20 @@ pub struct MagnifierScale(f64);
 /// A [`MagnifierScale`] that is not finite or not above zero.
 #[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
 #[error("a magnifier's scale must be finite and above zero, not {0}")]
-pub struct InvalidMagnifierScale(pub f64);
+pub struct MagnifierScaleError(pub f64);
 
 impl MagnifierScale {
     /// `scale` times.
     ///
     /// # Errors
     ///
-    /// [`InvalidMagnifierScale`] for a `scale` that is NaN, infinite, zero
+    /// [`MagnifierScaleError`] for a `scale` that is NaN, infinite, zero
     /// or negative.
-    pub fn try_new(scale: f64) -> Result<Self, InvalidMagnifierScale> {
+    pub fn try_new(scale: f64) -> Result<Self, MagnifierScaleError> {
         if scale.is_finite() && scale > 0.0 {
             Ok(Self(scale))
         } else {
-            Err(InvalidMagnifierScale(scale))
+            Err(MagnifierScaleError(scale))
         }
     }
 

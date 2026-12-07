@@ -52,7 +52,7 @@ use super::focus_host::{FocusConfig, FocusHost};
 
 /// Reports whether this widget's node gained or lost the primary focus, with
 /// the dispatch's [`EventContext`] (ADR-0086).
-pub type FocusChangeHandler = Rc<dyn Fn(&mut EventContext<'_>, bool)>;
+pub type FocusChangeCallback = Rc<dyn Fn(&mut EventContext<'_>, bool)>;
 
 // ============================================================================
 // The ambient scope

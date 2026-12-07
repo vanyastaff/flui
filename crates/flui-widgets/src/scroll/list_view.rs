@@ -375,7 +375,7 @@ impl ListView {
     /// `sliver` with the list's accessible name, placement and key lookup.
     fn configured<R: flui_view::element::LazyMultiBoxRender>(
         &self,
-        sliver: flui_view::element::SliverMultiBoxAdaptor<R>,
+        sliver: flui_view::element::SliverMultiBoxAdapter<R>,
         delegate: &SliverChildBuilderDelegate,
     ) -> BoxedView {
         let sliver = match self.collection_label() {

@@ -207,7 +207,7 @@ pub(super) struct ComposingState {
 /// one editing path. The controller exposes what the rest of the widget
 /// reads: [`Self::composing_range`], [`Self::is_composing`] and the **hidden
 /// caret** case (`cursor: None` on a preedit event, winit's own semantics for
-/// "the IME wants no caret drawn") through [`Self::caret_hidden_by_ime`] —
+/// "the IME wants no caret drawn") through [`Self::is_caret_hidden_by_ime`] —
 /// the owning `EditableTextState` consults it to suppress the painted caret
 /// while composition still paints its own underline (see ADR-0030).
 /// Composition end — a commit, `Disabled`, a non-IME edit, or `Preedit`
@@ -465,7 +465,7 @@ impl TextEditingController {
     ///
     /// Does **not** clear the composing region: moving the caret is not a text
     /// edit, and the IME keeps owning its composition. It does clear
-    /// [`Self::caret_hidden_by_ime`], for the reason
+    /// [`Self::is_caret_hidden_by_ime`], for the reason
     /// [`Self::move_caret_left`] documents — the user reaching for the caret
     /// directly means the IME no longer owns its position.
     pub fn set_caret_byte_offset(&self, offset: usize) {
@@ -659,7 +659,7 @@ impl TextEditingController {
     /// the span. A selection dragged rightwards then shrunk with Shift+Left
     /// therefore narrows rather than jumping.
     ///
-    /// Also clears [`Self::caret_hidden_by_ime`], for the reason
+    /// Also clears [`Self::is_caret_hidden_by_ime`], for the reason
     /// [`Self::move_caret_left`] documents.
     pub fn extend_selection_left(&self) {
         self.extend_to(|guard| {
@@ -714,7 +714,7 @@ impl TextEditingController {
     /// a left-to-right line, to the right in a right-to-left one.
     ///
     /// No-op when the caret is at the beginning. Also clears
-    /// [`Self::caret_hidden_by_ime`] when a composition is active — the user
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — the user
     /// taking the caret back means the IME no longer owns its position, even
     /// though the composition itself keeps running.
     pub fn move_caret_left(&self) {
@@ -748,7 +748,7 @@ impl TextEditingController {
     /// [`Self::move_caret_left`].
     ///
     /// No-op when the caret is at the end. Also clears
-    /// [`Self::caret_hidden_by_ime`] when a composition is active — see
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — see
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_right(&self) {
         self.app_edit(|guard| {
@@ -774,7 +774,7 @@ impl TextEditingController {
     /// Move the caret to the beginning of the buffer (Home).
     ///
     /// No-op when the caret is already at position 0. Also clears
-    /// [`Self::caret_hidden_by_ime`] when a composition is active — see
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — see
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_home(&self) {
         self.app_edit(|guard| {
@@ -792,7 +792,7 @@ impl TextEditingController {
     /// Move the caret to the end of the buffer (End).
     ///
     /// No-op when the caret is already at the end. Also clears
-    /// [`Self::caret_hidden_by_ime`] when a composition is active — see
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — see
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_end(&self) {
         self.app_edit(|guard| {
@@ -819,7 +819,7 @@ impl TextEditingController {
     /// further jump — the same rule [`Self::move_caret_left`] documents for
     /// character movement, kept here for consistency within this
     /// controller's own API (see the type doc's `# Word unit` section). Also clears
-    /// [`Self::caret_hidden_by_ime`], for the reason
+    /// [`Self::is_caret_hidden_by_ime`], for the reason
     /// [`Self::move_caret_left`] documents.
     pub fn move_caret_word_left(&self) {
         self.app_edit(|guard| {
@@ -986,7 +986,7 @@ impl TextEditingController {
     /// to suppress the painted caret while the composing-region underline
     /// keeps painting (ADR-0030).
     #[must_use]
-    pub fn caret_hidden_by_ime(&self) -> bool {
+    pub fn is_caret_hidden_by_ime(&self) -> bool {
         self.inner
             .borrow()
             .composing

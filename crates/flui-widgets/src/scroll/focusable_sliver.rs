@@ -143,10 +143,10 @@ impl IntoFocusableSliver for crate::scroll::SliverGrid {
 
 impl IntoFocusableSliver for crate::scroll::SliverFixedExtentList {
     fn into_parts(self) -> FocusableSliverParts {
-        let adaptor = self.adaptor();
+        let adapter = self.adapter();
         FocusableSliverParts {
-            item_count: adaptor.resolved_item_count(),
-            sliver: adaptor.map_children(marked).boxed(),
+            item_count: adapter.resolved_item_count(),
+            sliver: adapter.map_children(marked).boxed(),
             grid: false,
         }
     }

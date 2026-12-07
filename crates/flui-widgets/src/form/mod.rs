@@ -40,7 +40,7 @@ use flui_view::impl_inherited_view;
 use flui_view::prelude::*;
 
 pub use form_field::{
-    FormField, FormFieldHandle, FormFieldHandleAlreadyAttached, FormFieldSetter, FormFieldState,
+    FormField, FormFieldAttachError, FormFieldHandle, FormFieldSetter, FormFieldState,
     FormFieldValidator,
 };
 pub use raw_text_form_field::{RawTextFormField, RawTextFormFieldState};
@@ -100,7 +100,7 @@ pub(crate) struct FormInner {
 /// simultaneously mounted forms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the FormHandle is already attached to another mounted Form")]
-pub struct FormHandleAlreadyAttached;
+pub struct FormAttachError;
 
 /// Exclusive ownership of a mounted form handle. The generation makes stale
 /// cleanup harmless after a later attachment has taken ownership.
@@ -164,11 +164,11 @@ impl FormHandle {
     /// cannot mutate this handle's owner. This drain is the typed counterpart
     /// to the tracing error, following the duplicate-`GlobalKey` diagnostic
     /// contract rather than panicking on caller-controlled input.
-    pub fn take_attachment_error(&self) -> Option<FormHandleAlreadyAttached> {
+    pub fn take_attachment_error(&self) -> Option<FormAttachError> {
         self.inner
             .attachment_error_pending
             .replace(false)
-            .then_some(FormHandleAlreadyAttached)
+            .then_some(FormAttachError)
     }
 
     /// Attach the handle to the form whose writes `writer` opens; the writer

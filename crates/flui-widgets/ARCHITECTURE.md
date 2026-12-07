@@ -1957,7 +1957,7 @@ split over many events lands where one event would. Public rows `bouncing_lower_
 `scroll_physics_and_activity`.
 
 Extents are validated where they enter: `ScrollController::update_dimensions` refuses
-values that are not finite, a negative viewport or `min > max` with `InvalidExtents`, and
+values that are not finite, a negative viewport or `min > max` with `ScrollExtentsError`, and
 `ScrollPosition` refuses unordered or NaN content extents from layout, keeping the
 committed range. Physics handed such metrics directly clamp nothing
 (`unordered_extents_are_refused_and_bound_nothing`).

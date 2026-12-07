@@ -262,7 +262,7 @@ pub(super) fn build_field_view(
             text_sizing: appearance.text_sizing.clone(),
             font_weight_adjustment: appearance.font_weight_adjustment,
             caret_byte_offset,
-            show_caret: focused && !controller.caret_hidden_by_ime() && !platform_draws,
+            show_caret: focused && !controller.is_caret_hidden_by_ime() && !platform_draws,
             // Composing-region underline gated on the same `focused` check
             // as `show_caret`: an unfocused field must not keep painting a
             // stale composing underline for text it no longer owns input

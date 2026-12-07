@@ -2,7 +2,7 @@
 //!
 //! `SliverList` is the canonical lazy-sliver view type, defined in `flui-view`
 //! so the element's identity (`view_type_id`) is `TypeId::of::<SliverList>()`
-//! rather than an internal adaptor type. Re-exported here for the widgets API.
+//! rather than an internal adapter type. Re-exported here for the widgets API.
 
 use std::fmt;
 use std::rc::Rc;

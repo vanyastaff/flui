@@ -15,8 +15,8 @@ use flui_interaction::events::{Code, Key, KeyEvent, KeyPress, KeyState, Modifier
 use flui_interaction::focus::FocusNode;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_widgets::{
-    AutovalidateMode, Form, FormFieldHandle, FormHandle, FormHandleAlreadyAttached,
-    RawTextFormField, SizedBox, TextEditingController,
+    AutovalidateMode, Form, FormAttachError, FormFieldHandle, FormHandle, RawTextFormField,
+    SizedBox, TextEditingController,
 };
 
 use crate::common::{LaidOut, SignalProbe, lay_out, tight};
@@ -575,7 +575,7 @@ pub(crate) fn a_form_handle_refuses_a_second_simultaneous_mount_before_mutating_
     );
     assert_eq!(
         form.take_attachment_error(),
-        Some(FormHandleAlreadyAttached),
+        Some(FormAttachError),
         "the refusal is available as a typed diagnostic"
     );
 

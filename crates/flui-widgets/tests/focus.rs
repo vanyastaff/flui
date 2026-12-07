@@ -10,7 +10,7 @@ use flui_view::ViewExt;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_widgets::{Directionality, Positioned, SizedBox, Stack};
-use flui_widgets::{Focus, FocusChangeHandler, FocusScope};
+use flui_widgets::{Focus, FocusChangeCallback, FocusScope};
 
 use crate::common::harness::mount;
 
@@ -292,7 +292,7 @@ struct Host {
     scope: Rc<FocusScopeNode>,
     node: Rc<FocusNode>,
     autofocus: bool,
-    on_focus_change: Option<FocusChangeHandler>,
+    on_focus_change: Option<FocusChangeCallback>,
 }
 
 impl View for Host {
@@ -390,7 +390,7 @@ pub(crate) fn a_focus_widget_attaches_under_the_nearest_scope_and_unmount_releas
 struct Field {
     #[view(key)]
     key: flui_foundation::ValueKey<&'static str>,
-    on_focus_change: Option<FocusChangeHandler>,
+    on_focus_change: Option<FocusChangeCallback>,
 }
 
 impl Field {

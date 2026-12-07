@@ -17,8 +17,8 @@ use std::time::Duration;
 use flui_foundation::ChangeNotifier;
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_view::CloseReason;
-use flui_view::navigation::{NavigationIntent, NavigationOp, NavigationRefused, RouteParseError};
-use flui_view::navigation::{OpenDeclarations, OpenUrlRefused, OpenedUrl};
+use flui_view::navigation::{NavigationError, NavigationIntent, NavigationOp, RouteParseError};
+use flui_view::navigation::{OpenDeclarations, OpenUrlError, OpenedUrl};
 use flui_widgets::prelude::*;
 use flui_widgets::{AnimatedBuilder, PopScope, SizedBox, Stack};
 
@@ -113,7 +113,7 @@ pub(crate) fn an_intent_reaches_only_the_router_of_its_window() {
     assert_eq!(stack(&first_router), [AppRoute::Home]);
     assert_eq!(
         host.navigate(first, NavigationIntent::new(NavigationOp::Pop)),
-        Err(NavigationRefused::NothingToPop),
+        Err(NavigationError::NothingToPop),
         "the last page stays and the platform handles the Back"
     );
     settle(&mut host);
@@ -130,12 +130,12 @@ pub(crate) fn a_window_without_a_router_has_no_url_owner() {
 
     assert_eq!(
         host.navigate(host.primary_window(), push("/note/1")),
-        Err(NavigationRefused::NoUrlOwner)
+        Err(NavigationError::NoUrlOwner)
     );
     assert!(host.request_close(second, CloseReason::Program));
     assert_eq!(
         host.navigate(second, push("/note/1")),
-        Err(NavigationRefused::NoPresentation),
+        Err(NavigationError::NoPresentation),
         "a closed window"
     );
 }
@@ -167,7 +167,7 @@ pub(crate) fn an_unmatched_path_reaches_on_unknown_and_leaves_the_stack() {
 
     let missing = path("/settings/display");
     let refused = host.borrow().navigate(window, push(missing.as_str()));
-    assert_eq!(refused, Err(NavigationRefused::NoMatch(missing.clone())));
+    assert_eq!(refused, Err(NavigationError::NoMatch(missing.clone())));
     assert_eq!(*unknown.borrow(), std::slice::from_ref(&missing));
     assert_eq!(*redirected.borrow(), Some(Ok(())), "the hook navigated");
     assert_eq!(
@@ -179,7 +179,7 @@ pub(crate) fn an_unmatched_path_reaches_on_unknown_and_leaves_the_stack() {
     // the same way.
     let bad = path("/note/seven");
     let refused = host.borrow().navigate(window, go(bad.as_str()));
-    assert_eq!(refused, Err(NavigationRefused::NoMatch(bad.clone())));
+    assert_eq!(refused, Err(NavigationError::NoMatch(bad.clone())));
     assert_eq!(*unknown.borrow(), [missing, bad]);
     settle(&mut host.borrow_mut());
 }
@@ -265,7 +265,7 @@ pub(crate) fn an_intent_inside_another_edit_is_refused_as_busy() {
     let outer = host.borrow().navigate(window, go("/note/3"));
     ON_EQ.with(|slot| slot.borrow_mut().take());
 
-    assert_eq!(*inner.borrow(), Some(Err(NavigationRefused::Busy)));
+    assert_eq!(*inner.borrow(), Some(Err(NavigationError::Busy)));
     assert_eq!(outer, Ok(()), "the edit in progress commits");
     assert_eq!(stack(&captured), [EqRoute::Home, EqRoute::Note(3)]);
     assert_eq!(
@@ -400,7 +400,7 @@ pub(crate) fn a_parser_that_navigates_again_is_refused_as_busy() {
     let outer = host.borrow().navigate(window, push("/note/3"));
     ON_PARSE.with(|slot| slot.borrow_mut().take());
 
-    assert_eq!(*inner.borrow(), Some(Err(NavigationRefused::Busy)));
+    assert_eq!(*inner.borrow(), Some(Err(NavigationError::Busy)));
     assert_eq!(outer, Ok(()));
     assert_eq!(stack(&captured), [EqRoute::Home, EqRoute::Note(3)]);
     settle(&mut host.borrow_mut());
@@ -431,7 +431,7 @@ pub(crate) fn an_intent_during_a_build_is_busy_before_it_is_parsed() {
 
     assert_eq!(
         *answers.borrow(),
-        [Err(NavigationRefused::Busy), Err(NavigationRefused::Busy)]
+        [Err(NavigationError::Busy), Err(NavigationError::Busy)]
     );
     assert_eq!(unknown.get(), 0, "no hook ran during the build");
     assert_eq!(stack(&captured), [AppRoute::Home]);
@@ -523,7 +523,7 @@ pub(crate) fn an_unmounted_router_lets_go_of_its_unknown_hook() {
 }
 
 /// What each navigation answered.
-type Answers = Rc<RefCell<Vec<Result<(), NavigationRefused>>>>;
+type Answers = Rc<RefCell<Vec<Result<(), NavigationError>>>>;
 
 /// Navigates through its presentation's URL-owner slot each time it builds,
 /// to a path no route matches and to one a route does, and records the
@@ -562,7 +562,7 @@ impl ViewState<NavigatesInBuild> for NavigatesInBuildState {
 
 /// What [`OpenedUrl::parse`] makes of `url`: its scheme, host and route
 /// location, or the refusal.
-fn split(url: &str) -> Result<(String, Option<String>, String), OpenUrlRefused> {
+fn split(url: &str) -> Result<(String, Option<String>, String), OpenUrlError> {
     OpenedUrl::parse(url).map(|url| {
         (
             url.scheme().to_owned(),
@@ -586,7 +586,7 @@ fn opened(url: &str, scheme: &str, host: Option<&str>, location: &str) {
 
 fn malformed_url(url: &str) {
     assert!(
-        matches!(split(url), Err(OpenUrlRefused::Malformed { url: given, .. }) if given == url),
+        matches!(split(url), Err(OpenUrlError::Malformed { url: given, .. }) if given == url),
         "{url:?} is not a URL"
     );
 }
@@ -595,7 +595,7 @@ fn not_a_location(url: &str) {
     assert!(
         matches!(
             split(url),
-            Err(OpenUrlRefused::Path(RouteParseError::Malformed { .. }))
+            Err(OpenUrlError::Path(RouteParseError::Malformed { .. }))
         ),
         "{url:?} has no route location"
     );
@@ -652,7 +652,7 @@ fn a_url_over_the_bound_is_refused_unread() {
     let over = format!("{fits}a");
     assert_eq!(
         OpenedUrl::parse(&over),
-        Err(OpenUrlRefused::TooLong {
+        Err(OpenUrlError::TooLong {
             len: OpenedUrl::MAX_LEN + 1
         })
     );
@@ -709,31 +709,31 @@ fn declarations_admit_by_scheme_and_by_domain() {
     assert_eq!(admit("https://EXAMPLE.com./note/1"), Ok(()));
     assert_eq!(
         admit("other:///note/1"),
-        Err(OpenUrlRefused::UndeclaredScheme {
+        Err(OpenUrlError::UndeclaredScheme {
             scheme: "other".to_owned()
         })
     );
     assert_eq!(
         admit("https://evil.example/note/1"),
-        Err(OpenUrlRefused::UndeclaredDomain {
+        Err(OpenUrlError::UndeclaredDomain {
             host: Some("evil.example".to_owned())
         }),
         "a declared `https` scheme admits no web URL by itself"
     );
     assert_eq!(
         admit("http://www.example.com/"),
-        Err(OpenUrlRefused::UndeclaredDomain {
+        Err(OpenUrlError::UndeclaredDomain {
             host: Some("www.example.com".to_owned())
         }),
         "a subdomain is a domain of its own"
     );
     assert_eq!(
         admit("https:///note/1"),
-        Err(OpenUrlRefused::UndeclaredDomain { host: None })
+        Err(OpenUrlError::UndeclaredDomain { host: None })
     );
     assert_eq!(
         OpenDeclarations::default().admit(&OpenedUrl::parse("myapp:///").expect("a URL"), None),
-        Err(OpenUrlRefused::UndeclaredScheme {
+        Err(OpenUrlError::UndeclaredScheme {
             scheme: "myapp".to_owned()
         }),
         "an application that declares nothing opens nothing"
@@ -771,7 +771,7 @@ pub(crate) fn an_opened_url_navigates_only_when_declared() {
 
     assert_eq!(
         host.open_url(window, "myapp:///note/3"),
-        Err(OpenUrlRefused::UndeclaredScheme {
+        Err(OpenUrlError::UndeclaredScheme {
             scheme: "myapp".to_owned()
         }),
         "a fresh host declares nothing"
@@ -789,23 +789,23 @@ pub(crate) fn an_opened_url_navigates_only_when_declared() {
     for (url, refused) in [
         (
             "other:///note/4",
-            OpenUrlRefused::UndeclaredScheme {
+            OpenUrlError::UndeclaredScheme {
                 scheme: "other".to_owned(),
             },
         ),
         (
             "https:///note/4",
-            OpenUrlRefused::UndeclaredDomain { host: None },
+            OpenUrlError::UndeclaredDomain { host: None },
         ),
         (
             "https://example.org/note/4",
-            OpenUrlRefused::UndeclaredDomain {
+            OpenUrlError::UndeclaredDomain {
                 host: Some("example.org".to_owned()),
             },
         ),
         (
             "myapp:///nowhere",
-            OpenUrlRefused::Navigation(NavigationRefused::NoMatch(path("/nowhere"))),
+            OpenUrlError::Navigation(NavigationError::NoMatch(path("/nowhere"))),
         ),
     ] {
         assert_eq!(host.open_url(window, url), Err(refused), "{url:?}");
@@ -833,9 +833,7 @@ pub(crate) fn an_opened_url_navigates_only_when_declared() {
     assert!(host.request_close(second, CloseReason::Program));
     assert_eq!(
         host.open_url(second, "myapp:///note/6"),
-        Err(OpenUrlRefused::Navigation(
-            NavigationRefused::NoPresentation
-        )),
+        Err(OpenUrlError::Navigation(NavigationError::NoPresentation)),
         "a closed window"
     );
 }
@@ -852,14 +850,14 @@ pub(crate) fn a_page_opens_the_urls_of_its_own_origin() {
     settle(&mut host);
     assert_eq!(
         host.open_url(window, "https://app.example.com/note/3"),
-        Err(OpenUrlRefused::UndeclaredDomain {
+        Err(OpenUrlError::UndeclaredDomain {
             host: Some("app.example.com".to_owned())
         }),
         "before the page's origin is set, its domain is undeclared"
     );
     assert_eq!(
         host.set_page_origin("myapp:"),
-        Err(OpenUrlRefused::UndeclaredDomain { host: None }),
+        Err(OpenUrlError::UndeclaredDomain { host: None }),
         "an origin names a host"
     );
 
@@ -881,7 +879,7 @@ pub(crate) fn a_page_opens_the_urls_of_its_own_origin() {
         assert!(
             matches!(
                 host.open_url(window, url),
-                Err(OpenUrlRefused::UndeclaredDomain { .. })
+                Err(OpenUrlError::UndeclaredDomain { .. })
             ),
             "{url:?} is not the page's origin"
         );
@@ -1015,7 +1013,7 @@ pub(crate) fn a_cold_url_no_router_took_is_dropped_after_the_first_frame() {
     assert_eq!(log.count_containing(DROPPED_WARNING), 1, "{log}");
     assert_eq!(
         host.open_url(window, "myapp:///note/3"),
-        Err(OpenUrlRefused::Navigation(NavigationRefused::NoUrlOwner)),
+        Err(OpenUrlError::Navigation(NavigationError::NoUrlOwner)),
         "after the first frame a URL is not held for a later Router"
     );
 

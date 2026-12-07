@@ -141,7 +141,7 @@ pub struct WheelScrollDistances {
 /// An authored wheel distance that cannot produce meaningful finite geometry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum InvalidWheelScrollDistance {
+pub enum WheelScrollDistanceError {
     /// The line distance is not finite and strictly positive.
     #[error("wheel line distance must be finite and strictly positive")]
     Line,
@@ -156,12 +156,12 @@ impl WheelScrollDistances {
     /// # Errors
     /// Refuses zero, negative or nonfinite distances. Products are checked again
     /// when resolving a packet because finite inputs can overflow.
-    pub fn try_new(line: f64, character: f64) -> Result<Self, InvalidWheelScrollDistance> {
+    pub fn try_new(line: f64, character: f64) -> Result<Self, WheelScrollDistanceError> {
         if !line.is_finite() || line <= 0.0 {
-            return Err(InvalidWheelScrollDistance::Line);
+            return Err(WheelScrollDistanceError::Line);
         }
         if !character.is_finite() || character <= 0.0 {
-            return Err(InvalidWheelScrollDistance::Character);
+            return Err(WheelScrollDistanceError::Character);
         }
         Ok(Self { line, character })
     }

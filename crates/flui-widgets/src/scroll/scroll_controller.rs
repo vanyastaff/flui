@@ -171,7 +171,7 @@ pub(super) enum PendingScrollCommand {
      viewport {viewport_dimension}, min {min_scroll_extent}, max {max_scroll_extent}"
 )]
 #[non_exhaustive]
-pub struct InvalidExtents {
+pub struct ScrollExtentsError {
     /// The refused viewport length.
     pub viewport_dimension: f64,
     /// The refused smallest extent.
@@ -535,7 +535,7 @@ impl ScrollController {
     ///
     /// # Errors
     ///
-    /// [`InvalidExtents`] when a value is not finite, the viewport length is
+    /// [`ScrollExtentsError`] when a value is not finite, the viewport length is
     /// negative or `min_scroll_extent > max_scroll_extent`; the position is
     /// left as it was and nothing is notified.
     ///
@@ -549,21 +549,21 @@ impl ScrollController {
     /// assert_eq!(controller.max_scroll_extent(), 700.0);
     /// assert!(controller.update_dimensions(300.0, 700.0, 0.0).is_err());
     /// assert_eq!(controller.max_scroll_extent(), 700.0);
-    /// # Ok::<(), flui_widgets::InvalidExtents>(())
+    /// # Ok::<(), flui_widgets::ScrollExtentsError>(())
     /// ```
     pub fn update_dimensions(
         &self,
         viewport_dimension_pixels: f64,
         min_scroll_extent: f64,
         max_scroll_extent: f64,
-    ) -> Result<(), InvalidExtents> {
+    ) -> Result<(), ScrollExtentsError> {
         let valid = viewport_dimension_pixels.is_finite()
             && viewport_dimension_pixels >= 0.0
             && min_scroll_extent.is_finite()
             && max_scroll_extent.is_finite()
             && min_scroll_extent <= max_scroll_extent;
         if !valid {
-            return Err(InvalidExtents {
+            return Err(ScrollExtentsError {
                 viewport_dimension: viewport_dimension_pixels,
                 min_scroll_extent,
                 max_scroll_extent,
