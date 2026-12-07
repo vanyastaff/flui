@@ -1,7 +1,7 @@
 // Host wrapper for validated custom `FragmentProgram` shaders.
-// Prepended with `common/clip.wgsl`, `common/clip_table.wgsl`, `common/coverage.wgsl`,
+// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`, `include/coverage.wgsl`,
 // followed by user `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
-// and `common/fragment_folded.wgsl`.
+// and `include/fragment_folded.wgsl`.
 
 struct Viewport {
     size: vec2<f32>,

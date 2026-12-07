@@ -365,7 +365,7 @@ pub(crate) enum ShaderGeometry<'a> {
 
 /// Bit 31 of an instance's stop-count word: the instance covers a mesh, so
 /// its rounded box contributes no edge (`gradientEdgeCoverage` in
-/// `common/coverage.wgsl`). Stop counts never reach it: they are at most
+/// `include/coverage.wgsl`). Stop counts never reach it: they are at most
 /// [`MAX_GRADIENT_STOPS`].
 const GRADIENT_MESH_BIT: u32 = 1 << 31;
 

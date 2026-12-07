@@ -877,7 +877,7 @@ mod blend_logic {
     /// `0.0` default and every `DstIn`/`DstAtop` fringe subtly wrong.
     ///
     /// One declaration serves every assembly — they all end in the same
-    /// `common/fragment_second_source.wgsl` — so checking the shape's checks
+    /// `include/fragment_second_source.wgsl` — so checking the shape's checks
     /// the gradients' too.
     #[test]
     fn override_constant_names_match_their_shaders() {

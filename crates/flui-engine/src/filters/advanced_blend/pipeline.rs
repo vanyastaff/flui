@@ -167,7 +167,7 @@ impl AdvancedBlendPipeline {
             immediate_size: 0,
         });
 
-        // `build.rs` resolved the shader's `blend_helpers` import with WESL, so
+        // `build.rs` resolved the shader's `blend_math` import with WESL, so
         // this is plain WGSL; a broken import fails the build, not this call.
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Advanced Blend Shader"),

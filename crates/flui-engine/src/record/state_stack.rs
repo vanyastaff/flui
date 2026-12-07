@@ -88,7 +88,7 @@ pub(crate) struct ResolvedClip {
     /// `[kind, _, hard, _]`: kind is 0 = none, 1 = rrect, 2 = rounded
     /// superellipse; `hard` is 1 for `Clip::HardEdge` and 0 for
     /// `Clip::AntiAlias`. The vertex stages pack the two into one varying —
-    /// see `CLIP_HARD_BIT` in `shaders/common/clip.wgsl`.
+    /// see `CLIP_HARD_BIT` in `shaders/include/clip.wgsl`.
     pub(crate) kind: [u32; 4],
     /// Device-to-clip-local inverse affine `[a, b, c, d, tx, ty]`.
     pub(crate) device_to_local: [f32; 6],

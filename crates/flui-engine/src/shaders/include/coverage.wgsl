@@ -1,8 +1,8 @@
 // Coverage and paint alpha, and the one place that knows they are different.
 //
 // This file is not a standalone shader: it is prepended to every shader whose
-// fragment stage ends in one of `common/fragment_folded.wgsl` or
-// `common/fragment_second_source.wgsl` (see `shaders/mod.rs` and
+// fragment stage ends in one of `include/fragment_folded.wgsl` or
+// `include/fragment_second_source.wgsl` (see `shaders/mod.rs` and
 // `effects_pipeline`), because WGSL has no include directive and module-scope
 // declarations are order-independent.
 //

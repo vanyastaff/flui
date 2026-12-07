@@ -18,7 +18,7 @@ fn finalClipCoverage(attachment_pos: vec2<f32>) -> f32 {
     return coverage;
 }
 
-// Shared clip evaluation over `common/sdf.wgsl` (prepended ahead of this file in `shaders.rs`).
+// Shared clip evaluation over `include/sdf.wgsl` (prepended ahead of this file in `shaders.rs`).
 //
 // Evaluates the attachment-space `final_clip_mask` and per-instance analytic `ClipRRect` /
 // `ClipRSuperellipse` coverage in clip-local space.

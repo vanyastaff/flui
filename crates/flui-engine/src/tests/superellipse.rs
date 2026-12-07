@@ -4,7 +4,7 @@
 //!
 //! Kept under `cfg(test)` as an independent 16-segment parametric oracle (`cos/sin`)
 //! distinct from `flui_painting::paint::Path::from_rsuperellipse`'s Hermite cubics:
-//! `common/sdf.wgsl`'s `sdRoundedSuperellipse` evaluates the `n = 4` implicit form, and
+//! `include/sdf.wgsl`'s `sdRoundedSuperellipse` evaluates the `n = 4` implicit form, and
 //! `the_squircle_sdf_agrees_with_the_cpu_path_across_the_whole_boundary` holds the SDF
 //! against this independent generator pixel by pixel.
 
