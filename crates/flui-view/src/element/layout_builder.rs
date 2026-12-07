@@ -339,7 +339,7 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
     ///
     /// `service_layout_builders` also prunes entries whose element or render
     /// node has vanished, but that is a **safety net for reconcile races**, not
-    /// the cleanup path — relying on it is how the sliver adapter grew its
+    /// the cleanup path, relying on it is how the sliver adapter grew its
     /// stale-entry bug.
     fn on_unmount(
         &mut self,

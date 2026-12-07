@@ -37,7 +37,7 @@ use crate::view::BoxedView;
 /// Implemented for:
 ///
 /// - Tuples of arities `0..=16` whose elements all implement
-///   [`View`](crate::View) — see the crate's `seq::tuple` module. The
+///   [`View`](crate::View), see the crate's `seq::tuple` module. The
 ///   tuple path keeps each position's concrete type to the
 ///   element boundary.
 /// - `Vec<V: View>` (homogeneous dynamic case) — see the crate's

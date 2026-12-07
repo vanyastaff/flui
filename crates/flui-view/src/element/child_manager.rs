@@ -4,7 +4,7 @@
 //!
 //! [`ChildManager`] is the single authority that bridges a [`RenderSliverList`]
 //! (the render half of a lazy list) with its element-tree child source (the
-//! adapter half — `SliverAdapterElement` in `sliver_adapter.rs`).
+//! adapter half, `SliverAdapterElement` in `sliver_adapter.rs`).
 //!
 //! After each layout pass, `PipelineOwner` holds two buffers:
 //! - `pending_child_requests`: `(sliver_render_id, logical_index)` pairs for

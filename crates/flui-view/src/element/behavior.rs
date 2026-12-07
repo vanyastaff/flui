@@ -540,7 +540,7 @@ where
     /// Only the lazy-sliver adapter behaviors answer `true`. The slab reads
     /// it through [`ElementBase::child_sliver_slot`] to seed the inherited
     /// slot that [`RenderBehavior::on_mount`] stamps into the child's
-    /// `SliverMultiBoxAdapterParentData` — the moment the child adopts itself.
+    /// `SliverMultiBoxAdapterParentData`, the moment the child adopts itself.
     ///
     /// [`ElementBase::child_sliver_slot`]: crate::view::ElementBase::child_sliver_slot
     fn hosts_sparse_children(&self) -> bool {

@@ -157,7 +157,7 @@ impl BuildOwner {
 
         // Finalize BEFORE the early-return: `build_scope` does not call
         // `finalize_tree`, so sparse children pushed to `inactive_elements` by
-        // `SliverAdapterBehavior::on_unmount` (F3) — during a reconcile that
+        // `SliverAdapterBehavior::on_unmount` (F3), during a reconcile that
         // removed their host — must be cleaned up here. Without this, those
         // elements and their render nodes are leaked until the next
         // `service_child_requests` call that has pending layout requests.

@@ -207,7 +207,7 @@ pub(super) struct ComposingState {
 /// one editing path. The controller exposes what the rest of the widget
 /// reads: [`Self::composing_range`], [`Self::is_composing`] and the **hidden
 /// caret** case (`cursor: None` on a preedit event, winit's own semantics for
-/// "the IME wants no caret drawn") through [`Self::is_caret_hidden_by_ime`] —
+/// "the IME wants no caret drawn") through [`Self::is_caret_hidden_by_ime`] ,
 /// the owning `EditableTextState` consults it to suppress the painted caret
 /// while composition still paints its own underline (see ADR-0030).
 /// Composition end — a commit, `Disabled`, a non-IME edit, or `Preedit`
@@ -714,7 +714,7 @@ impl TextEditingController {
     /// a left-to-right line, to the right in a right-to-left one.
     ///
     /// No-op when the caret is at the beginning. Also clears
-    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — the user
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active, the user
     /// taking the caret back means the IME no longer owns its position, even
     /// though the composition itself keeps running.
     pub fn move_caret_left(&self) {
@@ -748,7 +748,7 @@ impl TextEditingController {
     /// [`Self::move_caret_left`].
     ///
     /// No-op when the caret is at the end. Also clears
-    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — see
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active, see
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_right(&self) {
         self.app_edit(|guard| {
@@ -774,7 +774,7 @@ impl TextEditingController {
     /// Move the caret to the beginning of the buffer (Home).
     ///
     /// No-op when the caret is already at position 0. Also clears
-    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — see
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active, see
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_home(&self) {
         self.app_edit(|guard| {
@@ -792,7 +792,7 @@ impl TextEditingController {
     /// Move the caret to the end of the buffer (End).
     ///
     /// No-op when the caret is already at the end. Also clears
-    /// [`Self::is_caret_hidden_by_ime`] when a composition is active — see
+    /// [`Self::is_caret_hidden_by_ime`] when a composition is active, see
     /// [`Self::move_caret_left`]'s doc.
     pub fn move_caret_end(&self) {
         self.app_edit(|guard| {

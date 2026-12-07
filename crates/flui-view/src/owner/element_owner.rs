@@ -804,7 +804,7 @@ impl ElementOwner<'_> {
 
     /// Register a `ChildManager` for the given sliver render id.
     ///
-    /// Called from `SliverAdapterBehavior::on_mount` (F8 — NOT from the
+    /// Called from `SliverAdapterBehavior::on_mount` (F8, NOT from the
     /// generic `RenderBehavior::on_mount`).  Idempotent: re-registering the
     /// same `render_id` with a new manager replaces the old entry (last-write
     /// wins; a single sliver has exactly one live manager at a time).

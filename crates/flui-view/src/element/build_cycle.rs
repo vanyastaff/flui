@@ -85,7 +85,7 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
 /// first render descendants of a subtree that arrived by GlobalKey
 /// relocation, which never re-mounts.
 ///
-/// A node that already carries `SliverMultiBoxAdapterParentData` — a
+/// A node that already carries `SliverMultiBoxAdapterParentData`, a
 /// relocated child that was laid out under its previous host — has only its
 /// `index` rewritten: `layout_offset` is the sliver's own state, and replacing
 /// the box would reset it until the next layout recomputed it. A fresh node

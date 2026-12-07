@@ -307,9 +307,9 @@ pub trait NestedScrollConnection {
 
 Сверх перечня W, с причиной и потребителем:
 
-- `Alternative::Companion` (`CompanionSpec`, `CompanionLink`, `CompanionRegistration`, `CompanionGapError`) —
+- `Alternative::Companion` (`CompanionSpec`, `CompanionLink`, `CompanionRegistration`, `CompanionGapError`) ,
   третья одноуказательная альтернатива ADR-0216: виджет, уже рисующий элементы управления (вкладки
-  `flui-material`), регистрирует их на ссылке вместо второго набора кнопок; `CompanionGapError` — отказ
+  `flui-material`), регистрирует их на ссылке вместо второго набора кнопок; `CompanionGapError`, отказ
   `assert_gesture_alternatives`.
 - `SwipeAlternative::PresentedMenu` — меню `SwipeActions`, показанное презентером пакета дизайна, а не
   бестемным `ContextMenuArea`; строка таблицы владения в `flui-testing` его проверяет.

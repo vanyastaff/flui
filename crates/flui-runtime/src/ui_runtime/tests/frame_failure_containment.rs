@@ -6,7 +6,7 @@ use super::*;
 use crate::frame_failure::{FrameFailureCallback, FrameFailureKind, PanicText, SamplingFailure};
 
 /// Failure reports collected through the real registered-handler
-/// route — the same `FrameFailureCallback` an embedder registers via
+/// route, the same `FrameFailureCallback` an embedder registers via
 /// `AppConfig::frame_failure_handler`. Flattened to owned
 /// fields because `FrameFailureReport` itself is delivered by
 /// reference and deliberately not `Clone`.

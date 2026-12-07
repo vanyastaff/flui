@@ -26,7 +26,7 @@ pub struct SliverFixedExtentList {
     item_extent: f64,
     source: Source,
     /// How this sliver's children number themselves for a screen reader.
-    /// `None` leaves the adapter's default — every child a member, at its own
+    /// `None` leaves the adapter's default, every child a member, at its own
     /// logical index.
     semantics: Option<SemanticSetMapping>,
     /// The list's accessible name.
