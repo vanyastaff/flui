@@ -70,7 +70,7 @@ the same bug found by a whole-demo snapshot names a demo.
 | Render object | A real `PipelineOwner` — layout, paint, hit-test, intrinsics | `flui_rendering::testing::{RenderTester, Probe}` | `flui-rendering/testing` |
 | **Frame** | A **whole headless frame** on a virtual clock: build → layout → paint → composite, gestures, animation, async tasks | `flui_testing::host::HeadlessHost` | dev-dependency |
 | Runtime | A `UiRuntime`'s own frame transaction, multi-presentation routing and failure containment, submitting to a scripted sink | `flui_runtime::ui_runtime::UiRuntime::for_test` with `flui_runtime::testing::ScriptedSink` and the window double `flui_platform::testing::MockWindow` (the UI runtime tests live in `crates/flui-runtime/src/ui_runtime/`) | `flui-runtime/testing` |
-| **Widget** | A mounted widget tree with geometry probes and synthetic input, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::widgets::{lay_out, LaidOut}`, `flui_testing::host::HeadlessHost` | dev-dependency |
+| **Widget** | A mounted widget tree read by render-object type, with input aimed through the window's agent, every frame the UI runtime's own `UiRuntime::pump` on a manual clock | `flui_testing::scenario::Tester` (`flui::testing::scenario`); `flui_testing::widgets::{lay_out, LaidOut}` and `flui_testing::host::HeadlessHost` only for a case the tester cannot reach yet ([gaps](gaps.md#accepted-adr-sections-not-built-yet)) | dev-dependency |
 | Seam records | A frame as the record of each seam, the seam two frames part at, and the frame a reassemble computes whole compared with the settled one (ADR-0406) | `flui_testing::frame::{FrameCapture, Seam}` (`write` and `try_read` for a directory), `Tester::recompute`; a stale view or render object to plant: `flui_view::testing::stale`, `flui_rendering::testing::stale` | dev-dependency |
 | Accessibility | The assembled semantics tree, queried by role | `flui_testing::a11y::{A11yTree, A11yQuery}` | dev-dependency |
 | Gesture replay | A scripted gesture replayed with its timing | `flui_testing::replay::PointerScript` | dev-dependency |
@@ -83,14 +83,16 @@ Two structural rules hold across the stack:
   up that kit is `flui-testing`: it sits above the frame runtime and the widget catalog, so
   the widget harness lives there too and drives the product frame
   transaction: `scenario::Tester::mount` mounts its tree in the headless host, whose frames are
-  `UiRuntime::pump` (ADR-0083 §4). ADR-0400 §1 replaces `lay_out`, `LaidOut`, `Harness` and a
-  public `HeadlessHost`, which the rest of this page describes as the code has them today, with
-  `scenario::Tester`; they are not deprecated yet, and the older `tester::Tester` is
-  ([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
+  `UiRuntime::pump` (ADR-0083 §4). A new test is written on `scenario::Tester`. ADR-0400 §1
+  replaces `lay_out`, `LaidOut`, `Harness` and a public `HeadlessHost` with it: they carry no
+  `#[deprecated]` yet, since the tester cannot reach every case they do, and a test stays on
+  them only for such a case, which [gaps](gaps.md#accepted-adr-sections-not-built-yet) lists
+  (`LaidOut`'s render-type finders and `pump_report`, and the older `tester::Tester`, are
+  deprecated).
   A crate below it exposes its own kit behind a
   feature named `testing`, never `test-support` or `test-utils`.
-- **A test's frames are the UI runtime's.** A tree mounts through `Tester::mount` (today
-  `HeadlessHost::attach` or `lay_out`, which wraps it), and its first frame, the mount included, is `UiRuntime::pump`:
+- **A test's frames are the UI runtime's.** A tree mounts through `Tester::mount` (or, for a case
+  the tester cannot reach yet, `HeadlessHost::attach` or `lay_out`, which wraps it), and its first frame, the mount included, is `UiRuntime::pump`:
   the same layout↔build fixpoint and lazy-sliver service pass every later frame runs. Frame
   loops hand-rolled over raw owners drifted once, silently: one
   bootstrapped with a bare `PipelineOwner::run_frame` and captured every `SliverAppBar`
@@ -1140,7 +1142,7 @@ tests/benches/examples via a self dev-dependency; downstream crates opt in with
 | `flui-painting` | [crates/flui-painting/src/testing/mod.rs](../crates/flui-painting/src/testing/mod.rs) | `record`, `command_count`, `bounds` |
 | `flui-foundation` | [crates/flui-foundation/docs/TESTING.md](../crates/flui-foundation/docs/TESTING.md) | `inspect::{Inspect, SnapshotNode}` for structured assertions (no `testing` module) |
 | `flui-testing` | [crates/flui-testing/README.md](../crates/flui-testing/README.md) | `HeadlessHost` (`pump`, `run_script`), `replay::PointerScript`, `a11y::A11yQuery` — a **dev-dependency**, not a `testing` feature |
-| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `widgets::{lay_out, LaidOut, settle_lazy}`, `widgets::harness::{mount, mount_with_ime}` — the canonical widget harness on the UI runtime, shared verbatim by `flui-widgets` / `flui-material` / `flui-cupertino` |
+| `flui-testing` (widgets) | [crates/flui-testing/ARCHITECTURE.md](../crates/flui-testing/ARCHITECTURE.md) | `scenario::Tester` for a new widget test; `widgets::{lay_out, LaidOut, settle_lazy}` and `widgets::harness::{mount, mount_with_ime}`, shared by `flui-widgets` / `flui-material` / `flui-cupertino`, for the cases the tester cannot reach yet |
 
 | Crate | What it gives you |
 |-------|-------------------|
@@ -1162,8 +1164,9 @@ not Dart camelCase). Prefer a typed `Value` or `#[derive(Inspect)]` over
 Structured assertions should read the typed snapshot, `Probe::render_snapshot()`
 or `Probe::node_snapshot(id)`, by type: `node.get::<f64>("width")`,
 `node.fact_as::<Size>("size")`, `tree.find_by_kind("RenderFlex")`, instead of
-substring-matching `Probe::dump()`. In a widget test, `LaidOut::render_node(id)`
-is the one-node snapshot.
+substring-matching `Probe::dump()`. In a widget test, `Tester::frame` reads a render
+object by its type (`Frame::only`, `read`, `geometry`); the tester has no read of a node's
+inspected fields yet, so a test that needs one uses `LaidOut::render_node(id)`.
 A `Probe::dump()` is what a failing assertion should print to show *why*.
 
 ```bash
@@ -1237,11 +1240,16 @@ production-faithful animation tests. Assert per frame via `Probe` (`offset`,
 
 ## Headless frames and widget trees
 
-`flui_testing::host::HeadlessHost` is the frame tier: a non-singleton, sleep-free
-host whose `pump(dt)` advances a virtual `ManualClock` and runs
-`UiRuntime::pump`, the same frame transaction a platform runner drives.
-`attach` mounts the root under the UI runtime's own root scopes, as `run_app`
-does, and the first pump builds, lays out and paints it.
+A widget test mounts its tree on `flui_testing::scenario::Tester`
+([Application tests through the facade](#application-tests-through-the-facade)): `Tester::mount`
+attaches it to a headless host under the UI runtime's own root scopes, as `run_app` does, every
+frame, the mount included, is `UiRuntime::pump` on a virtual `ManualClock`, and `Tester::frame`
+reads render objects by their type.
+
+`flui_testing::host::HeadlessHost` is the frame tier under it: a non-singleton, sleep-free host
+whose `pump(dt)` runs the same frame transaction a platform runner drives. A test reaches it
+directly only for a host case the tester cannot reach yet, since ADR-0400 makes it private
+([gaps](gaps.md#accepted-adr-sections-not-built-yet)).
 
 ```rust,ignore
 let mut host = HeadlessHost::new(HeadlessWindow::new(800, 600));
@@ -1249,15 +1257,12 @@ host.attach(&root)?;
 let _ = host.pump(Duration::from_millis(16));
 ```
 
-`flui_testing::widgets::lay_out` is the widget tier: it mounts the tree in a
-`HeadlessHost`, under the UI runtime's own root scopes, and adds geometry probes;
-every frame, the mount included, is `UiRuntime::pump`. It is one harness, shared verbatim by
-`flui-widgets`, `flui-material`, and `flui-cupertino` — the per-crate
-`tests/common/mod.rs` files are thin re-export shims, so mount ordering,
-pointer-contact identity, and virtual-clock policy cannot drift apart between
-crates again.
-
-Two behaviours worth knowing before you write an assertion:
+`flui_testing::widgets::lay_out` and its `LaidOut` are the widget harness the tester replaces
+(ADR-0400 §1): it mounts the tree in a `HeadlessHost` and adds geometry probes, shared by
+`flui-widgets` (through its `tests/common/mod.rs` re-export), `flui-material` and
+`flui-cupertino`. A new test does not use it; an existing one stays on it only for a read or a verb
+the tester lacks, which the gaps entry lists. Two behaviours of the harness to know before
+writing an assertion on it:
 
 - **Lazy children build after paint**, not during layout, so a
   triggering change (initial mount, a root swap, a scroll) needs two ticks to
@@ -1272,7 +1277,8 @@ Two behaviours worth knowing before you write an assertion:
 would notice: something that pops in or out, jumps, snaps its opacity, flickers, overshoots,
 never settles, or keeps the window asking for frames after it ends
 ([ADR-0321](adr/ADR-0321-a-motion-gate-reads-what-the-window-shows-each-frame.md)). Drive the
-change through a `MotionRun` over a `LaidOut`, then gate the recording:
+change through a `MotionRun` over a `LaidOut` (the tester records no motion yet, so a motion test
+is one of the cases that stays on the harness), then gate the recording:
 
 ```rust,ignore
 let mut run = MotionRun::new(&mut laid);
