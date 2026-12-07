@@ -2,19 +2,17 @@
 //! `RenderSliverClipRRect`, which clip their sliver child to a shape over the maximum paint
 //! rectangle, moved to the end of a preceding pinned sliver's overlap.
 //!
-//! Every row runs in the four axis directions of a viewport `MAIN` long and `CROSS` across. A
-//! position along the main axis is measured from the viewport's leading edge, and [`physical`]
-//! turns a main and a cross range into the rectangle in the root's coordinates. The clip a row
-//! expects is checked where each reader sees it: the clip layer paint pushes, the clip the
-//! object reports to the semantics and input-region walks, the input region and the semantics
-//! rectangle of the clipped content, and hits.
+//! Every row runs in the four axis directions of the viewport of `harness/sliver_testing.rs`,
+//! [`MAIN`] long and [`CROSS`] across. A position along the main axis is measured from the
+//! viewport's leading edge, and [`physical`] turns a main and a cross range into the rectangle in
+//! the root's coordinates. The clip a row expects is checked where each reader sees it: the clip
+//! layer paint pushes, the clip the object reports to the semantics and input-region walks, the
+//! input region and the semantics rectangle of the clipped content, and hits.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use flui_foundation::geometry::{Axis, Matrix4, Point, RRect, Radius, Rect, Size};
-use flui_foundation::inspect::{Fields, Inspect};
-use flui_foundation::{Leaf, Single};
 use flui_layer::Layer;
 use flui_objects::{
     ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
@@ -25,97 +23,25 @@ use flui_objects::{
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
 use flui_painting::styling::BorderRadius;
-use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};
-use flui_rendering::context::{
-    BoxLayoutContext, PaintContext, SliverHitTestContext, SliverLayoutContext,
-};
+use flui_rendering::RenderUpdateImpact;
+use flui_rendering::constraints::{AxisDirection, SliverGeometry};
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
-use flui_rendering::parent_data::{BoxParentData, SliverPhysicalParentData};
-use flui_rendering::testing::{
-    FrameRun, Probe, RenderTester, TreeNode, box_node, inspect, seam, sliver_node,
-};
-use flui_rendering::traits::{RenderBox, RenderSliver};
+use flui_rendering::testing::{FrameRun, Probe, TreeNode, box_node, inspect, seam, sliver_node};
+use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::ScrollPosition;
-use flui_rendering::{RenderError, RenderResult, RenderUpdateImpact};
 
 use super::labelled;
+use super::sliver_testing::{
+    AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_AT,
+    SERVED_EXTENT, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
+    flipped_child_runs, frame, hits, layout_line, physical, served_from_another_offset, sized,
+    viewport,
+};
 
-const AXES: [AxisDirection; 4] = [
-    AxisDirection::TopToBottom,
-    AxisDirection::BottomToTop,
-    AxisDirection::LeftToRight,
-    AxisDirection::RightToLeft,
-];
-
-/// The viewport's extent along its axis, and across it.
-const MAIN: f64 = 100.0;
-const CROSS: f64 = 80.0;
 /// The extent of the pinned header before the clip.
 const HEADER: f64 = 30.0;
 /// The region the clipped content reports.
 const EXCLUSION: InputRegionKind = InputRegionKind::SystemGestureExclusion;
-
-/// A size of `main` along `axis` and `cross` across it.
-fn sized(axis: AxisDirection, main: f64, cross: f64) -> Size {
-    if axis.axis() == Axis::Vertical {
-        Size::new(cross, main)
-    } else {
-        Size::new(main, cross)
-    }
-}
-
-/// The root point `main` from the viewport's leading edge along `axis` and `cross` across it.
-fn at(axis: AxisDirection, main: f64, cross: f64) -> Point {
-    match axis {
-        AxisDirection::TopToBottom => Point::new(cross, main),
-        AxisDirection::BottomToTop => Point::new(cross, MAIN - main),
-        AxisDirection::LeftToRight => Point::new(main, cross),
-        AxisDirection::RightToLeft => Point::new(MAIN - main, cross),
-    }
-}
-
-/// The root rectangle that spans `main` from the viewport's leading edge along `axis` and
-/// `cross` across it.
-fn physical(axis: AxisDirection, main: (f64, f64), cross: (f64, f64)) -> Rect {
-    let (near, far) = main;
-    let (left, right) = cross;
-    match axis {
-        AxisDirection::TopToBottom => Rect::from_ltrb(left, near, right, far),
-        AxisDirection::BottomToTop => Rect::from_ltrb(left, MAIN - far, right, MAIN - near),
-        AxisDirection::LeftToRight => Rect::from_ltrb(near, left, far, right),
-        AxisDirection::RightToLeft => Rect::from_ltrb(MAIN - far, left, MAIN - near, right),
-    }
-}
-
-/// A viewport along `axis` scrolled to `pixels`, around `slivers`.
-fn viewport(
-    axis: AxisDirection,
-    pixels: f64,
-    slivers: impl IntoIterator<Item = TreeNode>,
-) -> TreeNode {
-    let cross = if axis.axis() == Axis::Vertical {
-        AxisDirection::LeftToRight
-    } else {
-        AxisDirection::TopToBottom
-    };
-    slivers.into_iter().fold(
-        box_node(RenderViewport::with_offset(
-            axis,
-            cross,
-            ScrollPosition::fixed(pixels),
-        ))
-        .label("viewport"),
-        TreeNode::child,
-    )
-}
-
-/// Mounts `root` in a viewport-sized window along `axis` and runs a frame with semantics on.
-fn frame(axis: AxisDirection, root: TreeNode) -> FrameRun {
-    RenderTester::mount(root)
-        .with_size(sized(axis, MAIN, CROSS))
-        .with_semantics_enabled()
-        .run_frame()
-}
 
 /// A pinned header [`HEADER`] long whose child takes no hit, so a hit under it reaches the
 /// slivers it overlaps.
@@ -147,13 +73,6 @@ fn content(axis: AxisDirection, main: f64, cross: f64) -> TreeNode {
 /// A sliver adapting [`content`] `main` long across the whole viewport.
 fn adapted(axis: AxisDirection, main: f64) -> TreeNode {
     sliver_node(RenderSliverToBoxAdapter::new()).child(content(axis, main, CROSS))
-}
-
-/// A sliver of a plain box `main` long, after the clip, so the viewport can scroll past it.
-fn filler(axis: AxisDirection, main: f64) -> TreeNode {
-    let size = sized(axis, main, CROSS);
-    sliver_node(RenderSliverToBoxAdapter::new())
-        .child(box_node(RenderColoredBox::red(size.width, size.height)))
 }
 
 /// A rectangular clip labelled `clip` under `behavior`.
@@ -222,12 +141,6 @@ fn layer_clip_behaviors(run: &FrameRun) -> Vec<Clip> {
             })
             .collect::<Vec<Clip>>()
     })
-}
-
-/// Whether the point hits the node labelled `label`.
-fn hits(run: &FrameRun, label: &str, point: Point) -> bool {
-    run.try_id(label)
-        .is_some_and(|id| run.hit(point.x, point.y).contains(&id))
 }
 
 fn map_rect(transform: &Matrix4, rect: Rect) -> Rect {
@@ -687,47 +600,40 @@ pub(super) fn harness_sliver_clip_rrect_preserves_its_shape_under_an_overlap() {
     }
 }
 
-/// How a [`FailingBox`] lays out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Failure {
-    /// It takes its size.
-    None,
-    /// It returns an error the walk hands back as the pass's error.
-    Recoverable,
-    /// It returns an error the walk turns into a stand-in.
-    Unrecoverable,
-    /// It panics, which the walk contains and turns into a stand-in.
-    Panic,
-}
-
-/// A box of `size` that fails its layout as `failure` says.
-#[derive(Debug)]
-pub(super) struct FailingBox {
-    pub(super) size: Size,
-    pub(super) failure: Rc<Cell<Failure>>,
-}
-
-impl Inspect for FailingBox {
-    fn kind(&self) -> &'static str {
-        "FailingBox"
-    }
-
-    fn inspect(&self, _out: &mut Fields<'_>) {}
-}
-
-impl RenderBox for FailingBox {
-    type Arity = Leaf;
-    type ParentData = BoxParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut BoxLayoutContext<'_, Leaf, BoxParentData>,
-    ) -> RenderResult<Size> {
-        match self.failure.get() {
-            Failure::None => Ok(ctx.constraints().constrain(self.size)),
-            Failure::Recoverable => Err(RenderError::TextContextBusy),
-            Failure::Unrecoverable => Err(RenderError::TextContextUnavailable),
-            Failure::Panic => panic!("FailingBox: a layout that panics"),
+/// A sliver clip around a child whose pass a stand-in reached, and whose geometry equals the
+/// one of an earlier pass, clips where the child lays out in that pass: at the cross extent it
+/// is widened to, at the scroll offset the viewport is scrolled to and in the direction it is
+/// flipped to, in the clip it reports to the walks. The clip keeps its whole rectangle
+/// (`ClipOverlapBehavior::None`), so the shape is the maximum paint rectangle.
+pub(super) fn harness_sliver_clip_follows_the_constraints_over_a_degraded_child() {
+    for axis in AXES {
+        for degraded in Degraded::ALL {
+            let (run, expected) = degraded_child_run(
+                axis,
+                |child| rect_clip(ClipOverlapBehavior::None).child(child),
+                "clip",
+                degraded,
+            );
+            // The clip reported to the walks, in the root's coordinates: the limit a widened
+            // case puts between the viewport and the clip offsets it too.
+            let reported = reported::<Rect>(&run).map(|rect| {
+                run.try_id("limit")
+                    .map_or(rect, |limit| rect.translate_offset(run.offset(limit)))
+            });
+            assert_eq!(reported, Some(expected), "{axis:?} {degraded:?}: the clip");
+        }
+        for flip in [Flip::Axis, Flip::Growth] {
+            let (run, control) = flipped_child_runs(
+                axis,
+                |child| rect_clip(ClipOverlapBehavior::None).child(child),
+                "clip",
+                flip,
+            );
+            assert_eq!(
+                layout_line(&run, "RenderSliverClipRect"),
+                layout_line(&control, "RenderSliverClipRect"),
+                "{axis:?} {flip:?}: the clip of the flipped child"
+            );
         }
     }
 }
@@ -736,11 +642,12 @@ impl RenderBox for FailingBox {
 /// its bounding rectangle, where a rectangle takes it) in either growth direction, on the line
 /// an empty clip leaves and past the end of a clip, whose edges are inclusive. A layout that
 /// fails leaves nothing hit or published; a child replaced by a stand-in is shown as the
-/// pipeline serves it. At `Clip::None` the corner takes the hit, the child is painted and nothing
-/// is reported to the walks. The content's input region and semantics are bounded by the clip's
-/// rectangle. The rectangle clips hard by default and the rounded one with anti-aliasing, and
-/// the clip layer carries the behaviour; a change of behaviour repaints, and one that crosses
-/// `Clip::None` republishes semantics.
+/// pipeline serves it, clipped where it paints when it is served at another scroll offset than
+/// the one it last laid out at. At `Clip::None` the corner takes the hit, the child is painted
+/// and nothing is reported to the walks. The content's input region and semantics are bounded
+/// by the clip's rectangle. The rectangle clips hard by default and the rounded one with
+/// anti-aliasing, and the clip layer carries the behaviour; a change of behaviour repaints, and
+/// one that crosses `Clip::None` republishes semantics.
 pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
     const CONTENT: f64 = 60.0;
     assert_eq!(RenderSliverClipRect::new().clip_behavior(), Clip::HardEdge);
@@ -1051,119 +958,28 @@ pub(super) fn harness_sliver_clip_rejects_a_hit_outside_the_clip() {
                 "{case}: published as served"
             );
         }
-    }
-}
 
-/// A leaf sliver of endless content: its scroll extent and its maximum paint extent are
-/// infinite, and it paints and caches what the viewport leaves it. It keeps the constraints it
-/// was last laid out under.
-#[derive(Debug)]
-struct EndlessSliver {
-    constraints: Rc<RefCell<Option<SliverConstraints>>>,
-}
-
-impl Inspect for EndlessSliver {
-    fn kind(&self) -> &'static str {
-        "EndlessSliver"
-    }
-
-    fn inspect(&self, _out: &mut Fields<'_>) {}
-}
-
-impl RenderSliver for EndlessSliver {
-    type Arity = Leaf;
-    type ParentData = SliverPhysicalParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut SliverLayoutContext<'_, Leaf, SliverPhysicalParentData>,
-    ) -> RenderResult<SliverGeometry> {
-        let constraints = *ctx.constraints();
-        *self.constraints.borrow_mut() = Some(constraints);
-        Ok(
-            SliverGeometry::new(f64::INFINITY, constraints.remaining_paint_extent, 0.0)
-                .with_max_paint_extent(f64::INFINITY)
-                .with_cache_extent(constraints.remaining_cache_extent),
-        )
-    }
-
-    fn hit_test_self(&self, _main: f64, _cross: f64) -> bool {
-        true
-    }
-}
-
-/// A leaf sliver that reports `geometry` whatever its constraints and takes a hit wherever the
-/// viewport delivers one: geometry the commit accepts that no sliver of this crate reports.
-#[derive(Debug)]
-struct FixedGeometrySliver {
-    geometry: SliverGeometry,
-}
-
-impl Inspect for FixedGeometrySliver {
-    fn kind(&self) -> &'static str {
-        "FixedGeometrySliver"
-    }
-
-    fn inspect(&self, _out: &mut Fields<'_>) {}
-}
-
-impl RenderSliver for FixedGeometrySliver {
-    type Arity = Leaf;
-    type ParentData = SliverPhysicalParentData;
-
-    fn perform_layout(
-        &mut self,
-        _ctx: &mut SliverLayoutContext<'_, Leaf, SliverPhysicalParentData>,
-    ) -> RenderResult<SliverGeometry> {
-        Ok(self.geometry)
-    }
-
-    fn hit_test_self(&self, _main: f64, _cross: f64) -> bool {
-        true
-    }
-}
-
-/// A sliver labelled `fixed` that reports `geometry`.
-fn fixed(geometry: SliverGeometry) -> TreeNode {
-    sliver_node(FixedGeometrySliver { geometry }).label("fixed")
-}
-
-/// A sliver that lays its child out under its own constraints with an infinite cross-axis
-/// extent and hands the child's geometry on: a parent the commit accepts (the constraints ask
-/// only for a cross extent of at least zero) that no sliver of this crate is.
-#[derive(Debug)]
-struct UnboundedCrossAxisSliver;
-
-impl Inspect for UnboundedCrossAxisSliver {
-    fn kind(&self) -> &'static str {
-        "UnboundedCrossAxisSliver"
-    }
-
-    fn inspect(&self, _out: &mut Fields<'_>) {}
-}
-
-impl RenderSliver for UnboundedCrossAxisSliver {
-    type Arity = Single;
-    type ParentData = SliverPhysicalParentData;
-
-    fn perform_layout(
-        &mut self,
-        ctx: &mut SliverLayoutContext<'_, Single, SliverPhysicalParentData>,
-    ) -> RenderResult<SliverGeometry> {
-        let mut constraints = *ctx.constraints();
-        constraints.cross_axis_extent = f64::INFINITY;
-        ctx.layout_child(0, constraints)
-    }
-
-    fn paint(&self, ctx: &mut PaintContext<'_, Single>) {
-        ctx.paint_child();
-    }
-
-    fn hit_test(
-        &self,
-        ctx: &mut SliverHitTestContext<'_, Single, SliverPhysicalParentData>,
-    ) -> bool {
-        ctx.hit_test_child_at_layout_offset(0)
+        // A child that last laid out at one scroll offset and is served at another keeps the
+        // content where that layout placed it, from -30, while the clip is built over the serving
+        // pass's constraints, from -120 to 80: a point 50 along is in both and hits the child, and
+        // one 90 along is content the clip cuts (`docs/gaps.md`, "A sliver clip or decoration
+        // over a served sliver child is placed by the serving pass").
+        for failure in [Failure::Unrecoverable, Failure::Panic] {
+            let case = format!("{axis:?} {failure:?} served from another offset");
+            let inside = at(axis, 50.0, CROSS / 2.0);
+            let cut = at(axis, SERVED_EXTENT - SERVED_AT + 10.0, CROSS / 2.0);
+            let run = served_from_another_offset::<RenderSliverClipRect>(
+                axis,
+                |failing| sliver_node(RenderSliverClipRect::new()).child(failing),
+                failure,
+                |run| assert!(!hits(run, "failing", inside), "{case}: not hit as it fails"),
+            );
+            assert!(hits(&run, "failing", inside), "{case}: hit inside the clip");
+            assert!(
+                !hits(&run, "failing", cut),
+                "{case}: the clip of the serving pass cuts the content past its end"
+            );
+        }
     }
 }
 

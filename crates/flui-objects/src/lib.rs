@@ -40,6 +40,7 @@
 #![deny(missing_docs)]
 
 mod animation_sample;
+mod decoration_position;
 mod dynamic_type;
 mod image;
 mod interaction;
@@ -72,17 +73,20 @@ pub use layout::{
     SliverBuildInput, SliverConstraintsCell, SliverLayoutDimensions, ToolbarItemsSplit, WrapSplit,
 };
 
+// --- flat re-exports (shared by proxy and sliver) ---
+pub use decoration_position::DecorationPosition;
+
 // --- flat re-exports (proxy) ---
 pub use proxy::{
-    ClipGeometry, ClipSourceToken, DecorationPosition, ERROR_BOX_FALLBACK_EXTENT, Oval,
-    PathClipConfiguration, RenderAnimatedDecoratedBox, RenderAnimatedOpacity,
-    RenderAnimatedTransform, RenderAnnotatedRegion, RenderBackdropFilter, RenderClip,
-    RenderClipOval, RenderClipPath, RenderClipRRect, RenderClipRSuperellipse, RenderClipRect,
-    RenderColoredBox, RenderCustomPaint, RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer,
-    RenderIgnoreBaseline, RenderLeaderLayer, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel,
-    RenderPhysicalShape, RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask,
-    RenderShimmerMask, RenderSkeleton, RenderSliverSubtreeAnchor, RenderSubtreeAnchor,
-    RenderVisibility, RoundedClipGeometry, SubtreeAnchor, TransformMotion,
+    ClipGeometry, ClipSourceToken, ERROR_BOX_FALLBACK_EXTENT, Oval, PathClipConfiguration,
+    RenderAnimatedDecoratedBox, RenderAnimatedOpacity, RenderAnimatedTransform,
+    RenderAnnotatedRegion, RenderBackdropFilter, RenderClip, RenderClipOval, RenderClipPath,
+    RenderClipRRect, RenderClipRSuperellipse, RenderClipRect, RenderColoredBox, RenderCustomPaint,
+    RenderDecoratedBox, RenderErrorBox, RenderFollowerLayer, RenderIgnoreBaseline,
+    RenderLeaderLayer, RenderOpacity, RenderPaintAnchor, RenderPhysicalModel, RenderPhysicalShape,
+    RenderRepaintBoundary, RenderSemanticsAnnotations, RenderShaderMask, RenderShimmerMask,
+    RenderSkeleton, RenderSliverSubtreeAnchor, RenderSubtreeAnchor, RenderVisibility,
+    RoundedClipGeometry, SubtreeAnchor, TransformMotion,
 };
 pub use proxy::{
     GatedCustomAction, RenderExcludeSemantics, RenderIndexedSemantics, RenderMergeSemantics,
@@ -115,8 +119,8 @@ pub use sliver::{
     CarouselLayoutError, CarouselLayoutKind, MAX_ITEM_EXTENT, RenderSliverCarousel,
 };
 pub use sliver::{
-    ClipOverlapBehavior, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
-    SliverClipGeometry,
+    ClipOverlapBehavior, RenderDecoratedSliver, RenderSliverClip, RenderSliverClipRRect,
+    RenderSliverClipRect, SliverClipGeometry,
 };
 pub use sliver::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderSliverVariedExtentList,

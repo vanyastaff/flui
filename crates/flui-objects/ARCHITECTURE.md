@@ -1094,7 +1094,9 @@ names all three, and the clip runs the shared row under a pinned header
 (`harness_sliver_clip_hits_and_publishes_a_child_only_where_it_paints`). A layout that returns
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
-once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)).
+once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
+over the serving pass's constraints, so after a scroll the shape and the content the served child
+paints part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)).
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
@@ -1104,6 +1106,30 @@ does not snap: two clipped slivers meeting inside a device row leave a seam unti
 snaps edges ([gaps](../../docs/gaps.md#adjacent-slivers-at-a-fractional-scroll-offset-leave-a-seam)).
 The rows of `harness/sliver_clip.rs` and the pass-through rows of `harness/sliver_pass_through.rs`
 pin it.
+
+### A decorated sliver covers its maximum paint rectangle
+
+`RenderDecoratedSliver` passes layout through to its child and keeps one value from the pass:
+the rectangle its `BoxDecoration` covers, the sliver's maximum paint rectangle
+(`sliver/max_paint_rect.rs`), emptied when a layout starts and written once the child's geometry
+is in hand. The rectangle starts at minus the scroll offset and runs the maximum paint extent, so
+rounded corners, a border and a gradient's ends lie at the sliver's real start and end in every
+axis direction, not at the visible slice (flutter/flutter#107498), and a child that pins part of
+itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
+that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
+zero geometry in the pass that fails, which is not painted, and the geometry it last committed
+once poisoned, which the rectangle covers over the serving pass's constraints, so after a scroll
+the decoration and the content part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)). A rectangle
+that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
+painted without the decoration. The geometry is the child's, so a child that is not visible
+paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the
+child's: unlike `RenderDecoratedBox`, the decoration takes no hit of its own, as in Flutter. A
+shadow is cut by the viewport's clip while the content overflows, and the object adds no clip.
+`BoxDecoration::paint` keeps no state, so Flutter's `BoxPainter`, disposed when the decoration
+changes, and its `ImageConfiguration` have no counterpart, and the background is anti-aliased
+(`RenderDecoratedBox`'s switch exists for `ColoredBox`, which has no sliver form).
+`DecorationPosition` is a module of its own (`decoration_position.rs`), since `proxy` imports
+`sliver`. The rows of `harness/sliver_decorated.rs` and the pass-through rows pin it.
 
 ### Editable text scrolls its content within the allocated viewport
 

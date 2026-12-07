@@ -28,7 +28,7 @@ use flui_rendering::testing::{
 };
 use flui_rendering::view::{CacheExtentStyle, ScrollPosition};
 
-use super::sliver_clip::{FailingBox, Failure};
+use super::sliver_testing::{FailingBox, Failure};
 
 /// What an [`Extents`] answers for an index under some dimensions.
 type Answer = Rc<dyn Fn(usize, &ItemExtentDimensions) -> f64>;
