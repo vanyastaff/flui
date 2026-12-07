@@ -46,6 +46,7 @@ use crate::ui_runtime::text_preparation::TextPreparation;
 mod accessibility;
 mod assembly;
 mod close;
+mod embedded_surfaces;
 mod frame_demand;
 mod frame_failure;
 mod input;
@@ -495,6 +496,12 @@ pub struct PresentationState {
     /// presentation must not keep it alive past the window.
     accessibility: Option<Weak<dyn PlatformAccessibility>>,
     gestures: GestureBinding,
+    /// The root of the subtree each embedded surface of this window shows; a
+    /// surface's positions are that root's local coordinates (ADR-0207 §5).
+    /// Owner thread only.
+    embedded_roots: RefCell<
+        rustc_hash::FxHashMap<flui_interaction::ids::EmbeddedSurfaceId, flui_foundation::RenderId>,
+    >,
     /// The frame queue, outcome mailbox and observer of this presentation's
     /// haptics (ADR-0210), on the gesture clock.
     haptics: flui_interaction::haptics::HapticsHost,

@@ -260,7 +260,9 @@ Local design choices and why. Each entry names the conflict, the choice, and the
   state for retry, and every committed callback batch runs before the first
   failure resumes. Replaced and departed captures retire outside the tracker
   borrow (ADR-0281). Annotations are kept per surface, since two
-  surfaces' trees may reuse a render id. A source that leaves (its own
+  surfaces' trees may reuse a render id. The refresh after a frame
+  (`update_all_devices`) probes every surface's sources inside the window,
+  each through the hit test of its own surface. A source that leaves (its own
   `Leave`, its device removed) exits what it hovered and is forgotten; a
   window leave keeps sources for their return. Either way the regions no
   source still hovers are released after the exits run.

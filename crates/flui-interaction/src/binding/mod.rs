@@ -489,7 +489,10 @@ impl GestureBinding {
     /// Input the embedder routes through
     /// [`dispatch_pointer_on`](Self::dispatch_pointer_on) with this
     /// surface keeps its own hover, move coalescing and wheel and pan-zoom
-    /// latches, apart from the window's.
+    /// latches, apart from the window's. The hit tests it is given answer in
+    /// that surface's coordinates; an embedder of a UI runtime mints through
+    /// `UiRuntime::embed_surface`, which also binds the render subtree the
+    /// surface shows.
     ///
     /// # Errors
     ///

@@ -330,8 +330,9 @@ impl UiRuntime {
 
     /// [`handle_input_addressed`](Self::handle_input_addressed) for input a
     /// surface of `presentation_id`'s window reported: the window itself, or
-    /// a surface embedded in it that the presentation's gesture binding
-    /// minted. Pointer input on an embedded surface keeps that surface's own
+    /// a surface [`embed_surface`](Self::embed_surface) embedded in it, whose
+    /// positions are local to the subtree it shows and which hit-tests only
+    /// that subtree. Pointer input on an embedded surface keeps that surface's own
     /// contacts, hover, coalescing and latches (ADR-0207 §5) and is held,
     /// like the window's, until the tree it hit-tests is committed. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
@@ -747,10 +748,11 @@ impl UiRuntime {
         }
     }
 
-    /// The hit-test path under `position` in `presentation`'s tree for a drag's pointer of
-    /// `kind`, innermost first; a render object's panic in the test is recorded into `hit_panic`.
-    /// A busy tree answers nothing rather than "over nothing", which would make every receiver
-    /// leave.
+    /// The hit-test path under `position` in the tree of `presentation`'s window for a drag's
+    /// pointer of `kind`, innermost first; a render object's panic in the test is recorded into
+    /// `hit_panic`. An OS drag belongs to the window whatever surface reported it
+    /// ([`Self::input_target`]), so its positions are the window's. A busy tree answers nothing
+    /// rather than "over nothing", which would make every receiver leave.
     fn drag_hit_test(
         presentation: &PresentationState,
         position: flui_foundation::geometry::Offset<f64>,
@@ -758,10 +760,7 @@ impl UiRuntime {
         hit_panic: &mut FirstPanic,
     ) -> Option<Vec<flui_interaction::pointer::HitTestEntry>> {
         let mut result = flui_interaction::pointer::HitTestResult::new();
-        match presentation
-            .renderer()
-            .hit_test(&mut result, position, kind)
-        {
+        match presentation.hit_test_surface(InputSurface::Window, &mut result, position, kind) {
             ViewHitTest::Answered { panic } => {
                 if let Some(payload) = panic {
                     hit_panic.record(payload);
@@ -882,7 +881,9 @@ impl UiRuntime {
                         let mut result = flui_interaction::pointer::HitTestResult::new();
                         let offset =
                             flui_foundation::geometry::Offset::new(position.dx, position.dy);
-                        match presentation.renderer().hit_test(&mut result, offset, kind) {
+                        // An embedded surface's positions are local to the subtree it
+                        // shows, so the surface names the tree walked.
+                        match presentation.hit_test_surface(surface, &mut result, offset, kind) {
                             ViewHitTest::Answered { panic } => hit_panic = panic,
                             ViewHitTest::TreeBusy => {
                                 tracing::debug!("pointer hit test found the render tree busy");

@@ -223,21 +223,38 @@ impl HeadlessHost {
         header
     }
 
-    /// Embed a surface in the primary window, as an embedder does through
-    /// its presentation's gesture binding: input [`dispatch_on`](Self::dispatch_on)
-    /// that surface keeps its own contacts, hover and latches (ADR-0207 §5).
+    /// Embed a surface in the primary window that shows the subtree under
+    /// `root`, as an embedder does through
+    /// [`UiRuntime::embed_surface`](flui_runtime::ui_runtime::UiRuntime::embed_surface):
+    /// input [`dispatch_on`](Self::dispatch_on) that surface is in `root`'s
+    /// local coordinates, hit-tests that subtree, and keeps its own contacts,
+    /// hover and latches (ADR-0207 §5). [`render_root`](Self::render_root)
+    /// names the window's whole tree.
     ///
     /// # Errors
     ///
-    /// [`SurfaceIdsExhausted`](flui_interaction::ids::SurfaceIdsExhausted) once the
-    /// binding minted every identity.
+    /// [`EmbedSurfaceError::SurfaceIdsExhausted`](flui_runtime::ui_runtime::EmbedSurfaceError::SurfaceIdsExhausted)
+    /// once the primary presentation's binding minted every identity.
     pub fn embed_surface(
         &mut self,
-    ) -> Result<flui_interaction::ids::InputSurface, flui_interaction::ids::SurfaceIdsExhausted>
+        root: flui_foundation::RenderId,
+    ) -> Result<flui_interaction::ids::InputSurface, flui_runtime::ui_runtime::EmbedSurfaceError>
     {
-        let surface = self.ui_runtime().gestures().embed_surface()?;
+        let runtime = self.ui_runtime();
+        let surface = runtime.embed_surface(runtime.presentation_id(), root)?;
         self.embedded.push(surface);
         Ok(surface)
+    }
+
+    /// The root of the primary window's render tree, once a view is attached:
+    /// a surface [embedded](Self::embed_surface) at it shows the whole window,
+    /// in the window's coordinates.
+    #[must_use]
+    pub fn render_root(&self) -> Option<flui_foundation::RenderId> {
+        self.ui_runtime()
+            .widgets()
+            .pipeline_owner()?
+            .with(flui_rendering::pipeline::PipelineOwner::root_id)
     }
 
     /// [`dispatch`](Self::dispatch) `input` as `surface` of the primary window

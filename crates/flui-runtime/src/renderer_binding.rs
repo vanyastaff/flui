@@ -301,6 +301,27 @@ impl RenderingBinding {
         position: Offset,
         kind: flui_interaction::events::PointerKind,
     ) -> ViewHitTest {
+        self.contained_walk(|owner| owner.hit_test(position, kind, result))
+    }
+
+    /// [`hit_test`](Self::hit_test) of the subtree under `root`, at
+    /// `position` in `root`'s own local coordinates
+    /// ([`PipelineOwner::hit_test_from`]): the tree an embedded surface shows
+    /// (ADR-0207 §5). A `root` no longer in the tree answers with an empty
+    /// path.
+    pub fn hit_test_from(
+        &self,
+        result: &mut HitTestResult,
+        root: flui_foundation::RenderId,
+        position: Offset,
+        kind: flui_interaction::events::PointerKind,
+    ) -> ViewHitTest {
+        self.contained_walk(|owner| owner.hit_test_from(root, position, kind, result))
+    }
+
+    /// Runs `walk` over the laid-out tree, holding a render object's panic as
+    /// the answer's payload.
+    fn contained_walk(&self, walk: impl FnOnce(&PipelineOwner) -> bool) -> ViewHitTest {
         // Hits route through the REAL render tree (the pipeline
         // owner's), not the per-view registry — the registry views
         // are bare metric holders with no children, so testing them
@@ -323,8 +344,7 @@ impl RenderingBinding {
             reason = "ADR-0287: a render object's panic is held until the hit path is delivered"
         )]
         let walk = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.root_pipeline_owner
-                .try_with_layout(|owner| owner.hit_test(position, kind, result))
+            self.root_pipeline_owner.try_with_layout(walk)
         }));
         match walk {
             Ok(Some(_hit)) => ViewHitTest::Answered { panic: None },
