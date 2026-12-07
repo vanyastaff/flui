@@ -177,7 +177,7 @@ impl PipelineOwner {
     /// walks hold raw borrows into the slab.
     pub fn remove_render_object(&mut self, id: RenderId) -> usize {
         debug_assert!(
-            !self.scheduler.debug_doing_layout() && !self.scheduler.debug_doing_paint(),
+            !self.scheduler.is_laying_out() && !self.scheduler.is_painting(),
             "remove_render_object during an active layout/paint phase — \
              the walks hold borrows into the slab; defer removal to \
              between-frame work",

@@ -329,7 +329,7 @@ impl PipelineOwner {
         scratch.recycle();
         self.paint_scratch = Some(scratch);
 
-        // exit_phase clears debug_doing_paint AND drains mid-paint marks back
+        // exit_phase clears is_painting AND drains mid-paint marks back
         // into dirty so paint marks made during this pass become next-frame
         // work rather than being stranded; on the error path above too.
         let layout_during_paint = self.local_dirty.end_paint();

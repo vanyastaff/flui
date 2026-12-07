@@ -73,7 +73,7 @@ fn layout_survives(subscriber: PanicsOnSpan) {
         catch_unwind(AssertUnwindSafe(|| owner.layout_pass().run_layout()))
     });
     assert!(unwound.is_err(), "the subscriber's panic continues");
-    assert!(!owner.debug_doing_layout(), "the layout phase was left");
+    assert!(!owner.is_laying_out(), "the layout phase was left");
     assert!(
         owner.queued_for_layout().contains(&root),
         "the root was dropped from the dirty queue"

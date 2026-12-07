@@ -32,9 +32,8 @@ use crate::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry},
     parent_data::ParentData,
     protocol::{
-        ActualBaselineChildCallback, BoxProtocol, ErasedBoxLayoutContext,
-        ErasedSliverLayoutContext, LayoutChildCallback, Protocol, SliverChildLayoutCallback,
-        SliverLayoutChildCallback, SliverProtocol,
+        ActualBaselineChildCallback, BoxChildLayoutCallback, BoxProtocol, ErasedBoxLayoutContext,
+        ErasedSliverLayoutContext, Protocol, SliverChildLayoutCallback, SliverProtocol,
     },
     storage::{ErasedConstraints, RenderNode, RenderTree},
 };
@@ -1095,7 +1094,7 @@ fn layout_subtree_borrowed_impl(
                  budget (layout poison).",
                 )
             };
-        let cb_ref: LayoutChildCallback<'_> = &cb_owned;
+        let cb_ref: BoxChildLayoutCallback<'_> = &cb_owned;
 
         let baseline_cb_owned = move |child_id: RenderId, baseline: crate::traits::TextBaseline| {
             distance_to_actual_baseline(&arena.lease, child_id, baseline)
@@ -1117,7 +1116,7 @@ fn layout_subtree_borrowed_impl(
                  budget (layout poison).",
             )
         };
-        let sliver_cb_ref: SliverLayoutChildCallback<'_> = &sliver_cb_owned;
+        let sliver_cb_ref: SliverChildLayoutCallback<'_> = &sliver_cb_owned;
 
         // Invoked when the Box parent calls `ctx.child_intrinsic(index, dimension, extent)` from
         // within `perform_layout` (e.g. `RenderIntrinsicWidth` / `RenderIntrinsicHeight`); the
@@ -1687,7 +1686,7 @@ mod tests {
     // The arena never leaves the thread that took the lease: `Scope::spawn` requires a `Send`
     // closure, so moving one is a compile error. Both types are private to this crate, so the
     // externally observable half of the same fact is a `compile_fail` doctest on
-    // `LayoutChildCallback`'s doc comment in `protocol/box_protocol.rs` (the nearest public type
+    // `BoxChildLayoutCallback`'s doc comment in `protocol/sliver_protocol.rs` (the nearest public type
     // with the same never-`Send` shape); the entry's own pin is in `storage/node_slab.rs`.
     static_assertions::assert_not_impl_any!(SubtreeArena<'_>: Send, Sync);
     static_assertions::assert_not_impl_any!(LayoutFrame<'_, '_>: Send, Sync);

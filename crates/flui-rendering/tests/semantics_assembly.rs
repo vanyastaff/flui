@@ -109,7 +109,7 @@ pub(crate) fn a_panicking_semantics_callback_leaves_the_phase() {
         Some(&"semantics callback failed")
     );
     assert!(
-        !owner.debug_doing_semantics(),
+        !owner.is_assembling_semantics(),
         "the semantics phase is left on unwind"
     );
 }

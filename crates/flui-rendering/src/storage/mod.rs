@@ -62,7 +62,7 @@ mod tree;
 // Public exports
 pub use entry::RenderEntry;
 pub use erased::{
-    ErasedConstraints, ErasedConstraintsMismatch, ErasedGeometry, ErasedGeometryMismatch,
+    ErasedConstraints, ErasedConstraintsMismatchError, ErasedGeometry, ErasedGeometryMismatchError,
 };
 pub use flags::{RenderFlags, RenderFlagsCell};
 pub use links::NodeLinks;

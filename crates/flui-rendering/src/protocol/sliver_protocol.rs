@@ -235,11 +235,57 @@ impl<P: ParentData + Default> SliverChildState<P> {
     }
 }
 
-/// Callback type for synchronous sliver child layout.
+/// Callback type for synchronous sliver child layout, driven by a sliver parent's layout or,
+/// across protocols, by a box parent's `layout_sliver_child()`: it drives leaf layout on the
+/// child through the pre-acquired pipeline subtree-borrow pool.
 pub type SliverChildLayoutCallback<'a> =
     &'a dyn Fn(RenderId, SliverConstraints) -> crate::error::RenderResult<SliverGeometry>;
 
-/// Callback type for cross-protocol box child layout driven by a Sliver parent.
+/// Callback type for synchronous box child layout, driven by a box parent's `layout_child()` or,
+/// across protocols, by a sliver parent.
+///
+/// Called when parent's `layout_child()` is invoked. The callback receives
+/// the child's `RenderId` and constraints, performs layout on the child via
+/// the RenderTree, and returns the child's size.
+///
+/// # Thread confinement
+///
+/// Layout invokes its borrowed callback synchronously on the owner thread.
+/// The trait object has no [`Sync`] bound, so its reference cannot be sent
+/// to another thread. The private `SubtreeArena`, `LayoutFrame` and `EnteredNode` types have
+/// separate `assert_not_impl_any!(...: Send, Sync)` assertions in
+/// `pipeline::owner::subtree_arena` and `storage::node_slab`; these examples exercise the public
+/// callback boundary.
+///
+/// ```compile_fail
+/// use flui_foundation::RenderId;
+/// use flui_rendering::constraints::BoxConstraints;
+/// use flui_rendering::protocol::BoxChildLayoutCallback;
+/// use flui_foundation::geometry::Size;
+///
+/// fn callback(_id: RenderId, _constraints: BoxConstraints) -> flui_rendering::RenderResult<Size> {
+///     Ok(Size::ZERO)
+/// }
+///
+/// let cb: BoxChildLayoutCallback<'_> = &callback;
+/// std::thread::spawn(move || { let _ = cb(RenderId::new(1), BoxConstraints::tight(Size::ZERO)); });
+/// ```
+///
+/// Invoking the same closure on the owner thread is allowed:
+///
+/// ```
+/// use flui_foundation::RenderId;
+/// use flui_rendering::constraints::BoxConstraints;
+/// use flui_rendering::protocol::BoxChildLayoutCallback;
+/// use flui_foundation::geometry::Size;
+///
+/// fn callback(_id: RenderId, _constraints: BoxConstraints) -> flui_rendering::RenderResult<Size> {
+///     Ok(Size::ZERO)
+/// }
+///
+/// let cb: BoxChildLayoutCallback<'_> = &callback;
+/// (move || { let _ = cb(RenderId::new(1), BoxConstraints::tight(Size::ZERO)); })();
+/// ```
 pub type BoxChildLayoutCallback<'a> =
     &'a dyn Fn(RenderId, BoxConstraints) -> crate::error::RenderResult<Size>;
 

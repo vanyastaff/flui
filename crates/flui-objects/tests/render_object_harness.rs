@@ -6686,7 +6686,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
             "overwritten receiver callbacks are destroyed too"
         );
         assert_eq!(semantics_content(&run), original);
-        assert!(!run.owner().debug_doing_semantics());
+        assert!(!run.owner().is_assembling_semantics());
         invalid.set(false);
         run.pump();
         assert_eq!(
@@ -6738,7 +6738,7 @@ fn harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase() {
         "the destroyed capture's panic reaches the caller"
     );
     assert!(
-        !run.owner().debug_doing_semantics(),
+        !run.owner().is_assembling_semantics(),
         "the phase closed before any capture was destroyed"
     );
     let drafts = semantics_content(&run)
@@ -7039,7 +7039,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
         original,
         "no anchor was partially committed"
     );
-    assert!(!run.owner().debug_doing_semantics());
+    assert!(!run.owner().is_assembling_semantics());
     lists[1].borrow_mut().pop();
     // No new invalidation: the refused pass still owes the accepted marks.
     run.pump();
