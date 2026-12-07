@@ -8,5 +8,5 @@
 - `flui_rendering::protocol::LayoutChildCallback` and `SliverLayoutChildCallback` are removed in favour of `BoxChildLayoutCallback` and `SliverChildLayoutCallback`.
 - `flui_rendering::PipelineOwner::debug_doing_layout`, `debug_doing_paint`, `debug_doing_semantics` and `debug_doing_any_phase` are renamed to `is_laying_out`, `is_painting`, `is_assembling_semantics` and `is_in_any_phase`.
 - `flui_rendering::virtualization::SpliceOutOfRange`, `storage::ErasedConstraintsMismatch` and `ErasedGeometryMismatch` are renamed to `SpliceOutOfRangeError`, `ErasedConstraintsMismatchError` and `ErasedGeometryMismatchError`.
-- `flui_objects::RenderMetaData` is renamed to `RenderMetadata`, `flui_widgets::MetaData` to `Metadata`, `RenderPhysicalModelBase` to `RenderPhysicalClip` and `RenderSliverFloatingHeaderBase` to `RenderSliverFloatingHeader`.
+- `flui_objects::RenderMetaData` is renamed to `RenderMetadata`, `flui_widgets::MetaData` to `Metadata`, `RenderPhysicalModelBase` to `RenderPhysicalClip` and `RenderSliverFloatingHeaderBase` to `RenderSliverFloatingExtentHeader`.
 - `flui_objects::InvalidSliverCrossAxisExtent` and `InvalidSliverPaddingFraction` are renamed to `SliverCrossAxisExtentError` and `SliverPaddingFractionError`.

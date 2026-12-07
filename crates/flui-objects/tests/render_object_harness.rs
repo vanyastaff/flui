@@ -14259,7 +14259,10 @@ fn render_object_types_match_exports() {
     exported.retain(|name| {
         !matches!(
             *name,
-            "RenderClip" | "RenderPhysicalClip" | "RenderSliverClip" | "RenderSliverFloatingHeader"
+            "RenderClip"
+                | "RenderPhysicalClip"
+                | "RenderSliverClip"
+                | "RenderSliverFloatingExtentHeader"
         )
     });
 

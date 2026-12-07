@@ -814,7 +814,7 @@ so a different answer can be given per item.
     sliver's shown answer, which item effects join.
 11. **Names.** Recommended: Flutter's public names where the object is the same, FLUI's where it
     departs. Two near-collisions: `RenderSliverFloatingHeader` beside the existing generic root
-    `RenderSliverFloatingHeaderBase` (if that reads badly the root is renamed in W10), and
+    `RenderSliverFloatingExtentHeader` (if that reads badly the root is renamed in W10), and
     `AnchoredPlacement` beside the lazy family's `Placement`, which is the slide of a list item
     and a different concept (if that reads badly the new one is `PopupPlacement`).
 12. **Is `Virtualizer::splice` a defect fix the freeze admits?** Recommended: yes. ADR-0003

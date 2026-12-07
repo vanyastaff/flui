@@ -531,7 +531,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC11. Floating child-sized header
 
 - **What:** W10, `RenderSliverFloatingHeader` and `SliverFloatingHeader`. The floating state
-  machine moves out of `RenderSliverFloatingHeaderBase` into a private type in a file of its
+  machine moves out of `RenderSliverFloatingExtentHeader` into a private type in a file of its
   own, owned by both header families; public names do not change.
 - **Owns:** `crates/flui-objects/src/sliver/sliver_persistent_header.rs`, a new
   `floating_header_state.rs` beside it, `child_sized_header.rs` (after RC10),

@@ -122,7 +122,7 @@ pub use sliver::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderSliverVariedExtentList,
 };
 pub use sliver::{
-    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingHeader,
+    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,
 };
 pub use sliver::{
     FloatingHeaderSnapConfiguration, OverScrollHeaderStretchConfiguration,
