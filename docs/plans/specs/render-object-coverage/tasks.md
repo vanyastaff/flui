@@ -2270,25 +2270,20 @@ Decisions the design left open, taken here:
   viewport clips only while its content overflows (`has_visual_overflow`), so R4's fourth bullet
   and W5 of [design-parity.md](design-parity.md) were rewritten to say so: content that fits is
   not clipped, at either clip behaviour.
-- A rectangle over a geometry the walk serves from an earlier pass is placed by the constraints
-  that geometry was computed under. A layout-poisoned child is not laid out again under the
-  constraints it failed under, and the walk serves its parent the geometry it last committed,
-  computed at another scroll offset, say; placed by the constraints of the serving pass, the
-  rectangle lay where the child does not paint. The sliver layout context has no typed answer
-  for a served sliver geometry (only `measure_box_child` has one, for a box child), and
-  `descendant_layout_degraded` is also set by a child laid out again whose descendant fails, so
-  `ComputedUnder` (`sliver/max_paint_rect.rs`) reads a pass as served only in the order the walk
-  produces for a poisoned child: a degraded pass handed zero geometry arms the kept record, and a
-  later degraded pass that hands back the kept geometry under the same axis direction, growth
-  direction and cross-axis extent is placed by the kept constraints. Any other pass is placed by
-  its own constraints and replaces the record. A geometry comparison alone, as the first form of
-  the type had it, placed a child laid out again at a new width, direction or scroll offset, its
-  descendant still failing, by the old constraints. The module documentation names the order
-  still read as served without being so (the child invalidated and laid out again at another
-  scroll offset under the same width and direction, a descendant failing, handing back the kept
-  geometry); telling it apart needs the walk to say which geometry it served, which
-  `flui-rendering` does not. `RenderSliverClip` had the same arithmetic and builds its shape
-  through the same type.
+- The rectangle and the clip's shape are placed by the pass's own constraints, always. The walk
+  serves a layout-poisoned node the geometry it last committed under the constraints its failed
+  layout ran under (under any constraints when only an intrinsic query of a box failed), and a
+  served sliver child paints what its last layout placed, so after a scroll the decoration or
+  clip and the content part. The sliver layout context cannot say which child geometry it
+  served (only `measure_box_child` has a typed answer, for a box child), and
+  `descendant_layout_degraded` is set as well by a child laid out again over a failing
+  descendant, which a stale placement would misplace at a new width, direction or offset. A
+  record that guessed the served pass from the order of events and the geometry was tried and
+  dropped: every guard it took misread some order (a fresh layout at another offset after an
+  adapter's zero stand-in, a retry under changed constraints, the overlap of the current pass).
+  The mismatch over a served child is the entry "A sliver clip or decoration over a served
+  sliver child is placed by the serving pass" of `docs/gaps.md`, which closes when the walk
+  reports a served geometry with its constraints.
 - `MaxPaintRect` writes its leading edge `0.0 - leading`, so a sliver at rest starts at 0 and
   not at -0.0, which the layout fact printed as `-0`; the rectangle compares equal either way.
 - R4's flutter/flutter#179801 row cites the test of Flutter's master branch
@@ -2321,27 +2316,27 @@ scroll offset 30 with a recoverable error, which ends the pass with the layout f
 `decoration_rect=none` until a layout succeeds, and with an unrecoverable error and a panic,
 which draw no decoration in the pass that fails and the whole content once a later pass serves
 the poisoned box; and a `FailingSliver` child that lays out at 30, fails at 120 and is served at
-120, over which the decoration is drawn where the child paints its content, at 30). The clip's
-`harness_sliver_clip_rejects_a_hit_outside_the_clip` gained the served case: a point 90 along,
-past the end of a clip built at 120, hits the served child.
+120, over which the decoration covers from -120, placed by the serving pass, while the child
+paints its content from -30: the served mismatch `docs/gaps.md` names, pinned here). The clip's
+`harness_sliver_clip_rejects_a_hit_outside_the_clip` gained the served case: over the same child
+a point 50 along hits it, and one 90 along, past the end of the clip built at 120, misses it.
+With the stale placement of 4e0f5f71 restored, both served cases fail.
 `harness_decorated_sliver_follows_the_constraints_over_a_degraded_child` and
 `harness_sliver_clip_follows_the_constraints_over_a_degraded_child` (the clip at
 `ClipOverlapBehavior::None`, read as the clip it reports to the walks) place the rectangle where
-the child lays out in passes a stand-in reached and that hand back the kept geometry: a box
-under an overflow box under a sliver adapter keeps failing while a cross-axis limit widens from
-40 to 60 (the reviewed scenario: the rectangle is 60 across); an adapter's poisoned box child,
-1000 long, is served while the viewport scrolls from 300 to 400 and 500 (the rectangle starts
-at -500); a `FailingSliver` that fails once and lays out again as the limit widens, its box child
-failing (60 across); and that sliver laid out again as the viewport's axis direction reverses and
-as the viewport's center moves past it, each compared with the layout line of the same tree
-mounted healthy in that state. The first case fails with the comparison by geometry the type had
-at 9cb9d47c, for both slivers. `a_served_geometry_is_placed_by_the_constraints_that_computed_it`,
-a unit test of `ComputedUnder` in `sliver/max_paint_rect.rs`, runs the order of events as a
-table, a growth direction that reverses with geometry equal included, which no tree in the
-harness produces for these slivers. `FailingBox`, `Failure`, `FailingSliver` (which now lays out
-a box child when it has one), the served run (`served_from_another_offset`), the degraded runs
-(`degraded_child_run`, `flipped_child_runs`) and `layout_line` are shared from
-`tests/harness/sliver_clip.rs`. Widget tests (`crates/flui-widgets/tests/decorated_sliver.rs`, a
+the child lays out in passes a stand-in reached and that hand back a geometry equal to an earlier
+one: a box under an overflow box under a sliver adapter keeps failing while a cross-axis limit
+widens from 40 to 60 (the rectangle is 60 across); an adapter's poisoned box child, 1000 long,
+is served while the viewport scrolls from 300 to 400 and 500 (the rectangle starts at -500); a
+`FailingSliver` that fails once and lays out again as the limit widens, its box child failing
+(60 across); and that sliver laid out again as the viewport's axis direction reverses and as the
+viewport's center moves past it, each compared with the layout line of the same tree mounted
+healthy in that state. The first case fails with the reuse by geometry 9cb9d47c had, for both
+slivers. The axis helpers, `FailingBox`, `Failure`, `FailingSliver`, `EndlessSliver`,
+`UnboundedCrossAxisSliver`, the served run (`served_from_another_offset`), the degraded runs
+(`degraded_child_run`, `flipped_child_runs`) and `layout_line` live in
+`tests/harness/sliver_testing.rs`, which both families and `harness/varied_extent.rs` import.
+Widget tests (`crates/flui-widgets/tests/decorated_sliver.rs`, a
 module of `widgets_it`, on `flui_testing::scenario::Tester`):
 `a_decorated_slivers_shadow_is_cut_by_the_viewport_clip` (content 1000 long scrolled to 100
 pushes one `ClipRect` at `Clip::HardEdge` and none at `Clip::None`, content 200 long pushes none
@@ -2363,11 +2358,11 @@ name the decorated sliver, and `docs/platform-parity.md` was restated from it.
 Files outside the task's list: `crates/flui-objects/src/decoration_position.rs` (new),
 `src/lib.rs`, `proxy/decorated_box.rs` and `proxy/animated_decorated_box.rs` (the enum's move),
 `sliver/mod.rs`, the module documentation of `sliver/pass_through.rs` and of
-`sliver/max_paint_rect.rs`, its leading edge, `ComputedUnder` and its unit test,
-`sliver/sliver_clip.rs` (its shape over a served geometry), `tests/harness/sliver_clip.rs` (its
-axis helpers and doubles made `pub(super)` for the new family, `FailingSliver`'s box child, the
-served and degraded runs, the served case of the clip's row and its degraded row),
-`tests/harness/configuration.rs`,
+`sliver/max_paint_rect.rs` and its leading edge, `sliver/sliver_clip.rs` (its module
+documentation on a served geometry), `tests/harness/sliver_testing.rs` (new: the axis helpers and
+doubles of the clip's rows moved out for both families, `FailingSliver`'s box child, the served
+and degraded runs), `tests/harness/sliver_clip.rs` (the served case of its hit row and its
+degraded row), `tests/harness/varied_extent.rs` (its import), `tests/harness/configuration.rs`,
 `tests/harness/sliver_pass_through.rs`, `tests/render_object_harness.rs`, the crate's
 `ARCHITECTURE.md`; `crates/flui-widgets/src/scroll/mod.rs`, `src/lib.rs`, `tests/main.rs`,
 `tests/decorated_sliver.rs`; the gallery page and `examples/gallery/src/pages/widgets/scroll/mod.rs`
@@ -2389,31 +2384,21 @@ the shared host and passed when rerun alone with the consumer's debuginfo off.
 (`FLUI_OVERWRITE=1`). `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and
 cargo-gamma were not installed, so plain cargo ran and the mutation run below was done by hand.
 
-The changed lines of Rust that carry behaviour were mutated by hand, one at a time, 33 mutants
-(26 in the render objects, `MaxPaintRect` and `ComputedUnder`, 7 in the widget), and the harness
-or the widget tests rerun; the enum's move and the re-exports are held by the compiler. Caught
-in the render object: `set_decoration` and `set_position` each reporting an impact for an
-unchanged value, keeping the old value or asking for nothing on a change; `with_position`
-ignored; the decoration never painted; its fill not anti-aliased; the configuration dropping the
-decoration or the position; the layout fact dropped; a rectangle kept without its finiteness
-check; either position painting in the other's order; a hit that never or always passes; the
-rectangle taken from the paint extent instead of `MaxPaintRect`; `MaxPaintRect`'s leading edge
-written `-leading` (by the layout fact at rest on the left-to-right axis); the rectangle not
-emptied when a layout starts (by the recoverable case of
-`harness_decorated_sliver_covers_what_a_failing_child_paints`). Caught in the served placement:
-the decorated sliver or the clip placed by the serving pass's constraints, the degraded flag
-read as false, `ComputedUnder` never matching the kept geometry, keeping the record over a zero
-stand-in and never keeping a record (the served cases of the decorated row and of
-`harness_sliver_clip_rejects_a_hit_outside_the_clip`). The guard was mutated the same way, 9
-more, 8 of them caught in the harness: `ComputedUnder` restored to its comparison by geometry
-(the widened case of both degraded rows, for each sliver), the armed check dropped (the
-scrolling case), the cross-axis check dropped (the recovering case), the axis check dropped (the
-reversed axis), zero geometry never arming the record, a recorded pass left armed, the record
-replaced by a zero stand-in, and a recorded pass not kept (the degraded rows and the unit test).
-The growth check dropped survives the harness, since a reversed growth direction changes the
-geometry `FailingSliver` hands back, and is caught by
-`a_served_geometry_is_placed_by_the_constraints_that_computed_it`, which also catches the axis,
-cross-axis, armed and arming mutants. That no paint reads the rectangle a failed layout emptied
+The changed lines of Rust that carry behaviour were mutated by hand, one at a time, 28 mutants
+(21 in the render objects and `MaxPaintRect`, 7 in the widget), and the harness or the widget
+tests rerun; the enum's move and the re-exports are held by the compiler. Caught in the render
+object: `set_decoration` and `set_position` each reporting an impact for an unchanged value,
+keeping the old value or asking for nothing on a change; `with_position` ignored; the
+decoration never painted; its fill not anti-aliased; the configuration dropping the decoration
+or the position; the layout fact dropped; a rectangle kept without its finiteness check; either
+position painting in the other's order; a hit that never or always passes; the rectangle taken
+from the paint extent instead of `MaxPaintRect`; `MaxPaintRect`'s leading edge written
+`-leading` (by the layout fact at rest on the left-to-right axis); the rectangle not emptied
+when a layout starts (by the recoverable case of
+`harness_decorated_sliver_covers_what_a_failing_child_paints`); the placement by kept
+constraints of 4e0f5f71 restored in both slivers (the served cases of that row and of
+`harness_sliver_clip_rejects_a_hit_outside_the_clip`), and the reuse by geometry of 9cb9d47c (the
+widened case of both degraded rows). That no paint reads the rectangle a failed layout emptied
 rests on `FramePass::run_paint`, which refuses while layout work is queued, as the module
 documentation says. Caught in the widget: the update dropping
 the decoration or the position, `.foreground()` doing nothing and `.child(..)` dropping its
