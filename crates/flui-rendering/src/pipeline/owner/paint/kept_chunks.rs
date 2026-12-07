@@ -20,7 +20,8 @@
 //! or by its parent's paint from that parent's state or anchor, so it is the
 //! previous one while no ancestor laid out, was marked itself
 //! (`PAINT_CHANGED`) since, or read its anchor: the walk passes that down as
-//! `placed_as_before`. A paint that reads its anchor is not kept. Where the
+//! `placed_as_before`. A paint that reads its anchor is not clean: it keeps
+//! its chunk only when its run draws as the previous one. Where the
 //! owner's runs are cut into chunks depends on which children add entries
 //! between them, and a child that starts or stops adding one is marked: its
 //! mark walks up through the owner to the boundary, unless it meets a node

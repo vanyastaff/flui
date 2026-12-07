@@ -3,7 +3,7 @@
 # counts, not timings.
 
 [label_change_small]
-allocated_bytes = 21390
+allocated_bytes = 21198
 allocations = 140
 instructions = 580458
 reallocations = 0

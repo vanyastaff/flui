@@ -496,6 +496,7 @@ impl Path {
                     ShapeHint::None => {}
                     ShapeHint::Rect(rect) | ShapeHint::Oval(rect) => fp.rect(&rect),
                     ShapeHint::RRect(rrect) => fp.rrect(&rrect),
+                    ShapeHint::RSuperellipse(rse) => fp.rsuperellipse(&rse),
                 }
                 fp.offset(self.offset);
                 fp.tag(&self.fill_type);
