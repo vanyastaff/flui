@@ -714,14 +714,14 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 - After every committed frame `UiRuntime::refresh_hover_of` (`crates/flui-runtime/src/ui_runtime/frame.rs`, and `settlement.rs` for a settled frame) hit-tests each stationary pointer against the tree again, though a frame that built, laid out and painted nothing cannot have moved what lies under it.
 - The `dashboard_idle_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold it as `hit_test_nodes_visited`: about the order rows plus 39, since the hit test also walks the table's `Column` child by child. The same files hold `builds_run`, `nodes_laid_out`, `nodes_painted` and `scene_ops` at zero, which the scenarios assert.
-- The entry closes when such a frame visits no hit-test node at any size (gate W5 of `docs/plans/specs/dashboard-scaling/`), asserted by those scenarios.
+- The entry closes when such a frame visits no hit-test node at any size, asserted by those scenarios beside their other zeros.
 
 ### An order row of the dashboard keeps nearly three times its share of the heap
 
 > **Environments:** all · **Who it hurts:** Apps that build every row of a large list or table rather than a lazy window of it: memory grows by the row about three times faster than the target · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
 - The `dashboard_startup_{300,1000,3000}` files of `perf/baseline/` (`tests/perf/dashboard_startup.rs`) hold `live_bytes`, what the UI thread keeps live once the dashboard settles. An order row's share is `(live_bytes(3000) - live_bytes(300)) / 2700`: 59 288 bytes at opt-level 0, for a row of 28 elements and 19 render objects. Where those bytes go is not traced yet.
-- The entry closes when a row keeps at most 22 000 bytes, the target of `docs/plans/specs/dashboard-scaling/requirements.md` (Iced keeps about 22 kB of process memory per row in gui-bench), asserted by the `startup` scenarios.
+- The entry closes when a row keeps at most 22 000 bytes, asserted by the `startup` scenarios. The bar is what Iced keeps per row in the gui-bench dashboard, about 22 kB of process memory in a release build: a reference beside FLUI's figure, not the same quantity.
 
 ### Accepted ADR sections not built yet
 

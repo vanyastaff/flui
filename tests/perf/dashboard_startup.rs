@@ -13,7 +13,6 @@
 //! again (`hit_test_nodes_visited`, held by the files; `docs/gaps.md`).
 
 use flui::geometry::Rect;
-use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::RenderParagraph;
 use flui::widgets::SizedBox;
 use flui_protocol::geometry::LogicalPoint;
@@ -22,8 +21,8 @@ use flui_testing::scenario::gesture::{Gesture, Pointer};
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 use super::dashboard::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
-use super::dashboard::settled;
-use super::{UnobservedTester, baselines};
+use super::dashboard::{settled, shows_an_order_number};
+use super::{UnobservedTester, baselines, measured};
 
 /// Replaces an empty root in the dashboard's window with the dashboard over
 /// `rows` orders and runs until it settles, inside one measured window, and
@@ -37,20 +36,20 @@ fn hold_start(scenario: &str, rows: u32) {
     );
     let app = DashboardApp::new(rows);
     let mut live_bytes = 0;
-    let measured = t.measure(|t| {
+    let window = measured(&mut t, scenario, |t| {
         let (heap, ()) = HeapCounts::during(|| {
             t.replace_root(app);
             t.settle();
         });
         live_bytes = heap.live_bytes;
     });
-    let report = measured
+    let report = window
         .report()
-        .expect("the dashboard's window has a window at both ends")
+        .expect("the host has a window at both ends of the measured steps")
         .clone();
     let mut work = report.counters().to_vec();
     work.push(("live_bytes", live_bytes));
-    let _held = baselines().hold_measured(scenario, &work, &measured.cost());
+    let _held = baselines().hold_measured(scenario, &work, &window.cost());
     let mounted = report.build.elements_mounted as u64;
     assert!(
         mounted > u64::from(rows.get()) * 20,
@@ -81,13 +80,7 @@ fn middle_of_the_table(t: &mut UnobservedTester) -> LogicalPoint {
     let window = Rect::from_ltwh(0.0, 0.0, f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT));
     let shown = t
         .frame()
-        .read_all::<RenderParagraph, bool>(|paragraph| {
-            paragraph.painter().text().is_some_and(|text| {
-                InlineSpan::to_plain_text(text)
-                    .strip_prefix("#1")
-                    .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
-            })
-        })
+        .read_all::<RenderParagraph, bool>(shows_an_order_number)
         .into_iter()
         .filter(|(_, number)| *number)
         .filter_map(|(geometry, _)| geometry.rect())
@@ -115,12 +108,12 @@ fn hold_idle(scenario: &str, rows: u32) {
             .is_some_and(|report| report.build.builds_run > 0),
         "the mouse came to rest over an order row, which rebuilt for its hover"
     );
-    let measured = t.measure(|t| t.pump());
-    let report = measured
+    let window = measured(&mut t, scenario, |t| t.pump());
+    let report = window
         .report()
-        .expect("the dashboard's window has a window at both ends")
+        .expect("the host has a window at both ends of the measured steps")
         .clone();
-    let _held = baselines().hold_measured(scenario, &report.counters(), &measured.cost());
+    let _held = baselines().hold_measured(scenario, &report.counters(), &window.cost());
     assert_eq!(report.build.builds_run, 0, "nothing is built");
     assert_eq!(report.pipeline.nodes_laid_out, 0, "nothing is laid out");
     assert_eq!(report.pipeline.nodes_painted, 0, "nothing is painted");
