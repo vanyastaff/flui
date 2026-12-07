@@ -1238,10 +1238,15 @@ fn dashed_intervals_that_cannot_advance_refuse_the_whole_stroke() {
     let (device, queue) = test_device_and_queue();
     let mut unrepresentable = Path::new();
     unrepresentable.move_to(Point::new(8.0, 16.0));
-    unrepresentable.line_to(Point::new(30_000_008.0, 16.0));
-    // The first interval reaches 2^24, where adding one rounds back. Larger
-    // intervals later in the cycle keep the broken baseline bounded as well.
-    let paint = Paint::stroke(Color::RED, 4.0).with_dash(vec![16_777_216.0, 1.0, 1.0, 1.0], 0.0);
+    unrepresentable.line_to(Point::new(48.0, 16.0));
+    unrepresentable.move_to(Point::new(8.0, 24.0));
+    unrepresentable.line_to(Point::new(20_000_000_000_000_008.0, 24.0));
+    // After the 40 px prefix contour, the remaining first interval still exceeds
+    // 2^53 (`9_007_199_254_741_016`), where adding one in the `f64` walker
+    // rounds back. Larger intervals later in the cycle keep a broken baseline
+    // bounded as well.
+    let paint =
+        Paint::stroke(Color::RED, 4.0).with_dash(vec![9_007_199_254_741_056.0, 1.0, 1.0, 1.0], 0.0);
     let mut valid = Path::new();
     valid.move_to(Point::new(8.0, 40.0));
     valid.line_to(Point::new(48.0, 40.0));

@@ -710,7 +710,7 @@ Non-finite dashed segment lengths refuse the draw before walking it.
 difference overflows, then a valid stroke. Invalid input contributes no partial
 geometry. Large finite dash intervals bound the broken walk; debug Lyon would
 reject its generated non-finite point rather than loop indefinitely.
-A dash step must also advance its raster-space offset: a positive interval can
+A dash step must also advance its `f64` walker offset: a positive interval can
 round back to the current offset on a long contour. Failure rejects the whole
 stroke before further geometry is built. The public painter row
 `dashed_intervals_that_cannot_advance_refuse_the_whole_stroke` checks a bounded
