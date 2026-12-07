@@ -589,7 +589,8 @@ impl<T: 'static> SignalSender<T> {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
+    use std::rc::Rc;
 
     use super::*;
 
@@ -768,6 +769,97 @@ mod tests {
         );
     }
 
+    /// Counts its drops, to see a value the read destroys instead of
+    /// returning it.
+    #[derive(Debug)]
+    struct Tracked(Rc<Cell<u32>>);
+
+    impl Drop for Tracked {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// Lends its slot's value, then refuses the read.
+    struct ReadThenRefuse(OneSlot);
+
+    impl ReadGraph for ReadThenRefuse {
+        fn graph_id(&self) -> u32 {
+            self.0.graph_id()
+        }
+
+        fn read_erased(
+            &self,
+            slot: SignalSlot,
+            read: &mut dyn FnMut(&dyn Any),
+        ) -> Result<(), SignalError> {
+            self.0.read_erased(slot, read)?;
+            Err(SignalError::Released {
+                index: slot.index(),
+                generation: slot.generation(),
+            })
+        }
+    }
+
+    fn a_disposal_panic_after_a_value_subscribes_and_destroys_the_value() {
+        let graph = OneSlot::new(1, 7u32);
+        let sink = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let signal = Signal::<u32>::from_slot(graph.slot());
+        let dropped = Rc::new(Cell::new(0));
+        let tracked = Rc::clone(&dropped);
+        let captured = DropBomb("reader capture destructor probe");
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            signal.with(&ctx, move |_| {
+                let _capture_stays_owned_by_the_reader = &captured;
+                Tracked(Rc::clone(&tracked))
+            })
+        }));
+
+        let payload = outcome.expect_err("the disposal panic resumes");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("reader capture destructor probe")
+        );
+        assert_eq!(
+            dropped.get(),
+            1,
+            "the value read is destroyed, not returned"
+        );
+        assert_eq!(
+            *sink.0.borrow(),
+            [graph.slot()],
+            "the read still subscribes before the disposal panic resumes"
+        );
+    }
+
+    fn a_refused_or_mistyped_read_destroys_its_value_and_subscribes_nobody() {
+        let graph = ReadThenRefuse(OneSlot::new(1, 7u32));
+        let sink = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let dropped = Rc::new(Cell::new(0));
+        let refused = Signal::<u32>::from_slot(graph.0.slot())
+            .try_with(&ctx, |_| Tracked(Rc::clone(&dropped)));
+        assert!(matches!(refused, Err(SignalError::Released { .. })));
+        assert_eq!(dropped.get(), 1, "the value read is destroyed");
+
+        let plain = OneSlot::new(1, 7u32);
+        let ctx = Cx {
+            graph: &plain,
+            sink: Some(&sink),
+        };
+        let mistyped = Signal::<i64>::from_slot(plain.slot()).try_get(&ctx);
+        assert!(matches!(mistyped, Err(SignalError::TypeMismatch { .. })));
+        assert!(sink.0.borrow().is_empty(), "no refused read subscribes");
+    }
+
     fn a_foreign_or_stale_read_subscribes_nobody() {
         let graph = OneSlot::new(1, 7u32);
         let sink = Recorder::default();
@@ -802,6 +894,14 @@ mod tests {
             (
                 "graph panic keeps priority over the unread closures destructor panic",
                 graph_panic_keeps_priority_over_the_unread_closures_destructor_panic,
+            ),
+            (
+                "a disposal panic after a value",
+                a_disposal_panic_after_a_value_subscribes_and_destroys_the_value,
+            ),
+            (
+                "a refused or mistyped read",
+                a_refused_or_mistyped_read_destroys_its_value_and_subscribes_nobody,
             ),
             (
                 "a foreign or stale read subscribes nobody",

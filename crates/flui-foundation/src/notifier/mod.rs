@@ -149,7 +149,7 @@ pub struct ChangeNotifier {
     /// The shared notification core — `ChangeNotifier` IS `Notifier<()>`
     /// plus its own seams: the `ChangeNotifier`-branded
     /// use-after-dispose message, and withdrawal tolerating a disposed
-    /// receiver. The snapshot/ordering/`catch_unwind` firing
+    /// receiver. The snapshot/ordering/containment firing
     /// discipline lives once, in [`Notifier::notify`].
     inner: Notifier<()>,
 }
@@ -296,7 +296,7 @@ impl ChangeNotifier {
     ///   If the listener was removed during notify (e.g. a previous callback
     ///   detached its subscription), the callback is silently skipped. A
     ///   listener removed mid-iteration does NOT fire.
-    /// - Each callback is wrapped in `catch_unwind(AssertUnwindSafe(|| ...))`.
+    /// - Each callback runs contained (`flui_foundation::panic::catch`).
     ///   If a callback panics, the panic payload is logged via
     ///   `tracing::error!` and iteration continues with the next listener.
     ///   One panicking listener does NOT abort the rest.
@@ -320,7 +320,7 @@ impl ChangeNotifier {
             return;
         }
         // The snapshot-then-fire loop (ordering, mid-notify removal skip,
-        // per-callback `catch_unwind`, mid-flight-dispose honouring) lives
+        // per-callback containment, mid-flight-dispose honouring) lives
         // once, in the generic channel. The UNCHECKED variant on purpose:
         // the branded check above is this method's one documented entry
         // check, and a `dispose` racing in after it must behave as it always

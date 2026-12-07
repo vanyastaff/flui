@@ -197,7 +197,7 @@ impl FirstPanic {
     /// The held panic as a [`CaughtPanic`], or `None` when none is held.
     #[must_use]
     pub fn into_caught(mut self) -> Option<CaughtPanic> {
-        self.0.take().map(|payload| CaughtPanic(Some(payload)))
+        self.0.take().map(CaughtPanic)
     }
 }
 
@@ -223,17 +223,16 @@ pub fn catch<R>(run: impl FnOnce() -> R) -> Result<R, CaughtPanic> {
     }
 }
 
-/// A caught panic: always holds its payload until it is raised or taken.
-/// Dropping it destroys the payload under containment ([`discard_payload`]).
-pub struct CaughtPanic(Option<Box<dyn Any + Send>>);
+/// A caught panic: it holds its payload until it is raised or taken, and
+/// dropping it destroys the payload under containment ([`discard_payload`]).
+#[must_use = "dropping a caught panic discards it"]
+pub struct CaughtPanic(Box<dyn Any + Send>);
 
 impl CaughtPanic {
     /// The payload, to inspect it before it is raised or dropped.
     #[must_use]
     pub fn payload(&self) -> &(dyn Any + Send) {
-        self.0
-            .as_deref()
-            .expect("BUG: a CaughtPanic holds its payload until consumed")
+        &*self.0
     }
 
     /// The payload's text, when it has any ([`payload_text`]).
@@ -245,13 +244,13 @@ impl CaughtPanic {
     /// The payload, for a caller that hands it on.
     #[must_use]
     pub fn into_payload(mut self) -> Box<dyn Any + Send> {
-        self.0
-            .take()
-            .expect("BUG: a CaughtPanic holds its payload until consumed")
+        // A box of `()` allocates nothing; it is what `self` drops instead.
+        std::mem::replace(&mut self.0, Box::new(()))
     }
 
-    /// Resume the panic. Raised from a destructor while the thread already
-    /// unwinds, it aborts, as in std (ADR-0281).
+    /// Resume the panic. Unlike [`FirstPanic::resume`], it never returns:
+    /// raised from a destructor while the thread already unwinds, the panic
+    /// aborts, as in std (ADR-0281).
     pub fn raise(self) -> ! {
         std::panic::resume_unwind(self.into_payload())
     }
@@ -267,9 +266,7 @@ impl std::fmt::Debug for CaughtPanic {
 
 impl Drop for CaughtPanic {
     fn drop(&mut self) {
-        if let Some(payload) = self.0.take() {
-            discard_payload(payload);
-        }
+        discard_payload(std::mem::replace(&mut self.0, Box::new(())));
     }
 }
 
