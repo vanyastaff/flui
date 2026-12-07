@@ -2369,3 +2369,215 @@ fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device
         FrameStatus::Presented
     );
 }
+
+#[cfg(feature = "testing")]
+#[test]
+fn hiding_all_slots_reclaims_transient_scratch_while_preserving_glyph_atlas() {
+    use crate::executor::{RasterBackend, SlotMint, SlotVisibility};
+
+    let Some(mut context) = context_or_skip() else {
+        return;
+    };
+    let mut mint = SlotMint::default();
+    let first = mint.mint().expect("first slot");
+    let second = mint.mint().expect("second slot");
+    context
+        .attach_offscreen(first, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("first attaches");
+    context
+        .attach_offscreen(second, (64, 64), wgpu::TextureFormat::Rgba8Unorm)
+        .expect("second attaches");
+
+    // Draw an opacity group over a glyph + rect so both `TexturePool` scratch
+    // and `GlyphAtlas` hold live allocations after the frame completes.
+    let mut text = TextPainter::new()
+        .with_text(
+            TextSpan::new("Hi").with_style(
+                TextStyle::new()
+                    .with_font_size(16.0)
+                    .with_color(Color::BLACK),
+            ),
+        )
+        .with_text_direction(TextDirection::Ltr);
+    text.layout(
+        &mut flui_painting::TextContext::new(&flui_painting::FontCollection::new()),
+        0.0,
+        64.0,
+    )
+    .expect("valid text layout");
+    let mut canvas = Canvas::new();
+    canvas.draw_rect(
+        Rect::from_xywh(2.0, 2.0, 32.0, 32.0),
+        &Paint::fill(Color::RED),
+    );
+    text.paint(&mut canvas, Offset::new(4.0, 4.0));
+    let mut builder = SceneBuilder::new();
+    builder.push_opacity(0.5);
+    builder.add_picture(canvas.finish());
+    builder.pop();
+    let scene = builder.build();
+
+    context
+        .render(
+            first,
+            drawn_frame(),
+            &scene,
+            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+        )
+        .expect("first slot renders");
+
+    let scratch_before = context.transient_scratch_bytes().expect("painter built");
+    let glyph_before = context
+        .glyph_atlas_occupancy_permille()
+        .expect("painter built");
+    assert!(scratch_before > 0, "transient scratch holds pooled buffers");
+    assert!(glyph_before > 0, "glyph atlas holds shaped glyphs");
+
+    // Hiding one slot while another remains shown keeps transient pools warm.
+    context.set_visibility(first, SlotVisibility::Hidden);
+    assert_eq!(context.transient_scratch_bytes(), Some(scratch_before));
+
+    // Once all slots are hidden, transient scratch drops below 8 MiB (to 0)
+    // while the glyph atlas stays populated for instant restore.
+    context.set_visibility(second, SlotVisibility::Hidden);
+    let scratch_hidden = context.transient_scratch_bytes().expect("painter kept");
+    assert_eq!(scratch_hidden, 0);
+    assert!(scratch_hidden < 8 * 1024 * 1024);
+    assert_eq!(
+        context.glyph_atlas_occupancy_permille(),
+        Some(glyph_before),
+        "glyph atlas preserved while windows are hidden"
+    );
+}
+
+#[cfg(feature = "testing")]
+#[test]
+fn executor_drains_pass_timings_on_demand_and_records_queue_timings() {
+    use std::rc::Rc;
+
+    use flui_foundation::geometry::{DeviceSize, Matrix4, Rect};
+    use flui_layer::{DamageRegion, FullReason, SceneBuilder, SceneSnapshot};
+    use flui_painting::{
+        Canvas,
+        scene3d::{
+            Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Projection3d,
+            Scene3d,
+        },
+        styling::Color,
+    };
+
+    use crate::executor::{
+        FrameOutcome, FrameStatus, RasterCommand, RasterExecutor, SlotConfig, SlotTarget,
+    };
+
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let (mut executor, sender) =
+        RasterExecutor::new(context, Rc::new(flui_foundation::SystemClock), || {}, || {});
+    let slot = sender.mint_slot().expect("mint slot");
+    let address = drawn_frame().address;
+    sender
+        .send(RasterCommand::Attach {
+            slot,
+            address,
+            target: SlotTarget::Offscreen {
+                size: DeviceSize::new(64, 64),
+                format: wgpu::TextureFormat::Rgba8Unorm,
+            },
+            config: SlotConfig::default(),
+        })
+        .expect("attach offscreen slot");
+    let _ = executor.step();
+
+    let cam = Camera3d {
+        eye: [0.0, 0.0, 2.5],
+        target: [0.0, 0.0, 0.0],
+        up: [0.0, 1.0, 0.0],
+        projection: Projection3d::Orthographic {
+            half_height: 1.0,
+            z_near: 0.1,
+            z_far: 10.0,
+        },
+    };
+    let sun = DirectionalLight3d::new([0.0, -0.5, -1.0], [1.0, 1.0, 1.0], 2.5);
+    let scene3d = Scene3d::new(cam)
+        .with_lights(vec![sun])
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.5, 1.5),
+            PbrMaterial::from_color(Color::RED, 0.4),
+            Matrix4::IDENTITY,
+        ));
+    let make_scene = || {
+        let mut canvas = Canvas::new();
+        canvas.draw_scene3d(Rect::from_xywh(4.0, 4.0, 56.0, 56.0), scene3d.clone());
+        let mut builder = SceneBuilder::new();
+        builder.add_picture(canvas.finish());
+        builder.build()
+    };
+
+    let required = sender
+        .slot_status(slot)
+        .expect("slot attached")
+        .required_generation;
+    let stamp1 = flui_foundation::FrameStamp::new(
+        address,
+        flui_foundation::FrameEpoch::from_raw(1),
+        required,
+    );
+    sender
+        .send(RasterCommand::Frame {
+            slot,
+            snapshot: SceneSnapshot::new(
+                stamp1,
+                DamageRegion::Full(FullReason::FirstFrame),
+                make_scene(),
+            ),
+        })
+        .expect("send frame 1");
+    std::thread::sleep(std::time::Duration::from_micros(50));
+    let _ = executor.step();
+
+    assert_eq!(
+        executor.backend().pass_profiler_map_async_calls(),
+        0,
+        "disarmed pass profiler issues zero map_async calls"
+    );
+    let mut timings = Vec::new();
+    assert_eq!(sender.drain_pass_timings(&mut timings), 0);
+
+    let mut outcomes: Vec<FrameOutcome> = Vec::new();
+    assert_eq!(sender.drain_outcomes(slot, &mut outcomes), 1);
+    assert_eq!(outcomes[0].status, FrameStatus::Presented);
+    let counters = outcomes[0].counters.expect("GPU context reports counters");
+    assert!(counters.gpu.draws > 0);
+    assert!(counters.gpu.render_passes > 0);
+    assert!(counters.inbox_wait_us > 0, "{counters:?}");
+    assert!(counters.raster_cpu_us > 0, "{counters:?}");
+
+    sender.set_pass_profiling(true);
+    for raw_epoch in [2_u64, 3_u64] {
+        let stamp = flui_foundation::FrameStamp::new(
+            address,
+            flui_foundation::FrameEpoch::from_raw(raw_epoch),
+            required,
+        );
+        sender
+            .send(RasterCommand::Frame {
+                slot,
+                snapshot: SceneSnapshot::new(
+                    stamp,
+                    DamageRegion::Full(FullReason::DamageOff),
+                    make_scene(),
+                ),
+            })
+            .expect("send profiled frame");
+        let _ = executor.step();
+        let _ = sender.drain_outcomes(slot, &mut outcomes);
+        let _ = sender.drain_pass_timings(&mut timings);
+    }
+    assert!(
+        !timings.is_empty() && timings.iter().all(|t| !t.label.is_empty()),
+        "armed pass profiler drains RenderGraph pass timings through RasterSender: {timings:?}"
+    );
+}

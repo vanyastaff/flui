@@ -14,6 +14,7 @@ use crate::context::FragmentRecorder;
 use super::{
     ChildPaintOrder,
     composer::BoundaryBuild,
+    effect_layers::EffectSlots,
     kept_chunks::ChunkIndex,
     reach::ReachCache,
     records::{Placed, Refreshed},
@@ -66,6 +67,9 @@ impl PaintScratch {
         recycle_vec(&mut composer.orphans);
         recycle_vec(&mut composer.own_effects);
         recycle_vec(&mut composer.painted_slots);
+        if composer.effect_slot_vecs.len() > KEPT_CAPACITY {
+            composer.effect_slot_vecs.truncate(KEPT_CAPACITY);
+        }
         composer.chunk_index.recycle(KEPT_CAPACITY);
         let peak = std::mem::take(&mut composer.fragment_peak);
         let kept = composer.fragment_room.after_pass(peak);
@@ -92,6 +96,16 @@ impl PaintScratch {
         composer.placed = placed;
         composer.stale = stale;
         composer.orphans = orphans;
+    }
+
+    pub(super) fn recycle_effect_slots(&mut self, mut slots: Vec<(RenderId, EffectSlots)>) {
+        if slots.capacity() > 0
+            && slots.capacity() <= KEPT_CAPACITY
+            && self.composer.effect_slot_vecs.len() < 256
+        {
+            slots.clear();
+            self.composer.effect_slot_vecs.push(slots);
+        }
     }
 }
 
@@ -231,6 +245,7 @@ pub(super) struct ComposerScratch {
     /// inside its paint's containment and pushed before its children paint:
     /// empty between nodes.
     pub(super) own_effects: Vec<Effect>,
+    pub(super) effect_slot_vecs: Vec<Vec<(RenderId, EffectSlots)>>,
     /// The words of [`PaintedSlots`](super::kept_chunks::PaintedSlots) of the nodes on the path being painted
     /// that needed them, each after its ancestors': empty between passes.
     pub(super) painted_slots: Vec<u64>,

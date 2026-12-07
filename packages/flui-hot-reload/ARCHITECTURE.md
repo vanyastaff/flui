@@ -79,7 +79,7 @@ through (ADR-0092 §10 step 3b), and `app_plugin!` passes
 collection, holding the bundled faces. It does not take the host UI runtime's
 context. The plugin is a `dlopen`ed image the host reaches only through
 `flui_app_build(width, height)`, which has no parameter that could carry the
-host's handle, and `abi_token` covers only the `Scene` and `LayerTree` layouts,
+host's handle, and `abi_token` covers only `Scene`'s layout,
 so nothing would check that the two images agree on `TextContext`'s layout if
 one were passed.
 

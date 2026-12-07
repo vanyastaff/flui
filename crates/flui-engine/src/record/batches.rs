@@ -70,7 +70,6 @@ pub(crate) struct SegmentPool {
         crate::record::budget::BudgetVec<Vertex>,
         crate::record::budget::BudgetVec<u32>,
     )>,
-    parked_budget: std::sync::Arc<crate::record::budget::RecordingBudget>,
 }
 
 impl SegmentPool {
@@ -78,7 +77,6 @@ impl SegmentPool {
         Self {
             segments: Vec::with_capacity(4),
             ssaa_buffers: Vec::with_capacity(4),
-            parked_budget: crate::record::budget::RecordingBudget::default_frame(),
         }
     }
 
@@ -91,11 +89,33 @@ impl SegmentPool {
 
     pub(crate) fn park_segment(&mut self, mut segment: Box<DrawSegment>) {
         if self.segments.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
-            // Detach frame budget and external leases so `current_segment` retains
-            // sole ownership of its `RecordingBudget` at `finish_frame`.
-            segment.clear_for_reuse(std::sync::Arc::clone(&self.parked_budget));
+            segment.clear_for_reuse(crate::record::budget::RecordingBudget::default_frame());
             self.segments.push(segment);
         }
+    }
+
+    /// Takes the oldest parked segment that already retains heap arena capacity,
+    /// falling back to the oldest empty shell when only cold shells are parked.
+    pub(crate) fn take_segment(&mut self) -> Option<Box<DrawSegment>> {
+        if self.segments.is_empty() {
+            return None;
+        }
+        let idx = self
+            .segments
+            .iter()
+            .position(|seg| seg.has_retained_capacity())
+            .unwrap_or(0);
+        Some(self.segments.remove(idx))
+    }
+
+    /// Takes the oldest parked segment only when it already retains heap arena
+    /// capacity.
+    pub(crate) fn take_warm_segment(&mut self) -> Option<Box<DrawSegment>> {
+        let idx = self
+            .segments
+            .iter()
+            .position(|seg| seg.has_retained_capacity())?;
+        Some(self.segments.remove(idx))
     }
 
     pub(crate) fn park_ssaa_buffers(
@@ -104,8 +124,9 @@ impl SegmentPool {
         mut indices: crate::record::budget::BudgetVec<u32>,
     ) {
         if self.ssaa_buffers.len() < crate::painter::MAX_RECYCLED_SEGMENTS {
-            vertices.reset_with_budget(&self.parked_budget);
-            indices.reset_with_budget(&self.parked_budget);
+            let mut parked = crate::record::budget::RecordingBudget::default_frame();
+            vertices.reset_with_budget(&mut parked);
+            indices.reset_with_budget(&mut parked);
             self.ssaa_buffers.push((vertices, indices));
         }
     }
@@ -115,8 +136,11 @@ impl SegmentPool {
         segment: &mut DrawSegment,
         draw_order: &mut Vec<DrawItem>,
     ) {
-        if let Some(mut recycled) = self.segments.pop() {
-            recycled.clear_for_reuse(std::sync::Arc::clone(&segment.budget));
+        if segment.is_empty() && segment.recording_result().is_ok() {
+            return;
+        }
+        if let Some(mut recycled) = self.take_segment() {
+            recycled.clear_for_reuse(segment.budget.clone());
             std::mem::swap(&mut *recycled, segment);
             if recycled.is_empty() {
                 self.park_segment(recycled);
@@ -133,8 +157,11 @@ impl SegmentPool {
         current_segment: &mut Box<DrawSegment>,
         draw_order: &mut Vec<DrawItem>,
     ) {
-        if let Some(mut replacement) = self.segments.pop() {
-            replacement.clear_for_reuse(std::sync::Arc::clone(&current_segment.budget));
+        if current_segment.is_empty() && current_segment.recording_result().is_ok() {
+            return;
+        }
+        if let Some(mut replacement) = self.take_segment() {
+            replacement.clear_for_reuse(current_segment.budget.clone());
             let completed = std::mem::replace(current_segment, replacement);
             if completed.is_empty() {
                 self.park_segment(completed);
@@ -170,6 +197,12 @@ pub(crate) struct DrawBatcher {
 
     /// Reusable scratch buffer for `u16 -> u32` widened vertex indices.
     pub(super) scratch_indices: Vec<u32>,
+
+    /// Reusable deduplication map for 3D live `DisplayList` surfaces.
+    pub(crate) spatial_dedup: rustc_hash::FxHashMap<(usize, u32, u32, [u8; 4]), u16>,
+
+    /// Recycled isolated 2D state stacks for live 3D surface recording.
+    pub(crate) isolated_state: Vec<(GpuStateStack, crate::layers::compositor::LayerCompositor)>,
 }
 
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
@@ -184,6 +217,8 @@ impl DrawBatcher {
             pool: SegmentPool::new(),
             scratch_positions: Vec::new(),
             scratch_indices: Vec::new(),
+            spatial_dedup: rustc_hash::FxHashMap::default(),
+            isolated_state: Vec::new(),
         }
     }
 
@@ -326,31 +361,28 @@ impl DrawBatcher {
             // are flushed in the submit loop.
             Self::finish_current_segment(segment, draw_order);
 
-            // Build an isolated DrawSegment directly from the device-space
-            // vertices, without an intermediate copy of a cached path.
             let clip_for_isolated = state.active_clip();
             let mut shape_segment = segment.empty_sibling();
             // Indices reference vertices[0..], so base_index = 0.
-            shape_segment.vertices.extend(vertices);
+            shape_segment
+                .vertices
+                .extend(&mut shape_segment.budget, vertices);
             let device_bounds = vertices_aabb(&shape_segment.vertices);
-            shape_segment.indices.extend_from_slice(indices); // already 0-based
-            shape_segment.tess_batches.push(TessellatedBatch {
-                // Use SrcOver alpha-blend pipeline for rendering the shape into
-                // the offscreen foreground texture.  The advanced blend formula
-                // is computed in the WGSL shader (backdrop copy path); the
-                // fixed-function blend stage here just composites the shape over
-                // the transparent offscreen background.
-                pipeline_key: PipelineKey::alpha_blend(),
-                scissor: state.current_scissor(),
-                index_start: 0,
-                index_count: indices.len() as u32,
-                // The isolated shape carries the clip that was active when it
-                // was recorded — it renders into an offscreen at full-frame
-                // device coordinates, so the clip's mapping still applies
-                // unchanged — there is no rebase to compose in.
-                clip: clip_for_isolated,
-            });
+            shape_segment
+                .indices
+                .extend_from_slice(&mut shape_segment.budget, indices);
+            shape_segment.tess_batches.push(
+                &mut shape_segment.budget,
+                TessellatedBatch {
+                    pipeline_key: PipelineKey::alpha_blend(),
+                    scissor: state.current_scissor(),
+                    index_start: 0,
+                    index_count: indices.len() as u32,
+                    clip: clip_for_isolated,
+                },
+            );
             shape_segment.record_run(DrawRun::Tess(0..1), state.clip_chain_ref());
+            segment.budget = shape_segment.budget.clone();
 
             draw_order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
                 segment: shape_segment.seal(),
@@ -361,20 +393,13 @@ impl DrawBatcher {
             return;
         }
 
-        // ── Normal path (SrcOver + Porter-Duff) ──────────────────────────────
-
-        // Seal BEFORE reading the buffer lengths: `base_index`/`index_start`
-        // are offsets into THIS segment's vertex/index buffers, so sealing
-        // after reading them would rebase the appended geometry onto a fresh,
-        // empty segment while the offsets still describe the sealed one.
-
         let base_index = segment.vertices.len() as u32;
         let index_start = segment.indices.len() as u32;
 
-        segment.vertices.extend(vertices);
+        segment.vertices.extend(&mut segment.budget, vertices);
         segment
             .indices
-            .extend(indices.iter().map(|&i| i + base_index));
+            .extend(&mut segment.budget, indices.iter().map(|&i| i + base_index));
 
         let index_count = indices.len() as u32;
 
@@ -444,21 +469,21 @@ impl DrawBatcher {
         pool.finish_current_segment(segment, draw_order);
 
         let clip_for_isolated = state.active_clip();
-        let budget = std::sync::Arc::clone(&segment.budget);
         let (mut path_vertices, mut path_indices) =
             if let Some((mut v, mut i)) = pool.ssaa_buffers.pop() {
-                v.reset_with_budget(&budget);
-                i.reset_with_budget(&budget);
+                v.reset_with_budget(&mut segment.budget);
+                i.reset_with_budget(&mut segment.budget);
                 (v, i)
             } else {
                 (
-                    crate::record::budget::BudgetVec::with_budget(&budget),
-                    crate::record::budget::BudgetVec::with_budget(&budget),
+                    crate::record::budget::BudgetVec::new(),
+                    crate::record::budget::BudgetVec::new(),
                 )
             };
-        path_vertices.extend(vertices);
+        path_vertices.extend(&mut segment.budget, vertices);
         let device_bounds = vertices_aabb(&path_vertices);
-        path_indices.extend_from_slice(indices);
+        path_indices.extend_from_slice(&mut segment.budget, indices);
+        let budget_snapshot = segment.budget.clone();
 
         draw_order.push(DrawItem::SsaaPath(SsaaPathOp {
             vertices: path_vertices,
@@ -471,7 +496,7 @@ impl DrawBatcher {
                 clip: clip_for_isolated,
             },
             clip: state.clip_chain_ref().clone(),
-            budget,
+            budget: budget_snapshot,
             device_bounds,
             blend,
         }));

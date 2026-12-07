@@ -188,6 +188,7 @@ pub struct RasterExecutor<B: RasterBackend = crate::GpuContext> {
     device_answered: DeviceWaker,
     /// One request ID per device request, never reissued.
     request_ids: IdMint<NonZeroU64>,
+    pass_profiling_applied: bool,
     slots: Vec<Option<ExecutorSlot>>,
 }
 
@@ -256,6 +257,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             rebuilds: DeviceRebuilds::default(),
             device_answered,
             request_ids: IdMint::new(),
+            pass_profiling_applied: false,
             slots: Vec::new(),
         }
     }
@@ -359,6 +361,11 @@ impl<B: RasterBackend> RasterExecutor<B> {
         if let Some(level) = self.shared.take_trim() {
             first.contain(|| self.backend.reclaim(level));
         }
+        let pass_profiling = self.shared.is_pass_profiling();
+        if pass_profiling != self.pass_profiling_applied {
+            self.pass_profiling_applied = pass_profiling;
+            first.contain(|| self.backend.set_pass_profiling(pass_profiling));
+        }
         // A call the executor died during ends the turn's work at the next
         // step: the stop drains what is left (ADR-0305 §9).
         while self.shared.health() != ExecutorHealth::Died
@@ -410,6 +417,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 break;
             }
             outcome.settled += self.service(index, &mut first);
+        }
+        if (self.pass_profiling_applied || pass_profiling)
+            && self.shared.health() != ExecutorHealth::Died
+            && let Some(timings) = first.contain(|| self.backend.take_pass_timings())
+            && !timings.is_empty()
+        {
+            self.shared.push_pass_timings(timings);
         }
         // A loss this turn's own frames met is published now, so the owner
         // knows a rebuild is due without waiting for another turn to see it.
@@ -533,6 +547,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             state.phase = SlotPhase::Refused;
             let extra = state.hold_failure(failure);
             let frame = state.frame.take();
+            state.frame_queued_at = None;
             if let Some(frame) = frame.as_ref() {
                 state.settle(frame, FrameStatus::Failed, None);
             }
@@ -842,6 +857,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
             let mut state = inbox.lock();
             state.phase = SlotPhase::Detached;
             state.in_flight = 0;
+            state.frame_queued_at = None;
             state.frame.take()
         };
         retire(frame, None, first);
@@ -965,13 +981,13 @@ impl<B: RasterBackend> RasterExecutor<B> {
         // deadline, then returned) no further backend call of this service
         // runs: the owner gave its windows up (ADR-0305 §9).
         let died = || shared.health() == ExecutorHealth::Died;
-        let (size, generation, visibility, color, latency, frame) = {
+        let (size, generation, visibility, color, latency, frame, queued_at) = {
             let mut state = slot.inbox.lock();
             // A full ring holds the next frame where it is.
-            let frame = if state.settlements.len() < slot.inbox.depth {
-                state.frame.take()
+            let (frame, queued_at) = if state.settlements.len() < slot.inbox.depth {
+                (state.frame.take(), state.frame_queued_at.take())
             } else {
-                None
+                (None, None)
             };
             (
                 pending_size(state.surface.size),
@@ -980,8 +996,12 @@ impl<B: RasterBackend> RasterExecutor<B> {
                 state.color.take(),
                 state.latency.take(),
                 frame,
+                queued_at,
             )
         };
+        let inbox_wait_us = queued_at.map_or(0, |at| {
+            u64::try_from(at.elapsed().as_micros()).unwrap_or(u64::MAX)
+        });
         if let Some(visibility) = visibility {
             if !slot.visibility.is_shown() && visibility.is_shown() {
                 slot.owe_full(RESET);
@@ -1116,7 +1136,7 @@ impl<B: RasterBackend> RasterExecutor<B> {
         let (verdict, render_failure, surface_loss, render_report, counters) = if died() {
             (FrameStatus::Failed, None, SurfaceLoss::Kept, None, None)
         } else {
-            render(backend, slot, &frame)
+            render(backend, slot, &frame, inbox_wait_us)
         };
         // A render that panicked dropped the painter every slot shares (ADR-0305 §7): counted
         // before the settlement is written, so an owner that drains it reads the count too.
@@ -1239,6 +1259,7 @@ fn render<B: RasterBackend>(
     backend: &mut B,
     slot: &mut ExecutorSlot,
     frame: &SceneSnapshot,
+    inbox_wait_us: u64,
 ) -> (
     FrameStatus,
     Option<SlotFailure>,
@@ -1269,13 +1290,20 @@ fn render<B: RasterBackend>(
     let damage = slot.full_redraw.map_or(frame.damage, DamageRegion::Full);
     let mut caught = FirstPanic::new();
     let rendered = caught.contain(|| {
+        let render_start = web_time::Instant::now();
         let outcome = backend.render(slot.id, frame.stamp, &frame.scene, damage)?;
+        let raster_cpu_us = u64::try_from(render_start.elapsed().as_micros()).unwrap_or(u64::MAX);
         let counters = matches!(
             outcome,
             PresentOutcome::Presented | PresentOutcome::NoDamage
         )
         .then(|| backend.take_last_counters(slot.id))
-        .flatten();
+        .flatten()
+        .map(|mut counters| {
+            counters.inbox_wait_us = inbox_wait_us;
+            counters.raster_cpu_us = raster_cpu_us;
+            counters
+        });
         Ok::<_, Error>((outcome, counters))
     });
     let Some(rendered) = rendered else {
@@ -1476,6 +1504,7 @@ fn close(inbox: &SlotInbox, first: &mut FirstPanic) -> usize {
         let mut state = inbox.lock();
         state.phase = SlotPhase::Detached;
         let frame = state.frame.take();
+        state.frame_queued_at = None;
         if let Some(frame) = frame.as_ref() {
             state.settle(frame, FrameStatus::Failed, None);
         }

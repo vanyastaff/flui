@@ -1164,8 +1164,18 @@ impl UiRuntime {
                 for superseded in superseded {
                     hover_panic.contain(|| Self::abandon_pending_frame(producer, superseded));
                 }
+                let mut raster_counters = None;
+                hover_panic.contain(|| {
+                    raster_counters = sink.take_raster_counters();
+                });
                 let held = std::mem::replace(&mut hover_panic, FirstPanic::new());
-                let tail = self.settle_pending_frame(producer, pending, render_verdict, held);
+                let tail = self.settle_pending_frame(
+                    producer,
+                    pending,
+                    render_verdict,
+                    raster_counters,
+                    held,
+                );
                 presented = tail.presented;
                 retry_needed |= tail.retry_needed;
                 retry_draw = tail.retry_draw;
@@ -1459,11 +1469,11 @@ impl UiRuntime {
     /// time names it by when it arrives later (ADR-0388).
     pub(super) fn record_submit_telemetry(
         &self,
-        frame_epoch: flui_foundation::FrameEpoch,
         telemetry: super::settlement::SubmittedTelemetry,
         presentation: &PresentationState,
         submit_at: Instant,
         present_outcome: PresentOutcome,
+        raster: Option<flui_foundation::RasterCounters>,
         epochs: EpochDisposition,
     ) {
         if let Some((segment_start, segment_end, phases)) = telemetry.segment {
@@ -1479,20 +1489,24 @@ impl UiRuntime {
                 presentation_id: presentation.id(),
             };
             let snapshot = match epochs {
-                EpochDisposition::Drain => presentation.clock().record_frame(
+                EpochDisposition::Drain => presentation.clock().record_frame_with_raster(
                     telemetry.cut,
                     address,
-                    frame_epoch,
+                    telemetry.epoch,
                     times,
                     present_outcome,
+                    raster,
                 ),
-                EpochDisposition::Retain => presentation.clock().record_frame_retaining_epochs(
-                    telemetry.cut,
-                    address,
-                    frame_epoch,
-                    times,
-                    present_outcome,
-                ),
+                EpochDisposition::Retain => presentation
+                    .clock()
+                    .record_frame_retaining_epochs_with_raster(
+                        telemetry.cut,
+                        address,
+                        telemetry.epoch,
+                        times,
+                        present_outcome,
+                        raster,
+                    ),
             };
             // A GPU time that arrived before this frame was recorded rides on its snapshot. Each
             // event runs contained, so a subscriber that panics on the first still gets the
@@ -1524,30 +1538,81 @@ impl UiRuntime {
             .max()
             .unwrap_or(0);
 
-        tracing::trace!(
-            target: "flui.frame",
-            event = "frame_telemetry",
-            ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
-            presentation = snapshot.address.presentation_id.as_u64(),
-            frame_id = snapshot.frame_id.get(),
-            present_outcome = outcome,
-            segment_us = Self::duration_micros_saturated(snapshot.segment_span()),
-            build_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Build)),
-            layout_us =
-                Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Layout)),
-            paint_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Paint)),
-            composite_us =
-                Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Composite)),
-            produce_to_present_us = Self::duration_micros_saturated(
-                snapshot.submit_at.saturating_duration_since(snapshot.clock_timestamp)
-            ),
-            input_count = snapshot.input_epochs.len(),
-            input_latency_max_us,
-            input_epochs_overflowed = snapshot.input_epochs.overflowed(),
-            produces_deferred = presentation.clock().produces_deferred(),
-            frames_dropped = presentation.frames_dropped(),
-            "frame telemetry"
+        let segment_us = Self::duration_micros_saturated(snapshot.segment_span());
+        let build_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Build));
+        let layout_us =
+            Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Layout));
+        let paint_us = Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Paint));
+        let composite_us =
+            Self::duration_micros_saturated(snapshot.phase_duration(FramePhase::Composite));
+        let produce_to_present_us = Self::duration_micros_saturated(
+            snapshot
+                .submit_at
+                .saturating_duration_since(snapshot.clock_timestamp),
         );
+
+        if let Some(raster) = snapshot.raster {
+            tracing::trace!(
+                target: "flui.frame",
+                event = "frame_telemetry",
+                ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
+                presentation = snapshot.address.presentation_id.as_u64(),
+                frame_id = snapshot.frame_id.get(),
+                present_outcome = outcome,
+                segment_us,
+                build_us,
+                layout_us,
+                paint_us,
+                composite_us,
+                produce_to_present_us,
+                input_count = snapshot.input_epochs.len(),
+                input_latency_max_us,
+                input_epochs_overflowed = snapshot.input_epochs.overflowed(),
+                produces_deferred = presentation.clock().produces_deferred(),
+                frames_dropped = presentation.frames_dropped(),
+                nodes_entered = raster.nodes_entered,
+                cull_tests = raster.cull_tests,
+                chunks_recorded = raster.chunks_recorded,
+                region_passes = raster.region_passes,
+                recording_cache_hits = raster.recording_cache_hits,
+                recording_cache_evictions = raster.recording_cache_evictions,
+                recording_cache_bytes = raster.recording_cache_bytes,
+                pipeline_builds = u64::from(raster.pipeline_builds),
+                glyph_atlas_occupancy_permille = u64::from(raster.glyph_atlas_occupancy_permille),
+                texture_atlas_occupancy_permille =
+                    u64::from(raster.texture_atlas_occupancy_permille),
+                inbox_wait_us = raster.inbox_wait_us,
+                raster_cpu_us = raster.raster_cpu_us,
+                render_passes = raster.gpu.render_passes,
+                pipeline_binds = raster.gpu.pipeline_binds,
+                bind_group_binds = raster.gpu.bind_group_binds,
+                draws = raster.gpu.draws,
+                texture_copies = raster.gpu.texture_copies,
+                clip_masks = raster.gpu.clip_masks,
+                "frame telemetry"
+            );
+        } else {
+            tracing::trace!(
+                target: "flui.frame",
+                event = "frame_telemetry",
+                ui_runtime_id = snapshot.address.ui_runtime_id.as_u64(),
+                presentation = snapshot.address.presentation_id.as_u64(),
+                frame_id = snapshot.frame_id.get(),
+                present_outcome = outcome,
+                segment_us,
+                build_us,
+                layout_us,
+                paint_us,
+                composite_us,
+                produce_to_present_us,
+                input_count = snapshot.input_epochs.len(),
+                input_latency_max_us,
+                input_epochs_overflowed = snapshot.input_epochs.overflowed(),
+                produces_deferred = presentation.clock().produces_deferred(),
+                frames_dropped = presentation.frames_dropped(),
+                "frame telemetry"
+            );
+        }
     }
 
     /// Take from `sink` the GPU times of `presentation`'s earlier frames and record each on its

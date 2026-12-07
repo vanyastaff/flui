@@ -21,6 +21,11 @@ pub struct FrameReport {
     /// The retained scene's work: what the frame's patch changed and what
     /// applying it cost (ADR-0304 §4, §8).
     pub scene: SceneReport,
+    /// Raster counters and queue timings settled with the frame, when a GPU
+    /// raster backend ran it.
+    pub raster: Option<flui_foundation::RasterCounters>,
+    /// How long the frame ran on the GPU, once read back (ADR-0388).
+    pub gpu_time: Option<std::time::Duration>,
 }
 
 impl FrameReport {
@@ -65,6 +70,13 @@ impl FrameReport {
         by_reason.clear();
         *self = Self::default();
         self.build.by_reason = by_reason;
+    }
+
+    /// Copies the raster counters and GPU duration from `snapshot` onto this
+    /// report without allocating.
+    pub fn record_snapshot(&mut self, snapshot: &flui_scheduler::FrameSnapshot) {
+        self.raster = snapshot.raster;
+        self.gpu_time = snapshot.gpu_time;
     }
 }
 
@@ -180,6 +192,13 @@ impl std::ops::AddAssign<&FrameReport> for FrameReport {
         self.pipeline += rhs.pipeline;
         self.probes += rhs.probes;
         self.scene += rhs.scene;
+        if let Some(raster) = rhs.raster {
+            *self.raster.get_or_insert_with(Default::default) += raster;
+        }
+        if let Some(gpu_time) = rhs.gpu_time {
+            let total = self.gpu_time.get_or_insert(std::time::Duration::ZERO);
+            *total = total.saturating_add(gpu_time);
+        }
     }
 }
 
@@ -458,5 +477,62 @@ mod tests {
             );
         }
         assert_eq!(FrameReport::section_of("allocations"), None);
+    }
+
+    #[test]
+    fn sum_and_clear_preserve_raster_counters_and_gpu_time_semantics() {
+        use std::time::Duration;
+
+        use flui_foundation::{GpuWork, RasterCounters};
+
+        let mut first = FrameReport::reserved();
+        let mut r1 = RasterCounters::new();
+        r1.nodes_entered = 4;
+        r1.chunks_recorded = 2;
+        r1.recording_cache_bytes = 2048;
+        r1.pipeline_builds = 1;
+        r1.glyph_atlas_occupancy_permille = 120;
+        r1.texture_atlas_occupancy_permille = 50;
+        r1.inbox_wait_us = 15;
+        r1.raster_cpu_us = 90;
+        r1.gpu = GpuWork::new().render_passes(1).pipeline_binds(2).draws(3);
+        first.raster = Some(r1);
+        first.gpu_time = Some(Duration::from_micros(250));
+
+        let mut second = FrameReport::default();
+        let mut r2 = RasterCounters::new();
+        r2.nodes_entered = 6;
+        r2.recording_cache_hits = 2;
+        r2.recording_cache_bytes = 1024;
+        r2.glyph_atlas_occupancy_permille = 180;
+        r2.texture_atlas_occupancy_permille = 40;
+        r2.inbox_wait_us = 10;
+        r2.raster_cpu_us = 70;
+        r2.gpu = GpuWork::new().render_passes(1).pipeline_binds(1).draws(2);
+        second.raster = Some(r2);
+        second.gpu_time = Some(Duration::from_micros(175));
+
+        first += &second;
+        let summed = first.raster.expect("summed raster counters");
+        assert_eq!(summed.nodes_entered, 10);
+        assert_eq!(summed.chunks_recorded, 2);
+        assert_eq!(summed.recording_cache_hits, 2);
+        assert_eq!(summed.recording_cache_bytes, 2048);
+        assert_eq!(summed.pipeline_builds, 1);
+        assert_eq!(summed.glyph_atlas_occupancy_permille, 180);
+        assert_eq!(summed.texture_atlas_occupancy_permille, 50);
+        assert_eq!(summed.inbox_wait_us, 25);
+        assert_eq!(summed.raster_cpu_us, 160);
+        assert_eq!(
+            summed.gpu,
+            GpuWork::new().render_passes(2).pipeline_binds(3).draws(5)
+        );
+        assert_eq!(first.gpu_time, Some(Duration::from_micros(425)));
+
+        let cap = first.build.by_reason.capacity();
+        first.clear();
+        assert_eq!(first.raster, None);
+        assert_eq!(first.gpu_time, None);
+        assert_eq!(first.build.by_reason.capacity(), cap);
     }
 }

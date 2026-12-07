@@ -58,10 +58,11 @@ and translucent drawing in the painter readback table.
 oversized radii against the same public path commands without a shape hint.
 
 `src/` groups its modules by concept: `device/`, `surface/`, `pipelines/`,
-`filters/`, `layers/`, `frame/`, `record/`, `replay/` and `resources/`, each
-group's root file stating what it holds. The entry points (`gpu_context.rs`,
-`headless.rs`, `executor.rs`), `painter.rs`, `blit.rs`, `shaders.rs` and
-`tests.rs` stay at the root.
+`filters/`, `layers/`, `frame/`, `record/`, `replay/`, `resources/`, `graph/`
+and `scene3d/`, each group's root file stating what it holds. The entry points
+(`gpu_context.rs`, `headless.rs`, `executor.rs`), `painter.rs`, `replay.rs`,
+`resources.rs`, `graph.rs`, `scene3d.rs`, `blit.rs`, `shaders.rs`, `error.rs`,
+`testing.rs` and `tests.rs` stay at the root.
 
 | Concern | Files | What lives there |
 |---|---|---|
@@ -74,9 +75,9 @@ group's root file stating what it holds. The entry points (`gpu_context.rs`,
 | Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
 | Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
 | GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, GPU mipmap generator and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads, `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF, ADR-0413), and the `lyon` tessellator adapter |
-| Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner |
-| GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; `GpuPassProfiler` (`PassTiming`): per-render-pass GPU nanosecond profiling via `RenderPassTimestampWrites`, armed after queue submission, absent without `TIMESTAMP_QUERY` |
-| GPU work tally | `frame/encoder.rs` | `FrameEncoder`, the command encoder a frame records into, and `CountedPass`, the render pass it begins: every render pass, pipeline bind, bind group bind, draw, texture copy and clip mask of a frame is tallied into `GpuWork` (a clip mask through `FrameEncoder::begin_clip_mask_pass`), which `RasterCounters::gpu` carries to the engine's gate tests and the frame's trace event. `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods (`clippy.toml`), so no pass or copy escapes the count; the GPU timer's timestamp passes go through `FrameEncoder::untallied` and are not counted |
+| Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; per-frame `RasterCounters` (with `inbox_wait_us` and `raster_cpu_us`), carried on `FrameOutcome::counters`; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner; and on-demand per-pass timings (`RasterSender::set_pass_profiling` / `drain_pass_timings`) |
+| GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; `GpuPassProfiler` (`PassTiming`): lazy on-demand per-render-pass GPU nanosecond profiling via `RenderPassTimestampWrites`, disabled by default (`0` query allocations and `0` `map_async` calls until armed), absent without `TIMESTAMP_QUERY` |
+| GPU work tally | `frame/encoder.rs` | `FrameEncoder`, the command encoder a frame records into, and `CountedPass`, the render pass it begins: every render pass, pipeline bind, bind group bind, draw, texture copy and clip mask of a frame is tallied into `flui_foundation::GpuWork` (a clip mask through `FrameEncoder::begin_clip_mask_pass`), which `flui_foundation::RasterCounters::gpu` carries to the engine's gate tests, settled frames, `flui.frame` telemetry, `FrameReport` and `flui-devtools`. `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods (`clippy.toml`), so no pass or copy escapes the count; the GPU timer's timestamp passes go through `FrameEncoder::untallied` and are not counted |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs` | The damage accumulator, a `Region` (ADR-0061, ADR-0304 §5), `plan_frame` (where a frame renders), `frame/region_cost.rs` (whether a partial frame redraws its region in one pass per rect or one under its bounding box, by their predicted cost, ADR-0304 §9), `begin_partial` (a pass's scissored clear), the retained target a partial frame repaints into (ADR-0087 §4), and `FrameProtocol`, the plan-to-GPU sequence the renderer and the readback capture share |
 | Test support | `testing.rs`, `surface/target.rs`, `tests.rs`, `tests/` | The `testing` kit (`ScriptedSlots`, a `RasterBackend` without a GPU, and `noop_surface_factory`); device acquisition, staged readback, `tests/pixel_diff.rs` (`compare_rgba8` / `PixelDiff`), the CPU blender oracle, and the readback suites (`cfg(test)`, most under the `testing` feature) |
 
@@ -355,7 +356,7 @@ and one damage closure.
 | `pipelines/variants.rs` / `pipelines/set.rs` | `RenderPipelineDescriptor`, `VertexBufferLayout`, `ColorTargetState`, `BlendState`; `Features::DUAL_SOURCE_BLENDING` gates the coverage-correct variants |
 | `resources/texture_pool.rs` | `TextureDescriptor`, `TextureUsages` |
 | `record/tessellator.rs` | none — the adapter over `lyon` |
-| `resources/glyph_atlas.rs` | `Texture`, `TextureView`, `Sampler`, `BindGroup` for the mask, colour, and MSDF pages; `etagere` packs them |
+| `resources/glyph_atlas.rs` | `Texture`, `TextureView`, `Sampler`, `BindGroup` for the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour/MSDF); `etagere` packs them |
 
 **Surface acquisition escalates.** `Outdated`, `Lost` and `Validation`
 reconfigure and retry once; a surface still `Lost` after that is gone for
@@ -432,7 +433,7 @@ shared handle is a wgpu ref-count.
 | `WindowSlot::lease` | `SurfaceLease<wgpu::Surface<'static>>` | Owned. The lease keeps the presentation target alive as long as the surface exists, and drops the surface first; a released lease never gets a surface back, so a restored surface arrives in a lease of its own from the owner's `SurfaceFactory` |
 | `GpuContext::painter` | `Option<FramePainter>` | Owned outright; every slot records and replays with it, one at a time |
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration rather than by whichever field happens to be `!Sync`; pinned by `assert_impl_all!(GpuContext: Send)` / `assert_not_impl_any!(GpuContext: Sync)` |
-| `TexturePool` | inventory + `Arc<parking_lot::Mutex<Vec<GpuTexture>>>` return queue | Directly owned inventory; dropped `PooledTexture` handles push into the shared return queue without per-drop allocation, drained on every `&mut self` operation |
+| `TexturePool` | directly owned inventory (`Vec<GpuTexture>`) | Single-mutator inventory with zero locks; finished `PooledTexture` handles return explicitly through `TexturePool::release(&mut self, tex)` |
 | `GpuContext::requested` | `Option<DeviceWorker<(Adapter, Device, Queue)>>` over an `mpsc::Receiver` | Owned. The worker asks the adapter for its device and hands the answer, or the payload of its panic, over once; it is deliberately not joined, so a driver that hangs holds no owner: dropping the request (a newer one, an adoption, the context's retirement) leaves the worker to drop its device when it finds nobody to take it, and an answer already handed over is dropped with the request, on the dropping thread |
 | `GpuContext::warmup` | `Option<PipelineWarmup>` over a `JoinHandle<PipelineLibrary>` | Owned. The worker holds its own `Arc<DeviceDomain>` and hands the library back whole at the join; dropping the warm-up joins the worker, so no build outlives the context or the device a rebuild let go |
 | `GpuContext::pipeline_store` | `Option<PipelineStore>`: a `wgpu::PipelineCache`, its adapter key and an `Arc<dyn Storage>` | Owned; cloned into the warm-up worker, which saves the cache once its library is built. Every pipeline is created through it (`PipelineDevice`); a structure that builds pipelines on first use keeps a clone of the cache handle. A rebuild replaces it with a cold cache on the new device, unsaved from the lost one; nothing saves at retirement, since the runners stop admitting storage writes before the context drops. `Storage::publish` accepts the bytes before returning and writes them on the store's threads, so no save waits on a disk or takes a lock on the frame path |
@@ -441,12 +442,12 @@ shared handle is a wgpu ref-count.
 **Unsafe.** `#![cfg_attr(not(test), deny(unsafe_code))]` in `lib.rs`, and two
 production exceptions, each with its own `expect`. `pipelines::store::create_cache`
 creates the driver's pipeline cache from stored bytes, which wgpu offers only as
-an `unsafe fn` whose precondition is that the bytes are ones `PipelineVariants::get_data`
+an `unsafe fn` whose precondition is that the bytes are ones `wgpu::PipelineCache::get_data`
 returned on an adapter with the same `pipeline_cache_key`; the bytes reach it only
 through the store's envelope, which names that key and carries a 64-bit `FxHasher` digest of
 key and payload, so a torn, foreign or corrupted value is refused before wgpu sees
 it, and the value lives in the application's own machine-local data directory.
-The other is `renderer::dxgi_frame_statistics`
+The other is `surface::present::dxgi_frame_statistics`
 (Windows only), which reads DXGI frame statistics from wgpu's DX12 swap chain
 before each present, for the window's presentation report. wgpu hands the swap
 chain out only through `Surface::as_hal`, whose precondition is that the
@@ -634,12 +635,14 @@ the frame before retrying after resource retirement.
 
 ### Bounded gradient work and failed frame diagnostics
 
-Linear, radial and sweep shaders currently scan stops linearly. Each draw accepts
-at most 256 stops, independently of the recording memory budget; exceeding this
-returns `PreparedResourceLimit` when rendering, never silent truncation. The
-`gradients_read_back_as_specified` family covers nine-stop output, rejection of
-100,000 stops for each kind, and the next valid frame. This bound limits one
-fragment loop, not total frame work or a guaranteed GPU execution duration.
+Linear, radial and sweep shaders store stops in a 2D `Rgba32Float` texture and
+locate the active span with a 16-step lower-bound binary search (`stops.wgsl`).
+Each draw accepts at most `MAX_GRADIENT_STOPS` (`4096`) stops, independently of
+the recording memory budget; exceeding this returns `PreparedResourceLimit`
+when rendering, never silent truncation. The `gradients_read_back_as_specified`
+family covers multi-stop output, rejection of 100,000 stops for each kind, and
+the next valid frame. This bound limits one fragment search, not total frame
+work or a guaranteed GPU execution duration.
 
 `painter_images_and_offscreen_results_read_back_as_specified` covers immutable
 viewport bindings for resized offscreen-only flushes and cumulative public frame
@@ -655,18 +658,16 @@ reaches the backend under the frame's epoch;
 `frames_that_never_submit_give_their_entries_back` checks that frames which fail
 after recording, or unwind, return their query entries.
 
-Headless capture serializes each renderer's complete render/readback operation
-under a host-level mutex, so concurrent `&self` callers wait rather than collide
-on the domain's active frame. `twin_renderers_tear_down_without_blocking` also
-covers overlap and the next capture after a poisoned gate. `FrameAlreadyActive`
-is a caller protocol error, distinct from transient GPU backpressure.
-The same mutex owns an optional painter: successful captures retain its GPU
-pipelines and caches, reset frame state and resize before the next recording.
-The painter leaves the slot during capture and returns only after successful
-readback; an error or unwind discards it. The same headless family reads changing
-viewport sizes, clipped then unclipped frames, and a valid frame after invalid
-geometry. These caches live as long as this renderer; the prepared-resource
-quota does not claim to bound every legacy cache allocation.
+`HeadlessRenderer` is `Send` and `!Sync`, wrapping a `RefCell<Capture>` around
+a `GpuContext` with dedicated offscreen slots (`Rgba8Unorm` for SDR and
+`Rgba16Float` for HDR/float readback). Re-entrant `&self` calls on the same
+renderer fail immediately with `FrameAlreadyActive`, distinct from transient
+GPU backpressure; separate `HeadlessRenderer` instances own independent contexts
+(`twin_renderers_tear_down_without_blocking`). Captures reuse the context's
+`PipelineLibrary`, glyph atlas and resource pools across viewport resizes,
+clip changes and recoverable recording errors. These caches live as long as the
+renderer; the prepared-resource quota does not claim to bound every cache
+allocation.
 An invalidated partial source returns recoverable `MissingRetainedSource` before
 taking the spare target; the invalid-target family checks the retry and quota.
 
@@ -731,15 +732,19 @@ allocation never mutates an outstanding texture or a submitted command's wgpu
 reference. `offscreen_pool_reuses_a_resized_working_set` in the painter readback
 family checks allocation reuse after the previous dimensions filled the pool.
 
-### Encoded sRGB surface presentation
+### Working-space blending and surface colour negotiation
 
-The current shaders emit the encoded components supplied by `Color::to_rgba_f32_array`;
-blending remains in that encoded space. Windowed rendering therefore selects only
-an advertised `Bgra8Unorm` or `Rgba8Unorm` format paired with explicit `Srgb`
-presentation, preferring BGRA when both work. Format and presentation color space
-are one contract: an FP16 surface with `Auto` can select `ExtendedSrgbLinear`,
-causing the compositor to brighten already encoded values. An sRGB texture format
-would likewise encode those values a second time on storage.
+2D shaders blend in extended-range sRGB-encoded space (`Color::to_rgba_f32_array`,
+ADR-0256). `SurfaceColor` negotiates along `Hdr` -> `WideGamut` -> `Srgb8`
+against the adapter's advertised surface formats and color spaces
+(`surface/color.rs`). Plain 8-bit sRGB surfaces (`Bgra8Unorm` or `Rgba8Unorm`
+paired with explicit `Srgb` presentation, preferring BGRA when both work) use
+`OutputEncoding::Identity` and render directly without an sRGB texture view
+that would double-encode values on write. Wide-gamut (Display P3) and HDR
+(`Rgba16Float` extended-sRGB / scRGB linear, or `Rgb10a2Unorm` HDR10 PQ)
+surfaces render in an intermediate working target and convert to the negotiated
+gamut, transfer function and headroom in the presentation blit
+(`present_transform.wgsl`, `OutputEncoding::Transform`).
 
 This follows [wgpu's per-format surface capabilities](https://docs.rs/wgpu/30.0.1/wgpu/struct.SurfaceCapabilities.html)
 and [explicit presentation color-space contract](https://docs.rs/wgpu/30.0.1/wgpu/enum.SurfaceColorSpace.html).
@@ -761,10 +766,10 @@ There is no arbitrary format fallback: incompatible capabilities produce
 `UnsupportedSurfaceColorConfiguration` before a configuration commits.
 The error is nonretryable; the slot keeps its previous configuration, or none after a restore.
 
-Selector tests cover format order, both UNorm alternatives, and unsupported pairs.
-GPU tests draw through the production painter/shaders and verify dark, midtone,
-colored, saturated, and partial-alpha swatches in both byte layouts. These tests
-preserve the existing encoded-space blending behavior; they do not claim HDR output.
+Selector tests cover format negotiation across `Srgb8`, `WideGamut` and `Hdr`,
+both UNorm byte layouts, fallback when headroom is absent, and unsupported pairs.
+GPU tests draw through the production painter and presentation transform shaders
+to verify dark, midtone, colored, saturated, partial-alpha and HDR swatches.
 
 Where this crate's shape is a deliberate choice rather than the obvious
 transcription. Protocol-level contracts point at their ADR; the rest are
@@ -1154,7 +1159,7 @@ dropping column 10 of one ending at 10.75), the transformed scissor floored
 the origin and ceiled the extent, and the backdrop copies rounded half away
 from zero. One rule now covers every call site. Content quads are not yet snapped; see Open items.
 Locked by `a_hard_rect_clip_keeps_the_pixels_whose_centres_are_inside`
-(`src/state_stack.rs`).
+(`src/record/state_stack.rs`).
 
 ### 18. Partial frames render into a retained target and blit — [ADR-0087 §4](../../docs/adr/ADR-0087-raster-contract-and-cpu-backend.md)
 

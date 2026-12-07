@@ -1,0 +1,142 @@
+//! Keys and chunk slot origins for the recording cache (ADR-0304 §9).
+
+use std::num::NonZeroU64;
+
+use flui_foundation::RenderId;
+use flui_foundation::geometry::{Matrix4, canonical_bits, canonical_bits_f64};
+use flui_layer::{ContentVersion, SceneNodeId};
+
+use crate::record::pixel_shift::{PixelOrigin, split_translation};
+
+/// Whether a frame may replay recordings from the cache. A publication whose
+/// damage is `Full(DamageOff)` (`FLUI_DAMAGE=off`) records every chunk: the
+/// switch is the fallback for stale pixels, the cache's among them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CachePolicy {
+    Enabled,
+    Bypass,
+}
+
+impl CachePolicy {
+    /// The cache policy a frame of `damage` is drawn with: bypassed for
+    /// `Full(DamageOff)`.
+    pub(crate) fn for_damage(damage: &flui_layer::DamageRegion) -> Self {
+        match damage {
+            flui_layer::DamageRegion::Full(reason)
+                if *reason == flui_layer::FullReason::DamageOff =>
+            {
+                Self::Bypass
+            }
+            _ => Self::Enabled,
+        }
+    }
+}
+
+/// The painter's resources a recording's texels name: it advances whenever
+/// a glyph slot is freed, the image cache evicts or resets its atlas, the
+/// font source changes or the painter reclaims its caches, and a recording
+/// keyed by an older one never replays. The target format is not among them:
+/// a kept recording names no pipeline. Minted from an [`IdMint`], so it never
+/// repeats.
+///
+/// [`IdMint`]: flui_foundation::IdMint
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ResourceEpoch(pub(super) NonZeroU64);
+
+/// The device transform a chunk is recorded under, as far as its IR depends
+/// on it, in canonical bits (ADR-0098 §4): the linear part and the fraction
+/// of the translation. The whole pixels of the translation are the chunk's
+/// [`PixelOrigin`], which a replay shifts its IR by. A chunk moved by whole
+/// device pixels keeps its key when the fraction keeps its bits, which it
+/// does for a translation on a dyadic grid (whole pixels, or a quarter
+/// pixel); a non-dyadic fraction can round to other bits once the
+/// translation crosses a power of two, and that move records again, as one
+/// by a fraction of a pixel does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RasterKey {
+    pub(super) linear: [u64; 4],
+    pub(super) fraction: [u64; 2],
+}
+
+/// A translation at or past this many device pixels is not cached: below
+/// it, a coordinate's fractional part is exact in `f32`.
+const TRANSLATION_LIMIT: f64 = 8_388_608.0;
+
+impl RasterKey {
+    /// The key of a chunk entered under `ctm` and the origin it is drawn at;
+    /// `None` for a transform that is not a finite 2D affine one, or
+    /// translates past the f32 lattice.
+    pub(crate) fn from_transform(ctm: &Matrix4) -> Option<(Self, PixelOrigin)> {
+        let m = &ctm.m;
+        let planar = [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
+            .iter()
+            .all(|&value| value == 0.0)
+            && m[10] == 1.0
+            && m[15] == 1.0;
+        let finite = [m[0], m[1], m[4], m[5], m[12], m[13]]
+            .iter()
+            .all(|value| value.is_finite());
+        if !planar
+            || !finite
+            || m[12].abs() >= TRANSLATION_LIMIT
+            || m[13].abs() >= TRANSLATION_LIMIT
+        {
+            return None;
+        }
+        let key = Self {
+            linear: [m[0], m[1], m[4], m[5]].map(canonical_bits_f64),
+            fraction: [m[12], m[13]].map(|t| canonical_bits_f64(split_translation(t).1)),
+        };
+        Some((key, PixelOrigin::from_bounded(m[12], m[13])))
+    }
+}
+
+/// What a chunk's IR bakes from outside it, beyond its transform: the opacity
+/// bits it is entered under and the size of the target, which a fill of the
+/// whole target (`DrawOp::Color`, `DrawOp::Paint`) records. The scissor, the
+/// SDF clip and the clip chain it is entered under are not in it: a chunk is
+/// recorded in its own pixel frame, culled by none of them, and the splice
+/// applies the entry's (ADR-0306 §2), as Flutter's raster cache keys an entry
+/// on its matrix and picture and the parent clip layer applies when the entry
+/// is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct AmbientKey {
+    opacity: u32,
+    viewport: (u32, u32),
+}
+
+impl AmbientKey {
+    /// The ambient of a chunk entered at `opacity` on a target of `viewport`
+    /// pixels.
+    pub(crate) fn new(opacity: f32, viewport: (u32, u32)) -> Self {
+        Self {
+            opacity: canonical_bits(opacity),
+            viewport,
+        }
+    }
+}
+
+/// Which recording of which chunk under which state (ADR-0304 §9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct RecordingKey {
+    pub(crate) content: ContentVersion,
+    pub(crate) raster: RasterKey,
+    pub(crate) ambient: AmbientKey,
+    pub(crate) epoch: ResourceEpoch,
+}
+
+/// Stable logical slot of one painted chunk within a scene node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ChunkSlot {
+    pub(crate) node: SceneNodeId,
+    pub(crate) owner: RenderId,
+    pub(crate) ordinal: u32,
+}
+
+/// Scene-node provenance of a recorded chunk, pairing its logical slot with
+/// the `Arc<BoundaryContent>` pointer identity that published it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChunkOrigin {
+    pub(crate) slot: ChunkSlot,
+    pub(crate) content_ptr: usize,
+}

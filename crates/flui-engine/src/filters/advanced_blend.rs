@@ -227,6 +227,7 @@ pub(crate) fn flush_advanced_layer(
             bounds = ?op.device_bounds,
             "Advanced blend: skipping off-screen layer"
         );
+        resources.layer_texture_pool_mut().release(op.foreground);
         return;
     };
 
@@ -326,8 +327,9 @@ pub(crate) fn flush_advanced_layer(
         // 6 vertices synthesised in the VS from @builtin(vertex_index) — no vertex buffer.
         render_pass.draw(0..6, 0..1);
     }
-    // Step 4: pooled textures (op.foreground, backdrop.texture) return to the
-    // pool on drop at end of this scope — no explicit action needed.
+    let pool = resources.layer_texture_pool_mut();
+    pool.release(op.foreground);
+    pool.release(backdrop.texture);
 }
 
 // ── Synthetic-op GPU gate ─────────────────────────────────────────────────────
@@ -698,35 +700,6 @@ mod synthetic_op_tests {
             wgpu::TextureUsages::COPY_SRC,
         );
 
-        // Acquire a pooled foreground texture.
-        let fg_pooled = pool.acquire(TARGET_W, TARGET_H, TEST_FORMAT);
-
-        // Copy staging → pooled.
-        {
-            let mut enc =
-                crate::frame::encoder::FrameEncoder::new(&device, Some("FG Upload Encoder"));
-            enc.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &fg_staging,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: fg_pooled.texture(),
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: TARGET_W,
-                    height: TARGET_H,
-                    depth_or_array_layers: 1,
-                },
-            );
-            queue.submit(std::iter::once(enc.finish()));
-        }
-
         for (coverage, mask_binding) in [(None, &disabled_mask), (Some(128_u8), &half_mask)] {
             for mode in advanced_modes {
                 // Build a fresh split surface for each mode (flush_advanced_layer modifies it).
@@ -863,8 +836,7 @@ mod synthetic_op_tests {
             }
         }
 
-        // Drop fg_pooled after all modes — it was only used as the staging source.
-        drop(fg_pooled);
+        drop(fg_staging);
     }
 
     // ── Edge-case tests ───────────────────────────────────────────────────────

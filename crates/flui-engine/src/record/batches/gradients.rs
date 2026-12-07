@@ -435,7 +435,9 @@ impl DrawBatcher {
         else {
             return;
         };
-        segment.current_gradient_stops.extend_from_slice(stops);
+        segment
+            .current_gradient_stops
+            .extend_from_slice(&mut segment.budget, stops);
 
         let instance = LinearGradientInstance::new(
             [
@@ -456,7 +458,9 @@ impl DrawBatcher {
         .with_clip_id(clip_id)
         .with_flags(flags);
 
-        let _ = segment.linear_gradient_batch.add(instance);
+        let _ = segment
+            .linear_gradient_batch
+            .add_budgeted(&mut segment.budget, instance);
         segment.record_run(
             DrawRun::LinearGradient(
                 segment.linear_gradient_batch.len().saturating_sub(1)
@@ -465,6 +469,7 @@ impl DrawBatcher {
             state.clip_chain_ref(),
         );
         DrawSegment::push_gradient_run(
+            &mut segment.budget,
             &mut segment.linear_gradient_runs,
             state.current_scissor(),
             blend,
@@ -502,7 +507,9 @@ impl DrawBatcher {
         else {
             return;
         };
-        segment.current_gradient_stops.extend_from_slice(stops);
+        segment
+            .current_gradient_stops
+            .extend_from_slice(&mut segment.budget, stops);
 
         let instance = RadialGradientInstance::new(
             [
@@ -525,7 +532,9 @@ impl DrawBatcher {
         .with_clip_id(clip_id)
         .with_flags(flags);
 
-        let _ = segment.radial_gradient_batch.add(instance);
+        let _ = segment
+            .radial_gradient_batch
+            .add_budgeted(&mut segment.budget, instance);
         segment.record_run(
             DrawRun::RadialGradient(
                 segment.radial_gradient_batch.len().saturating_sub(1)
@@ -534,6 +543,7 @@ impl DrawBatcher {
             state.clip_chain_ref(),
         );
         DrawSegment::push_gradient_run(
+            &mut segment.budget,
             &mut segment.radial_gradient_runs,
             state.current_scissor(),
             blend,
@@ -572,7 +582,9 @@ impl DrawBatcher {
         else {
             return;
         };
-        segment.current_gradient_stops.extend_from_slice(stops);
+        segment
+            .current_gradient_stops
+            .extend_from_slice(&mut segment.budget, stops);
 
         let instance = SweepGradientInstance::new(
             [
@@ -595,7 +607,9 @@ impl DrawBatcher {
         .with_clip_id(clip_id)
         .with_flags(flags);
 
-        let _ = segment.sweep_gradient_batch.add(instance);
+        let _ = segment
+            .sweep_gradient_batch
+            .add_budgeted(&mut segment.budget, instance);
         segment.record_run(
             DrawRun::SweepGradient(
                 segment.sweep_gradient_batch.len().saturating_sub(1)
@@ -604,6 +618,7 @@ impl DrawBatcher {
             state.clip_chain_ref(),
         );
         DrawSegment::push_gradient_run(
+            &mut segment.budget,
             &mut segment.sweep_gradient_runs,
             state.current_scissor(),
             blend,

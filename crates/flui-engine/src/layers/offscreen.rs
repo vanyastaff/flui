@@ -74,7 +74,6 @@ impl GpuReplay {
             surface_format,
             &op.passes,
             &op.pass_frames,
-            &op.input.budget,
         )?;
         let previous_depth = self.filter_attachment_depth;
         self.filter_attachment_depth += 1;
@@ -224,8 +223,15 @@ impl GpuReplay {
             ],
             clip: None,
         };
-        self.prepare_viewport_binding(device, pipelines, resources)?;
-        self.admit_filter_composite(viewport_size, surface_format, resources)?;
+        if let Err(err) = self
+            .prepare_viewport_binding(device, pipelines, resources)
+            .and_then(|()| self.admit_filter_composite(viewport_size, surface_format, resources))
+        {
+            resources
+                .layer_texture_pool_mut()
+                .release(blend_op.foreground);
+            return Err(err);
+        }
         flush_advanced_layer(
             blend_op,
             backdrop_texture,
@@ -284,7 +290,7 @@ impl GpuReplay {
         // Render the segment into the offscreen texture, owning the initial
         // transparent clear in its first pass (R3) rather than opening a
         // separate empty clear-only render pass.
-        self.flush_segment(
+        if let Err(err) = self.flush_segment(
             segment,
             viewport_size,
             device,
@@ -294,7 +300,10 @@ impl GpuReplay {
             encoder,
             RenderTarget::sampleable(offscreen_view, offscreen.texture()),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-        )?;
+        ) {
+            resources.layer_texture_pool_mut().release(offscreen);
+            return Err(err);
+        }
 
         Ok(offscreen)
     }
@@ -463,43 +472,11 @@ impl GpuReplay {
         let offscreen_target = RenderTarget::sampleable(offscreen_view, offscreen.texture());
         // This offscreen is its own attachment: groups capture it afresh.
         let mut snapshots = crate::painter::BackdropSnapshots::default();
-        for item in layer.items.drain(..) {
-            match item {
-                DrawItem::Backdrop(op) => self.replay_backdrop(
-                    &op,
-                    viewport_size,
-                    surface_format,
-                    device,
-                    queue,
-                    pipelines,
-                    resources,
-                    encoder,
-                    offscreen_target,
-                    &mut snapshots,
-                )?,
-                DrawItem::Segment(seg) => {
-                    let load_op = if std::mem::take(&mut pending_clear) {
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
-                    } else {
-                        wgpu::LoadOp::Load
-                    };
-                    self.flush_segment(
-                        &seg,
-                        viewport_size,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        offscreen_target,
-                        load_op,
-                    )?;
-                }
-                DrawItem::OpacityLayer(nested) => {
-                    // Recursively handle nested opacity layers.
-                    // R2: &mut self serializes access to texture_batch.
-                    self.flush_opacity_layer(
-                        nested,
+        let loop_res = (|| -> Result<()> {
+            for item in layer.items.drain(..) {
+                match item {
+                    DrawItem::Backdrop(op) => self.replay_backdrop(
+                        &op,
                         viewport_size,
                         surface_format,
                         device,
@@ -508,14 +485,116 @@ impl GpuReplay {
                         resources,
                         encoder,
                         offscreen_target,
-                    )?;
-                }
-                DrawItem::AdvancedShape(op) => {
-                    if let Some(backdrop_texture) = offscreen_target.texture {
-                        self.flush_advanced_shape(
+                        &mut snapshots,
+                    )?,
+                    DrawItem::Segment(seg) => {
+                        let load_op = if std::mem::take(&mut pending_clear) {
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                        } else {
+                            wgpu::LoadOp::Load
+                        };
+                        self.flush_segment(
+                            &seg,
+                            viewport_size,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                            offscreen_target,
+                            load_op,
+                        )?;
+                    }
+                    DrawItem::OpacityLayer(nested) => {
+                        // Recursively handle nested opacity layers.
+                        // R2: &mut self serializes access to texture_batch.
+                        self.flush_opacity_layer(
+                            nested,
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                            offscreen_target,
+                        )?;
+                    }
+                    DrawItem::AdvancedShape(op) => {
+                        if let Some(backdrop_texture) = offscreen_target.texture {
+                            self.flush_advanced_shape(
+                                &op,
+                                backdrop_texture,
+                                offscreen_target.view,
+                                viewport_size,
+                                surface_format,
+                                device,
+                                queue,
+                                pipelines,
+                                resources,
+                                encoder,
+                            )?;
+                            tracing::trace!(
+                                mode = ?op.mode,
+                                bounds = ?op.device_bounds,
+                                "GpuReplay: advanced shape composited onto layer offscreen"
+                            );
+                        } else {
+                            tracing::warn!(
+                                mode = ?op.mode,
+                                "Advanced shape inside layer: offscreen target lacks COPY_SRC; \
+                                 falling back to SrcOver (invariant violation - pool textures \
+                                 should always have COPY_SRC)"
+                            );
+                            self.flush_segment(
+                                &op.segment,
+                                viewport_size,
+                                device,
+                                queue,
+                                pipelines,
+                                resources,
+                                encoder,
+                                offscreen_target,
+                                wgpu::LoadOp::Load,
+                            )?;
+                        }
+                    }
+                    DrawItem::ShaderFill(op) => {
+                        let mut ctx = crate::replay::ReplayContext {
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                        };
+                        self.replay_shader_fill(
                             &op,
-                            backdrop_texture,
-                            offscreen_target.view,
+                            &mut ctx,
+                            RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
+                        )?;
+                    }
+                    DrawItem::Spatial(mut op) => {
+                        let mut ctx = crate::replay::ReplayContext {
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                        };
+                        self.replay_spatial(
+                            &mut op,
+                            None,
+                            &mut ctx,
+                            RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
+                        )?;
+                    }
+                    DrawItem::Filter(mut op) => {
+                        let content_tex = self.render_filter_input(
+                            &mut op,
                             viewport_size,
                             surface_format,
                             device,
@@ -524,196 +603,99 @@ impl GpuReplay {
                             resources,
                             encoder,
                         )?;
-                        tracing::trace!(
-                            mode = ?op.mode,
-                            bounds = ?op.device_bounds,
-                            "GpuReplay: advanced shape composited onto layer offscreen"
-                        );
-                    } else {
-                        // Offscreen target lacks COPY_SRC — this cannot happen for
-                        // pool textures (they always have COPY_SRC); defensive fallback.
-                        tracing::warn!(
-                            mode = ?op.mode,
-                            "Advanced shape inside layer: offscreen target lacks COPY_SRC; \
-                             falling back to SrcOver (invariant violation — pool textures \
-                             should always have COPY_SRC)"
-                        );
-                        self.flush_segment(
-                            &op.segment,
+                        let filtered_tex = apply_image_filter_passes(
+                            &op.passes,
+                            &op.pass_frames,
+                            content_tex,
+                            op.input_support,
+                            op.fb_origin,
+                            op.fb_dim,
+                            surface_format,
+                            pipelines,
+                            resources,
+                            device,
+                            queue,
+                            encoder,
+                        )?;
+                        let out_fb = op.output_fb();
+                        let dst_rect = op.output_support;
+                        let uv = [
+                            ((dst_rect.left() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                                as f32,
+                            ((dst_rect.top() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                                as f32,
+                            ((dst_rect.right() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                                as f32,
+                            ((dst_rect.bottom() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                                as f32,
+                        ];
+                        self.composite_group_texture(
+                            filtered_tex,
+                            dst_rect,
+                            uv,
+                            wgpu::FilterMode::Nearest,
+                            1.0,
+                            [1.0; 3],
+                            flui_painting::paint::BlendMode::SrcOver,
+                            op.composite_clip.as_ref(),
+                            &op.input,
                             viewport_size,
+                            surface_format,
                             device,
                             queue,
                             pipelines,
                             resources,
                             encoder,
                             offscreen_target,
-                            wgpu::LoadOp::Load,
+                            None,
                         )?;
+                        tracing::trace!(
+                            passes = op.passes.len(),
+                            fb_origin = ?op.fb_origin,
+                            fb_dim = ?op.fb_dim,
+                            "GpuReplay: image-filter composited onto layer offscreen (grown-bounds)"
+                        );
+                    }
+                    DrawItem::SsaaPath(op) => {
+                        self.render_ssaa_path(
+                            &op,
+                            viewport_size,
+                            surface_format,
+                            device,
+                            queue,
+                            pipelines,
+                            resources,
+                            encoder,
+                            offscreen_target.view,
+                            offscreen_target.texture,
+                        )?;
+                        tracing::trace!(
+                            mode = ?op.blend,
+                            bounds = ?op.device_bounds,
+                            "GpuReplay: SSAA path tile composited onto layer offscreen"
+                        );
                     }
                 }
-                // ── Image-filter path nested inside a layer ───────────────────
-                //
-                // Z-order within the layer follows each item's `draw_order` position
-                // and the replay loop — NOT match-arm textual position. The filter's
-                // input segment is rendered to an isolated grown-bounds offscreen
-                // (`fb_dim` sized, not full-viewport), the pass chain is folded,
-                // and the result is composited onto the layer's offscreen_view at the
-                // integer-grid dst_rect with full-texture src_uv = [0, 0, 1, 1].
-                //
-                // Deliberately no `_` arm: a new `Slice` variant must fail to
-                // compile here rather than be silently skipped during folding.
-                DrawItem::ShaderFill(op) => {
-                    let mut ctx = crate::replay::ReplayContext {
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                    };
-                    self.replay_shader_fill(
-                        &op,
-                        &mut ctx,
-                        RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
-                    )?;
-                }
-                DrawItem::Spatial(mut op) => {
-                    let mut ctx = crate::replay::ReplayContext {
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                    };
-                    self.replay_spatial(
-                        &mut op,
-                        &mut ctx,
-                        RenderTarget::sampleable(offscreen.view(), offscreen.texture()),
-                    )?;
-                }
-                DrawItem::Filter(mut op) => {
-                    // 1. Render content to the grown-bounds intermediate.
-                    let content_tex = self.render_filter_input(
-                        &mut op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                    )?;
-                    // 2. Fold the pass chain over the stage intermediates.
-                    let filtered_tex = apply_image_filter_passes(
-                        &op.passes,
-                        &op.pass_frames,
-                        content_tex,
-                        op.input_support,
-                        op.fb_origin,
-                        op.fb_dim,
-                        surface_format,
-                        pipelines,
-                        resources,
-                        device,
-                        queue,
-                        encoder,
-                    )?;
-                    // Restrict the final composite, independently of the wider
-                    // input/intermediate working frame. Integer texel-grid UVs
-                    // preserve a 1:1 sample at fractional source boundaries.
-                    let out_fb = op.output_fb();
-                    let dst_rect = op.output_support;
-                    let uv = [
-                        ((dst_rect.left() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
-                            as f32,
-                        ((dst_rect.top() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
-                            as f32,
-                        ((dst_rect.right() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
-                            as f32,
-                        ((dst_rect.bottom() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
-                            as f32,
-                    ];
-                    self.composite_group_texture(
-                        filtered_tex,
-                        dst_rect,
-                        uv,
-                        wgpu::FilterMode::Nearest,
-                        1.0,
-                        [1.0; 3],
-                        flui_painting::paint::BlendMode::SrcOver,
-                        op.composite_clip.as_ref(),
-                        &op.input,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        offscreen_target,
-                        None,
-                    )?;
-                    tracing::trace!(
-                        passes = op.passes.len(),
-                        fb_origin = ?op.fb_origin,
-                        fb_dim = ?op.fb_dim,
-                        "GpuReplay: image-filter composited onto layer offscreen (grown-bounds)"
-                    );
-                }
-                // ── SSAA-supersampled path nested inside a layer ───────────────
-                DrawItem::SsaaPath(op) => {
-                    // Composite the SSAA tile onto the layer's offscreen texture
-                    // at the correct Z position (R1 arm order).
-                    //
-                    // Pass `offscreen_target.texture` (a pool texture with
-                    // COPY_SRC | TEXTURE_BINDING ) so that advanced
-                    // (dst-read) blend modes on SSAA paths nested inside a layer
-                    // can dst-read the offscreen as their backdrop.  This mirrors
-                    // the AdvancedShape arm above (lines 246-301) which also passes
-                    // `offscreen_target.texture` for the same reason.
-                    //
-                    // The SSAA 1× tile is a SEPARATE pooled texture from the
-                    // offscreen, so there is no read/write aliasing: the backdrop
-                    // copy reads from `offscreen_target.texture` while the SSAA
-                    // tile is written to the same offscreen via `offscreen_view`
-                    // only AFTER the copy completes (sequential encoder commands).
-                    self.render_ssaa_path(
-                        &op,
-                        viewport_size,
-                        surface_format,
-                        device,
-                        queue,
-                        pipelines,
-                        resources,
-                        encoder,
-                        offscreen_target.view,
-                        offscreen_target.texture, // sampleable pool texture for advanced dst-read
-                    )?;
-                    tracing::trace!(
-                        mode = ?op.blend,
-                        bounds = ?op.device_bounds,
-                        "GpuReplay: SSAA path tile composited onto layer offscreen"
-                    );
-                }
             }
-        }
-
-        // Flush the final segment (content drawn after the last draw-order item).
-        if !layer.final_segment.is_empty() {
-            self.flush_segment(
-                &layer.final_segment,
-                viewport_size,
-                device,
-                queue,
-                pipelines,
-                resources,
-                encoder,
-                offscreen_target,
-                wgpu::LoadOp::Load,
-            )?;
+            if !layer.final_segment.is_empty() {
+                self.flush_segment(
+                    &layer.final_segment,
+                    viewport_size,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                    offscreen_target,
+                    wgpu::LoadOp::Load,
+                )?;
+            }
+            Ok(())
+        })();
+        snapshots.release(resources.layer_texture_pool_mut());
+        if let Err(err) = loop_res {
+            resources.layer_texture_pool_mut().release(offscreen);
+            return Err(err);
         }
 
         Ok(offscreen)
@@ -791,26 +773,36 @@ impl GpuReplay {
         let layer_tex = layer_tex_result?;
 
         if self.filter_attachment_depth != 0 && !layer.filters.is_empty() {
-            let work = (tight_dim.0 as usize)
-                .checked_mul(tight_dim.1 as usize)
-                .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            layer.final_segment.budget.admit_effect_work(work)?;
-            resources.admit_foreground_target(tight_dim, surface_format, layer.filters.len())?;
-            let metadata = layer
-                .filters
-                .len()
-                .checked_mul(80)
-                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
-            resources.reserve_prepared(crate::device::domain::PreparedCost {
-                gpu_bytes: metadata,
-                cpu_bytes: metadata,
-                objects: layer
+            let filter_res = (|| -> Result<()> {
+                let work = (tight_dim.0 as usize)
+                    .checked_mul(tight_dim.1 as usize)
+                    .and_then(|pixels| pixels.checked_mul(layer.filters.len()))
+                    .ok_or(crate::error::Error::PreparedResourceOverflow)?;
+                resources.admit_effect_work(work)?;
+                resources.admit_foreground_target(
+                    tight_dim,
+                    surface_format,
+                    layer.filters.len(),
+                )?;
+                let metadata = layer
                     .filters
                     .len()
-                    .checked_mul(6)
-                    .ok_or(crate::error::Error::PreparedResourceOverflow)?,
-            })?;
+                    .checked_mul(80)
+                    .ok_or(crate::error::Error::PreparedResourceOverflow)?;
+                resources.reserve_prepared(crate::device::domain::PreparedCost {
+                    gpu_bytes: metadata,
+                    cpu_bytes: metadata,
+                    objects: layer
+                        .filters
+                        .len()
+                        .checked_mul(6)
+                        .ok_or(crate::error::Error::PreparedResourceOverflow)?,
+                })
+            })();
+            if let Err(err) = filter_res {
+                resources.layer_texture_pool_mut().release(layer_tex);
+                return Err(err);
+            }
         }
 
         let offscreen = fold_layer_filter_chain(
@@ -952,8 +944,8 @@ fn fold_layer_filter_chain(
                 )
             }
         };
-        // `acc` (the source for this pass) is dropped here, returning to the pool.
-        acc = next;
+        let prev = std::mem::replace(&mut acc, next);
+        resources.layer_texture_pool_mut().release(prev);
     }
     acc
 }
@@ -1020,13 +1012,11 @@ pub(crate) fn apply_image_filter_passes(
                     origin: cur_origin,
                     dim: cur_dim,
                 });
-        acc = match pass {
-            ImageFilterPass::Identity => acc, // no-op: pass texture through unchanged
+        if !matches!(pass, ImageFilterPass::Identity) {
+            let next = match pass {
+                ImageFilterPass::Identity => unreachable!(),
 
-            ImageFilterPass::Morph { radius, op } => {
-                // Two separable sub-passes (H then V) inside apply_morphology.
-                // Drops `acc` (the prior intermediate) before returning v_tex.
-                apply_morphology(
+                ImageFilterPass::Morph { radius, op } => apply_morphology(
                     *radius,
                     *op,
                     &acc,
@@ -1038,83 +1028,84 @@ pub(crate) fn apply_image_filter_passes(
                     resources,
                     device,
                     encoder,
-                )
-            }
+                ),
 
-            ImageFilterPass::Blur {
-                sigma_x,
-                sigma_y,
-                tile_mode,
-            } => apply_blur(
-                *sigma_x,
-                *sigma_y,
-                *tile_mode,
-                &acc,
-                support,
-                cur_origin,
-                cur_dim,
-                surface_format,
-                &pipelines.blur,
-                resources,
-                device,
-                encoder,
-            ),
-
-            ImageFilterPass::Lut(lut) => crate::filters::lut::apply_lut(
-                lut,
-                &acc,
-                cur_dim,
-                surface_format,
-                &pipelines.lut,
-                crate::filters::lut::LutGpuEnv {
+                ImageFilterPass::Blur {
+                    sigma_x,
+                    sigma_y,
+                    tile_mode,
+                } => apply_blur(
+                    *sigma_x,
+                    *sigma_y,
+                    *tile_mode,
+                    &acc,
+                    support,
+                    cur_origin,
+                    cur_dim,
+                    surface_format,
+                    &pipelines.blur,
                     resources,
                     device,
-                    queue,
                     encoder,
-                },
-            ),
+                ),
 
-            ImageFilterPass::ColorMatrix(matrix) => apply_color_matrix(
-                *matrix,
-                &acc,
-                cur_dim,
-                surface_format,
-                &pipelines.color_matrix,
-                resources,
-                device,
-                encoder,
-            ),
-
-            ImageFilterPass::Resample { map, filter } => {
-                // Map output texels in `next_fb` to root device coordinates,
-                // through `map`, and back into source texels in `cur_origin`.
-                let src_origin = glam::DVec2::new(cur_origin.0 as f64, cur_origin.1 as f64);
-                let dst_origin = glam::DVec2::new(next_fb.origin.0 as f64, next_fb.origin.1 as f64);
-                let texel_map = glam::DAffine2::from_translation(-src_origin)
-                    * *map
-                    * glam::DAffine2::from_translation(dst_origin);
-                let reach = filter.reach();
-                let decal = flui_foundation::geometry::Rect::from_ltrb(
-                    support.left() - src_origin.x - reach,
-                    support.top() - src_origin.y - reach,
-                    support.right() - src_origin.x + reach,
-                    support.bottom() - src_origin.y + reach,
-                );
-                crate::filters::resample::apply_resample(
-                    texel_map,
-                    *filter,
+                ImageFilterPass::Lut(lut) => crate::filters::lut::apply_lut(
+                    lut,
                     &acc,
                     cur_dim,
-                    decal,
-                    next_fb.dim,
                     surface_format,
-                    &pipelines.resample,
+                    &pipelines.lut,
+                    crate::filters::lut::LutGpuEnv {
+                        resources,
+                        device,
+                        queue,
+                        encoder,
+                    },
+                ),
+
+                ImageFilterPass::ColorMatrix(matrix) => apply_color_matrix(
+                    *matrix,
+                    &acc,
+                    cur_dim,
+                    surface_format,
+                    &pipelines.color_matrix,
                     resources,
                     device,
                     encoder,
-                )
-            }
-        };
+                ),
+
+                ImageFilterPass::Resample { map, filter } => {
+                    let src_origin = glam::DVec2::new(cur_origin.0 as f64, cur_origin.1 as f64);
+                    let dst_origin =
+                        glam::DVec2::new(next_fb.origin.0 as f64, next_fb.origin.1 as f64);
+                    let texel_map = glam::DAffine2::from_translation(-src_origin)
+                        * *map
+                        * glam::DAffine2::from_translation(dst_origin);
+                    let reach = filter.reach();
+                    let decal = flui_foundation::geometry::Rect::from_ltrb(
+                        support.left() - src_origin.x - reach,
+                        support.top() - src_origin.y - reach,
+                        support.right() - src_origin.x + reach,
+                        support.bottom() - src_origin.y + reach,
+                    );
+                    crate::filters::resample::apply_resample(
+                        texel_map,
+                        *filter,
+                        &acc,
+                        cur_dim,
+                        decal,
+                        next_fb.dim,
+                        surface_format,
+                        &pipelines.resample,
+                        resources,
+                        device,
+                        encoder,
+                    )
+                }
+            };
+            let prev = std::mem::replace(&mut acc, next);
+            resources.layer_texture_pool_mut().release(prev);
+        }
         cur_origin = next_fb.origin;
         cur_dim = next_fb.dim;
         let frame = flui_foundation::geometry::Rect::from_xywh(
@@ -1126,9 +1117,13 @@ pub(crate) fn apply_image_filter_passes(
         support = if support.is_empty() {
             flui_foundation::geometry::Rect::ZERO
         } else {
-            pass.output_support(support)?
-                .intersect(&frame)
-                .unwrap_or_default()
+            match pass.output_support(support) {
+                Ok(out) => out.intersect(&frame).unwrap_or_default(),
+                Err(err) => {
+                    resources.layer_texture_pool_mut().release(acc);
+                    return Err(err.into());
+                }
+            }
         };
         if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
             || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())

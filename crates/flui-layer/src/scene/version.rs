@@ -191,6 +191,11 @@ pub(crate) struct VersionInner {
     /// The nodes whose content holds an effect that reads pixels outside the
     /// content under it, by slot.
     pub(crate) filtered: Table<NodeKey>,
+    /// Total node retirements applied on this lineage.
+    pub(crate) retired_total: u64,
+    /// Recently retired node ids of this lineage, oldest first; `None` before
+    /// any retirement.
+    pub(crate) retired_nodes: Option<Arc<[SceneNodeId]>>,
 }
 
 /// The most emptied version records a [`VersionSpares`] keeps: an apply
@@ -272,6 +277,7 @@ impl SceneVersion {
         std::mem::take(&mut inner.links).harvest(&mut spares.links);
         std::mem::take(&mut inner.textures).harvest(&mut spares.textures);
         std::mem::take(&mut inner.filtered).harvest(&mut spares.filtered);
+        inner.retired_nodes = None;
         if spares.versions.len() < SPARE_VERSIONS {
             spares.versions.push(record);
         }
@@ -300,6 +306,18 @@ impl SceneVersion {
     #[must_use]
     pub fn id(&self) -> SceneVersionId {
         self.0.id
+    }
+
+    /// Total number of node retirements applied across this version's lineage.
+    #[must_use]
+    pub fn retired_count(&self) -> u64 {
+        self.0.retired_total
+    }
+
+    /// Bounded window of node ids retired on this lineage, oldest first.
+    #[must_use]
+    pub fn retired_nodes(&self) -> &[SceneNodeId] {
+        self.0.retired_nodes.as_deref().unwrap_or(&[])
     }
 
     /// The node every attached boundary hangs under.

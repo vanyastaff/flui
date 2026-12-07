@@ -224,17 +224,20 @@ fn append_image(
     mode: BlendMode,
     filter: Option<crate::filters::image_source::ImageSourceFilter>,
 ) -> bool {
-    segment.cached_images.push(CachedImageDraw {
-        key,
-        instance,
-        scissor: state.current_scissor(),
-        mode: if mode.is_advanced() {
-            BlendMode::SrcOver
-        } else {
-            mode
+    segment.cached_images.push(
+        &mut segment.budget,
+        CachedImageDraw {
+            key,
+            instance,
+            scissor: state.current_scissor(),
+            mode: if mode.is_advanced() {
+                BlendMode::SrcOver
+            } else {
+                mode
+            },
+            filter,
         },
-        filter,
-    });
+    );
     segment.record_run(
         DrawRun::CachedImage(
             segment.cached_images.len().saturating_sub(1)..segment.cached_images.len(),
@@ -253,6 +256,7 @@ fn publish(
     let Some(device_bounds) = bounds else {
         return;
     };
+    parent.budget = content.budget.clone();
     DrawBatcher::finish_current_segment(parent, order);
     if mode.is_advanced() {
         order.push(DrawItem::AdvancedShape(AdvancedShapeOp {
@@ -479,6 +483,7 @@ impl DrawBatcher {
                 mode,
                 filter,
             ) {
+                segment.budget.adopt_error_from(&content.budget);
                 return;
             }
             union(&mut bounds, quad.bounds);
@@ -564,6 +569,7 @@ impl DrawBatcher {
                         mode,
                         filter,
                     ) {
+                        segment.budget.adopt_error_from(&content.budget);
                         return;
                     }
                     union(&mut bounds, quad.bounds);
@@ -933,9 +939,10 @@ impl DrawBatcher {
             ) => instance.with_linear_straight_source(),
             _ => instance,
         };
-        segment
-            .external_images
-            .push((lease, instance, state.current_scissor(), sampling));
+        segment.external_images.push(
+            &mut segment.budget,
+            (lease, instance, state.current_scissor(), sampling),
+        );
         segment.record_run(
             DrawRun::ExternalImage(
                 segment.external_images.len().saturating_sub(1)..segment.external_images.len(),

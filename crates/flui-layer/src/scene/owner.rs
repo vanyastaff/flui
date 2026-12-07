@@ -1,24 +1,34 @@
 //! The scene owner: node ids, patches and their all-or-nothing apply
 //! (ADR-0304 §3, §7).
 
+mod patch;
+mod reclaim;
+mod slots;
+
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-use flui_foundation::IdMint;
-use flui_foundation::generation::GenSlots;
 use flui_foundation::geometry::Offset;
-use flui_foundation::{RenderId, SurfaceGeneration};
+use flui_foundation::{IdMint, RenderId, SurfaceGeneration};
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
 
+use self::patch::{Built, Patch, Scratch};
+pub use self::reclaim::{Applied, Reclaimed, ReleasedContents};
+use self::reclaim::{LAYER_SPARES_READ, RETIRING, SPARE_CHUNKS, SPARE_CONTENTS};
+use self::slots::{SlotState, Slots};
 use super::content::{BoundaryContent, Chunk, ContentBuilder, EntryIndex};
-use super::footprint::{self, FootprintCost};
-use super::id::{ContentVersion, Lineage, NodeKey, SceneNodeId, SceneVersionId};
+use super::footprint::FootprintCost;
+use super::id::{ContentVersion, Lineage, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
 use super::table::{Table, TableCost};
-use super::version::{NodeRecord, SceneVersion, VersionInner, VersionSpares};
+use super::version::{NodeRecord, SceneVersion, VersionInner};
 use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
 use crate::layer::Effect;
+
+/// Maximum number of retired scene-node records carried on a [`SceneVersion`]
+/// for targeted cache eviction on the raster side.
+const MAX_RETIRED_LOG: usize = 512;
 
 /// A node's offset in its parent's slot space; finite by construction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -130,298 +140,6 @@ pub struct ScenePublication {
     pub scene: SceneVersion,
     /// What changed since `base`.
     pub damage: DamageRegion,
-}
-
-/// What the owner stopped holding: the contents acknowledged versions
-/// replaced, or a renewed lineage's version and log.
-///
-/// Its drop runs the destructors of what the contents hold, an annotation's
-/// value among them, which is user code: a caller that holds the owner
-/// borrowed hands it to an `Outbox` (ADR-0287) so those destructors run after
-/// the borrow ends.
-///
-/// Once that borrow ends, [`Self::reclaim`] runs those destructors and keeps
-/// what the owner held alone, emptied, for [`SceneOwner::restock`] to take
-/// back (ADR-0304 §7); a plain drop lets everything go.
-#[must_use = "dropping it here runs the released contents' destructors while the owner is borrowed"]
-#[derive(Debug, Default)]
-pub struct ReleasedContents {
-    contents: Contents,
-    /// Room for every retiring version and the one an apply pushes out.
-    versions: SmallVec<[SceneVersion; RETIRING + 1]>,
-    /// The owner's empty content, whose stream an emptied content takes.
-    empty: Option<Arc<BoundaryContent>>,
-    /// The owner's emptied buffer, which reclaiming fills with emptied chunks.
-    chunks: Vec<Arc<Chunk>>,
-    /// The owner's emptied buffer, which reclaiming fills with emptied
-    /// contents.
-    spares: Vec<Arc<BoundaryContent>>,
-}
-
-impl ReleasedContents {
-    /// Runs the destructors of what was released, as a drop does, and keeps
-    /// the versions and contents nobody else holds, emptied, for
-    /// [`SceneOwner::restock`]: the next applies, repainted boundaries'
-    /// builders and composited-layer updates write into them instead of
-    /// allocating. Call it with no borrow held.
-    #[must_use = "the emptied buffers go back to the owner through `restock`"]
-    pub fn reclaim(self) -> Reclaimed {
-        let Self {
-            contents,
-            versions,
-            empty,
-            chunks,
-            spares,
-        } = self;
-        let mut reclaimed = Reclaimed {
-            chunks,
-            contents: spares,
-            ..Reclaimed::default()
-        };
-        // Versions first: a content a released version still names is held
-        // alone only once that version is taken apart.
-        for version in versions {
-            version.harvest(&mut reclaimed.versions);
-        }
-        for mut content in contents {
-            let (Some(empty), Some(held)) = (empty.as_deref(), Arc::get_mut(&mut content)) else {
-                continue;
-            };
-            held.harvest_chunks(&mut reclaimed.chunks, SPARE_CHUNKS, KEPT_CHUNK_ROOM);
-            held.scrub(empty);
-            // One that kept no room saves a builder or a composited-layer
-            // update nothing but its `Arc`, and would hold a slot a roomier one
-            // needs.
-            if held.holds_room() && reclaimed.contents.len() < SPARE_CONTENTS {
-                reclaimed.contents.push(content);
-            }
-        }
-        reclaimed
-    }
-}
-
-/// The most versions an owner keeps after replacing them, waiting for every
-/// other holder to let go so their nodes can be reclaimed.
-const RETIRING: usize = 2;
-
-/// The most emptied contents an owner keeps for the next repaint's boundaries
-/// and composited-layer updates: a repaint of a few hundred boundaries writes
-/// into none it allocates. Each holds at most `KEPT_STREAM_ROOM` stream and
-/// `KEPT_LAYER_ROOM` layer elements of room (`content.rs`), so the pool's
-/// room is bounded by this times their sum.
-const SPARE_CONTENTS: usize = 512;
-
-/// How many of the newest spare contents that kept only layer room a
-/// composited-layer update reads for one with room for its layers: the cost of
-/// finding one stays flat however many the owner holds.
-const LAYER_SPARES_READ: usize = 16;
-
-/// The most emptied chunks an owner keeps for the next repaint's runs: a
-/// repaint of a few thousand leaves writes into none it allocates.
-const SPARE_CHUNKS: usize = 4096;
-
-/// The most commands a kept chunk holds room for: a chunk that recorded more
-/// lets its buffer go, so one heavy frame does not pin its memory.
-const KEPT_CHUNK_ROOM: usize = 256;
-
-/// What [`ReleasedContents::reclaim`] kept: emptied version records, table
-/// nodes, contents and chunks that hold no value of the scene, so dropping
-/// them runs no other code.
-#[derive(Debug, Default)]
-pub struct Reclaimed {
-    versions: VersionSpares,
-    contents: Vec<Arc<BoundaryContent>>,
-    chunks: Vec<Arc<Chunk>>,
-}
-
-/// An applied patch: the new version's id and what the owner let go of.
-#[derive(Debug)]
-pub struct Applied {
-    /// The version the patch made current.
-    pub id: SceneVersionId,
-    /// The version it replaced and the contents a fold of the pending log
-    /// released, to drop once the owner is free.
-    pub released: ReleasedContents,
-}
-
-/// Where a slot's generation stands in the owner's ledger.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SlotState {
-    /// No live id: in the free list, or closed for good.
-    Free,
-    /// Issued by the open writer; the node exists once a `Publish` of the
-    /// patch creates it.
-    Minted,
-    /// Held by the current version.
-    Live,
-}
-
-/// Owner-side bookkeeping of node slots, for one lineage.
-#[derive(Debug, Default)]
-struct Slots {
-    generations: GenSlots,
-    state: Vec<SlotState>,
-    /// Released slots with a next generation, taken before a fresh one.
-    free: Vec<u32>,
-    /// The slots the open writer minted.
-    minted: Vec<u32>,
-}
-
-impl Slots {
-    fn mint(&mut self) -> NodeKey {
-        while let Some(slot) = self.free.pop() {
-            // A slot whose generation space is spent closes and stays Free.
-            if let Some(release) = self.generations.peek(slot) {
-                self.generations.commit(release);
-                return self.issue(slot);
-            }
-        }
-        let slot = u32::try_from(self.generations.slot_count())
-            .expect("BUG: a scene holds at most 2^32 node slots");
-        self.generations.mint_fresh();
-        self.state.push(SlotState::Free);
-        self.issue(slot)
-    }
-
-    fn issue(&mut self, slot: u32) -> NodeKey {
-        self.state[slot as usize] = SlotState::Minted;
-        self.minted.push(slot);
-        NodeKey::new(
-            slot,
-            self.generations
-                .generation(slot)
-                .expect("BUG: an issued slot is carried"),
-        )
-    }
-
-    /// Whether `id`, already of this lineage, is the live generation of its
-    /// slot, and in which state.
-    fn resolve(&self, id: SceneNodeId) -> Result<SlotState, SceneError> {
-        let key = id.key();
-        let live = self
-            .generations
-            .generation(key.slot())
-            .ok_or(SceneError::UnknownNode(id))?;
-        if key.generation() > live {
-            return Err(SceneError::UnknownNode(id));
-        }
-        if key.generation() < live {
-            return Err(SceneError::StaleNode(id));
-        }
-        match self.state[key.slot() as usize] {
-            SlotState::Free => Err(SceneError::StaleNode(id)),
-            state => Ok(state),
-        }
-    }
-
-    /// Returns every slot the writer minted and no version holds: those ids
-    /// are spent, and the slot's next id takes the next generation.
-    fn release_unused(&mut self) {
-        for slot in self.minted.drain(..) {
-            let state = &mut self.state[slot as usize];
-            if *state == SlotState::Minted {
-                *state = SlotState::Free;
-                self.free.push(slot);
-            }
-        }
-    }
-}
-
-/// A set of slots cleared in O(1): a slot is in the set when its stamp is
-/// the current epoch.
-#[derive(Debug)]
-pub(crate) struct SlotMarks {
-    stamps: Vec<u32>,
-    epoch: u32,
-}
-
-impl Default for SlotMarks {
-    fn default() -> Self {
-        // Stamps start at 0, so epoch 0 would hold every slot.
-        Self {
-            stamps: Vec::new(),
-            epoch: 1,
-        }
-    }
-}
-
-impl SlotMarks {
-    fn clear(&mut self) {
-        if let Some(epoch) = self.epoch.checked_add(1) {
-            self.epoch = epoch;
-        } else {
-            self.stamps.fill(0);
-            self.epoch = 1;
-        }
-    }
-
-    /// Adds `slot`; false when it was already in the set.
-    fn insert(&mut self, slot: u32) -> bool {
-        let index = slot as usize;
-        if index >= self.stamps.len() {
-            self.stamps.resize(index + 1, 0);
-        }
-        let added = self.stamps[index] != self.epoch;
-        self.stamps[index] = self.epoch;
-        added
-    }
-
-    pub(crate) fn contains(&self, slot: u32) -> bool {
-        self.stamps.get(slot as usize) == Some(&self.epoch)
-    }
-}
-
-/// The working sets of one apply, kept by the owner so a patch allocates only
-/// when the scene outgrows them.
-#[derive(Debug, Default)]
-struct Scratch {
-    /// Nodes the patch published or retired.
-    touched: SlotMarks,
-    /// Nodes the patch retired.
-    retired: SlotMarks,
-    /// Children a slot of a changed content names in this patch.
-    claimed: SlotMarks,
-    /// The children one parent's other content names, cleared per parent.
-    named: SlotMarks,
-    /// The touched nodes in first-touch order, so the build is deterministic.
-    order: Vec<NodeKey>,
-    retired_keys: Vec<NodeKey>,
-    /// Nodes whose parent the patch changed.
-    reparented: Vec<NodeKey>,
-    tops: Vec<NodeKey>,
-    pending: Vec<(NodeKey, u32)>,
-    /// Nodes whose old index entries the patch takes out.
-    unindexed: SlotMarks,
-    /// The link and texture buckets those entries sat in.
-    bucket_links: Vec<u64>,
-    bucket_textures: Vec<u64>,
-    /// Nodes the patch placed, each once.
-    placed_marks: SlotMarks,
-    placed: Vec<NodeKey>,
-    /// Nodes whose new content enters the indexes; drained by every patch.
-    added: Vec<(NodeKey, Arc<BoundaryContent>)>,
-    /// The damage pass's working vectors.
-    damage: footprint::DamageScratch,
-    /// Emptied version records and table nodes a patch writes into before
-    /// allocating, from versions nobody reads any more (ADR-0304 §7).
-    /// Boxed, once per owner: its inline stocks are 600 bytes an owner held by
-    /// value would otherwise carry.
-    spares: Box<VersionSpares>,
-}
-
-impl Scratch {
-    fn reset(&mut self) {
-        self.touched.clear();
-        self.retired.clear();
-        self.claimed.clear();
-        self.order.clear();
-        self.retired_keys.clear();
-        self.reparented.clear();
-        self.tops.clear();
-        self.pending.clear();
-        self.placed_marks.clear();
-        self.placed.clear();
-    }
 }
 
 /// What every apply so far cost, for the owner's tests and counters.
@@ -570,6 +288,8 @@ impl SceneOwner {
             links: Table::default(),
             textures: Table::default(),
             filtered: Table::default(),
+            retired_total: 0,
+            retired_nodes: None,
         })
     }
 
@@ -918,9 +638,34 @@ impl SceneOwner {
         } = built;
         let id = SceneVersionId::new(self.lineage, seq);
         next.id = id;
-        for key in &self.scratch.retired_keys {
-            self.slots.state[key.slot() as usize] = SlotState::Free;
-            self.slots.free.push(key.slot());
+        let retired = self.scratch.retired.as_slice();
+        if !retired.is_empty() {
+            next.retired_total = next.retired_total.saturating_add(retired.len() as u64);
+            let prior = next.retired_nodes.as_deref().unwrap_or(&[]);
+            let added = retired.len();
+            let mut log = if added >= MAX_RETIRED_LOG {
+                let tail = &retired[added - MAX_RETIRED_LOG..];
+                let mut buf = Vec::with_capacity(MAX_RETIRED_LOG);
+                for &key in tail {
+                    buf.push(SceneNodeId::new(self.lineage, key));
+                }
+                buf
+            } else {
+                let keep = MAX_RETIRED_LOG - added;
+                let kept_prior = &prior[prior.len().saturating_sub(keep)..];
+                let mut buf = Vec::with_capacity(kept_prior.len() + added);
+                buf.extend_from_slice(kept_prior);
+                for &key in retired {
+                    buf.push(SceneNodeId::new(self.lineage, key));
+                }
+                buf
+            };
+            log.shrink_to_fit();
+            next.retired_nodes = Some(log.into());
+            for key in retired {
+                self.slots.state[key.slot() as usize] = SlotState::Free;
+                self.slots.free.push(key.slot());
+            }
         }
         let Slots {
             state: states,
@@ -1114,484 +859,4 @@ impl SceneWriter<'_> {
     pub fn current(&self) -> &SceneVersion {
         &self.owner.current
     }
-}
-
-/// A validated patch, built on a copy of the version.
-struct Built {
-    next: VersionInner,
-    cost: TableCost,
-    depth_updates: u64,
-    damage: DamageRegion,
-    footprint: FootprintCost,
-    replaced: Contents,
-}
-
-/// One patch's application to a copy of the current version; dropped
-/// whole when the patch is refused.
-struct Patch<'a> {
-    lineage: Lineage,
-    base: &'a VersionInner,
-    slots: &'a Slots,
-    scratch: &'a mut Scratch,
-    next: VersionInner,
-    cost: TableCost,
-    depth_updates: u64,
-}
-
-impl<'a> Patch<'a> {
-    fn build(
-        current: &'a SceneVersion,
-        slots: &'a Slots,
-        scratch: &'a mut Scratch,
-        ops: &[SceneOp],
-        surface: (u32, u32),
-        planted: Option<usize>,
-        share: bool,
-    ) -> Result<Built, SceneError> {
-        scratch.reset();
-        let base = current.inner();
-        // A refused patch drops `next` with the spares it took: they are
-        // empty nodes, freed and nothing more.
-        let mut next = base.clone();
-        next.lend_spares(&mut scratch.spares);
-        let mut patch = Patch {
-            lineage: base.id.lineage(),
-            base,
-            slots,
-            scratch,
-            next,
-            cost: TableCost::default(),
-            depth_updates: 0,
-        };
-        for op in ops {
-            patch.op(op)?;
-        }
-        // The walks below read the touch order while they write the scratch
-        // sets, so it is lent out and put back on every exit.
-        let order = std::mem::take(&mut patch.scratch.order);
-        let checked = patch.check(&order);
-        let skip = planted.and_then(|index| ops.get(index)).map(|op| match op {
-            SceneOp::Publish { node, .. }
-            | SceneOp::Place { node, .. }
-            | SceneOp::Retire { node } => node.key(),
-        });
-        let footprint = checked.map(|()| {
-            footprint::patch_damage(
-                patch.base,
-                &mut patch.next,
-                &footprint::PatchFacts {
-                    touched: &order,
-                    placed: &patch.scratch.placed,
-                    touched_marks: &patch.scratch.touched,
-                    placed_marks: &patch.scratch.placed_marks,
-                    skip,
-                    share,
-                },
-                surface,
-                &mut patch.cost,
-                &mut patch.scratch.damage,
-            )
-        });
-        let footprint = footprint.map(|footprint| {
-            // A republished or retired node's old content: the pending log
-            // keeps it until the raster side acknowledges a version past it.
-            let replaced = order
-                .iter()
-                .filter_map(|&key| patch.changed(key).and_then(|change| change.before))
-                .collect::<Contents>();
-            (footprint, replaced)
-        });
-        patch.scratch.order = order;
-        let ((damage, footprint_cost), replaced) = footprint?;
-        Ok(Built {
-            next: patch.next,
-            cost: patch.cost,
-            depth_updates: patch.depth_updates,
-            damage,
-            footprint: footprint_cost,
-            replaced,
-        })
-    }
-
-    fn check(&mut self, order: &[NodeKey]) -> Result<(), SceneError> {
-        self.relink(order)?;
-        self.check_retired()?;
-        self.check_ancestry()?;
-        self.depths(order)?;
-        self.reindex(order);
-        Ok(())
-    }
-
-    fn public(&self, key: NodeKey) -> SceneNodeId {
-        SceneNodeId::new(self.lineage, key)
-    }
-
-    /// The key of an id of this lineage that is its slot's live generation.
-    fn own(&self, id: SceneNodeId) -> Result<NodeKey, SceneError> {
-        // Before the generation: another lineage's keys overlap this one's.
-        if id.lineage() != self.lineage {
-            return Err(SceneError::ForeignNode(id));
-        }
-        self.slots.resolve(id)?;
-        Ok(id.key())
-    }
-
-    /// A node the patch may name now: live in the base and not retired, or
-    /// created by an earlier `Publish` of the patch.
-    fn existing(&self, id: SceneNodeId) -> Result<NodeKey, SceneError> {
-        let key = self.own(id)?;
-        if self.scratch.retired.contains(key.slot()) {
-            return Err(SceneError::StaleNode(id));
-        }
-        if self.next.record(key).is_none() {
-            // Minted, but no Publish created it.
-            return Err(SceneError::UnknownNode(id));
-        }
-        Ok(key)
-    }
-
-    fn touch(&mut self, key: NodeKey) {
-        if self.scratch.touched.insert(key.slot()) {
-            self.scratch.order.push(key);
-        }
-    }
-
-    fn op(&mut self, op: &SceneOp) -> Result<(), SceneError> {
-        match op {
-            SceneOp::Publish { node, content } => {
-                let key = self.own(*node)?;
-                if self.scratch.retired.contains(key.slot()) {
-                    return Err(SceneError::StaleNode(*node));
-                }
-                self.touch(key);
-                match self.next.nodes.get_mut(key.table_key(), &mut self.cost) {
-                    Some(existing) => existing.set_content(Arc::clone(content)),
-                    None => {
-                        self.next.nodes.insert(
-                            key.table_key(),
-                            NodeRecord::new(key, Arc::clone(content)),
-                            &mut self.cost,
-                        );
-                    }
-                }
-            }
-            SceneOp::Place { node, placement } => {
-                let key = self.existing(*node)?;
-                if self.scratch.placed_marks.insert(key.slot()) {
-                    self.scratch.placed.push(key);
-                }
-                self.next
-                    .nodes
-                    .get_mut(key.table_key(), &mut self.cost)
-                    .expect("BUG: an existing node is in the table")
-                    .set_placement(*placement);
-            }
-            SceneOp::Retire { node } => {
-                let key = self.existing(*node)?;
-                if key == self.base.root {
-                    return Err(SceneError::RetiredInUse(*node));
-                }
-                self.touch(key);
-                self.next.nodes.remove(key.table_key(), &mut self.cost);
-                self.scratch.retired.insert(key.slot());
-                self.scratch.retired_keys.push(key);
-            }
-        }
-        Ok(())
-    }
-
-    /// The touched node's content in the base and in the patch, `None` where
-    /// it was unchanged.
-    fn changed(&self, key: NodeKey) -> Option<ContentChange> {
-        let before = self.base.record(key).map(|node| Arc::clone(node.content()));
-        let after = self.next.record(key).map(|node| Arc::clone(node.content()));
-        match (&before, &after) {
-            (Some(before), Some(after)) if Arc::ptr_eq(before, after) => None,
-            _ => Some(ContentChange { before, after }),
-        }
-    }
-
-    /// Detaches the children a changed content no longer names, attaches the
-    /// ones it names for the first time, and records every node whose parent
-    /// changed. A child named before and after keeps its parent untouched, so
-    /// the cost is the change in the slots, not their number.
-    fn relink(&mut self, order: &[NodeKey]) -> Result<(), SceneError> {
-        // Release first, so a child moving between two republished parents is
-        // attached once whatever order they were published in.
-        for &parent in order {
-            let Some(ContentChange {
-                before: Some(before),
-                after,
-            }) = self.changed(parent)
-            else {
-                continue;
-            };
-            self.scratch.named.clear();
-            for child in after.iter().flat_map(|after| after.slots()) {
-                self.scratch.named.insert(child.key().slot());
-            }
-            for child in before.slots() {
-                // The base's own content: every slot is of this lineage.
-                let key = child.key();
-                if self.scratch.named.contains(key.slot()) {
-                    continue;
-                }
-                let detached = self
-                    .next
-                    .record(key)
-                    .is_some_and(|node| node.parent() == Some(parent));
-                if detached {
-                    self.next
-                        .nodes
-                        .get_mut(key.table_key(), &mut self.cost)
-                        .expect("BUG: a detached child is in the table")
-                        .set_parent(None);
-                    self.scratch.reparented.push(key);
-                }
-            }
-        }
-        for &parent in order {
-            let Some(ContentChange {
-                before,
-                after: Some(after),
-            }) = self.changed(parent)
-            else {
-                // Unchanged, or retired.
-                continue;
-            };
-            self.scratch.named.clear();
-            for child in before.iter().flat_map(|before| before.slots()) {
-                self.scratch.named.insert(child.key().slot());
-            }
-            for child in after.slots() {
-                self.claim(parent, child)?;
-            }
-        }
-        let (base, next) = (self.base, &self.next);
-        self.scratch.reparented.retain(|child| {
-            let now = next.record(*child).map(NodeRecord::parent);
-            now.is_some() && now != base.record(*child).map(NodeRecord::parent)
-        });
-        self.scratch
-            .reparented
-            .sort_unstable_by_key(|child| child.slot());
-        self.scratch.reparented.dedup();
-        Ok(())
-    }
-
-    /// Attaches `child`, named by a slot of `parent`'s new content, unless
-    /// the old content named it too.
-    fn claim(&mut self, parent: NodeKey, child: SceneNodeId) -> Result<(), SceneError> {
-        if child.lineage() != self.lineage {
-            return Err(SceneError::ForeignNode(child));
-        }
-        let key = child.key();
-        if key == self.base.root || key == parent {
-            return Err(SceneError::OwnAncestor(child));
-        }
-        self.slots.resolve(child)?;
-        if self.scratch.retired.contains(key.slot()) {
-            return Err(SceneError::RetiredInUse(child));
-        }
-        let Some(node) = self.next.record(key) else {
-            return Err(SceneError::UnknownNode(child));
-        };
-        if !self.scratch.claimed.insert(key.slot()) {
-            return Err(SceneError::TwoParents(child));
-        }
-        if self.scratch.named.contains(key.slot()) && node.parent() == Some(parent) {
-            return Ok(());
-        }
-        if node.parent().is_some() {
-            return Err(SceneError::TwoParents(child));
-        }
-        self.next
-            .nodes
-            .get_mut(key.table_key(), &mut self.cost)
-            .expect("BUG: a claimed child is in the table")
-            .set_parent(Some(parent));
-        self.scratch.reparented.push(key);
-        Ok(())
-    }
-
-    /// A retired node must not be named by a parent whose content the patch
-    /// left as it was.
-    fn check_retired(&self) -> Result<(), SceneError> {
-        for &retired in &self.scratch.retired_keys {
-            let parent = self.base.record(retired).and_then(NodeRecord::parent);
-            let still_named = parent.is_some_and(|parent| {
-                let before = self.base.record(parent).map(NodeRecord::content);
-                let after = self.next.record(parent).map(NodeRecord::content);
-                matches!((before, after), (Some(before), Some(after)) if Arc::ptr_eq(before, after))
-            });
-            if still_named {
-                return Err(SceneError::RetiredInUse(self.public(retired)));
-            }
-        }
-        Ok(())
-    }
-
-    /// No reparented node may sit under itself.
-    fn check_ancestry(&self) -> Result<(), SceneError> {
-        let limit = self.next.nodes.len();
-        for &child in &self.scratch.reparented {
-            let mut above = self.next.record(child).and_then(NodeRecord::parent);
-            let mut steps = 0usize;
-            while let Some(ancestor) = above {
-                if ancestor == child || steps > limit {
-                    return Err(SceneError::OwnAncestor(self.public(child)));
-                }
-                steps += 1;
-                above = self.next.record(ancestor).and_then(NodeRecord::parent);
-            }
-        }
-        Ok(())
-    }
-
-    /// Recomputes the depth of every reparented or created node and of the
-    /// subtrees under them.
-    fn depths(&mut self, order: &[NodeKey]) -> Result<(), SceneError> {
-        let mut tops = std::mem::take(&mut self.scratch.tops);
-        let mut pending = std::mem::take(&mut self.scratch.pending);
-        tops.extend_from_slice(&self.scratch.reparented);
-        tops.extend(
-            order
-                .iter()
-                .copied()
-                .filter(|key| self.base.record(*key).is_none() && self.next.record(*key).is_some()),
-        );
-        let walked = self.walk_depths(&tops, &mut pending);
-        self.scratch.tops = tops;
-        self.scratch.pending = pending;
-        walked
-    }
-
-    fn walk_depths(
-        &mut self,
-        tops: &[NodeKey],
-        pending: &mut Vec<(NodeKey, u32)>,
-    ) -> Result<(), SceneError> {
-        for &top in tops {
-            let mut depth = 0u32;
-            let mut above = self.next.record(top).and_then(NodeRecord::parent);
-            while let Some(ancestor) = above {
-                depth = depth
-                    .checked_add(1)
-                    .ok_or_else(|| SceneError::DepthOverflow(self.public(top)))?;
-                above = self.next.record(ancestor).and_then(NodeRecord::parent);
-            }
-            pending.push((top, depth));
-            while let Some((key, depth)) = pending.pop() {
-                let unchanged = self
-                    .next
-                    .record(key)
-                    .is_none_or(|node| node.depth() == depth);
-                if unchanged {
-                    // The subtree below follows from this depth and is right.
-                    continue;
-                }
-                let node = self
-                    .next
-                    .nodes
-                    .get_mut(key.table_key(), &mut self.cost)
-                    .expect("BUG: a node whose depth is recomputed is in the table");
-                node.set_depth(depth);
-                self.depth_updates += 1;
-                let content = Arc::clone(node.content());
-                let below = depth.checked_add(1);
-                for child in content.slots() {
-                    let child = child.key();
-                    let attached = self
-                        .next
-                        .record(child)
-                        .is_some_and(|node| node.parent() == Some(key));
-                    if attached {
-                        let depth =
-                            below.ok_or_else(|| SceneError::DepthOverflow(self.public(child)))?;
-                        pending.push((child, depth));
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Moves every touched node's entries in the three indexes from its old
-    /// content to its new one, skipping a content whose link, texture and
-    /// filter entries are the old ones. Removals are batched: each bucket a
-    /// removed entry sat in is filtered once per patch.
-    fn reindex(&mut self, order: &[NodeKey]) {
-        let mut links = std::mem::take(&mut self.scratch.bucket_links);
-        let mut textures = std::mem::take(&mut self.scratch.bucket_textures);
-        let mut added = std::mem::take(&mut self.scratch.added);
-        links.clear();
-        textures.clear();
-        added.clear();
-        self.scratch.unindexed.clear();
-        for &key in order {
-            let Some(ContentChange { before, after }) = self.changed(key) else {
-                continue;
-            };
-            if let (Some(before), Some(after)) = (&before, &after)
-                && before.same_indexes(after)
-            {
-                continue;
-            }
-            if let Some(before) = before {
-                self.scratch.unindexed.insert(key.slot());
-                links.extend(before.links().iter().map(|(link, _, _)| link.id()));
-                textures.extend(before.textures().map(|(texture, _)| texture.get()));
-                if before.is_filtered() {
-                    self.next.filtered.remove(key.table_key(), &mut self.cost);
-                }
-            }
-            if let Some(after) = after {
-                added.push((key, after));
-            }
-        }
-        links.sort_unstable();
-        links.dedup();
-        textures.sort_unstable();
-        textures.dedup();
-        let unindexed = &self.scratch.unindexed;
-        self.next.unindex(
-            &links,
-            &textures,
-            |node| unindexed.contains(node.slot()),
-            &mut self.cost,
-        );
-        for (key, after) in added.drain(..) {
-            self.next.index(key, &after, &mut self.cost);
-        }
-        self.scratch.bucket_links = links;
-        self.scratch.bucket_textures = textures;
-        self.scratch.added = added;
-        #[cfg(debug_assertions)]
-        for &key in order {
-            let Some(node) = self.next.record(key) else {
-                continue;
-            };
-            for (link, _, _) in node.content().links() {
-                let geometry = super::geometry::Geometry::new(&self.next);
-                let leaders = self.next.links.get(link.id()).map_or(0, |users| {
-                    users
-                        .leaders
-                        .iter()
-                        .filter(|leader| geometry.is_attached(leader.node))
-                        .count()
-                });
-                debug_assert!(
-                    leaders <= 1,
-                    "BUG: two attached LeaderLayers share {link:?} in one scene"
-                );
-            }
-        }
-    }
-}
-
-/// A touched node's content before and after the patch; `None` where the
-/// node is absent.
-struct ContentChange {
-    before: Option<Arc<BoundaryContent>>,
-    after: Option<Arc<BoundaryContent>>,
 }

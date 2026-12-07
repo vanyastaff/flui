@@ -418,7 +418,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) -> Result<crate::frame::protocol::RasterCounters> {
-        let mut recorded =
+        let recorded =
             crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
         let painter = &mut *self.painter;
 
@@ -438,9 +438,6 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
             wgpu::LoadOp::Load
         };
         painter.render_with_load(frame_target, initial_load, encoder)?;
-        recorded.pipeline_builds = recorded
-            .pipeline_builds
-            .saturating_add(painter.take_pipeline_builds());
         Ok(recorded)
     }
 
@@ -458,7 +455,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
     fn submit(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
-        permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
+        permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
         self.painter
             .submit_frame_encoder(encoder, permits)
@@ -471,6 +468,10 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
     fn atlas_occupancies_permille(&self) -> (u16, u16) {
         self.painter.atlas_occupancies_permille()
+    }
+
+    fn take_pipeline_builds(&self) -> u32 {
+        self.painter.take_pipeline_builds()
     }
 
     fn unwound(&mut self) {

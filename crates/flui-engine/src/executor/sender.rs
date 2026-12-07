@@ -286,6 +286,24 @@ impl RasterSender {
         drained
     }
 
+    /// Arms or disarms per-pass `RenderGraph` GPU timestamp profiling on the
+    /// executor's backend.
+    pub fn set_pass_profiling(&self, enabled: bool) {
+        self.shared.set_pass_profiling(enabled);
+    }
+
+    /// Whether per-pass `RenderGraph` GPU timestamp profiling is armed.
+    #[must_use]
+    pub fn is_pass_profiling_enabled(&self) -> bool {
+        self.shared.is_pass_profiling()
+    }
+
+    /// Moves resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
+    /// records into `into`, oldest first, and returns how many moved.
+    pub fn drain_pass_timings(&self, into: &mut Vec<crate::device::PassTiming>) -> usize {
+        self.shared.drain_pass_timings(into)
+    }
+
     /// [`drain_outcomes`](Self::drain_outcomes) and
     /// [`take_failure`](Self::take_failure) under one lock. A panic taken
     /// here came with a settlement moved into `into`, marked; with a frame
@@ -381,6 +399,7 @@ impl RasterSender {
                     continue;
                 }
                 let frame = state.frame.take();
+                state.frame_queued_at = None;
                 if let Some(frame) = frame {
                     state.settle(&frame, super::FrameStatus::Failed, None);
                     drop(state);
@@ -639,6 +658,7 @@ impl RasterSender {
                 }));
             }
         };
+        let queued_at = Instant::now();
         let superseded = {
             let mut state = inbox.lock();
             match state.phase {
@@ -666,6 +686,7 @@ impl RasterSender {
             } else {
                 state.in_flight += 1;
             }
+            state.frame_queued_at = Some(queued_at);
             state.frame.replace(snapshot)
         };
         // The owner learns which frame it replaced by its stamp, so the record

@@ -204,3 +204,258 @@ fn a_timed_frame_carries_its_gpu_time_into_the_trace() {
         Some(Duration::from_micros(420))
     );
 }
+
+#[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
+#[test]
+fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() {
+    use std::sync::Arc;
+
+    use flui_engine::{
+        Error as EngineError, GpuContext, RasterExecutor,
+        executor::{FrameStatus, RasterCommand, RasterSender, SlotConfig, SlotId, SlotTarget},
+        wgpu,
+    };
+    use flui_painting::{
+        paint::{FragmentProgram, Paint, Shader},
+        styling::Color,
+    };
+    use flui_runtime::{
+        sink::{FrameSettlement, FrameSink, Settled, SubmitVerdict},
+        ui_runtime::UiRuntime,
+    };
+    use flui_sdk::{
+        foundation::{
+            FrameEpoch, FrameStamp, ManualClock, PresentationAddress,
+            geometry::{DeviceSize, Rect},
+        },
+        painting::{CustomPaintContext, CustomPainter},
+        widgets::{CustomPaint, Text},
+    };
+    use flui_testing::FrameReport;
+
+    #[derive(Debug)]
+    struct ShaderAndBoxPainter {
+        program: FragmentProgram,
+    }
+
+    impl CustomPainter for ShaderAndBoxPainter {
+        fn paint(&self, ctx: &mut CustomPaintContext<'_>) {
+            let size = ctx.size();
+            ctx.canvas().draw_rect(
+                Rect::from_xywh(0.0, 0.0, size.width.max(64.0), size.height.max(64.0)),
+                &Paint::fill(Color::WHITE).with_shader(Shader::fragment(self.program.shader())),
+            );
+        }
+
+        fn should_repaint(&self, _old: &dyn CustomPainter) -> bool {
+            false
+        }
+    }
+
+    struct ThreadedGpuSink {
+        sender: RasterSender,
+        slot: SlotId,
+        address: PresentationAddress,
+        size: (u32, u32),
+    }
+
+    impl FrameSink for ThreadedGpuSink {
+        fn surface_size(&mut self) -> (u32, u32) {
+            self.size
+        }
+
+        fn in_flight_limit(&mut self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::new(2).expect("non-zero limit")
+        }
+
+        fn submit(
+            &mut self,
+            epoch: FrameEpoch,
+            publication: flui_layer::ScenePublication,
+        ) -> SubmitVerdict {
+            let generation = self
+                .sender
+                .slot_status(self.slot)
+                .expect("slot attached")
+                .required_generation;
+            self.sender
+                .send(RasterCommand::Frame {
+                    slot: self.slot,
+                    snapshot: flui_layer::SceneSnapshot::of_version(
+                        FrameStamp::new(self.address, epoch, generation),
+                        publication.base,
+                        flui_layer::DamageRegion::Full(flui_layer::FullReason::FirstFrame),
+                        publication.scene,
+                    ),
+                })
+                .expect("queue frame on RasterExecutor");
+            SubmitVerdict::Queued
+        }
+
+        fn take_gpu_times(&mut self, into: &mut Vec<flui_sdk::foundation::GpuFrameTime>) {
+            let _ = self.sender.drain_gpu_times(self.slot, into);
+        }
+    }
+
+    let display = Arc::new(flui_engine::testing::FakeDisplay);
+    let init = match pollster::block_on(GpuContext::bootstrap(display, None)) {
+        Ok(init) => init,
+        Err(EngineError::NoSupportedGpu { .. } | EngineError::GpuUnavailable) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but GpuContext::bootstrap found no adapter"
+            );
+            return;
+        }
+        Err(other) => panic!("GpuContext::bootstrap failed: {other}"),
+    };
+
+    let (settled_tx, settled_rx) = std::sync::mpsc::channel::<()>();
+    let (_executor_handle, sender) = RasterExecutor::spawn(
+        init.context,
+        Arc::new(flui_sdk::foundation::SystemClock),
+        move || {
+            let _ = settled_tx.send(());
+        },
+        None,
+    )
+    .expect("spawn threaded RasterExecutor");
+
+    let mut clock = ManualClock::new();
+    let mut runtime = UiRuntime::for_test();
+
+    let program = FragmentProgram::try_new(
+        "e2e_telemetry_shader",
+        "fn flui_fragment(_fc: vec2<f32>, uv: vec2<f32>) -> vec4<f32> {
+            return vec4<f32>(uv.x, 0.4, uv.y, 1.0);
+        }",
+        0,
+    )
+    .expect("valid fragment shader");
+    let root = CustomPaint::new()
+        .painter(ShaderAndBoxPainter { program })
+        .child(Text::new("End-to-end GPU telemetry"));
+    runtime
+        .attach_root_widget(&root)
+        .expect("attach root widget");
+
+    let address = PresentationAddress {
+        ui_runtime_id: runtime.id(),
+        presentation_id: runtime.presentation_id(),
+    };
+    let slot = sender.mint_slot().expect("mint offscreen slot");
+    sender
+        .send(RasterCommand::Attach {
+            slot,
+            address,
+            target: SlotTarget::Offscreen {
+                size: DeviceSize::new(160, 120),
+                format: wgpu::TextureFormat::Rgba8Unorm,
+            },
+            config: SlotConfig::default(),
+        })
+        .expect("attach offscreen slot");
+    // Wait for attach turn to finish.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while sender
+        .slot_status(slot)
+        .is_none_or(|s| s.phase != flui_engine::executor::SlotPhase::Attached)
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for threaded RasterExecutor slot attach"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let mut sink = ThreadedGpuSink {
+        sender: sender.clone(),
+        slot,
+        address,
+        size: (160, 120),
+    };
+
+    let capture = Capture::new();
+    let timeline = Timeline::over(&capture);
+    let mut executor_outcomes = Vec::new();
+
+    crate::profiler::capturing(&capture, || {
+        let _pump = runtime.pump(&mut clock, &mut sink);
+        settled_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("threaded RasterExecutor settles frame");
+        assert_eq!(sender.drain_outcomes(slot, &mut executor_outcomes), 1);
+        let outcome = executor_outcomes[0];
+        assert_eq!(outcome.status, FrameStatus::Presented);
+        let applied = runtime.settle_frame(
+            FrameSettlement::new(outcome.address, outcome.epoch, SubmitVerdict::Presented)
+                .counters(outcome.counters),
+        );
+        assert_eq!(applied, Settled::Applied);
+    });
+
+    let expected = executor_outcomes[0]
+        .counters
+        .expect("GPU frame must produce RasterCounters");
+    assert!(
+        expected.gpu.draws >= 2,
+        "shader fill + glyph batch: {expected:?}"
+    );
+    assert!(expected.gpu.pipeline_binds >= 2, "{expected:?}");
+    assert!(expected.gpu.render_passes >= 1, "{expected:?}");
+    assert!(
+        expected.pipeline_builds >= 1,
+        "un-precompiled FragmentProgram must report mid-frame pipeline_builds: {expected:?}"
+    );
+    assert!(
+        expected.glyph_atlas_occupancy_permille > 0,
+        "shaped Text must populate glyph_atlas_occupancy_permille: {expected:?}"
+    );
+    assert!(expected.raster_cpu_us > 0, "{expected:?}");
+
+    // 1. Verify UiRuntime / FrameSnapshot carries exact RasterCounters.
+    let snapshot = runtime
+        .latest_frame_snapshot(runtime.presentation_id())
+        .expect("recorded FrameSnapshot");
+    assert_eq!(snapshot.raster, Some(expected));
+
+    // 2. Verify flui_testing::FrameReport carries exact RasterCounters.
+    let mut report = FrameReport::default();
+    report.record_snapshot(&snapshot);
+    assert_eq!(report.raster, Some(expected));
+
+    // 3. Verify flui_devtools::Capture ProducedFrame carries exact RasterCounters.
+    let produced = capture.produced_frames_of(runtime.id());
+    assert_eq!(produced.len(), 1, "{produced:?}");
+    assert_eq!(produced[0].raster(), Some(expected));
+
+    // 4. Verify Chrome DevTools trace export carries exact GPU telemetry args.
+    let trace: serde_json::Value =
+        serde_json::from_str(&timeline.export_chrome_trace()).expect("Chrome trace JSON");
+    let frame_event = trace["traceEvents"]
+        .as_array()
+        .expect("traceEvents")
+        .iter()
+        .find(|ev| ev["cat"] == "ProducedFrame")
+        .expect("ProducedFrame trace event");
+    let args = &frame_event["args"];
+    assert_eq!(args["draws"].as_u64(), Some(expected.gpu.draws));
+    assert_eq!(
+        args["pipeline_binds"].as_u64(),
+        Some(expected.gpu.pipeline_binds)
+    );
+    assert_eq!(
+        args["render_passes"].as_u64(),
+        Some(expected.gpu.render_passes)
+    );
+    assert_eq!(
+        args["pipeline_builds"].as_u64(),
+        Some(u64::from(expected.pipeline_builds))
+    );
+    assert_eq!(
+        args["glyph_atlas_occupancy_permille"].as_u64(),
+        Some(u64::from(expected.glyph_atlas_occupancy_permille))
+    );
+    assert_eq!(args["inbox_wait_us"].as_u64(), Some(expected.inbox_wait_us));
+    assert_eq!(args["raster_cpu_us"].as_u64(), Some(expected.raster_cpu_us));
+}

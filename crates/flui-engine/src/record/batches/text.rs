@@ -167,7 +167,9 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment.glyph_batch.add(instance);
+                        let _ = segment
+                            .glyph_batch
+                            .add_budgeted(&mut segment.budget, instance);
                     }
                 }
                 Placement::Affine {
@@ -228,7 +230,9 @@ impl DrawBatcher {
                             instance = instance.with_clip_id(clip_id);
                         }
 
-                        let _ = segment.glyph_batch.add(instance);
+                        let _ = segment
+                            .glyph_batch
+                            .add_budgeted(&mut segment.budget, instance);
                     }
                 }
             }
@@ -237,6 +241,7 @@ impl DrawBatcher {
         if run_end > run_start {
             segment.record_run(DrawRun::Glyph(run_start..run_end), state.clip_chain_ref());
             DrawSegment::push_scissor_span(
+                &mut segment.budget,
                 &mut segment.glyph_scissors,
                 scissor,
                 (run_end - run_start) as u32,

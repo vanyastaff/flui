@@ -2,9 +2,12 @@
 //! `RenderGraph` 2D, filter, and 3D passes.
 //!
 //! Uses only `Features::TIMESTAMP_QUERY` (pass-boundary timestamps, supported
-//! without `TIMESTAMP_QUERY_INSIDE_ENCODERS`). When the adapter lacks timestamp
-//! queries, pass labels and structural execution order are still recorded with
-//! `duration_ns = None` so diagnostic callers inspect the exact scheduled DAG.
+//! without `TIMESTAMP_QUERY_INSIDE_ENCODERS`). Disabled by default so ordinary
+//! frames allocate zero query sets, encode zero `resolve_query_set` commands,
+//! and issue zero `map_async` calls. Once enabled by a profiler caller, ring
+//! slots are allocated lazily on the next frame; when the adapter lacks
+//! timestamp queries, pass labels and structural execution order are recorded
+//! with `duration_ns = None` so diagnostic callers inspect the scheduled DAG.
 
 use std::sync::{
     Arc,
@@ -74,9 +77,13 @@ impl TimestampRingSlot {
 
 /// Double-buffered per-pass GPU profiler owned by `GpuResources`.
 pub(crate) struct GpuPassProfiler {
+    enabled: bool,
+    supports_timestamps: bool,
+    period_ns: f64,
     hw: Option<TimestampQueries>,
     completed: Vec<PassTiming>,
     fallback_labels: Vec<&'static str>,
+    map_async_calls: u64,
 }
 
 struct TimestampQueries {
@@ -90,31 +97,45 @@ struct TimestampQueries {
 
 impl GpuPassProfiler {
     pub(crate) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let hw = if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
-            let period_ns = f64::from(queue.get_timestamp_period());
-            if period_ns.is_finite() && period_ns > 0.0 {
-                Some(TimestampQueries {
-                    period_ns,
-                    slots: [
-                        TimestampRingSlot::new(device),
-                        TimestampRingSlot::new(device),
-                    ],
-                    next_slot: 0,
-                    active_slot: None,
-                    active_count: 0,
-                    pending_bytes: 0,
-                })
+        let (supports_timestamps, period_ns) =
+            if device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+                let period = f64::from(queue.get_timestamp_period());
+                (period.is_finite() && period > 0.0, period)
             } else {
-                None
-            }
-        } else {
-            None
-        };
+                (false, 0.0)
+            };
         Self {
-            hw,
+            enabled: false,
+            supports_timestamps,
+            period_ns,
+            hw: None,
             completed: Vec::new(),
             fallback_labels: Vec::new(),
+            map_async_calls: 0,
         }
+    }
+
+    /// Enables or disables per-pass timestamp queries and readbacks.
+    pub(crate) fn set_enabled(&mut self, enabled: bool) {
+        if self.enabled == enabled {
+            return;
+        }
+        self.enabled = enabled;
+        if !enabled {
+            self.abort_frame();
+        }
+    }
+
+    /// Whether per-pass GPU profiling is active.
+    #[cfg(test)]
+    pub(crate) const fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Total `map_async` readbacks armed over this profiler's lifetime.
+    #[cfg(test)]
+    pub(crate) const fn map_async_calls(&self) -> u64 {
+        self.map_async_calls
     }
 
     /// Harvests any completed hardware timestamp readbacks across both ring slots.
@@ -176,10 +197,29 @@ impl GpuPassProfiler {
         }
     }
 
-    /// Opens pass profiling for a new frame encoder, acquiring an idle ring slot when available.
-    pub(crate) fn begin_frame(&mut self) {
-        self.collect_ready();
+    /// Opens pass profiling for a new frame encoder, lazily allocating query
+    /// slots on first enabled use.
+    pub(crate) fn begin_frame(&mut self, device: &wgpu::Device) {
+        if self.hw.is_some() {
+            self.collect_ready();
+        }
         self.fallback_labels.clear();
+        if !self.enabled {
+            return;
+        }
+        if self.supports_timestamps && self.hw.is_none() {
+            self.hw = Some(TimestampQueries {
+                period_ns: self.period_ns,
+                slots: [
+                    TimestampRingSlot::new(device),
+                    TimestampRingSlot::new(device),
+                ],
+                next_slot: 0,
+                active_slot: None,
+                active_count: 0,
+                pending_bytes: 0,
+            });
+        }
         let Some(hw) = self.hw.as_mut() else {
             return;
         };
@@ -213,11 +253,14 @@ impl GpuPassProfiler {
         }
     }
 
-    /// Returns `RenderPassTimestampWrites` for `label` when hardware queries are active.
+    /// Returns `RenderPassTimestampWrites` for `label` when profiling is enabled.
     pub(crate) fn pass_writes(
         &mut self,
         label: &'static str,
     ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+        if !self.enabled {
+            return None;
+        }
         let Some(hw) = self.hw.as_mut() else {
             if self.fallback_labels.len() < MAX_PROFILED_PASSES {
                 self.fallback_labels.push(label);
@@ -250,6 +293,9 @@ impl GpuPassProfiler {
         &mut self,
         encoder: &mut crate::frame::encoder::FrameEncoder,
     ) {
+        if !self.enabled {
+            return;
+        }
         if let Some(hw) = self.hw.as_mut() {
             if let Some(slot_idx) = hw.active_slot {
                 if hw.active_count > 0 {
@@ -281,6 +327,9 @@ impl GpuPassProfiler {
     /// Arms asynchronous readback mapping once the resolved command buffer has
     /// been accepted by `Queue::submit`.
     pub(crate) fn submitted(&mut self) {
+        if !self.enabled {
+            return;
+        }
         let Some(hw) = self.hw.as_mut() else {
             return;
         };
@@ -291,6 +340,7 @@ impl GpuPassProfiler {
         if byte_len == 0 {
             return;
         }
+        self.map_async_calls = self.map_async_calls.saturating_add(1);
         let slot = &hw.slots[slot_idx];
         slot.state.store(MAP_IN_FLIGHT, Ordering::Release);
         let flag = Arc::clone(&slot.state);
@@ -316,13 +366,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_profiler_allocates_no_queries_and_issues_zero_map_async_calls() {
+        let (device, queue) = crate::tests::support::test_device_and_queue("Pass Profiler Idle");
+        let mut profiler = GpuPassProfiler::new(&device, &queue);
+        assert!(!profiler.is_enabled());
+        assert!(profiler.hw.is_none());
+
+        for _ in 0..3 {
+            let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
+            profiler.begin_frame(&device);
+            assert!(profiler.pass_writes("idle-pass").is_none());
+            profiler.resolve_before_submit(&mut encoder);
+            let _ = queue.submit([encoder.finish()]);
+            profiler.submitted();
+        }
+
+        assert!(
+            profiler.hw.is_none(),
+            "disabled profiler allocates no QuerySet"
+        );
+        assert_eq!(profiler.map_async_calls(), 0);
+        assert_eq!(profiler.take_timings().as_slice(), &[]);
+    }
+
+    #[test]
     fn aborted_resolved_frames_do_not_leak_ring_slots() {
         let (device, queue) = crate::tests::support::test_device_and_queue("Pass Profiler Test");
         let mut profiler = GpuPassProfiler::new(&device, &queue);
+        profiler.set_enabled(true);
 
         for _ in 0..4 {
             let mut encoder = crate::frame::encoder::FrameEncoder::new(&device, None);
-            profiler.begin_frame();
+            profiler.begin_frame(&device);
             let _writes = profiler.pass_writes("test-pass");
             profiler.resolve_before_submit(&mut encoder);
             drop(encoder);
@@ -332,7 +407,7 @@ mod tests {
         // After 4 aborted submissions on a 2-slot ring, the 5th frame still
         // acquires an idle slot (when hardware timestamps exist) or records its
         // fallback label.
-        profiler.begin_frame();
+        profiler.begin_frame(&device);
         let has_writes = profiler.pass_writes("fifth-frame-pass").is_some();
         if profiler.hw.is_some() {
             assert!(

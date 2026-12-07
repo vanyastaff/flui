@@ -112,6 +112,22 @@ fn scene3d_glb_pbr_shadow_msaa_live_2d_surface_and_bvh_raycast() {
     let frame_1 = renderer
         .render_scene(&build_scene(), (96, 96))
         .expect("render 3D-in-2D PBR scene frame 1");
+    assert_eq!(
+        renderer.context().pass_profiler_map_async_calls(),
+        0,
+        "pass profiler must issue zero map_async calls while disarmed"
+    );
+    assert_eq!(
+        renderer
+            .take_pass_timings()
+            .expect("idle timings")
+            .as_slice(),
+        &[],
+        "disarmed pass profiler records no timings"
+    );
+    renderer
+        .set_pass_profiling(true)
+        .expect("enable pass profiling");
     let frame_2 = renderer
         .render_scene(&build_scene(), (96, 96))
         .expect("render 3D-in-2D PBR scene frame 2");

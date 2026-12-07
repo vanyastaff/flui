@@ -236,8 +236,24 @@ impl HeadlessRenderer {
         capture.context.precompile_fragment_program(program)
     }
 
+    /// Enables or disables per-pass `RenderGraph` GPU timestamp profiling.
+    ///
+    /// Pass profiling is disabled by default so ordinary frames allocate no
+    /// timestamp query rings and schedule no `map_async` readbacks.
+    ///
+    /// # Errors
+    /// [`Error::FrameAlreadyActive`] if a capture is active.
+    pub fn set_pass_profiling(&self, enabled: bool) -> Result<()> {
+        let mut capture = self
+            .capture
+            .try_borrow_mut()
+            .map_err(|_busy| Error::FrameAlreadyActive)?;
+        capture.context.set_pass_profiling(enabled);
+        Ok(())
+    }
+
     /// Drains resolved per-pass GPU [`PassTiming`](crate::device::PassTiming) records
-    /// from the most recent 3D / spatial `RenderGraph` execution.
+    /// from the most recent profiled `RenderGraph` execution.
     ///
     /// # Errors
     /// [`Error::FrameAlreadyActive`] if a capture is active.
@@ -941,7 +957,7 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
     fn submit(
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
-        permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
+        permits: crate::device::domain::SubmissionPermits,
     ) -> Result<()> {
         self.painter
             .submit_frame_encoder(encoder, permits)
@@ -950,6 +966,14 @@ impl crate::frame::protocol::FrameSteps for CaptureFrame<'_> {
 
     fn recording_cache_counts(&mut self) -> (u64, u64) {
         self.painter.take_recording_cache_counts()
+    }
+
+    fn atlas_occupancies_permille(&self) -> (u16, u16) {
+        self.painter.atlas_occupancies_permille()
+    }
+
+    fn take_pipeline_builds(&self) -> u32 {
+        self.painter.take_pipeline_builds()
     }
 
     fn unwound(&mut self) {

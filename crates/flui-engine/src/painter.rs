@@ -78,7 +78,7 @@ pub struct FramePainter {
     /// Separated from the flush-side fields so the borrow checker can split
     /// `&mut batcher` from `&mut current_segment`, `&mut draw_order`, and
     /// `&state` in the same call. See `record/batches.rs` for the borrow seam contract.
-    batcher: crate::record::batches::DrawBatcher,
+    pub(crate) batcher: crate::record::batches::DrawBatcher,
 
     // ===== Text =====
     /// The rasterised-glyph cache paragraphs are recorded against and the
@@ -156,6 +156,7 @@ pub(crate) enum ChunkStart {
 /// began.
 pub(crate) struct ChunkEntry {
     key: crate::record::cache::RecordingKey,
+    chunk_origin: Option<crate::record::cache::ChunkOrigin>,
     mark: crate::record::cache::SegmentMark,
     items: usize,
     layer_depth: usize,
@@ -214,10 +215,14 @@ impl FramePainter {
     pub fn finish_frame(&mut self) {
         self.resources.pass_profiler_mut().abort_frame();
         self.retire_prepared_after_external_submit();
-        self.replay.finish_external_frame();
+        self.replay
+            .finish_external_frame(self.resources.layer_texture_pool_mut());
         self.end_frame_maintenance();
-        if let Some(recycled) = self.batcher.pool.segments.pop() {
-            self.current_segment = recycled;
+        if !self.current_segment.has_retained_capacity()
+            && let Some(recycled) = self.batcher.pool.take_warm_segment()
+        {
+            let cold = std::mem::replace(&mut self.current_segment, recycled);
+            self.batcher.pool.park_segment(cold);
         }
         self.current_segment.clear_for_new_frame();
         self.draw_order.clear();
@@ -421,7 +426,8 @@ impl FramePainter {
         self.resources.layer_texture_pool_mut().reclaim(level);
         self.resources.uniform_pool_mut().reclaim(level);
         self.resources.reclaim_auxiliary(level);
-        self.replay.reclaim(level);
+        self.replay
+            .reclaim(level, self.resources.layer_texture_pool_mut());
         self.batcher.path_cache.reclaim(level);
         if level == MemoryPressureLevel::Moderate {
             self.resources
@@ -433,10 +439,44 @@ impl FramePainter {
             self.glyph_atlas.reset();
             self.state.clear_clip_pool();
             self.batcher.pool.clear();
+            self.batcher.spatial_dedup.clear();
+            self.batcher.spatial_dedup.shrink_to_fit();
+            self.batcher.isolated_state.clear();
+            self.batcher.isolated_state.shrink_to_fit();
         }
         // Images and, at Critical, glyphs are placed anew: no kept recording
         // names their texels any more, and the memory goes with them.
         self.recording_cache.advance_epoch();
+    }
+
+    /// Reclaim transient GPU and CPU scratch pools when all attached window
+    /// slots become hidden, while preserving warm `GlyphAtlas`, `PipelineLibrary`
+    /// and `RecordingCache` state for instant un-minimize.
+    pub(crate) fn reclaim_transient_pools(&mut self) {
+        self.resources
+            .layer_texture_pool_mut()
+            .reclaim(MemoryPressureLevel::Critical);
+        self.resources.buffer_pool_mut().evict_over_budget(0);
+        self.resources
+            .uniform_pool_mut()
+            .reclaim(MemoryPressureLevel::Critical);
+        self.resources
+            .reclaim_auxiliary(MemoryPressureLevel::Moderate);
+        self.replay.reclaim(
+            MemoryPressureLevel::Critical,
+            self.resources.layer_texture_pool_mut(),
+        );
+        self.state.clear_clip_pool();
+        self.batcher.pool.clear();
+        self.batcher.spatial_dedup.clear();
+        self.batcher.spatial_dedup.shrink_to_fit();
+        self.batcher.isolated_state.clear();
+        self.batcher.isolated_state.shrink_to_fit();
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn transient_scratch_bytes(&self) -> usize {
+        self.resources.transient_scratch_bytes()
     }
 
     /// Current `(glyph_atlas, texture_atlas)` occupancy in permille (`0..=1000`).
@@ -515,7 +555,8 @@ impl FramePainter {
 
         // A contained replay panic can bypass a nested attachment restore.
         self.replay.update_viewport(self.size.0, self.size.1);
-        self.resources.pass_profiler_mut().begin_frame();
+        self.resources.reset_frame_work();
+        self.resources.pass_profiler_mut().begin_frame(&self.device);
 
         tracing::trace!("FramePainter::reset_frame_state: per-frame state cleared");
     }
@@ -838,11 +879,12 @@ impl FramePainter {
     /// Forwards to `DrawBatcher::finish_current_segment`.  Called explicitly
     /// by the flush path to finalize the last segment before GPU submission.
     pub(super) fn take_current_segment(&mut self) -> Box<DrawSegment> {
-        let replacement = if let Some(mut recycled) = self.batcher.pool.segments.pop() {
-            recycled.clear_for_reuse(Arc::clone(&self.current_segment.budget));
+        let budget = self.current_segment.budget.clone();
+        let replacement = if let Some(mut recycled) = self.batcher.pool.take_segment() {
+            recycled.clear_for_reuse(budget);
             recycled
         } else {
-            Box::new(self.current_segment.empty_sibling())
+            Box::new(DrawSegment::with_budget(budget))
         };
         std::mem::replace(&mut self.current_segment, replacement)
     }
@@ -869,7 +911,7 @@ impl FramePainter {
         op.attachment_to_root = attachment_to_root;
         op.opacity *= self.compositor.current_opacity();
         self.draw_order
-            .push(crate::record::command_ir::DrawItem::Spatial(Box::new(op)));
+            .push(crate::record::command_ir::DrawItem::Spatial(op));
     }
 
     pub(crate) fn record_isolated_2d_surface(
@@ -885,8 +927,8 @@ impl FramePainter {
             saved_segment: Option<Box<DrawSegment>>,
             saved_order: Vec<DrawItem>,
             saved_size: (u32, u32),
-            saved_state: GpuStateStack,
-            saved_compositor: LayerCompositor,
+            saved_state: Option<GpuStateStack>,
+            saved_compositor: Option<LayerCompositor>,
             saved_suppressed: usize,
             saved_capturing: bool,
         }
@@ -897,20 +939,51 @@ impl FramePainter {
                     self.painter.draw_order = std::mem::take(&mut self.saved_order);
                 }
                 self.painter.size = self.saved_size;
-                self.painter.state = std::mem::replace(&mut self.saved_state, GpuStateStack::new());
-                self.painter.compositor =
-                    std::mem::replace(&mut self.saved_compositor, LayerCompositor::new());
+                let mut sub_state = std::mem::replace(
+                    &mut self.painter.state,
+                    self.saved_state
+                        .take()
+                        .expect("BUG: IsolatedSurfaceGuard owns saved_state"),
+                );
+                let mut sub_comp = std::mem::replace(
+                    &mut self.painter.compositor,
+                    self.saved_compositor
+                        .take()
+                        .expect("BUG: IsolatedSurfaceGuard owns saved_compositor"),
+                );
                 self.painter.suppressed_layer_depth = self.saved_suppressed;
                 self.painter.capturing = self.saved_capturing;
+                sub_state.recycle_frame_clips();
+                sub_state.reset();
+                sub_comp.reset();
+                if self.painter.batcher.isolated_state.len() < 4 {
+                    self.painter
+                        .batcher
+                        .isolated_state
+                        .push((sub_state, sub_comp));
+                }
             }
         }
 
-        let sub_seg = Box::new(self.current_segment.empty_sibling());
+        let budget = self.current_segment.budget.clone();
+        let sub_seg = if let Some(mut recycled) = self.batcher.pool.take_segment() {
+            recycled.clear_for_reuse(budget);
+            recycled
+        } else {
+            Box::new(DrawSegment::with_budget(budget))
+        };
+        let (mut fresh_state, mut fresh_compositor) = self
+            .batcher
+            .isolated_state
+            .pop()
+            .unwrap_or_else(|| (GpuStateStack::new(), LayerCompositor::new()));
+        fresh_state.reset();
+        fresh_compositor.reset();
         let saved_segment = std::mem::replace(&mut self.current_segment, sub_seg);
         let saved_order = std::mem::take(&mut self.draw_order);
         let saved_size = std::mem::replace(&mut self.size, (width, height));
-        let saved_state = std::mem::replace(&mut self.state, GpuStateStack::new());
-        let saved_compositor = std::mem::replace(&mut self.compositor, LayerCompositor::new());
+        let saved_state = std::mem::replace(&mut self.state, fresh_state);
+        let saved_compositor = std::mem::replace(&mut self.compositor, fresh_compositor);
         let saved_suppressed = std::mem::replace(&mut self.suppressed_layer_depth, 0);
         let saved_capturing = std::mem::replace(&mut self.capturing, false);
 
@@ -919,8 +992,8 @@ impl FramePainter {
             saved_segment: Some(saved_segment),
             saved_order,
             saved_size,
-            saved_state,
-            saved_compositor,
+            saved_state: Some(saved_state),
+            saved_compositor: Some(saved_compositor),
             saved_suppressed,
             saved_capturing,
         };
@@ -946,11 +1019,12 @@ impl FramePainter {
             guard.painter.draw_rect(full_rect, &paint);
         }
 
-        let parent_seg = guard
+        let mut parent_seg = guard
             .saved_segment
             .take()
             .expect("BUG: IsolatedSurfaceGuard owns parent segment");
         let parent_order = std::mem::take(&mut guard.saved_order);
+        parent_seg.budget = guard.painter.current_segment.budget.clone();
         let finished_sub_seg = std::mem::replace(&mut guard.painter.current_segment, parent_seg);
         let items = std::mem::replace(&mut guard.painter.draw_order, parent_order);
         drop(guard);
@@ -961,6 +1035,16 @@ impl FramePainter {
             width,
             height,
         }
+    }
+
+    pub(crate) fn set_pass_profiling(&mut self, enabled: bool) {
+        self.resources.pass_profiler_mut().set_enabled(enabled);
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
+        self.resources.pass_profiler().map_async_calls()
     }
 
     pub(crate) fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
@@ -1002,6 +1086,7 @@ impl FramePainter {
     pub(crate) fn begin_chunk(
         &mut self,
         chunk: &flui_layer::Chunk,
+        chunk_origin: Option<crate::record::cache::ChunkOrigin>,
         policy: crate::record::cache::CachePolicy,
     ) -> ChunkStart {
         use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey, RecordingKey};
@@ -1059,6 +1144,7 @@ impl FramePainter {
         self.capturing = true;
         ChunkStart::Record(Some(ChunkEntry {
             key,
+            chunk_origin,
             mark: self.current_segment.mark(),
             items: self.draw_order.len(),
             layer_depth: self.compositor.depth(),
@@ -1094,8 +1180,23 @@ impl FramePainter {
             self.current_segment
                 .capture_since(&entry.mark, entry.clip, entry.origin, glyph_keys)
         {
-            self.recording_cache.insert(entry.key, recording);
+            self.recording_cache
+                .insert_at(entry.key, entry.chunk_origin, recording);
         }
+    }
+
+    /// Evicts cached recordings of scene nodes retired on `scene`'s lineage.
+    pub(crate) fn evict_retired_scene_nodes(&mut self, scene: &flui_layer::SceneVersion) {
+        self.recording_cache.evict_retired_nodes(scene);
+    }
+
+    /// Synchronises `node`'s cached chunk slots with a republished `content`.
+    pub(crate) fn sync_scene_node(
+        &mut self,
+        node: flui_layer::SceneNodeId,
+        content: &std::sync::Arc<flui_layer::BoundaryContent>,
+    ) {
+        self.recording_cache.sync_node(node, content);
     }
 
     /// Evicts kept recordings over the cache's budget, least recently
@@ -1242,31 +1343,34 @@ impl FramePainter {
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
     ) -> crate::error::Result<wgpu::SubmissionIndex> {
-        self.submit_frame_encoder(encoder, Vec::new())
+        self.submit_frame_encoder(encoder, crate::device::domain::SubmissionPermits::new())
     }
 
     pub(crate) fn submit_frame_encoder(
         &mut self,
         mut encoder: crate::frame::encoder::FrameEncoder,
-        mut permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
+        mut permits: crate::device::domain::SubmissionPermits,
     ) -> crate::error::Result<wgpu::SubmissionIndex> {
         self.domain.poll()?;
         self.resources
             .pass_profiler_mut()
             .resolve_before_submit(&mut encoder);
-        permits.extend(self.resources.take_prepared_permits());
+        let extra_permits = self.resources.take_prepared_permits();
+        if !extra_permits.is_empty() {
+            permits.extend(extra_permits);
+        }
         let leases = self.resources.take_external_leases();
-        let prepared =
-            match self
-                .domain
-                .prepare_with_external_leases(vec![encoder.finish()], permits, leases)
-            {
-                Ok(prepared) => prepared,
-                Err(err) => {
-                    self.resources.pass_profiler_mut().abort_frame();
-                    return Err(err.into());
-                }
-            };
+        let prepared = match self.domain.prepare_with_external_leases(
+            smallvec::smallvec![encoder.finish()],
+            permits,
+            leases,
+        ) {
+            Ok(prepared) => prepared,
+            Err(err) => {
+                self.resources.pass_profiler_mut().abort_frame();
+                return Err(err.into());
+            }
+        };
         match self.domain.submit(prepared) {
             Ok(idx) => {
                 self.resources.pass_profiler_mut().submitted();

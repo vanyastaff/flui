@@ -163,8 +163,7 @@ pub(crate) fn apply_morphology(
         encoder,
         "Morphology V Pass",
     );
-    // `h_tex` drops here, returning to the pool.  Only `v_tex` remains live.
-    drop(h_tex);
+    resources.layer_texture_pool_mut().release(h_tex);
 
     v_tex
 }

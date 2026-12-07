@@ -62,12 +62,31 @@ pub fn measure_warm_render_graph<R>(
         let _ = graph.compile().expect("valid DAG");
         let (textures, schedule) = graph.textures_and_schedule();
         bindings.materialize(textures, schedule, &mut pool);
-        bindings.release();
+        bindings.release(&mut pool);
     };
 
     step();
     step();
     measure(&mut step)
+}
+
+/// Records `scene` into `painter` with the recording cache enabled, exposing
+/// the full compositor walk and `DrawOp` routing path to allocation tests.
+///
+/// # Errors
+/// Forwards any recording limit error reported by `FramePainter`.
+pub fn record_scene_version(
+    painter: &mut FramePainter,
+    scene: &flui_layer::SceneVersion,
+) -> crate::error::Result<()> {
+    let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
+    let _ = crate::layers::walk::record_scene(
+        scene,
+        None,
+        crate::record::cache::CachePolicy::Enabled,
+        &mut dispatcher,
+    )?;
+    Ok(())
 }
 
 use std::{collections::VecDeque, sync::Arc, time::Duration};

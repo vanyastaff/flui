@@ -925,8 +925,30 @@ impl FrameClock {
         times: FrameTimes,
         present_outcome: PresentOutcome,
     ) -> FrameSnapshot {
+        self.record_frame_with_raster(cut, address, epoch, times, present_outcome, None)
+    }
+
+    /// Like [`Self::record_frame`], carrying the raster counters settled with
+    /// the frame when the sink reported them.
+    pub fn record_frame_with_raster(
+        &self,
+        cut: FrameTelemetryCut,
+        address: PresentationAddress,
+        epoch: FrameEpoch,
+        times: FrameTimes,
+        present_outcome: PresentOutcome,
+        raster: Option<flui_foundation::RasterCounters>,
+    ) -> FrameSnapshot {
         let input_epochs = self.pending_input_epochs.borrow_mut().drain(cut);
-        self.record_frame_with_epochs(cut, address, epoch, times, present_outcome, input_epochs)
+        self.record_frame_with_epochs(
+            cut,
+            address,
+            epoch,
+            times,
+            present_outcome,
+            input_epochs,
+            raster,
+        )
     }
 
     /// Like [`Self::record_frame`], but for a submit attempt that FAILED on
@@ -956,8 +978,37 @@ impl FrameClock {
         times: FrameTimes,
         present_outcome: PresentOutcome,
     ) -> FrameSnapshot {
+        self.record_frame_retaining_epochs_with_raster(
+            cut,
+            address,
+            epoch,
+            times,
+            present_outcome,
+            None,
+        )
+    }
+
+    /// Like [`Self::record_frame_retaining_epochs`], carrying the raster
+    /// counters settled with the attempt when the sink reported them.
+    pub fn record_frame_retaining_epochs_with_raster(
+        &self,
+        cut: FrameTelemetryCut,
+        address: PresentationAddress,
+        epoch: FrameEpoch,
+        times: FrameTimes,
+        present_outcome: PresentOutcome,
+        raster: Option<flui_foundation::RasterCounters>,
+    ) -> FrameSnapshot {
         let input_epochs = self.pending_input_epochs.borrow().peek(cut);
-        self.record_frame_with_epochs(cut, address, epoch, times, present_outcome, input_epochs)
+        self.record_frame_with_epochs(
+            cut,
+            address,
+            epoch,
+            times,
+            present_outcome,
+            input_epochs,
+            raster,
+        )
     }
 
     /// Shared core of [`Self::record_frame`]/[`Self::record_frame_retaining_epochs`]:
@@ -971,6 +1022,10 @@ impl FrameClock {
     /// Panics if no frame has ever been produced by THIS clock
     /// (`produced_count() == 0`) — see the public callers' own docs for why
     /// that precondition always holds by the time either is reached.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal shared constructor over already-resolved frame telemetry fields"
+    )]
     fn record_frame_with_epochs(
         &self,
         cut: FrameTelemetryCut,
@@ -979,6 +1034,7 @@ impl FrameClock {
         times: FrameTimes,
         present_outcome: PresentOutcome,
         input_epochs: InputEpochs,
+        raster: Option<flui_foundation::RasterCounters>,
     ) -> FrameSnapshot {
         let frame_id = FrameId::from_count(cut.produced).expect(
             "BUG: record_frame(_retaining_epochs) called before this clock's poll() ever \
@@ -997,9 +1053,17 @@ impl FrameClock {
             input_epochs,
             phases: times.phases,
             gpu_time: None,
+            raster,
         };
         self.history.borrow_mut().record(&mut snapshot);
         snapshot
+    }
+
+    /// The most recently recorded [`FrameSnapshot`], read in `O(1)` without
+    /// allocating; `None` before any frame is recorded on this clock.
+    #[must_use]
+    pub fn latest_frame(&self) -> Option<FrameSnapshot> {
+        self.history.borrow().latest()
     }
 
     /// Every retained [`FrameSnapshot`] recorded after the one `since` names

@@ -38,6 +38,7 @@
     )
 )]
 #![deny(missing_docs)]
+#![warn(clippy::disallowed_types)]
 
 mod capability;
 mod error;

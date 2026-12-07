@@ -2,9 +2,13 @@
 //! which version of its content.
 
 use std::fmt;
+use std::ops::Deref;
 use std::sync::Arc;
 
-use flui_foundation::RenderId;
+use flui_foundation::{LayerId, RenderId};
+
+use super::layer_tree::{LayerNode, LayerTree};
+use crate::layer::Layer;
 
 /// One version of a repaint boundary's painted content.
 ///
@@ -84,6 +88,113 @@ impl BoundaryStamp {
     #[must_use]
     pub fn content(&self) -> &ContentToken {
         &self.content
+    }
+}
+
+/// A [`LayerNode`] paired with an optional [`BoundaryStamp`] for the test
+/// damage oracle ([`LayerDiffer`](crate::LayerDiffer)).
+#[derive(Debug, Clone)]
+pub struct StampedNode {
+    node: LayerNode,
+    stamp: Option<BoundaryStamp>,
+}
+
+impl StampedNode {
+    /// Pairs `node` with `stamp`.
+    #[must_use]
+    pub(crate) fn new(node: LayerNode, stamp: Option<BoundaryStamp>) -> Self {
+        Self { node, stamp }
+    }
+}
+
+impl From<LayerNode> for StampedNode {
+    fn from(node: LayerNode) -> Self {
+        Self { node, stamp: None }
+    }
+}
+
+impl From<Layer> for StampedNode {
+    fn from(layer: Layer) -> Self {
+        Self {
+            node: LayerNode::new(layer),
+            stamp: None,
+        }
+    }
+}
+
+/// A [`LayerTree`] paired with a dense side table of [`BoundaryStamp`]s for
+/// the testing damage oracle.
+///
+/// Keeping stamps here leaves [`LayerNode`] and [`LayerTree`] free of
+/// test-only fields in every build configuration.
+#[derive(Debug, Clone)]
+pub struct StampedTree {
+    tree: LayerTree,
+    stamps: Vec<Option<BoundaryStamp>>,
+}
+
+impl Default for StampedTree {
+    fn default() -> Self {
+        Self::from(LayerTree::default())
+    }
+}
+
+impl From<LayerTree> for StampedTree {
+    fn from(tree: LayerTree) -> Self {
+        let stamps = vec![None; tree.len()];
+        Self { tree, stamps }
+    }
+}
+
+impl Deref for StampedTree {
+    type Target = LayerTree;
+
+    #[inline]
+    fn deref(&self) -> &LayerTree {
+        &self.tree
+    }
+}
+
+impl StampedTree {
+    /// A stamped tree of one root node.
+    #[must_use]
+    pub fn new(root: impl Into<StampedNode>) -> Self {
+        let root = root.into();
+        let tree = LayerTree::new(root.node);
+        Self {
+            tree,
+            stamps: vec![root.stamp],
+        }
+    }
+
+    /// Appends `node` as the last child of `parent` and records its stamp.
+    pub fn push_child(&mut self, parent: LayerId, node: impl Into<StampedNode>) -> LayerId {
+        let node = node.into();
+        let id = self.tree.push_child(parent, node.node);
+        debug_assert_eq!(id.get(), self.stamps.len() + 1);
+        self.stamps.push(node.stamp);
+        id
+    }
+
+    /// The boundary stamp on `id`, if one was recorded.
+    #[inline]
+    #[must_use]
+    pub fn stamp(&self, id: LayerId) -> Option<&BoundaryStamp> {
+        self.stamps.get(id.get() - 1).and_then(Option::as_ref)
+    }
+
+    /// Borrows the underlying [`LayerTree`].
+    #[inline]
+    #[must_use]
+    pub fn tree(&self) -> &LayerTree {
+        &self.tree
+    }
+
+    /// Unwraps the underlying [`LayerTree`].
+    #[inline]
+    #[must_use]
+    pub fn into_tree(self) -> LayerTree {
+        self.tree
     }
 }
 

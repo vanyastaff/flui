@@ -70,6 +70,7 @@ pub(crate) struct WindowSlot {
     latency: FrameLatency,
     frame: FrameProtocol,
     recovery: SurfaceRecovery,
+    shown: bool,
     /// What every acquire answers instead of the surface, in a test of a
     /// surface no GPU presents to.
     #[cfg(all(test, feature = "testing"))]
@@ -110,6 +111,7 @@ impl WindowSlot {
             latency,
             frame: FrameProtocol::new(),
             recovery: SurfaceRecovery::default(),
+            shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: None,
             #[cfg(all(test, feature = "testing"))]
@@ -171,6 +173,7 @@ impl WindowSlot {
             latency: FrameLatency::default(),
             frame: FrameProtocol::new(),
             recovery: SurfaceRecovery::default(),
+            shown: true,
             #[cfg(all(test, feature = "testing"))]
             acquire_answers: Some(answers),
             #[cfg(all(test, feature = "testing"))]
@@ -234,9 +237,18 @@ impl WindowSlot {
         self.frame.surface_changed();
     }
 
-    /// Drop retained intermediate targets while the window cannot be seen.
-    pub(crate) fn release_retained_targets(&mut self) {
-        self.frame.release_target();
+    /// Update window visibility and drop retained intermediate targets while
+    /// the window cannot be seen.
+    pub(crate) fn set_shown(&mut self, shown: bool) {
+        self.shown = shown;
+        if !shown {
+            self.frame.release_target();
+        }
+    }
+
+    /// Whether the window is currently shown.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
     }
 
     /// Counters recorded by the last frame run on this slot.

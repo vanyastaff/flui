@@ -47,14 +47,16 @@ impl BoundaryBuild {
         serial: u64,
         previous: Option<PreviousChunks>,
         builder: ContentBuilder,
+        mut effect_slots: Vec<(RenderId, EffectSlots)>,
     ) -> Self {
+        effect_slots.clear();
         Self {
             boundary,
             serial,
             builder,
             open: DisplayList::new(),
             open_run: None,
-            effect_slots: Vec::new(),
+            effect_slots,
             followers: SmallVec::new(),
             children: SmallVec::new(),
             previous,
@@ -62,13 +64,25 @@ impl BoundaryBuild {
     }
 
     /// The record of the content built, published at `node`.
-    pub(super) fn into_record(self, node: SceneNodeId, placed: Placed) -> BoundaryRecord {
+    pub(super) fn into_record(
+        self,
+        node: SceneNodeId,
+        placed: Placed,
+        effect_pool: &mut Vec<Vec<(RenderId, EffectSlots)>>,
+    ) -> BoundaryRecord {
+        let effect_slots = if self.effect_slots.is_empty() {
+            if self.effect_slots.capacity() > 0 && effect_pool.len() < 256 {
+                effect_pool.push(self.effect_slots);
+            }
+            None
+        } else {
+            Some(self.effect_slots)
+        };
         BoundaryRecord {
             node,
             content: self.builder.finish_shared(),
             placed,
-            effect_slots: (!self.effect_slots.is_empty())
-                .then(|| self.effect_slots.into_boxed_slice()),
+            effect_slots,
             followers: self.followers,
             children: self.children,
             stale: false,
@@ -205,12 +219,18 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         let previous = previous
             .filter(|_| self.keep_chunks)
             .map(|content| PreviousChunks::new(serial, content));
+        let effect_slots = self.work.effect_slot_vecs.pop().unwrap_or_default();
         self.work.builds.push(BoundaryBuild::new(
             boundary,
             serial,
             previous,
             self.writer.content_builder(),
+            effect_slots,
         ));
+    }
+
+    pub(super) fn effect_slot_pool(&mut self) -> &mut Vec<Vec<(RenderId, EffectSlots)>> {
+        &mut self.work.effect_slot_vecs
     }
 
     /// Ends the innermost content, its open run sealed.

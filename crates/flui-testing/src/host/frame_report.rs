@@ -38,9 +38,37 @@ impl HeadlessHost {
             let _outcome = self.pump(dt);
             return;
         };
+        let settled_before = self.latest_frame_id();
         let _outcome = self.pump(dt);
         if let Some(after) = self.work_totals() {
             after.report_since_into(&before, report);
+        }
+        self.report_settled_raster(settled_before, report);
+    }
+
+    /// The id of the last frame the window's runtime settled, `None` before its first.
+    fn latest_frame_id(&self) -> Option<flui_scheduler::FrameId> {
+        let runtime = self.try_ui_runtime()?;
+        runtime
+            .latest_frame_snapshot(runtime.presentation_id())
+            .map(|snapshot| snapshot.frame_id)
+    }
+
+    /// Copy the raster counters and GPU time of the frame the pump settled onto `report`: none
+    /// when no frame settled after `settled_before`, so a report never carries an earlier
+    /// frame's raster work.
+    fn report_settled_raster(
+        &self,
+        settled_before: Option<flui_scheduler::FrameId>,
+        report: &mut FrameReport,
+    ) {
+        let Some(runtime) = self.try_ui_runtime() else {
+            return;
+        };
+        if let Some(snapshot) = runtime.latest_frame_snapshot(runtime.presentation_id())
+            && Some(snapshot.frame_id) != settled_before
+        {
+            report.record_snapshot(&snapshot);
         }
     }
 }

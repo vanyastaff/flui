@@ -197,7 +197,17 @@ impl AdvancedBlendPipeline {
                     blend: Some(wgpu::BlendState::REPLACE),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[(
+                        "clamp_plus",
+                        if surface_format == wgpu::TextureFormat::Rgba16Float {
+                            0.0
+                        } else {
+                            1.0
+                        },
+                    )],
+                    ..Default::default()
+                },
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,

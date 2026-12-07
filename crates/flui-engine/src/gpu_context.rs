@@ -258,6 +258,8 @@ pub struct GpuContext {
     panic_in_next_cleanup: bool,
     /// Unread frame tallies keyed by the slot that rendered them.
     unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
+    /// Whether per-pass `RenderGraph` timestamp profiling is armed.
+    pass_profiling: bool,
     /// How many of the next device rebuilds fail.
     #[cfg(test)]
     rebuilds_failing: u32,
@@ -423,6 +425,7 @@ impl GpuContext {
             #[cfg(test)]
             panic_in_next_cleanup: false,
             unread_counters: FxHashMap::default(),
+            pass_profiling: false,
             #[cfg(test)]
             panic_in_next_setup: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -716,6 +719,7 @@ impl GpuContext {
                 texture: Some(texture),
                 format,
                 size,
+                shown: true,
             }),
         )?;
         self.warm_pipelines(format);
@@ -734,13 +738,14 @@ impl GpuContext {
         surface: PendingSurface,
         config: SlotConfig,
     ) -> Result<()> {
-        let window = WindowSlot::attach(
+        let mut window = WindowSlot::attach(
             &self.gpu(),
             surface,
             config.surface_color,
             config.display_color,
             config.frame_latency,
         )?;
+        window.set_shown(config.visibility.is_shown());
         let format = window.expected_format(&self.gpu());
         self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         if let Some(format) = format {
@@ -867,7 +872,39 @@ impl GpuContext {
         {
             painter.drop_recordings_of(dead);
         }
-        self.slots.remove(slot).is_some()
+        let removed = self.slots.remove(slot).is_some();
+        if removed {
+            self.reclaim_if_all_windows_hidden();
+        }
+        removed
+    }
+
+    fn reclaim_if_all_windows_hidden(&mut self) {
+        let mut has_slot = false;
+        let any_shown = self.slots.iter().any(|(_, entry)| {
+            has_slot = true;
+            entry.is_shown()
+        });
+        if has_slot
+            && !any_shown
+            && let Some(painter) = self.painter.as_mut()
+        {
+            painter.reclaim_transient_pools();
+        }
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn transient_scratch_bytes(&self) -> Option<usize> {
+        self.painter
+            .as_ref()
+            .map(FramePainter::transient_scratch_bytes)
+    }
+
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn glyph_atlas_occupancy_permille(&self) -> Option<u16> {
+        self.painter
+            .as_ref()
+            .map(|p| p.atlas_occupancies_permille().0)
     }
 
     /// Notes that `slot` draws `scene` with `painter`, which drops the
@@ -1040,7 +1077,7 @@ impl GpuContext {
             painter.resize(size.0, size.1);
             let drawn = (|| {
                 domain.poll()?;
-                let counters = {
+                let mut counters = {
                     let mut backend = LayerDispatcher::new(&mut painter);
                     crate::layers::walk::record_scene(scene, None, reads, &mut backend)?
                 };
@@ -1077,15 +1114,13 @@ impl GpuContext {
                 let (evictions, bytes) = painter.take_recording_cache_counts();
                 let (glyph_occ, tex_occ) = painter.atlas_occupancies_permille();
                 let pipeline_builds = painter.take_pipeline_builds();
-                Ok::<_, Error>(crate::frame::protocol::RasterCounters {
-                    recording_cache_evictions: evictions,
-                    recording_cache_bytes: bytes,
-                    pipeline_builds,
-                    glyph_atlas_occupancy_permille: glyph_occ,
-                    texture_atlas_occupancy_permille: tex_occ,
-                    gpu,
-                    ..counters
-                })
+                counters.recording_cache_evictions = evictions;
+                counters.recording_cache_bytes = bytes;
+                counters.pipeline_builds = counters.pipeline_builds.saturating_add(pipeline_builds);
+                counters.glyph_atlas_occupancy_permille = glyph_occ;
+                counters.texture_atlas_occupancy_permille = tex_occ;
+                counters.gpu = gpu;
+                Ok::<_, Error>(counters)
             })();
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
@@ -1291,6 +1326,30 @@ impl GpuContext {
             unreachable!("BUG: painter installed immediately above");
         };
         painter.precompile_fragment_program(program)
+    }
+
+    /// Arms or disarms per-pass GPU [`PassTiming`](crate::device::PassTiming) capture.
+    ///
+    /// When disabled (the default), `RenderGraph` passes write no timestamps and
+    /// submit no `map_async` readback buffers.
+    pub fn set_pass_profiling(&mut self, enabled: bool) {
+        self.pass_profiling = enabled;
+        if let Some(painter) = self.painter.as_mut() {
+            painter.set_pass_profiling(enabled);
+        }
+    }
+
+    /// Whether per-pass GPU [`PassTiming`](crate::device::PassTiming) capture is armed.
+    #[must_use]
+    pub const fn is_pass_profiling_enabled(&self) -> bool {
+        self.pass_profiling
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pass_profiler_map_async_calls(&self) -> u64 {
+        self.painter
+            .as_ref()
+            .map_or(0, FramePainter::pass_profiler_map_async_calls)
     }
 
     /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
@@ -1582,6 +1641,7 @@ impl GpuContext {
         );
         #[cfg(test)]
         let sets_before = painter.pipeline_sets_built();
+        painter.set_pass_profiling(self.pass_profiling);
         painter.retarget(format);
         #[cfg(test)]
         {
@@ -1727,7 +1787,11 @@ impl RasterBackend for GpuContext {
         match target {
             SlotTarget::Window(surface) => self.attach_window(slot, surface, config),
             SlotTarget::Offscreen { size, format } => {
-                self.attach_offscreen(slot, device_extent(size)?, format)
+                self.attach_offscreen(slot, device_extent(size)?, format)?;
+                if let Some(entry) = self.slots.get_mut(slot) {
+                    entry.set_shown(config.visibility.is_shown());
+                }
+                Ok(())
             }
         }
     }
@@ -1765,10 +1829,14 @@ impl RasterBackend for GpuContext {
     }
 
     fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
-        if !visibility.is_shown()
-            && let Some((window, _)) = self.window_slot(slot)
-        {
-            window.release_retained_targets();
+        let shown = visibility.is_shown();
+        if let Some(entry) = self.slots.get_mut(slot) {
+            entry.set_shown(shown);
+        } else {
+            return;
+        }
+        if !shown {
+            self.reclaim_if_all_windows_hidden();
         }
     }
 
@@ -1869,6 +1937,14 @@ impl RasterBackend for GpuContext {
         slot: SlotId,
     ) -> Option<crate::frame::protocol::RasterCounters> {
         self.unread_counters.remove(&slot)
+    }
+
+    fn set_pass_profiling(&mut self, enabled: bool) {
+        GpuContext::set_pass_profiling(self, enabled);
+    }
+
+    fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
+        GpuContext::take_pass_timings(self)
     }
 }
 

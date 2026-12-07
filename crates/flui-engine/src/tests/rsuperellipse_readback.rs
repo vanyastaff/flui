@@ -48,14 +48,11 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     let rse_bytes = capture.read_rgba().expect("read squircles rgba");
     assert_eq!(
         capture.counters().gpu,
-        GpuWork {
-            render_passes: 1,
-            pipeline_binds: 1,
-            bind_group_binds: 1,
-            draws: 1,
-            texture_copies: 0,
-            clip_masks: 0,
-        },
+        GpuWork::new()
+            .render_passes(1)
+            .pipeline_binds(1)
+            .bind_group_binds(1)
+            .draws(1),
         "draw_rsuperellipse and draw_path(Path::from_rsuperellipse) must coalesce into 1 rect_batch draw"
     );
 

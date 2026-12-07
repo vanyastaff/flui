@@ -2,12 +2,10 @@
 //!
 //! When the `FLUI_READBACK_DUMP_DIR` environment variable is set, every
 //! readback helper in the `wgpu` test modules dumps the frame it just read
-//! back into that directory as `<test-name>.png` (RGBA8). The GPU CI job
-//! sets the variable and uploads the directory as an artifact when an oracle
-//! test fails, which is the only way to inspect the actual frame produced on
-//! a software rasterizer that cannot be reproduced locally. With the
-//! variable unset every entry point is a no-op, so dumps cost nothing in
-//! normal runs.
+//! back into that directory as `<test-name>.png` (RGBA8). Setting this opt-in
+//! variable lets local runs or CI jobs inspect the exact frame produced on a
+//! software rasterizer when an oracle test fails. With the variable unset
+//! every entry point is a no-op, so dumps cost nothing in normal runs.
 //!
 //! Dump failures (dir creation, encoding, I/O) are logged via
 //! `tracing::warn!` and swallowed: this is best-effort diagnostics and must

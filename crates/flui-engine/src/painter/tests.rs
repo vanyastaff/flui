@@ -1165,7 +1165,9 @@ fn offscreen_pool_reuses_a_resized_working_set() {
     let original: Vec<_> = (0..4)
         .map(|_| pool.acquire(16, 16, READBACK_FORMAT))
         .collect();
-    drop(original);
+    for entry in original {
+        pool.release(entry);
+    }
     let resized: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1173,7 +1175,9 @@ fn offscreen_pool_reuses_a_resized_working_set() {
         .iter()
         .map(|entry| entry.texture().clone())
         .collect();
-    drop(resized);
+    for entry in resized {
+        pool.release(entry);
+    }
     let reused: Vec<_> = (0..4)
         .map(|_| pool.acquire(32, 32, READBACK_FORMAT))
         .collect();
@@ -1183,6 +1187,9 @@ fn offscreen_pool_reuses_a_resized_working_set() {
             allocation,
             "the resized effect working set reuses its GPU allocations"
         );
+    }
+    for entry in reused {
+        pool.release(entry);
     }
 }
 

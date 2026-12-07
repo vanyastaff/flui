@@ -1393,6 +1393,7 @@ impl PipelineOwner {
         let fresh = build.into_record(
             node,
             committed.map_or(Placed::UNPLACED, |record| record.placed),
+            composer.effect_slot_pool(),
         );
         composer.publish(node, Arc::clone(&fresh.content));
         Ok(Some(Refreshed::Repainted(fresh)))

@@ -26,1376 +26,30 @@
 //! under two clips.
 
 pub(crate) mod admission;
+mod capture;
+mod key;
+mod splice;
 
-pub(crate) use admission::Admission;
+pub(crate) use self::admission::Admission;
+pub(crate) use self::capture::{ChunkRecording, SegmentMark};
+pub(crate) use self::key::{
+    AmbientKey, CachePolicy, ChunkOrigin, ChunkSlot, RasterKey, RecordingKey, ResourceEpoch,
+};
+pub(crate) use self::splice::SpliceAmbient;
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use flui_foundation::IdMint;
-use flui_foundation::geometry::{Matrix4, canonical_bits, canonical_bits_f64};
-use flui_layer::{ContentVersion, Lineage};
+use flui_layer::{BoundaryContent, ContentVersion, Lineage, SceneNodeId, SceneVersion};
 use rustc_hash::FxHashMap;
 use smallvec::SmallVec;
 
-use crate::record::command_ir::{
-    CachedImageDraw, DrawRun, DrawSegment, GradientRun, RecordedRun, ScissorRect, ScissorRegion,
-    TessellatedBatch,
-};
-use crate::record::effects::GradientStop;
-use crate::record::instancing::{
-    ArcInstance, CircleInstance, GlyphInstance, LinearGradientInstance, RadialGradientInstance,
-    RectInstance, ShadowInstance, SweepGradientInstance,
-};
-use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift, split_translation};
 use crate::record::recency::{EntryId, RecencyList};
-use crate::record::state_stack::ResolvedClip;
 use crate::record::tallied_map::TalliedMap;
-use crate::record::vertex::Vertex;
 
 /// The bytes a painter's recording cache holds at a frame's end, at most.
 pub(crate) const BUDGET_BYTES: usize = 64 * 1024 * 1024;
-
-/// Whether a frame may replay recordings from the cache. A publication whose
-/// damage is `Full(DamageOff)` (`FLUI_DAMAGE=off`) records every chunk: the
-/// switch is the fallback for stale pixels, the cache's among them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CachePolicy {
-    Enabled,
-    Bypass,
-}
-
-impl CachePolicy {
-    /// The cache policy a frame of `damage` is drawn with: bypassed for
-    /// `Full(DamageOff)`.
-    pub(crate) fn for_damage(damage: &flui_layer::DamageRegion) -> Self {
-        match damage {
-            flui_layer::DamageRegion::Full(reason)
-                if *reason == flui_layer::FullReason::DamageOff =>
-            {
-                Self::Bypass
-            }
-            _ => Self::Enabled,
-        }
-    }
-}
-
-/// The painter's resources a recording's texels name: it advances whenever
-/// a glyph slot is freed, the image cache evicts or resets its atlas, the
-/// font source changes or the painter reclaims its caches, and a recording
-/// keyed by an older one never replays. The target format is not among them:
-/// a kept recording names no pipeline. Minted from an [`IdMint`], so it never
-/// repeats.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct ResourceEpoch(NonZeroU64);
-
-/// The device transform a chunk is recorded under, as far as its IR depends
-/// on it, in canonical bits (ADR-0098 §4): the linear part and the fraction
-/// of the translation. The whole pixels of the translation are the chunk's
-/// [`PixelOrigin`], which a replay shifts its IR by. A chunk moved by whole
-/// device pixels keeps its key when the fraction keeps its bits, which it
-/// does for a translation on a dyadic grid (whole pixels, or a quarter
-/// pixel); a non-dyadic fraction can round to other bits once the
-/// translation crosses a power of two, and that move records again, as one
-/// by a fraction of a pixel does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RasterKey {
-    linear: [u64; 4],
-    fraction: [u64; 2],
-}
-
-/// A translation at or past this many device pixels is not cached: below
-/// it, a coordinate's fractional part is exact in `f32`.
-const TRANSLATION_LIMIT: f64 = 8_388_608.0;
-
-impl RasterKey {
-    /// The key of a chunk entered under `ctm` and the origin it is drawn at;
-    /// `None` for a transform that is not a finite 2D affine one, or
-    /// translates past the f32 lattice.
-    pub(crate) fn from_transform(ctm: &Matrix4) -> Option<(Self, PixelOrigin)> {
-        let m = &ctm.m;
-        let planar = [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
-            .iter()
-            .all(|&value| value == 0.0)
-            && m[10] == 1.0
-            && m[15] == 1.0;
-        let finite = [m[0], m[1], m[4], m[5], m[12], m[13]]
-            .iter()
-            .all(|value| value.is_finite());
-        if !planar
-            || !finite
-            || m[12].abs() >= TRANSLATION_LIMIT
-            || m[13].abs() >= TRANSLATION_LIMIT
-        {
-            return None;
-        }
-        let key = Self {
-            linear: [m[0], m[1], m[4], m[5]].map(canonical_bits_f64),
-            fraction: [m[12], m[13]].map(|t| canonical_bits_f64(split_translation(t).1)),
-        };
-        Some((key, PixelOrigin::from_bounded(m[12], m[13])))
-    }
-}
-
-/// What a chunk's IR bakes from outside it, beyond its transform: the opacity
-/// bits it is entered under and the size of the target, which a fill of the
-/// whole target (`DrawOp::Color`, `DrawOp::Paint`) records. The scissor, the
-/// SDF clip and the clip chain it is entered under are not in it: a chunk is
-/// recorded in its own pixel frame, culled by none of them, and the splice
-/// applies the entry's (ADR-0306 §2), as Flutter's raster cache keys an entry
-/// on its matrix and picture and the parent clip layer applies when the entry
-/// is drawn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct AmbientKey {
-    opacity: u32,
-    viewport: (u32, u32),
-}
-
-impl AmbientKey {
-    /// The ambient of a chunk entered at `opacity` on a target of `viewport`
-    /// pixels.
-    pub(crate) fn new(opacity: f32, viewport: (u32, u32)) -> Self {
-        Self {
-            opacity: canonical_bits(opacity),
-            viewport,
-        }
-    }
-}
-
-/// Which recording of which chunk under which state (ADR-0304 §9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct RecordingKey {
-    pub(crate) content: ContentVersion,
-    pub(crate) raster: RasterKey,
-    pub(crate) ambient: AmbientKey,
-    pub(crate) epoch: ResourceEpoch,
-}
-
-/// An arena's length where a chunk began, and the extent of its last
-/// element, which the chunk's first draw may have grown in place: a region's
-/// or gradient run's instance count, a run's range end, a tessellated
-/// batch's index count.
-#[derive(Debug, Clone, Copy)]
-struct Tail {
-    len: usize,
-    extent: Option<usize>,
-}
-
-/// Where a chunk's recording began in a segment.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SegmentMark {
-    rects: usize,
-    circles: usize,
-    arcs: usize,
-    shadows: usize,
-    linear_gradients: usize,
-    radial_gradients: usize,
-    sweep_gradients: usize,
-    glyphs: usize,
-    stops: usize,
-    mesh_vertices: usize,
-    mesh_indices: usize,
-    vertices: usize,
-    indices: usize,
-    tess_batches: Tail,
-    glyph_scissors: Tail,
-    rect_scissors: Tail,
-    circle_scissors: Tail,
-    arc_scissors: Tail,
-    shadow_scissors: Tail,
-    linear_gradient_runs: Tail,
-    radial_gradient_runs: Tail,
-    sweep_gradient_runs: Tail,
-    cached_images: usize,
-    external_images: usize,
-    runs: Tail,
-}
-
-/// One chunk's slice of a segment, every range relative to where it began.
-#[derive(Debug)]
-pub(crate) struct ChunkRecording {
-    rects: Vec<RectInstance>,
-    circles: Vec<CircleInstance>,
-    arcs: Vec<ArcInstance>,
-    shadows: Vec<ShadowInstance>,
-    linear_gradients: Vec<LinearGradientInstance>,
-    radial_gradients: Vec<RadialGradientInstance>,
-    sweep_gradients: Vec<SweepGradientInstance>,
-    glyphs: Vec<GlyphInstance>,
-    stops: Vec<GradientStop>,
-    mesh_vertices: Vec<[f32; 2]>,
-    mesh_indices: Vec<u32>,
-    vertices: Vec<Vertex>,
-    indices: Vec<u32>,
-    tess_batches: Vec<TessellatedBatch>,
-    /// The first batch grew the batch before the chunk instead of starting
-    /// its own, so no run of the chunk names it.
-    first_batch_grew: bool,
-    glyph_scissors: Vec<ScissorRegion>,
-    rect_scissors: Vec<ScissorRegion>,
-    circle_scissors: Vec<ScissorRegion>,
-    arc_scissors: Vec<ScissorRegion>,
-    shadow_scissors: Vec<ScissorRegion>,
-    linear_gradient_runs: Vec<GradientRun>,
-    radial_gradient_runs: Vec<GradientRun>,
-    sweep_gradient_runs: Vec<GradientRun>,
-    cached_images: Vec<CachedImageDraw>,
-    runs: Vec<DrawRun>,
-    /// The SDF clip every instance and batch was recorded under.
-    clip: ResolvedClip,
-    /// The whole device pixels the chunk was recorded at, which every device
-    /// position it holds is relative to.
-    origin: PixelOrigin,
-    /// The glyphs the recording placed, which a replay keeps placed.
-    glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
-    /// What the glyphs it holds on the device grid cover, which a splice
-    /// tests against the entry scissor before it tests each glyph; `None`
-    /// when it holds none.
-    glyph_extent: Option<GridExtent>,
-    bytes: usize,
-}
-
-impl ChunkRecording {
-    pub(crate) fn glyph_keys(&self) -> &[flui_painting::glyphs::GlyphKey] {
-        &self.glyph_keys
-    }
-}
-
-/// Where each arena a run's range indexes begins: the segment's lengths at a
-/// mark or at a splice, which a range is made relative to or rebased by.
-#[derive(Clone, Copy)]
-struct ArenaBases {
-    rects: usize,
-    circles: usize,
-    arcs: usize,
-    shadows: usize,
-    linear_gradients: usize,
-    radial_gradients: usize,
-    sweep_gradients: usize,
-    tess_batches: usize,
-    cached_images: usize,
-    external_images: usize,
-    glyphs: usize,
-}
-
-impl ArenaBases {
-    /// The base of the arena `run` indexes.
-    fn of(&self, run: &DrawRun) -> usize {
-        match run {
-            DrawRun::Rect(_) => self.rects,
-            DrawRun::Circle(_) => self.circles,
-            DrawRun::Arc(_) => self.arcs,
-            DrawRun::Shadow(_) => self.shadows,
-            DrawRun::LinearGradient(_) => self.linear_gradients,
-            DrawRun::RadialGradient(_) => self.radial_gradients,
-            DrawRun::SweepGradient(_) => self.sweep_gradients,
-            DrawRun::Tess(_) => self.tess_batches,
-            DrawRun::CachedImage(_) => self.cached_images,
-            DrawRun::ExternalImage(_) => self.external_images,
-            DrawRun::Glyph(_) => self.glyphs,
-        }
-    }
-}
-
-fn range(run: &DrawRun) -> std::ops::Range<usize> {
-    match run {
-        DrawRun::Rect(range)
-        | DrawRun::Circle(range)
-        | DrawRun::Arc(range)
-        | DrawRun::Shadow(range)
-        | DrawRun::LinearGradient(range)
-        | DrawRun::RadialGradient(range)
-        | DrawRun::SweepGradient(range)
-        | DrawRun::Tess(range)
-        | DrawRun::CachedImage(range)
-        | DrawRun::ExternalImage(range)
-        | DrawRun::Glyph(range) => range.clone(),
-    }
-}
-
-fn with_range(run: &DrawRun, range: std::ops::Range<usize>) -> DrawRun {
-    match run {
-        DrawRun::Rect(_) => DrawRun::Rect(range),
-        DrawRun::Circle(_) => DrawRun::Circle(range),
-        DrawRun::Arc(_) => DrawRun::Arc(range),
-        DrawRun::Shadow(_) => DrawRun::Shadow(range),
-        DrawRun::LinearGradient(_) => DrawRun::LinearGradient(range),
-        DrawRun::RadialGradient(_) => DrawRun::RadialGradient(range),
-        DrawRun::SweepGradient(_) => DrawRun::SweepGradient(range),
-        DrawRun::Tess(_) => DrawRun::Tess(range),
-        DrawRun::CachedImage(_) => DrawRun::CachedImage(range),
-        DrawRun::ExternalImage(_) => DrawRun::ExternalImage(range),
-        DrawRun::Glyph(_) => DrawRun::Glyph(range),
-    }
-}
-
-/// `range` moved down by `base`; `None` when it reaches below it.
-fn relative(range: std::ops::Range<usize>, base: usize) -> Option<std::ops::Range<usize>> {
-    Some(range.start.checked_sub(base)?..range.end.checked_sub(base)?)
-}
-
-/// Each of `items` through `rebase`, after `first` when there is one, in a
-/// vector of exactly their number: a recording holds no spare room, and an
-/// arena the chunk left alone allocates nothing. `None` when one does not
-/// rebase.
-fn rebased<T, U>(
-    first: Option<U>,
-    items: &[T],
-    rebase: impl Fn(&T) -> Option<U>,
-) -> Option<Vec<U>> {
-    let mut out = Vec::with_capacity(items.len() + usize::from(first.is_some()));
-    out.extend(first);
-    for item in items {
-        out.push(rebase(item)?);
-    }
-    Some(out)
-}
-
-/// What the chunk's first draw did to the last element before the mark.
-#[derive(Clone, Copy)]
-enum Growth {
-    /// Left it as it was, or there was none.
-    None,
-    /// Added `count` elements to it, the first at `start`.
-    Grew { start: u32, count: u32 },
-}
-
-/// What the chunk did to `last`, the start and count of the last element
-/// before the mark, which held `extent` there; `None` when it shrank or the
-/// sum overflows.
-fn growth(last: Option<(u32, u32)>, extent: Option<usize>) -> Option<Growth> {
-    let (Some((start, count)), Some(extent)) = (last, extent) else {
-        return Some(Growth::None);
-    };
-    let extent = u32::try_from(extent).ok()?;
-    let grown = count.checked_sub(extent)?;
-    if grown == 0 {
-        return Some(Growth::None);
-    }
-    Some(Growth::Grew {
-        start: start.checked_add(extent)?,
-        count: grown,
-    })
-}
-
-/// A region tail's elements from the mark on, the growth of the element
-/// before it first, each `start` relative to the instance arena's `mark`.
-fn capture_regions(
-    regions: &[ScissorRegion],
-    tail: Tail,
-    mark: usize,
-) -> Option<Vec<ScissorRegion>> {
-    let mark = u32::try_from(mark).ok()?;
-    let fresh = regions.get(tail.len..)?;
-    let last = match tail.len.checked_sub(1) {
-        Some(last) => Some(regions.get(last)?),
-        None => None,
-    };
-    let grown = match growth(last.map(|last| (last.start, last.count)), tail.extent)? {
-        Growth::Grew { start, count } => Some(ScissorRegion {
-            scissor: last?.scissor,
-            start: start.checked_sub(mark)?,
-            count,
-        }),
-        Growth::None => None,
-    };
-    rebased(grown, fresh, |region| {
-        Some(ScissorRegion {
-            scissor: region.scissor,
-            start: region.start.checked_sub(mark)?,
-            count: region.count,
-        })
-    })
-}
-
-/// [`capture_regions`] for gradient runs, whose mesh ranges are relative to
-/// the mesh index arena's `mesh_mark` too.
-fn capture_gradient_runs(
-    runs: &[GradientRun],
-    tail: Tail,
-    mark: usize,
-    mesh_mark: usize,
-) -> Option<Vec<GradientRun>> {
-    let mark = u32::try_from(mark).ok()?;
-    let mesh_mark = u32::try_from(mesh_mark).ok()?;
-    let fresh = runs.get(tail.len..)?;
-    let last = match tail.len.checked_sub(1) {
-        Some(last) => Some(runs.get(last)?),
-        None => None,
-    };
-    let grown = match growth(last.map(|last| (last.start, last.count)), tail.extent)? {
-        Growth::Grew { start, count } => {
-            let last = last?;
-            Some(GradientRun {
-                scissor: last.scissor,
-                blend: last.blend,
-                start: start.checked_sub(mark)?,
-                count,
-                mesh: None,
-            })
-        }
-        Growth::None => None,
-    };
-    rebased(grown, fresh, |run| {
-        let mesh = match &run.mesh {
-            Some(mesh) => {
-                Some(mesh.start.checked_sub(mesh_mark)?..mesh.end.checked_sub(mesh_mark)?)
-            }
-            None => None,
-        };
-        Some(GradientRun {
-            scissor: run.scissor,
-            blend: run.blend,
-            start: run.start.checked_sub(mark)?,
-            count: run.count,
-            mesh,
-        })
-    })
-}
-
-fn region_tail(regions: &[ScissorRegion]) -> Tail {
-    Tail {
-        len: regions.len(),
-        extent: regions.last().map(|region| region.count as usize),
-    }
-}
-
-fn gradient_tail(runs: &[GradientRun]) -> Tail {
-    Tail {
-        len: runs.len(),
-        extent: runs.last().map(|run| run.count as usize),
-    }
-}
-
-/// Whether two SDF clips are the same bits: the clip a recording carries
-/// and the one it is replayed under.
-fn same_clip(a: &ResolvedClip, b: &ResolvedClip) -> bool {
-    a.kind == b.kind
-        && a.rrect.map(f32::to_bits) == b.rrect.map(f32::to_bits)
-        && a.device_to_local.map(f32::to_bits) == b.device_to_local.map(f32::to_bits)
-}
-
-/// The state a recording is spliced under: the scissor, SDF clip and clip
-/// chain the chunk is entered with.
-pub(crate) struct SpliceAmbient<'a> {
-    pub(crate) scissor: ScissorRect,
-    pub(crate) clip: ResolvedClip,
-    pub(crate) chain: &'a crate::record::clip_chain::ClipChain,
-    /// The whole device pixels the chunk is entered at.
-    pub(crate) origin: PixelOrigin,
-}
-
-impl DrawSegment {
-    /// Where a chunk recorded from now on begins.
-    pub(crate) fn mark(&self) -> SegmentMark {
-        // Every arena, so a new one fails to compile until it is mirrored
-        // here, in `capture_since` and in `splice`.
-        let Self {
-            budget: _,
-            rect_batch,
-            circle_batch,
-            arc_batch,
-            shadow_batch,
-            linear_gradient_batch,
-            radial_gradient_batch,
-            sweep_gradient_batch,
-            current_gradient_stops,
-            gradient_mesh_vertices,
-            gradient_mesh_indices,
-            vertices,
-            indices,
-            tess_batches,
-            glyph_batch,
-            glyph_scissors,
-            rect_scissors,
-            circle_scissors,
-            arc_scissors,
-            shadow_scissors,
-            linear_gradient_runs,
-            radial_gradient_runs,
-            sweep_gradient_runs,
-            cached_images,
-            external_images,
-            attachment_to_root: _,
-            clip_table: _,
-            runs,
-            record_error: _,
-        } = self;
-        SegmentMark {
-            rects: rect_batch.instances.len(),
-            circles: circle_batch.instances.len(),
-            arcs: arc_batch.instances.len(),
-            shadows: shadow_batch.instances.len(),
-            linear_gradients: linear_gradient_batch.instances.len(),
-            radial_gradients: radial_gradient_batch.instances.len(),
-            sweep_gradients: sweep_gradient_batch.instances.len(),
-            glyphs: glyph_batch.instances.len(),
-            stops: current_gradient_stops.len(),
-            mesh_vertices: gradient_mesh_vertices.len(),
-            mesh_indices: gradient_mesh_indices.len(),
-            vertices: vertices.len(),
-            indices: indices.len(),
-            tess_batches: Tail {
-                len: tess_batches.len(),
-                extent: tess_batches.last().map(|batch| batch.index_count as usize),
-            },
-            glyph_scissors: region_tail(glyph_scissors),
-            rect_scissors: region_tail(rect_scissors),
-            circle_scissors: region_tail(circle_scissors),
-            arc_scissors: region_tail(arc_scissors),
-            shadow_scissors: region_tail(shadow_scissors),
-            linear_gradient_runs: gradient_tail(linear_gradient_runs),
-            radial_gradient_runs: gradient_tail(radial_gradient_runs),
-            sweep_gradient_runs: gradient_tail(sweep_gradient_runs),
-            cached_images: cached_images.len(),
-            external_images: external_images.len(),
-            runs: Tail {
-                len: runs.len(),
-                extent: runs.last().map(|run| range(&run.kind).end),
-            },
-        }
-    }
-
-    /// What was appended since `mark`, recorded under `clip` at `origin` and
-    /// placing `glyph_keys`; `None` when it cannot be replayed alone: an arena
-    /// below its mark (the segment was replaced) or an external image (its
-    /// allocation is leased at recording).
-    pub(crate) fn capture_since(
-        &self,
-        mark: &SegmentMark,
-        clip: ResolvedClip,
-        origin: PixelOrigin,
-        glyph_keys: Vec<flui_painting::glyphs::GlyphKey>,
-    ) -> Option<ChunkRecording> {
-        let Self {
-            budget: _,
-            rect_batch,
-            circle_batch,
-            arc_batch,
-            shadow_batch,
-            linear_gradient_batch,
-            radial_gradient_batch,
-            sweep_gradient_batch,
-            current_gradient_stops,
-            gradient_mesh_vertices,
-            gradient_mesh_indices,
-            vertices,
-            indices,
-            tess_batches,
-            glyph_batch,
-            glyph_scissors,
-            rect_scissors,
-            circle_scissors,
-            arc_scissors,
-            shadow_scissors,
-            linear_gradient_runs,
-            radial_gradient_runs,
-            sweep_gradient_runs,
-            cached_images,
-            external_images,
-            attachment_to_root: _,
-            clip_table: _,
-            runs,
-            record_error: _,
-        } = self;
-        if external_images.len() != mark.external_images {
-            return None;
-        }
-        let stops_mark = u32::try_from(mark.stops).ok()?;
-        let vertex_mark = u32::try_from(mark.vertices).ok()?;
-        let mesh_vertex_mark = u32::try_from(mark.mesh_vertices).ok()?;
-        let index_mark = u32::try_from(mark.indices).ok()?;
-
-        let linear_gradients = rebased(
-            None,
-            linear_gradient_batch
-                .instances
-                .get(mark.linear_gradients..)?,
-            |&instance: &LinearGradientInstance| {
-                let mut instance = instance;
-                instance.stop_offset = instance.stop_offset.checked_sub(stops_mark)?;
-                Some(instance)
-            },
-        )?;
-        let radial_gradients = rebased(
-            None,
-            radial_gradient_batch
-                .instances
-                .get(mark.radial_gradients..)?,
-            |&instance: &RadialGradientInstance| {
-                let mut instance = instance;
-                instance.stop_offset = instance.stop_offset.checked_sub(stops_mark)?;
-                Some(instance)
-            },
-        )?;
-        let sweep_gradients = rebased(
-            None,
-            sweep_gradient_batch.instances.get(mark.sweep_gradients..)?,
-            |&instance: &SweepGradientInstance| {
-                let mut instance = instance;
-                instance.stop_offset = instance.stop_offset.checked_sub(stops_mark)?;
-                Some(instance)
-            },
-        )?;
-        let mesh_indices = rebased(
-            None,
-            gradient_mesh_indices.get(mark.mesh_indices..)?,
-            |index: &u32| index.checked_sub(mesh_vertex_mark),
-        )?;
-        let new_indices = rebased(None, indices.get(mark.indices..)?, |index: &u32| {
-            index.checked_sub(vertex_mark)
-        })?;
-
-        let fresh_batches = tess_batches.get(mark.tess_batches.len..)?;
-        let last_batch = match mark.tess_batches.len.checked_sub(1) {
-            Some(last) => Some(tess_batches.get(last)?),
-            None => None,
-        };
-        let grown_batch = match growth(
-            last_batch.map(|last| (last.index_start, last.index_count)),
-            mark.tess_batches.extent,
-        )? {
-            Growth::Grew { start, count } => Some(TessellatedBatch {
-                index_start: start.checked_sub(index_mark)?,
-                index_count: count,
-                ..last_batch?.clone()
-            }),
-            Growth::None => None,
-        };
-        let first_batch_grew = grown_batch.is_some();
-        let batches = rebased(grown_batch, fresh_batches, |batch: &TessellatedBatch| {
-            Some(TessellatedBatch {
-                index_start: batch.index_start.checked_sub(index_mark)?,
-                ..batch.clone()
-            })
-        })?;
-
-        // Ranges index the recording's own arenas. Its first tessellated
-        // batch is the growth of the batch before the mark when that grew.
-        let bases = ArenaBases {
-            rects: mark.rects,
-            circles: mark.circles,
-            arcs: mark.arcs,
-            shadows: mark.shadows,
-            linear_gradients: mark.linear_gradients,
-            radial_gradients: mark.radial_gradients,
-            sweep_gradients: mark.sweep_gradients,
-            tess_batches: mark.tess_batches.len - usize::from(first_batch_grew),
-            cached_images: mark.cached_images,
-            external_images: mark.external_images,
-            glyphs: mark.glyphs,
-        };
-        let fresh_runs = runs.get(mark.runs.len..)?;
-        let grown_run = match (mark.runs.extent, mark.runs.len.checked_sub(1)) {
-            (Some(end), Some(last)) => {
-                let last = &runs.get(last)?.kind;
-                let now = range(last);
-                if now.end > end {
-                    Some(with_range(last, relative(end..now.end, bases.of(last))?))
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        };
-        let captured_runs = rebased(grown_run, fresh_runs, |run: &RecordedRun| {
-            Some(with_range(
-                &run.kind,
-                relative(range(&run.kind), bases.of(&run.kind))?,
-            ))
-        })?;
-
-        let mut recording = ChunkRecording {
-            rects: rect_batch.instances.get(mark.rects..)?.to_vec(),
-            circles: circle_batch.instances.get(mark.circles..)?.to_vec(),
-            arcs: arc_batch.instances.get(mark.arcs..)?.to_vec(),
-            shadows: shadow_batch.instances.get(mark.shadows..)?.to_vec(),
-            linear_gradients,
-            radial_gradients,
-            sweep_gradients,
-            glyphs: glyph_batch.instances.get(mark.glyphs..)?.to_vec(),
-            stops: current_gradient_stops.get(mark.stops..)?.to_vec(),
-            mesh_vertices: gradient_mesh_vertices.get(mark.mesh_vertices..)?.to_vec(),
-            mesh_indices,
-            vertices: vertices.get(mark.vertices..)?.to_vec(),
-            indices: new_indices,
-            tess_batches: batches,
-            first_batch_grew,
-            glyph_scissors: capture_regions(glyph_scissors, mark.glyph_scissors, mark.glyphs)?,
-            rect_scissors: capture_regions(rect_scissors, mark.rect_scissors, mark.rects)?,
-            circle_scissors: capture_regions(circle_scissors, mark.circle_scissors, mark.circles)?,
-            arc_scissors: capture_regions(arc_scissors, mark.arc_scissors, mark.arcs)?,
-            shadow_scissors: capture_regions(shadow_scissors, mark.shadow_scissors, mark.shadows)?,
-            linear_gradient_runs: capture_gradient_runs(
-                linear_gradient_runs,
-                mark.linear_gradient_runs,
-                mark.linear_gradients,
-                mark.mesh_indices,
-            )?,
-            radial_gradient_runs: capture_gradient_runs(
-                radial_gradient_runs,
-                mark.radial_gradient_runs,
-                mark.radial_gradients,
-                mark.mesh_indices,
-            )?,
-            sweep_gradient_runs: capture_gradient_runs(
-                sweep_gradient_runs,
-                mark.sweep_gradient_runs,
-                mark.sweep_gradients,
-                mark.mesh_indices,
-            )?,
-            cached_images: cached_images.get(mark.cached_images..)?.to_vec(),
-            runs: captured_runs,
-            clip,
-            origin,
-            glyph_keys,
-            glyph_extent: None,
-            bytes: 0,
-        };
-        recording.glyph_extent = grid_extent(&recording.glyphs);
-        shrink_to_fit(&mut recording);
-        recording.bytes = recording_bytes(&recording);
-        Some(recording)
-    }
-
-    /// Appends `recording` as recording its chunk here, under `ambient`,
-    /// would: every range rebased onto the arenas as they stand, every device
-    /// position moved by the whole pixels between the origin it was recorded
-    /// at and the one it is entered at, the first element of each arena
-    /// merged by that arena's own rule, the ambient scissor, SDF clip and clip
-    /// chain attached, and the glyphs outside the ambient scissor left out as
-    /// recording culls them. Each arena grows through the recording budget, as a
-    /// recording's would; a refusal is recorded on it and fails the frame.
-    /// `scratch` is room the cull reuses from splice to splice.
-    pub(crate) fn splice(
-        &mut self,
-        recording: &ChunkRecording,
-        ambient: &SpliceAmbient<'_>,
-        scratch: &mut Vec<usize>,
-    ) {
-        let Self {
-            budget: _,
-            rect_batch: _,
-            circle_batch: _,
-            arc_batch: _,
-            shadow_batch: _,
-            linear_gradient_batch: _,
-            radial_gradient_batch: _,
-            sweep_gradient_batch: _,
-            current_gradient_stops: _,
-            gradient_mesh_vertices: _,
-            gradient_mesh_indices: _,
-            vertices: _,
-            indices: _,
-            tess_batches: _,
-            glyph_batch: _,
-            glyph_scissors: _,
-            rect_scissors: _,
-            circle_scissors: _,
-            arc_scissors: _,
-            shadow_scissors: _,
-            linear_gradient_runs: _,
-            radial_gradient_runs: _,
-            sweep_gradient_runs: _,
-            cached_images: _,
-            external_images: _,
-            attachment_to_root: _,
-            clip_table: _,
-            runs: _,
-            record_error: _,
-        } = &*self;
-        let ChunkRecording {
-            rects,
-            circles,
-            arcs,
-            shadows,
-            linear_gradients,
-            radial_gradients,
-            sweep_gradients,
-            glyphs,
-            stops,
-            mesh_vertices,
-            mesh_indices,
-            vertices,
-            indices,
-            tess_batches,
-            first_batch_grew,
-            glyph_scissors,
-            rect_scissors,
-            circle_scissors,
-            arc_scissors,
-            shadow_scissors,
-            linear_gradient_runs,
-            radial_gradient_runs,
-            sweep_gradient_runs,
-            cached_images,
-            runs,
-            clip,
-            origin,
-            glyph_keys: _,
-            glyph_extent,
-            bytes: _,
-        } = recording;
-        if self.budget.error().is_some() {
-            return;
-        }
-        // The u32 offsets an arena's elements hold, refused past u32 as a
-        // recording refuses them.
-        let mut offsets = [0_u32; 5];
-        for (slot, (resource, base, added)) in offsets.iter_mut().zip([
-            (
-                "gradient stops",
-                self.current_gradient_stops.len(),
-                stops.len(),
-            ),
-            (
-                "gradient mesh vertices",
-                self.gradient_mesh_vertices.len(),
-                mesh_vertices.len(),
-            ),
-            (
-                "gradient mesh indices",
-                self.gradient_mesh_indices.len(),
-                mesh_indices.len(),
-            ),
-            ("tessellated vertices", self.vertices.len(), vertices.len()),
-            ("tessellated indices", self.indices.len(), indices.len()),
-        ]) {
-            let total = base.saturating_add(added);
-            // The base is at most the total, so a total that fits holds it.
-            let (Ok(base), Ok(_)) = (u32::try_from(base), u32::try_from(total)) else {
-                self.record_limit(resource, total, u32::MAX as usize);
-                return;
-            };
-            *slot = base;
-        }
-        let [
-            stop_base,
-            mesh_vertex_base,
-            mesh_index_base,
-            vertex_base,
-            index_base,
-        ] = offsets;
-        let reclip = !same_clip(clip, &ambient.clip);
-        let entry = ambient.clip;
-        let bases = ArenaBases {
-            rects: self.rect_batch.instances.len(),
-            circles: self.circle_batch.instances.len(),
-            arcs: self.arc_batch.instances.len(),
-            shadows: self.shadow_batch.instances.len(),
-            linear_gradients: self.linear_gradient_batch.instances.len(),
-            radial_gradients: self.radial_gradient_batch.instances.len(),
-            sweep_gradients: self.sweep_gradient_batch.instances.len(),
-            tess_batches: self.tess_batches.len(),
-            cached_images: self.cached_images.len(),
-            external_images: self.external_images.len(),
-            glyphs: self.glyph_batch.instances.len(),
-        };
-
-        // Every device position moves from where the chunk was recorded to
-        // where it is entered; scissors and clips are the entry's already.
-        let shift = origin.shift_to(ambient.origin);
-        let clip_id = self
-            .clip_table
-            .intern(entry)
-            .expect("BUG: caller ensures segment clip_table has room before splice");
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
-            self.rect_batch.instances.extend_from_slice(rects);
-        } else {
-            self.rect_batch.instances.extend(
-                rects
-                    .iter()
-                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
-            );
-        }
-        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
-            self.circle_batch.instances.extend_from_slice(circles);
-        } else {
-            self.circle_batch.instances.extend(
-                circles
-                    .iter()
-                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
-            );
-        }
-        extend_moved(&mut self.arc_batch.instances, arcs, shift);
-        extend_moved(&mut self.shadow_batch.instances, shadows, shift);
-        let _ = reclip;
-        self.linear_gradient_batch
-            .instances
-            .extend(linear_gradients.iter().map(|&instance| {
-                moved(instance, shift)
-                    .with_stop_offset(instance.stop_offset + stop_base)
-                    .with_clip_id(clip_id)
-            }));
-        self.radial_gradient_batch
-            .instances
-            .extend(radial_gradients.iter().map(|&instance| {
-                moved(instance, shift)
-                    .with_stop_offset(instance.stop_offset + stop_base)
-                    .with_clip_id(clip_id)
-            }));
-        self.sweep_gradient_batch
-            .instances
-            .extend(sweep_gradients.iter().map(|&instance| {
-                moved(instance, shift)
-                    .with_stop_offset(instance.stop_offset + stop_base)
-                    .with_clip_id(clip_id)
-            }));
-        // A recording holds every glyph its chunk placed; the ones wholly
-        // outside the entry scissor are left out here, as recording the
-        // chunk here would have left them out. A scissor that holds every
-        // glyph on the grid leaves out none, and costs no pass over them.
-        let kept = match (ambient.scissor, glyph_extent) {
-            (Some(scissor), Some(extent))
-                if !holds(scissor, moved(*extent, shift))
-                    && kept_glyphs(glyphs, shift, scissor, scratch) =>
-            {
-                Some(scratch.as_slice())
-            }
-            _ => None,
-        };
-        match &kept {
-            None => {
-                if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
-                    self.glyph_batch.instances.extend_from_slice(glyphs);
-                } else {
-                    self.glyph_batch.instances.extend(
-                        glyphs
-                            .iter()
-                            .map(|&glyph| moved(glyph, shift).with_clip_id(clip_id)),
-                    );
-                }
-            }
-            Some(kept) => self.glyph_batch.instances.extend(
-                glyphs
-                    .iter()
-                    .zip(kept.windows(2))
-                    .filter(|(_, counts)| counts[1] > counts[0])
-                    .map(|(&glyph, _)| moved(glyph, shift).with_clip_id(clip_id)),
-            ),
-        }
-        self.current_gradient_stops.extend_from_slice(stops);
-        // Unit-square coordinates, which the instance places.
-        self.gradient_mesh_vertices.extend_from_slice(mesh_vertices);
-        self.gradient_mesh_indices
-            .extend(mesh_indices.iter().map(|&index| index + mesh_vertex_base));
-        extend_moved(&mut self.vertices, vertices, shift);
-        self.indices
-            .extend(indices.iter().map(|&index| index + vertex_base));
-        self.cached_images
-            .extend(cached_images.iter().map(|draw| CachedImageDraw {
-                scissor: ambient.scissor,
-                instance: moved(draw.instance, shift).with_clip_id(clip_id),
-                ..draw.clone()
-            }));
-
-        // A chunk kept opens no scissor of its own, so each of its regions
-        // is the entry scissor intersected with none: the entry scissor.
-        for region in glyph_scissors {
-            let count = match &kept {
-                None => region.count,
-                Some(kept) => {
-                    let start = region.start as usize;
-                    kept_count(kept, start..start + region.count as usize)
-                }
-            };
-            if count > 0 {
-                Self::push_scissor_span(&mut self.glyph_scissors, ambient.scissor, count);
-            }
-        }
-        for (regions, captured) in [
-            (&mut self.rect_scissors, rect_scissors),
-            (&mut self.circle_scissors, circle_scissors),
-            (&mut self.arc_scissors, arc_scissors),
-            (&mut self.shadow_scissors, shadow_scissors),
-        ] {
-            for region in captured {
-                Self::push_scissor_span(regions, ambient.scissor, region.count);
-            }
-        }
-        for (gradient_runs, captured) in [
-            (&mut self.linear_gradient_runs, linear_gradient_runs),
-            (&mut self.radial_gradient_runs, radial_gradient_runs),
-            (&mut self.sweep_gradient_runs, sweep_gradient_runs),
-        ] {
-            for run in captured {
-                let mesh = run
-                    .mesh
-                    .as_ref()
-                    .map(|mesh| mesh.start + mesh_index_base..mesh.end + mesh_index_base);
-                Self::push_gradient_span(
-                    gradient_runs,
-                    ambient.scissor,
-                    run.blend,
-                    run.count,
-                    mesh,
-                );
-            }
-        }
-
-        // Tessellated batches, then the runs. A first batch the chunk began
-        // with (one that grew the batch before it, or the first of its first
-        // run) may merge into the segment's last batch as it did, or did not,
-        // where it was recorded. The batches after it are appended as the
-        // runs that name them come up, so that the first batch of a run after
-        // one the cull emptied meets the merge rule as it would recorded here.
-        let rebase_batch = |batch: &TessellatedBatch| TessellatedBatch {
-            scissor: ambient.scissor,
-            clip: entry,
-            index_start: batch.index_start + index_base,
-            ..batch.clone()
-        };
-        let mut captured_runs = runs.iter();
-        let mut pending: Option<DrawRun> = None;
-        let leads = *first_batch_grew
-            || matches!(runs.first(), Some(DrawRun::Tess(range)) if range.start == 0);
-        // How many of the recording's batches are appended, and how many of
-        // those a batch before them absorbed, each moving every later batch
-        // down one.
-        let mut appended = 0;
-        let mut absorbed = 0;
-        if leads && let Some(first) = tess_batches.first() {
-            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain) {
-                absorbed += 1;
-            }
-            appended = 1;
-            if !*first_batch_grew
-                && let Some(DrawRun::Tess(range)) = captured_runs.next()
-                && range.end > 1
-            {
-                pending = Some(DrawRun::Tess(1..range.end));
-            }
-        }
-        let first = match pending.as_ref() {
-            Some(pending) => Some(pending),
-            None => captured_runs.next(),
-        };
-        // The first run, and a run after one the cull emptied, merge by the
-        // recording rule, as recorded here they would; the runs between were
-        // recorded apart and stay apart.
-        let mut merges = true;
-        let mut after_cull = false;
-        for run in first.into_iter().chain(captured_runs) {
-            let mut run = run.clone();
-            if let DrawRun::Tess(range) = &mut run {
-                let end = range.end.min(tess_batches.len());
-                if after_cull && range.start == appended && appended < end {
-                    if !self
-                        .push_tess_batch_apart(rebase_batch(&tess_batches[appended]), ambient.chain)
-                    {
-                        absorbed += 1;
-                    }
-                    appended += 1;
-                    range.start += 1;
-                    // The run its batch recorded is the one the rest of the
-                    // range merges into.
-                    merges = range.start < range.end;
-                    after_cull = false;
-                }
-                if appended < end {
-                    self.tess_batches
-                        .extend(tess_batches[appended..end].iter().map(rebase_batch));
-                    appended = end;
-                }
-            }
-            match rebased_run(&run, bases, absorbed, kept) {
-                None if matches!(run, DrawRun::Glyph(_)) => {
-                    merges = true;
-                    after_cull = true;
-                }
-                None => {}
-                Some(kind) if merges => {
-                    self.record_run(kind, ambient.chain);
-                    merges = false;
-                    after_cull = false;
-                }
-                Some(kind) => {
-                    after_cull = false;
-                    self.runs.push(RecordedRun {
-                        kind,
-                        clip: ambient.chain.clone(),
-                    });
-                }
-            }
-        }
-        if appended < tess_batches.len() {
-            self.tess_batches
-                .extend(tess_batches[appended..].iter().map(rebase_batch));
-        }
-    }
-}
-
-/// `run` rebased by `bases`, a tessellated range moved down by the
-/// `absorbed` batches before it; a glyph range takes the glyphs `kept` keeps
-/// of it, and one that keeps none leaves no run (`None`), as does an empty
-/// range.
-fn rebased_run(
-    run: &DrawRun,
-    bases: ArenaBases,
-    absorbed: usize,
-    kept: Option<&[usize]>,
-) -> Option<DrawRun> {
-    let range = match (kept, run) {
-        (Some(kept), DrawRun::Glyph(range)) => kept[range.start]..kept[range.end],
-        _ => range(run),
-    };
-    if range.is_empty() {
-        return None;
-    }
-    // An absorbed batch merged into one at a lower index, so the batches
-    // after it sit no lower than the base less the absorbed: no underflow.
-    let base = bases.of(run);
-    let (start, end) = match run {
-        DrawRun::Tess(_) => (range.start + base - absorbed, range.end + base - absorbed),
-        _ => (range.start + base, range.end + base),
-    };
-    Some(with_range(run, start..end))
-}
-
-impl DrawSegment {
-    /// Pushes `batch` by the recording rule (`push_tess_batch`) and answers
-    /// whether it stands apart: `false` when the segment's last batch
-    /// absorbed it.
-    fn push_tess_batch_apart(
-        &mut self,
-        batch: TessellatedBatch,
-        chain: &crate::record::clip_chain::ClipChain,
-    ) -> bool {
-        let before = self.tess_batches.len();
-        self.push_tess_batch(batch, chain);
-        self.tess_batches.len() != before
-    }
-}
-
-/// Which of `glyphs`, each moved by `shift`, a recording here would have
-/// kept under `scissor`, written into `kept`: for each index `i`, how many
-/// glyphs before `i` are kept, so `kept[i + 1] > kept[i]` keeps glyph `i` and
-/// a range `a..b` of the recording's glyphs is `kept[a]..kept[b]` of the ones
-/// spliced. `false`, and `kept` left as it was, when the scissor leaves out
-/// none.
-fn kept_glyphs(
-    glyphs: &[GlyphInstance],
-    shift: Option<PixelShift>,
-    scissor: (i64, i64, u32, u32),
-    kept: &mut Vec<usize>,
-) -> bool {
-    let outside = |glyph: &GlyphInstance| outside_scissor(&moved(*glyph, shift), Some(scissor));
-    let Some(first) = glyphs.iter().position(outside) else {
-        return false;
-    };
-    kept.clear();
-    kept.extend(0..=first);
-    // Glyph `first` is left out.
-    let mut count = first;
-    kept.push(count);
-    for glyph in &glyphs[first + 1..] {
-        if !outside(glyph) {
-            count += 1;
-        }
-        kept.push(count);
-    }
-    true
-}
-
-/// How many of the glyphs in `range` `kept` keeps.
-fn kept_count(kept: &[usize], range: std::ops::Range<usize>) -> u32 {
-    u32::try_from(kept[range.end] - kept[range.start])
-        .expect("BUG: a region keeps at most the glyphs it counts in u32")
-}
-
-/// Whether `glyph` is placed on the device grid (an identity linear part
-/// and no origin), the only placement the scissor culls.
-fn on_grid(glyph: &GlyphInstance) -> bool {
-    glyph.transform == [1.0, 0.0, 0.0, 1.0] && glyph.origin[0] == 0.0 && glyph.origin[1] == 0.0
-}
-
-/// Whether recording `glyph` under `scissor` would have left it out: the
-/// cull of `batches/text.rs`, by the same rule. A glyph under an affine
-/// placement is never culled, as in recording.
-fn outside_scissor(glyph: &GlyphInstance, scissor: ScissorRect) -> bool {
-    if !on_grid(glyph) {
-        return false;
-    }
-    // A grid quad holds whole pixels, which `f32` holds exactly below 2^24,
-    // where every quad a target can show lies, so the conversion gives back
-    // the integers the recording culls with.
-    let [x, y, w, h] = glyph.dst_rect.map(|value| value as i64);
-    crate::record::batches::outside_scissor(scissor, x, y, w, h)
-}
-
-/// What the grid glyphs of `glyphs` cover; `None` when there are none.
-fn grid_extent(glyphs: &[GlyphInstance]) -> Option<GridExtent> {
-    let (left, top, right, bottom) = glyphs.iter().filter(|glyph| on_grid(glyph)).fold(
-        None,
-        |extent: Option<(f32, f32, f32, f32)>, glyph| {
-            let [x, y, w, h] = glyph.dst_rect;
-            Some(match extent {
-                None => (x, y, x + w, y + h),
-                Some((left, top, right, bottom)) => {
-                    (left.min(x), top.min(y), right.max(x + w), bottom.max(y + h))
-                }
-            })
-        },
-    )?;
-    Some(GridExtent([left, top, right - left, bottom - top]))
-}
-
-/// Whether `scissor` holds every pixel of `extent`, so it culls no glyph
-/// inside it.
-fn holds((left, top, width, height): (i64, i64, u32, u32), extent: GridExtent) -> bool {
-    // Whole pixels, exact in `f64`, as `outside_scissor` reads them.
-    let [x, y, w, h] = extent.0.map(f64::from);
-    let (left, top) = (left as f64, top as f64);
-    x >= left && y >= top && x + w <= left + f64::from(width) && y + h <= top + f64::from(height)
-}
-
-/// `item` moved by `shift`, or as it is when there is none.
-fn moved<T: Shift>(item: T, shift: Option<PixelShift>) -> T {
-    match shift {
-        Some(by) => item.shifted(by),
-        None => item,
-    }
-}
-
-/// Appends `items`, each moved by `shift`; a copy when there is none.
-fn extend_moved<T: Shift>(
-    arena: &mut crate::record::budget::BudgetVec<T>,
-    items: &[T],
-    shift: Option<PixelShift>,
-) {
-    match shift {
-        Some(by) => arena.extend(items.iter().map(|&item| item.shifted(by))),
-        None => arena.extend_from_slice(items),
-    }
-}
-
-/// What a recording holds, in bytes, for the cache's budget.
-fn recording_bytes(recording: &ChunkRecording) -> usize {
-    // By capacity, which `shrink_to_fit` brings to the length at capture.
-    let ChunkRecording {
-        rects,
-        circles,
-        arcs,
-        shadows,
-        linear_gradients,
-        radial_gradients,
-        sweep_gradients,
-        glyphs,
-        stops,
-        mesh_vertices,
-        mesh_indices,
-        vertices,
-        indices,
-        tess_batches,
-        first_batch_grew: _,
-        glyph_scissors,
-        rect_scissors,
-        circle_scissors,
-        arc_scissors,
-        shadow_scissors,
-        linear_gradient_runs,
-        radial_gradient_runs,
-        sweep_gradient_runs,
-        cached_images,
-        runs,
-        clip: _,
-        origin: _,
-        glyph_keys,
-        glyph_extent: _,
-        bytes: _,
-    } = recording;
-    std::mem::size_of::<ChunkRecording>()
-        + held(rects)
-        + held(circles)
-        + held(arcs)
-        + held(shadows)
-        + held(linear_gradients)
-        + held(radial_gradients)
-        + held(sweep_gradients)
-        + held(glyphs)
-        + held(stops)
-        + held(mesh_vertices)
-        + held(mesh_indices)
-        + held(vertices)
-        + held(indices)
-        + held(tess_batches)
-        + held(glyph_scissors)
-        + held(rect_scissors)
-        + held(circle_scissors)
-        + held(arc_scissors)
-        + held(shadow_scissors)
-        + held(linear_gradient_runs)
-        + held(radial_gradient_runs)
-        + held(sweep_gradient_runs)
-        + held(cached_images)
-        + held(runs)
-        + held(glyph_keys)
-}
-
-/// The bytes `values` holds on the heap.
-fn held<T>(values: &Vec<T>) -> usize {
-    values.capacity().saturating_mul(std::mem::size_of::<T>())
-}
-
-/// Drops the spare capacity of every arena of `recording`.
-fn shrink_to_fit(recording: &mut ChunkRecording) {
-    let ChunkRecording {
-        rects,
-        circles,
-        arcs,
-        shadows,
-        linear_gradients,
-        radial_gradients,
-        sweep_gradients,
-        glyphs,
-        stops,
-        mesh_vertices,
-        mesh_indices,
-        vertices,
-        indices,
-        tess_batches,
-        first_batch_grew: _,
-        glyph_scissors,
-        rect_scissors,
-        circle_scissors,
-        arc_scissors,
-        shadow_scissors,
-        linear_gradient_runs,
-        radial_gradient_runs,
-        sweep_gradient_runs,
-        cached_images,
-        runs,
-        clip: _,
-        origin: _,
-        glyph_keys,
-        glyph_extent: _,
-        bytes: _,
-    } = recording;
-    rects.shrink_to_fit();
-    circles.shrink_to_fit();
-    arcs.shrink_to_fit();
-    shadows.shrink_to_fit();
-    linear_gradients.shrink_to_fit();
-    radial_gradients.shrink_to_fit();
-    sweep_gradients.shrink_to_fit();
-    glyphs.shrink_to_fit();
-    stops.shrink_to_fit();
-    mesh_vertices.shrink_to_fit();
-    mesh_indices.shrink_to_fit();
-    vertices.shrink_to_fit();
-    indices.shrink_to_fit();
-    tess_batches.shrink_to_fit();
-    glyph_scissors.shrink_to_fit();
-    rect_scissors.shrink_to_fit();
-    circle_scissors.shrink_to_fit();
-    arc_scissors.shrink_to_fit();
-    shadow_scissors.shrink_to_fit();
-    linear_gradient_runs.shrink_to_fit();
-    radial_gradient_runs.shrink_to_fit();
-    sweep_gradient_runs.shrink_to_fit();
-    cached_images.shrink_to_fit();
-    runs.shrink_to_fit();
-    glyph_keys.shrink_to_fit();
-}
 
 /// The lineage of the scene version each target of a painter last drew.
 ///
@@ -1419,11 +73,7 @@ impl<T: std::hash::Hash + Eq> DrawnLineages<T> {
     /// Notes that `target` draws `scene`, or nothing once it detaches
     /// (`None`), and answers the lineage it drew before when no target draws
     /// that lineage any more.
-    pub(crate) fn draws(
-        &mut self,
-        target: T,
-        scene: Option<&flui_layer::SceneVersion>,
-    ) -> Option<Lineage> {
+    pub(crate) fn draws(&mut self, target: T, scene: Option<&SceneVersion>) -> Option<Lineage> {
         let previous = match scene {
             None => self.drawn.remove(&target)?,
             Some(version) => {
@@ -1440,11 +90,20 @@ impl<T: std::hash::Hash + Eq> DrawnLineages<T> {
     }
 }
 
+/// Cached content-version list and last-checked `Arc<BoundaryContent>` pointer
+/// for one [`SceneNodeId`].
+#[derive(Debug, Default)]
+struct NodeRecordings {
+    content_ptr: usize,
+    versions: SmallVec<[ContentVersion; 4]>,
+}
+
 /// One kept recording, the frame it was last rastered in, and where its
 /// place sits in its lineage's list.
 #[derive(Debug)]
 struct Entry {
     key: RecordingKey,
+    slot: Option<ChunkSlot>,
     recording: ChunkRecording,
     last_rastered: u64,
     lineage_at: usize,
@@ -1452,9 +111,7 @@ struct Entry {
 
 /// What a kept recording costs the budget beyond what it holds itself: the
 /// rest of its boxed entry, its node in the recency list and one place in
-/// each index. The indexes' slack is left out: a hash table's spare slots
-/// and keys, the `SmallVec` a content version holds, the spare room of a
-/// lineage's `Vec`, a few tens of bytes more per entry.
+/// each index.
 const ENTRY_OVERHEAD: usize = std::mem::size_of::<Entry>() - std::mem::size_of::<ChunkRecording>()
     + RecencyList::<Box<Entry>>::NODE_BYTES
     + 2 * std::mem::size_of::<EntryId>();
@@ -1470,16 +127,20 @@ const PER_CONTENT: usize = 2;
 ///
 /// Each recording sits boxed in a [`RecencyList`] in the order it was last
 /// rastered, so an eviction takes the oldest without looking at the others
-/// and a free node of the list holds a few words. Two [`TalliedMap`]s find
-/// its place: by content version, and in its lineage's list, so the
-/// recordings of a lineage no target draws any more are dropped at the cost
-/// of the ones dropped. Every step through the list and the maps counts what
-/// it touches in a test build (`take_visits`). Once the cache is
-/// empty it lets the room of all three go.
+/// and a free node of the list holds a few words. Four [`TalliedMap`]s find
+/// its place: by content version, by lineage, by logical chunk slot (so a
+/// repainted chunk evicts its replaced content version on admission), and by
+/// scene node (so an unmounted node or removed chunk slot evicts its stale
+/// recordings without waiting for the 64 MiB byte budget). Every step through
+/// the list and the maps counts what it touches in a test build
+/// (`take_visits`). Once the cache is empty it lets the room of all maps go.
 #[derive(Debug)]
 pub(crate) struct RecordingCache {
     by_content: TalliedMap<ContentVersion, SmallVec<[EntryId; PER_CONTENT]>>,
     by_lineage: TalliedMap<Lineage, Vec<EntryId>>,
+    by_slot: TalliedMap<ChunkSlot, (ContentVersion, usize)>,
+    by_node: TalliedMap<SceneNodeId, NodeRecordings>,
+    retired_seen: FxHashMap<Lineage, u64>,
     recency: RecencyList<Box<Entry>>,
     /// What the kept recordings hold, each with [`ENTRY_OVERHEAD`].
     bytes: usize,
@@ -1508,6 +169,9 @@ impl RecordingCache {
         Self {
             by_content: TalliedMap::new(),
             by_lineage: TalliedMap::new(),
+            by_slot: TalliedMap::new(),
+            by_node: TalliedMap::new(),
+            retired_seen: FxHashMap::default(),
             recency: RecencyList::new(),
             bytes: 0,
             budget,
@@ -1540,6 +204,9 @@ impl RecordingCache {
     fn release(&mut self) {
         self.by_content.release();
         self.by_lineage.release();
+        self.by_slot.release();
+        self.by_node.release();
+        self.retired_seen = FxHashMap::default();
         self.recency.release();
         self.bytes = 0;
     }
@@ -1564,6 +231,27 @@ impl RecordingCache {
         let entry = self.recency.touch(place);
         entry.last_rastered = self.frame;
         Some(&entry.recording)
+    }
+
+    /// Unlinks `content` from `by_slot` and `by_node` once its last entry has
+    /// left `by_content`.
+    fn unlink_content(&mut self, content: ContentVersion, slot: Option<ChunkSlot>) {
+        let Some(slot) = slot else {
+            return;
+        };
+        if self
+            .by_slot
+            .get(&slot)
+            .is_some_and(|&(cv, _)| cv == content)
+        {
+            self.by_slot.remove(&slot);
+        }
+        if let Some(node_rec) = self.by_node.get_mut(&slot.node) {
+            node_rec.versions.retain(|cv| *cv != content);
+            if node_rec.versions.is_empty() {
+                self.by_node.remove(&slot.node);
+            }
+        }
     }
 
     /// Takes the recording at `place` out of the list and its lineage's
@@ -1591,13 +279,18 @@ impl RecordingCache {
 
     /// Takes the recording at `place`, which `key` names, out of the cache.
     fn take(&mut self, key: &RecordingKey, place: EntryId) {
+        let mut emptied = false;
         if let Some(places) = self.by_content.get_mut(&key.content) {
             places.retain(|kept| *kept != place);
             if places.is_empty() {
                 self.by_content.remove(&key.content);
+                emptied = true;
             }
         }
-        drop(self.take_out(place));
+        let entry = self.take_out(place);
+        if emptied {
+            self.unlink_content(key.content, entry.slot);
+        }
     }
 
     /// Notes a draw under `key`, which the cache does not hold, and answers
@@ -1615,13 +308,149 @@ impl RecordingCache {
         }
     }
 
-    /// Keeps `recording` under `key`, a recording that completed; one keyed
-    /// by an epoch that has passed is dropped. A chunk with
-    /// [`PER_CONTENT`] recordings already gives up its least recently
-    /// rastered one.
+    /// Drops every recording kept under `content`.
+    pub(crate) fn drop_content(&mut self, content: ContentVersion) {
+        let Some(places) = self.by_content.remove(&content) else {
+            return;
+        };
+        let mut slot = None;
+        for place in places {
+            let entry = self.take_out(place);
+            slot = slot.or(entry.slot);
+        }
+        self.unlink_content(content, slot);
+        if self.recency.len() == 0 {
+            self.release();
+        }
+    }
+
+    /// Drops every recording kept under `node`.
+    pub(crate) fn drop_node(&mut self, node: SceneNodeId) {
+        let Some(node_rec) = self.by_node.remove(&node) else {
+            return;
+        };
+        for content in node_rec.versions {
+            let Some(places) = self.by_content.remove(&content) else {
+                continue;
+            };
+            let mut slot = None;
+            for place in places {
+                let entry = self.take_out(place);
+                slot = slot.or(entry.slot);
+            }
+            if let Some(slot) = slot
+                && self
+                    .by_slot
+                    .get(&slot)
+                    .is_some_and(|&(cv, _)| cv == content)
+            {
+                self.by_slot.remove(&slot);
+            }
+        }
+        if self.recency.len() == 0 {
+            self.release();
+        }
+    }
+
+    /// Evicts cached recordings of scene nodes retired on `scene`'s lineage
+    /// since the last check. Costs one integer read when no node retired.
+    pub(crate) fn evict_retired_nodes(&mut self, scene: &SceneVersion) {
+        let total = scene.retired_count();
+        if total == 0 {
+            return;
+        }
+        let lineage = scene.id().lineage();
+        let seen = self.retired_seen.get(&lineage).copied().unwrap_or(0);
+        if total <= seen {
+            return;
+        }
+        self.retired_seen.insert(lineage, total);
+        let delta = total - seen;
+        let log = scene.retired_nodes();
+        if let Ok(delta) = usize::try_from(delta)
+            && delta <= log.len()
+        {
+            for &node in &log[log.len() - delta..] {
+                self.drop_node(node);
+            }
+        } else {
+            let gone: Vec<SceneNodeId> = self
+                .by_node
+                .keys()
+                .copied()
+                .filter(|node| node.lineage() == lineage && scene.node(*node).is_none())
+                .collect();
+            for node in gone {
+                self.drop_node(node);
+            }
+        }
+    }
+
+    /// Synchronises `node`'s cached chunk slots with a republished `content`,
+    /// evicting slots that disappeared or became uncacheable. Costs one hash
+    /// lookup when `content`'s `Arc` pointer is unchanged.
+    pub(crate) fn sync_node(&mut self, node: SceneNodeId, content: &Arc<BoundaryContent>) {
+        let ptr = Arc::as_ptr(content) as usize;
+        let Some(existing) = self.by_node.get(&node) else {
+            return;
+        };
+        if existing.content_ptr == ptr {
+            return;
+        }
+        let versions = existing.versions.clone();
+        if let Some(mut_rec) = self.by_node.get_mut(&node) {
+            mut_rec.content_ptr = ptr;
+        }
+        let entries = content.entries();
+        for cv in versions {
+            let slot = self
+                .by_content
+                .get(&cv)
+                .and_then(|places| places.first().copied())
+                .and_then(|place| self.recency.get(place).slot);
+            let Some(slot) = slot else {
+                continue;
+            };
+            let still_cacheable_slot = entries.iter().any(|entry| {
+                matches!(
+                    entry,
+                    flui_layer::Entry::Chunk { chunk, .. }
+                        if chunk.owner() == slot.owner
+                            && chunk.ordinal() == slot.ordinal
+                            && chunk.textures().is_empty()
+                )
+            });
+            if !still_cacheable_slot {
+                self.drop_content(cv);
+            }
+        }
+    }
+
+    /// Keeps `recording` under `key` with no scene-node slot provenance.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, key: RecordingKey, recording: ChunkRecording) {
+        self.insert_at(key, None, recording);
+    }
+
+    /// Keeps `recording` under `key` and optional scene-node `origin`; one
+    /// keyed by an epoch that has passed is dropped. When `origin` names a
+    /// slot previously occupied by an older content version of an earlier
+    /// `BoundaryContent`, that replaced content version is evicted first.
+    pub(crate) fn insert_at(
+        &mut self,
+        key: RecordingKey,
+        origin: Option<ChunkOrigin>,
+        recording: ChunkRecording,
+    ) {
         if self.epoch != Some(key.epoch) {
             return;
+        }
+        if let Some(origin) = origin
+            && let Some(&(prev_cv, prev_ptr)) = self.by_slot.get(&origin.slot)
+            && prev_cv != key.content
+            && prev_ptr != origin.content_ptr
+        {
+            self.drop_content(prev_cv);
         }
         let siblings: SmallVec<[EntryId; PER_CONTENT]> = self
             .by_content
@@ -1651,28 +480,44 @@ impl RecordingCache {
         let lineage_at = self.by_lineage.get(&lineage).map_or(0, Vec::len);
         let place = self.recency.push_newest(Box::new(Entry {
             key,
+            slot: origin.map(|o| o.slot),
             recording,
             last_rastered: self.frame,
             lineage_at,
         }));
         self.by_lineage.get_or_default(lineage).push(place);
         self.by_content.get_or_default(key.content).push(place);
+        if let Some(origin) = origin {
+            self.by_slot
+                .insert(origin.slot, (key.content, origin.content_ptr));
+            let node_rec = self.by_node.get_or_default(origin.slot.node);
+            node_rec.content_ptr = origin.content_ptr;
+            if !node_rec.versions.contains(&key.content) {
+                node_rec.versions.push(key.content);
+            }
+        }
     }
 
     /// Drops every recording of a content version of `lineage`, at the cost
     /// of the ones dropped: no target draws its scenes any more, and no other
     /// lineage's content compares equal to one of them.
     pub(crate) fn drop_lineage(&mut self, lineage: Lineage) {
+        self.retired_seen.remove(&lineage);
         let Some(places) = self.by_lineage.remove(&lineage) else {
             return;
         };
         for place in places {
             let entry = self.recency.remove(place);
+            let mut emptied = false;
             if let Some(siblings) = self.by_content.get_mut(&entry.key.content) {
                 siblings.retain(|kept| *kept != place);
                 if siblings.is_empty() {
                     self.by_content.remove(&entry.key.content);
+                    emptied = true;
                 }
+            }
+            if emptied {
+                self.unlink_content(entry.key.content, entry.slot);
             }
             self.bytes = self
                 .bytes
@@ -1754,12 +599,13 @@ impl RecordingCache {
         self.recency.take_visits()
             + self.by_content.take_visits()
             + self.by_lineage.take_visits()
+            + self.by_slot.take_visits()
+            + self.by_node.take_visits()
             + self.candidates.take_visits()
     }
 
-    /// Both indexes hold every kept recording's place once, and each
-    /// recording knows where it sits in its lineage's list: the walk a test
-    /// makes to check them, which counts every entry it reaches.
+    /// Every index holds every kept recording's place consistently, and each
+    /// recording knows where it sits in its lineage's list.
     #[cfg(test)]
     pub(crate) fn check_indexes(&mut self) {
         let held = self.recency.len();
@@ -1776,94 +622,42 @@ impl RecordingCache {
                 assert_eq!(self.recency.get(place).lineage_at, at);
             }
         }
-    }
-}
-
-#[cfg(test)]
-impl DrawSegment {
-    /// The segment's IR as bytes, for a test that compares two recordings:
-    /// the instance arenas as they are uploaded, the other elements by value,
-    /// clip chains by their links' values.
-    pub(crate) fn ir_bytes(&self, out: &mut Vec<u8>) {
-        let Self {
-            budget: _,
-            rect_batch,
-            circle_batch,
-            arc_batch,
-            shadow_batch,
-            linear_gradient_batch,
-            radial_gradient_batch,
-            sweep_gradient_batch,
-            current_gradient_stops,
-            gradient_mesh_vertices,
-            gradient_mesh_indices,
-            vertices,
-            indices,
-            tess_batches,
-            glyph_batch,
-            glyph_scissors,
-            rect_scissors,
-            circle_scissors,
-            arc_scissors,
-            shadow_scissors,
-            linear_gradient_runs,
-            radial_gradient_runs,
-            sweep_gradient_runs,
-            cached_images,
-            external_images,
-            attachment_to_root,
-            clip_table,
-            runs,
-            record_error,
-        } = self;
-        out.extend_from_slice(clip_table.as_bytes());
-        for bytes in [
-            bytemuck::cast_slice::<RectInstance, u8>(&rect_batch.instances),
-            bytemuck::cast_slice(&circle_batch.instances),
-            bytemuck::cast_slice(&arc_batch.instances),
-            bytemuck::cast_slice(&shadow_batch.instances),
-            bytemuck::cast_slice(&linear_gradient_batch.instances),
-            bytemuck::cast_slice(&radial_gradient_batch.instances),
-            bytemuck::cast_slice(&sweep_gradient_batch.instances),
-            bytemuck::cast_slice(&glyph_batch.instances),
-            bytemuck::cast_slice(current_gradient_stops),
-            bytemuck::cast_slice(gradient_mesh_vertices),
-            bytemuck::cast_slice(gradient_mesh_indices),
-            bytemuck::cast_slice(vertices),
-            bytemuck::cast_slice(indices),
-        ] {
-            out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-            out.extend_from_slice(bytes);
+        let slot_cvs: Vec<ContentVersion> = self.by_slot.values().map(|&(cv, _)| cv).collect();
+        for cv in slot_cvs {
+            assert!(
+                self.by_content.get(&cv).is_some(),
+                "by_slot names live content"
+            );
         }
-        // By their elements: what a recording charged its budget follows
-        // the arenas' growth, which is not the IR.
-        let text = format!(
-            "{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{:?}{}{attachment_to_root:?}{record_error:?}",
-            &tess_batches[..],
-            &glyph_scissors[..],
-            &rect_scissors[..],
-            &circle_scissors[..],
-            &arc_scissors[..],
-            &shadow_scissors[..],
-            &linear_gradient_runs[..],
-            &radial_gradient_runs[..],
-            &sweep_gradient_runs[..],
-            &cached_images[..],
-            external_images.len(),
-        );
-        out.extend_from_slice(text.as_bytes());
-        for run in runs {
-            out.extend_from_slice(format!("{:?}{}", run.kind, run.clip.describe()).as_bytes());
+        let node_cvs: Vec<ContentVersion> = self
+            .by_node
+            .values()
+            .flat_map(|rec| rec.versions.iter().copied())
+            .collect();
+        for cv in node_cvs {
+            assert!(
+                self.by_content.get(&cv).is_some(),
+                "by_node names live content"
+            );
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use flui_foundation::geometry::{Matrix4, Rect};
-    use flui_layer::{ContentVersion, SceneOwner};
+    use std::sync::Arc;
 
-    use super::{AmbientKey, ChunkRecording, PixelOrigin, RasterKey, RecordingCache, RecordingKey};
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_foundation::{RenderId, SurfaceGeneration};
+    use flui_layer::{
+        BoundaryContent, Chunk, ContentVersion, SceneNodeId, SceneOp, SceneOwner, SurfaceKey,
+    };
+    use flui_painting::DisplayList;
+
+    use super::{
+        AmbientKey, ChunkOrigin, ChunkRecording, ChunkSlot, RasterKey, RecordingCache, RecordingKey,
+    };
+    use crate::record::pixel_shift::PixelOrigin;
     use crate::record::state_stack::ResolvedClip;
 
     fn translated(x: f64, y: f64) -> Matrix4 {
@@ -1978,8 +772,6 @@ mod tests {
             ctm.m[0] = 2.0;
             ctm
         };
-        // (row, a transform's key and origin, another's, whether the keys
-        // are the same)
         for (row, (key, _), (other, _), same) in [
             ("a whole move", split(1.0, 2.0), split(4.0, -3.0), true),
             (
@@ -2021,8 +813,6 @@ mod tests {
         assert_eq!(origin(-0.5, 2.25), (-1, 2));
         assert_eq!(origin(-0.0, 7.999), (0, 7));
         assert_eq!(origin(-8_388_606.5, 8_388_607.0), (-8_388_607, 8_388_607));
-        // A translation just below 0 rounds `t - floor(t)` to 1.0; the key
-        // holds a fraction below 1 there, apart from a whole translation's.
         for tiny in [
             -(2.0_f64.powi(-60)),
             -(2.0_f64.powi(-54)),
@@ -2167,13 +957,9 @@ mod tests {
     const UNIT: usize = 1_000;
 
     /// Over its budget, a cache evicts its least recently rastered recording
-    /// and touches the same few entries whatever it holds: with 1 000 and
-    /// with 10 000 recordings, each rastered in a frame of its own, a frame
-    /// that rasters the newest again and keeps one more evicts the oldest,
-    /// and each such frame touches as many entries at both sizes.
+    /// and touches the same few entries whatever it holds.
     #[test]
     fn an_eviction_looks_only_at_the_recordings_it_evicts() {
-        // Per size, the entries each frame touched.
         let mut work = Vec::new();
         for kept in [1_000, 10_000] {
             let mut cache = RecordingCache::with_budget(kept * UNIT);
@@ -2217,8 +1003,8 @@ mod tests {
 
     /// A lineage no target draws any more is named once: when the last
     /// target that drew it draws another or detaches, not while another
-    /// target still draws it. Dropping it takes
-    /// its recordings and leaves another lineage's.
+    /// target still draws it. Dropping it takes its recordings and leaves
+    /// another lineage's.
     #[test]
     fn a_lineage_no_target_draws_drops_its_recordings() {
         let (old, new) = (SceneOwner::new(), SceneOwner::new());
@@ -2235,8 +1021,6 @@ mod tests {
             assert_eq!(drawn.draws(target, scene), dead, "{row}");
         }
 
-        // The work of dropping three recordings, beside 10 and beside 1 000
-        // of another lineage.
         let mut work = Vec::new();
         for others in [10, 1_000] {
             let mut cache = RecordingCache::new();
@@ -2267,11 +1051,8 @@ mod tests {
         assert_eq!(work[0], work[1], "a drop costs what it drops: {work:?}");
     }
 
-    /// Whatever empties the cache, an epoch, a lineage drop or an eviction
-    /// over the budget, lets go of the room of the recency list and of both
-    /// indexes, so memory the budget no longer counts is not kept. An epoch
-    /// also lets the candidates' room go, since every key they hold names
-    /// the epoch that passed; the other two leave the candidates to age out.
+    /// Whatever empties the cache lets go of the room of the recency list and
+    /// of the indexes, so memory the budget no longer counts is not kept.
     #[test]
     fn a_cache_emptied_lets_its_room_go() {
         type Empty = fn(&mut RecordingCache, flui_layer::Lineage);
@@ -2299,7 +1080,6 @@ mod tests {
                 .into_iter()
                 .map(|content| key(&cache, content, 0.0))
                 .collect();
-            // Drawn once, as candidates, and kept under a sibling's key.
             for &key in &keys {
                 let _ = cache.admission(key);
                 cache.insert(key, recording(UNIT));
@@ -2318,5 +1098,182 @@ mod tests {
                 "{row}: the candidates' room {room:?}"
             );
         }
+    }
+
+    /// Within one scene owner, admitting a repainted chunk evicts its replaced
+    /// content version, removing a chunk slot evicts it on sync, and retiring
+    /// a scene node evicts all of its recordings while leaving sibling nodes
+    /// untouched.
+    #[test]
+    fn repainted_chunks_removed_slots_and_retired_nodes_evict_within_one_lineage() {
+        let surface = SurfaceKey {
+            size: (64, 64),
+            generation: SurfaceGeneration::ZERO,
+        };
+        let mut owner = SceneOwner::new();
+        let root = owner.current().root();
+        let (kept_node, gone_node): (SceneNodeId, SceneNodeId);
+        let (cv_kept, cv_gone_a0, cv_gone_b0, ptr_kept, ptr_gone_0);
+        {
+            let mut writer = owner.writer();
+            kept_node = writer.mint_node();
+            gone_node = writer.mint_node();
+            cv_kept = writer.next_content_version().expect("version");
+            cv_gone_a0 = writer.next_content_version().expect("version");
+            cv_gone_b0 = writer.next_content_version().expect("version");
+
+            let mut kept_builder = BoundaryContent::builder();
+            kept_builder.chunk(Arc::new(Chunk::new(
+                RenderId::new(10),
+                0,
+                cv_kept,
+                DisplayList::new(),
+            )));
+            let kept_content = Arc::new(kept_builder.finish());
+            ptr_kept = Arc::as_ptr(&kept_content) as usize;
+
+            let mut gone_builder = BoundaryContent::builder();
+            gone_builder.chunk(Arc::new(Chunk::new(
+                RenderId::new(20),
+                0,
+                cv_gone_a0,
+                DisplayList::new(),
+            )));
+            gone_builder.chunk(Arc::new(Chunk::new(
+                RenderId::new(21),
+                0,
+                cv_gone_b0,
+                DisplayList::new(),
+            )));
+            let gone_content = Arc::new(gone_builder.finish());
+            ptr_gone_0 = Arc::as_ptr(&gone_content) as usize;
+
+            let mut root_builder = BoundaryContent::builder();
+            root_builder.slot(kept_node);
+            root_builder.slot(gone_node);
+            writer.push(SceneOp::Publish {
+                node: kept_node,
+                content: kept_content,
+            });
+            writer.push(SceneOp::Publish {
+                node: gone_node,
+                content: gone_content,
+            });
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(root_builder.finish()),
+            });
+        }
+        let _ = owner.apply(surface).expect("initial scene applies");
+
+        let mut cache = RecordingCache::new();
+        let k_kept = key(&cache, cv_kept, 0.0);
+        let k_a0 = key(&cache, cv_gone_a0, 0.0);
+        let k_b0 = key(&cache, cv_gone_b0, 0.0);
+        cache.insert_at(
+            k_kept,
+            Some(ChunkOrigin {
+                slot: ChunkSlot {
+                    node: kept_node,
+                    owner: RenderId::new(10),
+                    ordinal: 0,
+                },
+                content_ptr: ptr_kept,
+            }),
+            recording(UNIT),
+        );
+        cache.insert_at(
+            k_a0,
+            Some(ChunkOrigin {
+                slot: ChunkSlot {
+                    node: gone_node,
+                    owner: RenderId::new(20),
+                    ordinal: 0,
+                },
+                content_ptr: ptr_gone_0,
+            }),
+            recording(UNIT),
+        );
+        cache.insert_at(
+            k_b0,
+            Some(ChunkOrigin {
+                slot: ChunkSlot {
+                    node: gone_node,
+                    owner: RenderId::new(21),
+                    ordinal: 0,
+                },
+                content_ptr: ptr_gone_0,
+            }),
+            recording(UNIT),
+        );
+        assert_eq!(cache.len(), 3);
+        cache.check_indexes();
+
+        // Repaint `gone_node`: chunk 20 repaints to `cv_gone_a1` and chunk 21
+        // disappears from the boundary.
+        let (cv_gone_a1, gone_content_1);
+        {
+            let mut writer = owner.writer();
+            cv_gone_a1 = writer.next_content_version().expect("version");
+            let mut builder = BoundaryContent::builder();
+            builder.chunk(Arc::new(Chunk::new(
+                RenderId::new(20),
+                0,
+                cv_gone_a1,
+                DisplayList::new(),
+            )));
+            gone_content_1 = Arc::new(builder.finish());
+            writer.push(SceneOp::Publish {
+                node: gone_node,
+                content: Arc::clone(&gone_content_1),
+            });
+        }
+        let _ = owner.apply(surface).expect("repaint applies");
+
+        // Syncing `gone_node` drops removed slot 21 (`cv_gone_b0`) and keeps
+        // slot 20's old recording until `cv_gone_a1` is admitted.
+        cache.sync_node(gone_node, &gone_content_1);
+        assert!(cache.get(&k_b0).is_none(), "removed chunk slot evicted");
+        assert!(cache.get(&k_a0).is_some(), "repainted slot waits for admit");
+        assert_eq!(cache.len(), 2);
+
+        // Admitting `cv_gone_a1` evicts `cv_gone_a0` immediately.
+        let k_a1 = key(&cache, cv_gone_a1, 0.0);
+        cache.insert_at(
+            k_a1,
+            Some(ChunkOrigin {
+                slot: ChunkSlot {
+                    node: gone_node,
+                    owner: RenderId::new(20),
+                    ordinal: 0,
+                },
+                content_ptr: Arc::as_ptr(&gone_content_1) as usize,
+            }),
+            recording(UNIT),
+        );
+        assert!(cache.get(&k_a0).is_none(), "replaced chunk version evicted");
+        assert!(cache.get(&k_a1).is_some());
+        assert!(cache.get(&k_kept).is_some());
+        assert_eq!(cache.len(), 2);
+        cache.check_indexes();
+
+        // Unmount `gone_node` while `kept_node` stays attached.
+        {
+            let mut writer = owner.writer();
+            let mut root_builder = BoundaryContent::builder();
+            root_builder.slot(kept_node);
+            writer.push(SceneOp::Publish {
+                node: root,
+                content: Arc::new(root_builder.finish()),
+            });
+            writer.push(SceneOp::Retire { node: gone_node });
+        }
+        let _ = owner.apply(surface).expect("unmount applies");
+
+        cache.evict_retired_nodes(owner.current());
+        assert!(cache.get(&k_a1).is_none(), "retired node evicted");
+        assert!(cache.get(&k_kept).is_some(), "live sibling node preserved");
+        assert_eq!(cache.len(), 1);
+        cache.check_indexes();
     }
 }

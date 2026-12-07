@@ -27,7 +27,7 @@ pub(in crate::pipeline::owner) struct BoundaryRecord {
     /// Each node whose own effect layers this content holds, the entries of
     /// those layers, and the origin they were built at: what a
     /// composited-layer update rebuilds; `None` when there are none.
-    pub(super) effect_slots: Option<Box<[(RenderId, EffectSlots)]>>,
+    pub(super) effect_slots: Option<Vec<(RenderId, EffectSlots)>>,
     /// Each follower effect in the content, with the origin its subtree paints
     /// at, for hit-testing and input regions.
     pub(super) followers: SmallVec<[(RenderId, EntryIndex, Offset); 1]>,
@@ -189,11 +189,12 @@ impl PipelineOwner {
         }
         for (id, refreshed) in records.drain() {
             match refreshed {
-                // A boundary removed since the pass commits no record: the
-                // node the pass published for it waits with the orphans, as
-                // the removal left the node of the record it took. A node
-                // listed twice is retired once (`retired_set` in `finish`).
-                Some(Refreshed::Repainted(record)) if self.render_tree.get(id).is_none() => {
+                Some(Refreshed::Repainted(mut record)) if self.render_tree.get(id).is_none() => {
+                    if let (Some(slots), Some(scratch)) =
+                        (record.effect_slots.take(), self.paint_scratch.as_mut())
+                    {
+                        scratch.recycle_effect_slots(slots);
+                    }
                     orphans.push(record.node);
                 }
                 Some(Refreshed::Repainted(record)) => {
@@ -202,10 +203,13 @@ impl PipelineOwner {
                     } else {
                         self.follower_boundaries.insert(id);
                     }
-                    self.boundary_records.insert(id, record);
+                    if let Some(mut prev) = self.boundary_records.insert(id, record)
+                        && let (Some(slots), Some(scratch)) =
+                            (prev.effect_slots.take(), self.paint_scratch.as_mut())
+                    {
+                        scratch.recycle_effect_slots(slots);
+                    }
                 }
-                // A boundary removed since the pass took its record with it;
-                // its node is retired with the orphans.
                 Some(Refreshed::Patched { content, placed }) => {
                     if let Some(record) = self.boundary_records.get_mut(&id) {
                         record.content = content;
@@ -214,7 +218,12 @@ impl PipelineOwner {
                 }
                 None => {
                     self.follower_boundaries.remove(&id);
-                    self.boundary_records.remove(&id);
+                    if let Some(mut prev) = self.boundary_records.remove(&id)
+                        && let (Some(slots), Some(scratch)) =
+                            (prev.effect_slots.take(), self.paint_scratch.as_mut())
+                    {
+                        scratch.recycle_effect_slots(slots);
+                    }
                 }
             }
         }
@@ -291,7 +300,13 @@ impl PipelineOwner {
             orphans,
             ..
         } = staged;
-        for refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
+        for mut refreshed in records.drain().filter_map(|(_, refreshed)| refreshed) {
+            if let Refreshed::Repainted(ref mut record) = refreshed
+                && let (Some(slots), Some(scratch)) =
+                    (record.effect_slots.take(), self.paint_scratch.as_mut())
+            {
+                scratch.recycle_effect_slots(slots);
+            }
             writer.discard(refreshed.into_content());
         }
         if let Some(scratch) = self.paint_scratch.as_mut() {

@@ -436,6 +436,149 @@ mod tests {
         }
     }
 
+    /// W3C WGSL §14.5 rejects implicit-derivative operations (`textureSample`,
+    /// `textureSampleBias`, `dpdx`, `dpdy`, `fwidth`) inside loops whose
+    /// induction variable makes control flow non-uniform in browsers' Tint
+    /// compiler, even when Naga accepts the module. Every loop in every
+    /// compiled shader must use explicit LOD (`textureSampleLevel` or
+    /// `textureLoad`) and evaluate derivatives outside the loop.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn no_shader_evaluates_implicit_derivatives_inside_a_loop() {
+        use wgpu::naga::{Block, Expression, Function, Handle, Module, SampleLevel, Statement};
+
+        fn expr_uses_implicit_derivatives(expr: &Expression) -> bool {
+            matches!(
+                expr,
+                Expression::Derivative { .. }
+                    | Expression::ImageSample {
+                        level: SampleLevel::Auto | SampleLevel::Bias(_),
+                        ..
+                    }
+            )
+        }
+
+        fn function_uses_implicit_derivatives(
+            module: &Module,
+            handle: Handle<Function>,
+            visiting: &mut Vec<Handle<Function>>,
+        ) -> bool {
+            if visiting.contains(&handle) {
+                return false;
+            }
+            visiting.push(handle);
+            let func = &module.functions[handle];
+            let direct = func
+                .expressions
+                .iter()
+                .any(|(_, expr)| expr_uses_implicit_derivatives(expr));
+            let result = direct || block_calls_derivative_fn(module, &func.body, visiting);
+            visiting.pop();
+            result
+        }
+
+        fn block_calls_derivative_fn(
+            module: &Module,
+            block: &Block,
+            visiting: &mut Vec<Handle<Function>>,
+        ) -> bool {
+            for stmt in block {
+                let hit = match stmt {
+                    Statement::Block(inner) => block_calls_derivative_fn(module, inner, visiting),
+                    Statement::If { accept, reject, .. } => {
+                        block_calls_derivative_fn(module, accept, visiting)
+                            || block_calls_derivative_fn(module, reject, visiting)
+                    }
+                    Statement::Switch { cases, .. } => cases
+                        .iter()
+                        .any(|case| block_calls_derivative_fn(module, &case.body, visiting)),
+                    Statement::Loop {
+                        body, continuing, ..
+                    } => {
+                        block_calls_derivative_fn(module, body, visiting)
+                            || block_calls_derivative_fn(module, continuing, visiting)
+                    }
+                    Statement::Call { function, .. } => {
+                        function_uses_implicit_derivatives(module, *function, visiting)
+                    }
+                    _ => false,
+                };
+                if hit {
+                    return true;
+                }
+            }
+            false
+        }
+
+        fn check_block(
+            shader_name: &str,
+            fn_name: &str,
+            module: &Module,
+            func: &Function,
+            block: &Block,
+            in_loop: bool,
+        ) {
+            for stmt in block {
+                match stmt {
+                    Statement::Block(inner) => {
+                        check_block(shader_name, fn_name, module, func, inner, in_loop);
+                    }
+                    Statement::If { accept, reject, .. } => {
+                        check_block(shader_name, fn_name, module, func, accept, in_loop);
+                        check_block(shader_name, fn_name, module, func, reject, in_loop);
+                    }
+                    Statement::Switch { cases, .. } => {
+                        for case in cases {
+                            check_block(shader_name, fn_name, module, func, &case.body, in_loop);
+                        }
+                    }
+                    Statement::Loop {
+                        body, continuing, ..
+                    } => {
+                        check_block(shader_name, fn_name, module, func, body, true);
+                        check_block(shader_name, fn_name, module, func, continuing, true);
+                    }
+                    Statement::Emit(range) if in_loop => {
+                        for handle in range.clone() {
+                            let expr = &func.expressions[handle];
+                            assert!(
+                                !expr_uses_implicit_derivatives(expr),
+                                "{shader_name} ({fn_name}) evaluates implicit-derivative expression {expr:?} inside a loop"
+                            );
+                        }
+                    }
+                    Statement::Call { function, .. } if in_loop => {
+                        let mut visiting = Vec::new();
+                        assert!(
+                            !function_uses_implicit_derivatives(module, *function, &mut visiting),
+                            "{shader_name} ({fn_name}) calls helper {:?} that evaluates implicit derivatives inside a loop",
+                            module.functions[*function].name
+                        );
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        for (name, text) in compiled_texts() {
+            let module = wgpu::naga::front::wgsl::parse_str(text).expect("valid WGSL");
+            for (_, func) in module.functions.iter() {
+                let fn_name = func.name.as_deref().unwrap_or("<unnamed>");
+                check_block(&name, fn_name, &module, func, &func.body, false);
+            }
+            for ep in &module.entry_points {
+                check_block(
+                    &name,
+                    &ep.name,
+                    &module,
+                    &ep.function,
+                    &ep.function.body,
+                    false,
+                );
+            }
+        }
+    }
+
     /// The constants above are the only way to a shader file: a Rust source
     /// outside `shaders` that names one includes it with its comments, past
     /// both tests above.
