@@ -62,7 +62,6 @@
 
 use std::fmt;
 use std::future::Future;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use crate::panic::FirstPanic;
 use parking_lot::{Condvar, Mutex, MutexGuard};
@@ -125,11 +124,9 @@ impl<T> Inner<T> {
     /// the first abandonment transition this slot ever sees.
     fn notify_abandoned(&self) -> Result<(), Payload> {
         if !self.wake_fired.swap(true, Ordering::AcqRel) {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the wake callback is owner code; its panic is returned, not thrown"
-            )]
-            catch_unwind(AssertUnwindSafe(|| (self.wake)()))?;
+            let mut first = FirstPanic::new();
+            first.contain(|| (self.wake)());
+            return first.into_payload().map_or(Ok(()), Err);
         }
         Ok(())
     }
