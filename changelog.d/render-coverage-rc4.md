@@ -7,9 +7,3 @@
   overscrolled or reversed. A shadow that reaches past the scroll view is cut by the scroll
   view's clip while the content overflows it.
 - `RenderDecoratedSliver` in `flui-objects`.
-
-### Fixed
-
-- A sliver clip over a child whose layout failed, served the geometry the child last committed
-  at another scroll offset, clips where the child paints instead of where the serving pass would
-  place the content.

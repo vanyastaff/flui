@@ -1071,10 +1071,8 @@ names all three, and the clip runs the shared row under a pinned header
 an error leaves the record empty; a child replaced by the walk's stand-in is clipped over the
 stand-in geometry, an empty shape in the pass that fails, and shown as the pipeline serves it
 once poisoned ([gaps](../../docs/gaps.md#a-lazy-sliver-whose-childs-layout-fails-is-hit-and-published-before-it-is-painted)),
-by the shape the constraints that geometry was computed under build (`ComputedUnder` in
-`sliver/max_paint_rect.rs`), so a later pass at another scroll offset clips where the child paints;
-a child laid out again while a descendant of it fails is clipped where it lays out, at a new
-width or direction too. That type names the one order it still reads as served without being so.
+over the serving pass's constraints, so after a scroll the shape and the content the served child
+paints part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)).
 A shape that is not finite (a corner radius, or a cross axis a parent hands on unbounded) leaves
 the record without a shape: the child is not shown while the behaviour clips, and shown whole at
 `Clip::None`, which reads no shape. The reported clip is the moved shape's bounding rectangle,
@@ -1096,9 +1094,8 @@ axis direction, not at the visible slice (flutter/flutter#107498), and a child t
 itself keeps that part inside it, overscrolled or reversed (flutter/flutter#179801). A layout
 that returns an error leaves no rectangle; a child the walk replaces with its stand-in reports
 zero geometry in the pass that fails, which is not painted, and the geometry it last committed
-once poisoned, which the rectangle covers at the constraints it was computed under
-(`ComputedUnder`), whatever the scroll offset of the later pass, and a child laid out again
-while a descendant of it fails is covered where it lays out. A rectangle
+once poisoned, which the rectangle covers over the serving pass's constraints, so after a scroll
+the decoration and the content part ([gaps](../../docs/gaps.md#a-sliver-clip-or-decoration-over-a-served-sliver-child-is-placed-by-the-serving-pass)). A rectangle
 that is not finite (a cross axis a parent hands on unbounded) is not kept, and the child is
 painted without the decoration. The geometry is the child's, so a child that is not visible
 paints no decoration: the pipeline paints no invisible sliver. Hits and semantics are the

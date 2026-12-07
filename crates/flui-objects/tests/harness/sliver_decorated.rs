@@ -2,11 +2,11 @@
 //! paints a box decoration over its sliver child's maximum paint rectangle, behind the child or
 //! in front of it.
 //!
-//! Every row runs in the four axis directions of the viewport of the sliver clips' rows
-//! (`harness/sliver_clip.rs`), whose helpers place a main and a cross range in the root's
-//! coordinates. What the decoration covers is read from the draw commands the decorated sliver
-//! records, each placed in the root's coordinates: the decoration paints in blue and the content
-//! in red, so the two are told apart by colour.
+//! Every row runs in the four axis directions of the viewport `harness/sliver_testing.rs` mounts,
+//! whose helpers place a main and a cross range in the root's coordinates. What the decoration
+//! covers is read from the draw commands the decorated sliver records, each placed in the root's
+//! coordinates: the decoration paints in blue and the content in red, so the two are told apart
+//! by colour.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -36,9 +36,9 @@ use flui_rendering::traits::RenderSliver;
 use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
-use super::sliver_clip::{
-    AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_EXTENT,
-    SERVED_FROM, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
+use super::sliver_testing::{
+    AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_AT,
+    SERVED_EXTENT, SERVED_FROM, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
     flipped_child_runs, frame, hits, layout_line, physical, served_from_another_offset, sized,
     viewport,
 };
@@ -747,8 +747,10 @@ pub(super) fn harness_decorated_sliver_paints_where_its_position_says() {
 /// hands back ends the pass with no rectangle kept, and the next layout that succeeds keeps it
 /// again. A failure the walk turns into a stand-in, a panic included, hands the sliver zero
 /// geometry in the pass that fails, which paints no decoration; a later pass that serves the
-/// poisoned child the geometry it last committed covers what the child paints, at the scroll
-/// offset the child last laid out at, whatever the offset of that pass.
+/// poisoned child the geometry it last committed covers it over that pass's constraints, which
+/// at the scroll offset the child failed under is the content as served, and at another is not
+/// where the child paints (`docs/gaps.md`, "A sliver clip or decoration over a served sliver
+/// child is placed by the serving pass").
 pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
     const PIXELS: f64 = 30.0;
     for axis in AXES {
@@ -815,7 +817,8 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
             );
         }
 
-        // A child that last laid out at one offset and is served at another.
+        // A child that last laid out at one offset and is served at another paints its content
+        // where that layout placed it; the decoration is placed by the serving pass.
         for failure in [Failure::Unrecoverable, Failure::Panic] {
             let case = format!("{axis:?} {failure:?} served from another offset");
             let run = served_from_another_offset::<RenderDecoratedSliver>(
@@ -835,18 +838,21 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
                 (-SERVED_FROM, SERVED_EXTENT - SERVED_FROM),
                 (0.0, CROSS),
             );
+            let placed = physical(axis, (-SERVED_AT, SERVED_EXTENT - SERVED_AT), (0.0, CROSS));
             assert_eq!(
                 list.rects(),
-                vec![(painted, BLUE), (painted, Color::RED)],
-                "{case}: the decoration covers the content where the child paints it"
+                vec![(placed, BLUE), (painted, Color::RED)],
+                "{case}: the decoration is placed by the serving pass, the content where the \
+                 child last laid it out"
             );
         }
     }
 }
 
 /// A decorated sliver around a child whose pass a stand-in reached, and whose geometry equals
-/// the one the sliver kept, covers where the child lays out in that pass: at the cross extent it
-/// is widened to, and at the scroll offset the viewport is scrolled to.
+/// the one of an earlier pass, covers where the child lays out in that pass: at the cross extent
+/// it is widened to, at the scroll offset the viewport is scrolled to and in the direction it is
+/// flipped to.
 pub(super) fn harness_decorated_sliver_follows_the_constraints_over_a_degraded_child() {
     for axis in AXES {
         for degraded in Degraded::ALL {

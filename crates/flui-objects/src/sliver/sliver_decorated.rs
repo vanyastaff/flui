@@ -22,12 +22,11 @@
 //!   rectangle changes until then is the layout line, which reads `decoration_rect=none`. A
 //!   child the walk replaces with its stand-in reports zero geometry in the pass that fails,
 //!   which the pipeline does not paint. A later pass that serves the poisoned child the geometry
-//!   it last committed places the rectangle by the constraints that geometry was computed under
-//!   (`ComputedUnder`, `max_paint_rect.rs`), so it covers what the child paints, at whatever
-//!   scroll offset the pass runs; a child that is laid out again, its own descendant still
-//!   failing, is placed where it lays out, at a new width too. A rectangle that is not finite (a
-//!   cross axis a parent hands on unbounded) is not kept: the child is painted without its
-//!   decoration.
+//!   it last committed places the rectangle by that pass's constraints, the only ones the layout
+//!   knows, while the served child paints what its last layout placed, so after a scroll the
+//!   decoration and the content part (`docs/gaps.md`, "A sliver clip or decoration over a served
+//!   sliver child is placed by the serving pass"). A rectangle that is not finite (a cross axis a
+//!   parent hands on unbounded) is not kept: the child is painted without its decoration.
 //! - **Paint follows the child's visibility.** The geometry is the child's, and the pipeline
 //!   paints no sliver whose geometry is not visible (`pipeline/owner/paint.rs`), so a child
 //!   scrolled out of the viewport, an empty child and no child paint no decoration.
@@ -56,7 +55,7 @@ use flui_rendering::{
     traits::RenderSliver,
 };
 
-use super::max_paint_rect::{ComputedUnder, MaxPaintRect};
+use super::max_paint_rect::MaxPaintRect;
 use super::pass_through;
 use crate::decoration_position::DecorationPosition;
 
@@ -70,8 +69,6 @@ pub struct RenderDecoratedSliver {
     /// `perform_layout` alone; `None` until a layout succeeds and while the rectangle is not
     /// finite.
     rect: Option<Rect>,
-    /// The constraints of the layout that computed the geometry the rectangle is placed over.
-    computed: ComputedUnder,
 }
 
 impl RenderDecoratedSliver {
@@ -82,7 +79,6 @@ impl RenderDecoratedSliver {
             decoration,
             position: DecorationPosition::Background,
             rect: None,
-            computed: ComputedUnder::default(),
         }
     }
 
@@ -151,10 +147,7 @@ impl RenderSliver for RenderDecoratedSliver {
         self.rect = None;
         let constraints = *ctx.constraints();
         let geometry = pass_through::lay_out_child(ctx, constraints)?;
-        let computed_under =
-            self.computed
-                .constraints(constraints, geometry, ctx.descendant_layout_degraded());
-        let rect = MaxPaintRect::of(&computed_under, &geometry).rect();
+        let rect = MaxPaintRect::of(&constraints, &geometry).rect();
         self.rect = rect.is_finite().then_some(rect);
         Ok(geometry)
     }

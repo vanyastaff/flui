@@ -185,6 +185,8 @@ mod sliver_geometry;
 mod sliver_layout_builder;
 #[path = "harness/sliver_pass_through.rs"]
 mod sliver_pass_through;
+#[path = "harness/sliver_testing.rs"]
+mod sliver_testing;
 #[path = "harness/varied_extent.rs"]
 mod varied_extent;
 #[path = "harness/wrap_overflow.rs"]
@@ -13543,6 +13545,7 @@ const FAMILY_FILES: &[(&str, &str)] = family_files![
     sliver_geometry,
     sliver_layout_builder,
     sliver_pass_through,
+    sliver_testing,
     varied_extent,
     wrap_overflow
 ];
