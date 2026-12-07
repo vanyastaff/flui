@@ -110,7 +110,16 @@ fn a_project_with_a_bad_skill_fails_though_clippy_passes() {
         .stderr(predicate::str::contains(
             "Analysis found issues in the agent skills",
         ))
-        .stderr(predicate::str::contains("Checked 1 agent skills"));
+        .stderr(predicate::str::is_match(r"Checked 1 agent skill\b").expect("a pattern"));
+    // From a subdirectory the skills are still the workspace's.
+    flui()
+        .current_dir(root.path().join("src"))
+        .arg("analyze")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Analysis found issues in the agent skills",
+        ));
     let json = flui()
         .current_dir(root.path())
         .args(["--json", "analyze"])
@@ -135,7 +144,7 @@ fn a_project_with_a_good_skill_passes_and_counts_it() {
         .arg("analyze")
         .assert()
         .success()
-        .stderr(predicate::str::contains("Checked 1 agent skills"))
+        .stderr(predicate::str::is_match(r"Checked 1 agent skill\b").expect("a pattern"))
         .stderr(predicate::str::contains(
             "Analysis complete - no issues found",
         ));
@@ -171,7 +180,7 @@ fn the_skill_lint_narrates_its_outcome() {
         .arg(good.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("Checked 1 agent skills"))
+        .stderr(predicate::str::is_match(r"Checked 1 agent skill\b").expect("a pattern"))
         .stderr(predicate::str::contains(
             "Every agent skill is in the format",
         ));

@@ -487,11 +487,6 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   by on Windows as on Unix. The WebSocket is
   `tungstenite`'s handshake and framing over a loopback `TcpStream`, no TLS.
   Safari is refused ([The driver agent cannot reach a page in Safari](../../docs/gaps.md#the-driver-agent-cannot-reach-a-page-in-safari)).
-- **Agent files.** `flui create` writes `AGENTS.md`, `CLAUDE.md`, the skills under
-  `src/templates/skills/` (compiled in) and an application's `.mcp.json`; `skills.rs` lints
-  any `SKILL.md` against the Agent Skills format. Its YAML front matter is read by
-  `serde-saphyr` with the `deserialize` feature alone: a parser with input budgets (aliases,
-  depth, size), where a hand-written reader would accept a subset of YAML that agents do not.
 - **Serve.** `flui mcp` speaks MCP over stdio (hand-written JSON-RPC: seven
   tools, no SDK, so the CLI's graph does not grow) and forwards each call as
   one protocol method, its parameters checked against the method's parameter
@@ -549,6 +544,18 @@ the contract crate `flui-protocol`: the launch variables and the shortest token
   against a stand-in agent: a recording the app ends, one Ctrl-C stops, one cut
   off, one refused, and one holding the native layer, whose streams are
   written with the devices their rows read (Unix).
+
+### `flui create` writes the agent files; `flui analyze` lints skills
+
+`flui create` writes `AGENTS.md`, `CLAUDE.md`, the skills under `src/templates/skills/`
+(compiled in) and an application's `.mcp.json`. `skills.rs` lints any `SKILL.md` against the
+Agent Skills format, and `flui analyze` runs it over the skill directories at the root of the
+workspace `cargo locate-project --workspace` names, before clippy. Its YAML front matter is
+read by `serde-saphyr` with the `deserialize` feature alone: a parser with input budgets
+(aliases, depth, size), where a hand-written reader would accept a subset of YAML that agents
+do not. The walk does not follow a link to a directory, so a cycle ends; a link target is
+checked with its links followed, so a skill that links through one out of its directory is
+caught.
 
 ### Native iOS selection and launch
 

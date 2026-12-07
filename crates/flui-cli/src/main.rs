@@ -374,8 +374,9 @@ enum Commands {
         #[arg(long, conflicts_with = "skills")]
         pedantic: bool,
 
-        /// Check only the agent skills (`SKILL.md`) under these directories
-        #[arg(long, value_name = "DIR", num_args = 1..)]
+        /// Check only the agent skills (`SKILL.md`) at these paths: a skill directory, a
+        /// `SKILL.md`, or a directory of skills
+        #[arg(long, value_name = "PATH", num_args = 1..)]
         skills: Option<Vec<std::path::PathBuf>>,
     },
 

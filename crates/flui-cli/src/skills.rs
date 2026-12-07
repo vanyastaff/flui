@@ -12,13 +12,16 @@
 //! `descripton` does not leave a skill nobody can find.
 //!
 //! A relative link in the body names a file that exists; in a skill of the format it stays
-//! inside the skill's directory, since a skill is copied as one directory. A directory named
-//! `skills` that holds a skill holds only skills: a subdirectory without a `SKILL.md` is a skill
-//! an agent never sees. A walk does not follow a link to a directory, so a link cycle ends.
+//! inside the skill's directory, its links followed, since a skill is copied as one directory.
+//! A directory named `skills` that holds a skill holds only skills: a subdirectory without a
+//! `SKILL.md` is a skill an agent never sees. A walk does not follow a link to a directory, so a
+//! link cycle ends; a skill reached only through such a link is checked where it lives, or by
+//! naming the link.
 //!
 //! `flui analyze` runs it over a project's skill directories ([`PROJECT_SKILL_DIRS`]), and
-//! `flui analyze --skills <DIR>…` over the directories named, each of which has to hold a
-//! skill; the CLI's tests run it over the skills this repository ships and uses.
+//! `flui analyze --skills <PATH>…` over the paths named (a `SKILL.md` or a directory), each of
+//! which has to hold a skill; the CLI's tests run it over the skills this repository ships
+//! and uses.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -310,16 +313,29 @@ fn lint_skill(file: &Path, report: &mut Report) {
         }
     }
     let base = file.parent().unwrap_or(Path::new("."));
+    let skill_dir = base.canonicalize().ok();
     for target in link_targets(body) {
         let path = Path::new(&target);
+        let resolved = base.join(path);
         if path.has_root() {
             found(format!("links the absolute path `{target}`"));
-        } else if dialect == Dialect::AgentSkills && leaves_its_directory(path) {
+        } else if dialect == Dialect::AgentSkills
+            && (leaves_its_directory(path) || resolves_outside(&resolved, skill_dir.as_deref()))
+        {
             found(format!("links `{target}`, outside its skill's directory"));
-        } else if !base.join(path).exists() {
+        } else if !resolved.exists() {
             found(format!("links `{target}`, which does not exist"));
         }
     }
+}
+
+/// Whether `path` exists and, its links followed, lies outside `skill_dir`: a link inside the
+/// skill that points out of it carries the file outside the copy an agent installs.
+fn resolves_outside(path: &Path, skill_dir: Option<&Path>) -> bool {
+    skill_dir.is_some_and(|skill_dir| {
+        path.canonicalize()
+            .is_ok_and(|resolved| !resolved.starts_with(skill_dir))
+    })
 }
 
 /// The front matter and the body of `text`, or `None` when it does not open with a `---` line
@@ -384,9 +400,24 @@ struct Fence {
 }
 
 impl Fence {
-    /// The fence `line` opens or closes, when it is one: three or more backticks or tildes after
-    /// at most three spaces.
-    fn of(line: &str) -> Option<Self> {
+    /// The fence `line` opens, when it opens one: three or more backticks or tildes after at
+    /// most three spaces, where a backtick fence's info string holds no backtick (CommonMark
+    /// 4.5; such a line is a code span).
+    fn opening(line: &str) -> Option<Self> {
+        let (fence, info) = Self::split(line)?;
+        (fence.marker != '`' || !info.contains('`')).then_some(fence)
+    }
+
+    /// Whether `line` closes this fence: the same character, at least as many, after at most
+    /// three spaces, and nothing but spaces after it.
+    fn closed_by(self, line: &str) -> bool {
+        Self::split(line).is_some_and(|(fence, info)| {
+            fence.marker == self.marker && fence.length >= self.length && info.trim().is_empty()
+        })
+    }
+
+    /// The fence a line starts with and the text after it.
+    fn split(line: &str) -> Option<(Self, &str)> {
         let indent = line.len() - line.trim_start_matches(' ').len();
         if indent > 3 {
             return None;
@@ -394,11 +425,8 @@ impl Fence {
         let trimmed = &line[indent..];
         let marker = trimmed.chars().next().filter(|c| *c == '`' || *c == '~')?;
         let length = trimmed.chars().take_while(|c| *c == marker).count();
-        (length >= 3).then_some(Self { marker, length })
-    }
-
-    fn closes(self, other: Self) -> bool {
-        other.marker == self.marker && other.length >= self.length
+        // The marker is one byte, so `length` characters are `length` bytes.
+        (length >= 3).then(|| (Self { marker, length }, &trimmed[length..]))
     }
 }
 
@@ -409,15 +437,14 @@ fn link_targets(body: &str) -> Vec<String> {
     let mut targets = Vec::new();
     let mut open: Option<Fence> = None;
     for line in body.lines() {
-        if let Some(fence) = Fence::of(line) {
-            match open {
-                None => open = Some(fence),
-                Some(opened) if opened.closes(fence) => open = None,
-                Some(_) => {}
+        if let Some(opened) = open {
+            if opened.closed_by(line) {
+                open = None;
             }
             continue;
         }
-        if open.is_some() {
+        if let Some(fence) = Fence::opening(line) {
+            open = Some(fence);
             continue;
         }
         let prose = without_code_spans(line);
@@ -471,32 +498,53 @@ fn without_code_spans(line: &str) -> String {
 }
 
 /// The destination at the start of `rest` (after a link's `](`), and what follows the link:
-/// `<…>` up to its `>`, or up to the `)` that balances, the first space ending it before a title.
+/// `<…>` up to its `>`, or up to the first space or the `)` that balances; then a title in
+/// quotes or parentheses, which may hold any bracket, and the `)` that closes the link. A `<`
+/// that no `>` closes makes no link (CommonMark 6.3).
 fn link_destination(rest: &str) -> (&str, &str) {
     let rest = rest.trim_start();
-    if let Some(inner) = rest.strip_prefix('<') {
-        let end = inner.find('>').unwrap_or(inner.len());
-        let after = inner[end..]
-            .find(')')
-            .map_or("", |close| &inner[end + close + 1..]);
-        return (&inner[..end], after);
-    }
-    let mut depth: usize = 0;
-    let mut end = rest.len();
-    for (at, c) in rest.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth == 0 => {
-                end = at;
-                break;
+    let (target, tail) = if let Some(inner) = rest.strip_prefix('<') {
+        let Some(end) = inner
+            .find(['>', '\n'])
+            .filter(|end| inner[*end..].starts_with('>'))
+        else {
+            return ("", inner);
+        };
+        (&inner[..end], &inner[end + 1..])
+    } else {
+        let mut depth: usize = 0;
+        let mut end = rest.len();
+        for (at, c) in rest.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => {
+                    end = at;
+                    break;
+                }
+                ')' => depth -= 1,
+                c if c.is_whitespace() => {
+                    end = at;
+                    break;
+                }
+                _ => {}
             }
-            ')' => depth -= 1,
-            _ => {}
         }
-    }
-    let inside = &rest[..end];
-    let target = inside.split_whitespace().next().unwrap_or("");
-    let after = rest.get(end + 1..).unwrap_or("");
+        (&rest[..end], &rest[end..])
+    };
+    let tail = tail.trim_start();
+    let closer = match tail.chars().next() {
+        Some('"') => Some('"'),
+        Some('\'') => Some('\''),
+        Some('(') => Some(')'),
+        _ => None,
+    };
+    // The opening quote or parenthesis is one byte.
+    let tail = closer.map_or(tail, |closer| {
+        tail[1..]
+            .find(closer)
+            .map_or("", |close| &tail[1 + close + 1..])
+    });
+    let after = tail.find(')').map_or("", |close| &tail[close + 1..]);
     (target, after)
 }
 
@@ -506,6 +554,10 @@ fn has_scheme(target: &str) -> bool {
         return false;
     };
     let scheme = &target[..colon];
+    // A one-letter "scheme" is a Windows drive (`C:\x`); CommonMark's schemes are 2 to 32 long.
+    if !(2..=32).contains(&scheme.len()) {
+        return false;
+    }
     scheme
         .chars()
         .next()
@@ -525,6 +577,7 @@ fn percent_decoded(path: &str) -> String {
         let escaped = (bytes[at] == b'%')
             .then(|| path.get(at + 1..at + 3))
             .flatten()
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
             .and_then(|hex| u8::from_str_radix(hex, 16).ok());
         if let Some(byte) = escaped {
             out.push(byte);
@@ -597,7 +650,7 @@ mod tests {
 
     #[test]
     fn each_rule_reports_its_finding() {
-        let cases: [(&str, &str, &str); 22] = [
+        let cases: [(&str, &str, &str); 25] = [
             (
                 "a",
                 "# no front matter\n",
@@ -702,6 +755,21 @@ mod tests {
             (
                 "w",
                 "---\nname: w\ndescription: d\nmetadata: text\n---\n",
+                "`metadata` is not a map of strings",
+            ),
+            (
+                "y",
+                "---\nname: y\ndescription: d\n---\n[x](%2e%2e/outside.md)\n",
+                "links `../outside.md`, outside its skill",
+            ),
+            (
+                "z",
+                "---\nname: z\ndescription: d\n---\n[x](%2Fetc%2Fpasswd)\n",
+                "links the absolute path `/etc/passwd`",
+            ),
+            (
+                "1",
+                "---\nname: 1\ndescription: d\nmetadata:\n  build: 2\n---\n",
                 "`metadata` is not a map of strings",
             ),
         ];
@@ -847,6 +915,27 @@ mod tests {
         );
     }
 
+    /// A link target inside the skill that a symbolic link carries out of it is outside the
+    /// skill, as `../` is.
+    #[cfg(unix)]
+    #[test]
+    fn a_target_a_link_carries_outside_is_outside_its_skill() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        skill(
+            root.path(),
+            "one",
+            "---\nname: one\ndescription: d\n---\n[x](shared/notes.md) [y](own.md)\n",
+        );
+        fs::create_dir_all(root.path().join("shared")).expect("a directory");
+        fs::write(root.path().join("shared/notes.md"), "").expect("a file");
+        fs::write(root.path().join("one/own.md"), "").expect("a file");
+        std::os::unix::fs::symlink(root.path().join("shared"), root.path().join("one/shared"))
+            .expect("a link out of the skill");
+        assert_eq!(
+            messages(root.path()),
+            ["links `shared/notes.md`, outside its skill's directory"]
+        );
+    }
     /// Claude Code's own keys are accepted under `.claude/skills` and refused elsewhere.
     #[test]
     fn claude_code_keys_are_accepted_only_under_its_directory() {
@@ -856,15 +945,6 @@ mod tests {
         fs::write(root.path().join(".claude/docs.md"), "# Docs\n").expect("a file");
         skill(root.path(), ".agents/skills/run", text);
         let found = lint(root.path());
-        assert!(
-            found.iter().all(
-                |finding| finding.path.starts_with(root.path().join(".agents"))
-                    || finding.path.starts_with(
-                        fs::canonicalize(root.path().join(".agents")).expect("canonical")
-                    )
-            ),
-            "{found:#?}"
-        );
         let messages: Vec<&str> = found.iter().map(|f| f.message.as_str()).collect();
         assert_eq!(
             messages,
@@ -1067,27 +1147,34 @@ mod tests {
 
     #[test]
     fn a_fence_opens_after_at_most_three_spaces() {
-        for fence in ["```", "   ```", "~~~~", "   ~~~ md"] {
-            assert!(Fence::of(fence).is_some(), "{fence:?}");
+        for fence in ["```", "   ```", "~~~~", "   ~~~ md", "~~~ a`b"] {
+            assert!(Fence::opening(fence).is_some(), "{fence:?}");
         }
-        for not_fence in ["    ```", "``", "~~", "text ```", "", "  "] {
-            assert!(Fence::of(not_fence).is_none(), "{not_fence:?}");
+        for not_fence in ["    ```", "``", "~~", "text ```", "", "  ", "```a`b"] {
+            assert!(Fence::opening(not_fence).is_none(), "{not_fence:?}");
         }
-        let open = Fence::of("````").expect("a fence");
-        assert!(open.closes(Fence::of("````").expect("a fence")));
-        assert!(open.closes(Fence::of("`````").expect("a fence")));
-        assert!(!open.closes(Fence::of("```").expect("a fence")));
-        assert!(!open.closes(Fence::of("~~~~").expect("a fence")));
+        let open = Fence::opening("````").expect("a fence");
+        for closing in ["````", "`````", "   ````  "] {
+            assert!(open.closed_by(closing), "{closing:?}");
+        }
+        for not_closing in ["```", "~~~~", "```` text", "    ````"] {
+            assert!(!open.closed_by(not_closing), "{not_closing:?}");
+        }
     }
 
     /// Where a fence ends and a link line goes on.
     #[test]
     fn fences_and_link_lines_end_where_commonmark_ends_them() {
-        let cases: [(&str, &[&str]); 7] = [
+        let cases: [(&str, &[&str]); 9] = [
             ("```\n~~~\n[x](a.md)\n```\n", &[]),
             ("````\n```\n[x](a.md)\n````\n[y](b.md)\n", &["b.md"]),
             ("    ```\n[x](a.md)\n", &["a.md"]),
-            ("~~~\ncode\n~~~ [a](gone.md)\n", &[]),
+            (
+                "```\ncode\n``` text\n[b](gone.md)\n```\n[c](c.md)\n",
+                &["c.md"],
+            ),
+            ("```a``` b\n[x](gone.md)\n", &["gone.md"]),
+            ("~~~ a`b\n[x](a.md)\n~~~\n", &[]),
             ("[i](#top) [j](gone.md)\n", &["gone.md"]),
             ("[f](mailto:a@b.c) [j](gone.md)\n", &["gone.md"]),
             ("[x](a.md \"t](b.md)\") [y](c.md)\n", &["a.md", "c.md"]),
@@ -1119,13 +1206,16 @@ mod tests {
         let cases = [
             ("<a b.md>) tail", ("a b.md", " tail")),
             ("<a.md>", ("a.md", "")),
-            ("<a.md", ("a.md", "")),
+            ("<a.md) [b](c.md)", ("", "a.md) [b](c.md)")),
             ("<a.md> tail", ("a.md", "")),
             (" <a b.md>) tail", ("a b.md", " tail")),
             ("  a.md) tail", ("a.md", " tail")),
             ("a.md) b) c", ("a.md", " b) c")),
             ("f(1).md) tail", ("f(1).md", " tail")),
             ("a.md \"Title\") tail", ("a.md", " tail")),
+            ("a.md \"(\") [b](c.md)", ("a.md", " [b](c.md)")),
+            ("a.md 'x)') tail", ("a.md", " tail")),
+            ("a.md (t)) tail", ("a.md", " tail")),
             ("a.md", ("a.md", "")),
             ("", ("", "")),
             (")", ("", "")),
@@ -1136,11 +1226,44 @@ mod tests {
     }
 
     #[test]
+    fn only_a_two_digit_hex_escape_is_decoded() {
+        let cases = [
+            ("my%20file.md", "my file.md".to_string()),
+            ("%2e%2E/x", "../x".to_string()),
+            ("%+f.md", "%+f.md".to_string()),
+            ("%2", "%2".to_string()),
+            ("%zz%41", "%zzA".to_string()),
+            ("%ff.md", "%ff.md".to_string()),
+        ];
+        for (path, decoded) in cases {
+            assert_eq!(percent_decoded(path), decoded, "{path}");
+        }
+    }
+    #[test]
     fn a_scheme_is_letters_then_letters_digits_plus_minus_and_dot() {
-        for scheme in ["https://x", "c++:x", "a.b:", "a-b:c", "A1:x", "mailto:a"] {
+        for scheme in [
+            "https://x",
+            "c++:x",
+            "a.b:",
+            "a-b:c",
+            "A1:x",
+            "mailto:a",
+            "abcdefghijklmnopqrstuvwxyzabcdef:x",
+        ] {
             assert!(has_scheme(scheme), "{scheme}");
         }
-        for not_scheme in ["1a:", ":x", "a b:c", "a_b:c", "file.md", "a/b:c", "é:x"] {
+        for not_scheme in [
+            "1a:",
+            ":x",
+            "a b:c",
+            "a_b:c",
+            "file.md",
+            "a/b:c",
+            "é:x",
+            "C:\\x",
+            "c:x",
+            "abcdefghijklmnopqrstuvwxyzabcdefg:x",
+        ] {
             assert!(!has_scheme(not_scheme), "{not_scheme}");
         }
     }

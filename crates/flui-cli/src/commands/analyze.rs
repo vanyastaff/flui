@@ -17,7 +17,8 @@ pub(crate) enum Scope {
         /// Add clippy's pedantic group.
         pedantic: bool,
     },
-    /// The agent skills under these directories alone.
+    /// The agent skills at these paths alone: a skill directory, a `SKILL.md`, or a directory
+    /// that holds skills.
     Skills(Vec<PathBuf>),
 }
 
@@ -34,9 +35,10 @@ pub(crate) fn execute(scope: Scope) -> CliResult<()> {
         Scope::Project { fix, pedantic } => (fix, pedantic),
     };
 
+    let root = workspace_root();
     let roots: Vec<PathBuf> = skills::PROJECT_SKILL_DIRS
         .iter()
-        .map(PathBuf::from)
+        .map(|dir| root.join(dir))
         .collect();
     let skills_clean = report_skills(&skills::lint_project(&roots))?;
 
@@ -118,7 +120,32 @@ fn report_skills(report: &skills::Report) -> CliResult<bool> {
         ui::error(finding)?;
     }
     if report.skills > 0 {
-        ui::info(format!("Checked {} agent skills", report.skills))?;
+        let noun = if report.skills == 1 {
+            "skill"
+        } else {
+            "skills"
+        };
+        ui::info(format!("Checked {} agent {noun}", report.skills))?;
     }
     Ok(report.findings.is_empty())
+}
+
+/// The root of the workspace clippy checks from here, where the project's skill directories
+/// are: `cargo locate-project --workspace` from a member's subdirectory too. The working
+/// directory where cargo names none, and clippy then reports why.
+fn workspace_root() -> PathBuf {
+    std::process::Command::new("cargo")
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|manifest| {
+            std::path::Path::new(manifest.trim())
+                .parent()
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
 }
