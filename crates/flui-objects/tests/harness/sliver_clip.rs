@@ -17,10 +17,11 @@ use flui_foundation::inspect::{Fields, Inspect};
 use flui_foundation::{Leaf, Optional, Single};
 use flui_layer::Layer;
 use flui_objects::{
-    ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedOverflowBox,
-    RenderIgnorePointer, RenderInputRegion, RenderPinnedHeaderSliver, RenderSemanticsAnnotations,
-    RenderSizedBox, RenderSliverClip, RenderSliverClipRRect, RenderSliverClipRect,
-    RenderSliverConstrainedCrossAxis, RenderSliverToBoxAdapter, RenderViewport, SliverClipGeometry,
+    ClipOverlapBehavior, HeaderFrameRecord, RenderColoredBox, RenderConstrainedBox,
+    RenderConstrainedOverflowBox, RenderIgnorePointer, RenderInputRegion, RenderPinnedHeaderSliver,
+    RenderSemanticsAnnotations, RenderSizedBox, RenderSliverClip, RenderSliverClipRRect,
+    RenderSliverClipRect, RenderSliverConstrainedCrossAxis, RenderSliverToBoxAdapter,
+    RenderViewport, SliverClipGeometry,
 };
 use flui_painting::Alignment;
 use flui_painting::paint::Clip;
@@ -891,8 +892,9 @@ pub(super) fn served_from_another_offset<W: 'static>(
 /// stand-in reached, under constraints that place it elsewhere.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Degraded {
-    /// A box under a sliver adapter's sized box keeps failing; the cross axis widens from 40 to
-    /// 60, which lays the box out again, and the adapter's extent stays 60.
+    /// A box under an overflow box, which a box 60 long holds under a sliver adapter, keeps
+    /// failing; the cross axis widens from 40 to 60, which lays the box out again, and the
+    /// adapter's extent stays 60.
     DescendantWidened,
     /// A sliver adapter's box child, 1000 long, is poisoned and served the size it committed as
     /// the viewport scrolls from 300 to 400 and to 500, where the adapter's geometry is the same.
@@ -962,9 +964,24 @@ pub(super) fn degraded_child_run(
             let mut run = frame(
                 axis,
                 narrowed(
-                    wrap(sliver_node(RenderSliverToBoxAdapter::new()).child(
-                        box_node(RenderSizedBox::new(width, height)).child(failing_box(EXTENT)),
-                    ))
+                    wrap(
+                        sliver_node(RenderSliverToBoxAdapter::new()).child(
+                            box_node(RenderConstrainedBox::new(BoxConstraints::tight_for(
+                                width, height,
+                            )))
+                            .child(
+                                box_node(RenderConstrainedOverflowBox::new(
+                                    Alignment::TOP_LEFT,
+                                    None,
+                                    None,
+                                    None,
+                                    None,
+                                    flui_objects::OverflowBoxFit::Max,
+                                ))
+                                .child(failing_box(EXTENT)),
+                            ),
+                        ),
+                    )
                     .label(label),
                 ),
             );
