@@ -22,7 +22,7 @@ use flui_testing::FrameReport;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
 use super::dashboard::page::{WINDOW_HEIGHT, WINDOW_WIDTH};
-use super::dashboard::settled;
+use super::dashboard::{across_row, settled, visible_orders};
 use super::{UnobservedTester, aim, baselines, measured, paragraphs};
 
 /// The window's own rect, in logical pixels.
@@ -36,27 +36,12 @@ fn centre(rect: Rect) -> LogicalPoint {
     LogicalPoint::new(centre.x, centre.y)
 }
 
-/// The paragraphs that show an order's number and lie inside the window, top
-/// to bottom, each with its rect and number: the table's rows a user sees.
-fn visible_orders(t: &mut UnobservedTester) -> Vec<(Rect, u32)> {
-    let window = window_rect();
-    let mut orders = paragraphs(t)
-        .into_iter()
-        .filter(|(rect, _)| window.contains_rect(rect))
-        .filter_map(|(rect, text)| {
-            let number = text.strip_prefix('#')?.parse::<u32>().ok()?;
-            Some((rect, number))
-        })
-        .collect::<Vec<(Rect, u32)>>();
-    orders.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
-    orders
-}
-
-/// Where the row of order `number` lies in the window, along the table's axis.
-fn order_top(t: &mut UnobservedTester, number: u32) -> f64 {
+/// Where the row whose number reads `number` lies in the window, along the
+/// table's axis.
+fn order_top(t: &mut UnobservedTester, number: &str) -> f64 {
     paragraphs(t)
         .into_iter()
-        .find(|(_, text)| *text == format!("#{number}"))
+        .find(|(_, text)| text == number)
         .map_or_else(
             || panic!("the row of order {number} is laid out"),
             |(rect, _)| rect.top(),
@@ -69,22 +54,20 @@ fn move_mouse(t: &mut UnobservedTester, at: LogicalPoint) {
     t.settle();
 }
 
-/// Rest the mouse over the middle of the table's visible rows, outside a
-/// measured window, and return the visible rows, the index of the one under
-/// it and where the mouse rests.
-fn rest_on_table(t: &mut UnobservedTester) -> (Vec<(Rect, u32)>, usize, LogicalPoint) {
+/// Rest the mouse over the middle of the table's visible rows, where
+/// `middle_of_the_table` puts it, outside a measured window, and return the
+/// visible rows, the index of the one under it and where the mouse rests.
+/// The window shows a row below that one, which `hover_row` moves to.
+fn rest_on_table(t: &mut UnobservedTester) -> (Vec<(Rect, String)>, usize, LogicalPoint) {
     let orders = visible_orders(t);
-    assert!(orders.len() >= 2, "the window shows rows of the table");
+    assert!(
+        orders.len() >= 3,
+        "the window shows rows of the table on both sides of its middle one"
+    );
     let middle = orders.len() / 2;
     let resting = across_row(orders[middle].0);
     move_mouse(t, resting);
     (orders, middle, resting)
-}
-
-/// The middle of the window's width on the row whose number shows in
-/// `number`: inside the row, whichever column the number's cell is.
-fn across_row(number: Rect) -> LogicalPoint {
-    LogicalPoint::new(f64::from(WINDOW_WIDTH) / 2.0, number.center().y)
 }
 
 /// Holds `scenario`'s window, its work counters with its heap counts and
@@ -353,13 +336,13 @@ fn scroll(
 ) {
     let mut t = settled(rows);
     let (orders, middle, resting) = rest_on_table(&mut t);
-    let number = orders[middle].1;
-    let before = order_top(&mut t, number);
+    let number = orders[middle].1.clone();
+    let before = order_top(&mut t, &number);
     let (report, _held) = hold(&mut t, scenario, |t| {
         t.perform(&Gesture::new().wheel(wheel(resting, dy)).build());
         t.settle();
     });
-    let moved = before - order_top(&mut t, number);
+    let moved = before - order_top(&mut t, &number);
     assert!(
         (moved - dy).abs() < 0.5,
         "the page scrolled by {dy}: it moved {moved}"
@@ -507,8 +490,8 @@ fn live_tick(scenario: &str, rows: u32) {
     let revenue_cents = {
         let shown = metrics_at(rows, 0, ticked);
         assert_eq!(before[1..], shown[1..], "the cards show {ticked} ticks");
-        let dollars = before[0].trim_start_matches('$').replace('.', "");
-        dollars.parse::<u64>().expect("revenue is in cents") - ticked * 1_337
+        let cents = before[0].trim_start_matches('$').replace('.', "");
+        cents.parse::<u64>().expect("revenue is in cents") - ticked * 1_337
     };
     let (report, _held) = hold(&mut t, scenario, |t| {
         t.pump_for(LIVE_TICK * u32::try_from(TICKS).expect("BUG: three ticks fit u32"));

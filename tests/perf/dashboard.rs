@@ -11,8 +11,10 @@
 )]
 pub(super) mod page;
 
+use flui::geometry::Rect;
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::RenderParagraph;
+use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 use self::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
@@ -29,14 +31,51 @@ pub(super) fn settled(rows: u32) -> UnobservedTester {
     t
 }
 
-/// Whether `paragraph` shows an order's number, which each row of the table
-/// shows once.
+/// The order number `paragraph` shows ("#10001"), when it shows one: each row
+/// of the table shows its number once.
+pub(super) fn order_number(paragraph: &RenderParagraph) -> Option<String> {
+    let text = InlineSpan::to_plain_text(paragraph.painter().text()?);
+    let digits = text.strip_prefix("#1")?;
+    digits
+        .bytes()
+        .all(|byte| byte.is_ascii_digit())
+        .then_some(text)
+}
+
+/// Whether `paragraph` shows an order's number.
 pub(super) fn shows_an_order_number(paragraph: &RenderParagraph) -> bool {
-    paragraph.painter().text().is_some_and(|text| {
-        let text = InlineSpan::to_plain_text(text);
-        text.strip_prefix("#1")
-            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
-    })
+    order_number(paragraph).is_some()
+}
+
+/// The order numbers laid out inside the window, top to bottom, each with its
+/// rect: the rows of the table a user sees.
+pub(super) fn visible_orders(t: &mut UnobservedTester) -> Vec<(Rect, String)> {
+    let window = Rect::from_ltwh(0.0, 0.0, f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT));
+    let mut shown = t
+        .frame()
+        .read_all::<RenderParagraph, Option<String>>(order_number)
+        .into_iter()
+        .filter_map(|(geometry, number)| Some((geometry.rect()?, number?)))
+        .filter(|(rect, _)| window.contains_rect(rect))
+        .collect::<Vec<(Rect, String)>>();
+    shown.sort_by(|a, b| a.0.top().total_cmp(&b.0.top()));
+    shown
+}
+
+/// A point inside the row whose number lies in `number`: at the window's
+/// horizontal centre, inside the row and off its number's text.
+pub(super) fn across_row(number: Rect) -> LogicalPoint {
+    LogicalPoint::new(f64::from(WINDOW_WIDTH) / 2.0, number.center().y)
+}
+
+/// The middle of the order rows the window shows: where a scenario rests the
+/// mouse over the table.
+pub(super) fn middle_of_the_table(t: &mut UnobservedTester) -> LogicalPoint {
+    let shown = visible_orders(t);
+    let (row, _) = shown
+        .get(shown.len() / 2)
+        .expect("the window shows some of the orders table");
+    across_row(*row)
 }
 
 /// How many paragraphs show an order's number: one per row the table built.
