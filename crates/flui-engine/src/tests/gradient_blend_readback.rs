@@ -31,8 +31,8 @@ use crate::{
 /// The destination every oracle blends into.
 ///
 /// Distinct in all three channels so a per-channel factor error cannot hide,
-/// and TRANSLUCENT because an opaque one cannot tell `SrcATop` from `SrcOver`:
-/// `SrcATop`'s source factor is `DstAlpha`, which is `1` against an opaque
+/// and TRANSLUCENT because an opaque one cannot tell `SrcAtop` from `SrcOver`:
+/// `SrcAtop`'s source factor is `DstAlpha`, which is `1` against an opaque
 /// destination, leaving it the same `(One, OneMinusSrcAlpha)` pair as
 /// `SrcOver`. Every mode's prediction is its own at this alpha —
 /// `a_linear_gradient_renders_every_porter_duff_mode` asserts exactly that
@@ -61,7 +61,7 @@ fn destination_paint() -> Paint {
 /// The colour every constant-colour gradient carries.
 ///
 /// Translucent on purpose: the modes whose destination factor is `SrcAlpha`
-/// (`DstIn`, `DstATop`) reduce to "leave the destination alone" at full
+/// (`DstIn`, `DstAtop`) reduce to "leave the destination alone" at full
 /// opacity, and would then pass against a broken blender.
 const SOURCE: Color = Color::rgba(0, 220, 40, 128);
 

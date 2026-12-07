@@ -145,7 +145,7 @@ fn one_chunk_scene() -> Scene {
             generation: SurfaceGeneration::ZERO,
         })
         .expect("the scene applies");
-    Scene::of_version(owner.current().clone())
+    Scene::from_version(owner.current().clone())
 }
 
 /// An offscreen slot reads the recording cache as a window does: a

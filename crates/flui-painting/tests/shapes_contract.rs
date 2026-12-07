@@ -265,7 +265,7 @@ fn malformed_input_is_refused() {
         ),
         (
             "rounding count",
-            RoundedPolygon::with_roundings(&triangle, &[none, none]),
+            RoundedPolygon::try_with_roundings(&triangle, &[none, none]),
             ShapeError::RoundingCountMismatch {
                 vertices: 3,
                 roundings: 2,
@@ -471,7 +471,7 @@ fn morph_matches_corners() {
             })
             .collect();
         let roundings = vec![round(0.05); 10];
-        let turned = RoundedPolygon::with_roundings(&vertices, &roundings).expect("valid");
+        let turned = RoundedPolygon::try_with_roundings(&vertices, &roundings).expect("valid");
         if angle == 0.0 { shape } else { turned }
     };
     let morph = Morph::new(&star(0.0), &star(TAU / 5.0));

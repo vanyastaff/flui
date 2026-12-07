@@ -27,7 +27,7 @@ GPU (wgpu)
   makes each window's surface with; the `RasterBackend` parameter lets a
   GPU-free test double stand in for the context. `flui-app`'s runners drive
   it; an application does not.
-- `HeadlessRenderer::new()` — rasterizes a scene to RGBA8 without a window.
+- `HeadlessRenderer::try_new()`, rasterizes a scene to RGBA8 without a window.
 
 What either draws is a `Scene`: draw calls recorded on a `flui_painting::Canvas`,
 its display list in a picture layer. There is no public painter below the

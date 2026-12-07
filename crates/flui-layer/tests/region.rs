@@ -2,7 +2,7 @@
 //! ninth merged into the cheapest pair, non-finite input escalated to `Full`.
 
 use flui_foundation::geometry::Rect;
-use flui_layer::{DamageRect, DamageRegion, FullReason, NonFinite, Region, ResyncReason};
+use flui_layer::{DamageRect, DamageRegion, FullReason, NonFiniteError, Region, ResyncReason};
 
 const SURFACE: (u32, u32) = (1000, 1000);
 
@@ -123,7 +123,7 @@ pub(crate) fn a_non_finite_rect_escalates_to_full() {
     for edge in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert_eq!(
             DamageRect::try_covering(Rect::from_ltrb(0.0, 0.0, edge, 10.0), SURFACE),
-            Err(NonFinite)
+            Err(NonFiniteError)
         );
     }
     assert_eq!(
@@ -168,7 +168,7 @@ pub(crate) fn an_enclosing_rect_takes_its_whole_pixels_without_a_margin() {
     );
     assert_eq!(
         enclosing(Rect::from_ltrb(0.0, 0.0, f64::NAN, 10.0)),
-        Err(NonFinite)
+        Err(NonFiniteError)
     );
     assert_eq!(
         enclosing(Rect::from_ltrb(1000.0, 0.0, 1010.0, 10.0)),

@@ -19,7 +19,7 @@
 //! hold a protocol-typed value can lift it into the erased enum cheaply
 //! (`ErasedConstraints::from(c)` for `c: BoxConstraints`), and pipeline-side
 //! recipients can downcast on the happy path. The `TryFrom` impls return
-//! the local [`ErasedConstraintsMismatch`] / [`ErasedGeometryMismatch`]
+//! the local [`ErasedConstraintsMismatchError`] / [`ErasedGeometryMismatchError`]
 //! error types — narrow value-level signals tied to a specific conversion
 //! call site. `RenderNode::layout_erased` (which dispatches the erased
 //! constraints to the protocol-typed entry) uses the broader
@@ -70,13 +70,13 @@ impl From<SliverConstraints> for ErasedConstraints {
 }
 
 impl TryFrom<ErasedConstraints> for BoxConstraints {
-    type Error = ErasedConstraintsMismatch;
+    type Error = ErasedConstraintsMismatchError;
 
     #[inline]
     fn try_from(value: ErasedConstraints) -> Result<Self, Self::Error> {
         match value {
             ErasedConstraints::Box(c) => Ok(c),
-            ErasedConstraints::Sliver(_) => Err(ErasedConstraintsMismatch {
+            ErasedConstraints::Sliver(_) => Err(ErasedConstraintsMismatchError {
                 expected: "Box",
                 got: "Sliver",
             }),
@@ -85,13 +85,13 @@ impl TryFrom<ErasedConstraints> for BoxConstraints {
 }
 
 impl TryFrom<ErasedConstraints> for SliverConstraints {
-    type Error = ErasedConstraintsMismatch;
+    type Error = ErasedConstraintsMismatchError;
 
     #[inline]
     fn try_from(value: ErasedConstraints) -> Result<Self, Self::Error> {
         match value {
             ErasedConstraints::Sliver(c) => Ok(c),
-            ErasedConstraints::Box(_) => Err(ErasedConstraintsMismatch {
+            ErasedConstraints::Box(_) => Err(ErasedConstraintsMismatchError {
                 expected: "Sliver",
                 got: "Box",
             }),
@@ -136,13 +136,13 @@ impl From<SliverGeometry> for ErasedGeometry {
 }
 
 impl TryFrom<ErasedGeometry> for Size {
-    type Error = ErasedGeometryMismatch;
+    type Error = ErasedGeometryMismatchError;
 
     #[inline]
     fn try_from(value: ErasedGeometry) -> Result<Self, Self::Error> {
         match value {
             ErasedGeometry::Box(g) => Ok(g),
-            ErasedGeometry::Sliver(_) => Err(ErasedGeometryMismatch {
+            ErasedGeometry::Sliver(_) => Err(ErasedGeometryMismatchError {
                 expected: "Box",
                 got: "Sliver",
             }),
@@ -151,13 +151,13 @@ impl TryFrom<ErasedGeometry> for Size {
 }
 
 impl TryFrom<ErasedGeometry> for SliverGeometry {
-    type Error = ErasedGeometryMismatch;
+    type Error = ErasedGeometryMismatchError;
 
     #[inline]
     fn try_from(value: ErasedGeometry) -> Result<Self, Self::Error> {
         match value {
             ErasedGeometry::Sliver(g) => Ok(g),
-            ErasedGeometry::Box(_) => Err(ErasedGeometryMismatch {
+            ErasedGeometry::Box(_) => Err(ErasedGeometryMismatchError {
                 expected: "Sliver",
                 got: "Box",
             }),
@@ -172,14 +172,14 @@ impl TryFrom<ErasedGeometry> for SliverGeometry {
 /// Returned by `TryFrom<ErasedConstraints>` when the enum variant does not
 /// match the requested protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ErasedConstraintsMismatch {
+pub struct ErasedConstraintsMismatchError {
     /// Protocol name the caller asked for.
     pub expected: &'static str,
     /// Protocol name actually carried by the erased value.
     pub got: &'static str,
 }
 
-impl core::fmt::Display for ErasedConstraintsMismatch {
+impl core::fmt::Display for ErasedConstraintsMismatchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
@@ -189,19 +189,19 @@ impl core::fmt::Display for ErasedConstraintsMismatch {
     }
 }
 
-impl std::error::Error for ErasedConstraintsMismatch {}
+impl std::error::Error for ErasedConstraintsMismatchError {}
 
 /// Returned by `TryFrom<ErasedGeometry>` when the enum variant does not
 /// match the requested protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ErasedGeometryMismatch {
+pub struct ErasedGeometryMismatchError {
     /// Protocol name the caller asked for.
     pub expected: &'static str,
     /// Protocol name actually carried by the erased value.
     pub got: &'static str,
 }
 
-impl core::fmt::Display for ErasedGeometryMismatch {
+impl core::fmt::Display for ErasedGeometryMismatchError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(
             f,
@@ -211,4 +211,4 @@ impl core::fmt::Display for ErasedGeometryMismatch {
     }
 }
 
-impl std::error::Error for ErasedGeometryMismatch {}
+impl std::error::Error for ErasedGeometryMismatchError {}

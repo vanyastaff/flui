@@ -51,7 +51,7 @@ pub(crate) trait LayerRender<R: CommandRenderer + LayerStateStack + ?Sized> {
 macro_rules! clip_layer_cleanup {
     () => {
         fn cleanup(&self, renderer: &mut R) {
-            if self.clips() {
+            if self.is_clipping() {
                 renderer.pop_clip();
             }
         }
@@ -144,7 +144,7 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for PictureLa
 
 impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for ClipRectLayer {
     fn render(&self, renderer: &mut R) {
-        if !self.clips() {
+        if !self.is_clipping() {
             return;
         }
         let rect = self.clip_rect();
@@ -156,7 +156,7 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for ClipRectL
 
 impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for ClipRRectLayer {
     fn render(&self, renderer: &mut R) {
-        if !self.clips() {
+        if !self.is_clipping() {
             return;
         }
         let rrect = self.clip_rrect();
@@ -168,7 +168,7 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for ClipRRect
 
 impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R> for ClipPathLayer {
     fn render(&self, renderer: &mut R) {
-        if !self.clips() {
+        if !self.is_clipping() {
             return;
         }
         let path = self.clip_path();
@@ -182,7 +182,7 @@ impl<R: CommandRenderer + LayerStateStack + ?Sized> LayerRender<R>
     for flui_layer::ClipSuperellipseLayer
 {
     fn render(&self, renderer: &mut R) {
-        if !self.clips() {
+        if !self.is_clipping() {
             return;
         }
         // The squircle goes to the shaper of squircles, not through a

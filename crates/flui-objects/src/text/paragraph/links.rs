@@ -279,7 +279,7 @@ impl SpanRuns {
     /// a nearest caret too, so the run answers only when one of its boxes
     /// holds the position.
     pub(super) fn run_at(&self, painter: &TextPainter, position: Offset) -> Option<&SpanRun> {
-        let caret = painter.get_position_for_offset(position);
+        let caret = painter.position_for_offset(position);
         let byte = match caret.affinity {
             TextAffinity::Downstream => caret.offset,
             TextAffinity::Upstream => caret.offset.checked_sub(1)?,
@@ -291,7 +291,7 @@ impl SpanRuns {
             return None;
         }
         painter
-            .get_boxes_for_selection(run.range.start, run.range.end)
+            .boxes_for_selection(run.range.start, run.range.end)
             .iter()
             .any(|text_box| text_box.rect.contains(position.to_point()))
             .then_some(run)
@@ -310,7 +310,7 @@ impl SpanRuns {
             while let Some(next) = runs.next_if(|next| next.link == Some(link)) {
                 end = next.range.end;
             }
-            boxes.extend(painter.get_boxes_for_selection(first.range.start, end));
+            boxes.extend(painter.boxes_for_selection(first.range.start, end));
         }
         boxes
     }
@@ -393,7 +393,7 @@ impl SpanRuns {
             }
             .key();
             let boxes = painter
-                .get_boxes_for_selection(range.start, range.end)
+                .boxes_for_selection(range.start, range.end)
                 .iter()
                 .map(|text_box| text_box.rect)
                 .collect::<Vec<Rect<f64>>>();

@@ -19,7 +19,7 @@ use flui::rendering::{
 use flui::view::BoxedView;
 use flui::widgets::{
     AnimatedSwitcher, CustomMultiChildLayout, CustomPaint, CustomSingleChildLayout, Flow,
-    MetaData, ScrollMetrics, ScrollPhysics, ScrollView, SingleChildScrollView,
+    Metadata, ScrollMetrics, ScrollPhysics, ScrollView, SingleChildScrollView,
     WidgetStateProperty, WidgetStates,
 };
 
@@ -151,7 +151,7 @@ fn owner_local_values_fit_every_flip_position() {
     assert_eq!(property.resolve(&WidgetStates::NONE), 1);
 
     // Hit-test metadata, through the widget that attaches it.
-    let _meta = MetaData::new(shared.clone());
+    let _meta = Metadata::new(shared.clone());
 
     // Painters and layout delegates, taken by value.
     let _paint = CustomPaint::new()

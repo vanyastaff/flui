@@ -378,9 +378,9 @@ impl PipelineOwner {
         self.scheduler.clear_semantics_queue();
         self.semantics_root_vacated = false;
 
-        // exit_phase clears debug_doing_semantics AND drains mid-semantics
+        // exit_phase clears is_assembling_semantics AND drains mid-semantics
         // marks so semantics marks made during this iteration's
-        // `debug_doing_semantics = true` window aren't stranded. Drained
+        // `is_assembling_semantics = true` window aren't stranded. Drained
         // entries land on dirty.needs_semantics for the NEXT run_semantics.
         let _ = self.scheduler.exit_phase(PhaseKind::Semantics);
 

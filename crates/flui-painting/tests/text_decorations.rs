@@ -111,7 +111,7 @@ fn close(a: f64, b: f64) -> bool {
 /// The horizontal extent of the bytes `start..end`, from the painter's own
 /// selection boxes.
 fn extent(painter: &TextPainter, start: usize, end: usize) -> (f64, f64) {
-    let boxes = painter.get_boxes_for_selection(start, end);
+    let boxes = painter.boxes_for_selection(start, end);
     let left = boxes
         .iter()
         .map(|b| b.rect.left())
@@ -195,7 +195,7 @@ pub(crate) fn a_line_through_is_drawn_over_the_glyphs() {
         panic!("overline, glyphs, line-through: {ops:?}");
     };
     // The line box adds half a leading above the font's ascent.
-    let line = &painter.get_line_metrics()[0];
+    let line = &painter.line_metrics()[0];
     let line_top = line.baseline - line.ascent;
     assert!(
         over.top() >= line_top - 1e-3 && over.top() < line_top + SIZE * 0.05,

@@ -64,7 +64,7 @@
 //! | `RenderIndexedSemantics` | `harness_indexed_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderMergeSemantics` | `harness_merge_semantics_*` | yes | — | — | yes | semantics |
 //! | `RenderExcludeSemantics` | `harness_exclude_semantics_*` | yes | — | — | yes | semantics |
-//! | `RenderMetaData` | `harness_metadata_*` | yes | — | — | yes | — |
+//! | `RenderMetadata` | `harness_metadata_*` | yes | - | - | yes | - |
 //! | `RenderFlex` | `harness_flex_*` | yes | — | — | yes | queries, baseline |
 //! | `RenderStack` | `harness_stack_*` | yes | yes | yes | yes | queries, shown clip |
 //! | `RenderIndexedStack` | `harness_indexed_stack_*` | yes | yes | yes | yes | baseline, shown clip |
@@ -308,7 +308,7 @@ const RENDER_OBJECT_TYPES: &[&str] = &[
     "RenderIndexedSemantics",
     "RenderMergeSemantics",
     "RenderExcludeSemantics",
-    "RenderMetaData",
+    "RenderMetadata",
     "RenderFlex",
     "RenderStack",
     "RenderIndexedStack",
@@ -2714,7 +2714,7 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
         .expect("root is a RenderEditable");
     let boxes = editable
         .painter()
-        .get_boxes_for_selection(composing_start, composing_end);
+        .boxes_for_selection(composing_start, composing_end);
     assert_eq!(
         boxes.len(),
         1,
@@ -6687,7 +6687,7 @@ fn harness_rejected_semantics_drafts_preserve_the_error_and_destroy_the_callback
             "overwritten receiver callbacks are destroyed too"
         );
         assert_eq!(semantics_content(&run), original);
-        assert!(!run.owner().debug_doing_semantics());
+        assert!(!run.owner().is_assembling_semantics());
         invalid.set(false);
         run.pump();
         assert_eq!(
@@ -6739,7 +6739,7 @@ fn harness_a_moved_region_painter_retires_its_draft_handlers_after_the_phase() {
         "the destroyed capture's panic reaches the caller"
     );
     assert!(
-        !run.owner().debug_doing_semantics(),
+        !run.owner().is_assembling_semantics(),
         "the phase closed before any capture was destroyed"
     );
     let drafts = semantics_content(&run)
@@ -7040,7 +7040,7 @@ fn harness_custom_paint_region_failure_keeps_all_anchors_and_retries() {
         original,
         "no anchor was partially committed"
     );
-    assert!(!run.owner().debug_doing_semantics());
+    assert!(!run.owner().is_assembling_semantics());
     lists[1].borrow_mut().pop();
     // No new invalidation: the refused pass still owes the accepted marks.
     run.pump();
@@ -8154,7 +8154,7 @@ fn harness_repaint_boundary_splits_layer_tree() {
 
 fn harness_metadata_with_payload() {
     let run = RenderTester::mount(
-        box_node(RenderMetaData::new().with_metadata(42u32))
+        box_node(RenderMetadata::new().with_metadata(42u32))
             .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
     )
     .with_constraints(loose(200.0))
@@ -8163,7 +8163,7 @@ fn harness_metadata_with_payload() {
     assert_eq!(run.box_geometry(run.root()), Size::new(40.0, 40.0));
     assert_descendant_properties(
         &run.render_snapshot(),
-        "RenderMetaData",
+        "RenderMetadata",
         &["has_metadata", "behavior"],
     );
 }
@@ -14010,10 +14010,10 @@ fn the_guard_skips_a_row_the_compiler_does_not_build() {
 
 #[test]
 fn the_guard_refuses_a_name_inside_a_longer_one() {
-    let root = "fn harness_a() {\n    RenderSliverFloatingHeaderBase::new();\n    my_RenderFloat();\n    RenderFloat2::new();\n}\n";
+    let root = "fn harness_a() {\n    RenderSliverFloatingHeaderRow::new();\n    my_RenderFloat();\n    RenderFloat2::new();\n}\n";
     assert_eq!(rows_naming(root, &[], "RenderSliverFloatingHeader"), 0);
     assert_eq!(rows_naming(root, &[], "RenderFloat"), 0);
-    assert_eq!(rows_naming(root, &[], "RenderSliverFloatingHeaderBase"), 1);
+    assert_eq!(rows_naming(root, &[], "RenderSliverFloatingHeaderRow"), 1);
 }
 
 #[test]
@@ -14261,9 +14261,9 @@ fn render_object_types_match_exports() {
         !matches!(
             *name,
             "RenderClip"
-                | "RenderPhysicalModelBase"
+                | "RenderPhysicalClip"
                 | "RenderSliverClip"
-                | "RenderSliverFloatingHeaderBase"
+                | "RenderSliverFloatingExtentHeader"
         )
     });
 

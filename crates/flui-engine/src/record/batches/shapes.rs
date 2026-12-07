@@ -252,7 +252,7 @@ impl DrawBatcher {
                     );
                 } else {
                     // Coverage-destructive modes or sub-threshold rects: tessellated path.
-                    // Coverage-destructive: Clear/Src/SrcIn/DstIn/SrcOut/DstATop/Modulate
+                    // Coverage-destructive: Clear/Src/SrcIn/DstIn/SrcOut/DstAtop/Modulate
                     // — routing through SSAA tile would zero dst pixels in the tile border.
                     Self::add_tessellated_with_key(
                         segment,
