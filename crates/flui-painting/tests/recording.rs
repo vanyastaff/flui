@@ -1536,6 +1536,19 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         !same(&superellipse(2.0), &superellipse(3.0)),
         "a superellipse constructed with another radius reads apart"
     );
+    // Paths drawn element by element are read by their curves.
+    let drawn = |control: f64| {
+        let mut path = Path::new();
+        path.move_to(Point::new(0.0, 0.0));
+        path.quadratic_bezier_to(Point::new(4.0, control), Point::new(8.0, 0.0));
+        path.close();
+        shape(path)
+    };
+    assert!(same(&drawn(8.0), &drawn(8.0)));
+    assert!(
+        !same(&drawn(8.0), &drawn(9.0)),
+        "paths drawn element by element with other curves read apart"
+    );
     let empty = flui_painting::testing::record(|_| {});
     assert!(same(&empty, &flui_painting::testing::record(|_| {})));
     assert!(!same(&empty, &fill(Color::RED)));

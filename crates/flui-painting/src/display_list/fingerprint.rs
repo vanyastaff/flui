@@ -10,9 +10,9 @@
 //!
 //! The same walk feeds [`DisplayList::draws_as`], which compares two lists
 //! value by value instead of hashing them: under [`Sink::COMPARES`] an image is
-//! read by the allocation of its pixels, and a path still in its constructed
-//! shape by that shape and its offset, so the comparison never hashes pixels
-//! or builds curves.
+//! read by the allocation of its pixels, a 3D mesh by the allocations of its
+//! geometry, and a path still in its constructed shape by that shape and its
+//! offset, so the comparison never hashes pixels or builds curves.
 
 use std::hash::{Hash, Hasher};
 use std::mem;
@@ -57,13 +57,12 @@ impl DisplayList {
     /// two meshes built from the same vertices, read apart.
     /// A path that is still the shape it was constructed as (a rectangle, an
     /// oval, a rounded rectangle) is compared by that shape and the offset it
-    /// was moved by, and builds no curves: an oval built in place and one built
-    /// elsewhere and moved there read as the same, though their curves may
-    /// differ in the last bits, while a rounded rectangle, which defers its
-    /// move, reads apart from one built at its new place. It reads apart from
-    /// the same curves drawn element by element. It costs the values of the
-    /// commands up to the first that differs, and allocates only when one
-    /// command's values outgrow `values`.
+    /// was moved by, and builds no curves. A shape moved after it was
+    /// constructed may read apart from the same shape constructed at its new
+    /// place, which costs a recording. It reads apart from the same curves
+    /// drawn element by element. It costs the values of the commands up to the
+    /// first that differs, and allocates only when one command's values
+    /// outgrow `values`.
     #[must_use]
     pub fn draws_as(&self, other: &Self, values: &mut CommandValues) -> bool {
         if self.commands.len() != other.commands.len() {
@@ -112,10 +111,10 @@ impl CommandValues {
 pub(crate) trait Sink: Hasher {
     /// Whether the values feed a comparison inside one frame, which must not
     /// cost an image's size or build a path's curves: an image is then fed as
-    /// the allocation that holds its pixels, and a path that is still the
-    /// shape it was constructed as is fed as that shape. A hash feeds the
-    /// pixels and the curves, so it reads the same in the next run of the
-    /// program.
+    /// the allocation that holds its pixels, a 3D mesh as the allocations
+    /// that hold its geometry, and a path still in its constructed shape as
+    /// that shape. A hash feeds the pixels, the mesh's content hash and the
+    /// curves, so it reads the same in the next run of the program.
     const COMPARES: bool;
 }
 

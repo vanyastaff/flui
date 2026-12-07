@@ -2215,8 +2215,7 @@ impl StatelessView for UnboundedRows {
 /// A change of one row in a window with no repaint boundary below its root
 /// records that row again and keeps every other chunk, the background its
 /// mark walked through included, so the frame damages the row and not the
-/// window (ADR-0304 §2). Before, every render object the mark walked
-/// through recorded its chunk again and the damage was their union.
+/// window (ADR-0304 §2).
 #[test]
 fn perf_a_change_in_a_window_without_boundaries_damages_only_its_row() {
     let shaded = SharedSignal::new(false);

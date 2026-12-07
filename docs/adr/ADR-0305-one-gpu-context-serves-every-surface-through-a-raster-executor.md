@@ -639,7 +639,8 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   than the turn tells the frame a slot's panic came with; a slot holds a panic in place of a
   refusal held before it, since the owner reports the one and only logs the other; a frame the
   owner held unsettled when it took a panic, one that replaced it, and one drawn after a panicked
-  one of the same drain have their base forgotten; the owner takes a slot's panic with its
+  one of the same drain have their base forgotten, as does a frame held when its window reported
+  its pixels discarded (`PlatformWindow::take_lost_contents`); the owner takes a slot's panic with its
   settlements under one lock (`RasterSender::drain_settlements_and_failure`) and forgets the base
   after a drain that took one,
   so the window's next frame draws in full. A surface whose
