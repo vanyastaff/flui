@@ -1,6 +1,7 @@
 //! [`Router`], [`RouterState`], and the state they share with a
 //! [`RouterHandle`].
 
+use flui_foundation::panic::catch;
 use std::any::type_name;
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -939,22 +940,14 @@ impl<R: Routable> RouterShared<R> {
         // Spawning wakes the frame hook, which may panic; the task is then
         // cancelled, and nothing stays queued, so the next announcement tries
         // again. While a panic already unwinds, the hook's is kept, not raised.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the frame hook woken by spawn runs contained; nothing stays queued"
-        )]
-        let spawned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            driver.spawn_local(Box::pin(async move { deliver(&shared) }))
-        }));
+        let spawned = catch(|| driver.spawn_local(Box::pin(async move { deliver(&shared) })));
         let token = match spawned {
             Ok(token) => token,
             Err(payload) => {
                 drop(delivery);
-                if std::thread::panicking() {
-                    flui_foundation::panic::discard_payload(payload);
-                    return;
-                }
-                std::panic::resume_unwind(payload);
+                // Raised, or discarded behind an unwind already in progress.
+                flui_foundation::panic::FirstPanic::from(payload).resume();
+                return;
             }
         };
         announcer.queued.set(true);
