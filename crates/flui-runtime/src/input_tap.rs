@@ -20,15 +20,14 @@
 //! [`InputRecord::End`] row; a recording that cannot get both out reports
 //! [`RecordingIncomplete`] instead of claiming to be whole.
 
-use std::any::Any;
+use flui_foundation::panic::{CaughtPanic, catch};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use flui_foundation::panic::payload_text;
 use flui_foundation::{IdExhausted, IdMint, InputSequenceId};
 use flui_interaction::events::PointerEvent;
 use flui_platform::PlatformInput;
@@ -291,11 +290,7 @@ impl TapState {
         self.delivering.set(false);
         if !self.queue.borrow().is_empty() {
             let wake = Arc::clone(&self.wake);
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a tap's wake runs contained and is reported"
-            )]
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| wake())) {
+            if let Err(payload) = catch(|| wake()) {
                 self.report(payload, TapFailureSite::Wake);
             }
         }
@@ -406,11 +401,7 @@ impl TapState {
         if !self.is_registered(registration.generation) {
             return None;
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a tap's record call runs contained so delivery continues"
-        )]
-        let delivered = catch_unwind(AssertUnwindSafe(|| registration.tap.record(record)));
+        let delivered = catch(|| registration.tap.record(record));
         let returned = delivered.is_ok();
         if let Err(payload) = delivered {
             self.report(payload, site);
@@ -422,19 +413,15 @@ impl TapState {
     /// hold, the tap's captures are destroyed, and a panic there is reported
     /// but never replaces the first failure or escapes.
     fn retire(&self, registration: Rc<Registration>) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a retired tap's drop runs contained and is reported"
-        )]
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(registration))) {
+        if let Err(payload) = catch(|| drop(registration)) {
             self.report(payload, TapFailureSite::Retire);
         }
     }
 
     /// Keep the first failure's record, committed before diagnostics run,
     /// then report it; the payload is discarded under containment.
-    fn report(&self, payload: Box<dyn Any + Send>, site: TapFailureSite) {
-        let message = payload_text(payload.as_ref()).map(str::to_owned);
+    fn report(&self, failure: CaughtPanic, site: TapFailureSite) {
+        let message = failure.text().map(str::to_owned);
         let first = {
             let mut first_failure = self.first_failure.borrow_mut();
             let first = first_failure.is_none();
@@ -446,24 +433,17 @@ impl TapState {
             }
             first
         };
-        flui_foundation::panic::discard_payload(payload);
+        drop(failure);
         let failure = message
             .as_deref()
             .unwrap_or("a panic without a text payload");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a tracing subscriber's panic must not replace the first tap failure"
-        )]
-        let traced = catch_unwind(AssertUnwindSafe(|| {
+        drop(catch(|| {
             if first {
                 tracing::error!(target: INPUT_TAP_TARGET, ?site, failure, "contained the first input tap failure");
             } else {
                 tracing::warn!(target: INPUT_TAP_TARGET, ?site, failure, "contained a later input tap failure");
             }
         }));
-        if let Err(payload) = traced {
-            flui_foundation::panic::discard_payload(payload);
-        }
     }
 
     /// Unregister `generation`; the last registration's going clears the

@@ -1,5 +1,6 @@
 //! What every conversation of one agent shares, and how a transport opens one.
 
+use flui_foundation::panic::catch;
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -181,17 +182,13 @@ impl Shared {
             Seat::Free
         };
         if let Some(gone) = gone {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a disconnect obligation runs contained so the service survives"
-            )]
-            let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(gone));
+            let ran = catch(gone);
             if let Err(payload) = ran {
-                let text = flui_foundation::panic::payload_text(payload.as_ref());
+                let text = payload.text();
                 super::trace(|| {
                     tracing::error!(panic = text, "the driver's disconnect obligation panicked");
                 });
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
             }
         }
     }

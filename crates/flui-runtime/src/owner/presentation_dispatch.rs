@@ -1,5 +1,6 @@
+use flui_foundation::panic::catch;
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+
 use std::rc::{Rc, Weak};
 
 use crate::ui_runtime::UiRuntime;
@@ -153,11 +154,7 @@ impl UiRuntime {
         // live window. What it did to the presentation is recorded instead, as
         // the move it was when the content went somewhere else.
         let mut recorded = Some(WindowObservation::from(observation));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a window observation applies contained so the host's order holds"
-        )]
-        let applied = catch_unwind(AssertUnwindSafe(|| match observation {
+        let applied = catch(|| match observation {
             OrderedObservation::Focus(focused) => self.update_window_focus(id, focused),
             OrderedObservation::Visibility(visible) => self.update_window_visibility(id, visible),
             OrderedObservation::Execution(execution) => {
@@ -176,12 +173,12 @@ impl UiRuntime {
                 recorded = None;
                 self.publish_window_state(id, || recorded = Some(WindowObservation::Moved));
             }
-        }));
+        });
         if recording && let Some(recorded) = recorded {
             self.record_applied(id, HostInput::Window(recorded), InputOutcome::Handled);
         }
         if let Err(payload) = applied {
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     }
 }

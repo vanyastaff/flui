@@ -9,6 +9,7 @@ use crate::renderer_binding::ViewHitTest;
 use flui_foundation::PresentationId;
 use flui_foundation::geometry::Size;
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::catch;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::pipeline::PipelineOwner;
 use flui_scheduler::__runtime::DriveFrame as _;
@@ -16,7 +17,7 @@ use flui_scheduler::{
     DemandKind, FramePhase, FramePhaseDurations, FrameSnapshot, FrameTimes, Instant, PresentOutcome,
 };
 use flui_view::__runtime::BindingRuntime as _;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 
 /// The span every piece of work done for one presentation nests under, so the capture layer in
 /// `flui-devtools` can tell the presentations of one runtime apart.
@@ -160,11 +161,7 @@ impl UiRuntime {
             // NOT re-established by unwinding is named honestly in
             // ADR-0048's consistency audit; nothing here claims full
             // transactionality of mid-segment mutations.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a segment's panic is contained so premises are re-established"
-            )]
-            let attempt = catch_unwind(AssertUnwindSafe(|| {
+            let attempt = catch(|| {
                 // A subscriber that panics here fails the segment, which is contained below.
                 let _segment = presentation_span(presentation.id()).entered();
                 let now = self.frame_time.get().unwrap_or(segment_start);
@@ -175,7 +172,7 @@ impl UiRuntime {
                     &self.text,
                     fresh,
                 )
-            }));
+            });
 
             // A removal during the segment's one repeat left the focus on a
             // node that is gone; nothing else may ask for the frame that
@@ -205,14 +202,10 @@ impl UiRuntime {
             // that may never come). A subscriber that panics replaces neither
             // the frame's outcome nor its error; what it left unreported goes
             // back to the pipeline for the next frame.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a diagnostics subscriber's panic must not replace the frame outcome"
-            )]
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
+            if let Err(payload) = catch(|| {
                 presentation.pipeline().report_semantics_diagnostics();
-            })) {
-                flui_foundation::panic::discard_payload(payload);
+            }) {
+                drop(payload);
                 // What it left unreported went back to the pipeline, which
                 // no pending-work check counts: schedule the frame that
                 // retries it.
@@ -282,11 +275,13 @@ impl UiRuntime {
                 Err(payload) => {
                     super::text_preparation::finish(presentation);
                     let failed_phase = presentation.segment_phase();
-                    let (message, internal_invariant) =
-                        self.frame_failure_detail.get().panic_text(&*payload);
+                    let (message, internal_invariant) = self
+                        .frame_failure_detail
+                        .get()
+                        .panic_text(payload.payload());
                     // The payload may contain several panicking destructors.
-                    // Retain it before any recovery operation or diagnostics.
-                    flui_foundation::panic::discard_payload(payload);
+                    // It is destroyed contained before any recovery or diagnostics.
+                    drop(payload);
                     // The report counts the failure into the streak the retry
                     // is paced by, and the retry is armed before the platform
                     // wake or the failure handler, code the runtime does not
@@ -1093,24 +1088,20 @@ impl UiRuntime {
             // The verdict is kept apart from the span's teardown: a subscriber that panics when
             // the `submit` span exits must not lose a verdict the sink already returned.
             let mut submitted = None;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a subscriber's panic at span exit must not lose the sink's verdict"
-            )]
-            let span_outcome = catch_unwind(AssertUnwindSafe(|| {
+            let span_outcome = catch(|| {
                 let _presentation = presentation_span(producer.id()).entered();
                 let _submit = tracing::debug_span!(target: "flui.frame", "submit").entered();
                 // The stamp the sink settles this frame by, taken only once the sink is
                 // reached: a frame a subscriber stopped first takes no epoch.
                 let epoch = self.next_frame_epoch();
                 submitted = Some((epoch, sink.submit(epoch, publication)));
-            }));
+            });
             let (epoch, render_verdict) = match (submitted, span_outcome) {
                 (Some(submitted), Ok(())) => submitted,
                 // The sink answered and only the subscriber failed: settle what the verdict owes,
                 // then resume that failure with the first panic of the frame.
                 (Some(submitted), Err(payload)) => {
-                    hover_panic.record(payload);
+                    hover_panic.absorb(FirstPanic::from(payload));
                     submitted
                 }
                 // The sink panicked, or the span failed before it was called. Either way the scene
@@ -1127,7 +1118,7 @@ impl UiRuntime {
                         flui_foundation::panic::discard_payload(later);
                     }
                     // A failure telling the OS about a drag came before the sink's.
-                    withdrawal.record(payload);
+                    withdrawal.absorb(FirstPanic::from(payload));
                     resume_unwind(
                         withdrawal
                             .into_payload()
