@@ -124,6 +124,7 @@ mod pointer_frame;
 mod pointer_sequences;
 mod scroll_contact;
 mod scroll_sequences;
+mod surface_withdrawal;
 mod touchpad_swipes;
 
 use crate::containment::keep_first;
@@ -484,15 +485,16 @@ impl GestureBinding {
         self.publish_dispatched(DispatchedInput::Contact { pointer, sequence });
     }
 
-    /// Mint the identity of a surface embedded in this binding's window.
+    /// Mint the identity of a surface embedded in this binding's window: the
+    /// mint under `UiRuntime::embed_surface`, which an embedder calls, since
+    /// it also binds the render subtree the surface shows. An identity minted
+    /// here alone shows no subtree, and the UI runtime refuses its input.
     ///
-    /// Input the embedder routes through
-    /// [`dispatch_pointer_on`](Self::dispatch_pointer_on) with this
-    /// surface keeps its own hover, move coalescing and wheel and pan-zoom
-    /// latches, apart from the window's. The hit tests it is given answer in
-    /// that surface's coordinates; an embedder of a UI runtime mints through
-    /// `UiRuntime::embed_surface`, which also binds the render subtree the
-    /// surface shows.
+    /// Input routed through [`dispatch_pointer_on`](Self::dispatch_pointer_on)
+    /// with this surface keeps its own hover, move coalescing and wheel and
+    /// pan-zoom latches, apart from the window's, and the hit tests it is given
+    /// answer in that surface's coordinates.
+    /// [`withdraw_surface`](Self::withdraw_surface) ends what it has open.
     ///
     /// # Errors
     ///

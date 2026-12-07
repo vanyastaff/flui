@@ -720,6 +720,15 @@ impl MouseTracker {
         });
     }
 
+    /// Every source on `surface` leaves it: each exits every region it
+    /// hovered there and is forgotten, as [`dispatch_source_left`](Self::dispatch_source_left)
+    /// forgets one. An embedded surface that stops showing the subtree its
+    /// sources hovered ends their hover this way; the refresh after a frame
+    /// then probes none of them, and their next motion enters afresh.
+    pub(crate) fn dispatch_surface_left(&self, surface: InputSurface) {
+        self.remove_sources(|(on, _)| *on == surface);
+    }
+
     fn remove_sources(&self, leaving: impl Fn(&TrackedSource) -> bool) {
         let (works, retired) = {
             let mut inner = self.inner.borrow_mut();

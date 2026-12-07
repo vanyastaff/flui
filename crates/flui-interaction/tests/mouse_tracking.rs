@@ -442,6 +442,101 @@ fn stationary_device_on_an_embedded_surface_follows_layout() {
     );
 }
 
+/// The window and an embedded surface each with a still device over a
+/// region, `W` on the window's mouse and `E` on the embedded surface's pen.
+fn hovering_window_and_surface(
+    binding: &flui_interaction::binding::GestureBinding,
+    lane: &InteractionLane,
+    log: &Log,
+) -> (
+    flui_interaction::ids::InputSurface,
+    MouseRegionTarget,
+    MouseRegionTarget,
+) {
+    use flui_interaction::ids::InputSurface;
+    let handle = lane.dispatch_handle();
+    let embedded = binding.embed_surface().expect("surface");
+    let (window_region, embedded_region) = lane.enter(|| {
+        (
+            logging_region(&handle, "W", log),
+            logging_region(&handle, "E", log),
+        )
+    });
+    let at = Offset::new(10.0, 10.0);
+    lane.enter(|| {
+        let _ = binding.dispatch_pointer_on(
+            InputSurface::Window,
+            &hover(MOUSE, PointerKind::Mouse, at, 1),
+            |_| path(&[(1, window_region)]),
+        );
+        let _ = binding.dispatch_pointer_on(
+            embedded,
+            &hover(PEN, PointerKind::Pen { tool: PenTool::Tip }, at, 2),
+            |_| path(&[(1, embedded_region)]),
+        );
+    });
+    assert_eq!(take(log), ["enter W 2", "enter E 3"]);
+    (embedded, window_region, embedded_region)
+}
+
+/// A withdrawn surface's sources exit what they hovered there and are
+/// forgotten: the refresh after a frame probes none of them, even where its
+/// tree has a region under their last position. The window's device stays.
+fn a_withdrawn_surface_exits_and_forgets_its_sources() {
+    use flui_interaction::{binding::GestureBinding, ids::InputSurface};
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let log = Log::default();
+    let (embedded, window_region, embedded_region) =
+        hovering_window_and_surface(&binding, &lane, &log);
+    let InputSurface::Embedded(id) = embedded else {
+        panic!("embed_surface mints an embedded surface")
+    };
+    let probes = RefCell::new(Vec::new());
+    lane.enter(|| {
+        binding.withdraw_surface(id);
+        binding.mouse_tracker().update_all_devices(|surface, _, _| {
+            probes.borrow_mut().push(surface);
+            match surface {
+                InputSurface::Window => path(&[(1, window_region)]),
+                InputSurface::Embedded(_) => path(&[(1, embedded_region)]),
+            }
+        });
+    });
+    assert_eq!(take(&log), ["exit E 3"], "only the surface's region exits");
+    assert_eq!(
+        probes.into_inner(),
+        [InputSurface::Window],
+        "the surface's source is forgotten"
+    );
+}
+
+/// An embedded surface's device swept by a window leave is not probed at its
+/// stale position by the next refresh, so a region a frame moves under that
+/// position is not entered.
+fn an_embedded_device_swept_by_a_window_leave_is_not_reprobed() {
+    use flui_interaction::binding::GestureBinding;
+    let lane = InteractionLane::try_new().expect("lane");
+    let binding = GestureBinding::new();
+    let log = Log::default();
+    let (_, window_region, embedded_region) = hovering_window_and_surface(&binding, &lane, &log);
+    let probes = Cell::new(0_usize);
+    lane.enter(|| {
+        binding.handle_pointer_left_window();
+        binding.mouse_tracker().update_all_devices(|surface, _, _| {
+            probes.set(probes.get() + 1);
+            match surface {
+                flui_interaction::ids::InputSurface::Window => path(&[(1, window_region)]),
+                flui_interaction::ids::InputSurface::Embedded(_) => path(&[(1, embedded_region)]),
+            }
+        });
+    });
+    let mut exits = take(&log);
+    exits.sort();
+    assert_eq!(exits, ["exit E 3", "exit W 2"], "the leave exits both");
+    assert_eq!(probes.get(), 0, "no swept device is probed");
+}
+
 /// A region whose exit counts and then panics with `message`.
 fn panicking_exit(
     handle: &InteractionDispatchHandle,
@@ -1947,6 +2042,14 @@ fn mouse_tracking_ordering_and_cursor_deferral() {
             (
                 "stationary device on an embedded surface follows layout",
                 stationary_device_on_an_embedded_surface_follows_layout,
+            ),
+            (
+                "a withdrawn surface exits and forgets its sources",
+                a_withdrawn_surface_exits_and_forgets_its_sources,
+            ),
+            (
+                "an embedded device swept by a window leave is not reprobed",
+                an_embedded_device_swept_by_a_window_leave_is_not_reprobed,
             ),
             (
                 "deferring cursor",
