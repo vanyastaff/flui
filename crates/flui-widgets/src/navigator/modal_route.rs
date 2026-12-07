@@ -139,9 +139,8 @@ pub(crate) type RouteBarrierBuilder =
     Rc<dyn Fn(&dyn BuildContext, &RouteAnimation, BoxedView) -> BoxedView>;
 
 /// The string of the [`WidgetsLocalizations`] that names a dismissible
-/// barrier's semantics node. An enum rather than the method's pointer: it
-/// packs beside the route's flags, and the perf scenarios' baselines hold
-/// the route's size.
+/// barrier's semantics node. One byte, so it packs beside the route's flags:
+/// the perf scenarios' baselines hold the route's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BarrierName {
     /// `modal_barrier_dismiss_label` ("Dismiss"), Flutter 3.50.1's

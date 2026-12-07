@@ -547,6 +547,12 @@ impl<T: 'static> PopupRoute<T> {
     pub(crate) fn transition_handle(&self) -> super::transition_route::TransitionHandle {
         self.modal.transition_handle()
     }
+
+    /// See [`PageRoute::modal_handle`].
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn modal_handle(&self) -> super::modal_route::ModalHandle {
+        self.modal.handle()
+    }
 }
 
 delegate_modal_route!(PopupRoute);
