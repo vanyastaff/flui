@@ -9,4 +9,4 @@
 
 ### Added
 
-- Add `WgpuPainter::render_to_texture` for validated, texture-aware rendering.
+- Add `FramePainter::render_to_texture` for validated, texture-aware rendering.

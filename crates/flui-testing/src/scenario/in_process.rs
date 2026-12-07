@@ -21,7 +21,9 @@ use super::target::Target;
 use super::target::sealed::Ends;
 use super::tester::Tester;
 use super::window::TestWindow;
-use crate::perf::{Cost, measure};
+use crate::FrameReport;
+use crate::host::WorkTotals;
+use crate::perf::{Measured, measure};
 
 impl Tester<Headless<Unobserved>> {
     /// Mount `view` in `window` with no agent attached (ADR-0400 §1): the state a cost scenario
@@ -51,10 +53,14 @@ impl<S> Tester<Headless<S>>
 where
     Headless<S>: Target,
 {
-    /// Run `steps` in a perf window and return what they cost ([`crate::perf::measure`],
-    /// ADR-0396 §1): what they asked of the heap on this thread, and the window a hold that
-    /// counts instructions runs again under callgrind. What their frames did, phase by phase, is
-    /// the [frame's report](crate::frame::Frame::report) after the last pump in them.
+    /// Run `steps` in a perf window and return what they cost and did ([`Measured`]). The
+    /// [cost](Measured::cost) is [`crate::perf::measure`]'s (ADR-0396 §1): what the steps asked
+    /// of the heap on this thread, and the window a hold that counts instructions runs again
+    /// under callgrind. The [report](Measured::report) is the difference of the window's running
+    /// totals read when it opens and when it closes, outside the counted window: every frame the
+    /// steps ran (a pump's, an action's, an `expect`'s, a settle's) and the work of input outside
+    /// any frame, its hit test among it. The [frame's report](crate::frame::Frame::report) stays
+    /// the work of the last move of the clock.
     ///
     /// None of the tester's own bookkeeping is counted: its journal of the steps and its reports
     /// of their frames are kept in storage made with the tester, so they ask nothing inside the
@@ -65,19 +71,40 @@ where
     ///
     /// The counterpart in Flutter 3.50.1 is `traceAction`, whose timeline a benchmark reads in
     /// time; FLUI counts, so a baseline is held exactly.
-    pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Cost {
+    pub fn measure(&mut self, steps: impl FnOnce(&mut Self)) -> Measured {
         // With every step's capture on, the steps write none inside the window, and its last
         // step, when it returned and no step began after it, writes its capture once the window
         // closes (ADR-0406 §2): after the steps return, and before their panic resumes, since a
         // failed assertion on what the step returned is when its capture is read.
         let window = self.capture_window();
+        let opened = self.work_totals();
         let mut steps_panic = FirstPanic::new();
         let cost = steps_panic.contain(|| measure(|| steps(self)).1);
+        // Steps that panicked report nothing: their panic resumes below. A window whose host
+        // had no window at either end reports `None`, never zero work.
+        let report = match (&cost, opened, self.work_totals()) {
+            (Some(_), Some(opened), Some(closed)) => {
+                let mut report = FrameReport::default();
+                closed.report_since_into(&opened, &mut report);
+                Some(report)
+            }
+            _ => None,
+        };
         if let Some(step) = window.and_then(OpenWindow::close) {
             self.write_returned(step);
         }
         steps_panic.resume();
-        cost.expect("BUG: steps that return leave the window's cost")
+        Measured::new(
+            cost.expect("BUG: steps that return leave the window's cost"),
+            report,
+        )
+    }
+
+    /// The running totals of the tester's window, while its host has one.
+    fn work_totals(&self) -> Option<WorkTotals> {
+        self.connection()
+            .host()
+            .and_then(crate::host::HeadlessHost::work_totals)
     }
 
     /// Replace the view the test mounted with `view` and present the next frame: at once, or

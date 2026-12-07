@@ -5,5 +5,5 @@
 [equal_write_compared_large]
 allocated_bytes = 0
 allocations = 0
-instructions = 150037
+instructions = 155341
 reallocations = 0

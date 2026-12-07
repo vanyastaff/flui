@@ -1117,7 +1117,7 @@ oblique the rasterizer applies (`paragraph_extent_covers_every_rasterized_glyph`
 rule is pinned against cosmic-text's rows by
 `parley_metrics_round_to_todays_baseline` and read back by
 `a_2x_baseline_row`; the readback rows are `parley_runs_read_back`
-(`flui-engine`, `paragraph_readback_tests.rs`).
+(`flui-engine`, `src/tests/paragraph_readback.rs`).
 
 ### 19. A ligature is one glyph and one caret stop per scalar
 

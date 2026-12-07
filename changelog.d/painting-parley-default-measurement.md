@@ -6,7 +6,7 @@
 - CR LF breaks a line once, as `\n` does: `"A\r\nB"` is two lines and a trailing CR LF adds one empty line. A lone `\r` still breaks.
 - Bold on a face with no bold weight is synthesised at raster time; with `bundled-fonts`, bold text in the default family, in "Roboto" or in a generic paints emboldened instead of as Regular.
 - The ellipsis is shaped into the last kept line and measured: text is dropped until the line with the ellipsis fits the width, so a truncated paragraph no longer paints past its measured width, and `dry_size`/`intrinsic_height` measure the ellipsized paragraph.
-- `DrawOp::Paragraph` carries `paragraph: Arc<ShapedParagraph>` (runs with their faces, a type that names no shaper) instead of `layout: Arc<TextLayout>`; `Canvas::draw_paragraph` and `WgpuPainter::draw_paragraph` take `Arc<ShapedParagraph>`. Migration: shape through `TextContext::shape(..).to_shaped(color)` or a `TextPainter`.
+- `DrawOp::Paragraph` carries `paragraph: Arc<ShapedParagraph>` (runs with their faces, a type that names no shaper) instead of `layout: Arc<TextLayout>`; `Canvas::draw_paragraph` and `FramePainter::draw_paragraph` take `Arc<ShapedParagraph>`. Migration: shape through `TextContext::shape(..).to_shaped(color)` or a `TextPainter`.
 - The glyph raster types moved to `flui_painting::glyphs`, and `ParleyGlyphKey` is now `GlyphKey`, its old name's cosmic-text key being gone. `ParagraphSpec` has an `ellipsis` field. Migration: `parley_text::{FaceKey, FontRegistry, SwashRasterizer, …}` become `glyphs::{…}`; add `ellipsis: None` to a `ParagraphSpec` literal.
 - The engine's glyph atlas rasterizes through swash over the faces each paragraph carries and takes no process-wide font lock.
 - The `flui-painting` features `parley` and `parley-layout` are removed. Migration: delete them from `features = [...]`; the Parley path is always compiled.
@@ -26,5 +26,5 @@
 ### Removed
 
 - `flui_painting::testing::measure_with_parley`: every painter measures on Parley.
-- `WgpuPainter::draw_text`. Migration: shape the text with a `TextContext` (or a `TextPainter`) and call `draw_paragraph`.
+- `FramePainter::draw_text`. Migration: shape the text with a `TextContext` (or a `TextPainter`) and call `draw_paragraph`.
 - `TextLayout::placed_glyphs`, `TextLayout::describe_runs`, `SharedFontSystem::rasterize` and `SharedFontSystem`'s `GlyphRasterizer` impl, and the cosmic-text `GlyphKey`: glyphs cross the display list as `ShapedParagraph` runs.

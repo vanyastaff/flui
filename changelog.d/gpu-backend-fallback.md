@@ -2,7 +2,7 @@
 
 - The renderer falls back when the preferred GPU backend gives no device (ADR-0244 §1): Vulkan to GLES 3.0 on Linux and Android, WebGPU to WebGL2 on the web where the application names `webgl2` (ADR-0404), hardware Direct3D 12 to WARP on Windows. Each backend is tried in an instance of its own, and `WGPU_BACKEND` narrows the order.
 - `flui::GpuBackend` and `GpuCapabilities::backend`: which backend the renderer chose, logged once at start.
-- `UnsupportedSystem::NoSupportedGpu` and `EngineError::NoSupportedGpu`, carrying a `BackendFailure` (backend and reason) for each backend tried, when none answers.
+- `UnsupportedSystem::NoSupportedGpu` and `flui_engine::Error::NoSupportedGpu`, carrying a `BackendFailure` (backend and reason) for each backend tried, when none answers.
 
 ### Changed
 

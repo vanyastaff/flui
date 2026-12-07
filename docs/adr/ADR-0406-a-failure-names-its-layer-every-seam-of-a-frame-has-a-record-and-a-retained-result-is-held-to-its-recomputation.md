@@ -112,7 +112,7 @@ impl Seam {
 | `Paint` | each repaint boundary's commands, in the boundary's own coordinates | the render objects' paint | the content the pipeline keeps for its frame node and for each boundary it published, `flui_rendering::testing::seam::paint` | `Configuration`, `Layout` |
 | `Semantics` | each semantics node's depth, what its configuration says (role, names, states, actions) and its transform and rect, which hold no id | the semantics phase | the semantics tree the pipeline assembled, `flui_rendering::testing::seam::semantics` | `Configuration`, `Layout` |
 | `Scene` | the presented scene: its layers by depth and its commands placed in the window | `flui-layer`, driven by the presentation in `flui-runtime` | the scene the window's sink was presented: the snapshot of its layers and its `DrawList` | `Paint`, `Layout` |
-| `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`WgpuPainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
+| `Raster` | the Command IR of the scene drawn whole: each draw item in painter order with its depth, a segment's runs by kind and number of instances, an offscreen group by its operator | `flui-engine`'s recording (`FramePainter`, `DrawBatcher`) | `Rasterize::record` (§5) | `Scene` |
 | `Pixels` | the image the window's renderer keeps: what a window would show | `flui-engine`'s frame protocol: what it kept, its replay, its shaders and the named adapter | `Present::kept` (§5) | `Raster` |
 
 A record states what a frame is, never how it was reached: it holds no address, no id a process
@@ -441,7 +441,7 @@ of `flui-engine`'s own (ADR-0396 §5), whose scenarios draw scenes with no rende
 them: what moves there is the engine's by construction.
 
 A defect found by any row is pinned in `flui-engine` (§6). Three of its oracles stand: the CPU
-model of the blender (`blend_oracle.rs`), the analytic coverage reference (`aa_oracle_tests.rs`),
+model of the blender (`blend_oracle.rs`), the analytic coverage reference (`crates/flui-engine/src/tests/aa_oracle.rs`),
 and a caching capture against a cold one, by pixels and by the IR's bytes
 (`a_repainted_boundary_replays_the_chunks_that_did_not_change`,
 `a_cached_chunk_replays_the_command_stream_it_recorded`). A fourth is added: a golden corpus of

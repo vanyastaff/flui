@@ -947,7 +947,7 @@ same replay executor and DeviceDomain; effect nesting is admitted before replay.
 ### 12. A zero-sized resize mints nothing
 
 A `SlotChange::Size` with a side of zero or less answers
-`SendReceipt::Unconfigured` instead of a fresh `SurfaceGeneration` that every
+`SendOutcome::Unconfigured` instead of a fresh `SurfaceGeneration` that every
 subsequent frame would be rejected against; the caller (`flui-app`'s raster
 lane) keeps its last generation. A window
 minimised to zero is a pause, not a new surface epoch.
@@ -959,7 +959,7 @@ The swapchain frame's content step (`FrameSteps::content`) returns
 end-of-frame maintenance still runs before the error propagates, so the next
 frame starts from balanced stacks rather than the failed frame's leftovers.
 The raster executor does the same for a slot's frame: a panic inside the
-backend is contained, settles the frame as `RasterVerdict::Retry` and leaves
+backend is contained, settles the frame as `FrameStatus::Retry` and leaves
 the slot owing a full repaint.
 
 ### 14. `GpuServices` and `RasterOptions`: deleted, not carried
@@ -1057,7 +1057,7 @@ hashes `R::Key` and owns `R`, taking it by `&mut` on a miss and on a grow. The
 painter's is a `TextAtlas`, `GlyphAtlas<FontRasterizer>`: the rasterizer owns
 the registry of every face a paragraph drawn through it named, so a key stays
 valid while the atlas lives, and rasterization takes no lock and shares no
-font state with any UI runtime. A window slot's lent render (`WindowSlot::render_lent`) selects a plugin
+font state with any UI runtime. A window slot's lent render (`RasterExecutor::render_immediate`) selects a plugin
 font source; the first scene from a hook and every successful image reload
 request a reset. Switching ordinary ↔ plugin sources also replaces the complete
 `TextAtlas` between frames, including its registry and bitmap entries. Blob ids
@@ -1225,7 +1225,7 @@ recreation invalidate the retained content; `release_surface` and device recover
 drop the targets. Submitted uses keep their resource charges until completion.
 No named Flutter test is replaced by this wgpu-specific ownership decision:
 swapchain buffer-age assertions do not apply to this API. FLUI's
-`damage_readback_tests::an_invalid_target_promotes_to_full`, including its
+`tests::damage_readback::an_invalid_target_promotes_to_full`, including its
 `bounded_reused_targets_preserve_pixels` row, pins failed-candidate preservation,
 two-slot reuse and resize recovery.
 
@@ -1240,7 +1240,7 @@ partial clear paint one constant, `frame::protocol::BACKGROUND`.
 
 Every window, the web's canvas included, draws through a slot of the raster
 executor (`RasterBackend`), whose frames apply the damage the retained scene
-publishes. `WindowSlot::render_lent` is the entry point for a frame no
+publishes. `RasterExecutor::render_immediate` is the entry point for a frame no
 producer accounted for (a hot-reload plugin's scene): it renders in full,
 invalidates the target and makes the next frame full, because the owner plans
 damage against the version the raster side acknowledged (`RasterBase`), which
@@ -1258,7 +1258,7 @@ direct 343 µs / 1.07 ms / 3.39 ms at 4 / 16 / 64 layers against partial plus
 blit 340 µs / 262 µs / 301 µs; the blit alone 144 µs. The blit's bandwidth on
 tile-based mobile GPUs is not measured. Those figures exclude candidate allocation
 and copy; see the [measurement record](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/engine-foundation-measurements.ru.md)
-for the current comparison and its limits. Locked by `damage_readback_tests.rs`
+for the current comparison and its limits. Locked by `src/tests/damage_readback.rs`
 (through the crate-private `RetainedCapture`, which runs the renderer's own
 `FrameProtocol` and `record_frame_content`; only the clear, the content
 submission and the blit are its own), `damage::tests::plan_frame_table` and
@@ -1333,12 +1333,12 @@ Edge cases:
   `SrcIn`) would multiply the child by the backdrop and erase the backdrop
   around it. The requested operator runs inside the isolated child group.
 
-Locked by `layer_blend_tests::gpu_tests::a_layer_composites_its_whole_region_with_its_mode`
+Locked by `tests::layer_blend::gpu_tests::a_layer_composites_its_whole_region_with_its_mode`
 (mapped, scaled and rotated bounds, an empty `Clear` layer, rect and rounded
 clips, a translucent translated layer, rotated translucent, opaque and
 `Multiply` layers whose content overruns their bounds, an opaque `DstOver`
 layer),
-`damage_readback_tests::an_effect_layer_composites_its_whole_region_with_its_mode`
+`tests::damage_readback::an_effect_layer_composites_its_whole_region_with_its_mode`
 (opacity layers, a clipped `Modulate` shader mask that keeps the backdrop
 around its child, and a clipped mask inside an opacity layer), and the damage
 rows `a_removed_translated_src_save_layer_leaves_nothing_behind` (a rotated
@@ -1539,7 +1539,7 @@ Screenshots complement the numerical readbacks; they do not replace them.
 
 ### 22. The raster seam's outcome enums are closed
 
-`PresentOutcome`, `SendReceipt` and `RasterVerdict` carry no enum-level
+`PresentOutcome`, `SendOutcome` and `FrameStatus` carry no enum-level
 `#[non_exhaustive]`, for ADR-0068 §2's reason: the raster host in `flui-app`
 turns each into a frame verdict or a stamp, and a variant added later must stop
 compiling at that match instead of falling into a default that drops owed work.

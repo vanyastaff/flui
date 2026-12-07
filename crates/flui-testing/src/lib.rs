@@ -123,7 +123,7 @@ pub mod window_handler;
 
 mod frame_report;
 pub(crate) use frame_report::ReportSection;
-pub use frame_report::{FrameReport, SceneReport};
+pub use frame_report::{FrameReport, ProbeReport, SceneReport};
 
 /// Takes the author errors the last frame's publication found: a semantics
 /// attribute its node's role does not support, left unpublished, or (in debug
