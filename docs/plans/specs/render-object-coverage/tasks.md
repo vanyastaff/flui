@@ -2729,7 +2729,7 @@ floating persistent headers); the unit test
 `exhausted_snap_epochs_never_reissue_a_command` moved to `snap_trigger.rs`.
 
 Checks, plain cargo with `--locked` and `CARGO_PROFILE_DEV_DEBUG=0`, one at a time, after
-`origin/main` at `0d92b797` was merged: `cargo fmt --all`; `cargo clippy --locked --all-targets
+`origin/main` at `9ee2042b` was merged: `cargo fmt --all`; `cargo clippy --locked --all-targets
 -- -D warnings` for `-p flui-objects`, `-p flui-widgets` and `-p flui-gallery`, and `cargo
 clippy --locked -p flui --no-default-features --test facade_it -- -D warnings`, all clean;
 `cargo test --locked --no-fail-fast -p flui-objects`: lib 16, `render_object_harness` 63 (1
