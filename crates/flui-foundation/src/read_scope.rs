@@ -38,7 +38,7 @@ use std::fmt;
 use std::marker::PhantomData;
 
 use crate::ElementId;
-use crate::panic::FirstPanic;
+use crate::panic::{CaughtPanic, FirstPanic, catch};
 
 // ============================================================================
 // Slot and errors
@@ -331,18 +331,15 @@ fn read_typed<T: 'static, R>(
     // unwinds. It is destroyed here on every path, its destructor's panic held
     // only when no reader or graph panic is (ADR-0281).
     failure.retire(f);
-    let outcome = match (read, graph_result) {
-        (Some(Ok(Some(value))), Some(Ok(()))) => {
-            if failure.is_held() {
-                crate::panic::drop_contained(value);
-                Err(failure)
-            } else {
-                Ok(value)
-            }
+    let outcome = match (read, graph_result, failure.into_caught()) {
+        (Some(Ok(Some(value))), Some(Ok(())), None) => Ok(value),
+        (Some(Ok(Some(value))), Some(Ok(())), Some(disposal)) => {
+            crate::panic::drop_contained(value);
+            Err(disposal)
         }
         // The reader panicked: its panic is the one held.
-        (Some(Ok(None)), _) => Err(failure),
-        (read, graph_result) => {
+        (Some(Ok(None)), _, Some(reader)) => Err(reader),
+        (read, graph_result, held) => {
             let read_error = match read {
                 Some(Ok(Some(value))) => {
                     crate::panic::drop_contained(value);
@@ -351,8 +348,8 @@ fn read_typed<T: 'static, R>(
                 Some(Err(read_error)) => Some(read_error),
                 Some(Ok(None)) | None => None,
             };
-            if failure.is_held() {
-                raise(failure);
+            if let Some(caught) = held {
+                caught.raise();
             }
             return Err(match graph_result {
                 Some(Err(graph_error)) => graph_error,
@@ -417,36 +414,28 @@ fn invoke_reader<T: 'static, R>(
 /// or raise the first panic: the read's, or else the subscription's, after
 /// the value is destroyed contained.
 fn finish_subscription<R>(
-    outcome: Result<R, FirstPanic>,
+    outcome: Result<R, CaughtPanic>,
     sink: Option<&dyn ReaderSink>,
     slot: SignalSlot,
 ) -> Result<R, SignalError> {
-    let (value, mut failure) = match outcome {
-        Ok(value) => (Some(value), FirstPanic::new()),
-        Err(failure) => (None, failure),
-    };
-    if let Some(sink) = sink {
-        failure.contain(|| sink.subscribe(slot));
-    }
-    match value {
-        Some(value) if !failure.is_held() => Ok(value),
-        value => {
-            if let Some(value) = value {
+    match outcome {
+        Ok(value) => match sink.map(|sink| catch(|| sink.subscribe(slot))) {
+            None | Some(Ok(())) => Ok(value),
+            Some(Err(subscription)) => {
                 // `R` is arbitrary user-owned state: destroyed before the
                 // subscription's panic resumes, without replacing it.
                 crate::panic::drop_contained(value);
+                subscription.raise()
             }
-            raise(failure)
+        },
+        Err(read) => {
+            // A subscription panic behind the read's is discarded.
+            if let Some(sink) = sink {
+                drop(catch(|| sink.subscribe(slot)));
+            }
+            read.raise()
         }
     }
-}
-
-/// Resume the panic `failure` holds.
-fn raise(failure: FirstPanic) -> ! {
-    let payload = failure
-        .into_payload()
-        .expect("BUG: a read raises only a held panic");
-    std::panic::resume_unwind(payload)
 }
 
 impl<T: 'static> Signal<T> {
