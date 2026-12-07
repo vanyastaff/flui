@@ -248,7 +248,7 @@ pub(super) fn publish_provided<V, A>(
     V: Clone + 'static,
     A: ElementArity,
 {
-    super::behavior_commons::begin_reactive_build(core, owner);
+    super::build_cycle::begin_reactive_build(core, owner);
     let mut caught = FirstPanic::new();
     caught.contain(|| publication.publish(owner, provide));
     if caught.is_held() {
@@ -537,10 +537,10 @@ where
     /// Whether this element hosts lazy (sparse) sliver children whose
     /// insert slot is their logical data-source index.
     ///
-    /// Only the lazy-sliver adaptor behaviors answer `true`. The slab reads
+    /// Only the lazy-sliver adapter behaviors answer `true`. The slab reads
     /// it through [`ElementBase::child_sliver_slot`] to seed the inherited
     /// slot that [`RenderBehavior::on_mount`] stamps into the child's
-    /// `SliverMultiBoxAdaptorParentData` — the moment the child adopts itself.
+    /// `SliverMultiBoxAdapterParentData` — the moment the child adopts itself.
     ///
     /// [`ElementBase::child_sliver_slot`]: crate::view::ElementBase::child_sliver_slot
     fn hosts_sparse_children(&self) -> bool {
@@ -797,7 +797,7 @@ where
         core: &mut ElementCore<V, A>,
         owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        if !super::behavior_commons::should_build_with_trace(core, "StatelessBehavior") {
+        if !super::build_cycle::should_build_with_trace(core, "StatelessBehavior") {
             return crate::view::ChildViews::none();
         }
         // Live tree-backed context inside a `build_scope` drain. Held
@@ -820,7 +820,7 @@ where
         // `ErrorView`. The catch covers ONLY the build expression — the
         // `view` borrow is moved into the closure so nothing of `core`
         // is mutated under the catch.
-        let child_view = super::behavior_commons::build_or_recover_begun(
+        let child_view = super::build_cycle::build_or_recover_begun(
             core,
             owner,
             "StatelessElement",
@@ -836,7 +836,7 @@ where
                 BoxedView::new(IntoView::into_view(opaque))
             },
         );
-        super::behavior_commons::single_child_views(core, child_view, "StatelessBehavior")
+        super::build_cycle::single_child_views(core, child_view, "StatelessBehavior")
     }
 }
 
@@ -877,7 +877,7 @@ where
         core: &mut ElementCore<V, A>,
         _owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        super::behavior_commons::proxy_style_views(core, "ProxyBehavior", V::child)
+        super::build_cycle::proxy_style_views(core, "ProxyBehavior", V::child)
     }
 }
 
@@ -910,7 +910,7 @@ where
         core: &mut ElementCore<V, A>,
         _owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
-        super::behavior_commons::proxy_style_views(core, "ParentDataBehavior", V::child)
+        super::build_cycle::proxy_style_views(core, "ParentDataBehavior", V::child)
     }
 
     fn parent_data_config(
@@ -1085,7 +1085,7 @@ where
             self.state = Some(state);
         }
 
-        if !super::behavior_commons::should_build_with_trace(core, "StatefulBehavior") {
+        if !super::build_cycle::should_build_with_trace(core, "StatefulBehavior") {
             return crate::view::ChildViews::none();
         }
         if self.apply_pending {
@@ -1117,20 +1117,16 @@ where
         // `ErrorView`. The catch covers ONLY the build expression — the
         // `view` borrow is moved into the closure (cloned) and `state` is
         // captured by reference, independent of `core`.
-        let child_view = super::behavior_commons::build_or_recover_begun(
-            core,
-            owner,
-            "StatefulElement",
-            move || {
+        let child_view =
+            super::build_cycle::build_or_recover_begun(core, owner, "StatefulElement", move || {
                 // See `StatelessBehavior::build_into_views` for the
                 // RPITIT-capture rationale — consume the opaque
                 // `impl IntoView` inside the closure body to erase an owned
                 // `BoxedView` for the `catch_unwind` return.
                 let opaque = state.build(&view, ctx);
                 BoxedView::new(IntoView::into_view(opaque))
-            },
-        );
-        super::behavior_commons::single_child_views(core, child_view, "StatefulBehavior")
+            });
+        super::build_cycle::single_child_views(core, child_view, "StatefulBehavior")
     }
 
     /// Run `ViewState::dispose` under a containment catch so a user panic
@@ -1631,7 +1627,7 @@ where
         _owner: &mut crate::ElementOwner<'_>,
     ) -> crate::view::ChildViews {
         // Like ProxyView, InheritedView just returns the child directly.
-        super::behavior_commons::proxy_style_views(core, "InheritedBehavior", V::child)
+        super::build_cycle::proxy_style_views(core, "InheritedBehavior", V::child)
     }
 
     fn on_view_updated(

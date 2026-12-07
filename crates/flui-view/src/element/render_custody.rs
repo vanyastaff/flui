@@ -124,7 +124,7 @@ fn adopt<P>(
         // logical index the moment it attaches; the sliver rebuilds its
         // `logical -> dense slot` map from this parent data on every layout.
         if let Some(sliver_slot) = sliver_slot {
-            super::behavior_commons::stamp_sliver_slot(pipeline_owner, render_id, sliver_slot);
+            super::build_cycle::stamp_sliver_slot(pipeline_owner, render_id, sliver_slot);
         }
     });
     tracing::debug!(render_id = ?*slot, "render element created its render object");
@@ -319,6 +319,6 @@ fn finish_unmount(
     }
     // Recorded, the payload is destroyed under containment.
     drop(caught);
-    super::behavior_commons::remove_render_object_from_tree(core, *slot, behavior_name);
+    super::build_cycle::remove_render_object_from_tree(core, *slot, behavior_name);
     *slot = None;
 }

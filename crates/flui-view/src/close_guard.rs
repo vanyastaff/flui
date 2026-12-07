@@ -348,7 +348,7 @@ impl fmt::Debug for PendingClose {
 /// withdrawn or already resolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the recorded close was already carried out, withdrawn or resolved")]
-pub struct StaleClose;
+pub struct StaleCloseError;
 
 impl PendingClose {
     /// Why the close was requested.
@@ -369,8 +369,8 @@ impl PendingClose {
     ///
     /// # Errors
     ///
-    /// [`StaleClose`] when this recording is gone; nothing is closed.
-    pub fn discard_and_close(self) -> Result<(), StaleClose> {
+    /// [`StaleCloseError`] when this recording is gone; nothing is closed.
+    pub fn discard_and_close(self) -> Result<(), StaleCloseError> {
         self.resolve(|state, _| {
             state.make_due(self.reason);
             LifecycleEvent::CloseDue
@@ -383,8 +383,8 @@ impl PendingClose {
     ///
     /// # Errors
     ///
-    /// [`StaleClose`] when this recording is gone.
-    pub fn stay_open(self) -> Result<(), StaleClose> {
+    /// [`StaleCloseError`] when this recording is gone.
+    pub fn stay_open(self) -> Result<(), StaleCloseError> {
         self.resolve(|state, index| {
             state.records.remove(index);
             if !state.declined.contains(&self.reason) {
@@ -401,8 +401,8 @@ impl PendingClose {
     fn resolve(
         &self,
         resolve: impl FnOnce(&mut GuardState, usize) -> LifecycleEvent,
-    ) -> Result<(), StaleClose> {
-        let mut outcome = Err(StaleClose);
+    ) -> Result<(), StaleCloseError> {
+        let mut outcome = Err(StaleCloseError);
         transition(&self.state, |state| {
             let index = state.position(self.reason, self.epoch)?;
             outcome = Ok(());

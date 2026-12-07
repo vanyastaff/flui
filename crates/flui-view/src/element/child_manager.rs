@@ -4,7 +4,7 @@
 //!
 //! [`ChildManager`] is the single authority that bridges a [`RenderSliverList`]
 //! (the render half of a lazy list) with its element-tree child source (the
-//! adaptor half — `SliverAdaptorElement` in `sliver_adaptor.rs`).
+//! adapter half — `SliverAdapterElement` in `sliver_adapter.rs`).
 //!
 //! After each layout pass, `PipelineOwner` holds two buffers:
 //! - `pending_child_requests`: `(sliver_render_id, logical_index)` pairs for
@@ -30,7 +30,7 @@
 //! `dyn ChildManager` is a deliberate `dyn` boundary. The erasure is
 //! required because the registry maps `RenderId → Rc<RefCell<dyn ChildManager>>`
 //! without knowing the concrete manager type at registry time (the registry lives
-//! on `BuildOwner`; the concrete type lives on the adaptor element). This is the
+//! on `BuildOwner`; the concrete type lives on the adapter element). This is the
 //! same rationale as `ErasedSliverLayoutContext`.
 //!
 //! [`RenderSliverList`]: flui_objects::RenderSliverList
@@ -61,7 +61,7 @@ pub(crate) type ChildManagerRegistry = RefCell<FxHashMap<RenderId, Rc<RefCell<dy
 ///
 /// # Implementors
 ///
-/// `SliverAdaptorBehavior` (in `sliver_adaptor.rs`) is the only
+/// `SliverAdapterBehavior` (in `sliver_adapter.rs`) is the only
 /// production implementor. The trait exists so the `BuildOwner` registry can
 /// hold heterogeneous manager types — one per live lazy sliver — without generic
 /// parameters on the owner itself.
@@ -90,7 +90,7 @@ pub(crate) trait ChildManager {
     ///   built children via `schedule_build_for` and to push evicted keyed
     ///   children to the inactive queue.
     /// - `pipeline`: the shared render-owner — required to stamp the child's
-    ///   `SliverMultiBoxAdaptorParentData` logical index at mount.
+    ///   `SliverMultiBoxAdapterParentData` logical index at mount.
     ///
     /// Returns `true` if any children were built or evicted during this call,
     /// `false` if this service pass was a no-op (settled state). Callers

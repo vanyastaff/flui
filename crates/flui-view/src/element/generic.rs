@@ -98,7 +98,7 @@ pub(crate) struct CoreState {
     /// Seeded at insert from the parent's `ElementBase::child_sliver_slot`
     /// and passed through composite elements exactly like
     /// `parent_render_id`; a render element consumes it (stamps its
-    /// `SliverMultiBoxAdaptorParentData` at mount) and hands `None` to its
+    /// `SliverMultiBoxAdapterParentData` at mount) and hands `None` to its
     /// own children.
     pub(super) sliver_slot: Option<SliverSlot>,
 

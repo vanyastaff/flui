@@ -202,7 +202,7 @@ mod emission {
     use crate::owner::BuildOwner;
     use crate::tree::ElementTree;
     use crate::tree::ReconcileEventKind;
-    use crate::tree::test_utils::{CollectedEvent, ReconcileEventCollector};
+    use crate::tree::reconcile_log::{CollectedEvent, ReconcileEventCollector};
 
     /// Process-global guard so the keep-alive subscriber installs once.
     static GLOBAL_SUBSCRIBER: OnceLock<()> = OnceLock::new();

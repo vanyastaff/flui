@@ -6,7 +6,7 @@
 //!
 //! - **Static tuple path** — `(A, B, C, …): ViewSeq` for tuple
 //!   arities `0..=16`, expanded by the `impl_view_seq_for_tuple!`
-//!   macro in `tuple_impls.rs`. Each tuple position keeps its
+//!   macro in `tuple.rs`. Each tuple position keeps its
 //!   concrete `View` type in the widget; [`ViewSeq::for_each`] erases
 //!   each position into a `BoxedView` of its own clone, the form the
 //!   reconciler takes.
@@ -27,8 +27,8 @@
 //! `Column::new((a, b, c))`, `Row::new([a, b])`, `Stack::new(children)`
 //! with a `Vec`. A one-child tuple keeps its comma: `(a,)`.
 
-mod tuple_impls;
-mod vec_impls;
+mod tuple;
+mod vec;
 
 use crate::view::BoxedView;
 
@@ -37,11 +37,11 @@ use crate::view::BoxedView;
 /// Implemented for:
 ///
 /// - Tuples of arities `0..=16` whose elements all implement
-///   [`View`](crate::View) — see the crate's `seq::tuple_impls` module. The
+///   [`View`](crate::View) — see the crate's `seq::tuple` module. The
 ///   tuple path keeps each position's concrete type to the
 ///   element boundary.
 /// - `Vec<V: View>` (homogeneous dynamic case) — see the crate's
-///   `seq::vec_impls` module.
+///   `seq::vec` module.
 /// - `[V; N]` with `V: View` (a fixed list of one type).
 /// - `Vec<BoxedView>` (heterogeneous dynamic case) — covered by
 ///   the same `Vec<V: View>` blanket since `BoxedView: View`.

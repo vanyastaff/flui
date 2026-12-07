@@ -7,7 +7,7 @@ use std::rc::Rc;
 
 use flui_objects::{ItemExtentDelegate, Placement, RenderSliverVariedExtentList};
 
-use super::sliver_adaptor::{ItemCount, LazyMultiBoxRender, SliverMultiBoxAdaptor};
+use super::sliver_adapter::{ItemCount, LazyMultiBoxRender, SliverMultiBoxAdapter};
 use crate::BoxedView;
 
 impl LazyMultiBoxRender for RenderSliverVariedExtentList {
@@ -64,7 +64,7 @@ impl LazyMultiBoxRender for RenderSliverVariedExtentList {
 /// A lazily built list whose items take the extent a delegate gives each of them; see
 /// [`RenderSliverVariedExtentList`] for how much one layout asks of the delegate and when the
 /// scroll extent is exact.
-pub type SliverVariedExtentList = SliverMultiBoxAdaptor<RenderSliverVariedExtentList>;
+pub type SliverVariedExtentList = SliverMultiBoxAdapter<RenderSliverVariedExtentList>;
 
 impl SliverVariedExtentList {
     /// A list of `item_count` items built on demand by `builder` (`None` past the end), each
@@ -75,6 +75,6 @@ impl SliverVariedExtentList {
         delegate: Rc<dyn ItemExtentDelegate>,
         builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
     ) -> Self {
-        SliverMultiBoxAdaptor::with_config(delegate, item_count, builder)
+        SliverMultiBoxAdapter::with_config(delegate, item_count, builder)
     }
 }

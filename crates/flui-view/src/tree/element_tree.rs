@@ -415,7 +415,7 @@ impl std::fmt::Debug for ElementTree {
 mod tests {
     use super::*;
     use crate::view::{BoxedView, IntoView, ViewExt};
-    use flui_rendering::{parent_data::SliverMultiBoxAdaptorParentData, pipeline::PipelineCell};
+    use flui_rendering::{parent_data::SliverMultiBoxAdapterParentData, pipeline::PipelineCell};
     use std::any::TypeId;
 
     #[path = "activation_recovery_tests.rs"]
@@ -720,7 +720,7 @@ mod tests {
                 .expect("early sparse child");
             for (id, index, what) in [(sparse_late, 9, "late"), (sparse_early, 3, "early")] {
                 let stamped = owner.update_parent_data(id, |slot| {
-                    slot.set(Box::new(SliverMultiBoxAdaptorParentData::new(index)));
+                    slot.set(Box::new(SliverMultiBoxAdapterParentData::new(index)));
                     flui_rendering::RenderUpdateImpact::NONE
                 });
                 assert!(stamped.is_some(), "{what} sparse node");

@@ -21,7 +21,7 @@ pub mod stale;
 pub use recorder::{Record, Recorder, RecorderState, Recording};
 
 // The reconciler's trace collector and its direct driver.
-pub use crate::tree::test_utils::{CollectedEvent, ReconcileEventCollector, reconcile_children};
+pub use crate::tree::reconcile_log::{CollectedEvent, ReconcileEventCollector, reconcile_children};
 
 /// Scope that makes `tree` and `owner` the registry `GlobalKey::current_*`
 /// lookups read on this thread, for a test that drives an element tree

@@ -29,7 +29,7 @@ pub enum LifecycleEvent {
 /// The owner can no longer be reached: its loop has ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the owner can no longer be reached")]
-pub struct Undeliverable;
+pub struct UndeliverableError;
 
 /// The host's channel for telling its owner thread that a guard or the
 /// registry has something to settle.
@@ -38,7 +38,7 @@ pub struct Undeliverable;
 /// signal (wake the owner's loop, queue a turn) and never run application
 /// code itself.
 #[derive(Clone)]
-pub struct OwnerNotify(Arc<dyn Fn(LifecycleEvent) -> Result<(), Undeliverable> + Send + Sync>);
+pub struct OwnerNotify(Arc<dyn Fn(LifecycleEvent) -> Result<(), UndeliverableError> + Send + Sync>);
 
 impl fmt::Debug for OwnerNotify {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -49,7 +49,7 @@ impl fmt::Debug for OwnerNotify {
 impl OwnerNotify {
     /// A channel that signals the owner through `notify`.
     pub fn new(
-        notify: impl Fn(LifecycleEvent) -> Result<(), Undeliverable> + Send + Sync + 'static,
+        notify: impl Fn(LifecycleEvent) -> Result<(), UndeliverableError> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(notify))
     }
@@ -58,9 +58,9 @@ impl OwnerNotify {
     ///
     /// # Errors
     ///
-    /// [`Undeliverable`] when the owner can no longer be reached; the
+    /// [`UndeliverableError`] when the owner can no longer be reached; the
     /// transition that signalled stays recorded.
-    pub fn notify(&self, event: LifecycleEvent) -> Result<(), Undeliverable> {
+    pub fn notify(&self, event: LifecycleEvent) -> Result<(), UndeliverableError> {
         (self.0)(event)
     }
 }

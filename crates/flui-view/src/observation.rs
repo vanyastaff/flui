@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 
-use crate::lifecycle::LifecycleClosed;
+use crate::lifecycle::LifecycleClosedError;
 
 type Callback<E> = Box<dyn FnMut(&E)>;
 
@@ -163,16 +163,16 @@ impl<E: Clone + 'static> Observation<E> {
     /// agrees given the latest kept event.
     ///
     /// # Errors
-    /// [`LifecycleClosed`] when the observation is not in `phase`.
+    /// [`LifecycleClosedError`] when the observation is not in `phase`.
     pub(crate) fn commit(
         &self,
         value: E,
         phase: Phase,
         accept: impl FnOnce(Option<&E>) -> bool,
-    ) -> Result<(), LifecycleClosed> {
+    ) -> Result<(), LifecycleClosedError> {
         let mut state = self.inner.state.borrow_mut();
         if state.phase != phase {
-            return Err(LifecycleClosed);
+            return Err(LifecycleClosedError);
         }
         if !accept(state.current.as_ref()) {
             return Ok(());
@@ -273,12 +273,12 @@ impl<E: Clone + 'static> WeakObservation<E> {
     /// The latest kept event.
     ///
     /// # Errors
-    /// [`LifecycleClosed`] after terminal notification or owner drop.
-    pub(crate) fn snapshot(&self) -> Result<Option<E>, LifecycleClosed> {
-        let inner = self.inner.upgrade().ok_or(LifecycleClosed)?;
+    /// [`LifecycleClosedError`] after terminal notification or owner drop.
+    pub(crate) fn snapshot(&self) -> Result<Option<E>, LifecycleClosedError> {
+        let inner = self.inner.upgrade().ok_or(LifecycleClosedError)?;
         let state = inner.state.borrow();
         if state.phase == Phase::Closed {
-            Err(LifecycleClosed)
+            Err(LifecycleClosedError)
         } else {
             Ok(state.current.clone())
         }
@@ -288,22 +288,22 @@ impl<E: Clone + 'static> WeakObservation<E> {
     /// callback is never invoked synchronously by this method.
     ///
     /// # Errors
-    /// [`LifecycleClosed`] once terminal close begins or the owner dies; the
+    /// [`LifecycleClosedError`] once terminal close begins or the owner dies; the
     /// rejected callback is retired by the same rule as a cancelled one.
     pub(crate) fn subscribe(
         &self,
         callback: Callback<E>,
-    ) -> Result<(Option<E>, Subscription<E>), LifecycleClosed> {
+    ) -> Result<(Option<E>, Subscription<E>), LifecycleClosedError> {
         let Some(inner) = self.inner.upgrade() else {
             retire_rejected_callback(callback, false);
-            return Err(LifecycleClosed);
+            return Err(LifecycleClosedError);
         };
         let mut state = inner.state.borrow_mut();
         if state.phase != Phase::Open {
             let prior_failure = state.has_prior_failure();
             drop(state);
             retire_rejected_callback(callback, prior_failure);
-            return Err(LifecycleClosed);
+            return Err(LifecycleClosedError);
         }
         let listener = Rc::new(Listener {
             active: Cell::new(true),

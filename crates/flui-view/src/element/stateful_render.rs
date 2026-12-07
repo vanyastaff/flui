@@ -9,7 +9,7 @@ use super::{
         ElementBehavior, armed_state_hook, contained_state_hook, first_state, make_build_ctx,
         publish_provided,
     },
-    behavior_commons::{build_or_recover_begun, should_build_with_trace, single_child_views},
+    build_cycle::{build_or_recover_begun, should_build_with_trace, single_child_views},
     generic::ElementCore,
     provided::Publication,
     render_custody,

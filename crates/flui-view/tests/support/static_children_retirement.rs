@@ -64,7 +64,7 @@ pub(crate) fn dispatch_child(kind: &str) {
         let _ = &mapper;
         child
     });
-    // Populate the weak callback cache through the actual adaptor constructor.
+    // Populate the weak callback cache through the actual adapter constructor.
     drop(SliverList::over(20.0, &delegate));
     assert_eq!(Rc::strong_count(&delegate), 1);
     let result = catch_unwind(AssertUnwindSafe(|| {

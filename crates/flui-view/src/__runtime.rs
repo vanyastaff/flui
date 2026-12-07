@@ -60,7 +60,7 @@ pub use crate::owner::{
     BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
     GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt, RecoveredPanic,
 };
-pub use crate::owner_notify::{LifecycleEvent, OwnerNotify, Undeliverable};
+pub use crate::owner_notify::{LifecycleEvent, OwnerNotify, UndeliverableError};
 pub use crate::reactive::{BuildInProgress, SlotInfo};
 pub use crate::tree::{ElementNode, ElementTree};
 pub use crate::view::{RootRenderElement, RootRenderView};

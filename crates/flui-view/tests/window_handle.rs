@@ -20,7 +20,7 @@ use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::__runtime::{LifecycleSource, WindowSource};
 use flui_view::RebuildReason;
 use flui_view::prelude::*;
-use flui_view::{WindowClosed, WindowHandle};
+use flui_view::{WindowClosedError, WindowHandle};
 
 /// A control that records the commands it was handed.
 #[derive(Clone)]
@@ -218,7 +218,7 @@ fn the_handle_goes_closed_with_its_window_and_does_not_keep_it_alive() {
 
     let source = source.expect("source");
     source.close();
-    assert_eq!(handle.state(), Err(WindowClosed));
+    assert_eq!(handle.state(), Err(WindowClosedError));
     assert_eq!(handle.set_title("late"), Err(SubmitError::Closed));
     drop(subscription);
 
@@ -227,7 +227,7 @@ fn the_handle_goes_closed_with_its_window_and_does_not_keep_it_alive() {
     drop(source);
     assert_eq!(
         handle.state(),
-        Err(WindowClosed),
+        Err(WindowClosedError),
         "a handle outliving its host answers closed"
     );
 }

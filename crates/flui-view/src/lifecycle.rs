@@ -13,7 +13,7 @@ use std::rc::Rc;
 /// The presentation has closed or no longer accepts subscriptions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the presentation lifecycle is closed")]
-pub struct LifecycleClosed;
+pub struct LifecycleClosedError;
 
 /// Weak, owner-local capability for one presentation's lifecycle history.
 ///
@@ -34,8 +34,8 @@ impl LifecycleHandle {
     /// A queued callback can describe an older event than this snapshot.
     ///
     /// # Errors
-    /// Returns [`LifecycleClosed`] after terminal notification or owner drop.
-    pub fn snapshot(&self) -> Result<Option<AppLifecycleState>, LifecycleClosed> {
+    /// Returns [`LifecycleClosedError`] after terminal notification or owner drop.
+    pub fn snapshot(&self) -> Result<Option<AppLifecycleState>, LifecycleClosedError> {
         self.states.snapshot()
     }
     /// Register future events and atomically return the current observation.
@@ -60,11 +60,11 @@ impl LifecycleHandle {
     /// released.
     ///
     /// # Errors
-    /// Returns [`LifecycleClosed`] once terminal close begins or the owner dies.
+    /// Returns [`LifecycleClosedError`] once terminal close begins or the owner dies.
     pub fn subscribe(
         &self,
         mut callback: impl FnMut(AppLifecycleState) + 'static,
-    ) -> Result<(Option<AppLifecycleState>, LifecycleSubscription), LifecycleClosed> {
+    ) -> Result<(Option<AppLifecycleState>, LifecycleSubscription), LifecycleClosedError> {
         let (current, token) = self
             .states
             .subscribe(Box::new(move |state: &AppLifecycleState| callback(*state)))?;
@@ -84,11 +84,11 @@ impl LifecycleHandle {
     /// the operating system.
     ///
     /// # Errors
-    /// Returns [`LifecycleClosed`] once terminal close begins or the owner dies.
+    /// Returns [`LifecycleClosedError`] once terminal close begins or the owner dies.
     pub fn subscribe_notices(
         &self,
         callback: impl FnMut(&HostNotice) + 'static,
-    ) -> Result<HostNoticeSubscription, LifecycleClosed> {
+    ) -> Result<HostNoticeSubscription, LifecycleClosedError> {
         let (_, token) = self.notices.subscribe(Box::new(callback))?;
         Ok(HostNoticeSubscription { _token: token })
     }
@@ -167,16 +167,16 @@ impl LifecycleSource {
     }
     /// Commit an ordinary observation without calling user code.
     /// # Errors
-    /// Returns [`LifecycleClosed`] after terminal close begins.
-    pub fn commit(&self, state: AppLifecycleState) -> Result<(), LifecycleClosed> {
+    /// Returns [`LifecycleClosedError`] after terminal close begins.
+    pub fn commit(&self, state: AppLifecycleState) -> Result<(), LifecycleClosedError> {
         self.commit_state(state, Phase::Open)
     }
     /// Commit a system notice for delivery by the next [`Self::drain`]. The
     /// notice is queued behind every earlier one and reaches only the
     /// subscribers registered now.
     /// # Errors
-    /// Returns [`LifecycleClosed`] after terminal close begins.
-    pub fn commit_notice(&self, notice: HostNotice) -> Result<(), LifecycleClosed> {
+    /// Returns [`LifecycleClosedError`] after terminal close begins.
+    pub fn commit_notice(&self, notice: HostNotice) -> Result<(), LifecycleClosedError> {
         self.notices.commit(notice, Phase::Open, |_| true)
     }
     /// Hold the in-progress window of a terminal close until the returned
@@ -229,11 +229,15 @@ impl LifecycleSource {
     }
     /// Commit an authorized terminal ladder step after `begin_close`.
     /// # Errors
-    /// Returns [`LifecycleClosed`] outside the terminal notification phase.
-    pub fn commit_terminal(&self, state: AppLifecycleState) -> Result<(), LifecycleClosed> {
+    /// Returns [`LifecycleClosedError`] outside the terminal notification phase.
+    pub fn commit_terminal(&self, state: AppLifecycleState) -> Result<(), LifecycleClosedError> {
         self.commit_state(state, Phase::Closing)
     }
-    fn commit_state(&self, state: AppLifecycleState, phase: Phase) -> Result<(), LifecycleClosed> {
+    fn commit_state(
+        &self,
+        state: AppLifecycleState,
+        phase: Phase,
+    ) -> Result<(), LifecycleClosedError> {
         self.states
             .commit(state, phase, |current| current != Some(&state))
     }
@@ -388,7 +392,7 @@ mod tests {
                     let owner = weak.upgrade().expect("owner");
                     owner.begin_close();
                     assert!(owner.handle().subscribe(|_| {}).is_err());
-                    assert_eq!(owner.commit(Resumed), Err(LifecycleClosed));
+                    assert_eq!(owner.commit(Resumed), Err(LifecycleClosedError));
                     owner.commit_terminal(Detached).expect("terminal");
                     owner.finish_close();
                     assert_eq!(owner.handle().snapshot(), Ok(Some(Detached)));
@@ -411,7 +415,7 @@ mod tests {
             *seen.borrow(),
             [(1, Inactive), (2, Inactive), (1, Detached), (2, Detached)]
         );
-        assert_eq!(handle.snapshot(), Err(LifecycleClosed));
+        assert_eq!(handle.snapshot(), Err(LifecycleClosedError));
     }
 
     /// One presentation's close delivery is claimed once; the token records

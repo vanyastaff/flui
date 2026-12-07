@@ -1,7 +1,7 @@
 //! Public lifecycle ownership failures are isolated from the parent test process.
 use AppLifecycleState::{Detached, Hidden, Inactive, Resumed};
 use flui_view::{
-    __runtime::LifecycleSource, AppLifecycleState, LifecycleClosed, LifecycleSubscription,
+    __runtime::LifecycleSource, AppLifecycleState, LifecycleClosedError, LifecycleSubscription,
 };
 use std::{
     cell::RefCell,
@@ -97,8 +97,8 @@ fn cancelled_failure(opaque_payload: bool, terminal: bool) {
     );
     if terminal {
         assert_eq!(*events.borrow(), [Inactive, Detached]);
-        assert_eq!(handle.snapshot(), Err(LifecycleClosed));
-        assert_eq!(source.commit(Resumed), Err(LifecycleClosed));
+        assert_eq!(handle.snapshot(), Err(LifecycleClosedError));
+        assert_eq!(source.commit(Resumed), Err(LifecycleClosedError));
     } else {
         assert_eq!(
             *events.borrow(),
@@ -246,7 +246,7 @@ fn rejected_after_caught_failure() {
                     let _keep = &captures;
                     called.fetch_add(1, Ordering::SeqCst);
                 });
-                assert!(matches!(result, Err(LifecycleClosed)));
+                assert!(matches!(result, Err(LifecycleClosedError)));
             }
         })
         .expect("second listener");
@@ -263,7 +263,7 @@ fn rejected_after_caught_failure() {
     assert_eq!(bodies.load(Ordering::SeqCst), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     source.finish_close();
-    assert_eq!(handle.snapshot(), Err(LifecycleClosed));
+    assert_eq!(handle.snapshot(), Err(LifecycleClosedError));
     drop((first, second, healthy, source));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     ordinary_rejected_callback_and_next_source();
@@ -284,7 +284,7 @@ fn rejected_during_independent_unwind(dead: bool) {
                 let _keep = &captures;
                 called.fetch_add(1, Ordering::SeqCst);
             });
-            assert!(matches!(result, Err(LifecycleClosed)));
+            assert!(matches!(result, Err(LifecycleClosedError)));
             self.refusals.fetch_add(1, Ordering::SeqCst);
         }
     }
@@ -343,7 +343,7 @@ fn ordinary_rejected_callback_and_next_source() {
     let result = handle.subscribe(move |_| {
         let _keep = &capture;
     });
-    assert!(matches!(result, Err(LifecycleClosed)));
+    assert!(matches!(result, Err(LifecycleClosedError)));
     assert_eq!(
         drops.load(Ordering::SeqCst),
         1,
@@ -390,7 +390,7 @@ fn release_retirement_failure() {
         1,
         "later envelopes are still destroyed after the first failure"
     );
-    assert_eq!(handle.snapshot(), Err(LifecycleClosed));
+    assert_eq!(handle.snapshot(), Err(LifecycleClosedError));
     source.finish_close();
     drop((first, later));
     assert_eq!(later_drops.load(Ordering::SeqCst), 1);
@@ -425,7 +425,7 @@ fn independent_unwind(drop_source: bool) {
         assert_eq!(handle.snapshot(), Ok(Some(Resumed)));
         return assert_independent(payload, &drops);
     };
-    assert_eq!(handle.snapshot(), Err(LifecycleClosed));
+    assert_eq!(handle.snapshot(), Err(LifecycleClosedError));
     drop(token);
     assert_independent(payload, &drops);
 }
@@ -561,7 +561,7 @@ pub(crate) fn preserving_close_destroys_rejections_during_and_after_it() {
         let result = handle.subscribe(move |_| {
             let _keep = &capture;
         });
-        assert!(matches!(result, Err(LifecycleClosed)));
+        assert!(matches!(result, Err(LifecycleClosedError)));
     };
     {
         let _window = source.close_window();

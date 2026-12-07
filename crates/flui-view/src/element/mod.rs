@@ -19,7 +19,7 @@ pub(crate) mod provided;
 mod render_custody;
 pub(crate) mod render_object_element;
 pub(crate) mod root;
-pub(crate) mod sliver_adaptor;
+pub(crate) mod sliver_adapter;
 pub(crate) mod sliver_layout_builder;
 pub(crate) mod sliver_persistent_header;
 mod sliver_varied_extent_list;
@@ -30,7 +30,7 @@ pub(crate) mod stream_builder;
 // New generic infrastructure
 mod arity;
 mod behavior;
-pub(crate) mod behavior_commons;
+pub(crate) mod build_cycle;
 // `dispatch` is the only View-update routing path:
 // `ElementCore::update_view` unconditionally routes through
 // `dispatch_view_update`, which downcasts only after a concrete
@@ -69,15 +69,15 @@ pub(crate) use notification::Notification;
 // The render-tree root marker and the root element are the composition
 // roots' (`crate::__runtime`).
 pub(crate) use render_object_element::RenderTreeRootElement;
-// The lazy multi-box adaptor and its extension point: a render object that
+// The lazy multi-box adapter and its extension point: a render object that
 // implements `LazyMultiBoxRender` gets the element-owned child lifecycle by
-// constructing `SliverMultiBoxAdaptor::with_config` (ADR-0053). `SliverList`,
+// constructing `SliverMultiBoxAdapter::with_config` (ADR-0053). `SliverList`,
 // `SliverGrid`, `SliverFixedExtentList`, `SliverCarousel` and
 // `SliverVariedExtentList` are the in-tree instantiations.
-pub use sliver_adaptor::{
+pub use sliver_adapter::{
     CarouselSliverConfig, FixedExtentConfig, ItemCount, LazyMultiBoxRender, ListConfig,
     SemanticSetMapping, SliverCarousel, SliverFixedExtentList, SliverGrid, SliverList,
-    SliverMultiBoxAdaptor, StaticChildren, probe_item_count,
+    SliverMultiBoxAdapter, StaticChildren, probe_item_count,
 };
 pub use sliver_layout_builder::SliverLayoutBuilder;
 pub use sliver_persistent_header::{

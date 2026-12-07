@@ -288,7 +288,7 @@ impl BuildOwner {
     /// `mark_needs_layout` a dead `RenderId`. Every pass therefore prunes
     /// entries whose element is no longer in the tree, or whose render node is
     /// no longer in the render tree, **before** deciding what to build. This
-    /// mirrors the hazard documented at `sliver_adaptor.rs`'s `on_unmount`.
+    /// mirrors the hazard documented at `sliver_adapter.rs`'s `on_unmount`.
     ///
     /// # The pipeline cell must be free
     ///

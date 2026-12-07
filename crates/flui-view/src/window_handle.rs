@@ -18,10 +18,10 @@ use crate::observation::{Observation, Phase, Subscription, WeakObservation};
 /// The window has closed, or its host is gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the window is closed")]
-pub struct WindowClosed;
+pub struct WindowClosedError;
 
-impl From<WindowClosed> for SubmitError {
-    fn from(WindowClosed: WindowClosed) -> Self {
+impl From<WindowClosedError> for SubmitError {
+    fn from(WindowClosedError: WindowClosedError) -> Self {
         Self::Closed
     }
 }
@@ -51,11 +51,11 @@ impl std::fmt::Debug for WindowHandle {
 }
 
 impl WindowHandle {
-    fn open(&self) -> Result<Rc<Shared>, WindowClosed> {
+    fn open(&self) -> Result<Rc<Shared>, WindowClosedError> {
         self.shared
             .upgrade()
             .filter(|shared| !shared.closed.get())
-            .ok_or(WindowClosed)
+            .ok_or(WindowClosedError)
     }
 
     fn submit(&self, command: WindowCommand) -> Result<(), SubmitError> {
@@ -77,8 +77,8 @@ impl WindowHandle {
     /// honours.
     ///
     /// # Errors
-    /// [`WindowClosed`] once the window has closed.
-    pub fn state(&self) -> Result<WindowState, WindowClosed> {
+    /// [`WindowClosedError`] once the window has closed.
+    pub fn state(&self) -> Result<WindowState, WindowClosedError> {
         Ok(self.open()?.control.state())
     }
 
@@ -248,8 +248,8 @@ impl WindowHandle {
     /// handler decides, on the owner's next turn.
     ///
     /// # Errors
-    /// [`WindowClosed`] once the window has closed.
-    pub fn request_close(&self) -> Result<(), WindowClosed> {
+    /// [`WindowClosedError`] once the window has closed.
+    pub fn request_close(&self) -> Result<(), WindowClosedError> {
         self.open()?.control.request_close();
         Ok(())
     }
@@ -261,18 +261,18 @@ impl WindowHandle {
     /// every eligible callback has run. Retain the returned token.
     ///
     /// # Errors
-    /// [`WindowClosed`] once the window has closed.
+    /// [`WindowClosedError`] once the window has closed.
     pub fn subscribe(
         &self,
         callback: impl FnMut(&WindowState) + 'static,
-    ) -> Result<(WindowState, WindowSubscription), WindowClosed> {
+    ) -> Result<(WindowState, WindowSubscription), WindowClosedError> {
         // Registered first, read second: a state published while the snapshot
         // is read is delivered to the new subscriber instead of falling between
         // an old snapshot and a registration that came too late.
         let (_, token) = self
             .states
             .subscribe(Box::new(callback))
-            .map_err(|_| WindowClosed)?;
+            .map_err(|_| WindowClosedError)?;
         let state = self.open()?.control.state();
         Ok((state, WindowSubscription { _token: token }))
     }

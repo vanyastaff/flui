@@ -138,12 +138,14 @@ mod lifecycle;
 mod observation;
 mod window_handle;
 pub use lifecycle::{
-    HostNoticeSubscription, LifecycleClosed, LifecycleHandle, LifecycleSubscription,
+    HostNoticeSubscription, LifecycleClosedError, LifecycleHandle, LifecycleSubscription,
 };
-pub use window_handle::{WindowClosed, WindowHandle, WindowSubscription};
+pub use window_handle::{WindowClosedError, WindowHandle, WindowSubscription};
 // Holding a presentation's close while work finishes
 mod close_guard;
-pub use close_guard::{CloseChanged, CloseGuard, CloseHold, CloseReason, PendingClose, StaleClose};
+pub use close_guard::{
+    CloseChanged, CloseGuard, CloseHold, CloseReason, PendingClose, StaleCloseError,
+};
 // The host's registry of published document bytes and the owner-notify
 // channel; reached through `__runtime`
 mod flush_registry;

@@ -6,7 +6,7 @@
 //! order, and disposes them when they scroll off. [`SparseChildren`] is that
 //! bookkeeping: a `logical index -> ElementId` map plus mount/evict operations
 //! that reuse [`ElementTree::insert`]/[`ElementTree::remove`] and stamp each
-//! freshly-built child's render node with its [`SliverMultiBoxAdaptorParentData`](flui_rendering::parent_data::SliverMultiBoxAdaptorParentData)
+//! freshly-built child's render node with its [`SliverMultiBoxAdapterParentData`](flui_rendering::parent_data::SliverMultiBoxAdapterParentData)
 //! index. Stamping is what lets the lazy sliver recover `logical -> dense slot`
 //! from parent-data alone (ADR-0003), so children may be attached in any order —
 //! there is no insertion cursor.
@@ -38,13 +38,13 @@ use crate::view::recovery_view_for;
 ///
 /// # Invariant: host `child_ids` stays empty
 ///
-/// The adaptor element that owns a `SparseChildren` must **never** append its
+/// The adapter element that owns a `SparseChildren` must **never** append its
 /// lazy children to the host's `ElementNode::child_ids` list. If it did, a
 /// dense reconcile of the host (e.g. on a rebuild triggered by an unrelated
 /// state change) would call `reconcile(host, [])` and delete all lazy children
 /// via the normal dense teardown path before `SparseChildren` can evict them
 /// gracefully. `RenderSliverList` indexes children by their
-/// `SliverMultiBoxAdaptorParentData.index` field (stamped at `ensure` time),
+/// `SliverMultiBoxAdapterParentData.index` field (stamped at `ensure` time),
 /// not by dense slot order, so the empty `child_ids` is safe and intentional.
 #[derive(Debug, Default)]
 pub(crate) struct SparseChildren {
@@ -80,7 +80,7 @@ impl SparseChildren {
     /// Ensure a child exists at `logical_index`, building it from `view` under
     /// `host` if absent. Returns the child's `ElementId` (existing or freshly
     /// mounted). A freshly-mounted child has its render node stamped with
-    /// `SliverMultiBoxAdaptorParentData { index: logical_index }` so the lazy
+    /// `SliverMultiBoxAdapterParentData { index: logical_index }` so the lazy
     /// sliver can map it back to a dense slot regardless of attach order.
     ///
     /// Idempotent: a second call for an already-built index returns the existing
@@ -270,7 +270,7 @@ impl SparseChildren {
     /// built for an out-of-band index that claims no resident is dropped, not
     /// mounted.
     ///
-    /// `host` is the adaptor element's own id (the parent for fresh mounts).
+    /// `host` is the adapter element's own id (the parent for fresh mounts).
     pub(crate) fn reconcile(
         &mut self,
         source: ReconcileSource<'_>,
@@ -705,7 +705,7 @@ pub(crate) fn replace_failed_resident(
     replacement
 }
 
-/// Whether `builder` yields an item at `index`, for `sliver_adaptor.rs`'s two
+/// Whether `builder` yields an item at `index`, for `sliver_adapter.rs`'s two
 /// COUNT-PROBE callers (`regrown_item_count` and `probe_item_count`), which
 /// build the view and discard it purely to learn whether an index exists.
 ///
@@ -717,7 +717,7 @@ pub(crate) fn replace_failed_resident(
 ///
 /// A probe's panic is unreported by design, not by oversight: an index a
 /// probe hits either goes on to be built again through the mount path
-/// ([`build_item_or_report`], from `reconcile` or the adaptor's own mount
+/// ([`build_item_or_report`], from `reconcile` or the adapter's own mount
 /// caller) — which DOES report it — or it is never mounted at all (an index
 /// past the retained band), in which case there is no production content
 /// this panic ever affected. Reporting it here too would count one failing
@@ -732,12 +732,12 @@ pub(crate) fn item_exists(builder: &dyn Fn(usize) -> Option<BoxedView>, index: u
 /// Build the item at `index` through `builder`, substituting the registered
 /// `ErrorView` and recording a [`RecoveredPanic`] when the builder panics —
 /// the lazy-sliver counterpart of
-/// [`build_or_recover`](super::behavior_commons::build_or_recover), and the
+/// [`build_or_recover`](super::build_cycle::build_or_recover), and the
 /// port of `SliverChildBuilderDelegate.build`'s `try { builder(context,
 /// index) } catch { _createErrorWidget(...) }`.
 ///
 /// For the two MOUNT-path callers ([`SparseChildren::reconcile`] and
-/// `SliverAdaptorManager::service`, `sliver_adaptor.rs`): the index a
+/// `SliverAdapterManager::service`, `sliver_adapter.rs`): the index a
 /// panicking builder yields an error view for is either resident already or
 /// about to be mounted, so — unlike [`item_exists`]'s probe-only
 /// callers — this IS production content, and the panic is reported through
@@ -823,7 +823,7 @@ fn resident_key(tree: &ElementTree, resident: ElementId) -> Option<&dyn ViewKey>
     tree.get(resident).and_then(|node| node.key())
 }
 
-// Called from `SparseChildren::ensure` via the lazy-sliver adaptor element.
+// Called from `SparseChildren::ensure` via the lazy-sliver adapter element.
 /// Stamp the render node(s) that carry `child`'s sliver logical index — the
 /// first render descendants reachable from `child` without crossing another
 /// render element — so the lazy sliver can map `logical -> dense slot` from
@@ -862,7 +862,7 @@ fn stamp_logical_index(
     );
     pipeline.with_mut(|owner| {
         for render_id in render_ids {
-            crate::element::behavior_commons::stamp_sliver_slot(owner, render_id, slot);
+            crate::element::build_cycle::stamp_sliver_slot(owner, render_id, slot);
         }
     });
 }

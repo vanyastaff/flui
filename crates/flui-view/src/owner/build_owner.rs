@@ -253,9 +253,9 @@ pub struct BuildOwner {
     /// through the `ElementOwner` every insert and removal takes.
     element_counts: ElementCounts,
 
-    /// Registry of live lazy-sliver [`ChildManager`](crate::element::child_manager::ChildManager)s, one per live adaptor
+    /// Registry of live lazy-sliver [`ChildManager`](crate::element::child_manager::ChildManager)s, one per live adapter
     /// element. Keyed by the sliver's `RenderId`; populated at mount and
-    /// cleared at unmount by `SliverAdaptorBehavior` via the
+    /// cleared at unmount by `SliverAdapterBehavior` via the
     /// `ElementOwner::register_child_manager` / `unregister_child_manager`
     /// split-borrow methods.
     ///

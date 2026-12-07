@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::{ValueKey, ViewKey};
 use flui_objects::RenderSizedBox;
-use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
 use flui_rendering::pipeline::{PipelineCell, PipelineOwner};
 
 use super::{ReconcileSource, SparseChildren, item_exists};
@@ -107,7 +107,7 @@ fn index_of(fx: &Fixture, id: flui_foundation::ElementId) -> Option<usize> {
             .render_tree()
             .get(render_id)?
             .parent_data()?
-            .downcast_ref::<SliverMultiBoxAdaptorParentData>()
+            .downcast_ref::<SliverMultiBoxAdapterParentData>()
             .map(|pd| pd.index)
     })
 }

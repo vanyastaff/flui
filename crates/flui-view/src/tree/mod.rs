@@ -13,14 +13,14 @@ mod context;
 mod element_tree;
 pub(crate) mod id_reconcile;
 pub mod reconcile_event;
-// `test_utils` carries the `ReconcileEventCollector` Layer fixture. Gated to
+// `reconcile_log` carries the `ReconcileEventCollector` Layer fixture. Gated to
 // `cfg(test)` for in-crate test use and to
 // Gated to `cfg(test)` for in-crate test use and to
 // `feature = "testing"` for downstream test crates, which reach it through
 // `crate::testing` to install the collector and assert on the trace stream
 // (the 6-permutation corpus + GlobalKey reparenting tests).
 #[cfg(any(test, feature = "testing"))]
-pub mod test_utils;
+pub mod reconcile_log;
 
 pub use element_tree::{ElementNode, ElementTree};
 pub(crate) use element_tree::{ProvisionalOrder, SubtreeRemoval, enclosing_sparse_child};

@@ -731,7 +731,7 @@ pub trait ElementBase: Any + 'static {
         SliverSlot::identity(logical)
     }
     /// Whether this element hosts lazy sliver children — i.e. it is the
-    /// adaptor whose `SparseChildren` mounts and evicts them.
+    /// adapter whose `SparseChildren` mounts and evicts them.
     ///
     /// The discriminator for "which element is *the* sparse child": that is the
     /// direct child of the nearest element answering `true` here. A slot alone

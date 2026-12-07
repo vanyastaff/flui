@@ -74,7 +74,7 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
     }
 }
 
-/// Stamp `render_id`'s node with `SliverMultiBoxAdaptorParentData { index }`
+/// Stamp `render_id`'s node with `SliverMultiBoxAdapterParentData { index }`
 /// so its lazy-sliver parent can map `logical -> dense slot` from parent
 /// data alone.
 ///
@@ -85,7 +85,7 @@ fn should_build_traced(state: &CoreState, behavior_name: &'static str) -> bool {
 /// first render descendants of a subtree that arrived by GlobalKey
 /// relocation, which never re-mounts.
 ///
-/// A node that already carries `SliverMultiBoxAdaptorParentData` — a
+/// A node that already carries `SliverMultiBoxAdapterParentData` — a
 /// relocated child that was laid out under its previous host — has only its
 /// `index` rewritten: `layout_offset` is the sliver's own state, and replacing
 /// the box would reset it until the next layout recomputed it. A fresh node
@@ -99,7 +99,7 @@ pub(crate) fn stamp_sliver_slot(
     render_id: flui_foundation::RenderId,
     slot: flui_rendering::parent_data::SliverSlot,
 ) {
-    use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+    use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
     // The sliver reads the stamp at its next layout; the stamp itself
     // reports no impact, so it marks nothing.
     let _ = owner.update_parent_data(render_id, |parent_data| {
@@ -107,12 +107,12 @@ pub(crate) fn stamp_sliver_slot(
         // update path would leave a stale semantic position beside a fresh
         // logical one, which is the exact drift `SliverSlot` exists to make
         // impossible.
-        if let Some(existing) = parent_data.downcast_mut::<SliverMultiBoxAdaptorParentData>() {
+        if let Some(existing) = parent_data.downcast_mut::<SliverMultiBoxAdapterParentData>() {
             existing.index = slot.logical;
             existing.semantic_index = slot.semantic;
         } else {
             parent_data.set(Box::new(
-                SliverMultiBoxAdaptorParentData::with_semantic_index(slot.logical, slot.semantic),
+                SliverMultiBoxAdapterParentData::with_semantic_index(slot.logical, slot.semantic),
             ));
         }
         flui_rendering::RenderUpdateImpact::NONE

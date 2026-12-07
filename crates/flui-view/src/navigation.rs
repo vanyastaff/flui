@@ -4,7 +4,7 @@
 //! the platform opens for a window, is a [`NavigationIntent`] on the owner
 //! thread, addressed to one presentation. The presentation's URL owner, its
 //! outermost `Router`, applies it: it parses the [`RoutePath`] into its own
-//! route type and edits its stack, or refuses with a [`NavigationRefused`].
+//! route type and edits its stack, or refuses with a [`NavigationError`].
 //!
 //! This is Flutter's route information pipeline. The runtime's per-presentation
 //! slot is the `RouteInformationProvider` the platform reports a new location
@@ -12,7 +12,7 @@
 //! Router applies the parsed stack as its delegate's `setNewRoutePath` does.
 //! A URL the platform opens arrives as text: [`OpenedUrl`] splits it, the
 //! application's [`OpenDeclarations`] admit it or refuse it with an
-//! [`OpenUrlRefused`], and its path becomes a [`NavigationOp::Go`].
+//! [`OpenUrlError`], and its path becomes a [`NavigationOp::Go`].
 //! The types live here, below the widget catalog, so the runtime names no
 //! catalog type (ADR-0083).
 
@@ -20,7 +20,7 @@ mod opened_url;
 mod path;
 pub(crate) mod url_owner;
 
-pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlRefused, OpenedUrl};
+pub use opened_url::{FileTypeDeclaration, OpenDeclarations, OpenUrlError, OpenedUrl};
 pub use path::{RouteParseError, RoutePath};
 
 /// What a [`NavigationIntent`] asks the URL owner to do.
@@ -73,18 +73,18 @@ pub trait UrlOwner: 'static {
     ///
     /// # Errors
     ///
-    /// [`NavigationRefused::NoMatch`] when no route matches the path, the
-    /// stack then unchanged; [`NavigationRefused::NothingToPop`] for a pop of
-    /// the last page; [`NavigationRefused::Busy`] when the owner is in
+    /// [`NavigationError::NoMatch`] when no route matches the path, the
+    /// stack then unchanged; [`NavigationError::NothingToPop`] for a pop of
+    /// the last page; [`NavigationError::Busy`] when the owner is in
     /// the middle of another edit or its UI runtime is building; and
-    /// [`NavigationRefused::NoUrlOwner`] when the owner has unmounted.
-    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
+    /// [`NavigationError::NoUrlOwner`] when the owner has unmounted.
+    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationError>;
 }
 
 /// Why a [`NavigationIntent`] was not applied. The stack is unchanged.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum NavigationRefused {
+pub enum NavigationError {
     /// The intent names a presentation the UI runtime does not host: it was
     /// never there, or it has closed.
     #[error("the intent names no presentation of this UI runtime")]

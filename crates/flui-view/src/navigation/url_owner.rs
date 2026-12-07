@@ -5,7 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::{Rc, Weak};
 
-use super::{NavigationIntent, NavigationOp, NavigationRefused, RoutePath, UrlOwner};
+use super::{NavigationError, NavigationIntent, NavigationOp, RoutePath, UrlOwner};
 
 /// A presentation's URL-owner slot. The runtime makes one per presentation
 /// and installs it among the presentation's capabilities, which a lifecycle
@@ -70,15 +70,15 @@ impl UrlOwnerSlot {
     ///
     /// # Errors
     ///
-    /// [`NavigationRefused::NoUrlOwner`] after the cold start when no owner
+    /// [`NavigationError::NoUrlOwner`] after the cold start when no owner
     /// is registered, and whatever the owner refuses with.
-    pub fn open_at(&self, path: RoutePath) -> Result<(), NavigationRefused> {
+    pub fn open_at(&self, path: RoutePath) -> Result<(), NavigationError> {
         let owner = self.0.owners.borrow().iter().find_map(Weak::upgrade);
         if let Some(owner) = owner {
             return owner.navigate(NavigationIntent::new(NavigationOp::Go(path)));
         }
         if self.0.warm.get() {
-            return Err(NavigationRefused::NoUrlOwner);
+            return Err(NavigationError::NoUrlOwner);
         }
         // A replaced `RoutePath` runs no user code as it drops.
         let replaced = self.0.initial.replace(Some(path));
@@ -152,12 +152,12 @@ impl UrlOwnerSlot {
     ///
     /// # Errors
     ///
-    /// [`NavigationRefused::NoUrlOwner`] when no owner is registered, and
+    /// [`NavigationError::NoUrlOwner`] when no owner is registered, and
     /// whatever the owner refuses with.
-    pub fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused> {
+    pub fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationError> {
         let owner = self.0.owners.borrow().iter().find_map(Weak::upgrade);
         let Some(owner) = owner else {
-            return Err(NavigationRefused::NoUrlOwner);
+            return Err(NavigationError::NoUrlOwner);
         };
         owner.navigate(intent)
     }

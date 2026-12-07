@@ -15,9 +15,9 @@ use std::task::{Context, Waker};
 use flui_objects::RenderSizedBox;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::__runtime::{BuildOwner, ElementTree};
-use flui_view::__runtime::{CloseGuardSource, LifecycleEvent, OwnerNotify, Undeliverable};
+use flui_view::__runtime::{CloseGuardSource, LifecycleEvent, OwnerNotify, UndeliverableError};
 use flui_view::{BuildContext, IntoView, RenderView, StatefulView, View, ViewExt, ViewState};
-use flui_view::{CloseChanged, CloseGuard, CloseHold, CloseReason, PendingClose, StaleClose};
+use flui_view::{CloseChanged, CloseGuard, CloseHold, CloseReason, PendingClose, StaleCloseError};
 
 // ============================================================================
 // Test Views with lifecycle tracking
@@ -224,7 +224,7 @@ fn desktop_close_guard(delivered: bool) -> (CloseGuardSource, Signals) {
         if delivered {
             Ok(())
         } else {
-            Err(Undeliverable)
+            Err(UndeliverableError)
         }
     });
     (CloseGuardSource::new(&EVERY_REASON, notify), signals)
@@ -352,7 +352,7 @@ pub(crate) fn a_recorded_close_runs_when_the_last_hold_goes_unless_kept_open() {
     );
     assert_eq!(
         stale.map(PendingClose::discard_and_close),
-        Some(Err(StaleClose)),
+        Some(Err(StaleCloseError)),
         "a resolved record is stale"
     );
 }
@@ -501,7 +501,11 @@ pub(crate) fn an_older_resolution_leaves_a_newer_record() {
     let _ = source.refuses(CloseReason::User);
     let resolved = older.map(PendingClose::stay_open);
 
-    assert_eq!(resolved, Some(Err(StaleClose)), "the older record is stale");
+    assert_eq!(
+        resolved,
+        Some(Err(StaleCloseError)),
+        "the older record is stale"
+    );
     assert_eq!(
         guard.pending().map(|pending| pending.reason()),
         Some(CloseReason::User),

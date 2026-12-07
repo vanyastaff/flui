@@ -228,7 +228,7 @@ pub const RECONCILE_TARGET: &str = "flui.tree.reconcile";
 /// Field names match the table in the module docs. Each primitive is
 /// recorded via the typed `Visit` methods (`record_u64`,
 /// `record_bool`, `record_debug` for the type-id) so the
-/// `ReconcileEventCollector` (in the in-crate `tree::test_utils`
+/// `ReconcileEventCollector` (in the in-crate `tree::reconcile_log`
 /// module, behind the `testing` feature) reads structured values
 /// without parsing Debug-format strings.
 ///

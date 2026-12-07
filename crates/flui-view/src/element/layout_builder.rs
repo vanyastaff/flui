@@ -58,7 +58,7 @@ use flui_rendering::{constraints::BoxConstraints, protocol::BoxProtocol};
 use super::{
     Variable,
     behavior::{ElementBehavior, RenderBehavior, make_build_ctx},
-    behavior_commons::{build_or_recover, should_build_with_trace, single_child_views},
+    build_cycle::{build_or_recover, should_build_with_trace, single_child_views},
     generic::ElementCore,
     unified::Element,
 };
@@ -322,7 +322,7 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
         };
 
         // Step 3: register. `self_id` is stamped by `ElementTree::insert` before
-        // `on_mount` fires (same ordering `SliverAdaptorBehavior` relies on).
+        // `on_mount` fires (same ordering `SliverAdapterBehavior` relies on).
         let Some(self_id) = core.self_id() else {
             tracing::warn!(
                 ?render_id,
@@ -339,7 +339,7 @@ impl ElementBehavior<LayoutBuilder, Variable> for LayoutBuilderBehavior {
     ///
     /// `service_layout_builders` also prunes entries whose element or render
     /// node has vanished, but that is a **safety net for reconcile races**, not
-    /// the cleanup path — relying on it is how the sliver adaptor grew its
+    /// the cleanup path — relying on it is how the sliver adapter grew its
     /// stale-entry bug.
     fn on_unmount(
         &mut self,

@@ -1,7 +1,7 @@
 //! A URL the platform opened for the application, and which of them the
 //! application declared it handles (ADR-0330 §5, ADR-0307).
 
-use super::{NavigationRefused, RouteParseError, RoutePath};
+use super::{NavigationError, RouteParseError, RoutePath};
 
 /// A URL the platform opened for the application: a link the user followed,
 /// a custom-scheme URL another application launched, or one the command
@@ -36,15 +36,15 @@ impl OpenedUrl {
     ///
     /// # Errors
     ///
-    /// [`OpenUrlRefused::TooLong`] for a URL over [`Self::MAX_LEN`] bytes;
-    /// [`OpenUrlRefused::Malformed`] for text with no scheme or a scheme RFC
-    /// 3986 does not allow; [`OpenUrlRefused::Path`] when the path and query
+    /// [`OpenUrlError::TooLong`] for a URL over [`Self::MAX_LEN`] bytes;
+    /// [`OpenUrlError::Malformed`] for text with no scheme or a scheme RFC
+    /// 3986 does not allow; [`OpenUrlError::Path`] when the path and query
     /// are not a route location (an empty segment, a bad escape).
-    pub fn parse(url: &str) -> Result<Self, OpenUrlRefused> {
+    pub fn parse(url: &str) -> Result<Self, OpenUrlError> {
         if url.len() > Self::MAX_LEN {
-            return Err(OpenUrlRefused::TooLong { len: url.len() });
+            return Err(OpenUrlError::TooLong { len: url.len() });
         }
-        let malformed = |reason| OpenUrlRefused::Malformed {
+        let malformed = |reason| OpenUrlError::Malformed {
             url: url.to_owned(),
             reason,
         };
@@ -93,7 +93,7 @@ impl OpenedUrl {
             location.push('?');
             location.push_str(query);
         }
-        let path = RoutePath::parse(&location).map_err(OpenUrlRefused::Path)?;
+        let path = RoutePath::parse(&location).map_err(OpenUrlError::Path)?;
         Ok(Self {
             scheme: scheme.to_ascii_lowercase(),
             host,
@@ -322,14 +322,14 @@ impl OpenDeclarations {
     ///
     /// # Errors
     ///
-    /// [`OpenUrlRefused::UndeclaredDomain`] for a web URL whose host is not an
-    /// associated domain, or that has none; [`OpenUrlRefused::UndeclaredScheme`]
+    /// [`OpenUrlError::UndeclaredDomain`] for a web URL whose host is not an
+    /// associated domain, or that has none; [`OpenUrlError::UndeclaredScheme`]
     /// for any other scheme the application did not declare.
     pub fn admit(
         &self,
         url: &OpenedUrl,
         page_origin: Option<&OpenedUrl>,
-    ) -> Result<(), OpenUrlRefused> {
+    ) -> Result<(), OpenUrlError> {
         if page_origin.is_some_and(|origin| origin.same_origin(url)) {
             return Ok(());
         }
@@ -340,7 +340,7 @@ impl OpenDeclarations {
         if matches!(url.scheme(), "http" | "https") {
             return match url.host() {
                 Some(host) if declared(self.associated_domains, host) => Ok(()),
-                host => Err(OpenUrlRefused::UndeclaredDomain {
+                host => Err(OpenUrlError::UndeclaredDomain {
                     host: host.map(str::to_owned),
                 }),
             };
@@ -348,7 +348,7 @@ impl OpenDeclarations {
         if declared(self.url_schemes, url.scheme()) {
             Ok(())
         } else {
-            Err(OpenUrlRefused::UndeclaredScheme {
+            Err(OpenUrlError::UndeclaredScheme {
                 scheme: url.scheme().to_owned(),
             })
         }
@@ -358,7 +358,7 @@ impl OpenDeclarations {
 /// Why a URL the platform opened was not applied. The stack is unchanged.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum OpenUrlRefused {
+pub enum OpenUrlError {
     /// The URL is longer than [`OpenedUrl::MAX_LEN`] bytes, and none of it
     /// was read.
     #[error(
@@ -397,10 +397,10 @@ pub enum OpenUrlRefused {
     /// The URL was admitted, and its presentation's URL owner refused the
     /// navigation.
     #[error(transparent)]
-    Navigation(#[from] NavigationRefused),
+    Navigation(#[from] NavigationError),
 }
 
-impl OpenUrlRefused {
+impl OpenUrlError {
     /// What kind of refusal this is, in words that name no part of the URL,
     /// for a log line: an opened link may carry a token, which its
     /// [`Display`](std::fmt::Display) would print.

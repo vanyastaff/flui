@@ -1,9 +1,9 @@
-//! `SliverAdaptorElement<R>` — element-tree backend shared by every lazy
+//! `SliverAdapterElement<R>` — element-tree backend shared by every lazy
 //! multi-box sliver.
 //!
 //! # What this is
 //!
-//! The adaptor element is responsible for lazily building and disposing the
+//! The adapter element is responsible for lazily building and disposing the
 //! children of a multi-box sliver render object (`RenderSliverList`,
 //! `RenderSliverGrid`, …). The responsibility is split across two crates and
 //! generalized over the render object family via one trait,
@@ -13,7 +13,7 @@
 //!   (`RenderSliverList`, `RenderSliverGrid`, …) — emits build requests via
 //!   `SliverLayoutContext::request_child_build` for absent slots, and emits
 //!   `emit_retain_band` for eviction.
-//! - **Element half** (this module): [`SliverAdaptorElement<R>`] — registered
+//! - **Element half** (this module): [`SliverAdapterElement<R>`] — registered
 //!   as a `ChildManager` in `BuildOwner`; receives the post-layout requests
 //!   and retain-bands via `service_child_requests` and drives `SparseChildren`
 //!   to build or evict lazy children.
@@ -21,25 +21,25 @@
 //! A render object joins this family by implementing [`LazyMultiBoxRender`]
 //! (its `Config` associated type carries whatever configuration knob the view
 //! exposes — a per-item extent estimate, a grid delegate, …) and pairing it
-//! with a `pub type Alias = SliverMultiBoxAdaptor<TheRenderObject>;` — no new
+//! with a `pub type Alias = SliverMultiBoxAdapter<TheRenderObject>;` — no new
 //! manager, behavior, or element type is needed. [`SliverList`] and
 //! [`SliverGrid`] are the two production instances today.
 //!
 //! # Lifecycle
 //!
-//! 1. **mount**: [`SliverAdaptorBehavior::on_mount`] creates the render object
+//! 1. **mount**: [`SliverAdapterBehavior::on_mount`] creates the render object
 //!    (via the inner `RenderBehavior`) and then registers
 //!    `Rc::clone(&self.manager)` in `BuildOwner::child_manager_registry` keyed
-//!    by the sliver's `RenderId`. Registration happens in the adaptor's own
+//!    by the sliver's `RenderId`. Registration happens in the adapter's own
 //!    `on_mount`, not in the generic `behavior.rs:789` site, because that
 //!    generic site has no way to reach this element's child-manager.
 //! 2. **service**: `BuildOwner::service_child_requests` drains the
 //!    `PipelineOwner`'s pending buffers, groups by `RenderId`, and calls
-//!    [`SliverAdaptorManager::service`] — which evicts out-of-band children
+//!    [`SliverAdapterManager::service`] — which evicts out-of-band children
 //!    via `SparseChildren::retain_band` and builds new ones via
 //!    `SparseChildren::ensure`.
 //! 3. **unmount**: the tree's owned-child walk snapshots sparse residents and
-//!    retires descendants before their host. [`SliverAdaptorBehavior::on_unmount`]
+//!    retires descendants before their host. [`SliverAdapterBehavior::on_unmount`]
 //!    then unregisters the manager and removes the render object. Dense
 //!    reconciliation still sees an empty `child_ids` list.
 //!
@@ -60,7 +60,7 @@ use flui_objects::{
     RenderSliverFixedExtentList, RenderSliverGrid, RenderSliverList,
 };
 use flui_rendering::{
-    parent_data::SliverMultiBoxAdaptorParentData, pipeline::PipelineCell, protocol::SliverProtocol,
+    parent_data::SliverMultiBoxAdapterParentData, pipeline::PipelineCell, protocol::SliverProtocol,
     traits::RenderSliver,
 };
 use flui_semantics::SetSize;
@@ -91,19 +91,19 @@ pub(crate) type ItemBuilder = Rc<dyn Fn(usize) -> Option<BoxedView>>;
 // LAZY MULTI-BOX RENDER TRAIT
 // ============================================================================
 
-/// A render object that [`SliverMultiBoxAdaptor<R>`] can drive as a lazy,
+/// A render object that [`SliverMultiBoxAdapter<R>`] can drive as a lazy,
 /// element-built multi-child sliver.
 ///
-/// Implementing this trait is the entire cost of joining the lazy-adaptor
+/// Implementing this trait is the entire cost of joining the lazy-adapter
 /// family: no new `ChildManager`, `ElementBehavior`, or element type alias is
-/// needed — the crate-private `SliverAdaptorManager<R>` and
-/// `SliverAdaptorBehavior<R>` are generic over any `R: LazyMultiBoxRender`.
+/// needed — the crate-private `SliverAdapterManager<R>` and
+/// `SliverAdapterBehavior<R>` are generic over any `R: LazyMultiBoxRender`.
 ///
 /// `RenderSliverList` and `RenderSliverGrid` (both in `flui-objects`) are
 /// the two production implementors, paired with the [`SliverList`] and
 /// [`SliverGrid`] view aliases respectively.
 pub trait LazyMultiBoxRender:
-    RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdaptorParentData> + 'static
+    RenderSliver<Arity = Variable, ParentData = SliverMultiBoxAdapterParentData> + 'static
 {
     /// The render-object-specific configuration the view carries — a
     /// per-item extent estimate for a list, a grid delegate for a grid, …
@@ -119,7 +119,7 @@ pub trait LazyMultiBoxRender:
 
     /// Apply a changed `config` to an existing render object.
     ///
-    /// The adaptor's [`RenderView::update_render_object`] ORs the result with
+    /// The adapter's [`RenderView::update_render_object`] ORs the result with
     /// `set_item_count`'s impact and an unconditional
     /// [`RenderUpdateImpact::LAYOUT`](flui_rendering::RenderUpdateImpact::LAYOUT) —
     /// the builder closure is opaque and reconciliation cannot compare its
@@ -172,15 +172,15 @@ pub trait LazyMultiBoxRender:
 /// Whether an update must re-consult the delegate for the resident children.
 ///
 /// A builder delegate always must: it is an opaque closure that may read
-/// state the adaptor cannot see, so a reused `Rc` says nothing about its
+/// state the adapter cannot see, so a reused `Rc` says nothing about its
 /// output. A static delegate's output is a function of its identity, so two
-/// adaptors over the same [`StaticChildren`] (same builder and key callback
+/// adapters over the same [`StaticChildren`] (same builder and key callback
 /// `Rc`s, same count) are the same delegate. Config changes
 /// reach the render object through `update_render_object` and need no
 /// resident refresh.
 fn delegate_changed<R: LazyMultiBoxRender>(
-    old: &SliverMultiBoxAdaptor<R>,
-    new: &SliverMultiBoxAdaptor<R>,
+    old: &SliverMultiBoxAdapter<R>,
+    new: &SliverMultiBoxAdapter<R>,
 ) -> bool {
     match (&old.static_children, &new.static_children) {
         (Some(a), Some(b)) => !Rc::ptr_eq(a, b) || old.item_count != new.item_count,
@@ -200,7 +200,7 @@ type ChildMap = Rc<dyn Fn(usize, BoxedView) -> BoxedView>;
 ///
 /// `build` answers `None` out of range, and two delegates compare by the
 /// identity of their `children`. The key map is built on the first lookup, keyed by
-/// `key_hash` and decided by `key_eq` inside the bucket; the adaptor's
+/// `key_hash` and decided by `key_eq` inside the bucket; the adapter's
 /// reconcile hands the callback the item's own key (the per-item wrapper's
 /// salt is stripped before the call).
 pub struct StaticChildren {
@@ -210,9 +210,9 @@ pub struct StaticChildren {
     /// say). The key map reads the raw children, so a wrapper that salts
     /// the key stays matchable through the unsalted callback key.
     map: Option<ChildMap>,
-    /// The builder and key callback handed to adaptors, created once: two
-    /// adaptors built over one delegate carry the same `Rc`s, which is what
-    /// the adaptor's update compares to decide whether the residents need
+    /// The builder and key callback handed to adapters, created once: two
+    /// adapters built over one delegate carry the same `Rc`s, which is what
+    /// the adapter's update compares to decide whether the residents need
     /// a refresh (identity of the children decides).
     delegate_pair: std::cell::OnceCell<(ItemBuilder, FindIndexByKey)>,
 }
@@ -311,8 +311,8 @@ impl StaticChildren {
         })
     }
 
-    /// The builder and key callback an adaptor takes — the same pair every
-    /// time for one delegate, so adaptors built over it compare as unchanged.
+    /// The builder and key callback an adapter takes — the same pair every
+    /// time for one delegate, so adapters built over it compare as unchanged.
     fn delegate_pair(self: &Rc<Self>) -> (ItemBuilder, FindIndexByKey) {
         let (builder, find) = self.delegate_pair.get_or_init(|| {
             // The closures hold a weak reference: a strong one would keep
@@ -340,8 +340,8 @@ impl std::fmt::Debug for StaticChildren {
     }
 }
 
-impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
-    /// Serve `children` through this adaptor: built by index, keyed children
+impl<R: LazyMultiBoxRender> SliverMultiBoxAdapter<R> {
+    /// Serve `children` through this adapter: built by index, keyed children
     /// found by the delegate's key map.
     fn over_static_children(mut self, children: &Rc<StaticChildren>) -> Self {
         let (builder, find) = children.delegate_pair();
@@ -357,12 +357,12 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
 // VIEW CONFIG
 // ============================================================================
 
-/// View configuration for a lazy multi-box sliver adaptor element, generic
+/// View configuration for a lazy multi-box sliver adapter element, generic
 /// over the render object family `R`.
 ///
 /// Holds the item count, the render-object-specific `config`, and the item
 /// builder. The element this view creates wraps `R` (the render half) and
-/// owns a crate-private `SliverAdaptorManager<R>` that services
+/// owns a crate-private `SliverAdapterManager<R>` that services
 /// `ChildManager::service` calls post-layout.
 ///
 /// [`SliverList`] and [`SliverGrid`] are type aliases over this struct;
@@ -375,14 +375,15 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
 /// `build_into_views` returns `ChildViews::none()`. The dense reconciler must
 /// never touch the lazy children — they are managed by `SparseChildren`
 /// via `BuildOwner::service_child_requests`.
-pub struct SliverMultiBoxAdaptor<R: LazyMultiBoxRender> {
+#[doc(alias = "SliverMultiBoxAdaptor")]
+pub struct SliverMultiBoxAdapter<R: LazyMultiBoxRender> {
     /// Render-object-specific configuration (the per-item extent estimate
     /// for a list, the grid delegate for a grid, …).
     pub(crate) config: R::Config,
     /// The [`StaticChildren`] delegate `builder` serves, when it is one:
-    /// the adaptor keeps it alive (its closures hold only weak references)
+    /// the adapter keeps it alive (its closures hold only weak references)
     /// and compares it by identity on update. `None` for an opaque builder
-    /// closure, which may read state the adaptor cannot see and is
+    /// closure, which may read state the adapter cannot see and is
     /// re-consulted on every update.
     pub(crate) static_children: Option<Rc<StaticChildren>>,
     /// Total number of items in the data source.
@@ -418,7 +419,7 @@ pub struct SliverMultiBoxAdaptor<R: LazyMultiBoxRender> {
     pub(crate) placement: Option<Placement>,
 }
 
-impl<R: LazyMultiBoxRender> Clone for SliverMultiBoxAdaptor<R> {
+impl<R: LazyMultiBoxRender> Clone for SliverMultiBoxAdapter<R> {
     fn clone(&self) -> Self {
         Self {
             config: self.config.clone(),
@@ -433,7 +434,7 @@ impl<R: LazyMultiBoxRender> Clone for SliverMultiBoxAdaptor<R> {
     }
 }
 
-impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverMultiBoxAdaptor<R> {
+impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverMultiBoxAdapter<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct(R::KIND)
             .field("item_count", &self.item_count)
@@ -442,13 +443,13 @@ impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverMultiBoxAdaptor<R> {
     }
 }
 
-impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
-    /// An adaptor over any [`LazyMultiBoxRender`]: `config` is the render
+impl<R: LazyMultiBoxRender> SliverMultiBoxAdapter<R> {
+    /// An adapter over any [`LazyMultiBoxRender`]: `config` is the render
     /// object's own knob, `item_count` the data source's length, `builder`
     /// the item factory (`None` past the end).
     ///
     /// This is how a render object outside this crate joins the lazy child
-    /// lifecycle — implement the trait, construct the adaptor, and the
+    /// lifecycle — implement the trait, construct the adapter, and the
     /// element tree builds, retains, evicts and reconciles its children
     /// exactly as it does for [`SliverList`] and [`SliverGrid`]. (The
     /// aliases keep their own `new`; an inherent `new` on the generic type
@@ -516,7 +517,7 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
 
     /// Install the key → index callback (see the field doc).
     ///
-    /// Shared by every lazy multi-box adaptor — the callback's shape does
+    /// Shared by every lazy multi-box adapter — the callback's shape does
     /// not depend on the render object family.
     #[must_use]
     pub fn find_index_by_key(
@@ -564,7 +565,7 @@ impl<R: LazyMultiBoxRender> SliverMultiBoxAdaptor<R> {
 // RenderView impl — generic over the render object family
 // ============================================================================
 
-impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
+impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdapter<R> {
     type Protocol = SliverProtocol;
     type RenderObject = R;
 
@@ -619,29 +620,29 @@ impl<R: LazyMultiBoxRender> RenderView for SliverMultiBoxAdaptor<R> {
 }
 
 // ============================================================================
-// View impl — creates a SliverAdaptorElement<R> with the shared behavior
+// View impl — creates a SliverAdapterElement<R> with the shared behavior
 // ============================================================================
 
-impl<R: LazyMultiBoxRender> View for SliverMultiBoxAdaptor<R> {
+impl<R: LazyMultiBoxRender> View for SliverMultiBoxAdapter<R> {
     fn create_element(self: std::rc::Rc<Self>) -> crate::element::ElementKind {
-        // Creates the adaptor element with the custom behavior instead of the
+        // Creates the adapter element with the custom behavior instead of the
         // generic `RenderBehavior::new()` produced by `impl_render_view!`.
         // This is required so on_mount registers the ChildManager — which the
         // generic RenderBehavior does not do; that registration must happen
         // in this element's own on_mount instead. Routes through the
         // `RenderVariable` variant via the blanket impl below.
-        crate::element::ElementKind::RenderVariable(Box::new(SliverAdaptorElement::<R>::new(
+        crate::element::ElementKind::RenderVariable(Box::new(SliverAdapterElement::<R>::new(
             std::rc::Rc::clone(&self),
-            SliverAdaptorBehavior::<R>::new(&self),
+            SliverAdapterBehavior::<R>::new(&self),
         )))
     }
 }
 
-// `SliverMultiBoxAdaptor<R>` uses a custom adaptor behavior (not the generic
+// `SliverMultiBoxAdapter<R>` uses a custom adapter behavior (not the generic
 // `RenderBehavior`), so it needs its own `RenderElementBase` tag to route into
 // `ElementKind::RenderVariable`; the `RenderBehavior` blanket impl in
 // `element/kind.rs` does not cover this behavior.
-impl<R: LazyMultiBoxRender> crate::element::RenderElementBase for SliverAdaptorElement<R> where
+impl<R: LazyMultiBoxRender> crate::element::RenderElementBase for SliverAdapterElement<R> where
     flui_rendering::storage::RenderNode:
         From<Box<dyn flui_rendering::traits::RenderObject<SliverProtocol>>>
 {
@@ -652,27 +653,27 @@ impl<R: LazyMultiBoxRender> crate::element::RenderElementBase for SliverAdaptorE
 // ============================================================================
 
 /// The `ChildManager` implementation shared by every live lazy multi-box
-/// adaptor element, generic over the render object family `R`.
+/// adapter element, generic over the render object family `R`.
 ///
 /// Holds the `SparseChildren` bookkeeping, the host element id, and the item
 /// builder. Called by `BuildOwner::service_child_requests` after each layout
 /// pass; not reachable from any other path (single-threaded call site).
-pub(crate) struct SliverAdaptorManager<R: LazyMultiBoxRender> {
+pub(crate) struct SliverAdapterManager<R: LazyMultiBoxRender> {
     /// Sparse logical-index → ElementId map for built children.
     sparse_children: SparseChildren,
-    /// The element id of the adaptor host element. `None` until `on_mount`
+    /// The element id of the adapter host element. `None` until `on_mount`
     /// stamps it; the host is always mounted before `service` runs.
     host_element_id: Option<ElementId>,
-    /// Item factory. `Rc` so it's shared with [`SliverMultiBoxAdaptor<R>`]
+    /// Item factory. `Rc` so it's shared with [`SliverMultiBoxAdapter<R>`]
     /// and the behavior without cloning the closure.
     builder: Rc<dyn Fn(usize) -> Option<BoxedView>>,
     /// The view's key → index callback, if any (see
-    /// [`SliverMultiBoxAdaptor::find_index_by_key`]).
+    /// [`SliverMultiBoxAdapter::find_index_by_key`]).
     find_index_by_key: Option<FindIndexByKey>,
     /// The sliver's render id, for clamping its item count when the builder
     /// declines an index below it (the data source shrank).
     render_id: Option<RenderId>,
-    /// Set by [`SliverAdaptorBehavior::on_view_updated`] whenever the parent
+    /// Set by [`SliverAdapterBehavior::on_view_updated`] whenever the parent
     /// hands this element a new view; consumed (and cleared) by the next
     /// `service` call, which re-consults `builder` for every currently-
     /// resident index via `SparseChildren::reconcile`. A delegate change
@@ -680,7 +681,7 @@ pub(crate) struct SliverAdaptorManager<R: LazyMultiBoxRender> {
     ///
     /// The "next `service` call" is guaranteed to land in the SAME frame as
     /// the view update, on two legs that must both stay unconditional: this
-    /// adaptor's render update includes layout because its builder delegate
+    /// adapter's render update includes layout because its builder delegate
     /// conservatively rebuilds resident children, and every `R`'s
     /// `perform_layout` emits its retain band on every layout pass (list) or
     /// every exit path (grid: empty grid, window-past-end, and the normal
@@ -694,9 +695,9 @@ pub(crate) struct SliverAdaptorManager<R: LazyMultiBoxRender> {
     _render: PhantomData<R>,
 }
 
-impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdaptorManager<R> {
+impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdapterManager<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SliverAdaptorManager")
+        f.debug_struct("SliverAdapterManager")
             .field("built_children", &self.sparse_children.len())
             .field("host_element_id", &self.host_element_id)
             .field("render_id", &self.render_id)
@@ -705,7 +706,7 @@ impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdaptorManager<R> {
     }
 }
 
-impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
+impl<R: LazyMultiBoxRender> ChildManager for SliverAdapterManager<R> {
     fn service(
         &mut self,
         requested_indices: &[usize],
@@ -718,7 +719,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
         let Some(host) = self.host_element_id else {
             // service called before mount: programming-contract violation;
             // warn loudly but do not panic (production robustness).
-            tracing::warn!("SliverAdaptorManager::service called before host element was mounted");
+            tracing::warn!("SliverAdapterManager::service called before host element was mounted");
             return false;
         };
         // Resolved once for this service pass — see `SparseChildren::reconcile`'s
@@ -838,7 +839,7 @@ impl<R: LazyMultiBoxRender> ChildManager for SliverAdaptorManager<R> {
     }
 }
 
-impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
+impl<R: LazyMultiBoxRender> SliverAdapterManager<R> {
     /// Hand the render object the logical indices of this host's pinned
     /// residents outside `[retain_first, retain_last)`, and watch for pins on
     /// its behalf so a pin taken or released later lays it out again. Returns
@@ -913,10 +914,10 @@ impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
 // BEHAVIOR
 // ============================================================================
 
-/// `ElementBehavior` for the lazy multi-box adaptor element, generic over the
+/// `ElementBehavior` for the lazy multi-box adapter element, generic over the
 /// render object family `R`.
 ///
-/// Wraps [`RenderBehavior<SliverMultiBoxAdaptor<R>>`] (which handles
+/// Wraps [`RenderBehavior<SliverMultiBoxAdapter<R>>`] (which handles
 /// render-object creation and removal) and additionally:
 /// - **mount**: stamps `host_element_id` on the manager and registers it in
 ///   `BuildOwner::child_manager_registry` keyed by the sliver's `RenderId`.
@@ -924,10 +925,10 @@ impl<R: LazyMultiBoxRender> SliverAdaptorManager<R> {
 ///   because the host's own `child_ids` stays empty, so the normal
 ///   dense-unmount walk can't reach them) and unregisters from the registry.
 ///
-/// Registration happens in the adaptor's own `on_mount`, not in the generic
+/// Registration happens in the adapter's own `on_mount`, not in the generic
 /// `behavior.rs:789` site, because that generic site has no way to reach
 /// this element's child-manager.
-pub(crate) struct SliverAdaptorBehavior<R: LazyMultiBoxRender> {
+pub(crate) struct SliverAdapterBehavior<R: LazyMultiBoxRender> {
     /// This delegate's semantic-set mapping, cached off the view.
     ///
     /// Deliberately NOT on the manager, though cached for the same reason
@@ -937,15 +938,15 @@ pub(crate) struct SliverAdaptorBehavior<R: LazyMultiBoxRender> {
     /// lazy-sliver tests). A plain field needs no borrow at all.
     semantics: SemanticSetMapping,
     /// Handles the render object's creation / update / removal.
-    inner: RenderBehavior<SliverMultiBoxAdaptor<R>>,
+    inner: RenderBehavior<SliverMultiBoxAdapter<R>>,
     /// Shared manager; `Rc` lets `on_mount` insert a clone into the registry
     /// without moving out of `self`.
-    manager: Rc<RefCell<SliverAdaptorManager<R>>>,
+    manager: Rc<RefCell<SliverAdapterManager<R>>>,
 }
 
-impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdaptorBehavior<R> {
+impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdapterBehavior<R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SliverAdaptorBehavior")
+        f.debug_struct("SliverAdapterBehavior")
             .field("render_id", &self.inner.render_id)
             .field("semantics", &self.semantics)
             .field("manager", &*self.manager.borrow())
@@ -953,12 +954,12 @@ impl<R: LazyMultiBoxRender> std::fmt::Debug for SliverAdaptorBehavior<R> {
     }
 }
 
-impl<R: LazyMultiBoxRender> SliverAdaptorBehavior<R> {
-    fn new(view: &SliverMultiBoxAdaptor<R>) -> Self {
+impl<R: LazyMultiBoxRender> SliverAdapterBehavior<R> {
+    fn new(view: &SliverMultiBoxAdapter<R>) -> Self {
         Self {
             inner: RenderBehavior::new(),
             semantics: view.effective_semantics(),
-            manager: Rc::new(RefCell::new(SliverAdaptorManager {
+            manager: Rc::new(RefCell::new(SliverAdapterManager {
                 sparse_children: SparseChildren::new(),
                 host_element_id: None,
                 builder: Rc::clone(&view.builder),
@@ -976,15 +977,15 @@ impl<R: LazyMultiBoxRender> SliverAdaptorBehavior<R> {
     /// *inside* the service pass that follows a layout, so a sliver left clean
     /// keeps handing out the slots it was stamped with until something
     /// unrelated lays it out.
-    fn schedule_resident_refresh(&self, core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>) {
+    fn schedule_resident_refresh(&self, core: &ElementCore<SliverMultiBoxAdapter<R>, Variable>) {
         if let (Some(render_id), Some(pipeline)) = (self.inner.render_id, core.pipeline_owner()) {
             pipeline.with_mut(|pipeline_owner| pipeline_owner.mark_needs_layout(render_id));
         }
     }
 }
 
-impl<R: LazyMultiBoxRender> ElementBehavior<SliverMultiBoxAdaptor<R>, Variable>
-    for SliverAdaptorBehavior<R>
+impl<R: LazyMultiBoxRender> ElementBehavior<SliverMultiBoxAdapter<R>, Variable>
+    for SliverAdapterBehavior<R>
 where
     flui_rendering::storage::RenderNode:
         From<Box<dyn flui_rendering::traits::RenderObject<SliverProtocol>>>,
@@ -996,11 +997,11 @@ where
     /// Returns empty — the dense reconciler must not touch lazy children.
     ///
     /// The inner `RenderBehavior::build_into_views` also returns
-    /// `ChildViews::none()` because `SliverMultiBoxAdaptor::has_children() = false`; we forward
+    /// `ChildViews::none()` because `SliverMultiBoxAdapter::has_children() = false`; we forward
     /// for the `should_build` guard and `clear_dirty` side effect.
     fn build_into_views(
         &mut self,
-        core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
+        core: &mut ElementCore<SliverMultiBoxAdapter<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) -> crate::view::ChildViews {
         self.inner.build_into_views(core, owner)
@@ -1010,7 +1011,7 @@ where
     /// `host_element_id` on the manager for later `service` calls.
     fn on_mount(
         &mut self,
-        core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
+        core: &mut ElementCore<SliverMultiBoxAdapter<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) {
         // Step 1: create the render object via the inner RenderBehavior.
@@ -1022,7 +1023,7 @@ where
             self.manager.borrow_mut().host_element_id = Some(self_id);
         } else {
             tracing::warn!(
-                "SliverAdaptorBehavior::on_mount: no self_id stamped — \
+                "SliverAdapterBehavior::on_mount: no self_id stamped — \
                  ChildManager service will be a no-op"
             );
         }
@@ -1044,7 +1045,7 @@ where
                 );
                 tracing::debug!(
                     ?render_id,
-                    "SliverAdaptorBehavior: registered child manager"
+                    "SliverAdapterBehavior: registered child manager"
                 );
             }
             None => {
@@ -1052,7 +1053,7 @@ where
                 // a pure-element test). `service_child_requests` will find no
                 // entry for this sliver and skip it gracefully.
                 tracing::warn!(
-                    "SliverAdaptorBehavior::on_mount: no render_id yet (no PipelineOwner) — \
+                    "SliverAdapterBehavior::on_mount: no render_id yet (no PipelineOwner) — \
                      child manager not registered"
                 );
             }
@@ -1063,7 +1064,7 @@ where
     /// child walk has retired its sparse descendants.
     fn on_unmount(
         &mut self,
-        core: &mut ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
+        core: &mut ElementCore<SliverMultiBoxAdapter<R>, Variable>,
         owner: &mut ElementOwner<'_>,
     ) {
         // The ownership walk retires sparse descendants before this host.
@@ -1075,7 +1076,7 @@ where
             owner.unregister_child_manager(render_id);
             tracing::debug!(
                 ?render_id,
-                "SliverAdaptorBehavior: unregistered child manager"
+                "SliverAdapterBehavior: unregistered child manager"
             );
         }
         self.manager.borrow_mut().render_id = None;
@@ -1086,7 +1087,7 @@ where
 
     fn on_update(
         &mut self,
-        core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
+        core: &ElementCore<SliverMultiBoxAdapter<R>, Variable>,
         owner: &mut crate::ElementOwner<'_>,
     ) {
         self.inner.on_update(core, owner);
@@ -1094,8 +1095,8 @@ where
 
     fn on_view_updated(
         &mut self,
-        core: &ElementCore<SliverMultiBoxAdaptor<R>, Variable>,
-        old_view: &SliverMultiBoxAdaptor<R>,
+        core: &ElementCore<SliverMultiBoxAdapter<R>, Variable>,
+        old_view: &SliverMultiBoxAdapter<R>,
         owner: &mut ElementOwner<'_>,
     ) {
         // NOTE: `item_count`/`config` do NOT travel through this call —
@@ -1108,7 +1109,7 @@ where
 
         // Refresh the stored builder and flag the resident children for
         // re-consultation on the next `service` call — see
-        // `SliverAdaptorManager::needs_resident_refresh`'s doc comment for
+        // `SliverAdapterManager::needs_resident_refresh`'s doc comment for
         // the contract and why it is needed at all
         // (`SparseChildren::ensure` is otherwise idempotent for an
         // already-built index, so without this an already-resident child
@@ -1210,27 +1211,27 @@ where
 // TYPE ALIAS
 // ============================================================================
 
-/// Element type for the lazy multi-box adaptor, generic over the render
+/// Element type for the lazy multi-box adapter, generic over the render
 /// object family `R`.
 ///
-/// Wraps `R` (via [`SliverAdaptorBehavior<R>`]) and owns a
-/// [`SliverAdaptorManager<R>`] registered in `BuildOwner`'s
+/// Wraps `R` (via [`SliverAdapterBehavior<R>`]) and owns a
+/// [`SliverAdapterManager<R>`] registered in `BuildOwner`'s
 /// `child_manager_registry`. Post-layout, `BuildOwner::service_child_requests`
 /// drives the manager to build or evict lazy children.
 ///
-/// External consumers create adaptor elements through
-/// [`SliverMultiBoxAdaptor::create_element`](View::create_element) (or
+/// External consumers create adapter elements through
+/// [`SliverMultiBoxAdapter::create_element`](View::create_element) (or
 /// [`ListView::builder`](crate::BuildContext)) — not through this alias
 /// directly — so `pub(crate)` is sufficient.
-pub(crate) type SliverAdaptorElement<R> =
-    Element<SliverMultiBoxAdaptor<R>, Variable, SliverAdaptorBehavior<R>>;
+pub(crate) type SliverAdapterElement<R> =
+    Element<SliverMultiBoxAdapter<R>, Variable, SliverAdapterBehavior<R>>;
 
 // ============================================================================
 // SLIVER LIST — RenderSliverList as a LazyMultiBoxRender
 // ============================================================================
 
 /// Render-object-specific configuration for [`RenderSliverList`] under the
-/// generic [`SliverMultiBoxAdaptor`] adaptor.
+/// generic [`SliverMultiBoxAdapter`] adapter.
 ///
 /// A named, `#[non_exhaustive]` struct rather than a bare `f64`: downstream
 /// code constructs it through [`ListConfig::new`] and reads its fields, so a
@@ -1309,7 +1310,7 @@ impl LazyMultiBoxRender for RenderSliverList {
 /// Costs **one** builder call in the common case: the index just past the
 /// known end either exists (the source grew, and only then is a full
 /// [`probe_item_count`] search worth running) or does not (unchanged, or
-/// shrank — which the adaptor's own clamp already handles). That bound is the
+/// shrank — which the adapter's own clamp already handles). That bound is the
 /// point. `on_view_updated` runs this on every rebuild, because a builder
 /// delegate is a fresh closure each build and so always compares as changed,
 /// so anything heavier here restores the per-rebuild search that resolving at
@@ -1397,7 +1398,7 @@ impl From<usize> for ItemCount {
 ///   same answer the unbounded-window path already gives.
 ///
 /// Every probe goes through `item_exists`, the same panic boundary the
-/// adaptor's own builder calls use, so a panicking builder does not unwind out
+/// adapter's own builder calls use, so a panicking builder does not unwind out
 /// of the mount and abort the whole sliver. A panic counts the index as
 /// **present**, because that is what the boundary does with it: the item
 /// exists and renders the registered error view. Truncating the list at a
@@ -1446,15 +1447,15 @@ pub fn probe_item_count(builder: &dyn Fn(usize) -> Option<BoxedView>) -> usize {
     lo
 }
 
-/// The canonical lazy-sliver adaptor over [`RenderSliverList`].
+/// The canonical lazy-sliver adapter over [`RenderSliverList`].
 ///
-/// See [`SliverMultiBoxAdaptor`]'s type-level doc for the shared lifecycle;
+/// See [`SliverMultiBoxAdapter`]'s type-level doc for the shared lifecycle;
 /// this alias's own constructors below (`new`, `separated`, `list`) are the
 /// public surface `flui-widgets`' `ListView` builds on.
-pub type SliverList = SliverMultiBoxAdaptor<RenderSliverList>;
+pub type SliverList = SliverMultiBoxAdapter<RenderSliverList>;
 
 impl SliverList {
-    /// Construct a new lazy-sliver adaptor view configuration.
+    /// Construct a new lazy-sliver adapter view configuration.
     ///
     /// # Panics
     ///
@@ -1469,14 +1470,14 @@ impl SliverList {
             item_extent_estimate.is_finite() && item_extent_estimate > 0.0,
             "item_extent_estimate must be finite and positive, got {item_extent_estimate}",
         );
-        SliverMultiBoxAdaptor::with_config(
+        SliverMultiBoxAdapter::with_config(
             ListConfig::new(item_extent_estimate),
             item_count,
             builder,
         )
     }
 
-    /// Construct a lazy-sliver adaptor that interleaves `item_count` items
+    /// Construct a lazy-sliver adapter that interleaves `item_count` items
     /// with separators placed between them.
     ///
     /// Even logical indices delegate to `item_builder(index / 2)`, odd logical
@@ -1542,14 +1543,14 @@ impl SliverList {
         )
     }
 
-    /// Construct a lazy-sliver adaptor over a fixed list of pre-built child
+    /// Construct a lazy-sliver adapter over a fixed list of pre-built child
     /// views.
     ///
     /// Logical index `i` serves `children[i]`.
     ///
-    /// The lazy-adaptor protocol may re-consult the builder for an
+    /// The lazy-adapter protocol may re-consult the builder for an
     /// already-resident index (`SparseChildren::refresh_resident`, driven by
-    /// `SliverAdaptorManager`'s internal `needs_resident_refresh` flag), so
+    /// `SliverAdapterManager`'s internal `needs_resident_refresh` flag), so
     /// an owned `Vec<BoxedView>` cannot be handed out by value more than
     /// once. Each call instead clones the stored [`BoxedView`], which shares
     /// its allocation: every call hands back the same view, the one a
@@ -1623,12 +1624,12 @@ impl LazyMultiBoxRender for RenderSliverGrid {
     }
 }
 
-/// The canonical lazy-grid adaptor over [`RenderSliverGrid`].
+/// The canonical lazy-grid adapter over [`RenderSliverGrid`].
 ///
-/// See [`SliverMultiBoxAdaptor`]'s type-level doc for the shared lifecycle;
+/// See [`SliverMultiBoxAdapter`]'s type-level doc for the shared lifecycle;
 /// this alias's own constructor below is the public surface `flui-widgets`'
 /// `GridView` builds on.
-pub type SliverGrid = SliverMultiBoxAdaptor<RenderSliverGrid>;
+pub type SliverGrid = SliverMultiBoxAdapter<RenderSliverGrid>;
 
 impl SliverGrid {
     /// Constructs a new lazy-grid view configuration.
@@ -1639,7 +1640,7 @@ impl SliverGrid {
     ) -> Self {
         let grid_delegate: Rc<dyn flui_rendering::delegates::SliverGridDelegate> =
             Rc::new(grid_delegate);
-        SliverMultiBoxAdaptor::with_config(grid_delegate, item_count, builder)
+        SliverMultiBoxAdapter::with_config(grid_delegate, item_count, builder)
     }
 
     /// A grid over a fixed list of children, served lazily by index with the
@@ -1659,7 +1660,7 @@ impl SliverGrid {
         grid_delegate: Rc<dyn flui_rendering::delegates::SliverGridDelegate>,
         children: &Rc<StaticChildren>,
     ) -> Self {
-        SliverMultiBoxAdaptor::with_config(grid_delegate, 0, Rc::new(|_| None))
+        SliverMultiBoxAdapter::with_config(grid_delegate, 0, Rc::new(|_| None))
             .over_static_children(children)
     }
 }
@@ -1730,7 +1731,7 @@ impl LazyMultiBoxRender for RenderSliverFixedExtentList {
 
 /// A lazily built list whose children all share one main-axis extent: the
 /// index math needs no measurement, so any offset is a multiplication.
-pub type SliverFixedExtentList = SliverMultiBoxAdaptor<RenderSliverFixedExtentList>;
+pub type SliverFixedExtentList = SliverMultiBoxAdapter<RenderSliverFixedExtentList>;
 
 impl SliverFixedExtentList {
     /// A fixed-extent list of `item_count` children built on demand.
@@ -1748,7 +1749,7 @@ impl SliverFixedExtentList {
             item_extent.is_finite() && item_extent > 0.0,
             "item_extent must be finite and positive, got {item_extent}",
         );
-        SliverMultiBoxAdaptor::with_config(FixedExtentConfig::new(item_extent), item_count, builder)
+        SliverMultiBoxAdapter::with_config(FixedExtentConfig::new(item_extent), item_count, builder)
     }
 
     /// A fixed-extent list over a fixed list of children, served lazily by
@@ -1828,7 +1829,7 @@ impl LazyMultiBoxRender for RenderSliverCarousel {
 }
 
 /// A lazily built carousel: items at one large extent, each masked to the keyline it passes.
-pub type SliverCarousel = SliverMultiBoxAdaptor<RenderSliverCarousel>;
+pub type SliverCarousel = SliverMultiBoxAdapter<RenderSliverCarousel>;
 // ============================================================================
 // UNIT TESTS
 // ============================================================================
@@ -1919,10 +1920,10 @@ mod tests {
         (tree, build_owner, pipeline, host)
     }
 
-    /// Construct a bare `SliverAdaptorManager<RenderSliverList>` for direct
+    /// Construct a bare `SliverAdapterManager<RenderSliverList>` for direct
     /// unit-testing (bypassing the behavior's `on_mount` wiring).
-    fn list_manager(host: ElementId, item_count: usize) -> SliverAdaptorManager<RenderSliverList> {
-        SliverAdaptorManager {
+    fn list_manager(host: ElementId, item_count: usize) -> SliverAdapterManager<RenderSliverList> {
+        SliverAdapterManager {
             sparse_children: SparseChildren::new(),
             host_element_id: Some(host),
             builder: make_builder(item_count),
@@ -1979,7 +1980,7 @@ mod tests {
     // =========================================================================
     // `needs_resident_refresh` → `refresh_resident`: the grid sister fix.
     // Mirrors the two `refresh_resident_*` tests above exactly, driving
-    // `SliverAdaptorManager<RenderSliverGrid>::service` instead of the
+    // `SliverAdapterManager<RenderSliverGrid>::service` instead of the
     // list manager's — confirming by construction that the shared, generic
     // manager behaves identically for both render families.
     // =========================================================================

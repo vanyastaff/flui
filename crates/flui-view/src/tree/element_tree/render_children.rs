@@ -2,7 +2,7 @@
 
 use flui_foundation::arena::{FrameArena, FrameVec};
 use flui_foundation::{ElementId, RenderId};
-use flui_rendering::{parent_data::SliverMultiBoxAdaptorParentData, pipeline::PipelineCell};
+use flui_rendering::{parent_data::SliverMultiBoxAdapterParentData, pipeline::PipelineCell};
 
 use super::{ElementNode, ElementTree, InheritedScope, compute_inherited_scope};
 
@@ -25,7 +25,7 @@ fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
     desired_children: &mut Vec<RenderId, A>,
 ) {
     // Lazy sliver children intentionally stay out of ElementNode::child_ids;
-    // their render order is recovered from SliverMultiBoxAdaptorParentData.
+    // their render order is recovered from SliverMultiBoxAdapterParentData.
     let Some(parent_node) = render_tree.get(parent_render) else {
         return;
     };
@@ -44,7 +44,7 @@ fn append_sparse_sliver_children<A: std::alloc::Allocator + Copy>(
         }
         let Some(index) = child_node
             .parent_data()
-            .and_then(|data| data.downcast_ref::<SliverMultiBoxAdaptorParentData>())
+            .and_then(|data| data.downcast_ref::<SliverMultiBoxAdapterParentData>())
             .map(|data| data.index)
         else {
             continue;

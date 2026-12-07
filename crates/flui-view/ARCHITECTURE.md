@@ -65,7 +65,7 @@ object.
 
 ### Lazy collection declarations are independent of resident slots
 
-The generic adaptor installs `SemanticSetMapping::declared_count` through the
+The generic adapter installs `SemanticSetMapping::declared_count` through the
 required `LazyMultiBoxRender::set_semantic_set_size` at creation and replacement.
 The mapping retains separator membership and composed offsets; an Unknown
 declaration does not become a known accessibility total after a layout probe.
@@ -767,7 +767,7 @@ family's element (`Memo`, `FutureBuilder`, `FormField`, `Router`) writes `__adop
 itself, since its element is compiled in the image of its type arguments, and `BoxedView`
 adopts as the view it boxes. An element type of this crate's own (`LayoutBuilderElement`, the
 root, an error view's) is in the development dylib, never in an image, so it is never behind;
-`SliverAdaptorElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
+`SliverAdapterElement<R>` and `PersistentHeaderElement<R>` over an application's `R` have no
 `Adoptable` impl and stay behind until a restart.
 
 A render view's element owns its render object outside its allocation, in its node of the render
