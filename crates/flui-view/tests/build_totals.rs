@@ -156,7 +156,8 @@ fn replacing_three_children_with_three_others_mounts_three_and_unmounts_three() 
 /// runtime runs that pass (`WidgetsBinding::rebuild_within_frame`) when focus leaves a node the
 /// first pass removed.
 ///
-/// Fails if the totals are kept per pass, so the second pass drops what the first mounted.
+/// Fails if the totals are kept per pass, so the second pass drops what the first built or
+/// mounted.
 #[test]
 fn a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals() {
     let (binding, swapped) = mounted();
@@ -164,6 +165,7 @@ fn a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals() {
     swapped.set(true);
     binding.schedule_root_rebuild();
     binding.draw_frame();
+    let first_pass = binding.with_build_owner(BuildOwner::last_frame_build_report);
     binding.schedule_root_rebuild();
     binding.rebuild_within_frame();
 
@@ -178,9 +180,27 @@ fn a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals() {
         "the second pass replaced nothing"
     );
     assert_eq!(mounts_since(&binding, &before), (3, 3));
-    let totals = binding.with_build_owner(BuildOwner::build_totals);
-    assert!(
-        totals.builds_run - before.builds_run > second_pass.builds_run as u64,
-        "the totals hold the builds of both passes"
+    let mut both = FrameBuildReport::default();
+    binding
+        .with_build_owner(BuildOwner::build_totals)
+        .report_since_into(&before, &mut both);
+    assert_eq!(
+        (both.elements_built, both.builds_run),
+        (
+            first_pass.elements_built + second_pass.elements_built,
+            first_pass.builds_run + second_pass.builds_run,
+        ),
+        "the totals hold the builds of both passes: {first_pass:?} then {second_pass:?}"
     );
+    assert!(
+        !first_pass.by_reason.is_empty() && !second_pass.by_reason.is_empty(),
+        "both passes name their causes"
+    );
+    for &(reason, _) in first_pass.by_reason.iter().chain(&second_pass.by_reason) {
+        assert_eq!(
+            both.count(reason),
+            first_pass.count(reason) + second_pass.count(reason),
+            "the builds for {reason:?} in both passes"
+        );
+    }
 }
