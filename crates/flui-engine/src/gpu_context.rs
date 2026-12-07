@@ -445,6 +445,14 @@ impl GpuContext {
     /// # Errors
     /// The adapter request failed, or the operating system refused the
     /// worker; the context keeps its lost device and every slot as it was.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 has no worker to store on self and shares the backend trait signature \
+                      with native"
+        )
+    )]
     fn request(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -513,6 +521,7 @@ impl GpuContext {
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
             clippy::unnecessary_wraps,
             reason = "wasm32 has no worker to request a device on, so every request is refused \
                       through the shape the backend trait shares with native"
@@ -1458,6 +1467,7 @@ impl GpuContext {
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
             reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
         )
     )]
@@ -1520,6 +1530,7 @@ impl GpuContext {
     #[cfg(target_arch = "wasm32")]
     #[expect(
         clippy::unused_self,
+        clippy::needless_pass_by_ref_mut,
         reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
     )]
     fn take_warmed(&mut self) -> Option<PipelineLibrary> {

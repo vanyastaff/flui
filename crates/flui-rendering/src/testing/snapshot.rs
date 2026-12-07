@@ -630,7 +630,7 @@ fn write_layer(out: &mut String, tree: &LayerTree, id: LayerId, depth: usize) {
 /// Each layer produces one header line indented by `depth * 2` spaces,
 /// containing the layer kind plus its defining parameter (clip rect, alpha,
 /// offset, …). `Picture` layers additionally list their draw commands one
-/// level deeper (via [`summarize_command`]). `ShaderMask` and
+/// level deeper. `ShaderMask` and
 /// `BackdropFilter` draw commands inside a picture recurse into their
 /// embedded child `DisplayList`s.
 ///

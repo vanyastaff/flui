@@ -285,6 +285,14 @@ impl FragmentProgramPipelines {
     }
 
     /// Validate `program` with `naga` and ensure its `RenderPipeline` for `(mode, is_mesh)`.
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::unnecessary_wraps,
+            reason = "wasm32 delegates WGSL validation to WebGPU and shares the fallible signature \
+                      with native"
+        )
+    )]
     pub(crate) fn ensure_fragment_program(
         &mut self,
         gpu: PipelineDevice<'_>,
