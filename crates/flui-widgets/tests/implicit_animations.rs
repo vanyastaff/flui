@@ -18,8 +18,8 @@ use crate::common::{LaidOut, lay_out_animated, loose, tight};
 use flui_animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_objects::RenderAnimatedOpacity;
-use flui_objects::RenderSemanticsAnnotations;
 use flui_objects::TranslationFraction;
+use flui_objects::{RenderContainer, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
@@ -1290,10 +1290,10 @@ pub(crate) fn a_detached_ticker_mode_lands_an_implicit_run() {
                 VsyncScope::detached(mode)
             }
         };
-        let mut laid = crate::common::lay_out(tree(0.0), tight(100.0, 50.0));
-        laid.pump_widget(tree(1.0));
+        let mut t = mount(tree(0.0), tight(100.0, 50.0));
+        t.replace_root(framed(tree(1.0), tight(100.0, 50.0)));
         assert_eq!(
-            laid.opacity(laid.current_root()),
+            opacity(&mut t),
             1.0,
             "absent or refused parent clocks must settle the implicit run"
         );
@@ -1411,55 +1411,23 @@ pub(crate) fn reparenting_across_ticker_mode_moves_the_registration() {
 // AnimatedOpacity
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct OpacityProbe {
-    vsync: Vsync,
-    target: Arc<Mutex<f64>>,
-}
-
-struct OpacityProbeState {
-    vsync: Vsync,
-    target: Arc<Mutex<f64>>,
-}
-
-impl StatefulView for OpacityProbe {
-    type State = OpacityProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        OpacityProbeState {
-            vsync: self.vsync.clone(),
-            target: Arc::clone(&self.target),
-        }
-    }
-}
-
-impl ViewState<OpacityProbe> for OpacityProbeState {
-    fn build(&self, _view: &OpacityProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        VsyncScope::new(
-            self.vsync.clone(),
-            AnimatedOpacity::new(*self.target.lock())
+pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
+    let tree = |target| {
+        framed(
+            AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
                 .duration(RUN),
+            tight(100.0, 50.0),
         )
-    }
-}
-
-pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
-    let vsync = Vsync::new();
-    let target = Arc::new(Mutex::new(0.0));
-    let probe = OpacityProbe {
-        vsync: vsync.clone(),
-        target: Arc::clone(&target),
     };
-    let mut laid = lay_out_animated(probe, tight(100.0, 50.0), vsync);
+    let mut t = Tester::mount(tree(0.0));
 
     // Start a 0 → 1 run and advance partway.
-    *target.lock() = 1.0;
-    laid.pump();
-    laid.pump_for(FRAME); // detection (~0.0)
-    laid.pump_for(FRAME);
-    laid.pump_for(FRAME); // ~0.4 along the linear-ish curve
-    let midflight = laid.opacity(laid.current_root());
+    t.replace_root(tree(1.0));
+    t.pump_for(FRAME); // detection (~0.0)
+    t.pump_for(FRAME);
+    t.pump_for(FRAME); // ~0.4 along the linear-ish curve
+    let midflight = opacity(&mut t);
     assert!(
         midflight > 0.1 && midflight < 0.9,
         "should be partway through the first run, got {midflight}",
@@ -1467,10 +1435,9 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
 
     // Retarget back toward 0.0 mid-flight: the new run must begin from the
     // CURRENT displayed value, not snap to 1.0 first.
-    *target.lock() = 0.0;
-    laid.pump();
-    laid.pump_for(FRAME); // detection frame of the reverse run holds ~midflight
-    let after_retarget = laid.opacity(laid.current_root());
+    t.replace_root(tree(0.0));
+    t.pump_for(FRAME); // detection frame of the reverse run holds ~midflight
+    let after_retarget = opacity(&mut t);
     assert!(
         (after_retarget - midflight).abs() < 0.2,
         "retarget holds near the current value {midflight}, not a snap to 1.0 \
@@ -1479,88 +1446,49 @@ pub(crate) fn animated_opacity_retargets_from_the_current_value_midflight() {
 
     // Then it descends toward the new target.
     for _ in 0..5 {
-        laid.pump_for(FRAME);
+        t.pump_for(FRAME);
     }
+    let settled = opacity(&mut t);
     assert!(
-        laid.opacity(laid.current_root()) < 0.1,
-        "the reverse run settles near 0.0, got {}",
-        laid.opacity(laid.current_root()),
+        settled < 0.1,
+        "the reverse run settles near 0.0, got {settled}",
     );
 }
-
-// ----------------------------------------------------------------------------
-// AnimatedPadding
-// ----------------------------------------------------------------------------
-
-// ----------------------------------------------------------------------------
-// AnimatedAlign
-// ----------------------------------------------------------------------------
 
 // ----------------------------------------------------------------------------
 // AnimatedContainer
 // ----------------------------------------------------------------------------
 
-#[derive(Clone, StatefulView)]
-struct ContainerProbe {
-    vsync: Vsync,
-    side: Arc<Mutex<f64>>,
-}
-
-struct ContainerProbeState {
-    vsync: Vsync,
-    side: Arc<Mutex<f64>>,
-}
-
-impl StatefulView for ContainerProbe {
-    type State = ContainerProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        ContainerProbeState {
-            vsync: self.vsync.clone(),
-            side: Arc::clone(&self.side),
-        }
-    }
-}
-
-impl ViewState<ContainerProbe> for ContainerProbeState {
-    fn build(&self, _view: &ContainerProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        let side = *self.side.lock();
-        VsyncScope::new(
-            self.vsync.clone(),
-            AnimatedContainer::new()
-                .child(SizedBox::new(10.0, 10.0))
-                .width(side)
-                .height(side)
-                .duration(RUN),
-        )
-    }
-}
-
 pub(crate) fn animated_container_interpolates_size_over_frames() {
-    let vsync = Vsync::new();
-    let side = Arc::new(Mutex::new(20.0));
-    let probe = ContainerProbe {
-        vsync: vsync.clone(),
-        side: Arc::clone(&side),
+    let tree = |side| {
+        framed(
+            probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::new(10.0, 10.0))
+                    .width(side)
+                    .height(side)
+                    .duration(RUN),
+            ),
+            loose(200.0),
+        )
     };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
+    let mut t = Tester::mount(tree(20.0));
+    let width = |t: &mut Tester| -> f64 { size_of(t, VIEW).width };
 
-    let width = |laid: &crate::common::LaidOut| -> f64 { laid.size(laid.current_root()).width };
-
+    let initial = width(&mut t);
     assert!(
-        (width(&laid) - 20.0).abs() < 1e-3,
-        "container starts at the initial 20px width, got {}",
-        width(&laid),
+        (initial - 20.0).abs() < 1e-3,
+        "container starts at the initial 20px width, got {initial}",
     );
 
-    *side.lock() = 100.0;
-    laid.pump();
-    laid.pump_for(FRAME); // detection (~20)
+    t.replace_root(tree(100.0));
+    t.pump_for(FRAME); // detection (~20)
 
     let mut samples = Vec::new();
     for _ in 0..5 {
-        laid.pump_for(FRAME);
-        samples.push(width(&laid));
+        t.pump_for(FRAME);
+        samples.push(width(&mut t));
     }
     for pair in samples.windows(2) {
         assert!(
@@ -1605,63 +1533,37 @@ pub(crate) fn animated_container_interpolates_size_over_frames() {
 // Overshoot stays inside the property's domain
 // ----------------------------------------------------------------------------
 
-/// A container whose one animated property is set by `configure` from a shared
-/// value, eased along `curves::EASE_OUT_BACK` (which overshoots past the target).
-#[derive(Clone, StatefulView)]
-struct OvershootProbe {
-    vsync: Vsync,
-    value: Arc<Mutex<f64>>,
-    configure: fn(AnimatedContainer, f64) -> AnimatedContainer,
-}
-
-struct OvershootProbeState {
-    probe: OvershootProbe,
-}
-
-impl StatefulView for OvershootProbe {
-    type State = OvershootProbeState;
-
-    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
-        OvershootProbeState {
-            probe: self.clone(),
-        }
-    }
-}
-
-impl ViewState<OvershootProbe> for OvershootProbeState {
-    fn build(&self, _view: &OvershootProbe, _ctx: &dyn BuildContext) -> impl IntoView {
-        let container = AnimatedContainer::new()
-            .child(SizedBox::new(10.0, 10.0))
-            .duration(RUN)
-            .curve(curves::EASE_OUT_BACK);
-        VsyncScope::new(
-            self.probe.vsync.clone(),
-            (self.probe.configure)(container, *self.probe.value.lock()),
-        )
-    }
-}
-
-/// Animate the configured property from `from` to `0` along the overshooting
-/// curve, checking `check` on every 10 ms frame of the run.
+/// Animate the property `configure` sets on a container from `from` to `0` along
+/// `curves::EASE_OUT_BACK`, which overshoots past the target, checking `check` on every 10 ms
+/// frame of the run.
 fn overshoot_to_zero(
     configure: fn(AnimatedContainer, f64) -> AnimatedContainer,
     from: f64,
-    check: fn(&LaidOut),
+    check: fn(&mut Tester),
 ) {
-    let vsync = Vsync::new();
-    let value = Arc::new(Mutex::new(from));
-    let probe = OvershootProbe {
-        vsync: vsync.clone(),
-        value: Arc::clone(&value),
-        configure,
+    let tree = |value| {
+        let container = AnimatedContainer::new()
+            .child(probe(CHILD, SizedBox::new(10.0, 10.0)))
+            .duration(RUN)
+            .curve(curves::EASE_OUT_BACK);
+        framed(configure(container, value), loose(200.0))
     };
-    let mut laid = lay_out_animated(probe, loose(200.0), vsync);
-    *value.lock() = 0.0;
-    laid.pump();
+    let mut t = Tester::mount(tree(from));
+    t.replace_root(tree(0.0));
     for _ in 0..12 {
-        laid.pump_for(Duration::from_millis(10));
-        check(&laid);
+        t.pump_for(Duration::from_millis(10));
+        check(&mut t);
     }
+}
+
+/// The one container's committed size and the size of its decorated area inside the margin.
+fn container_sizes(t: &mut Tester) -> (Size, Size) {
+    let [(geometry, inner)] = <[_; 1]>::try_from(
+        t.frame()
+            .read_all::<RenderContainer, Size>(RenderContainer::inner_size),
+    )
+    .expect("one container");
+    (geometry.size.expect("the container is laid out"), inner)
 }
 
 /// An overshooting padding (16 → 0 along a back-out curve) never pushes the
@@ -1670,10 +1572,8 @@ pub(crate) fn overshooting_padding_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.padding(EdgeInsets::all(value)),
         16.0,
-        |laid| {
-            let container = laid.find_by_render_type("RenderContainer");
-            let child = laid.only_child(container);
-            let offset = laid.offset(child);
+        |t| {
+            let offset = origin_of(t, CHILD);
             assert!(
                 offset.dx >= 0.0 && offset.dy >= 0.0,
                 "padding pushed the child to {offset:?}"
@@ -1687,10 +1587,8 @@ pub(crate) fn overshooting_margin_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.margin(EdgeInsets::all(value)),
         16.0,
-        |laid| {
-            let root = laid.find_by_render_type("RenderContainer");
-            let outer = laid.size(root);
-            let inner = laid.container_inner_size(root);
+        |t| {
+            let (outer, inner) = container_sizes(t);
             assert!(
                 outer.width >= inner.width && outer.height >= inner.height,
                 "margin shrank the box: outer {outer:?}, inner {inner:?}"
@@ -1704,8 +1602,8 @@ pub(crate) fn overshooting_size_stays_non_negative() {
     overshoot_to_zero(
         |container, value| container.width(value).height(value),
         10.0,
-        |laid| {
-            let size = laid.size(laid.find_by_render_type("RenderContainer"));
+        |t| {
+            let (size, _) = container_sizes(t);
             assert!(
                 size.width >= 0.0 && size.height >= 0.0,
                 "negative size {size:?}"
