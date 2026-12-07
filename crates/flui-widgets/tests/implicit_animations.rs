@@ -19,7 +19,7 @@ use flui_animation::{MotionOverride, MotionSpec, SharedCurve, Vsync, curves};
 use flui_foundation::geometry::{Angle, EdgeInsets, Matrix4, Offset, Rect, Size};
 use flui_objects::RenderAnimatedOpacity;
 use flui_objects::TranslationFraction;
-use flui_objects::{RenderContainer, RenderSemanticsAnnotations};
+use flui_objects::{RenderContainer, RenderOpacity, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
@@ -1842,10 +1842,8 @@ pub(crate) fn animated_rotation_retargets_on_a_path_change() {
 /// before it: a 10 s fade replaced by a 100 ms linear one is half way after
 /// 50 ms.
 pub(crate) fn motion_replaces_the_configured_motion() {
-    let registry = Vsync::new();
     let tree = |target| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedOpacity::new(target)
                 .child(SizedBox::new(100.0, 50.0))
                 .duration(Duration::from_secs(10))
@@ -1853,13 +1851,14 @@ pub(crate) fn motion_replaces_the_configured_motion() {
                     duration: RUN,
                     curve: SharedCurve::new(curves::LINEAR),
                 }),
+            tight(100.0, 50.0),
         )
     };
-    let mut laid = lay_out_animated(tree(0.0), tight(100.0, 50.0), registry.clone());
-    laid.pump_widget(tree(1.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let opacity = laid.opacity(laid.current_root());
+    let mut t = Tester::mount(tree(0.0));
+    t.replace_root(tree(1.0));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let opacity = opacity(&mut t);
     assert!(
         (0.4..=0.6).contains(&opacity),
         "half way through the replacing 100 ms run, got {opacity}"
@@ -1870,21 +1869,16 @@ pub(crate) fn motion_replaces_the_configured_motion() {
 /// first frame after the change.
 pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
     fn land<V: flui_view::View>(
-        tree: impl Fn(Vsync, bool) -> V,
-        sample: impl Fn(&mut LaidOut) -> f64,
+        tree: impl Fn(bool) -> V,
+        sample: impl Fn(&mut Tester) -> f64,
         expected: f64,
         name: &str,
     ) {
-        let registry = Vsync::new();
-        let mut laid = lay_out_animated(
-            tree(registry.clone(), false),
-            tight(100.0, 100.0),
-            registry.clone(),
-        );
-        laid.set_motion_override(MotionOverride::Reduce);
-        laid.pump_widget(tree(registry, true));
-        laid.pump_for(Duration::ZERO);
-        let landed = sample(&mut laid);
+        let mut t = mount(tree(false), tight(100.0, 100.0));
+        t.platform().set_motion(MotionOverride::Reduce);
+        t.replace_root(framed(tree(true), tight(100.0, 100.0)));
+        t.pump();
+        let landed = sample(&mut t);
         assert!(
             (landed - expected).abs() < 1e-6,
             "{name} lands on {expected} in the first frame, got {landed}"
@@ -1892,185 +1886,160 @@ pub(crate) fn implicit_widgets_land_on_their_target_under_reduced_motion() {
     }
     let slow = Duration::from_secs(10);
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedOpacity::new(if on { 1.0 } else { 0.0 })
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedOpacity::new(if on { 1.0 } else { 0.0 })
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        |laid| laid.opacity(laid.current_root()),
+        opacity,
         1.0,
         "opacity",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedPadding::new(EdgeInsets::all(if on { 30.0 } else { 0.0 }))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedPadding::new(EdgeInsets::all(if on { 30.0 } else { 0.0 }))
+                .child(probe(CHILD, SizedBox::new(20.0, 20.0)))
+                .duration(slow)
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         30.0,
         "padding",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedRotation::new(Angle::from_turns(if on { 0.25 } else { 0.0 }))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedRotation::new(Angle::from_turns(if on { 0.25 } else { 0.0 }))
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        layer_turns,
+        turns,
         0.25,
         "rotation",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedAlign::new(if on {
-                    Alignment::BOTTOM_RIGHT
-                } else {
-                    Alignment::TOP_LEFT
-                })
-                .child(SizedBox::new(20.0, 20.0))
-                .duration(slow),
-            )
+        |on| {
+            AnimatedAlign::new(if on {
+                Alignment::BOTTOM_RIGHT
+            } else {
+                Alignment::TOP_LEFT
+            })
+            .child(probe(CHILD, SizedBox::new(20.0, 20.0)))
+            .duration(slow)
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         80.0,
         "align",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedContainer::new()
-                        .child(SizedBox::shrink())
-                        .width(if on { 80.0 } else { 20.0 })
-                        .height(20.0)
-                        .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                AnimatedContainer::new()
+                    .child(SizedBox::shrink())
+                    .width(if on { 80.0 } else { 20.0 })
+                    .height(20.0)
+                    .duration(slow),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         80.0,
         "container",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedScale::new(if on { 2.0 } else { 1.0 })
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedScale::new(if on { 2.0 } else { 1.0 })
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        layer_scale,
+        scale,
         2.0,
         "scale",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .duration(slow),
-            )
+        |on| {
+            AnimatedSlide::new(TranslationFraction::new(if on { 1.0 } else { 0.0 }, 0.0))
+                .child(SizedBox::new(20.0, 20.0))
+                .duration(slow)
         },
-        |laid| {
-            let matrices = laid.transform_layer_matrices();
-            matrices.first().map_or(0.0, |matrix| matrix[(0, 3)])
+        |t| {
+            t.frame()
+                .transforms()
+                .first()
+                .map_or(0.0, |matrix| matrix[(0, 3)])
         },
         100.0,
         "slide",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Stack::new(vec![
-                    AnimatedPositioned::new(SizedBox::shrink())
-                        .left(if on { 60.0 } else { 0.0 })
-                        .top(0.0)
-                        .width(20.0)
-                        .height(20.0)
-                        .duration(slow)
-                        .into_view()
-                        .boxed(),
-                ]),
-            )
+        |on| {
+            Stack::new(vec![
+                AnimatedPositioned::new(probe(CHILD, SizedBox::shrink()))
+                    .left(if on { 60.0 } else { 0.0 })
+                    .top(0.0)
+                    .width(20.0)
+                    .height(20.0)
+                    .duration(slow)
+                    .into_view()
+                    .boxed(),
+            ])
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         60.0,
         "positioned",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    Animated::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
-                        SizedBox::new(*width, 10.0)
-                    })
-                    .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                Animated::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
+                    SizedBox::new(*width, 10.0)
+                })
+                .duration(slow),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         80.0,
         "Animated",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedLerp::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
-                        SizedBox::new(*width, 10.0)
-                    })
-                    .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                AnimatedLerp::new(if on { 80.0 } else { 20.0 }, |width: &f64| {
+                    SizedBox::new(*width, 10.0)
+                })
+                .duration(slow),
+            ))
         },
-        |laid| laid.size(laid.child(laid.current_root(), 0)).width,
+        |t| size_of(t, VIEW).width,
         80.0,
         "AnimatedLerp",
     );
     land(
-        |registry, on| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedCrossFade::new(
-                        SizedBox::new(100.0, 20.0),
-                        SizedBox::new(100.0, 80.0),
-                        if on {
-                            CrossFadeState::ShowSecond
-                        } else {
-                            CrossFadeState::ShowFirst
-                        },
-                    )
-                    .duration(slow),
-                ),
-            )
+        |on| {
+            Center::new().child(probe(
+                VIEW,
+                AnimatedCrossFade::new(
+                    SizedBox::new(100.0, 20.0),
+                    SizedBox::new(100.0, 80.0),
+                    if on {
+                        CrossFadeState::ShowSecond
+                    } else {
+                        CrossFadeState::ShowFirst
+                    },
+                )
+                .duration(slow),
+            ))
         },
         // The second layer is fully shown and the box has its height: the
         // product is 80 only when both the fade and the resize have landed.
-        |laid| {
-            let second = *laid
-                .find_all_by_render_type("RenderOpacity")
+        |t| {
+            let second = t
+                .frame()
+                .read_all::<RenderOpacity, f64>(RenderOpacity::opacity)
                 .last()
+                .map(|(_, opacity)| *opacity)
                 .expect("the second child's layer");
-            laid.opacity(second) * laid.size(laid.child(laid.current_root(), 0)).height
+            second * size_of(t, VIEW).height
         },
         80.0,
         "cross-fade",
