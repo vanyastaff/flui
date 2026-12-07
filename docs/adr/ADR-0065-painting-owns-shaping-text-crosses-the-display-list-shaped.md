@@ -102,7 +102,7 @@ the op, so a root-only recolour is `Invalidation::Paint` with the same
 shaped buffer; a span colour is baked into the layout's attrs, so a span
 recolour is `Invalidation::Layout` and shapes once at the next layout
 (`TextPainter::set_text` classifies by comparing the per-run colours).
-`WgpuPainter::draw_text` (the hand-driven painter's plain-text
+`FramePainter::draw_text` (the hand-driven painter's plain-text
 convenience) shapes through `TextLayout` and records a paragraph.
 
 **Amended by ADR-0092 §10 step 4.** The paragraph on the wire is an
@@ -183,7 +183,7 @@ that `max_lines: 1` reaches the composited picture as one line through the
 `max_lines` but not `TextOverflow::Ellipsis`, a gap this ADR names and does
 not close);
 the mechanical `the_engine_does_not_shape`
-(`crates/flui-engine/src/paragraph_readback_tests.rs`).
+(`crates/flui-engine/src/tests/paragraph_readback.rs`).
 Flutter's `text_painter_test.dart` maxLines/intrinsics block is
 `skip: true` upstream (#13512); the paint half the reference covers in
 `rendering/paragraph_test.dart` is what these replace.

@@ -13,7 +13,7 @@
 //!
 //! All tests use `testing` feature-gate and follow the same harness
 //! pattern as `layer_blend_tests`.  The 64×64 surface avoids DX12 small-texture
-//! copy artefacts (see `layer_blend_tests.rs` for the rationale).
+//! copy artefacts (see `tests/layer_blend.rs` for the rationale).
 
 // ─── GPU readback tests ───────────────────────────────────────────────────────
 

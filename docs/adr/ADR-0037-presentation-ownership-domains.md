@@ -166,8 +166,8 @@ The event-loop side reports native size, scale and lifecycle changes; it never
 touches a GPU surface. `PresentationState` requests surface operations; it
 never increments `SurfaceGeneration`. Only the raster executor's slot, in the command stream
 that actually attaches or reconfigures the surface, mints the next generation
-and publishes it in its `SlotRecord`. A snapshot carrying a stale generation
-is rejected before render and settles as `RasterVerdict::SurfaceStale`.
+and publishes it in its `SlotStatus`. A snapshot carrying a stale generation
+is rejected before render and settles as `FrameStatus::SurfaceStale`.
 
 ### 9. Lifecycle is explicit and monotonic
 

@@ -5,7 +5,7 @@
 - **Superseded-by:** [ADR-0103](ADR-0103-portable-independent-primitive-coverage.md)
   for §5's direct-primitive capability admission only (the refusal of a direct destructive draw
   under an AA clip now applies to a view-only target, which has no destination to read,
-  `crates/flui-engine/src/replay/ordered.rs:60-66`; a device without the feature draws through
+  `crates/flui-engine/src/replay/flush/ordered.rs`; a device without the feature draws through
   ADR-0103's portable path); the other decisions remain in force.
 - **Supersedes:** [ADR-0099](ADR-0099-save-layer-region-and-blend.md) §1–§4 (this record's §6
   restates the region, the whole-region blend, the damage and the shader-mask rule);
@@ -130,7 +130,7 @@ The [wgpu 30.0.1 feature documentation](https://docs.rs/wgpu/30.0.1/wgpu/struct.
 lists dual-source blending on both WebGPU and native backends. Backend name is
 not sufficient admission evidence: use the requested device feature set. The
 portable direct coverage path of ADR-0103 serves devices without that feature
-(`needs_portable`, `crates/flui-engine/src/replay/coverage.rs:18-24`).
+(`needs_portable`, `crates/flui-engine/src/replay/flush/coverage.rs`).
 
 An entirely HardEdge expression evaluates its common pixel center once, instead
 of redundantly evaluating the same membership 64 times. Mixed expressions retain

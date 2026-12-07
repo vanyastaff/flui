@@ -95,7 +95,7 @@ numbers below are of that tree; §10 step 6a removed `text_layout/layout.rs`).
   cosmic-text's buffer. The crate still re-exports `cosmic_text::fontdb::Family`
   (`crates/flui-painting/src/lib.rs:87`).
 - Every painter builds its own glyph atlas over that shared system
-  (`crates/flui-engine/src/painter/mod.rs:163-167`), one per window.
+  (`crates/flui-engine/src/painter.rs`), one per window.
 - `add_face` appends a face and bumps the generation (`layout.rs:484-495`); the family
   resolver rebuilds on the new generation (`font_resolve.rs:641-662`), but nothing marks text
   render objects for layout. [ADR-0065](ADR-0065-painting-owns-shaping-text-crosses-the-display-list-shaped.md)
@@ -394,7 +394,7 @@ it owns before placing the run's glyphs (`GlyphAtlas::rasterizer_mut`,
 `FontRegistry::prepare_run`), from §4's blob handle.
 
 The rasterizer is owned by the raster side and runs outside shaping. The current
-`WgpuPainter` owns its own atlas and rasterizer. Moving atlas ownership to a shared
+`FramePainter` owns its own atlas and rasterizer. Moving atlas ownership to a shared
 `GpuContext` on a raster thread remains the separate proposal
 [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md); it is not
 proof of current threaded production execution. One shaper everywhere;
@@ -726,7 +726,7 @@ that wires what it adds.
    - (4b) The engine's atlas is `GlyphAtlas<FontRasterizer>`, and the atlas's default
      parameter is gone. Recording a paragraph registers each run's face in the rasterizer's
      registry and places the run's glyphs; the engine no longer takes `FONT_SYSTEM`'s lock to
-     rasterize. `WgpuPainter::draw_text` is gone. The performance overlay's labels are shaped
+     rasterize. `FramePainter::draw_text` is gone. The performance overlay's labels are shaped
      through the UI runtime's `TextContext` at scene assembly: the runtime records them into
      the one chunk its overlay node publishes under a clip to the overlay's bounds, and the
      engine replays it, rasterizing the labels like any other paragraph.
@@ -1022,7 +1022,7 @@ The gate 1 prototype exists on `spike/parley_atlas` (not merged). Everything bel
   whose ellipsis line inks within the measured width; the synthetic bold, oblique, multi-line
   and host-face rows of `paragraph_extent_covers_every_rasterized_glyph`
   (`crates/flui-painting/tests/damage_extent.rs`); and the readback table
-  `parley_runs_read_back` (`crates/flui-engine/src/paragraph_readback_tests.rs`):
+  `parley_runs_read_back` (`crates/flui-engine/src/tests/paragraph_readback.rs`):
   `latin_breaks_at_a_line_separator`, `synthetic_bold_inks_more_than_regular`,
   `cjk_breaks_at_a_line_separator`, `colour_emoji_on_line_two`,
   `arabic_rtl_right_aligns_each_line`, `crlf_puts_b_on_line_two` and `a_2x_baseline_row`.

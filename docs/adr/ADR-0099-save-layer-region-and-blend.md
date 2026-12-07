@@ -82,11 +82,11 @@ return typed errors rather than an alpha-only substitute.
 
 ## Pinned by
 
-- `flui-engine`: `layer_blend_tests::gpu_tests::a_layer_composites_its_whole_region_with_its_mode`,
-  `damage_readback_tests::an_effect_layer_composites_its_whole_region_with_its_mode`,
-  `damage_readback_tests::a_removed_translated_src_save_layer_leaves_nothing_behind`,
-  `damage_readback_tests::a_removed_destination_affecting_layer_leaves_nothing_behind`,
-  `damage_readback_tests::a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
+- `flui-engine`: `tests::layer_blend::gpu_tests::a_layer_composites_its_whole_region_with_its_mode`,
+  `tests::damage_readback::an_effect_layer_composites_its_whole_region_with_its_mode`,
+  `tests::damage_readback::a_removed_translated_src_save_layer_leaves_nothing_behind`,
+  `tests::damage_readback::a_removed_destination_affecting_layer_leaves_nothing_behind`,
+  `tests::damage_readback::a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
 - `flui-painting`: `damage_extent::a_bounded_save_layer_extent_is_its_mapped_bounds`.
 
 The engine-side detail is mapping decision 19 in `crates/flui-engine/ARCHITECTURE.md`.

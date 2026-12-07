@@ -11,7 +11,7 @@
 
 - The per-window `flui_engine::RasterBackend` trait that `Renderer` implemented, with
   `PrePresentHook` and `Renderer::set_pre_present_hook`: a slot calls its surface target's
-  `pre_present_notify` itself. `PresentDisposition` stays.
+  `pre_present_notify` itself. `PresentOutcome` stays.
 
 ### Added
 

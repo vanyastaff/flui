@@ -20,7 +20,7 @@
 //! The engine records backdrop sampling in the ordered command stream.
 //! Its supported blur path and composition rules determine which filters
 //! can execute; an unsupported filter produces the typed
-//! `EngineError::UnsupportedBackdropFilter` rather than silently painting
+//! `flui_engine::Error::UnsupportedBackdropFilter` rather than silently painting
 //! only the child. This object's filter surface remains variant-agnostic.
 
 use flui_foundation::Single;

@@ -66,7 +66,7 @@ pub enum SubmitVerdict {
     /// version again (ADR-0304 §7), after the dropped-frame
     /// backoff once a withdrawal outlasts its budget (ADR-0335). The engine's
     /// raster executor draws the same
-    /// distinction at the slot boundary with its `PresentDisposition`.
+    /// distinction at the slot boundary with its `PresentOutcome`.
     NotShown,
     /// Rendering was temporarily deferred. Retry on the ordinary paced frame
     /// wake, retaining input epochs; no surface restamp or device rebuild is owed.

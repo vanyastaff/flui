@@ -3,7 +3,7 @@
 //! `anyhow::Error` is never returned from this crate's public API: libraries
 //! in this workspace surface `thiserror` taxonomies and leave `anyhow` to
 //! application crates (the same migration `flui-engine` completed for its
-//! `EngineResult`). The window-open family ([`OpenWindowError`],
+//! `flui_engine::Result`). The window-open family ([`OpenWindowError`],
 //! [`ProxySendError`], [`WaitError`]) lives in the `owner` module
 //! beside the capability types it serves; this module carries the
 //! platform-lifecycle taxonomy shared by every backend.

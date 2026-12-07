@@ -11,7 +11,7 @@
 
 ## Context
 
-`WgpuPainter` had grown to ~6,400 lines and ~58 fields mixing batch recording, save-layer state
+`FramePainter` had grown to ~6,400 lines and ~58 fields mixing batch recording, save-layer state
 machines, gradient construction, text integration and per-frame submission, with no internal
 seam. Among the renderers surveyed (Impeller, Vello, WebRender, Bevy, egui/epaint, GPUI), FLUI
 was the only one with no record/replay boundary. The behavior was correct and audited; the
@@ -33,12 +33,12 @@ tree with "display list in, flat command vector out".
   opacity-layer flushing and offscreen reintegration.
 - `GpuStateStack` owns the transform/scissor/clip stacks; `LayerCompositor` owns save-layer and
   opacity-layer state.
-- `WgpuPainter` coordinates: finish recording, then `replay.submit(...)`.
+- `FramePainter` coordinates: finish recording, then `replay.submit(...)`.
 
 **3. The borrow checker enforces the seam.** `GpuStateStack` exposes only `Copy` accessors, so
 no caller can hold a borrow into it across an IR write. Record methods take the narrowest
 disjoint set of borrowed parameters they need (`&mut DrawSegment`, `&GpuStateStack`,
-`&mut GpuResources`, opacity), never `&mut WgpuPainter`. No locks.
+`&mut GpuResources`, opacity), never `&mut FramePainter`. No locks.
 
 **4. One `Matrix4` ↔ glam edge.** `GpuStateStack` stores `glam::Mat4`, which matches the GPU
 buffer layout. `flui_types::Matrix4` is converted once, where the layer dispatcher hands a

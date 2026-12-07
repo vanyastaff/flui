@@ -159,7 +159,7 @@ impl FrameClock {
   recording, or unwind, leave the ring able to time the frames after them.
 - `ticks_convert_through_the_queues_period` checks the conversion through the queue's period.
 - `a_backends_gpu_times_reach_the_owner_after_the_frame_that_read_them`
-  (`tests/raster_executor.rs`) checks that the owner drains a backend's times under their
+  (`tests/executor.rs`) checks that the owner drains a backend's times under their
   epochs and that an undrained record keeps the eight newest.
 - `the_ticks_are_the_second_stamp_less_the_first` checks the byte order, and that equal,
   unwritten or wrapped stamps are no time.

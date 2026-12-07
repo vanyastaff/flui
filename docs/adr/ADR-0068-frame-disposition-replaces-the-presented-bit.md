@@ -13,13 +13,13 @@
 
 *A `Result<bool>` cannot say "this frame owed the screen something and did not
 get it there". Collapsing that into "nothing was owed" parked the native macOS
-back end on a window that had never drawn. `PresentDisposition` splits the two
+back end on a window that had never drawn. `PresentOutcome` splits the two
 answers, the UI runtime retains the withheld one, and the retention carries its own
 cap because the platform's occlusion gate does not bound it.*
 
 ## Context
 
-`RasterBackend::render_scene` returned `Result<bool, EngineError>`: `true` if
+`RasterBackend::render_scene` returned `Result<bool, flui_engine::Error>`: `true` if
 the frame reached the screen. Every way of *not* reaching the screen collapsed
 into `false` — nothing to draw, the drawable was occluded, the surface had
 been released — and the frame tail treated all of them the same way: the
@@ -40,10 +40,10 @@ of frames.
 
 ## Decision
 
-### 1. `PresentDisposition` replaces the `bool`
+### 1. `PresentOutcome` replaces the `bool`
 
 ```rust
-pub enum PresentDisposition { Presented, NoDamage, NotShown }
+pub enum PresentOutcome { Presented, NoDamage, NotShown }
 ```
 
 - `Presented` — the frame reached the screen.

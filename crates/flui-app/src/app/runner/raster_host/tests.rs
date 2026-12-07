@@ -1428,7 +1428,7 @@ fn a_due_surface_is_made_by_its_wake_without_a_frame() {
 /// window's next frame draws in full: the screen shows a scene no
 /// publication described.
 ///
-/// Red-check: answer `false` from `render_lent` before it lends the scene
+/// Red-check: answer `false` from `render_immediate` before it lends the scene
 /// and no lent draw reaches the backend. The full repaint after it is the
 /// executor's, red-checked by flui-engine's
 /// `a_lent_scene_draws_once_and_the_next_frame_draws_in_full`.
@@ -1438,7 +1438,7 @@ fn a_lent_scene_draws_and_the_next_frame_draws_in_full() {
     let mut scene = TestScene::new(AT);
     assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
     let lent = flui_layer::Scene::of_version(scene.publication().scene);
-    assert!(host.render_lent(
+    assert!(host.render_immediate(
         address(),
         SIZE,
         &lent,

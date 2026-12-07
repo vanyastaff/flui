@@ -23,13 +23,13 @@
 A development scene plugin draws whole frames in place of the widget tree (`flui run --scene`,
 `flui_hot_reload::ScenePluginHook`). Its host half is `ScenePlugin` in
 `crates/flui-app/src/app/hot_reload.rs`, which lends the hook out of its slot and hands its scene
-to the window's slot through `RasterHost::render_lent`. What `main` held:
+to the window's slot through `RasterHost::render_immediate`. What `main` held:
 
 | Fact | Where it shows |
 |---|---|
 | Only the Android runner asked the hook for a scene frame; the desktop and iOS runners drove `attach`, `poll` and `detach` alone, so an installed scene hook drew nothing there | `crates/flui-app/src/app/runner/android.rs`, `runner/desktop.rs`, `runner/ios.rs` |
 | A desktop scene plugin ran through a host of its own, written on the public `flui_engine::Renderer`, which no other window path uses | `packages/flui-hot-reload/examples/scene_render.rs` |
-| Every native window, the desktop's included, draws through a slot of the one raster executor, and `render_lent` is a call of that executor | `crates/flui-app/src/app/runner/raster_host.rs` (ADR-0305 §10) |
+| Every native window, the desktop's included, draws through a slot of the one raster executor, and `render_immediate` is a call of that executor | `crates/flui-app/src/app/runner/raster_host.rs` (ADR-0305 §10) |
 | When Android's plugin drew, the wake returned before its gate and ran no background pump, so the frame request it served stayed latched and a due input deadline or owner-local task waited for a widget frame | `runner/android.rs` before this record |
 
 Which hosts ask a scene hook for a frame, and through which seam?
@@ -92,7 +92,7 @@ window's frames: nothing asks a frame for it, so nothing spins.
 §4. **Containment.** The hook is lent out of its slot for the call and no lock is held
 (`DevReload::lend`); a panic disables the hook for the rest of the run and the wake's widget frame
 runs (ADR-0311 §5). The render callback shows the window and lends the scene to its slot
-(`RasterSlot::render_lent`), which keeps no reference past the call (ADR-0108).
+(`RasterSlot::render_immediate`), which keeps no reference past the call (ADR-0108).
 
 ### Consequences
 

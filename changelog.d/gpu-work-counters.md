@@ -6,5 +6,5 @@
 
 ### Changed
 
-- Under the `testing` feature, `WgpuPainter::render_to_view` and `render_to_texture` take
-  `&mut flui_engine::FrameEncoder` in place of `&mut wgpu::CommandEncoder`.
+- Under the `testing` feature, `FramePainter::render_to_view` and `render_to_texture` take
+  `&mut flui_engine::testing::FrameEncoder` in place of `&mut wgpu::CommandEncoder`.

@@ -74,7 +74,7 @@ Apple `OsVersion::since`, Android `NdkFn`, Web `WebFeature`), bare comparisons
    second, GL-only instance. Windows tries D3D12's software adapter (WARP) after the hardware one, so
    a machine on the floor without a WDDM 2 driver still draws, slowly. Where every backend answers no
    adapter (a Mac without a Metal GPU, a Linux machine with neither driver), an OS on its floor is
-   still not enough: the renderer returns `EngineError::NoSupportedGpu` naming the backends it tried,
+   still not enough: the renderer returns `flui_engine::Error::NoSupportedGpu` naming the backends it tried,
    and the app runner reports it the way decision 3 reports an OS below the floor. The engine
    therefore needs nothing
    the downlevel backend lacks: features stay optional, limits come from the adapter, and no shader
@@ -109,7 +109,7 @@ Apple `OsVersion::since`, Android `NdkFn`, Web `WebFeature`), bare comparisons
      `PlatformError::MissingRequirement { environment, requirement }` naming what was looked for (the
      `xdg_wm_base` global, RandR 1.5, a WebGPU adapter, or a WebGL2 one where the build names
      `webgl2` (ADR-0404)), and the renderer's
-     `EngineError::NoSupportedGpu` is reported the same way.
+     `flui_engine::Error::NoSupportedGpu` is reported the same way.
 
    A native app runner prints either error and exits non-zero. On the Web, where a page has no exit
    status, the error is returned from the web runner instead of a panic: it is written to the console, the

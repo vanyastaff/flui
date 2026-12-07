@@ -34,7 +34,7 @@ Device faults invalidate the generation: no previous image is promised usable af
 device loss. GPU completion and surface present remain distinct observations.
 
 This first implementation preserves the synchronous frame path and the existing
-PresentDisposition meaning. It does not await GPU completion inside layout/paint.
+PresentOutcome meaning. It does not await GPU completion inside layout/paint.
 Future presentation receipt changes require a separate cross-crate decision.
 
 Raw Device/Queue access remains a trusted embedding interface. Scoped Rust
@@ -80,7 +80,7 @@ not promise continued polling of raw device clones after their owner disappears.
 
 ## Verification
 
-`WgpuPainter::begin_frame` (crate-private; the `testing` feature's benches call it)
+`FramePainter::begin_frame` (crate-private; the `testing` feature's benches call it)
 is fallible and owns the same cumulative
 submission scope until `finish_frame`; callback retirement cannot renew that
 allowance mid-frame. Internal child painters only reset recording under their

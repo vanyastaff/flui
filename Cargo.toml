@@ -702,7 +702,7 @@ unnecessary_unwrap = "warn"
 # pedantic `match_same_arms` objects, so put
 # `#[expect(clippy::match_same_arms, reason = "...")]` on the `_` arm. An enum
 # its consumer turns into a decision can be closed instead (as
-# `PresentDisposition` and the raster seam's outcome enums are, for ADR-0068
+# `PresentOutcome` and the raster seam's outcome enums are, for ADR-0068
 # §2's reason), so its match needs no `_`. A foreign enum's site takes
 # `#[expect(..., reason = "...")]`.
 # A public enum is `#[non_exhaustive]` unless its closure is a decision, which

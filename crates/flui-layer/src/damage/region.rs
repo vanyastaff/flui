@@ -14,7 +14,7 @@ use flui_foundation::geometry::Rect;
 /// presented, so a frame dropped on the way costs nothing but a larger next
 /// repaint.
 ///
-/// Exhaustive, as `PresentDisposition` is: a consumer matches every variant
+/// Exhaustive, as `PresentOutcome` is: a consumer matches every variant
 /// with no wildcard, so a new one is a compile error wherever damage is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[expect(
