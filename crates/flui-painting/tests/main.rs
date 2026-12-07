@@ -543,6 +543,14 @@ fn value_contract() {
                 "an_arc_joins_an_open_contour_and_starts_a_closed_one_fresh",
                 values::an_arc_joins_an_open_contour_and_starts_a_closed_one_fresh,
             ),
+            (
+                "cubic_resampler_validates_bounds_and_canonicalizes_negative_zero",
+                values::cubic_resampler_validates_bounds_and_canonicalizes_negative_zero,
+            ),
+            (
+                "rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners",
+                values::rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners,
+            ),
             #[cfg(feature = "serde")]
             (
                 "deserialized_paths_keep_geometry_authoritative",
@@ -790,6 +798,10 @@ fn decoration_contract() {
             (
                 "circle_uniform_border_is_a_stroked_circle_not_a_drrect",
                 decoration_unit::circle_uniform_border_is_a_stroked_circle_not_a_drrect,
+            ),
+            (
+                "inset_shadow_paints_inside_padding_box_below_border",
+                decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
             ),
         ],
     );

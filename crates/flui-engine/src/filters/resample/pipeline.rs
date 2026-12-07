@@ -18,10 +18,13 @@ use super::generated::resample;
 /// The generated `ResampleUniforms` is the 64 bytes `resample.wgsl` declares.
 const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
     assert!(std::mem::size_of::<resample::ResampleUniforms>() == 64);
-    assert!(std::mem::offset_of!(resample::ResampleUniforms, map_x) == 0);
-    assert!(std::mem::offset_of!(resample::ResampleUniforms, map_y) == 16);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, linear) == 0);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, translate) == 16);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 24);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, decal) == 32);
-    assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 48);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, cubic_bc) == 48);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, mode) == 56);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, pad) == 60);
 };
 
 /// Render pipeline for the resample pass.

@@ -130,7 +130,7 @@ impl Fingerprint {
         self.radius(rrect.bottom_left);
     }
 
-    fn rsuperellipse(&mut self, rsuperellipse: &RSuperellipse) {
+    pub(crate) fn rsuperellipse(&mut self, rsuperellipse: &RSuperellipse) {
         self.rect(&rsuperellipse.outer_rect());
         self.radius(rsuperellipse.tl_radius());
         self.radius(rsuperellipse.tr_radius());
@@ -618,7 +618,11 @@ impl Fingerprint {
                 self.rect(rect);
                 self.paint(paint);
             }
-            DrawOp::RRect { rrect: _, paint } => {
+            DrawOp::RRect { rrect: _, paint }
+            | DrawOp::RSuperellipse {
+                rsuperellipse: _,
+                paint,
+            } => {
                 self.paint(paint);
             }
             DrawOp::Circle {
@@ -708,6 +712,18 @@ impl Fingerprint {
             } => {
                 self.color(*color);
                 self.f64(*elevation);
+            }
+            DrawOp::InsetShadow {
+                silhouette: _,
+                offset,
+                sigma,
+                spread,
+                color,
+            } => {
+                self.offset(*offset);
+                self.f32(sigma.get());
+                self.f64(*spread);
+                self.color(*color);
             }
             DrawOp::Arc {
                 rect,

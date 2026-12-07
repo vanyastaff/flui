@@ -611,43 +611,6 @@ impl DrawBatcher {
         );
     }
 
-    /// Record an analytical shadow for a rectangle (Evan Wallace technique).
-    ///
-    /// Single-pass O(1) rendering; quality is indistinguishable from a real
-    /// Gaussian blur at typical shadow radii.  Instanced — no draw-order slot,
-    /// no tessellation.
-    ///
-    /// # Arguments
-    /// * `segment`        — current accumulation buffer
-    /// * `rect_pos`       — rectangle position [x, y]
-    /// * `rect_size`      — rectangle size [width, height]
-    /// * `corner_radius`  — uniform corner radius
-    /// * `params`         — shadow offset, blur sigma, and color
-    pub(crate) fn draw_shadow_rect(
-        segment: &mut DrawSegment,
-        state: &GpuStateStack,
-        rect_pos: [f32; 2],
-        rect_size: [f32; 2],
-        corner_radius: f32,
-        params: &crate::record::effects::ShadowParams,
-    ) {
-        if segment.recording_result().is_err() {
-            return;
-        }
-
-        use crate::record::instancing::ShadowInstance;
-
-        let instance = ShadowInstance::new(rect_pos, rect_size, corner_radius, params);
-        let _ = segment.shadow_batch.add(instance);
-        segment.record_run(
-            DrawRun::Shadow(
-                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
-            ),
-            state.clip_chain_ref(),
-        );
-        DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
-    }
-
     /// Dispatch a shader paint over `geometry` — a filled rect/rrect/circle's
     /// rounded box, or a tessellated path's mesh — to the correct gradient
     /// pipeline, or divert to an isolated `DrawItem::AdvancedShape` when the

@@ -318,24 +318,147 @@ impl DrawBatcher {
                 return;
             }
         };
-        if repeat == ImageRepeat::NoRepeat && !mode.is_advanced() {
-            let Some(quad) = ImageQuad::try_new(matrix, dst) else {
+        if !mode.is_advanced() {
+            if repeat == ImageRepeat::NoRepeat {
+                let Some(quad) = ImageQuad::try_new(matrix, dst) else {
+                    return;
+                };
+                let Some(uv) = source_uv(src, image, atlas) else {
+                    return;
+                };
+                // A single admitted quad has no unpublished prefix. Keep compatible
+                // consecutive images in the current segment's texture batch.
+                let clip_id = Self::intern_state_clip(segment, order, state);
+                append_image(
+                    segment,
+                    key,
+                    quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                    state,
+                    mode,
+                    filter,
+                );
+                return;
+            }
+
+            let fitted = tile.unwrap_or_else(|| {
+                Rect::from_xywh(dst.left(), dst.top(), src.width(), src.height())
+            });
+            if !valid_rect(fitted) {
+                return;
+            }
+            let Some(columns) = TileAxis::try_new(
+                dst.left(),
+                dst.right(),
+                fitted.left(),
+                fitted.width(),
+                repeat != ImageRepeat::RepeatY,
+            ) else {
                 return;
             };
-            let Some(uv) = source_uv(src, image, atlas) else {
+            let Some(rows) = TileAxis::try_new(
+                dst.top(),
+                dst.bottom(),
+                fitted.top(),
+                fitted.height(),
+                repeat != ImageRepeat::RepeatX,
+            ) else {
                 return;
             };
-            // A single admitted quad has no unpublished prefix. Keep compatible
-            // consecutive images in the current segment's texture batch.
-            let clip_id = Self::intern_state_clip(segment, order, state);
-            append_image(
-                segment,
-                key,
-                quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
-                state,
-                mode,
-                filter,
-            );
+
+            let mut checkpoint = None;
+            let mut resolved_clip_id: Option<u32> = None;
+
+            for row in rows {
+                let Ok((top, bottom)) = row else {
+                    if let Some(cp) = checkpoint {
+                        segment.restore_cached_images(cp);
+                    }
+                    return;
+                };
+                for column in columns.clone() {
+                    let Ok((left, right)) = column else {
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
+                        return;
+                    };
+                    let unclipped = Rect::from_ltrb(left, top, right, bottom);
+                    let clipped = Rect::from_ltrb(
+                        left.max(dst.left()),
+                        top.max(dst.top()),
+                        right.min(dst.right()),
+                        bottom.min(dst.bottom()),
+                    );
+                    if !valid_rect(clipped) {
+                        continue;
+                    }
+                    let is_boundary_sliver = clipped.left() > left
+                        || clipped.top() > top
+                        || clipped.right() < right
+                        || clipped.bottom() < bottom;
+                    let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
+                        if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some() {
+                            continue;
+                        }
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
+                        return;
+                    };
+                    let map_x = |value: f64| {
+                        (src.left() + (value - left) / fitted.width() * src.width())
+                            .clamp(src.left(), src.right())
+                    };
+                    let map_y = |value: f64| {
+                        (src.top() + (value - top) / fitted.height() * src.height())
+                            .clamp(src.top(), src.bottom())
+                    };
+                    let tile_src = Rect::from_ltrb(
+                        map_x(clipped.left()),
+                        map_y(clipped.top()),
+                        map_x(clipped.right()),
+                        map_y(clipped.bottom()),
+                    );
+                    let Some(uv) = source_uv(tile_src, image, atlas) else {
+                        if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
+                            continue;
+                        }
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
+                        return;
+                    };
+                    let clip_id = if let Some(id) = resolved_clip_id {
+                        id
+                    } else {
+                        // If `active_clip` would overflow `segment.clip_table`, seal
+                        // `segment` BEFORE taking `checkpoint` so every tile and any
+                        // subsequent rollback operate on the exact same `DrawSegment`.
+                        if state.has_sdf_clip()
+                            && !segment.clip_table.can_intern(state.active_clip())
+                        {
+                            Self::finish_current_segment(segment, order);
+                        }
+                        checkpoint = Some(segment.checkpoint_cached_images());
+                        let id = Self::intern_state_clip(segment, order, state);
+                        resolved_clip_id = Some(id);
+                        id
+                    };
+                    if !append_image(
+                        segment,
+                        key.clone(),
+                        quad.instance(uv, atlas, tint, clip_id, hardware_sampled),
+                        state,
+                        mode,
+                        filter,
+                    ) {
+                        if let Some(cp) = checkpoint {
+                            segment.restore_cached_images(cp);
+                        }
+                        return;
+                    }
+                }
+            }
             return;
         }
         let mut content = segment.empty_sibling();
@@ -392,6 +515,7 @@ impl DrawBatcher {
                     let Ok((left, right)) = column else {
                         return;
                     };
+                    let unclipped = Rect::from_ltrb(left, top, right, bottom);
                     let clipped = Rect::from_ltrb(
                         left.max(dst.left()),
                         top.max(dst.top()),
@@ -401,7 +525,14 @@ impl DrawBatcher {
                     if !valid_rect(clipped) {
                         continue;
                     }
+                    let is_boundary_sliver = clipped.left() > left
+                        || clipped.top() > top
+                        || clipped.right() < right
+                        || clipped.bottom() < bottom;
                     let Some(quad) = ImageQuad::try_new(matrix, clipped) else {
+                        if is_boundary_sliver && ImageQuad::try_new(matrix, unclipped).is_some() {
+                            continue;
+                        }
                         return;
                     };
                     // First and last tiles retain their natural source phase.
@@ -420,6 +551,9 @@ impl DrawBatcher {
                         map_y(clipped.bottom()),
                     );
                     let Some(uv) = source_uv(tile_src, image, atlas) else {
+                        if is_boundary_sliver && source_uv(src, image, atlas).is_some() {
+                            continue;
+                        }
                         return;
                     };
                     if !append_image(
@@ -579,8 +713,9 @@ impl DrawBatcher {
         ];
 
         // Validate all 9 slice quads on the stack first so a standard `SrcOver`
-        // 9-patch appends directly into `segment` (1 GPU draw call across buttons/icons!)
-        // without splitting the segment, while still rejecting partial prefixes on overflow.
+        // 9-patch appends directly into `segment` without splitting the render pass;
+        // invalid slice geometry returns before mutating `segment`, while budget
+        // exhaustion latches `RecordingBudget` to abort the frame cleanly.
         let mut validated: [Option<(ImageQuad, [f32; 4])>; 9] = std::array::from_fn(|_| None);
         let mut count = 0usize;
         for row in 0..3 {

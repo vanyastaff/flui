@@ -131,6 +131,12 @@ impl Canvas {
             });
     }
 
+    /// Counts a draw refused before constructing its [`DrawOp`].
+    #[inline]
+    pub(crate) fn refuse_non_finite_draw(&mut self) {
+        self.display_list.refuse_non_finite_draw(self.ctm_finite);
+    }
+
     /// Returns an `Arc<Paint>` from the per-canvas interning pool,
     /// inserting a fresh allocation only on a cache miss.
     pub(crate) fn intern_paint(&mut self, paint: &Paint) -> Arc<Paint> {

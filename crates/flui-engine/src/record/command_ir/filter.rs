@@ -278,17 +278,31 @@ pub(crate) enum ImageFilterPass {
     },
 }
 
+/// Root-space integer origin and texel dimensions of one working framebuffer stage
+/// inside a [`FilterOp`] pass chain.
+///
+/// Stationary passes (`Blur`, `Morph`, `ColorMatrix`, `Lut`, `Identity`) share one
+/// frame; each `Resample` pass transitions from the preceding stage frame to the
+/// post-transform stage frame so distant translations never allocate a bounding union
+/// spanning the empty gap between input and output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FilterFrame {
+    pub(crate) origin: (i64, i64),
+    pub(crate) dim: (u32, u32),
+}
+
 /// An isolated foreground filter, recorded without owned GPU textures.
 ///
 /// Bounds stay in root device pixels. Backwards required input limits the
-/// dependency domain; the framebuffer additionally intersects conservative
-/// forward support. Neither off-viewport input nor a distant source AABB can
-/// enlarge allocation beyond the visible demand plus accumulated kernel support.
+/// dependency domain; each stationary epoch between `Resample` passes allocates
+/// its own compact framebuffer intersected with conservative forward support.
+/// Neither off-viewport input, a distant source AABB, nor a large resample translation
+/// can enlarge allocation beyond that stage's visible demand plus kernel support.
 /// Nested items replay in the same signed root-to-attachment coordinate system.
 ///
-/// The framebuffer has an integer origin and extent. The final composite uses
-/// cropped UVs from that same texel lattice, independently of its visible bounds
-/// and inherited composite membership. Textures and preparation permits are
+/// Each stage framebuffer has an integer origin and extent. The final composite uses
+/// cropped UVs from [`Self::output_fb`]'s texel lattice, independently of its visible
+/// bounds and inherited composite membership. Textures and preparation permits are
 /// acquired during replay and retain the existing completion ownership.
 pub(crate) struct FilterOp {
     pub(crate) composite_clip: Option<GroupClip>,
@@ -301,6 +315,8 @@ pub(crate) struct FilterOp {
     ///
     /// Inline capacity 4 covers realistic Compose depth.
     pub(crate) passes: SmallVec<[ImageFilterPass; 4]>,
+    /// Target framebuffer `(origin, dim)` produced by each entry of [`Self::passes`].
+    pub(crate) pass_frames: SmallVec<[FilterFrame; 4]>,
     /// Bounded device-space working domain obtained by expanding desired output
     /// backwards through the actual per-axis sampling supports.
     pub(crate) required_input_bounds: Rect<f64>,
@@ -312,11 +328,22 @@ pub(crate) struct FilterOp {
     /// Conservative final output support intersected with visible composite demand.
     /// Intermediate support evolves through the pass chain at replay time.
     pub(crate) output_support: Rect<f64>,
-    /// Signed, integer root-space origin of attachment pixel (0, 0).
+    /// Signed, integer root-space origin of the initial input attachment pixel `(0, 0)`.
     /// Even coordinates preserve root-space 2x2 derivative quads.
     pub(crate) fb_origin: (i64, i64),
-    /// Exact attachment dimensions, bounded and admitted before texture acquisition.
+    /// Exact initial input attachment dimensions, bounded and admitted before texture acquisition.
     pub(crate) fb_dim: (u32, u32),
+}
+
+impl FilterOp {
+    /// Working framebuffer `(origin, dim)` holding the final pass output.
+    #[inline]
+    pub(crate) fn output_fb(&self) -> FilterFrame {
+        self.pass_frames.last().copied().unwrap_or(FilterFrame {
+            origin: self.fb_origin,
+            dim: self.fb_dim,
+        })
+    }
 }
 
 impl ImageFilterPass {

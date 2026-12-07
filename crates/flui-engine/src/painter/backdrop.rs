@@ -375,13 +375,23 @@ impl GpuReplay {
                 let shown = mapped_bounds(map, output);
                 // A sample at the shown box's edge reads texels `reach` past
                 // it, so the copy takes that halo too. Past the attachment the
-                // halo is one transparent texel: the resample clamps there, so
-                // a sample further out reads transparency as well.
+                // halo carries `ceil(reach)` transparent texels (at least 1) so
+                // every tap of the kernel stays inside `decal` over transparent
+                // padding rather than clipping early at 1.0 texel.
+                let pad_reach = reach.ceil().max(1.0);
                 let halo = Rect::from_ltrb(
-                    (shown.left() - reach).floor().max(readable.left() - 1.0),
-                    (shown.top() - reach).floor().max(readable.top() - 1.0),
-                    (shown.right() + reach).ceil().min(readable.right() + 1.0),
-                    (shown.bottom() + reach).ceil().min(readable.bottom() + 1.0),
+                    (shown.left() - reach)
+                        .floor()
+                        .max(readable.left() - pad_reach),
+                    (shown.top() - reach)
+                        .floor()
+                        .max(readable.top() - pad_reach),
+                    (shown.right() + reach)
+                        .ceil()
+                        .min(readable.right() + pad_reach),
+                    (shown.bottom() + reach)
+                        .ceil()
+                        .min(readable.bottom() + pad_reach),
                 );
                 let read = Rect::from_ltrb(
                     halo.left().max(readable.left()),
@@ -595,7 +605,7 @@ impl GpuReplay {
                 (
                     crate::filters::resample::apply_resample(
                         texel_map,
-                        filter.filter_mode(),
+                        filter,
                         &source,
                         texture_size,
                         // The pad already reads transparent past the attachment.

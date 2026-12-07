@@ -1,18 +1,16 @@
-//! Drop-shadow parameters and their GPU instance payload.
+//! Drop-shadow and inset-shadow parameters and their 128-byte GPU instance payload.
 
 use bytemuck::{Pod, Zeroable};
 use flui_painting::styling::Color;
 use glam::Vec2;
 
-// =============================================================================
-// Shadow Types
-// =============================================================================
+/// Bit 0 of `ShadowInstance::flags_and_pad[0]`: inner inset shadow (`DrawOp::InsetShadow`).
+pub(crate) const SHADOW_FLAG_INSET: u32 = 1;
 
-/// A drop shadow: offset, Gaussian blur, colour.
-///
-/// Fields are private so the set can grow (spread, per-corner radius) with
-/// `with_*` methods and so `blur_sigma` cannot be set to a negative or `NaN`
-/// value after construction; [`Self::new`] normalises it.
+/// Bit 1 of `ShadowInstance::flags_and_pad[0]`: `n = 4` rounded superellipse silhouette.
+pub(crate) const SHADOW_FLAG_SUPERELLIPSE: u32 = 2;
+
+/// A shadow's displacement, device-space Gaussian blur sigma, and colour.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ShadowParams {
     offset: Vec2,
@@ -21,7 +19,7 @@ pub(crate) struct ShadowParams {
 }
 
 impl ShadowParams {
-    /// A shadow offset by `offset` device pixels with Gaussian `blur_sigma`
+    /// A shadow offset by `offset` device pixels with device-space Gaussian `blur_sigma`
     /// (clamped to `>= 0.0`; `NaN` becomes `0.0`) in `color`.
     #[must_use]
     pub(crate) fn new(offset: Vec2, blur_sigma: f32, color: Color) -> Self {
@@ -42,7 +40,7 @@ impl ShadowParams {
         self.offset
     }
 
-    /// The Gaussian blur's standard deviation, `>= 0.0`.
+    /// The Gaussian blur's standard deviation in device pixels, `>= 0.0`.
     #[must_use]
     pub(crate) fn blur_sigma(&self) -> f32 {
         self.blur_sigma
@@ -55,58 +53,66 @@ impl ShadowParams {
     }
 }
 
-/// Shadow instance data for GPU instancing
+/// Per-instance GPU payload (`128` bytes) consumed by `shaders/effects/shadow.wgsl`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub(crate) struct ShadowInstance {
-    /// Shadow bounds (expanded by blur radius)
+    /// Expanded quad bounds `[x, y, width, height]` in device pixels.
     pub bounds: [f32; 4],
-    /// Actual rectangle position
-    pub rect_pos: [f32; 2],
-    /// Actual rectangle size
-    pub rect_size: [f32; 2],
-    /// Corner radius (uniform for now)
-    pub corner_radius: f32,
-    /// Padding
-    pub padding1: [f32; 3],
-    /// Shadow offset
+    /// Transformed center `[cx, cy]` of the outer silhouette in device pixels.
+    pub outer_center: [f32; 2],
+    /// Unscaled `[width, height]` of the outer silhouette in local coordinates.
+    pub local_size: [f32; 2],
+    /// Column-major 2x2 inverse linear CTM `[col0_x, col0_y, col1_x, col1_y]`.
+    pub inv_linear: [f32; 4],
+    /// Local X corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    pub outer_radii_x: [f32; 4],
+    /// Local Y corner radii `[top_left, top_right, bottom_right, bottom_left]`.
+    pub outer_radii_y: [f32; 4],
+    /// Inner lit cutout `[width, height]` in local coordinates (`[0, 0]` for drop shadows).
+    pub inner_size: [f32; 2],
+    /// Shadow displacement `[dx, dy]` in device pixels.
     pub shadow_offset: [f32; 2],
-    /// Blur sigma
-    pub blur_sigma: f32,
-    /// Padding
-    pub padding2: f32,
-    /// Shadow color
+    /// `[device_blur_sigma, local_spread]`.
+    pub blur_and_spread: [f32; 2],
+    /// `[flags, _pad]` (`SHADOW_FLAG_INSET | SHADOW_FLAG_SUPERELLIPSE`).
+    pub flags_and_pad: [u32; 2],
+    /// Shadow color in linear RGBA `[0, 1]`.
     pub shadow_color: [f32; 4],
 }
 
+const _: () = assert!(std::mem::size_of::<ShadowInstance>() == 128);
+
 impl ShadowInstance {
-    /// Create a new shadow instance
-    ///
-    /// Automatically calculates expanded shadow bounds using 3-sigma rule.
-    pub(crate) fn new(
-        rect_pos: [f32; 2],
-        rect_size: [f32; 2],
-        corner_radius: f32,
+    /// Create an affine-aware outer or inner shadow instance with 4 independent elliptical corners.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "constructs the complete 128-byte GPU ShadowInstance from validated fields"
+    )]
+    #[must_use]
+    pub(crate) fn with_affine(
+        bounds: [f32; 4],
+        outer_center: [f32; 2],
+        local_size: [f32; 2],
+        inv_linear: [f32; 4],
+        outer_radii_x: [f32; 4],
+        outer_radii_y: [f32; 4],
+        inner_size: [f32; 2],
+        spread_local: f32,
+        flags: u32,
         params: &ShadowParams,
     ) -> Self {
-        // 3-sigma rule: 99.7% of Gaussian is within 3σ
-        let expand = params.blur_sigma() * 3.0;
-
-        // Calculate shadow bounds (expanded for blur)
-        let shadow_x = rect_pos[0] + params.offset().x - expand;
-        let shadow_y = rect_pos[1] + params.offset().y - expand;
-        let shadow_width = rect_size[0] + expand * 2.0;
-        let shadow_height = rect_size[1] + expand * 2.0;
-
         Self {
-            bounds: [shadow_x, shadow_y, shadow_width, shadow_height],
-            rect_pos,
-            rect_size,
-            corner_radius,
-            padding1: [0.0; 3],
+            bounds,
+            outer_center,
+            local_size,
+            inv_linear,
+            outer_radii_x,
+            outer_radii_y,
+            inner_size,
             shadow_offset: [params.offset().x, params.offset().y],
-            blur_sigma: params.blur_sigma(),
-            padding2: 0.0,
+            blur_and_spread: [params.blur_sigma(), spread_local],
+            flags_and_pad: [flags, 0],
             shadow_color: params.color().to_rgba_f32_array(),
         }
     }

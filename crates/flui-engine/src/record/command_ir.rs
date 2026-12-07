@@ -28,8 +28,8 @@ use crate::{
 mod filter;
 
 pub(crate) use filter::{
-    FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, LayerFilterChain,
-    MorphOp,
+    FilterFrame, FilterOp, GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter,
+    LayerFilterChain, MorphOp,
 };
 
 /// Scissor rect type (x, y, width, height) in physical pixels.
@@ -401,6 +401,15 @@ pub(crate) enum DrawRun {
     Glyph(std::ops::Range<usize>),
 }
 
+/// Snapshot of `DrawSegment` cached-image state before an inline `ImageRepeat` loop.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CachedImageCheckpoint {
+    images_len: usize,
+    runs_len: usize,
+    last_cached_end: Option<usize>,
+    clips_len: usize,
+}
+
 impl DrawSegment {
     /// Create an empty draw segment with pre-allocated batch capacities.
     pub(crate) fn new() -> Self {
@@ -606,6 +615,41 @@ impl DrawSegment {
         if self.record_error.is_none() {
             self.record_error = self.budget.error();
         }
+    }
+
+    /// Captures a rollback point before a multi-tile cached-image append so a
+    /// refused tile leaves `cached_images`, `runs`, and `clip_table` untouched.
+    pub(crate) fn checkpoint_cached_images(&self) -> CachedImageCheckpoint {
+        let last_cached_end = match self.runs.last() {
+            Some(RecordedRun {
+                kind: DrawRun::CachedImage(range),
+                ..
+            }) => Some(range.end),
+            _ => None,
+        };
+        CachedImageCheckpoint {
+            images_len: self.cached_images.len(),
+            runs_len: self.runs.len(),
+            last_cached_end,
+            clips_len: self.clip_table.len(),
+        }
+    }
+
+    /// Restores `cached_images`, `runs`, and `clip_table` to `checkpoint`.
+    pub(crate) fn restore_cached_images(&mut self, checkpoint: CachedImageCheckpoint) {
+        self.cached_images.truncate(checkpoint.images_len);
+        self.runs.truncate(checkpoint.runs_len);
+        if let (
+            Some(end),
+            Some(RecordedRun {
+                kind: DrawRun::CachedImage(range),
+                ..
+            }),
+        ) = (checkpoint.last_cached_end, self.runs.last_mut())
+        {
+            range.end = end;
+        }
+        self.clip_table.truncate(checkpoint.clips_len);
     }
     /// Visits the hardware scissor of every piece of `run` that replay draws:
     /// each fragment the run writes passes one of them. `None` is the whole

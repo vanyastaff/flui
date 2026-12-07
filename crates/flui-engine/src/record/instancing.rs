@@ -54,8 +54,36 @@ pub(crate) struct RectInstance {
     /// Index into the segment's `@group(2)` `clip_table` (`0` = unclipped).
     pub clip_id: u32,
 
-    /// Paint's aliased edge flag (`1` = hard edge, `0` = anti-aliased).
-    pub aliased: u32,
+    /// Packed shape and edge flags (`RECT_FLAG_ALIASED | RECT_FLAG_SUPERELLIPSE`).
+    pub shape_flags: u32,
+}
+
+/// Bit 0 of [`RectInstance::shape_flags`]: hard shape edge (`Paint::anti_alias == false`).
+pub(crate) const RECT_FLAG_ALIASED: u32 = 1;
+
+/// Bit 1 of [`RectInstance::shape_flags`]: `n = 4` rounded-superellipse SDF (`RSuperellipse`).
+pub(crate) const RECT_FLAG_SUPERELLIPSE: u32 = 2;
+
+const _: () = assert!(std::mem::size_of::<RectInstance>() == 80);
+
+/// Whether a box and its four corner radii qualify for the direct circular-corner
+/// instanced SDF route (`sdRoundedBox` / `sdRoundedSuperellipse`).
+///
+/// Both SDFs select the active corner by the box midpoint (`p.x > 0`, `p.y > 0`) and
+/// carry one scalar radius per corner, so every corner must be circular (`x == y`),
+/// non-negative, finite, and at most half the shorter side (`<= min(w, h) * 0.5`).
+#[inline]
+pub(crate) fn is_direct_circular_box(
+    bounds: Rect<f64>,
+    radii: [flui_foundation::geometry::Radius<f64>; 4],
+) -> bool {
+    let fits = bounds.width().min(bounds.height()) * 0.5;
+    bounds.is_finite()
+        && bounds.width() > 0.0
+        && bounds.height() > 0.0
+        && radii.into_iter().all(|radius| {
+            radius.x == radius.y && radius.x.is_finite() && radius.x >= 0.0 && radius.x <= fits
+        })
 }
 
 impl RectInstance {
@@ -74,7 +102,7 @@ impl RectInstance {
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 2],
             clip_id: 0,
-            aliased: 0,
+            shape_flags: 0,
         }
     }
 
@@ -82,7 +110,14 @@ impl RectInstance {
     /// anti-aliasing (`Paint::anti_alias == false`).
     #[must_use]
     pub(crate) const fn aliased(mut self) -> Self {
-        self.aliased = 1;
+        self.shape_flags |= RECT_FLAG_ALIASED;
+        self
+    }
+
+    /// Evaluates the `n = 4` rounded-superellipse SDF instead of the circular-arc rounded box.
+    #[must_use]
+    pub(crate) const fn superellipse(mut self) -> Self {
+        self.shape_flags |= RECT_FLAG_SUPERELLIPSE;
         self
     }
 
@@ -115,7 +150,7 @@ impl RectInstance {
             transform: [1.0, 0.0, 0.0, 1.0],
             transform_translate: [0.0; 2],
             clip_id: 0,
-            aliased: 0,
+            shape_flags: 0,
         }
     }
 
@@ -135,7 +170,7 @@ impl RectInstance {
             transform: linear_cols,
             transform_translate: translation,
             clip_id: 0,
-            aliased: 0,
+            shape_flags: 0,
         }
     }
 
@@ -799,24 +834,28 @@ impl SweepGradientInstance {
 pub(crate) use crate::record::effects::ShadowInstance;
 
 impl ShadowInstance {
-    /// Get wgpu vertex buffer layout for instance data
+    /// Get wgpu vertex buffer layout for instance data (128 bytes).
     #[must_use]
     pub(crate) const fn layout() -> wgpu::VertexBufferLayout<'static> {
         const ATTRIBUTES: &[wgpu::VertexAttribute] = &wgpu::vertex_attr_array![
-            // Shadow bounds (location 2)
+            // Expanded quad bounds in device pixels (location 2)
             2 => Float32x4,
-            // Rect pos (location 3)
-            3 => Float32x2,
-            // Rect size (location 4)
-            4 => Float32x2,
-            // Corner radius + padding (location 5)
+            // Outer center (device) + local size (location 3)
+            3 => Float32x4,
+            // Column-major 2x2 inverse linear CTM (location 4)
+            4 => Float32x4,
+            // Local X corner radii [tl, tr, br, bl] (location 5)
             5 => Float32x4,
-            // Shadow offset (location 6)
-            6 => Float32x2,
-            // Blur sigma + padding (location 7)
-            7 => Float32x2,
-            // Shadow color (location 8)
-            8 => Float32x4,
+            // Local Y corner radii [tl, tr, br, bl] (location 6)
+            6 => Float32x4,
+            // Inner local size + device shadow offset (location 7)
+            7 => Float32x4,
+            // Device blur sigma + local spread (location 8)
+            8 => Float32x2,
+            // Shadow flags + padding (location 9)
+            9 => Uint32x2,
+            // Linear RGBA shadow color (location 10)
+            10 => Float32x4,
         ];
 
         wgpu::VertexBufferLayout {

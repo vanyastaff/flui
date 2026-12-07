@@ -1,5 +1,6 @@
-//! Affine resample: a texture seen through an affine map, read nearest or
-//! bilinearly, into a new texture.
+//! Affine resample: a texture seen through an affine map, read nearest,
+//! bilinearly, or through a separable 16-tap Mitchell-Netravali bicubic filter,
+//! into a new texture.
 //!
 //! [`apply_resample`] is the pass a transform image filter lowers to. Each
 //! output texel shows the source at the map of its centre, so rotation,
@@ -35,7 +36,7 @@ use generated::resample;
 )]
 pub(crate) fn apply_resample(
     map: glam::DAffine2,
-    filter: wgpu::FilterMode,
+    filter: ResampleFilter,
     source: &PooledTexture,
     source_size: (u32, u32),
     decal: Rect<f64>,
@@ -51,19 +52,26 @@ pub(crate) fn apply_resample(
             .layer_texture_pool_mut()
             .acquire(output_size.0, output_size.1, surface_format);
     let [xx, yx, xy, yy, x0, y0] = map.to_cols_array();
+    let (mode, cubic_bc) = match filter {
+        ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
+        ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
+    };
     let uniform = resample::ResampleUniforms::new(
-        [xx as f32, xy as f32, x0 as f32, 0.0],
-        [yx as f32, yy as f32, y0 as f32, 0.0],
+        [xx as f32, xy as f32, yx as f32, yy as f32],
+        [x0 as f32, y0 as f32],
+        [source_size.0 as f32, source_size.1 as f32],
         [
             decal.left() as f32,
             decal.top() as f32,
             decal.right() as f32,
             decal.bottom() as f32,
         ],
-        [source_size.0 as f32, source_size.1 as f32],
+        cubic_bc,
+        mode,
+        0,
     );
     let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
-    let sampler = match filter {
+    let sampler = match filter.filter_mode() {
         wgpu::FilterMode::Nearest => &pipeline.nearest_sampler,
         wgpu::FilterMode::Linear => &pipeline.linear_sampler,
     };
@@ -116,6 +124,8 @@ pub(crate) enum ResampleFilter {
     Nearest,
     /// Bilinear interpolation between the four texels around it.
     Linear,
+    /// Separable 4x4 Mitchell-Netravali bicubic interpolation.
+    Cubic(flui_painting::paint::CubicResampler),
 }
 
 impl ResampleFilter {
@@ -124,6 +134,7 @@ impl ResampleFilter {
         match sampling {
             ImageSampling::Nearest => Some(Self::Nearest),
             ImageSampling::Linear => Some(Self::Linear),
+            ImageSampling::Cubic(cubic) => Some(Self::Cubic(cubic)),
             _ => None,
         }
     }
@@ -134,6 +145,7 @@ impl ResampleFilter {
         match self {
             Self::Nearest => ImageSampling::Nearest.reach(),
             Self::Linear => ImageSampling::Linear.reach(),
+            Self::Cubic(cubic) => ImageSampling::Cubic(cubic).reach(),
         }
     }
 
@@ -142,13 +154,14 @@ impl ResampleFilter {
         match self {
             Self::Nearest => 1,
             Self::Linear => 4,
+            Self::Cubic(_) => 16,
         }
     }
 
     pub(crate) fn filter_mode(self) -> wgpu::FilterMode {
         match self {
             Self::Nearest => wgpu::FilterMode::Nearest,
-            Self::Linear => wgpu::FilterMode::Linear,
+            Self::Linear | Self::Cubic(_) => wgpu::FilterMode::Linear,
         }
     }
 }

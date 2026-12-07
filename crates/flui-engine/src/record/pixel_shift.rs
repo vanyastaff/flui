@@ -148,7 +148,7 @@ impl Shift for RectInstance {
             transform,
             transform_translate,
             clip_id: _,
-            aliased: _,
+            shape_flags: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self
@@ -188,21 +188,23 @@ impl Shift for ArcInstance {
 
 impl Shift for ShadowInstance {
     fn shifted(mut self, by: PixelShift) -> Self {
-        // Recorded with the transform baked in: bounds and rectangle are
-        // device pixels, the offset relative to them.
+        // `bounds` and `outer_center` are device-pixel coordinates; `inv_linear`,
+        // `local_size`, `inner_size`, and `shadow_offset` are translation-invariant.
         let Self {
             bounds,
-            rect_pos,
-            rect_size: _,
-            corner_radius: _,
-            padding1: _,
+            outer_center,
+            local_size: _,
+            inv_linear: _,
+            outer_radii_x: _,
+            outer_radii_y: _,
+            inner_size: _,
             shadow_offset: _,
-            blur_sigma: _,
-            padding2: _,
+            blur_and_spread: _,
+            flags_and_pad: _,
             shadow_color: _,
         } = &mut self;
         by.apply(bounds);
-        by.apply(rect_pos);
+        by.apply(outer_center);
         self
     }
 }
@@ -402,7 +404,7 @@ mod tests {
                 moved(patterned::<ShadowInstance>()),
                 vec![
                     offset_of!(ShadowInstance, bounds),
-                    offset_of!(ShadowInstance, rect_pos),
+                    offset_of!(ShadowInstance, outer_center),
                 ],
             ),
             (

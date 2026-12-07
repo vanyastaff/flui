@@ -37,6 +37,14 @@ pub(crate) trait CommandRenderer {
     /// Render a rounded rectangle
     fn render_rrect(&mut self, rrect: RRect, paint: &Paint, transform: &Matrix4);
 
+    /// Render a rounded superellipse (`n = 4` squircle)
+    fn render_rsuperellipse(
+        &mut self,
+        rsuperellipse: RSuperellipse,
+        paint: &Paint,
+        transform: &Matrix4,
+    );
+
     /// Render a circle
     fn render_circle(
         &mut self,
@@ -194,6 +202,17 @@ pub(crate) trait CommandRenderer {
 
     /// Render a shadow for a path
     fn render_shadow(&mut self, path: &Path, color: Color, elevation: f32, transform: &Matrix4);
+
+    /// Render an inner shadow clipped to `silhouette`
+    fn render_inset_shadow(
+        &mut self,
+        silhouette: RRect,
+        offset: Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: Color,
+        transform: &Matrix4,
+    );
 
     // ===== Full-target fills =====
 

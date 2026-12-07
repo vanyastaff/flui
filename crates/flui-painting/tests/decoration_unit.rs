@@ -171,9 +171,7 @@ pub(crate) fn circle_uniform_border_is_a_stroked_circle_not_a_drrect() {
     assert_eq!(cmds.len(), 2, "background fill + stroked border");
     assert!(
         !cmds.iter().any(|c| matches!(c, DrawOp::DRRect { .. })),
-        "a circular border must stroke a circle, not fill a drrect ring \
-         (tessellate_drrect bulges ~6% on the diagonals relative to the \
-         exact circle fill); commands: {cmds:?}"
+        "a circular border must stroke a circle, not fill a drrect ring; commands: {cmds:?}"
     );
     match &cmds[1] {
         DrawOp::Circle {
@@ -619,4 +617,66 @@ pub(crate) fn a_lerped_decoration_crossfades_its_images() {
         images.len() == 1 && images[0].0 == blue && near(images[0].1, 1.0),
         "a replaced image is painted alone: {images:?}"
     );
+}
+
+pub(crate) fn inset_shadow_paints_inside_padding_box_below_border() {
+    let rect = Rect::from_xywh(10.0, 20.0, 100.0, 60.0);
+    let decoration = BoxDecoration::with_color(Color::WHITE)
+        .set_border_radius(Some(BorderRadius::circular(16.0)))
+        .set_border(Some(Border::all(BorderSide::new(
+            Color::BLACK,
+            6.0,
+            BorderStyle::Solid,
+        ))))
+        .set_box_shadow(Some(vec![
+            BoxShadow {
+                color: Color::BLACK,
+                offset: Offset::new(0.0, 4.0),
+                blur_radius: 8.0,
+                spread_radius: 0.0,
+                inset: false,
+            },
+            BoxShadow {
+                color: Color::BLACK,
+                offset: Offset::new(2.0, 3.0),
+                blur_radius: 6.0,
+                spread_radius: 1.0,
+                inset: true,
+            },
+        ]));
+    let mut canvas = Canvas::new();
+    decoration.paint(&mut canvas, rect, DecorationPaintOptions::default());
+    let dl = canvas.finish();
+    let cmds: Vec<_> = dl.iter().collect();
+    assert_eq!(
+        cmds.len(),
+        4,
+        "outer shadow + background + inset shadow + border"
+    );
+    assert!(matches!(cmds[0].op, DrawOp::Shadow { .. }));
+    assert!(matches!(cmds[1].op, DrawOp::RRect { .. }));
+    match cmds[2].op {
+        DrawOp::InsetShadow {
+            silhouette,
+            offset,
+            spread,
+            ..
+        } => {
+            let padding_rrect = cmds[2].payload(*silhouette);
+            assert_eq!(
+                padding_rrect.rect,
+                Rect::from_xywh(16.0, 26.0, 88.0, 48.0),
+                "inset shadow silhouette must deflate by the 6px border to the padding edge"
+            );
+            assert_eq!(
+                padding_rrect.top_left,
+                flui_foundation::geometry::Radius::circular(10.0),
+                "padding corner radius must deflate from 16px to 10px"
+            );
+            assert_eq!(*offset, Offset::new(2.0, 3.0));
+            assert_eq!(*spread, 1.0);
+        }
+        other => panic!("expected DrawOp::InsetShadow before border, got {other:?}"),
+    }
+    assert!(matches!(cmds[3].op, DrawOp::DRRect { .. }));
 }

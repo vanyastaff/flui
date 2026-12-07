@@ -30,11 +30,15 @@ mod color_matrix_filter;
 #[cfg(feature = "testing")]
 mod compositing_readback;
 #[cfg(feature = "testing")]
+mod cubic_resample_readback;
+#[cfg(feature = "testing")]
 mod fragment_program_readback;
 #[cfg(feature = "testing")]
 mod gradient_oklab_readback;
 #[cfg(feature = "testing")]
 mod hdr_readback;
+#[cfg(feature = "testing")]
+mod inset_shadow_readback;
 #[cfg(feature = "testing")]
 mod ktx2_readback;
 #[cfg(feature = "testing")]
@@ -44,4 +48,8 @@ mod morphology_filter;
 #[cfg(feature = "testing")]
 mod pixel_diff;
 #[cfg(feature = "testing")]
+mod rsuperellipse_readback;
+#[cfg(feature = "testing")]
 mod scene3d_readback;
+#[cfg(feature = "testing")]
+mod sdf_line_readback;

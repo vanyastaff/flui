@@ -1313,11 +1313,25 @@ pub(crate) fn serialized_factory_paths_preserve_their_shapes() {
         Path::from_rrect(RRect::from_rect_xy(rect, 4.0, 4.0)),
         // Moved before its curves were built, by an offset whose sums round.
         Path::from_rrect(RRect::from_rect_xy(rect, 4.0, 4.0)).translate(Offset::new(0.1, 0.2)),
+        Path::from_rsuperellipse(
+            flui_foundation::geometry::RSuperellipse::from_rect_and_radius(
+                rect,
+                flui_foundation::geometry::Radius::circular(4.0),
+            ),
+        ),
+        Path::from_rsuperellipse(
+            flui_foundation::geometry::RSuperellipse::from_rect_and_radius(
+                rect,
+                flui_foundation::geometry::Radius::circular(4.0),
+            ),
+        )
+        .translate(Offset::new(0.1, 0.2)),
     ] {
         let lossless_wire = serde_json::to_value(&original).expect("a factory path serializes");
         let lossless: Path =
             serde_json::from_value(lossless_wire).expect("factory path values deserialize");
         assert_eq!(lossless.rrect_hint(), original.rrect_hint());
+        assert_eq!(lossless.rsuperellipse_hint(), original.rsuperellipse_hint());
         assert_eq!(lossless, original);
         assert_eq!(
             lossless.commands().collect::<Vec<_>>(),
@@ -1380,6 +1394,119 @@ pub(crate) fn deserialized_images_validate_rgba_dimensions_and_data() {
     )
     .expect("a zero-sized image remains valid");
     assert_eq!(empty.data(), [0_u8; 0]);
+}
+
+pub(crate) fn cubic_resampler_validates_bounds_and_canonicalizes_negative_zero() {
+    use flui_painting::paint::{CubicResampler, ImageSampling, InvalidCubicResampler};
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+
+    assert_eq!(
+        CubicResampler::try_new(-0.1, 0.5),
+        Err(InvalidCubicResampler::OutOfRangeB { value: -0.1 })
+    );
+    assert_eq!(
+        CubicResampler::try_new(0.5, 1.1),
+        Err(InvalidCubicResampler::OutOfRangeC { value: 1.1 })
+    );
+    assert!(matches!(
+        CubicResampler::try_new(f32::NAN, 0.5),
+        Err(InvalidCubicResampler::OutOfRangeB { .. })
+    ));
+    assert!(matches!(
+        CubicResampler::try_new(0.5, f32::INFINITY),
+        Err(InvalidCubicResampler::OutOfRangeC { .. })
+    ));
+
+    let neg_zero = CubicResampler::try_new(-0.0, 0.5).expect("valid -0.0");
+    assert_eq!(neg_zero, CubicResampler::CATMULL_ROM);
+    let hash_of = |r: CubicResampler| {
+        let mut h = DefaultHasher::new();
+        r.hash(&mut h);
+        h.finish()
+    };
+    assert_eq!(hash_of(neg_zero), hash_of(CubicResampler::CATMULL_ROM));
+    assert_eq!(ImageSampling::B_SPLINE.reach(), 2.0);
+
+    #[cfg(feature = "serde")]
+    {
+        let from_neg_zero: CubicResampler =
+            serde_json::from_str(r#"{"b": -0.0, "c": 0.5}"#).expect("deserialize -0.0");
+        assert_eq!(from_neg_zero, CubicResampler::CATMULL_ROM);
+        assert_eq!(hash_of(from_neg_zero), hash_of(CubicResampler::CATMULL_ROM));
+        assert!(serde_json::from_str::<CubicResampler>(r#"{"b": -1.0, "c": 0.5}"#).is_err());
+        assert!(serde_json::from_str::<CubicResampler>(r#"{"b": 0.5, "c": 2.0}"#).is_err());
+    }
+}
+
+pub(crate) fn rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners() {
+    use flui_foundation::geometry::{RSuperellipse, Radius};
+
+    // 1. Deferred bounds must hold built curves (`before.contains_rect(after)`) even at large R,
+    //    and the `2^(-1/4)` quadrant midpoint must lie within `< 1e-3 * R` of `X^4 + Y^4 = 1`.
+    let big = RSuperellipse::from_rect_and_radius(
+        Rect::from_xywh(0.0, 0.0, 600.0, 600.0),
+        Radius::circular(300.0),
+    );
+    let path = Path::from_rsuperellipse(big);
+    let before = path.compute_bounds();
+    let mid = 0.5_f64.powf(0.25);
+    let split_knot = Point::new(300.0 + 300.0 * mid, 300.0 - 300.0 * mid);
+    assert!(
+        path.commands().any(|cmd| {
+            matches!(
+                cmd,
+                PathCommand::CubicTo(_, _, end)
+                    if (end.x - split_knot.x).abs() <= 1e-9
+                        && (end.y - split_knot.y).abs() <= 1e-9
+            )
+        }),
+        "Hermite contour must place a quadrant midpoint knot at 2^(-1/4)"
+    );
+    let shoulder = 300.0 - 300.0 * mid;
+    assert!(path.contains(Point::new(shoulder + 0.5, shoulder + 0.5)));
+    assert!(!path.contains(Point::new(shoulder - 0.5, shoulder - 0.5)));
+    let after = path.compute_bounds();
+    assert!(
+        after.left() >= before.left()
+            && after.top() >= before.top()
+            && after.right() <= before.right()
+            && after.bottom() <= before.bottom(),
+        "built curves must stay inside deferred bounds: before={before:?}, after={after:?}"
+    );
+
+    // 2. Single-axis-zero corner (`Radius::new(30.0, 0.0)`) is a sharp corner, matching `contains`.
+    let sharp_axis = RSuperellipse::from_rect_and_radius(
+        Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+        Radius::new(30.0, 0.0),
+    );
+    let sharp_path = Path::from_rsuperellipse(sharp_axis);
+    assert!(sharp_axis.contains(Point::new(95.0, 5.0)));
+    assert!(sharp_path.contains(Point::new(95.0, 5.0)));
+
+    // 3. Deflated negative corner radii (`-4.0`) clamp to sharp corners without spiking outside `outer_rect`.
+    let deflated = RSuperellipse::from_rect_and_radius(
+        Rect::from_xywh(10.0, 10.0, 80.0, 80.0),
+        Radius::circular(6.0),
+    )
+    .deflate(10.0);
+    let deflated_path = Path::from_rsuperellipse(deflated);
+    let bounds = deflated_path.compute_bounds();
+    assert!(
+        bounds.left() >= 19.999
+            && bounds.top() >= 19.999
+            && bounds.right() <= 80.001
+            && bounds.bottom() <= 80.001,
+        "negative deflated radii must not spike outside outer_rect: {bounds:?}"
+    );
+    assert!(
+        Path::from_rsuperellipse(RSuperellipse::from_rect_and_radius(
+            Rect::from_xywh(0.0, 0.0, 40.0, 40.0),
+            Radius::ZERO,
+        ))
+        .rect_hint()
+        .is_some()
+    );
 }
 
 /// Half way between two text styles, magnitudes interpolate and everything

@@ -73,6 +73,7 @@ impl GpuReplay {
             op.fb_dim,
             surface_format,
             &op.passes,
+            &op.pass_frames,
             &op.input.budget,
         )?;
         let previous_depth = self.filter_attachment_depth;
@@ -605,9 +606,10 @@ impl GpuReplay {
                         resources,
                         encoder,
                     )?;
-                    // 2. Fold the pass chain over the grown-bounds intermediate.
+                    // 2. Fold the pass chain over the stage intermediates.
                     let filtered_tex = apply_image_filter_passes(
                         &op.passes,
+                        &op.pass_frames,
                         content_tex,
                         op.input_support,
                         op.fb_origin,
@@ -622,13 +624,16 @@ impl GpuReplay {
                     // Restrict the final composite, independently of the wider
                     // input/intermediate working frame. Integer texel-grid UVs
                     // preserve a 1:1 sample at fractional source boundaries.
+                    let out_fb = op.output_fb();
                     let dst_rect = op.output_support;
                     let uv = [
-                        ((dst_rect.left() - op.fb_origin.0 as f64) / f64::from(op.fb_dim.0)) as f32,
-                        ((dst_rect.top() - op.fb_origin.1 as f64) / f64::from(op.fb_dim.1)) as f32,
-                        ((dst_rect.right() - op.fb_origin.0 as f64) / f64::from(op.fb_dim.0))
+                        ((dst_rect.left() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
                             as f32,
-                        ((dst_rect.bottom() - op.fb_origin.1 as f64) / f64::from(op.fb_dim.1))
+                        ((dst_rect.top() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                            as f32,
+                        ((dst_rect.right() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                            as f32,
+                        ((dst_rect.bottom() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
                             as f32,
                     ];
                     self.composite_group_texture(
@@ -986,6 +991,7 @@ fn fold_layer_filter_chain(
 )]
 pub(crate) fn apply_image_filter_passes(
     passes: &[ImageFilterPass],
+    pass_frames: &[crate::record::command_ir::FilterFrame],
     input_tex: PooledTexture,
     input_support: flui_foundation::geometry::Rect<f64>,
     fb_origin: (i64, i64),
@@ -998,17 +1004,22 @@ pub(crate) fn apply_image_filter_passes(
     encoder: &mut crate::frame::encoder::FrameEncoder,
 ) -> Result<PooledTexture> {
     // Each pass consumes the preceding intermediate support, not the original
-    // source bounds. The working frame is the bounded backwards dependency.
-    let frame = flui_foundation::geometry::Rect::from_xywh(
-        fb_origin.0 as f64,
-        fb_origin.1 as f64,
-        f64::from(fb_dim.0),
-        f64::from(fb_dim.1),
-    );
+    // source bounds. Stationary epochs keep one `(cur_origin, cur_dim)` frame;
+    // `Resample` passes transition to the post-transform stage frame.
+    let mut cur_origin = fb_origin;
+    let mut cur_dim = fb_dim;
     let mut support = input_support;
     // Fold left-to-right; `acc` owns the current intermediate texture.
     let mut acc = input_tex;
-    for pass in passes {
+    for (idx, pass) in passes.iter().enumerate() {
+        let next_fb =
+            pass_frames
+                .get(idx)
+                .copied()
+                .unwrap_or(crate::record::command_ir::FilterFrame {
+                    origin: cur_origin,
+                    dim: cur_dim,
+                });
         acc = match pass {
             ImageFilterPass::Identity => acc, // no-op: pass texture through unchanged
 
@@ -1020,16 +1031,14 @@ pub(crate) fn apply_image_filter_passes(
                     *op,
                     &acc,
                     support,
-                    fb_origin,
-                    fb_dim,
+                    cur_origin,
+                    cur_dim,
                     surface_format,
                     &pipelines.morphology,
                     resources,
                     device,
                     encoder,
                 )
-                // `acc` drops here after `apply_morphology` returns, returning
-                // the prior intermediate to the pool.
             }
 
             ImageFilterPass::Blur {
@@ -1042,8 +1051,8 @@ pub(crate) fn apply_image_filter_passes(
                 *tile_mode,
                 &acc,
                 support,
-                fb_origin,
-                fb_dim,
+                cur_origin,
+                cur_dim,
                 surface_format,
                 &pipelines.blur,
                 resources,
@@ -1054,7 +1063,7 @@ pub(crate) fn apply_image_filter_passes(
             ImageFilterPass::Lut(lut) => crate::filters::lut::apply_lut(
                 lut,
                 &acc,
-                fb_dim,
+                cur_dim,
                 surface_format,
                 &pipelines.lut,
                 crate::filters::lut::LutGpuEnv {
@@ -1065,51 +1074,39 @@ pub(crate) fn apply_image_filter_passes(
                 },
             ),
 
-            ImageFilterPass::ColorMatrix(matrix) => {
-                // Bounds-PRESERVING color-matrix pass (grows 0 px).
-                //
-                // The output texture is sized to `fb_dim` (same as the input),
-                // cleared to TRANSPARENT before the pass writes into it (LoadOp::Clear
-                // inside `apply_color_matrix`), so no prior halo leaks through.
-                //
-                // `acc` drops after `apply_color_matrix` returns, returning the
-                // prior intermediate to the pool (bounded ping-pong preserved).
-                apply_color_matrix(
-                    *matrix,
-                    &acc,
-                    fb_dim,
-                    surface_format,
-                    &pipelines.color_matrix,
-                    resources,
-                    device,
-                    encoder,
-                )
-            }
+            ImageFilterPass::ColorMatrix(matrix) => apply_color_matrix(
+                *matrix,
+                &acc,
+                cur_dim,
+                surface_format,
+                &pipelines.color_matrix,
+                resources,
+                device,
+                encoder,
+            ),
 
             ImageFilterPass::Resample { map, filter } => {
-                // From a texel of the frame to the root pixel it covers,
-                // through the map, back to a texel of the frame.
-                let origin = glam::DVec2::new(fb_origin.0 as f64, fb_origin.1 as f64);
-                let texel_map = glam::DAffine2::from_translation(-origin)
+                // Map output texels in `next_fb` to root device coordinates,
+                // through `map`, and back into source texels in `cur_origin`.
+                let src_origin = glam::DVec2::new(cur_origin.0 as f64, cur_origin.1 as f64);
+                let dst_origin = glam::DVec2::new(next_fb.origin.0 as f64, next_fb.origin.1 as f64);
+                let texel_map = glam::DAffine2::from_translation(-src_origin)
                     * *map
-                    * glam::DAffine2::from_translation(origin);
-                // Past the current support the input is transparent; the
-                // decal keeps a sample past the frame's edge from clamping
-                // onto content there.
+                    * glam::DAffine2::from_translation(dst_origin);
                 let reach = filter.reach();
                 let decal = flui_foundation::geometry::Rect::from_ltrb(
-                    support.left() - origin.x - reach,
-                    support.top() - origin.y - reach,
-                    support.right() - origin.x + reach,
-                    support.bottom() - origin.y + reach,
+                    support.left() - src_origin.x - reach,
+                    support.top() - src_origin.y - reach,
+                    support.right() - src_origin.x + reach,
+                    support.bottom() - src_origin.y + reach,
                 );
                 crate::filters::resample::apply_resample(
                     texel_map,
-                    filter.filter_mode(),
+                    *filter,
                     &acc,
-                    fb_dim,
+                    cur_dim,
                     decal,
-                    fb_dim,
+                    next_fb.dim,
                     surface_format,
                     &pipelines.resample,
                     resources,
@@ -1118,10 +1115,21 @@ pub(crate) fn apply_image_filter_passes(
                 )
             }
         };
-        support = pass
-            .output_support(support)?
-            .intersect(&frame)
-            .unwrap_or_default();
+        cur_origin = next_fb.origin;
+        cur_dim = next_fb.dim;
+        let frame = flui_foundation::geometry::Rect::from_xywh(
+            cur_origin.0 as f64,
+            cur_origin.1 as f64,
+            f64::from(cur_dim.0),
+            f64::from(cur_dim.1),
+        );
+        support = if support.is_empty() {
+            flui_foundation::geometry::Rect::ZERO
+        } else {
+            pass.output_support(support)?
+                .intersect(&frame)
+                .unwrap_or_default()
+        };
         if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
             || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
             || matches!(
