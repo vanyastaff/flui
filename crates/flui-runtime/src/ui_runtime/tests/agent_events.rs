@@ -36,9 +36,12 @@ fn shown() -> (UiRuntime, AgentWindow, ScriptedSink) {
     (ui_runtime, window, sink)
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "the protocol's error object is the answer under test"
+#[cfg_attr(
+    target_pointer_width = "64",
+    expect(
+        clippy::result_large_err,
+        reason = "the protocol's error object is the answer under test"
+    )
 )]
 fn subscribe(
     ui_runtime: &UiRuntime,
