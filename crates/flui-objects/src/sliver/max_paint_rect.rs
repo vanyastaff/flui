@@ -156,3 +156,88 @@ impl ComputedUnder {
         constraints
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use flui_rendering::constraints::{
+        AxisDirection, GrowthDirection, SliverConstraints, SliverGeometry,
+    };
+
+    use super::ComputedUnder;
+
+    /// Constraints at `scroll_offset` along `axis`, growing in `growth`, `cross` across.
+    fn at(
+        scroll_offset: f64,
+        axis: AxisDirection,
+        growth: GrowthDirection,
+        cross: f64,
+    ) -> SliverConstraints {
+        SliverConstraints {
+            axis_direction: axis,
+            growth_direction: growth,
+            scroll_offset,
+            cross_axis_extent: cross,
+            remaining_paint_extent: 100.0,
+            viewport_main_axis_extent: 100.0,
+            ..SliverConstraints::default()
+        }
+    }
+
+    /// The order of events the walk produces for a poisoned child places the served geometry by
+    /// the constraints that computed it; a pass that did not hand back zero first, or that
+    /// changes the axis direction, the growth direction or the cross-axis extent, is placed by
+    /// its own constraints. A pass that is not degraded is always its own.
+    #[test]
+    fn a_served_geometry_is_placed_by_the_constraints_that_computed_it() {
+        use AxisDirection::{BottomToTop, TopToBottom};
+        use GrowthDirection::{Forward, Reverse};
+        let geometry = SliverGeometry::new(60.0, 40.0, 0.0);
+        let computed = at(20.0, TopToBottom, Forward, 80.0);
+        let later = |axis, growth, cross| at(50.0, axis, growth, cross);
+        // (the constraints of the later pass, whether zero came first, the constraints placing it)
+        let cases = [
+            (later(TopToBottom, Forward, 80.0), true, computed),
+            (
+                later(TopToBottom, Forward, 80.0),
+                false,
+                later(TopToBottom, Forward, 80.0),
+            ),
+            (
+                later(BottomToTop, Forward, 80.0),
+                true,
+                later(BottomToTop, Forward, 80.0),
+            ),
+            (
+                later(TopToBottom, Reverse, 80.0),
+                true,
+                later(TopToBottom, Reverse, 80.0),
+            ),
+            (
+                later(TopToBottom, Forward, 60.0),
+                true,
+                later(TopToBottom, Forward, 60.0),
+            ),
+        ];
+        for (later, zero_first, expected) in cases {
+            let mut kept = ComputedUnder::default();
+            assert_eq!(kept.constraints(computed, geometry, false), computed);
+            if zero_first {
+                assert_eq!(
+                    kept.constraints(later, SliverGeometry::ZERO, true),
+                    later,
+                    "zero geometry is placed where it is handed back"
+                );
+            }
+            assert_eq!(
+                kept.constraints(later, geometry, true),
+                expected,
+                "{later:?} after zero: {zero_first}"
+            );
+            assert_eq!(
+                kept.constraints(later, geometry, false),
+                later,
+                "a pass that is not degraded is its own"
+            );
+        }
+    }
+}
