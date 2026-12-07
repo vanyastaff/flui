@@ -107,26 +107,37 @@ impl core::ops::AddAssign for GpuWork {
 /// `flui.frame` telemetry events, `flui-testing`'s `FrameReport`, and
 /// `flui-devtools`' `ProducedFrame`. Fixed fields keep counting allocation-free;
 /// work counts and durations saturate when summed, while occupancy and byte
-/// levels keep their peak.
+/// levels keep their peak. A partial frame of several passes sums them: a node
+/// or chunk two damage rects reach counts once per pass.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct RasterCounters {
-    /// Scene nodes the walk entered and did not cull.
+    /// The scene nodes the walk entered: a version's boundaries it reached and
+    /// did not cull (its effect entries are not nodes; a slot under an effect
+    /// the walk skipped is never reached), or every layer of a tree it reached,
+    /// a layer that then draws nothing included.
     pub nodes_entered: u64,
-    /// Reach tests the walk's cull evaluated; `0` for a full frame or unculled
-    /// layer tree.
+    /// The reaches the walk's cull tested (`flui_layer::SubtreeCull`): one per
+    /// attached slot asked about, and one per block of chunks and per chunk a
+    /// run of chunks was tested by, the chunk a run stopped at counted once;
+    /// `0` for a full frame and for a tree, which are walked whole.
     pub cull_tests: u64,
-    /// Version chunks whose commands the frame recorded into the painter's IR.
+    /// The chunks of a version whose commands the frame recorded into the
+    /// painter's IR; `0` for a tree, whose pictures are layers, not chunks.
     pub chunks_recorded: u64,
-    /// Passes a partial frame redrew its region in, one per damage rect; `0`
-    /// for a full frame.
+    /// The passes a partial frame redrew its region in, one per rect of the
+    /// region; `0` for a full frame.
     pub region_passes: u64,
-    /// Chunks whose kept recording the frame replayed instead of recording
-    /// again (ADR-0304 §9).
+    /// The chunks whose kept recording the frame replayed instead of recording
+    /// them (ADR-0304 §9); a chunk counts here or in [`Self::chunks_recorded`],
+    /// never both.
     pub recording_cache_hits: u64,
-    /// Recordings that left the painter's cache over the frame.
+    /// The recordings that left the painter's cache over the frame: evicted
+    /// over its budget, replaced, dropped with their node or chunk slot, or
+    /// dropped with a resource epoch.
     pub recording_cache_evictions: u64,
-    /// Bytes the recording cache held once the frame's recording settled.
+    /// The bytes the cache held once the frame's recording settled: a level,
+    /// not a count, so adding two counts keeps the larger.
     pub recording_cache_bytes: u64,
     /// Render pipelines compiled synchronously during this frame (`0` on
     /// AOT-warmed frames).

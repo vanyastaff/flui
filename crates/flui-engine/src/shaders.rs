@@ -372,6 +372,25 @@ pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
 /// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_SUFFIX: &str = wgsl_source!("include/fragment_folded.wgsl");
 
+/// The `clamp_plus` override of `ADVANCED_BLEND` and the portable coverage
+/// composite for a pipeline that writes `format`: `Plus` clamps its sum to
+/// `1.0` on a unit-range target and keeps a sum above it on a float target
+/// (`Rgba16Float` extended-range output), where alpha alone stays clamped.
+pub(crate) fn clamp_plus_constant(format: wgpu::TextureFormat) -> [(&'static str, f64); 1] {
+    use wgpu::TextureFormat as F;
+    let float_target = matches!(
+        format,
+        F::R16Float
+            | F::Rg16Float
+            | F::Rgba16Float
+            | F::R32Float
+            | F::Rg32Float
+            | F::Rgba32Float
+            | F::Rg11b10Ufloat
+    );
+    [("clamp_plus", if float_target { 0.0 } else { 1.0 })]
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -436,12 +455,13 @@ mod tests {
         }
     }
 
-    /// W3C WGSL §14.5 rejects implicit-derivative operations (`textureSample`,
-    /// `textureSampleBias`, `dpdx`, `dpdy`, `fwidth`) inside loops whose
-    /// induction variable makes control flow non-uniform in browsers' Tint
-    /// compiler, even when Naga accepts the module. Every loop in every
-    /// compiled shader must use explicit LOD (`textureSampleLevel` or
-    /// `textureLoad`) and evaluate derivatives outside the loop.
+    /// No implicit-derivative operation (`textureSample`, `textureSampleBias`,
+    /// `dpdx`, `dpdy`, `fwidth`) is evaluated inside a loop, directly or
+    /// through a helper. The validation above runs naga's uniformity analysis,
+    /// which records nothing for a `break` or `continue` taken under a
+    /// per-fragment condition, so a derivative after one inside a loop passes
+    /// naga and fails Tint, the compiler of every browser. A loop samples at an
+    /// explicit level (`textureSampleLevel`, `textureLoad`) instead.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn no_shader_evaluates_implicit_derivatives_inside_a_loop() {

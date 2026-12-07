@@ -300,14 +300,7 @@ impl PortableCoveragePipeline {
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[(
-                        "clamp_plus",
-                        if format == wgpu::TextureFormat::Rgba16Float {
-                            0.0
-                        } else {
-                            1.0
-                        },
-                    )],
+                    constants: &crate::shaders::clamp_plus_constant(format),
                     ..Default::default()
                 },
             }),
