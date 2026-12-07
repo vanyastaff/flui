@@ -24,7 +24,6 @@ use flui_foundation::panic::{CaughtPanic, catch};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 

@@ -1,10 +1,12 @@
-use flui_foundation::panic::catch;
 use std::cell::Cell;
-
 use std::rc::{Rc, Weak};
 
 use crate::ui_runtime::UiRuntime;
-use flui_foundation::{PresentationAddress, geometry::WindowMetrics, panic::FirstPanic};
+use flui_foundation::{
+    PresentationAddress,
+    geometry::WindowMetrics,
+    panic::{FirstPanic, catch},
+};
 use flui_interaction::ids::InputSurface;
 use flui_platform::{Brightness, PlatformInput, WindowDisplay, WindowExecutionState, WindowInsets};
 

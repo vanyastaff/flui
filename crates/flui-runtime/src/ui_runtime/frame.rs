@@ -151,8 +151,8 @@ impl UiRuntime {
             // this seam the unwind aborts every later sibling's segment in
             // this same loop and then kills the process through the
             // runner's `resume_unwind` — frame failure would be
-            // process-global, not presentation-local. `AssertUnwindSafe`
-            // follows the same reasoning as every inner boundary in this
+            // process-global, not presentation-local. Unwind safety, which `catch`
+            // asserts, follows the same reasoning as every inner boundary in this
             // workspace: the tree types are lock-free interior-mutability
             // structures whose guards release during unwind (parking_lot
             // does not poison), and the pipeline retains NEEDS_LAYOUT/dirty

@@ -24,7 +24,6 @@
 
 use flui_foundation::panic::catch;
 use std::cell::RefCell;
-
 use std::rc::Rc;
 
 use flui_foundation::PresentationId;
