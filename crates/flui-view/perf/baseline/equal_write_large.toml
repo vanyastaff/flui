@@ -5,5 +5,5 @@
 [equal_write_large]
 allocated_bytes = 128
 allocations = 8
-instructions = 246757
+instructions = 252069
 reallocations = 0

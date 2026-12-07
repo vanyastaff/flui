@@ -299,6 +299,20 @@ completed build, so it counts once per build. The two differ exactly by the
 frame's re-entries, which is why the perf baseline records both.
 **Unasserted:** no test pins this.
 
+That report starts again at every build pass, so a frame whose focus repair
+rebuilds within it (`WidgetsBinding::rebuild_within_frame`) keeps only its
+second pass there. `BuildOwner::build_totals` keeps what every pass built since
+the owner was made: elements built (each pass's distinct count, summed), builds
+run, builds per cause, and the elements the tree mounted and unmounted. The
+mount totals are bumped by `ElementTree` where a node enters and leaves its
+slab (`mount_root_with_pipeline_owner`, `try_insert_with_provisional_order`,
+`remove`, `remove_finalized_inner`), through the `ElementOwner` every one of
+them takes, so no element kind counts itself; a node whose mount panicked and
+that the tree discarded counts once each way. A harness reads the totals on both
+sides of what it measures and takes `BuildTotals::report_since_into`
+(`replacing_three_children_with_three_others_mounts_three_and_unmounts_three`,
+`a_second_build_pass_keeps_the_first_pass_mounts_in_the_totals`).
+
 **Decision 3 (`on_build_scheduled` fires mid-drain):**
 `ExternalBuildScheduler::schedule` fires `on_build_scheduled` on every
 newly-queued id regardless of whether a drain is already running.
