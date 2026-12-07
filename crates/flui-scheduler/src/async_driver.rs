@@ -108,7 +108,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::mem;
 use std::num::NonZeroU64;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
 use std::pin::Pin;
 use std::rc::{Rc, Weak as RcWeak};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -208,19 +208,14 @@ impl WakeShared {
     /// owner's execution as failed, and leaves the demand pending, so the next
     /// wake retries it.
     fn request_frame_from_waker(&self, fresh: bool) {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a task wake never unwinds into the executor thread that ran it"
-        )]
-        let delivery =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.request_frame(fresh)));
-        if let Err(payload) = delivery {
+        // The hook's panic is held until the log has run, then discarded with
+        // the collector, under containment; the owner's failure signal is set.
+        let mut delivery = FirstPanic::new();
+        if delivery.contain(|| self.request_frame(fresh)).is_none() {
             tracing::error!(
                 "the frame wake hook panicked under a task wake; the demand stays pending for \
                  the next wake"
             );
-            // Its destructor may panic too; the owner's failure signal is set.
-            flui_foundation::panic::discard_payload(payload);
         }
     }
 }
@@ -291,9 +286,7 @@ impl TaskStore {
     /// [`release_opaque`]'s policy, rather than kept past the UI runtime.
     pub(crate) fn set_request_frame(&self, hook: RequestFrame) {
         if self.closed.get() {
-            if let Err(payload) = release_opaque(hook) {
-                resume_unwind(payload);
-            }
+            release_opaque(hook).resume();
             return;
         }
         let previous = { self.shared.request_frame.lock().replace(hook) };
@@ -355,19 +348,14 @@ impl TaskStore {
         let waker = self.new_waker(id, &flags);
         let mut ctx = Context::from_waker(&waker);
 
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a task's first poll runs contained; the future stays owned outside"
-        )]
-        let outcome = catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut ctx)));
-        let outcome = match outcome {
-            Ok(outcome) => outcome,
-            Err(payload) => {
-                flags.cancelled.store(true, Ordering::Release);
-                flags.retired.store(true, Ordering::Release);
-                flui_foundation::panic::drop_contained(future);
-                resume_unwind(payload);
-            }
+        // The future stays owned outside the poll, so its unwind cannot drop
+        // it; it is destroyed after the poll's panic is held, contained.
+        let mut failure = FirstPanic::new();
+        let Some(outcome) = failure.contain(|| future.as_mut().poll(&mut ctx)) else {
+            flags.cancelled.store(true, Ordering::Release);
+            flags.retired.store(true, Ordering::Release);
+            failure.retire(future);
+            resume_unwind(held_poll_panic(failure));
         };
         if outcome.is_ready() {
             flags.retired.store(true, Ordering::Release);
@@ -483,19 +471,12 @@ impl TaskStore {
             let mut ctx = Context::from_waker(&waker);
             // Borrow the future into the recovery boundary: it must remain
             // owned outside the closure so poll unwinding cannot drop it.
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a task's poll runs contained; the future stays owned outside"
-            )]
-            let outcome = catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(&mut ctx)));
-            let outcome = match outcome {
-                Ok(outcome) => outcome,
-                Err(payload) => {
-                    flags.cancelled.store(true, Ordering::Release);
-                    flui_foundation::panic::drop_contained(future);
-                    // PumpGuard removes the empty slot and restores siblings.
-                    resume_unwind(payload);
-                }
+            let mut failure = FirstPanic::new();
+            let Some(outcome) = failure.contain(|| future.as_mut().poll(&mut ctx)) else {
+                flags.cancelled.store(true, Ordering::Release);
+                failure.retire(future);
+                // PumpGuard removes the empty slot and restores siblings.
+                resume_unwind(held_poll_panic(failure));
             };
             guard.in_flight = None;
             polled += 1;
@@ -608,9 +589,10 @@ impl RetiringTasks {
             signal: &crate::wake_delivery::FailureSignal,
             value: T,
         ) {
-            if let Err(payload) = release_opaque(value) {
+            let released = release_opaque(value);
+            if released.is_held() {
                 signal.set(true);
-                first.record(payload);
+                first.absorb(released);
             }
         }
         let mut first = FirstPanic::new();
@@ -894,9 +876,7 @@ impl AsyncDriver {
         match self.store.upgrade() {
             Some(store) => store.set_request_frame(Arc::new(hook)),
             None => {
-                if let Err(payload) = release_opaque(hook) {
-                    resume_unwind(payload);
-                }
+                release_opaque(hook).resume();
             }
         }
     }
@@ -991,20 +971,26 @@ impl AsyncDriver {
     }
 }
 
-/// Release an opaque owned value — a future or a hook, whose drop glue is
-/// user code — under a catch, handing the panic back, if any (ADR-0281).
-fn release_opaque<T>(value: T) -> Result<(), RetirePanic> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: an opaque value's drop glue is user code, released contained"
-    )]
-    catch_unwind(AssertUnwindSafe(move || drop(value)))
+/// Release an opaque owned value (a future or a hook, whose drop glue is
+/// user code) under containment, handing back its panic, if any (ADR-0281).
+fn release_opaque<T>(value: T) -> FirstPanic {
+    let mut released = FirstPanic::new();
+    released.retire(value);
+    released
+}
+
+/// The poll panic a collector holds once [`FirstPanic::contain`] returned
+/// `None` for the poll, to resume after the future is destroyed.
+fn held_poll_panic(failure: FirstPanic) -> RetirePanic {
+    failure
+        .into_payload()
+        .expect("BUG: a poll whose containment returned None holds its panic")
 }
 
 /// Release a future a dead driver cannot admit, on the calling (owner)
 /// thread, and hand back a cancelled token.
 ///
-/// Ownership is made safe first ([`release_opaque`]); the diagnostic runs
+/// Ownership is made safe first (the future is destroyed contained); the diagnostic runs
 /// afterwards under its own catch, so a panicking subscriber can neither
 /// abort an unwind nor replace the destructor's panic. A diagnostic panic is
 /// discarded, never raised.
@@ -1018,8 +1004,8 @@ fn refuse(
         let _retired = released.contain(|| {
             crate::scheduler::execution::retire_with_execution_custody(slot, future);
         });
-    } else if let Err(payload) = release_opaque(future) {
-        released.record(payload);
+    } else {
+        released.retire(future);
     }
     // The diagnostic runs tracing subscribers; a panic from one is discarded
     // with its collector.
@@ -1052,6 +1038,7 @@ impl std::fmt::Debug for AsyncDriver {
 mod tests {
     use super::*;
     use crate::{OwnerFrame, UpdateScheduler};
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::AtomicUsize;
 
     /// A future that reports `Pending` until `ready` flips, recording polls.

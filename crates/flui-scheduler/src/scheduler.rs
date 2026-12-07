@@ -1076,9 +1076,10 @@ impl UpdateScheduler {
             // The post-frame callbacks' panic comes first in the frame's own
             // order, so it is the one a caller observes when both panicked.
             let mut first = FirstPanic::new();
-            if let Err(payload) = self.dispatch_post_frame_callbacks(owner, &timing) {
+            let callbacks_failure = self.dispatch_post_frame_callbacks(owner, &timing);
+            if callbacks_failure.is_held() {
                 owner.record_execution_failure();
-                first.record(payload);
+                first.absorb(callbacks_failure);
             }
 
             // Frame-completion wakers run contained: a panicking waker would
