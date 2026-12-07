@@ -260,6 +260,15 @@ fn a_deletion_counts_bytes_around_the_selection() {
             caret: 1,
         },
         Case {
+            name: "a count ending inside a supplementary scalar leaves its pair whole",
+            text: "a😀",
+            selection: caret(3),
+            before: 2,
+            after: 0,
+            expected: "a😀",
+            caret: 3,
+        },
+        Case {
             name: "both sides of a caret",
             text: "a😀b😀c",
             selection: caret(3),

@@ -88,7 +88,47 @@ final class FluiInputConnection extends BaseInputConnection {
 
     @Override
     public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+        // The counts are UTF-16 units and BaseInputConnection cuts where they
+        // end, so a count ending inside a surrogate pair would leave half of
+        // it in the field: such a count takes the whole pair. The span is the
+        // one BaseInputConnection deletes around: the selection, widened over
+        // the composing region.
+        Editable text = getEditable();
+        if (text != null) {
+            int a = Selection.getSelectionStart(text);
+            int b = Selection.getSelectionEnd(text);
+            int ca = getComposingSpanStart(text);
+            int cb = getComposingSpanEnd(text);
+            if (a > b) {
+                int swap = a;
+                a = b;
+                b = swap;
+            }
+            if (ca > cb) {
+                int swap = ca;
+                ca = cb;
+                cb = swap;
+            }
+            if (ca != -1 && cb != -1) {
+                a = Math.min(a, ca);
+                b = Math.max(b, cb);
+            }
+            if (a >= 0 && beforeLength > 0 && splitsPair(text, a - (long) beforeLength)) {
+                beforeLength += 1;
+            }
+            if (b >= 0 && afterLength > 0 && splitsPair(text, b + (long) afterLength)) {
+                afterLength += 1;
+            }
+        }
         return edited(super.deleteSurroundingText(beforeLength, afterLength));
+    }
+
+    /** Whether {@code at} falls between the two halves of a surrogate pair of {@code text}. */
+    private static boolean splitsPair(CharSequence text, long at) {
+        return at > 0
+                && at < text.length()
+                && Character.isHighSurrogate(text.charAt((int) at - 1))
+                && Character.isLowSurrogate(text.charAt((int) at));
     }
 
     @Override
