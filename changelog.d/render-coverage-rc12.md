@@ -10,7 +10,7 @@
   `SliverToBoxAdapter` (`docs/gaps.md`).
 - `SliverFractionalPadding` and `RenderSliverFractionalPadding`: pads a sliver at both main-axis
   ends by a fraction of the viewport's main-axis extent, computed in layout. `try_new` refuses a
-  fraction that is negative or not finite with `InvalidSliverPaddingFraction`.
+  fraction that is negative or not finite with `SliverPaddingFractionError`.
 - `PageView::pad_ends`: whether a pager whose viewport fraction is below 1 centres its first and
   last page.
 

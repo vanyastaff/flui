@@ -1655,7 +1655,7 @@ child out as a sliver. `RenderSliverFractionalPadding` resolves a `RenderSliverP
 `fraction` times the viewport's main-axis extent on each layout, and keeps the trait's
 child-position hooks, which nothing calls; it pads nothing when the two insets together are not
 finite, and
-`try_new` refuses a negative or non-finite fraction with `InvalidSliverPaddingFraction`.
+`try_new` refuses a negative or non-finite fraction with `SliverPaddingFractionError`.
 `SliverFractionalPadding` is its widget. `PageView::pad_ends` (default on) wraps the pages in a
 padding of half what a page leaves of the viewport, and adds nothing at a fraction of 1 or more.
 The page count is the pager's own cell, written by `build` and read by its listener and its

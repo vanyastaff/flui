@@ -380,8 +380,8 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderExcludeSemantics", || {
         box_node(RenderExcludeSemantics::default()).child(leaf())
     }),
-    ("RenderMetaData", || {
-        box_node(RenderMetaData::new().with_metadata(42u32)).child(leaf())
+    ("RenderMetadata", || {
+        box_node(RenderMetadata::new().with_metadata(42u32)).child(leaf())
     }),
     ("RenderFlex", || {
         box_node(RenderFlex::row())
