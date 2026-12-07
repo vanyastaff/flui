@@ -172,6 +172,41 @@ fn a_client_line_round_trips() {
             Value::Null
         ))
     );
+    // A key the reader does not know is skipped, whatever it holds.
+    assert_eq!(
+        serde_json::from_value::<Request<Value>>(
+            json!({"id": 2, "jsonrpc": [1, {"a": null}], "method": "m", "params": [3]})
+        )
+        .ok(),
+        Some(Request::new(2_u64, "m", json!([3])))
+    );
+    let hello = json!({"token": "t".repeat(32), "protocol": PROTOCOL_VERSION.to_string()});
+    assert!(serde_json::from_value::<Greeting>(json!({"hello": hello, "id": 1})).is_ok());
+    for refused in [
+        br#"{"hello": {}}"#.as_slice(),
+        br#"{"id": 1}"#,
+        br#"{"hello": 1, "hello": 2}"#,
+    ] {
+        assert!(
+            serde_json::from_slice::<Greeting>(refused).is_err(),
+            "{} is no greeting",
+            String::from_utf8_lossy(refused)
+        );
+    }
+    for refused in [
+        br#"{"id": 1}"#.as_slice(),
+        br#"{"method": "m"}"#,
+        br#"{"id": 1, "id": 2, "method": "m"}"#,
+        br#"{"id": 1, "method": "m", "method": "n"}"#,
+        br#"{"id": 1, "method": "m", "params": 1, "params": 2}"#,
+        br#"{"id": 1, "method": 2}"#,
+    ] {
+        assert!(
+            serde_json::from_slice::<Request<Value>>(refused).is_err(),
+            "{} is no request",
+            String::from_utf8_lossy(refused)
+        );
+    }
     for refused in [
         json!({"id": 1.5, "method": "m"}),
         json!({"id": true, "method": "m"}),
