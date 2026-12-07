@@ -157,6 +157,7 @@ const FLOODS: u32 = 'm' as u32;
 const COMPOSES: u32 = 'p' as u32;
 const LATE: u32 = 'l' as u32;
 const FORWARDS: u32 = 'f' as u32;
+const FORWARDS_LATE: u32 = 'g' as u32;
 
 /// What the stand-in's engine forwards for `f`: a shifted `F` on the
 /// kernel's key code of F (33).
@@ -165,7 +166,8 @@ const FORWARDED: (u32, u32, u32) = ('F' as u32, 33, 1);
 /// One input context of the stand-in: an engine that commits "あ" for `a`,
 /// lets `b` through, answers `c` after a second, composes "にほ" for `p`,
 /// commits "遅" for `l` after 400 ms, deletes three characters before the
-/// cursor and one after for `x`, asks for the field for `r`, and for `m`
+/// cursor and one after for `x`, asks for the field for `r`, forwards a
+/// shifted `F` for `f` at once and a shifted `G` for `g` after 150 ms, and for `m`
 /// commits "x" more times than the owner queues before it answers.
 struct StandInContext {
     heard: Heard,
@@ -236,6 +238,14 @@ impl StandInContext {
                 self.heard.lock().push("answered".to_owned());
                 true
             }
+            FORWARDS_LATE if !release => {
+                async_io::Timer::after(Duration::from_millis(150)).await;
+                Self::forward_key_event(&emitter, u32::from('G'), 34, 1)
+                    .await
+                    .expect("the stand-in forwards a key late");
+                self.heard.lock().push("late forward".to_owned());
+                true
+            }
             FORWARDS if !release => {
                 let (keysym, keycode, state) = FORWARDED;
                 Self::forward_key_event(&emitter, keysym, keycode, state)
@@ -243,7 +253,7 @@ impl StandInContext {
                     .expect("the stand-in forwards a key");
                 true
             }
-            COMMITS | COMPOSES | DELETES | ASKS | FLOODS | FORWARDS => true,
+            COMMITS | COMPOSES | DELETES | ASKS | FLOODS | FORWARDS | FORWARDS_LATE => true,
             _ => false,
         }
     }
@@ -1351,17 +1361,18 @@ fn a_forwarded_key_is_typed_between_the_edits_around_it() {
     );
 }
 
-/// A key forwarded for the field the window served before is dropped with
-/// the rest of what the input method made for it: the key it answers went
-/// as typed already.
+/// A key the input method forwards while the field moves (the application
+/// focuses another field before the answer is applied) is typed once: the
+/// key it answers is taken, not typed beside it as a key whose edit was
+/// made for a field that went.
 #[test]
-fn a_key_forwarded_for_the_field_before_reaches_no_window() {
+fn a_key_forwarded_as_the_field_moves_is_typed_once() {
     let Some(rig) = Rig::start() else {
         return;
     };
     rig.press('f');
-    // The forward is heard, and waits for the owner's turn, as the
-    // application moves the focus to another field.
+    // The forward and the answer are heard, and wait for the owner's turn,
+    // as the application moves the focus to another field.
     let deadline = Instant::now() + Duration::from_secs(5);
     while !rig.heard_any("key 102") {
         assert!(
@@ -1379,14 +1390,78 @@ fn a_key_forwarded_for_the_field_before_reaches_no_window() {
     rig.settle("the input method hears the next field", || {
         rig.heard_count("focus in") == 2
     });
+    let settled = Instant::now() + Duration::from_millis(300);
+    rig.settle("the turns after", || Instant::now() >= settled);
+    assert_eq!(
+        rig.delivered(),
+        [('F', String::new())],
+        "the forwarded key, and not the key it answers"
+    );
+}
+
+/// A key the input method forwards for one that already went as typed (the
+/// window lost the focus while the input method decided) reaches no window:
+/// it would type the key twice.
+#[test]
+fn a_key_forwarded_after_its_key_went_as_typed_reaches_no_window() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.press('g');
+    rig.focus_out();
+    rig.settle("the key goes as the window leaves", || {
+        rig.delivered() == [('g', String::new())]
+    });
+    rig.settle("the late forward", || rig.heard_any("late forward"));
     let settled = Instant::now() + Duration::from_millis(200);
     rig.settle("the turns after", || Instant::now() >= settled);
     assert!(
         rig.typist.keys.borrow().is_empty(),
-        "the earlier field's forwarded key reaches no window"
+        "the forward for a key typed already reaches no window"
     );
-    rig.press('f');
-    rig.settle("the next field's forwarded key", || {
-        rig.typist.keys.borrow().len() == 1
-    });
+    assert_eq!(rig.delivered(), [('g', String::new())]);
+}
+
+/// What each daemon's forwarded key states: IBus's kernel key code is the X
+/// one less eight and 0 names none, its release is a bit above the mask;
+/// both daemons' Super and Meta above the core mask are `Mod4`, and their
+/// other marks there hold no modifier.
+#[test]
+fn a_forwarded_keys_values_are_read_as_each_daemon_states_them() {
+    use super::bus::{fcitx_forwarded, ibus_forwarded, x_modifier_mask};
+
+    let f = u32::from('F');
+    assert_eq!(
+        ibus_forwarded(f, 33, 0x01),
+        ForwardedKey {
+            keysym: f,
+            keycode: Some(41),
+            state: 0x01,
+            release: false,
+        }
+    );
+    let released = ibus_forwarded(f, 0, 0x04 | (1 << 30) | (1 << 25));
+    assert_eq!(released.keycode, None, "0 names no key");
+    assert_eq!(
+        released.state, 0x04,
+        "the release and IBus's marks are no modifier"
+    );
+    assert!(released.release);
+    assert_eq!(
+        ibus_forwarded(f, 248, 0).keycode,
+        None,
+        "past the X key codes"
+    );
+    assert_eq!(ibus_forwarded(f, 247, 0).keycode, Some(255));
+    assert_eq!(
+        fcitx_forwarded(f, 0x01 | (1 << 28), true),
+        ForwardedKey {
+            keysym: f,
+            keycode: None,
+            state: 0x41,
+            release: true,
+        }
+    );
+    assert_eq!(x_modifier_mask(1 << 26), 0x40, "Super above the mask");
+    assert_eq!(x_modifier_mask((1 << 24) | (1 << 31)), 0, "handled, repeat");
 }

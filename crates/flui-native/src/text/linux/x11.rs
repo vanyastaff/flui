@@ -629,18 +629,21 @@ impl X11Ime {
         let target = self.ime(|ime| {
             match &heard {
                 Heard::Forward(_, key) => {
-                    // A key the input method sends with what it made for the
-                    // field it served before goes with that edit: the key it
-                    // was asked about went as typed, and with it the field
-                    // already heard what the user meant.
+                    // A key the input method sends while it decides on one
+                    // the window typed is that key's effect: it is typed,
+                    // and the key it answers counts as taken however the
+                    // field moved meanwhile. One sent on its own is typed
+                    // only into the field that holds the focus now. Once
+                    // the key it answers went as typed (the window lost the
+                    // focus first), it would type the key twice.
                     let held = ime.by_context(context)?;
-                    if held.wire.current() {
-                        forward = Some((held.typist.clone(), held.window, *key));
+                    let id = held.window.id;
+                    let answers = ime.hold.forward(|typed| typed.window.id == id);
+                    let held = ime.by_context(context)?;
+                    if answers || (held.wire.focused.get() && held.wire.current()) {
+                        forward = Some(Ok((held.typist.clone(), held.window, *key)));
                     } else {
-                        tracing::debug!(
-                            ?key,
-                            "the input method forwarded a key for the field it served before"
-                        );
+                        forward = Some(Err(*key));
                     }
                     return None;
                 }
@@ -648,11 +651,13 @@ impl X11Ime {
                     // A key the input method took before it answered the
                     // field's last focus made its edit for the field
                     // before, which reached none (a Tab it let through
-                    // moved the field ahead of the key): it goes as typed.
+                    // moved the field ahead of the key): it goes as typed,
+                    // unless the input method sent the window a key for it.
                     let current = ime
                         .by_context(context)
                         .is_none_or(|held| held.wire.current());
-                    ime.hold.answer(*ticket, *taken && current);
+                    let forwarded = ime.hold.forwarded(*ticket);
+                    ime.hold.answer(*ticket, *taken && (current || forwarded));
                     return None;
                 }
                 Heard::Lost(_) => {
@@ -675,14 +680,25 @@ impl X11Ime {
             let held = ime.by_context(context)?;
             Some((held.text.client()?, Rc::clone(&held.wire)))
         });
-        if let Some((typist, window, key)) = forward {
-            // The window's handler runs: application code, with no borrow
-            // of the text input held. It comes where the input method put it
-            // in its stream, before the key it answers next.
-            if let Some(typist) = typist.upgrade() {
-                failure.contain(|| typist.type_key(window, key));
+        match forward {
+            Some(Ok((typist, window, key))) => {
+                // The window's handler runs: application code, with no
+                // borrow of the text input held. It comes where the input
+                // method put it in its stream, before the key it answers
+                // next.
+                if let Some(typist) = typist.upgrade() {
+                    failure.contain(|| typist.type_key(window, key));
+                }
+                return;
             }
-            return;
+            Some(Err(key)) => {
+                tracing::debug!(
+                    ?key,
+                    "the input method forwarded a key for one that went as typed"
+                );
+                return;
+            }
+            None => {}
         }
         let Some((client, wire)) = target else {
             return;

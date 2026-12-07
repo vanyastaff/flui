@@ -1137,32 +1137,17 @@ impl Session {
                 Some(Heard::Delete(context, offset, chars))
             }
             (Daemon::IBus, "ForwardKeyEvent") => {
-                // IBus's key code is the kernel's, as it was asked with, and
-                // its state carries the release and IBus's own marks above
-                // the X modifier mask.
                 let (keysym, keycode, state): (u32, u32, u32) = body.deserialize().ok()?;
                 Some(Heard::Forward(
                     context,
-                    ForwardedKey {
-                        keysym,
-                        keycode: keycode
-                            .checked_add(X_KEYCODE_OFFSET)
-                            .and_then(|keycode| u8::try_from(keycode).ok()),
-                        state: x_modifier_mask(state),
-                        release: state & IBUS_RELEASE != 0,
-                    },
+                    ibus_forwarded(keysym, keycode, state),
                 ))
             }
             (Daemon::Fcitx5, "ForwardKey") => {
                 let (keysym, state, release): (u32, u32, bool) = body.deserialize().ok()?;
                 Some(Heard::Forward(
                     context,
-                    ForwardedKey {
-                        keysym,
-                        keycode: None,
-                        state: x_modifier_mask(state),
-                        release,
-                    },
+                    fcitx_forwarded(keysym, state, release),
                 ))
             }
             _ => None,
@@ -1257,11 +1242,51 @@ fn ibus_text(text: &str) -> Value<'static> {
     ))
 }
 
-/// The X modifier mask in a forwarded key's state: its low eight bits, which
-/// IBus and Fcitx5 both number as the core protocol does (`Shift` to
-/// `Mod5`); the marks either daemon sets above them are its own.
-fn x_modifier_mask(state: u32) -> u16 {
-    u16::from(state.to_le_bytes()[0])
+/// IBus's `IBUS_SUPER_MASK` and Fcitx5's `Super2`: Super held where the
+/// keymap names it no core modifier.
+const SUPER_BIT: u32 = 1 << 26;
+/// IBus's `IBUS_META_MASK` and Fcitx5's `Meta`.
+const META_BIT: u32 = 1 << 28;
+/// The core mask's `Mod4`, which FLUI reads as Super.
+const MOD4: u16 = 1 << 6;
+
+/// The core modifier mask of a forwarded key's state. IBus and Fcitx5 both
+/// number its low eight bits as the core protocol does (`Shift` to `Mod5`)
+/// and state Super and Meta again above them when the keymap holds them as
+/// virtual modifiers; either is read as `Mod4`. The other marks above (a
+/// release, a key handled or ignored, a repeat) are the daemon's own.
+pub(crate) fn x_modifier_mask(state: u32) -> u16 {
+    let core = u16::from(state.to_le_bytes()[0]);
+    if state & (SUPER_BIT | META_BIT) != 0 {
+        core | MOD4
+    } else {
+        core
+    }
+}
+
+/// The key IBus forwards (`ForwardKeyEvent`): its key code is the
+/// kernel's, as the key was asked with, and 0 for a key the engine made
+/// with no physical key; its state carries the release above the mask.
+pub(crate) fn ibus_forwarded(keysym: u32, keycode: u32, state: u32) -> ForwardedKey {
+    ForwardedKey {
+        keysym,
+        keycode: (keycode != 0)
+            .then(|| keycode.checked_add(X_KEYCODE_OFFSET))
+            .flatten()
+            .and_then(|keycode| u8::try_from(keycode).ok()),
+        state: x_modifier_mask(state),
+        release: state & IBUS_RELEASE != 0,
+    }
+}
+
+/// The key Fcitx5 forwards (`ForwardKey`): it names no key code.
+pub(crate) fn fcitx_forwarded(keysym: u32, state: u32, release: bool) -> ForwardedKey {
+    ForwardedKey {
+        keysym,
+        keycode: None,
+        state: x_modifier_mask(state),
+        release,
+    }
 }
 
 /// The text of an `IBusText` (its third field).

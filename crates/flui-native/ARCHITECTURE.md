@@ -524,7 +524,14 @@ trait depends on `flui-platform` instead.
   in order, and each goes as typed unless the daemon took it; a key
   unanswered within `ANSWER_TIMEOUT`, the keys of a window losing the focus
   or closing, and every key once the daemon is gone go in their original
-  order (`input_context::KeyHold`, answers matched by ticket). The daemon is
+  order (`input_context::KeyHold`, answers matched by ticket). A key the
+  daemon sends the window itself (IBus `ForwardKeyEvent`, Fcitx5
+  `ForwardKey`) answers the oldest key of that window still held, which
+  then counts as taken, and is typed through the owner's `KeyTypist` seam,
+  which the input serves and the window hands its text input at
+  `LoopText::window_opened`; one whose key went as typed already is
+  dropped, and one sent with no key held is typed only into the focused,
+  current field. The daemon is
   spoken to by a task of the host's executor (`x11::bus`) holding one
   context per window, whose replies and signals reach the loop in the
   daemon's order through an inbox the doorbell wakes; the field is served

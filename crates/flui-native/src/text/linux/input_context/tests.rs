@@ -49,6 +49,25 @@ fn a_key_the_input_method_took_is_not_delivered() {
     assert_eq!(hold.ready(), ['b']);
 }
 
+/// A key sent while the input method decides marks the oldest key still
+/// waiting of those named, and nothing once none waits.
+#[test]
+fn a_forwarded_key_marks_the_oldest_key_still_waiting() {
+    let now = Instant::now();
+    let mut hold = KeyHold::default();
+    let other = hold.ask('x', now, |_| {});
+    let first = hold.ask('a', now, |_| {});
+    let second = hold.ask('b', now, |_| {});
+    assert!(hold.forward(|key| *key != 'x'));
+    assert!(hold.forwarded(first), "the oldest of those named");
+    assert!(!hold.forwarded(second));
+    assert!(!hold.forwarded(other), "a key not named");
+    assert!(hold.answer(first, true));
+    assert!(!hold.forwarded(first), "an answered key waits no more");
+    hold.release_where(|_| true);
+    assert!(!hold.forward(|_| true), "no key waits");
+}
+
 #[test]
 fn an_unanswered_key_is_delivered_at_its_deadline_and_its_late_answer_dropped() {
     let now = Instant::now();
