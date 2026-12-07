@@ -161,7 +161,8 @@ pub struct LogParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub since: Option<u64>,
-    /// Entries to answer at most, the oldest first.
+    /// Entries to answer at most, the oldest first; every entry after `since` when absent (the
+    /// journal holds at most 256).
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

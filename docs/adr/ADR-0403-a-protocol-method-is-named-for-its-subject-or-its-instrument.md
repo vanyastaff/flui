@@ -704,7 +704,7 @@ impl Service {
   runs is not in `app.config`, which keeps what was configured: a motion override shows in
   `window.environment`'s `motion`, and the performance overlay's live state has no read yet.
 - **Text.** `title` and `name` are fields the trace writer already redacts by name
-  (`TEXT_FIELDS`, `crates/flui-driver/src/trace/redact.rs:21`); each new string field is put on
+  (`TEXT_FIELDS`, `crates/flui-driver/src/trace/redact.rs:23`); each new string field is put on
   one side by `every_text_field_of_the_wire_is_redacted_or_named_as_kept`.
 - **There is no `app.theme`.** A theme is a value a package publishes down a subtree, which the
   runtime cannot name and which differs by element. Its home is `inspect.inherited`, the

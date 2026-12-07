@@ -364,7 +364,7 @@ pub struct UiRuntime {
     frame_failure_handler: Rc<RefCell<Option<FrameFailureHandler>>>,
     /// Addressed scheduling reports accepted while the runtime is checked out.
     /// They leave with an owned delivery batch before its owner lease returns.
-    pending_sampling_reports: RefCell<Vec<crate::frame_failure::FrameFailureReport>>,
+    pending_sampling_reports: RefCell<Vec<construct::QueuedSamplingReport>>,
     /// An owner lease defers operation diagnostics until its registry residence
     /// is restored. Direct runtime transactions deliver at their own boundary.
     pub(crate) owner_checkout_active: Cell<bool>,

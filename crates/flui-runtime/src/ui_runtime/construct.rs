@@ -1,5 +1,6 @@
 //! `UiRuntime` construction, identity, and frame-failure reporting.
 
+use super::agent_events::ReaderWakes;
 use super::commands::{UiCommandSender, WakeDebt};
 use super::input::FocusCoordinator;
 use super::presentation_lifecycle::HostLifecycle;
@@ -12,6 +13,7 @@ use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabili
 use crate::presentation_forest::PresentationForest;
 use crate::runtime_services::{RuntimeHostServices, RuntimeServices};
 use crossbeam_channel::bounded;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{PresentationId, UiRuntimeId};
 use flui_interaction::pointer::InteractionLane;
 #[cfg(any(test, feature = "testing"))]
@@ -486,17 +488,29 @@ impl UiRuntime {
         kind: FrameFailureKind,
     ) {
         let report = self.frame_failure_report(presentation, kind);
-        // The queued report is delivered without the runtime, so its agent records it here.
-        self.journal_failure(presentation, &report);
-        self.pending_sampling_reports.borrow_mut().push(report);
+        // The queued report is delivered without the runtime, so its agent records it here. The
+        // readers of its event are woken as it is delivered, outside the pass and the checkout.
+        let wakes = self.journal_failure(presentation, &report);
+        self.pending_sampling_reports
+            .borrow_mut()
+            .push(QueuedSamplingReport { report, wakes });
     }
 
-    /// Records `report` in `presentation`'s agent log, when an agent was handed the
-    /// window, before any handler sees it.
-    fn journal_failure(&self, presentation: &PresentationState, report: &FrameFailureReport) {
-        if let Some(agent) = self.agent_side.get() {
-            agent.journal_failure(presentation, report, self.frame_failure_detail.get());
-        }
+    /// Records `report` in `presentation`'s agent log, when an agent was handed the window,
+    /// before any handler sees it, and returns the readers its event is queued for, unwoken.
+    /// The entry's text is formatted from the report; a panic there is contained, so the report
+    /// still reaches its handler.
+    fn journal_failure(
+        &self,
+        presentation: &PresentationState,
+        report: &FrameFailureReport,
+    ) -> Option<ReaderWakes> {
+        let agent = self.agent_side.get()?;
+        FirstPanic::new()
+            .contain(|| {
+                agent.journal_failure(presentation, report, self.frame_failure_detail.get())
+            })
+            .flatten()
     }
 
     pub(crate) fn take_pending_sampling_reports(&self) -> PendingSamplingReports {
@@ -519,8 +533,9 @@ impl UiRuntime {
                 .presentations
                 .iter()
                 .find(|presentation| presentation.id() == report.address.presentation_id)
+            && let Some(wakes) = self.journal_failure(presentation, &report)
         {
-            self.journal_failure(presentation, &report);
+            wakes.wake();
         }
         Self::deliver_failure_report_to(
             &self.frame_failure_handler,
@@ -692,18 +707,28 @@ impl UiRuntime {
     }
 }
 
+/// A sampling failure queued for delivery after the pass, with the readers of its log entry
+/// still to wake.
+pub(crate) struct QueuedSamplingReport {
+    report: FrameFailureReport,
+    wakes: Option<ReaderWakes>,
+}
+
 /// An owned report handoff with no runtime reference or outstanding tree loan.
 /// The shared handler slot observes replacement between reports without making
 /// an embedder participate in the owner runtime's checkout protocol.
 pub(crate) struct PendingSamplingReports {
-    reports: Vec<FrameFailureReport>,
+    reports: Vec<QueuedSamplingReport>,
     handler: Rc<RefCell<Option<FrameFailureHandler>>>,
     detail: FrameFailureDetail,
 }
 
 impl PendingSamplingReports {
     pub(crate) fn deliver(self) {
-        for report in self.reports {
+        for QueuedSamplingReport { report, wakes } in self.reports {
+            if let Some(wakes) = wakes {
+                wakes.wake();
+            }
             UiRuntime::deliver_failure_report_to(&self.handler, self.detail, report);
         }
     }

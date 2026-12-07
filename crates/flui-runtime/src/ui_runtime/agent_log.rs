@@ -2,11 +2,13 @@
 //! the window contained.
 //!
 //! Once an agent has been handed the window ([`UiRuntime::dev_agent_window`]), every
-//! [`FrameFailureReport`] the runtime delivers for it is journaled where it is delivered, before
-//! the application's handler runs, so a handler that panics does not keep the failure from the
-//! agent. Each entry takes the next sequence number, from 1, and goes out to the window's
-//! subscribers as a `log.entry_added` event. The journal holds the last [`ENTRIES_HELD`] and
-//! counts, for a reader, the ones it no longer holds.
+//! [`FrameFailureReport`] the runtime makes for it is journaled before the application's handler
+//! sees it, so a handler that panics does not keep the failure from the agent: a report the
+//! runtime delivers at once where it is delivered, and a sampling report where the pass queues it.
+//! Each entry takes the next sequence number, from 1, and is queued for the window's subscribers
+//! as a `log.entry_added` event; their wakers run as the report is delivered, outside the
+//! sampling pass and the owner checkout. The journal holds the last [`ENTRIES_HELD`] and counts,
+//! for a reader, the ones it no longer holds.
 //!
 //! The text an entry carries is the text the runtime's [`FrameFailureDetail`] keeps: what
 //! `tracing` reports, never more.
@@ -16,6 +18,7 @@ use std::collections::VecDeque;
 use flui_protocol::events::Event;
 use flui_protocol::log::{LogEntry, LogEntryAdded, LogEntryKind, LogJournal, LogParams};
 
+use super::agent_events::ReaderWakes;
 use crate::frame_failure::{
     FailureDisposition, FrameFailureDetail, FrameFailureKind, FrameFailureReport, PanicText,
     SamplingStage, SegmentPhase,
@@ -35,13 +38,15 @@ pub(crate) struct WindowLog {
 }
 
 impl WindowLog {
-    /// Journals `report` as the next entry.
+    /// Journals `report` as the next entry. The entry is built before it takes its number, so
+    /// a failure to build it leaves no gap in the sequence.
     fn note(&mut self, report: &FrameFailureReport, detail: FrameFailureDetail) -> LogEntry {
-        self.last = self
+        let seq = self
             .last
             .checked_add(1)
             .expect("BUG: a window journals fewer than 2^64 entries");
-        let entry = entry_of(self.last, report, detail);
+        let entry = entry_of(seq, report, detail);
+        self.last = seq;
         if self.held.len() == ENTRIES_HELD {
             self.held.pop_front();
         }
@@ -174,22 +179,20 @@ const fn sampling_name(stage: SamplingStage) -> &'static str {
     }
 }
 
-/// Journals `report` for `state`'s agent, once one has been handed the window, and sends the
-/// entry to the window's subscribers.
+/// Journals `report` for `state`'s agent, once one has been handed the window, and queues the
+/// entry for the window's subscribers. Their wakers are left to the caller, which runs them
+/// where a reader's code may run; `None` where no agent holds the window.
 pub(super) fn journal(
     state: &PresentationState,
     report: &FrameFailureReport,
     detail: FrameFailureDetail,
-) {
+) -> Option<ReaderWakes> {
     let entry = {
         let mut slot = state.dev_agent.borrow_mut();
-        let Some(slot) = slot.as_mut() else {
-            return;
-        };
-        slot.log.note(report, detail)
+        slot.as_mut()?.log.note(report, detail)
     };
     let window = super::agent::window_of(state.id());
-    state.emit_agent_event(Event::LogEntryAdded(LogEntryAdded::new(window, entry)));
+    Some(state.publish_agent_event(&Event::LogEntryAdded(LogEntryAdded::new(window, entry))))
 }
 
 /// What `log.journal` answers for `state`.
@@ -206,10 +209,18 @@ mod tests {
     use std::panic::AssertUnwindSafe;
 
     use flui_foundation::PresentationAddress;
+    use flui_foundation::testing::CountingWaker;
+    use flui_foundation::{TreeContext, TreeError};
+    use flui_protocol::events::{Event, EventFilter, EventKind};
     use flui_protocol::log::{LogEntryKind, LogJournal, LogParams};
+    use flui_rendering::error::RenderError;
 
     use super::ENTRIES_HELD;
-    use crate::frame_failure::{FrameFailureDetail, FrameFailureHandler};
+    use crate::frame_failure::{
+        DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
+        FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure, SamplingFailureOrigin,
+        SamplingStage, SegmentPhase,
+    };
     use crate::ui_runtime::UiRuntime;
 
     /// A test runtime whose failures keep their text, and the address of its window.
@@ -353,5 +364,171 @@ mod tests {
         assert_eq!(caught_up, LogJournal::default());
         let ahead = read(&ui_runtime, Some(last + 5), None);
         assert_eq!(ahead, LogJournal::default());
+    }
+
+    /// A report for the runtime's window.
+    fn report(
+        address: PresentationAddress,
+        kind: FrameFailureKind,
+        disposition: FailureDisposition,
+        consecutive_failures: u32,
+    ) -> FrameFailureReport {
+        FrameFailureReport {
+            address,
+            kind,
+            disposition,
+            consecutive_failures,
+        }
+    }
+
+    /// A sampling failure of the haptic delivery stage.
+    fn sampling_panic(message: &str) -> FrameFailureKind {
+        FrameFailureKind::SamplingPanic {
+            first: SamplingFailure {
+                stage: SamplingStage::HapticDelivery,
+                origin: SamplingFailureOrigin::Delivery,
+            },
+            blocking: None,
+            admitted_attempt: false,
+            message: PanicText::Verbatim(message.into()),
+            internal_invariant: false,
+        }
+    }
+
+    /// Each kind of failure is an entry of its kind, naming the segment or stage that failed,
+    /// with the frame it dropped and the streak it is part of; the text a pipeline error is
+    /// formatted into is kept only where the runtime keeps text.
+    #[test]
+    fn each_kind_of_failure_is_an_entry_of_its_kind() {
+        let (_ui_runtime, address) = runtime();
+        let pipeline_error = || {
+            TreeError::new(
+                RenderError::InvalidConstraints {
+                    render_object: "RenderProbeBox",
+                    reason: "needs a bounded width",
+                },
+                TreeContext::default(),
+            )
+        };
+        let pipeline_text = pipeline_error().to_string();
+        let cases = [
+            (
+                FrameFailureKind::SegmentPanic {
+                    message: PanicText::Verbatim("BUG: the scene broke".into()),
+                    phase: SegmentPhase::Scene,
+                    internal_invariant: true,
+                },
+                FrameFailureDetail::Verbatim,
+                (
+                    LogEntryKind::FramePanic,
+                    Some("scene"),
+                    Some("BUG: the scene broke"),
+                    true,
+                ),
+            ),
+            (
+                sampling_panic("the haptic failed"),
+                FrameFailureDetail::Verbatim,
+                (
+                    LogEntryKind::SamplingPanic,
+                    Some("haptic_delivery"),
+                    Some("the haptic failed"),
+                    false,
+                ),
+            ),
+            (
+                FrameFailureKind::Pipeline {
+                    error: pipeline_error(),
+                },
+                FrameFailureDetail::Verbatim,
+                (
+                    LogEntryKind::PipelineError,
+                    None,
+                    Some(pipeline_text.as_str()),
+                    false,
+                ),
+            ),
+            (
+                FrameFailureKind::Pipeline {
+                    error: pipeline_error(),
+                },
+                FrameFailureDetail::Redacted,
+                (LogEntryKind::PipelineError, None, None, false),
+            ),
+            (
+                FrameFailureKind::DeviceLost {
+                    recovery: DeviceRecovery::Pending,
+                },
+                FrameFailureDetail::Verbatim,
+                (LogEntryKind::DeviceLost, None, None, false),
+            ),
+        ];
+        for (seq, (kind, detail, (entry_kind, site, message, invariant))) in (1_u64..).zip(cases) {
+            let dropped = !matches!(kind, FrameFailureKind::SamplingPanic { .. });
+            let disposition = if dropped {
+                FailureDisposition::FrameDropped
+            } else {
+                FailureDisposition::Contained
+            };
+            let entry = super::entry_of(seq, &report(address, kind, disposition, 3), detail);
+            assert_eq!(
+                (
+                    entry.seq,
+                    entry.kind,
+                    entry.site.as_deref(),
+                    entry.message.as_deref(),
+                    entry.internal_invariant,
+                    entry.frame_dropped,
+                    entry.consecutive_failures,
+                    entry.path.as_deref(),
+                ),
+                (seq, entry_kind, site, message, invariant, dropped, 3, None),
+            );
+        }
+    }
+
+    /// A sampling failure is an entry as the pass queues it, but the readers of its event are
+    /// woken only as the report is delivered, after the pass and the owner checkout.
+    #[test]
+    fn a_queued_sampling_failure_wakes_its_readers_only_when_delivered() {
+        let (ui_runtime, address) = runtime();
+        let window = ui_runtime
+            .dev_agent_window(address.presentation_id)
+            .expect("the window is open");
+        let mut subscribed = window
+            .subscribe(vec![EventFilter::new(EventKind::LogEntryAdded)])
+            .expect("the inbox has room");
+        let _report = ui_runtime.drain_commands();
+        let mut events = subscribed
+            .try_take()
+            .expect("the owner answered at the drain")
+            .expect("the window admits the subscription");
+        let woken = CountingWaker::new().shared();
+        events.register(&woken.waker());
+        let state = ui_runtime
+            .presentations
+            .get(address.presentation_id)
+            .expect("the runtime's window is open");
+
+        ui_runtime.queue_sampling_failure(state, sampling_panic("the haptic failed"));
+
+        let journal = read(&ui_runtime, None, None);
+        assert_eq!(
+            journal
+                .entries
+                .iter()
+                .map(|entry| (entry.seq, entry.kind))
+                .collect::<Vec<_>>(),
+            [(1, LogEntryKind::SamplingPanic)]
+        );
+        assert_eq!(woken.count(), 0, "no reader's code runs inside the pass");
+
+        ui_runtime.take_pending_sampling_reports().deliver();
+
+        assert_eq!(woken.count(), 1, "the delivery wakes the reader");
+        let Some(Event::LogEntryAdded(added)) = events.try_next() else {
+            panic!("the entry was queued for the reader");
+        };
+        assert_eq!(added.entry, journal.entries[0]);
     }
 }

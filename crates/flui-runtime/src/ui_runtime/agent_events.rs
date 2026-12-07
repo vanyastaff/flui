@@ -109,6 +109,18 @@ fn wake_readers(queues: Vec<Arc<Queue>>) {
     }
 }
 
+/// The readers a publish queued an event for, whose wakers have not run yet. Each waker runs
+/// contained ([`WakeSlot::wake`]), so waking them never unwinds into the caller.
+#[must_use = "a reader whose waker never runs sees the event only at its next poll"]
+pub(crate) struct ReaderWakes(Vec<Arc<Queue>>);
+
+impl ReaderWakes {
+    /// Runs the readers' wakers.
+    pub(crate) fn wake(self) {
+        wake_readers(self.0);
+    }
+}
+
 /// The reading half of a subscription: what a window's `subscribe` answers with. Dropping
 /// it ends the subscription.
 pub struct EventStream {
@@ -276,14 +288,21 @@ impl PresentationState {
 
     /// Emits `event` to the window's subscribers and notes it for the waits parked on it.
     pub(crate) fn emit_agent_event(&self, event: Event) {
+        self.publish_agent_event(&event).wake();
+    }
+
+    /// Queues `event` for the window's subscribers and notes it for the waits parked on it,
+    /// leaving the readers' wakers to the caller: a caller inside a sampling pass or an owner
+    /// checkout wakes them where it may run a reader's code.
+    pub(crate) fn publish_agent_event(&self, event: &Event) -> ReaderWakes {
         for wait in self.agent_waits.borrow_mut().iter_mut() {
             wait.note_event(event.kind());
         }
-        let woken = self
-            .agent_events
-            .borrow_mut()
-            .publish(self.agent_window(), &event);
-        wake_readers(woken);
+        ReaderWakes(
+            self.agent_events
+                .borrow_mut()
+                .publish(self.agent_window(), event),
+        )
     }
 
     /// A window vend starts semantics collection: with no subscriber listening, the hub counts
