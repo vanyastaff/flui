@@ -18,16 +18,19 @@
 #   tools/preflight.sh --test-package <crate>  a crate whose tests also judge the mutants, beside the
 #                                            crates that own the changed lines (repeat it)
 #   tools/preflight.sh --no-mutants          no mutation run (a change with no `src/` Rust has none)
+#   tools/preflight.sh --allow-dirty         allow uncommitted or untracked working-tree files
 set -euo pipefail
 
 since=''
 no_mutants=0
+allow_dirty=0
 test_packages=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --since) since="${2:?--since needs a commit}"; shift 2 ;;
     --test-package) test_packages+=(--test-package "${2:?--test-package needs a crate}"); shift 2 ;;
     --no-mutants) no_mutants=1; shift ;;
+    --allow-dirty) allow_dirty=1; shift ;;
     -h|--help) sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
     *) echo "preflight: unknown argument $1" >&2; exit 2 ;;
   esac
@@ -52,8 +55,21 @@ else
   base=$merge_base
   base_says="its merge base with origin/main, \`${base:0:12}\`"
 fi
-if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
-  echo "preflight: the working tree has uncommitted edits; the preflight reads HEAD without them" >&2
+if [ "$allow_dirty" = 0 ] && [ -n "$(git status --porcelain)" ]; then
+  echo "preflight: the working tree has uncommitted or untracked changes; commit first so the report matches HEAD (or pass --allow-dirty)" >&2
+  exit 2
+fi
+if [ -f "$root/tools/prose-check.sh" ]; then
+  bash "$root/tools/prose-check.sh" "$merge_base" >&2
+fi
+if command -v typos >/dev/null 2>&1; then
+  changed_files=()
+  while IFS= read -r changed_file; do
+    [ -n "$changed_file" ] && [ -e "$changed_file" ] && changed_files+=("$changed_file")
+  done < <(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$merge_base" "$head")
+  if [ "${#changed_files[@]}" -gt 0 ]; then
+    typos "${changed_files[@]}" >&2
+  fi
 fi
 
 # Every diff the script parses, whatever the user's diff configuration: paths unquoted and with

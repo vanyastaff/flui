@@ -11,6 +11,10 @@
 # commas. A phrase found here that is right where it stands is rephrased: the list holds only
 # words that name no property a reader can check.
 #
+# It also checks newly added or renamed-into file paths outside `docs/plans/` against process
+# markers (`stage1`, `phase_b`, `cycle2`, `wave1`, `slice3`, `step6`, `pr123`, `p0`..`p3`), so a
+# branch slug carrying a step label does not leak into `changelog.d/` or `tests/` file names.
+#
 #   tools/prose-check.sh              the change against its merge base with origin/main
 #   tools/prose-check.sh <commit>     the change from <commit> to HEAD (CI passes the merge
 #                                     commit's first parent)
@@ -51,19 +55,31 @@ added=$(git -c core.quotepath=off diff --unified=0 --no-color --no-ext-diff --no
     line++
   }')
 
-[ -n "$added" ] || exit 0
 failed=0
-while IFS=$'\t' read -r path line text; do
-  # Code spans and links name things; only the prose around them is read.
-  prose=$(sed -E 's/`[^`]*`//g; s#[a-z]+://[^[:space:])>]*##g' <<< "$text")
-  if [[ "$prose" == *$'\xe2\x80\x94'* ]]; then
-    echo "::error file=$path,line=$line::a long dash (U+2014): write a range with an en dash or \"to\", an aside as its own sentence or between commas"
+marker_re='(^|[-_/])(stage[-_]?[0-9]+|phase[-_]?([0-9]+|[a-d])|cycle[-_]?[0-9]+|wave[-_]?[0-9]+|slice[-_]?[0-9]+|step[-_]?[0-9]+|pr[-_]?[0-9]+|p[0-3])([-_./]|$)'
+while IFS= read -r path; do
+  [ -n "$path" ] || continue
+  [[ "$path" == docs/plans/* ]] && continue
+  marker=$(grep -oiE "$marker_re" <<< "$path" | head -1 | sed -E 's/^[-_/]+//; s/[-_./]+$//' || true)
+  if [ -n "$marker" ]; then
+    echo "::error file=$path::\"$marker\" in file path is a process marker (AGENTS.md \"Working here\"): name the domain topic instead"
     failed=1
   fi
-  hit=$(grep -oiwE "$word_re" <<< "$prose" || true)
-  if [ -n "$hit" ]; then
-    echo "::error file=$path,line=$line::\"${hit%%$'\n'*}\" is on the prose stop-list (tools/prose-check.sh): say what the thing does or drop the word"
-    failed=1
-  fi
-done <<< "$added"
+done < <(git -c core.quotepath=off diff --name-only --diff-filter=AR "$base" HEAD)
+
+if [ -n "$added" ]; then
+  while IFS=$'\t' read -r path line text; do
+    # Code spans and links name things; only the prose around them is read.
+    prose=$(sed -E 's/`[^`]*`//g; s#[a-z]+://[^[:space:])>]*##g' <<< "$text")
+    if [[ "$prose" == *$'\xe2\x80\x94'* ]]; then
+      echo "::error file=$path,line=$line::a long dash (U+2014): write a range with an en dash or \"to\", an aside as its own sentence or between commas"
+      failed=1
+    fi
+    hit=$(grep -oiwE "$word_re" <<< "$prose" || true)
+    if [ -n "$hit" ]; then
+      echo "::error file=$path,line=$line::\"${hit%%$'\n'*}\" is on the prose stop-list (tools/prose-check.sh): say what the thing does or drop the word"
+      failed=1
+    fi
+  done <<< "$added"
+fi
 exit "$failed"

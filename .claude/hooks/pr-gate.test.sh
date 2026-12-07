@@ -32,6 +32,8 @@ printf '[package]\nname = "gate"\nversion = "0.0.0"\nedition = "2024"\n' > "$tmp
 formatted='pub fn f() -> u8 {\n    1\n}\n'
 printf "$formatted" > "$tmp/repo/src/lib.rs"
 good="$tmp/good.md"; printf '## Summary\n\n## Preflight\n\nNone.\n\n## Review\n\nTo follow.\n' > "$good"
+reviewed="$tmp/reviewed.md"; printf '## Summary\n\n## Preflight\n\nNone.\n\n## Review\n\nReviewed at `2b470998f6`.\n' > "$reviewed"
+self_rev="$tmp/self-rev.md"; printf '## Summary\n\n## Preflight\n\nNone.\n\n## Review\n\n- Verified everything myself.\n' > "$self_rev"
 spaced="$tmp/with space/good.md"; cp "$good" "$spaced"
 bad="$tmp/bad.md"; printf '## Summary\n\nNo sections.\n' > "$bad"
 near="$tmp/near.md"; printf '### Preflight\n\n## Reviewers\n' > "$near"
@@ -70,7 +72,9 @@ run_table() {
   expect 0 'create, quoted body file with a space' Bash "$(bash_call "$pulls -f title=t -F body=@\"$spaced\"")"
   expect 2 'create, near-miss headings' Bash "$(bash_call "$pulls -f title=t -F body=@$near")"
   expect 2 'create, inline body without sections' Bash "$(bash_call "$pulls -f title=t -f body='just text'")"
-  expect 0 'create, inline body with sections' Bash "$(bash_call "$pulls -f title=t -f body='## Preflight x ## Review y'")"
+  expect 0 'create, inline body with sections' Bash "$(bash_call "$pulls -f title=t -f body='## Preflight x ## Review to follow'")"
+  expect 0 'create, reviewed-at sha in review section' Bash "$(bash_call "$pulls -f title=t -F body=@$reviewed")"
+  expect 2 'create, self-authored review without sha' Bash "$(bash_call "$pulls -f title=t -F body=@$self_rev")"
   expect 0 'create, body from $(cat f)' Bash "$(bash_call "$pulls -f title=t -f body=\"\$(cat $good)\"")"
   expect 0 'create, body from stdin' Bash "$(bash_call "cat $good | $pulls -f title=t -F body=@-")"
   expect 2 'create, --input without sections' Bash "$(bash_call "$pulls --input $json")"
@@ -81,14 +85,24 @@ run_table() {
   expect 0 'list pulls' Bash "$(bash_call "gh api 'repos/o/r/pulls?state=open'")"
   expect 0 'list pulls, GET with fields' Bash "$(bash_call "gh api -X GET repos/o/r/pulls -f state=open")"
   expect 0 'list pulls, --method=GET with fields' Bash "$(bash_call "gh api --method=GET repos/o/r/pulls -f state=open")"
-  expect 0 'edit one pull' Bash "$(bash_call "gh api -X PATCH repos/o/r/pulls/12 -F body=@$bad")"
+  expect 0 'edit one pull title without body' Bash "$(bash_call "gh api -X PATCH repos/o/r/pulls/12 -f title=new")"
+  expect 2 'edit one pull with bad body' Bash "$(bash_call "gh api -X PATCH repos/o/r/pulls/12 -F body=@$bad")"
+  expect 2 'edit one pull with self-authored review' Bash "$(bash_call "gh api -X PATCH repos/o/r/pulls/12 -F body=@$self_rev")"
+  expect 0 'edit one pull with reviewed-at sha' Bash "$(bash_call "gh api -X PATCH repos/o/r/pulls/12 -F body=@$reviewed")"
   expect 0 'review of one pull' Bash "$(bash_call "gh api repos/o/r/pulls/12/reviews -f event=COMMENT")"
   expect 2 'gh pr create without sections' Bash "$(bash_call "gh pr create --title t --body x")"
   expect 0 'gh pr create, body file with sections' Bash "$(bash_call "gh pr create --title t --body-file $good")"
   expect 0 'gh pr create --draft' Bash "$(bash_call "gh pr create --title t --body x --draft")"
+  expect 0 'gh pr edit title only' Bash "$(bash_call "gh pr edit 12 --title new")"
+  expect 2 'gh pr edit with bad body' Bash "$(bash_call "gh pr edit 12 --body-file $bad")"
+  expect 2 'gh pr edit with self-authored review' Bash "$(bash_call "gh pr edit 12 --body-file $self_rev")"
+  expect 0 'gh pr edit with reviewed-at sha' Bash "$(bash_call "gh pr edit 12 --body-file $reviewed")"
   expect 2 'graphql createPullRequest without sections' Bash "$(bash_call "gh api graphql -f query='mutation { createPullRequest(input: {body: \"x\"}) { pullRequest { id } } }'")"
   expect 2 'MCP create without sections' mcp__github__create_pull_request '{"title":"t","body":"text"}'
-  expect 0 'MCP create with sections' mcp__github__create_pull_request '{"title":"t","body":"## Preflight\n## Review\n"}'
+  expect 2 'MCP create with empty review' mcp__github__create_pull_request '{"title":"t","body":"## Preflight\n## Review\n"}'
+  expect 0 'MCP create with reviewed-at sha' mcp__github__create_pull_request '{"title":"t","body":"## Preflight\nNone.\n## Review\nReviewed at `1234567`.\n"}'
+  expect 2 'MCP update with bad body' mcp__github__update_pull_request '{"pullNumber":12,"body":"## Summary\nNo sections.\n"}'
+  expect 0 'MCP update title only' mcp__github__update_pull_request '{"pullNumber":12,"title":"new"}'
   expect 0 'MCP draft' mcp__github__create_pull_request '{"title":"t","body":"text","draft":true}'
   expect 0 'another tool' Read '{"file_path":"/x"}'
 }
