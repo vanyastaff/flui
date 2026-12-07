@@ -1278,7 +1278,7 @@ would notice: something that pops in or out, jumps, snaps its opacity, flickers,
 never settles, or keeps the window asking for frames after it ends
 ([ADR-0321](adr/ADR-0321-a-motion-gate-reads-what-the-window-shows-each-frame.md)). Drive the
 change through a `MotionRun` over a `LaidOut` (the tester records no motion yet, so a motion test
-is one of the cases that stays on the harness), then gate the recording:
+is one of the cases that stays on the harness, as the gaps entry lists), then gate the recording:
 
 ```rust,ignore
 let mut run = MotionRun::new(&mut laid);
