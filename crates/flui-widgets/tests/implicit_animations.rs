@@ -22,10 +22,12 @@ use flui_objects::TranslationFraction;
 use flui_objects::{RenderContainer, RenderOpacity, RenderSemanticsAnnotations};
 use flui_painting::Alignment;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
 use flui_rendering::constraints::BoxConstraints;
 use flui_testing::fixture::Constrain;
 use flui_testing::frame::RenderGeometry;
-use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::tap_at;
+use flui_testing::scenario::{Tester, find};
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{IntoView, ViewExt, ViewState};
@@ -2058,15 +2060,15 @@ pub(crate) fn translation_fractions_interpolate_finitely() {
 /// `AnimatedLerp` passes overshoot through to the interpolation, and a
 /// motion change alone applies to the run in progress.
 pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
-    let registry = Vsync::new();
-    let width = |laid: &LaidOut| laid.size(laid.child(laid.current_root(), 0)).width;
+    let width = |t: &mut Tester| size_of(t, VIEW).width;
     let tree = |target: f64, motion: MotionSpec| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
+        framed(
+            Center::new().child(probe(
+                VIEW,
                 AnimatedLerp::new(target, |width: &f64| SizedBox::new(width.max(0.0), 10.0))
                     .motion(motion),
-            ),
+            )),
+            loose(400.0),
         )
     };
     // An underdamped spring carries the progress past 1.
@@ -2074,25 +2076,22 @@ pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
         flui_animation::SpringDescription::with_damping_ratio(1.0, 400.0, 0.3)
             .expect("an underdamped spring"),
     );
-    let mut laid = lay_out_animated(tree(0.0, back.clone()), loose(400.0), registry.clone());
-    laid.pump_widget(tree(100.0, back));
-    laid.pump_for(Duration::ZERO);
+    let mut t = Tester::mount(tree(0.0, back.clone()));
+    t.replace_root(tree(100.0, back));
     let mut widest = 0.0_f64;
     for _ in 0..20 {
-        laid.pump_for(RUN / 5);
-        widest = widest.max(width(&laid));
+        t.pump_for(RUN / 5);
+        widest = widest.max(width(&mut t));
     }
     assert!(
         widest > 100.0,
         "an underdamped spring overshoots, got {widest}"
     );
-    for _ in 0..40 {
-        laid.pump_for(RUN);
-    }
+    t.pump_for(RUN * 40);
+    let settled = width(&mut t);
     assert!(
-        (width(&laid) - 100.0).abs() < 1e-6,
-        "and settles on the target, got {}",
-        width(&laid)
+        (settled - 100.0).abs() < 1e-6,
+        "and settles on the target, got {settled}"
     );
 
     let slow = MotionSpec::Curve {
@@ -2103,73 +2102,71 @@ pub(crate) fn animated_lerp_keeps_overshoot_and_applies_motion_changes() {
         duration: RUN,
         curve: SharedCurve::new(curves::LINEAR),
     };
-    laid.pump_widget(tree(0.0, slow));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_secs(1));
-    assert!(width(&laid) > 80.0, "a 10 s run is barely under way");
-    laid.pump_widget(tree(0.0, fast));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
+    t.replace_root(tree(0.0, slow));
+    t.pump_for(Duration::from_secs(1));
+    assert!(width(&mut t) > 80.0, "a 10 s run is barely under way");
+    t.replace_root(tree(0.0, fast));
+    t.pump_for(RUN * 2);
+    let finished = width(&mut t);
     assert!(
-        width(&laid).abs() < 1e-6,
-        "the shorter motion finishes the same run, got {}",
-        width(&laid)
+        finished.abs() < 1e-6,
+        "the shorter motion finishes the same run, got {finished}"
     );
+}
+
+/// A linear cross-fade between `first` and `second`, centred in a 200 square.
+fn cross_fade(
+    first: impl IntoView,
+    second: impl IntoView,
+    shown: CrossFadeState,
+    motion: MotionSpec,
+) -> Constrain {
+    framed(
+        Center::new().child(probe(
+            VIEW,
+            AnimatedCrossFade::new(first, second, shown).motion(motion),
+        )),
+        tight(200.0, 200.0),
+    )
+}
+
+fn linear_run() -> MotionSpec {
+    MotionSpec::Curve {
+        duration: RUN,
+        curve: SharedCurve::new(curves::LINEAR),
+    }
 }
 
 /// Only the shown child is in the semantics tree, before, during and after a
 /// cross-fade.
 pub(crate) fn cross_fade_announces_only_the_shown_child() {
-    let registry = Vsync::new();
     let tree = |shown| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    Semantics::new()
-                        .label("first")
-                        .child(SizedBox::new(100.0, 20.0)),
-                    Semantics::new()
-                        .label("second")
-                        .child(SizedBox::new(100.0, 80.0)),
-                    shown,
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
+        cross_fade(
+            Semantics::new()
+                .label("first")
+                .child(SizedBox::new(100.0, 20.0)),
+            Semantics::new()
+                .label("second")
+                .child(SizedBox::new(100.0, 80.0)),
+            shown,
+            linear_run(),
         )
     };
-    let announced = |laid: &LaidOut, label: &str| {
-        laid.a11y_tree()
-            .expect("semantics enabled")
-            .find_by_label(label)
-            .is_ok()
-    };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    laid.enable_semantics();
-    laid.pump();
+    let announced = |t: &mut Tester, label: &str| !t.find_all(&find::text(label).all()).is_empty();
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
     assert!(
-        announced(&laid, "first") && !announced(&laid, "second"),
+        announced(&mut t, "first") && !announced(&mut t, "second"),
         "at rest"
     );
-    laid.pump_widget(tree(CrossFadeState::ShowSecond));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump_for(RUN / 2);
     assert!(
-        announced(&laid, "second") && !announced(&laid, "first"),
+        announced(&mut t, "second") && !announced(&mut t, "first"),
         "mid-fade"
     );
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
+    t.pump_for(RUN * 2);
     assert!(
-        announced(&laid, "second") && !announced(&laid, "first"),
+        announced(&mut t, "second") && !announced(&mut t, "first"),
         "settled"
     );
 }
@@ -2180,30 +2177,16 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
     use flui_interaction::focus::FocusNode;
     use flui_widgets::Focus;
 
-    let registry = Vsync::new();
     let (first, second) = (FocusNode::new(), FocusNode::new());
     let tree = |shown| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    Focus::new(SizedBox::new(100.0, 20.0)).focus_node(std::rc::Rc::clone(&first)),
-                    Focus::new(SizedBox::new(100.0, 80.0)).focus_node(std::rc::Rc::clone(&second)),
-                    shown,
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
+        cross_fade(
+            Focus::new(SizedBox::new(100.0, 20.0)).focus_node(std::rc::Rc::clone(&first)),
+            Focus::new(SizedBox::new(100.0, 80.0)).focus_node(std::rc::Rc::clone(&second)),
+            shown,
+            linear_run(),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    laid.pump();
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst));
     let _ = second.request_focus();
     assert!(
         !second.has_primary_focus(),
@@ -2212,8 +2195,8 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
     let _ = first.request_focus();
     assert!(first.has_primary_focus(), "the shown first child does");
 
-    laid.pump_widget(tree(CrossFadeState::ShowSecond));
-    laid.pump_for(Duration::ZERO);
+    t.replace_root(tree(CrossFadeState::ShowSecond));
+    t.pump();
     assert!(
         !first.has_primary_focus(),
         "a child that stops being shown gives up focus"
@@ -2227,6 +2210,10 @@ pub(crate) fn cross_fade_focuses_only_the_shown_child() {
 /// A retarget the motion refuses leaves the fade where it is, so layout and
 /// pointer routing stay with the child actually shown.
 pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
+    use flui_widgets::GestureDetector;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
     #[derive(Debug)]
     struct NonFiniteSlope;
     impl flui_animation::Curve for NonFiniteSlope {
@@ -2237,53 +2224,48 @@ pub(crate) fn cross_fade_keeps_its_selection_when_a_retarget_is_refused() {
             f64::NAN
         }
     }
-    let registry = Vsync::new();
-    let tree = |shown, motion: MotionSpec| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedCrossFade::new(
-                    ColoredBox::new(Color::rgb(255, 0, 0)).child(SizedBox::new(100.0, 20.0)),
-                    ColoredBox::new(Color::rgb(0, 0, 255)).child(SizedBox::new(100.0, 80.0)),
-                    shown,
-                )
-                .motion(motion),
-            ),
-        )
+    let taps = [Rc::new(Cell::new(0_u32)), Rc::new(Cell::new(0_u32))];
+    let child = |index: usize, color, height| {
+        let taps = Rc::clone(&taps[index]);
+        GestureDetector::new()
+            .on_tap(move |_| taps.set(taps.get() + 1))
+            .child(ColoredBox::new(color).child(SizedBox::new(100.0, height)))
     };
-    let linear = MotionSpec::Curve {
-        duration: RUN,
-        curve: SharedCurve::new(curves::LINEAR),
+    let tree = |shown, motion: MotionSpec| {
+        cross_fade(
+            child(0, Color::rgb(255, 0, 0), 20.0),
+            child(1, Color::rgb(0, 0, 255), 80.0),
+            shown,
+            motion,
+        )
     };
     let refused = MotionSpec::Curve {
         duration: RUN,
         curve: SharedCurve::new(NonFiniteSlope),
     };
-    let mut laid = lay_out_animated(
-        tree(CrossFadeState::ShowFirst, linear),
-        tight(200.0, 200.0),
-        registry.clone(),
+    let mut t = Tester::mount(tree(CrossFadeState::ShowFirst, linear_run()));
+    t.replace_root(tree(CrossFadeState::ShowSecond, refused));
+    t.pump_for(RUN * 2);
+    let opacities = t
+        .frame()
+        .read_all::<RenderOpacity, f64>(RenderOpacity::opacity)
+        .into_iter()
+        .map(|(_, opacity)| opacity)
+        .collect::<Vec<f64>>();
+    assert_eq!(
+        opacities,
+        [1.0, 0.0],
+        "the first child is still fully shown"
     );
-    laid.pump_widget(tree(CrossFadeState::ShowSecond, refused));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
-    let ids = laid.find_all_by_render_type("RenderOpacity");
-    let shown = *ids
-        .iter()
-        .find(|&&id| (laid.opacity(id) - 1.0).abs() < 1e-6)
-        .expect("one child is still fully shown");
-    let height = laid.size(laid.child(laid.current_root(), 0)).height;
+    let height = size_of(&mut t, VIEW).height;
     assert!(
         (height - 20.0).abs() < 1e-6,
         "the box keeps the first child's size, got {height}"
     );
-    let hits = laid.hit_test_pointer(
-        Offset::new(100.0, 100.0),
-        flui_interaction::events::PointerKind::Mouse,
-    );
-    assert!(
-        hits.path().iter().any(|entry| entry.target == shown),
+    t.perform(&tap_at(LogicalPoint::new(100.0, 100.0)));
+    assert_eq!(
+        [taps[0].get(), taps[1].get()],
+        [1, 0],
         "pointers still reach the child shown"
     );
 }
