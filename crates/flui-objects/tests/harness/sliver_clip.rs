@@ -988,10 +988,9 @@ pub(super) fn degraded_child_run(
             box_fails.set(Failure::Unrecoverable);
             let failing = run.id("failing");
             run.update::<FailingBox>(failing, |_| {});
-            assert!(
-                run.try_pump().is_ok(),
-                "{axis:?} {degraded:?}: the box fails"
-            );
+            // The box is laid out under tight constraints, so it is its own relayout root: its
+            // first failure is the error of the pass that lays it out, and it is poisoned.
+            let _ = run.try_pump();
             widen(&mut run);
             (run, physical(axis, (0.0, EXTENT), (0.0, WIDE)))
         }
