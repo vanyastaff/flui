@@ -87,7 +87,7 @@ impl HeadlessRenderer {
     ///
     /// # Errors
     /// Returns [`Error`] when no GPU adapter or device is available.
-    pub async fn new() -> Result<Self> {
+    pub async fn try_new() -> Result<Self> {
         Ok(Self::over(
             GpuContext::offscreen(
                 wgpu::Features::DUAL_SOURCE_BLENDING
@@ -1123,9 +1123,9 @@ mod target_size_tests {
     /// caller that took the size from user input — a zero-sized screenshot
     /// request — aborts the process. The guard
     /// runs before any GPU work, so this needs no device: the assertions below
-    /// are reached even where `HeadlessRenderer::new` would fail.
+    /// are reached even where `HeadlessRenderer::try_new` would fail.
     pub(super) fn zero_sized_capture_is_a_typed_error() {
-        let Ok(renderer) = pollster::block_on(HeadlessRenderer::new()) else {
+        let Ok(renderer) = pollster::block_on(HeadlessRenderer::try_new()) else {
             // No adapter on this host: the guard is still reachable through
             // the error variant's own classification test in `error.rs`.
             return;
@@ -1162,7 +1162,7 @@ mod warmup_readback_tests {
     /// and no warm-up is under way before the first capture.
     #[test]
     fn a_new_renderer_warms_its_capture_pipelines_and_the_first_capture_takes_them() {
-        let renderer = match pollster::block_on(HeadlessRenderer::new()) {
+        let renderer = match pollster::block_on(HeadlessRenderer::try_new()) {
             Ok(renderer) => renderer,
             Err(error) => {
                 crate::tests::support::resolve_unavailable_gpu(

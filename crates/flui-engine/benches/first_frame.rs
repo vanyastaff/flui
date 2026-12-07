@@ -33,7 +33,7 @@ fn main() {
         .and_then(|ms| ms.parse::<u64>().ok())
         .map_or(Duration::ZERO, Duration::from_millis);
     let start = Instant::now();
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("a GPU adapter");
+    let renderer = pollster::block_on(HeadlessRenderer::try_new()).expect("a GPU adapter");
     let device = start.elapsed();
     std::thread::sleep(build);
     let tree = tree();

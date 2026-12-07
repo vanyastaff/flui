@@ -108,7 +108,7 @@ fn report_latency(renderer: &HeadlessRenderer, tree: &LayerTree, side: u32, labe
     );
 }
 fn captures(c: &mut Criterion) {
-    let Ok(renderer) = pollster::block_on(HeadlessRenderer::new()) else {
+    let Ok(renderer) = pollster::block_on(HeadlessRenderer::try_new()) else {
         return;
     };
     let mut group = c.benchmark_group("layer_capture_completion_readback");

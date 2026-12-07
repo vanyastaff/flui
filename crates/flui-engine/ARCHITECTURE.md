@@ -167,7 +167,7 @@ present                           the pre-present hook runs only for a frame
 
 A slot's frame is synchronous and single-threaded on the executor's one
 mutator; the only `async` in the crate is at the acquisition edges
-(`GpuContext::bootstrap`, a device rebuild, `HeadlessRenderer::new`), because
+(`GpuContext::bootstrap`, a device rebuild, `HeadlessRenderer::try_new`), because
 wgpu's adapter and device requests are.
 
 ### Record/replay boundary

@@ -73,7 +73,7 @@ impl Mounted {
         // No skip without an adapter: a readback that passes without one
         // proves nothing.
         let renderer =
-            pollster::block_on(HeadlessRenderer::new()).expect("a GPU adapter for readback");
+            pollster::block_on(HeadlessRenderer::try_new()).expect("a GPU adapter for readback");
         let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
         let backdrop = Color::rgba(BACKDROP[0], BACKDROP[1], BACKDROP[2], BACKDROP[3]);
         let (root, registry) = tree::mount(
