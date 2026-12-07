@@ -161,7 +161,7 @@ fn focus_search(t: &mut UnobservedTester) {
 /// so a bless writes the file only once its own assertions passed, and reads
 /// the window's report for them.
 #[must_use = "bind the hold to the end of the scenario: dropped, it blesses before the assertions run"]
-fn hold_window(
+pub(super) fn hold_window(
     t: &mut UnobservedTester,
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),

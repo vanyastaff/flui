@@ -9,8 +9,11 @@
 //! from the sidebar's brand, and `key_type` runs on the Messages section, which
 //! has no table, with the mouse over its feed.
 //!
-//! Each scenario asserts what the step did and that it left the table's rows
-//! alone.
+//! Each scenario asserts what the step did, and the rows whose hover it
+//! changes where that count is fixed. The rest of its work, `elements_rebuilt`
+//! among it, is held exactly by its file, which CI's `test` job compares: an
+//! equal row is skipped when the table rebuilds (ADR-0412), so no bound on
+//! rebuilt elements would tell a rebuild of the table from the step's own work.
 
 use std::time::Duration;
 
@@ -18,12 +21,12 @@ use flui::foundation::RebuildReason;
 use flui::geometry::Rect;
 use flui::rendering::objects::{RenderContainer, RenderCustomPaint, RenderEditable};
 use flui_protocol::geometry::LogicalPoint;
-use flui_testing::FrameReport;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
 use super::dashboard::page::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use super::dashboard::{across_row, settled, visible_orders};
-use super::{UnobservedTester, aim, baselines, measured, paragraphs};
+use super::dashboard_linear::hold_window;
+use super::{UnobservedTester, aim, paragraphs};
 
 /// The window's own rect, in logical pixels.
 fn window_rect() -> Rect {
@@ -70,41 +73,6 @@ fn rest_on_table(t: &mut UnobservedTester) -> (Vec<(Rect, String)>, usize, Logic
     (orders, middle, resting)
 }
 
-/// Holds `scenario`'s window, its work counters with its heap counts and
-/// instructions, and returns the window's report for the scenario's
-/// assertions.
-fn hold(
-    t: &mut UnobservedTester,
-    scenario: &str,
-    steps: impl FnOnce(&mut UnobservedTester),
-) -> (FrameReport, flui_testing::perf::Held) {
-    let window = measured(t, scenario, steps);
-    let report = window
-        .report()
-        .expect("the dashboard's window reads its totals at both ends")
-        .clone();
-    let held = baselines().hold_measured(scenario, &report.counters(), &window.cost());
-    (report, held)
-}
-
-/// The elements of the overview outside the table's rows: sidebar, top bar,
-/// cards, chart, filters and the table's own header. The settled overview
-/// mounts 8 924 elements over 300 orders of 28 elements each
-/// (`perf/baseline/dashboard_mounted_300.toml`), 524 besides the rows.
-const PAGE_ELEMENTS_BESIDE_ROWS: usize = 524;
-
-/// The window did not rebuild the table: a rebuild of the table rebuilds each
-/// of its rows, at least 300 × 28 elements, and no step that leaves it alone
-/// rebuilds more than the rest of the page. A rebuild of a few rows stays under
-/// this bound; the exact `elements_rebuilt` of the window's file catches it.
-fn assert_table_not_rebuilt(report: &FrameReport) {
-    assert!(
-        report.build.elements_built < PAGE_ELEMENTS_BESIDE_ROWS,
-        "the step rebuilt {} elements, more than the page holds beside the table's rows",
-        report.build.elements_built
-    );
-}
-
 /// The mouse moves from the row it rests on to the row below: the region it
 /// leaves and the one it enters each write their row's hover, so two rows
 /// rebuild and nothing else does for a signal.
@@ -112,13 +80,12 @@ fn hover_row(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     let (orders, middle, _) = rest_on_table(&mut t);
     let to = across_row(orders[middle + 1].0);
-    let (report, _held) = hold(&mut t, scenario, |t| move_mouse(t, to));
+    let (report, _held) = hold_window(&mut t, scenario, |t| move_mouse(t, to));
     assert_eq!(
         report.build.count(RebuildReason::SignalChange),
         2,
         "the row left and the row entered rebuild for their hover signals, no other"
     );
-    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -138,19 +105,17 @@ fn perf_hovering_a_row_of_3000_orders() {
 }
 
 /// The mouse moves from the sidebar's brand onto "Customers", an item that is
-/// not the current section: the item's button takes its hover, and no row of
-/// the table rebuilds.
+/// not the current section: the item's button takes its hover.
 fn hover_nav(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     let brand = aim(&mut t, "Acme Admin");
     move_mouse(&mut t, brand);
     let item = aim(&mut t, "Customers");
-    let (report, _held) = hold(&mut t, scenario, |t| move_mouse(t, item));
+    let (report, _held) = hold_window(&mut t, scenario, |t| move_mouse(t, item));
     assert!(
         report.build.elements_built > 0,
         "the item under the mouse rebuilds for its hover"
     );
-    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -183,19 +148,17 @@ fn bars(t: &mut UnobservedTester) -> usize {
         .count()
 }
 
-/// A tap on the chart's "Compare" chip: each month gains last year's bar, and
-/// the table takes no part.
+/// A tap on the chart's "Compare" chip: each month gains last year's bar.
 fn click_compare(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     rest_on_table(&mut t);
     assert_eq!(bars(&mut t), MONTHS, "a bar a month before comparing");
     let chip = aim(&mut t, "Compare");
-    let (report, _held) = hold(&mut t, scenario, |t| {
+    let (_report, _held) = hold_window(&mut t, scenario, |t| {
         t.perform(&tap_at(chip));
         t.settle();
     });
     assert_eq!(bars(&mut t), 2 * MONTHS, "each month gains last year's bar");
-    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -215,12 +178,12 @@ fn perf_comparing_the_chart_over_3000_orders() {
 }
 
 /// A tap on "Export": the menu's route opens over the page and its open
-/// transition runs out, and the page under it does not rebuild.
+/// transition runs out.
 fn click_menu(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     rest_on_table(&mut t);
     let export = aim(&mut t, "Export");
-    let (report, _held) = hold(&mut t, scenario, |t| {
+    let (_report, _held) = hold_window(&mut t, scenario, |t| {
         t.perform(&tap_at(export));
         t.settle();
     });
@@ -230,7 +193,6 @@ fn click_menu(scenario: &str, rows: u32) {
             .any(|(rect, text)| text == "Export as CSV" && window_rect().contains_rect(rect)),
         "the export menu is open"
     );
-    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -250,9 +212,7 @@ fn perf_opening_the_export_menu_over_3000_orders() {
 }
 
 /// One character typed into the reply field beside the message feed: the
-/// field takes it, and the feed does not rebuild (a rebuild of the feed
-/// rebuilds each of its 300 or more cards, past the bound of
-/// [`assert_table_not_rebuilt`]).
+/// reply field takes it, and the search field above it does not.
 fn key_type(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     let messages = aim(&mut t, "Messages");
@@ -282,7 +242,7 @@ fn key_type(scenario: &str, rows: u32) {
         .copied()
         .expect("the window shows cards of the feed below the reply field");
     move_mouse(&mut t, centre(card));
-    let (report, _held) = hold(&mut t, scenario, |t| {
+    let (_report, _held) = hold_window(&mut t, scenario, |t| {
         t.perform(&Gesture::new().text("a").build());
         t.settle();
     });
@@ -301,7 +261,6 @@ fn key_type(scenario: &str, rows: u32) {
         ["", "a"],
         "the character went into the reply field, not the search field above it"
     );
-    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -338,7 +297,7 @@ fn scroll(
     let (orders, middle, resting) = rest_on_table(&mut t);
     let number = orders[middle].1.clone();
     let before = order_top(&mut t, &number);
-    let (report, _held) = hold(&mut t, scenario, |t| {
+    let (report, _held) = hold_window(&mut t, scenario, |t| {
         t.perform(&Gesture::new().wheel(wheel(resting, dy)).build());
         t.settle();
     });
@@ -352,7 +311,6 @@ fn scroll(
         hovers,
         "only the rows whose hover the still mouse takes or drops rebuild for a signal"
     );
-    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -470,7 +428,7 @@ fn metrics_at(rows: u32, revenue_cents: u64, ticks: u64) -> [String; 4] {
 }
 
 /// "Live" ticks three times with the mouse over the table: each tick rebuilds
-/// the metric cards, the spinner turns, and no row rebuilds. The switch is
+/// the metric cards and the spinner turns. The switch is
 /// turned on and its transition run out before the window, and off after it.
 fn live_tick(scenario: &str, rows: u32) {
     let mut t = settled(rows);
@@ -493,7 +451,7 @@ fn live_tick(scenario: &str, rows: u32) {
         let cents = before[0].trim_start_matches('$').replace('.', "");
         cents.parse::<u64>().expect("revenue is in cents") - ticked * 1_337
     };
-    let (report, _held) = hold(&mut t, scenario, |t| {
+    let (_report, _held) = hold_window(&mut t, scenario, |t| {
         t.pump_for(LIVE_TICK * u32::try_from(TICKS).expect("BUG: three ticks fit u32"));
     });
     assert_eq!(
@@ -501,7 +459,6 @@ fn live_tick(scenario: &str, rows: u32) {
         metrics_at(rows, revenue_cents, ticked + TICKS),
         "each of the four values changed exactly {TICKS} times"
     );
-    assert_table_not_rebuilt(&report);
     // The spinner beside the switch moved it: aim again.
     let switch = live_switch(&mut t);
     t.perform(&tap_at(switch));
