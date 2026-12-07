@@ -36,7 +36,8 @@ use crate::interaction::{
     Focus, FocusRing, GestureDetector, Intent, MenuItem, MenuPresenter, MenuRequest, Shortcuts,
     SingleActivator,
 };
-use crate::localization::{BoxedWidgetsLocalizations, Directionality, WidgetsLocalizations};
+use crate::localization::{BoxedWidgetsLocalizations, Directionality};
+use crate::navigator::modal_route::BarrierName;
 use crate::navigator::{NavigatorHandle, PopupRoute, RouteId};
 use crate::{
     Align, ColoredBox, Column, ConstrainedBox, CustomSingleChildLayout, ExcludeSemantics,
@@ -142,7 +143,7 @@ impl Presenter {
         let route =
             PopupRoute::<()>::new(move |_ctx, _animation, _secondary| panel.clone().boxed())
                 .barrier_dismissible(true)
-                .localized_barrier_label(<dyn WidgetsLocalizations>::menu_dismiss_label)
+                .barrier_name(BarrierName::DismissMenu)
                 .transition_duration(Duration::ZERO)
                 .reverse_transition_duration(Duration::ZERO)
                 .named("ContextMenuArea");
