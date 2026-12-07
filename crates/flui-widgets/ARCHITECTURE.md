@@ -2308,11 +2308,16 @@ that reaches it. The settle the sequence owes it leaves an idle fling controller
 activity runs on into the settle's run, and ends it when no run follows
 (`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's, a wheel pulse's or a
 move's step that starts no run ends the activity after the frame that lays it out, and only if
-the owner rests then: no contact holds the view, no run moves it and the fling controller is not
-moving (`ScrollOwner::rests`, read by `ScrollActivity::end_after_frame`), so a key or a notch
-taken during a drag leaves the drag scrolling; the owner schedules
+the owner serving the position then rests: no contact holds the view, no run moves it and the
+fling controller is not moving (`OwnerEnv::serving_rests`, read by
+`ScrollActivity::end_after_frame`). That owner is the successor of one a rebuild in that frame
+replaced, to which the contact and the run moved, so a key or a notch taken during a drag, or
+before a run that begins by that frame, leaves the scroll up; the owner schedules
 that end before the panic it holds resumes, through the scrollable's post-frame capability, of
-which `OwnerEnv` holds the one copy. Each activity write runs its listeners contained in the entry point's
+which `OwnerEnv` holds the one copy. A drag step's direction listeners panic into the
+chain's dispatch's own `FirstPanic`, which the leaf's part of the step is handed, so a participant
+that panics later in the step does not displace the first panic:
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`. Each activity write runs its listeners contained in the entry point's
 `FirstPanic`, and so does every stop of the fling controller, whose settled status ends the
 activity: a listener that panics leaves the step taken, its direction recorded and the scroll's
 end to run. The start of a release's run contains its user code too (the snap policy, the
@@ -2615,6 +2620,9 @@ permanently at exhaustion and retain the last admitted command, verified by
 follows another position (a header moved into another scroll view) restarts its edges and
 direction from that position and keeps only its epoch, so a scroll of the old view never snaps
 a header in the new one: `a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls`.
+A position already scrolling when it is followed stamps a stop, as that scroll's rising edge
+would have, so a snap the old view started yields to it:
+`a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`.
 
 Each state builds its snap controller on the subtree's frame registry in
 `create_state` and rebinds it in `did_change_dependencies` (a no-op on the

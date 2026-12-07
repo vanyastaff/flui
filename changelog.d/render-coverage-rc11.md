@@ -40,8 +40,9 @@
   scroll had ended; the release now comes to rest, ends the scroll and then resumes the panic.
 - An activity listener that panicked as a key, an assistive action or a reveal started a scroll,
   or as such a step stopped a running fling, unwound before the step: the view did not move and
-  its position reported a scroll that never ended. The step now moves the view and ends its
-  scroll, then resumes the panic.
+  its position reported a scroll that never ended. The step now moves the view and resumes the
+  panic; its scroll ends after the next frame if nothing carries it on then, and at once
+  without a frame to wait for.
 - A run that carried a user's scroll on reported a direction of its own: a spring started at
   zero velocity (after a lift at rest, after a press that caught a run, after a key) reported
   `Forward`, and a run rebuilt for new content extents reported its spring's direction,
@@ -58,6 +59,3 @@
 - A floating persistent header moved into another scroll view during a drag kept the direction
   and the scrolling state of the view it left, and snapped by them when the new view ended a
   programmatic scroll. It now starts from the state of the view it is in.
-- A scroll view handed the settle of a nested scroll view within one sequence (an inner snap's
-  spring running against the user's last drag) reported the spring's direction, so a floating
-  header above it turned the other way. It now reports the direction the user last scrolled in.

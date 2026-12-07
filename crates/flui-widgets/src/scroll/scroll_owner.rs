@@ -32,7 +32,7 @@ use flui_interaction::gesture::GestureSettingsProvider;
 use flui_interaction::gesture::{HoldEnd, RemainderHandoff};
 use flui_platform::input::keyboard::Code;
 use flui_platform::input::pointer::{DeviceId, PointerKind};
-use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter};
+use flui_rendering::view::{OffsetWriteCause, ScrollOffsetWriter, ScrollPosition};
 use flui_scheduler::PostFrameHandle;
 
 use super::nested::presentation_device_pixel_ratio;
@@ -77,6 +77,27 @@ pub(crate) struct OwnerEnv {
     /// and the direction the user last scrolled it in: an owner that
     /// replaces another keeps it.
     pub(crate) activity: ScrollActivity,
+    /// The scrollable's slot of the owner that serves it now, which its
+    /// state holds and replaces: a step's deferred end asks that owner, not
+    /// the one that took the step, whether the scroll rests. Weak, since
+    /// every owner holds this environment.
+    pub(crate) serving: Weak<RefCell<Option<Rc<ScrollOwner>>>>,
+}
+
+impl OwnerEnv {
+    /// Whether the owner that serves `position` now rests. An owner replaced
+    /// on the same position handed its contact and its run to its successor,
+    /// and the fling controller is the scrollable's, shared by both. With no
+    /// owner serving `position` (the controller was swapped, the state
+    /// disposed) the scroll is not this scrollable's to end: the swap and
+    /// the disposal ended it themselves.
+    fn serving_rests(&self, position: &ScrollPosition) -> bool {
+        let Some(slot) = self.serving.upgrade() else {
+            return false;
+        };
+        let owner: Option<Rc<ScrollOwner>> = slot.borrow().clone();
+        owner.is_some_and(|owner| owner.controller.position().ptr_eq(position) && owner.rests())
+    }
 }
 
 /// Hears an owner move its offset `from` one value `to` another, for `cause`.
@@ -862,25 +883,20 @@ impl ScrollOwner {
             return;
         }
         let mut failure = FirstPanic::new();
-        // The direction's listeners panic into their own custody: the step
-        // still moves, and the panic joins the dispatch's after it.
-        let mut steering = FirstPanic::new();
         let position = self.controller.position();
         sequence.aim(focal);
         sequence.dispatch(
             0,
             ScrollCause::UserInput,
             physical,
-            |offer| {
+            |offer, failure| {
                 let delta = self.to_scroll(offer);
                 if delta == 0.0 {
                     return Vec2::ZERO;
                 }
                 // The user's direction, for activity subscribers (a floating
                 // header's snap decision).
-                self.env
-                    .activity
-                    .steer(&self.controller, delta, &mut steering);
+                self.env.activity.steer(&self.controller, delta, failure);
                 let pixels = self.controller.pixels();
                 let metrics = ScrollMetrics::from(&position);
                 let target = self
@@ -894,7 +910,6 @@ impl ScrollOwner {
             },
             &mut failure,
         );
-        failure.absorb(steering);
         failure.resume();
     }
 
@@ -944,7 +959,7 @@ impl ScrollOwner {
             0,
             cause,
             available,
-            |offer| {
+            |offer, _| {
                 let now = self.controller.pixels();
                 let next = if offer == available && now == pixels {
                     target
@@ -1002,7 +1017,7 @@ impl ScrollOwner {
             0,
             cause,
             self.to_physical(delta),
-            |_| Vec2::ZERO,
+            |_, _| Vec2::ZERO,
             &mut failure,
         );
         failure.resume();
@@ -1048,7 +1063,7 @@ impl ScrollOwner {
             position,
             run.cause,
             available,
-            |offer| {
+            |offer, _| {
                 // The run is authoritative over its own leaf: a bouncing run
                 // overscrolls on purpose. In step with the run, its value is
                 // written exactly, so a run that ends at an extent rests on
@@ -1129,20 +1144,24 @@ impl ScrollOwner {
     /// out, if the scroll still rests then. A drag under way, now or begun
     /// before that frame, and a run, of code that took the owner over or
     /// started before that frame, carry the scroll on: their end ends it.
-    /// Called before the caller resumes `failure`, so a listener that
-    /// panicked on the step still sees the scroll end.
-    fn end_pulse_at_rest(self: &Rc<Self>, failure: &mut FirstPanic) {
+    /// That frame asks the owner that serves the position then, which is
+    /// this one's successor when a rebuild replaced it. Called before the
+    /// caller resumes `failure`, so a listener that panicked on the step
+    /// still sees the scroll end.
+    fn end_pulse_at_rest(&self, failure: &mut FirstPanic) {
         if !self.rests() {
             return;
         }
         let post_frame = self.env.post_frame.borrow().clone();
-        // An owner replaced by that frame handed its contact and its run to
-        // its successor or ended them: the end then stands.
-        let owner = Rc::downgrade(self);
+        let env = Rc::downgrade(&self.env);
+        let position = self.controller.position();
         self.env.activity.end_after_frame(
             &self.controller,
             post_frame.as_ref(),
-            move || owner.upgrade().is_none_or(|owner| owner.rests()),
+            move || {
+                env.upgrade()
+                    .is_some_and(|env| env.serving_rests(&position))
+            },
             failure,
         );
     }
@@ -1778,7 +1797,7 @@ impl ScrollOwner {
                     0,
                     ScrollCause::SideEffect,
                     step,
-                    |offer| self.take_within_extents(offer, ScrollCause::SideEffect),
+                    |offer, _| self.take_within_extents(offer, ScrollCause::SideEffect),
                     &mut failure,
                 )
             });

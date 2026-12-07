@@ -2432,7 +2432,9 @@ the content. `FloatingHeaderSnapMode::Overlay` (the default) keeps the layout ex
 left of the header past the real offset, so it returns over the content; `Scroll` makes it the
 paint extent, so it pushes the content. A settle snaps a partly shown header open when more than
 half of it shows and to its hidden place otherwise, over its snap configuration (ease, 300 ms by
-default); a header shown whole, hidden or at its own place starts nothing, a stop halts a snap,
+default), decided by the layout after the settle, which reads where the header shows once the
+scroll's last steps are in; a hide snap whose child's extent changes ends where the header now
+hides; a header shown whole, hidden or at its own place starts nothing, a stop halts a snap,
 and a command runs once per epoch. The controller is given at creation and held for the
 header's life; the header subscribes to it while attached. Its public setters are the snap mode,
 the snap configuration and the snap command; the effective scroll offset is a layout fact
@@ -2460,7 +2462,9 @@ fling controller alone, so the activity runs on into the settle's run, and ends 
 follows (`end_activity_at_rest`, which a drag's and a hold's end call too, before they resume a
 panic). A key's, a wheel pulse's or a move's step that starts no run ends its activity after the
 frame in the owner (`end_pulse_at_rest`, `ScrollActivity::end_after_frame`), only if the owner
-rests then (`ScrollOwner::rests`: no contact, no run, a fling controller that is not moving), and
+serving the position then rests (`OwnerEnv::serving_rests` resolves the owner from the
+scrollable's owner slot, the successor of one a rebuild replaced; `ScrollOwner::rests`: no
+contact, no run, a fling controller that is not moving), and
 the owner reads the scrollable's post-frame
 capability from `OwnerEnv`, its one copy; it schedules the end before it resumes a panic. Every
 activity write and every stop of the fling controller runs contained, and the start of a
@@ -2488,7 +2492,9 @@ shorter and longer than the room, both directions of scroll, at rest with no ove
 `harness_floating_header_snaps_open_when_released_past_half` (past half, less than half,
 exactly half, a stop, a refused epoch shown whole and partly shown, the snap after a stop starting
 where it stopped, two real scrolls after a snap, the five cases that start nothing, the direction a
-settle keeps, the controller asking an attached header for layout and a removed one for none),
+settle keeps, the controller asking an attached header for layout and a removed one for none, a
+child that grows while the header snaps hidden, a settle delivered before the layout of the
+scroll's last steps from hidden and from partly shown, a stop delivered before that layout),
 the floating cases of the stand-in and measured-report rows (the latter with a wake that panics,
 after which the next layout moves the header by its own scroll alone), its row in
 `configuration.rs` and the catalog line; the rows
@@ -2514,7 +2520,10 @@ for new extents, a nested remainder),
 `a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction` (the catch and lift, a
 listener that panics on the spring's rising edge, an owner replaced under the spring),
 `a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows` (a key and a
-wheel pulse, each alone and with a run started from a post-frame callback ahead of its end),
+wheel pulse, each alone, with a run started from a post-frame callback ahead of its end and with
+that run and a rebuild that replaces the owner in the step's frame, each logging one rise and one
+end of the scroll),
+`a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`,
 `a_key_pressed_during_a_drag_leaves_the_drag_scrolling`,
 `a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls` (a snapping
 persistent header moved mid-drag into a view at rest, which snaps nothing until a scroll of its
@@ -2524,7 +2533,8 @@ whose spring runs against the drag, handed to the outer view within the sequence
 `a_floating_header_follows_only_the_scroll_view_it_is_in` (a keyed header moved to a viewport no
 scrollable drives and back); the retirement cases of `a_release_taken_over_by_reentrant_code_still_ends_its_sequence`
 in `nested_scroll.rs` (a physics, a rising-edge listener and a direction listener that take the
-release over, with a simulation whose `Drop` panics), and the harness row
+release over, with a simulation whose `Drop` panics) and its row
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`, and the harness row
 `harness_floating_persistent_header_settled_at_its_edge_starts_no_snap` in
 `family_persistent_header` (shown whole, hidden at the maximum extent, partly shown, for both
 floating persistent headers); the unit test
@@ -2625,10 +2635,30 @@ reports `Reverse` past the place the drag left it. The programmatic raise moved 
 `contracts::scroll_physics_and_activity`, `contracts::scrollbar`,
 `a_floating_header_follows_only_the_scroll_view_it_is_in` and seven `scroll_listener` tests.
 
+The fixes of CodeRabbit's read, by hand. The deferred end asking the owner that took the step
+(the earlier `Weak` to it, `is_none_or`) fails the owner-replaced case of
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`, whose log then
+shows the scroll ended under the successor's run. The stop left out of `SnapTriggerSlot::restart`
+fails `a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view`, where the old snap
+opens the header in the new view. In `family_child_sized_header`, the hide snap not retargeted
+fails the grown-child case (the header stops with 30 of 80 shown), the settle decided in
+`apply_snap_command` from the last layout fails the settle delivered before the layout of the
+last steps, and a stop that keeps the owed settle fails the stop before that layout. The drag
+folding its direction listeners' panics after the dispatch (a second `FirstPanic`) fails
+`a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic`, which then resumes the
+`post_scroll` panic. The tests made stricter: the configured snap read at 50 ms (37 shown) fails
+with the widget passing the default ease (42 shown); the spring of
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`, now toward 270, leaves
+29.5 of the header shown when the trigger stamps no settle; the handoff test fails when the
+outer view's remainder raises its activity and reports no direction. The Scroll-mode row read
+mid-snap in `a_floating_header_shows_and_hides_on_scroll_direction` pins a layout no mutant of
+the changed lines breaks.
+
 Gaps: the RC10 entry "A sliver under a pinned header in a main-axis group publishes the part
 the header covers" gained the floating header, which paints past its layout extent the same way
 (read from the code; no test reads a floating header in a group yet). New entry "A floating
-header hears a nested scroll only once the nested scrollable reaches its start".
+header hears a nested scroll only once the nested scrollable reaches its start". New entry "A
+floating persistent header starts its snap from the layout before the scroll's last step".
 
 ### RC8
 

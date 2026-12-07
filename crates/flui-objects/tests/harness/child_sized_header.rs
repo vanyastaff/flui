@@ -2320,7 +2320,7 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
     let settle = |run: &mut FrameRun, epoch: u64, action: SnapAction| {
         let id = run.id("header");
         run.update::<RenderSliverFloatingHeader>(id, |header| {
-            header.apply_snap_command(SnapCommand { epoch, action });
+            let _impact = header.apply_snap_command(SnapCommand { epoch, action });
         });
         run.pump();
     };
@@ -2411,6 +2411,87 @@ pub(super) fn harness_floating_header_snaps_open_when_released_past_half() {
         "the header snapped hidden, where the real offset takes over"
     );
     assert_eq!(run.sliver_geometry(run.id("header")).paint_extent, 0.0);
+
+    // A child that grows while the header snaps hidden moves the snap's end
+    // to where the grown header hides.
+    let snap = controller();
+    let mut run = mount(Some(snap.controller().clone()));
+    user_scroll_to(&mut run, 300.0, Reverse);
+    user_scroll_to(&mut run, 280.0, Forward);
+    settle(&mut run, 1, SnapAction::Settle(Forward));
+    tick(&mut run, 0);
+    tick(&mut run, 50);
+    assert_eq!(effective_of(&run), 40.0, "premise: half way to hidden");
+    let child = run.id("child");
+    run.update::<RenderColoredBox>(child, |leaf| {
+        let _impact = leaf.set_preferred_size(sized(axis, 80.0, CROSS));
+    });
+    run.pump();
+    tick(&mut run, 50);
+    tick(&mut run, 16);
+    assert_eq!(
+        run.sliver_geometry(run.id("header")).paint_extent,
+        0.0,
+        "the grown header snapped hidden, at {}",
+        effective_of(&run)
+    );
+
+    // A settle delivered before the layout of the scroll's last steps is
+    // decided by that layout: from where the header shows once they are in.
+    type Returns = &'static [(f64, ScrollDirection)];
+    let late: [(&str, Returns, f64); 2] = [
+        ("hidden, then 30 returned", &[(300.0, Reverse)], 270.0),
+        (
+            "20 shown, then 20 more returned",
+            &[(300.0, Reverse), (280.0, Forward)],
+            260.0,
+        ),
+    ];
+    for (case, scrolls, last) in late {
+        let snap = controller();
+        let mut run = mount(Some(snap.controller().clone()));
+        for &(pixels, direction) in scrolls {
+            user_scroll_to(&mut run, pixels, direction);
+        }
+        let (position, _writer) = ScrollPosition::with_writer(last);
+        let viewport = run.id("viewport");
+        run.update::<RenderViewport<ScrollPosition>>(viewport, |viewport| {
+            let _impact = viewport.set_offset(position);
+        });
+        let id = run.id("header");
+        run.update::<RenderSliverFloatingHeader>(id, |header| {
+            let _impact = header.apply_snap_command(SnapCommand {
+                epoch: 1,
+                action: SnapAction::Settle(Forward),
+            });
+        });
+        run.pump();
+        tick(&mut run, 0);
+        tick(&mut run, 116);
+        assert_eq!(
+            effective_of(&run),
+            0.0,
+            "{case}: more than half shows once the last steps are in, so it snaps open"
+        );
+    }
+
+    // A stop admitted before that layout drops the settle.
+    let snap = controller();
+    let mut run = mount(Some(snap.controller().clone()));
+    user_scroll_to(&mut run, 300.0, Reverse);
+    user_scroll_to(&mut run, 270.0, Forward);
+    let id = run.id("header");
+    run.update::<RenderSliverFloatingHeader>(id, |header| {
+        for (epoch, action) in [(1, SnapAction::Settle(Forward)), (2, SnapAction::Stop)] {
+            let _impact = header.apply_snap_command(SnapCommand { epoch, action });
+        }
+    });
+    run.pump();
+    tick(&mut run, 0);
+    assert!(
+        !snap.controller().is_animating(),
+        "a stop before the layout starts no snap"
+    );
 
     // Exactly half is not past half.
     let snap = controller();

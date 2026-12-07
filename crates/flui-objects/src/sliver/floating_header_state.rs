@@ -129,6 +129,9 @@ pub(crate) struct FloatingHeaderState {
     /// The direction of the last settled scroll, which lets a wheel or pointer
     /// scroll with no held direction keep revealing.
     last_started_scroll_direction: Option<ScrollDirection>,
+    /// A settle admitted and not yet decided, in the direction of the scroll that ended: the
+    /// next layout decides it. A stop drops it.
+    owed_settle: Option<ScrollDirection>,
     /// The last [`SnapCommand::epoch`] applied.
     last_snap_epoch: u64,
     /// Value subscription, cancelled on detach or replacement.
@@ -148,6 +151,7 @@ impl FloatingHeaderState {
             last_actual_scroll_offset: None,
             effective_scroll_offset: None,
             last_started_scroll_direction: None,
+            owed_settle: None,
             last_snap_epoch: 0,
             listener: None,
             invalidation: None,
@@ -170,6 +174,19 @@ impl FloatingHeaderState {
 
     pub(crate) fn update_scroll_start_direction(&mut self, direction: ScrollDirection) {
         self.last_started_scroll_direction = Some(direction);
+    }
+
+    /// Records the settle of an admitted command for the next layout to decide, and the direction
+    /// of the scroll that ended. A settle the update path delivers can precede the layout of that
+    /// scroll's last steps; that layout reads where the header shows once they are in.
+    pub(crate) fn owe_settle(&mut self, direction: ScrollDirection) {
+        self.last_started_scroll_direction = Some(direction);
+        self.owed_settle = Some(direction);
+    }
+
+    /// The direction of a settle owed since the last layout, which it hands over once.
+    pub(crate) fn take_owed_settle(&mut self) -> Option<ScrollDirection> {
+        self.owed_settle.take()
     }
 
     /// The action of `command` when its epoch is newer than the last one applied, which it then
@@ -202,8 +219,21 @@ impl FloatingHeaderState {
         let _ = controller.forward_from(0.0);
     }
 
-    /// Stops an in-flight snap.
-    pub(crate) fn stop_snap(&self) {
+    /// Moves the end of a snap in flight from the hiding place `from` to `to`, where the header
+    /// hides once its extent changed: a snap that hid at the old extent would leave the grown part
+    /// showing, and settles no further. A snap to another end (open) keeps it.
+    pub(crate) fn retarget_hiding_snap(&mut self, from: f64, to: f64) {
+        let Some(animation) = self.animation.as_ref() else {
+            return;
+        };
+        if animation.is_animating() && self.float_tween.end == from {
+            self.float_tween.end = to;
+        }
+    }
+
+    /// Stops an in-flight snap, and drops a settle owed to the next layout.
+    pub(crate) fn stop_snap(&mut self) {
+        self.owed_settle = None;
         if let Some(controller) = self.controller.as_ref() {
             let _ = controller.stop();
         }

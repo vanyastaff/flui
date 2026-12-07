@@ -2871,6 +2871,67 @@ impl Drop for Drifting {
     }
 }
 
+/// A drag step meets the leaf's activity listeners as the leaf takes its
+/// part and a participant's `post_scroll` after it: when the direction's
+/// listener panics and then `post_scroll` panics on the remainder the leaf
+/// left, the step resumes the listener's panic, the first it met.
+pub(crate) fn a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic() {
+    let (controller, probe) = (ScrollController::new(), Probe::new());
+    let mut t = show(
+        300.0,
+        300.0,
+        NestedScroll::new(
+            probe.connection(),
+            list(&controller).physics(Rc::new(flui_widgets::ClampingScrollPhysics::new())
+                as flui_widgets::SharedScrollPhysics),
+        ),
+    );
+    let post_armed = Rc::new(Cell::new(true));
+    let post_arm = Rc::clone(&post_armed);
+    probe.set_post(move |_| {
+        assert!(!post_arm.replace(false), "post_scroll failure");
+        Vec2::ZERO
+    });
+    let direction_armed = Rc::new(Cell::new(true));
+    let (steered, direction_arm) = (controller.clone(), Rc::clone(&direction_armed));
+    let listener = controller
+        .position()
+        .add_activity_listener(Rc::new(move || {
+            let steered = steered.position().user_scroll_direction()
+                != flui_rendering::view::ScrollDirection::Idle;
+            assert!(
+                !(steered && direction_arm.replace(false)),
+                "direction listener failure"
+            );
+        }));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, seq::point(at(150.0, 100.0)));
+    let raised = catch_unwind(AssertUnwindSafe(|| {
+        finger.move_to(&mut t, seq::point(at(150.0, 200.0)));
+    }))
+    .err()
+    .map(|payload| {
+        let text = flui_foundation::panic::payload_text(&*payload)
+            .unwrap_or("an opaque payload")
+            .to_owned();
+        flui_foundation::panic::discard_payload(payload);
+        text
+    });
+    assert!(
+        !direction_armed.get() && !post_armed.get(),
+        "premise: the listener and the participant both panicked"
+    );
+    assert_eq!(
+        raised.as_deref(),
+        Some("direction listener failure"),
+        "the step resumes the first panic it met"
+    );
+    finger.release(&mut t);
+    t.settle();
+    listener.detach();
+    t.finish_unchecked("a drag step unwound with the panics the test raises");
+}
+
 /// A participant that panics in `post_scroll` consumes the whole remainder:
 /// nothing reaches the participant above it, it leaves the sequence with
 /// `Cancelled` while the others finish it, and it takes part again in the

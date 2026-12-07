@@ -487,6 +487,10 @@ impl StatefulView for Scrollable {
         // `without_ticker_bounds` rejects a wide-open pair. No ticker:
         // `Vsync` drives this controller once registered below.
         let owner = Rc::new(RefCell::new(None));
+        let env = Rc::new(OwnerEnv {
+            serving: Rc::downgrade(&owner),
+            ..OwnerEnv::default()
+        });
         let fling_controller = AnimationController::builder(Duration::from_millis(1))
             .debug_label("Scrollable.fling")
             .behavior(flui_animation::AnimationBehavior::Preserve)
@@ -515,7 +519,7 @@ impl StatefulView for Scrollable {
             wheel_motion: Rc::new(RefCell::new(None)),
             autoscroll: Rc::new(DragAutoscroll::new(Rc::clone(&owner))),
             owner,
-            env: Rc::new(OwnerEnv::default()),
+            env,
             hold: None,
             fling_listener_id: None,
             fling_status_subscription: None,

@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use flui_animation::{SharedCurve, Simulation, Vsync, curves};
 use flui_foundation::geometry::Size;
+use flui_foundation::{ValueListenable, ValueNotifier};
 use flui_objects::{RenderParagraph, RenderSliverFloatingHeader};
 use flui_protocol::geometry::LogicalPoint;
 use flui_protocol::input::ScrollPhase;
@@ -26,7 +27,7 @@ use flui_widgets::{
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderLayout, ListView,
     OverscrollBehavior, ScrollController, ScrollMetrics, ScrollPhysics, ScrollView,
     SharedSnapPolicy, SizedBox, SliverFloatingHeader, SliverPersistentHeader, SliverToBoxAdapter,
-    SnapPolicy, Text, Viewport,
+    SnapPolicy, Text, ValueListenableBuilder, Viewport,
 };
 
 /// The window the scroll views fill.
@@ -188,6 +189,24 @@ fn a_floating_header_shows_and_hides_on_scroll_direction() {
             "{snap_mode:?}: the header leaves as the content moves"
         );
         release_at_rest(&mut t, &finger);
+        // Mid-snap, Item 5 (at 10 in the window) stays under the overlaid
+        // header and follows the header's paint extent when it pushes.
+        t.pump_for(Duration::from_millis(100));
+        let (snapping, _) = header_state(&mut t);
+        assert!(
+            snapping > 0.0 && snapping < 10.0,
+            "{snap_mode:?}: premise: the snap runs: {snapping}"
+        );
+        let pushed = if snap_mode == FloatingHeaderSnapMode::Scroll {
+            snapping
+        } else {
+            0.0
+        };
+        assert_eq!(
+            top_of(&mut t, "Item 5"),
+            10.0 + pushed,
+            "{snap_mode:?}: the content after the snapping header"
+        );
         t.settle();
         assert_eq!(
             header_state(&mut t).0,
@@ -307,8 +326,9 @@ fn a_floating_header_snaps_open_when_a_scroll_ends_past_half() {
     t.finish();
 
     // A snap configuration replaces the default, on the header's first build
-    // and on a rebuild: linear over 100 ms has ended by 120 ms, where the
-    // default snap still runs.
+    // and on a rebuild: linear over 100 ms shows under 39 of the 50 at 50 ms,
+    // where an ease over the same time shows about 42, and has ended by 120 ms,
+    // where the default snap still runs.
     let configured = || {
         SliverFloatingHeader::new(header_child()).snap_configuration(
             FloatingHeaderSnapConfiguration::new(
@@ -333,7 +353,13 @@ fn a_floating_header_snaps_open_when_a_scroll_ends_past_half() {
         drag_to(&mut t, &finger, 230.0);
         assert_eq!(header_state(&mut t).0, 30.0, "premise: 30 of 50 shows");
         release_at_rest(&mut t, &finger);
-        t.pump_for(Duration::from_millis(120));
+        t.pump_for(Duration::from_millis(50));
+        let (half, _) = header_state(&mut t);
+        assert!(
+            half > 34.0 && half < 39.0,
+            "rebuilt {rebuilt}: the configured snap is linear, about half way at 50 ms: {half}"
+        );
+        t.pump_for(Duration::from_millis(70));
         assert_eq!(
             header_state(&mut t),
             (HEADER, 0.0),
@@ -987,27 +1013,53 @@ impl ViewState<FrameCapability> for FrameCapabilityState {
 
 /// A key's or a wheel pulse's step that starts no run ends its scroll after
 /// the frame that lays it out, unless a run starts before that end: the
-/// run's settle ends the scroll then. The run here starts in a post-frame
-/// callback the step's rising edge queued ahead of the step's end.
+/// run's settle ends the scroll then, and the scroll is up the whole time.
+/// The run here starts in a post-frame callback the step's rising edge
+/// queued ahead of the step's end. That end asks the owner serving the
+/// position by then: a rebuild in the step's frame that replaces the owner
+/// (a new overscroll behavior) hands the run to the successor, and the
+/// scroll stays up under it.
 #[test]
 fn a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows() {
     for step in ["key", "wheel"] {
         let controller = ScrollController::new();
         let handle = Rc::new(std::cell::RefCell::new(None));
+        let contain = Rc::new(Cell::new(false));
+        let rebuild = Rc::new(ValueNotifier::new(0_u32));
         let slivers = (0..20)
             .map(|index| item(&format!("Item {index}")))
             .collect::<Vec<BoxedView>>();
+        let (scrolled, contained) = (controller.clone(), Rc::clone(&contain));
         let mut t = Tester::mount(FrameCapability {
             handle: Rc::clone(&handle),
             child: Constrain::tight(WINDOW)
-                .child(
-                    CustomScrollView::new(slivers)
-                        .controller(controller.clone())
-                        .autofocus(true),
-                )
+                .child(ValueListenableBuilder::new(
+                    Rc::clone(&rebuild) as Rc<dyn ValueListenable<u32>>,
+                    move |_ctx, _, _child| {
+                        let view = CustomScrollView::new(slivers.clone())
+                            .controller(scrolled.clone())
+                            .autofocus(true);
+                        if contained.get() {
+                            view.overscroll_behavior(OverscrollBehavior::Contain)
+                                .boxed()
+                        } else {
+                            view.boxed()
+                        }
+                    },
+                ))
                 .boxed(),
         });
         let position = controller.position();
+        // The activity's edges: a transition is logged once.
+        let edges = Rc::new(std::cell::RefCell::new(Vec::<bool>::new()));
+        let (logged, log) = (controller.clone(), Rc::clone(&edges));
+        let logger = position.add_activity_listener(Rc::new(move || {
+            let scrolling = logged.position().is_scrolling();
+            let mut log = log.borrow_mut();
+            if log.last() != Some(&scrolling) {
+                log.push(scrolling);
+            }
+        }));
         let take_step = |t: &mut Tester| {
             if step == "key" {
                 t.press_keys(&["ArrowDown"]);
@@ -1019,48 +1071,71 @@ fn a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follow
 
         take_step(&mut t);
         assert!(controller.pixels() > 0.0, "{step}: premise: the step moves");
-        assert!(
-            !position.is_scrolling(),
-            "{step}: the step's frame ends its scroll"
+        assert_eq!(
+            edges.take(),
+            [true, false],
+            "{step}: the step scrolls, and its frame ends the scroll"
         );
 
-        let target = controller.pixels() + 200.0;
-        let armed = Rc::new(Cell::new(true));
-        let (watched, animated, arm) = (controller.clone(), controller.clone(), Rc::clone(&armed));
-        let frame = handle.borrow().clone().expect("premise: a window's frames");
-        let listener = position.add_activity_listener(Rc::new(move || {
-            if !watched.position().is_scrolling() || !arm.replace(false) {
-                return;
-            }
-            let animated = animated.clone();
-            frame
-                .schedule(move |_| {
-                    animated
-                        .animate_to(
-                            target,
-                            Duration::from_millis(300),
-                            SharedCurve::new(curves::LINEAR),
-                        )
-                        .expect("no build is running");
-                })
-                .expect("the window takes post-frame callbacks");
-        }));
-        take_step(&mut t);
-        assert!(
-            !armed.get(),
-            "{step}: premise: the step raised the activity"
-        );
-        assert!(
-            position.is_scrolling(),
-            "{step}: the run started before the step's end carries the scroll on"
-        );
-        t.settle();
-        assert!(
-            controller.pixels() == target && !position.is_scrolling(),
-            "{step}: the run's settle ends the scroll, at {}",
-            controller.pixels()
-        );
-        listener.detach();
+        for replaced in [false, true] {
+            let case = format!("{step}, owner replaced: {replaced}");
+            let target = controller.pixels() + 200.0;
+            let armed = Rc::new(Cell::new(true));
+            let (watched, animated, arm) =
+                (controller.clone(), controller.clone(), Rc::clone(&armed));
+            let frame = handle.borrow().clone().expect("premise: a window's frames");
+            let (flipped, rebuilt) = (Rc::clone(&contain), Rc::clone(&rebuild));
+            let listener = position.add_activity_listener(Rc::new(move || {
+                if !watched.position().is_scrolling() || !arm.replace(false) {
+                    return;
+                }
+                if replaced {
+                    flipped.set(!flipped.get());
+                    rebuilt.notify();
+                }
+                let animated = animated.clone();
+                frame
+                    .schedule(move |_| {
+                        animated
+                            .animate_to(
+                                target,
+                                Duration::from_millis(300),
+                                SharedCurve::new(curves::LINEAR),
+                            )
+                            .expect("no build is running");
+                    })
+                    .expect("the window takes post-frame callbacks");
+            }));
+            take_step(&mut t);
+            assert!(
+                !armed.get(),
+                "{case}: premise: the step raised the activity"
+            );
+            assert_eq!(
+                edges.borrow().as_slice(),
+                [true],
+                "{case}: the run started before the step's end carries the scroll on"
+            );
+            t.pump();
+            assert!(
+                controller.pixels() < target && position.is_scrolling(),
+                "{case}: premise: the run moves, at {}",
+                controller.pixels()
+            );
+            t.settle();
+            assert!(
+                controller.pixels() == target,
+                "{case}: premise: the run settles, at {}",
+                controller.pixels()
+            );
+            assert_eq!(
+                edges.take(),
+                [true, false],
+                "{case}: one scroll, ended by the run's settle"
+            );
+            listener.detach();
+        }
+        logger.detach();
         t.finish();
     }
 }
@@ -1277,8 +1352,9 @@ fn a_spring_after_a_lift_at_rest_keeps_the_users_direction() {
 /// A press that catches a settle spring and lifts at rest springs the view
 /// to the snap target again, scrolling in the direction the user last
 /// scrolled in: the press's stop ended the scroll, which resets the
-/// position's own direction. The spring's end snaps the header the drag
-/// left partly shown. An activity listener that panics as that spring
+/// position's own direction. The spring, toward a target before the
+/// drag's end, returns more of the header, and its end snaps it open.
+/// An activity listener that panics as that spring
 /// raises the scroll leaves it running: the panic reaches the lift, and the
 /// spring rests on the target and ends the scroll. A rebuild under the
 /// spring that gives the scroll view another owner keeps the direction.
@@ -1296,7 +1372,7 @@ fn a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction() {
             ];
             slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
             let snap: SharedSnapPolicy =
-                Rc::new(AnchorSnap::try_new([0.0, 300.0]).expect("ascending anchors"));
+                Rc::new(AnchorSnap::try_new([0.0, 270.0]).expect("ascending anchors"));
             let view = CustomScrollView::new(slivers)
                 .controller(controller.clone())
                 .snap_policy(snap);
@@ -1320,8 +1396,8 @@ fn a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction() {
         t.pump();
         let caught = controller.pixels();
         assert!(
-            caught > 280.0 && caught < 300.0,
-            "premise: the spring runs toward 300: {caught}"
+            caught > 270.0 && caught < 280.0,
+            "premise: the spring runs toward 270: {caught}"
         );
         if replaced {
             t.replace_root(view(true));
@@ -1355,7 +1431,7 @@ fn a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction() {
         listener.detach();
         assert_eq!(
             controller.pixels(),
-            300.0,
+            270.0,
             "panics {panics}, replaced {replaced}: the spring rests on the target"
         );
         assert!(
@@ -1363,9 +1439,9 @@ fn a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction() {
             "panics {panics}, replaced {replaced}: and ends the scroll"
         );
         let shown = header_state(&mut t).0;
-        assert!(
-            shown == 0.0 || shown == HEADER,
-            "panics {panics}, replaced {replaced}: the spring's end snaps the header: {shown}"
+        assert_eq!(
+            shown, HEADER,
+            "panics {panics}, replaced {replaced}: the spring returns more of the header, and its end snaps it open"
         );
         t.finish_unchecked("an input step unwound with the panic the test raises");
     }
@@ -1637,6 +1713,81 @@ fn a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls() {
     t.finish();
 }
 
+/// A floating header moved, mid-snap, into a scroll view whose scroll is
+/// under way stops the snap its old view's settle started, as that scroll's
+/// rising edge would have: it then moves only with the new view's scroll.
+#[test]
+fn a_header_moved_into_a_scrolling_view_stops_the_snap_of_its_old_view() {
+    let (first, second, key) = (
+        ScrollController::new(),
+        ScrollController::new(),
+        GlobalKey::new(),
+    );
+    let builds = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let tree = |in_first: bool| {
+        let view = |controller: &ScrollController, holds: bool| {
+            let mut slivers = Vec::new();
+            if holds {
+                slivers.push(
+                    KeyedPersistentHeader {
+                        key: key.clone(),
+                        builds: Rc::clone(&builds),
+                    }
+                    .boxed(),
+                );
+            }
+            slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
+            SizedBox::new(WINDOW.width, 200.0)
+                .child(CustomScrollView::new(slivers).controller(controller.clone()))
+                .boxed()
+        };
+        Constrain::tight(WINDOW).child(Column::new(vec![
+            view(&first, in_first),
+            view(&second, !in_first),
+        ]))
+    };
+    let shrink = || *builds.borrow().last().expect("the header built");
+    let mut t = Tester::mount(tree(true));
+    first.jump_to(300.0).expect("no build is running");
+    second.jump_to(300.0).expect("no build is running");
+    t.pump();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(300.0));
+    drag_to(&mut t, &finger, 320.0);
+    assert!(
+        second.position().is_scrolling(),
+        "premise: the finger drags the second view"
+    );
+
+    let pulse = Wheel::at(at(100.0)).precise().scroll(0.0, -30.0);
+    t.perform(&Gesture::new().wheel(pulse).build());
+    t.pump();
+    t.pump();
+    t.pump();
+    let snapping = shrink();
+    assert!(
+        snapping < HEADER - 30.0,
+        "premise: the wheel's settle snaps the returned header open: {:?}",
+        builds.borrow()
+    );
+
+    t.replace_root(tree(false));
+    let moved = shrink();
+    assert!(
+        moved > 0.0,
+        "premise: the header is still partly hidden: {moved}"
+    );
+    t.pump_for(Duration::from_millis(200));
+    assert_eq!(
+        shrink(),
+        moved,
+        "the old view's snap stops in the scrolling view: {:?}",
+        builds.borrow()
+    );
+    finger.release(&mut t);
+    t.finish();
+}
+
 /// A key's step taken while a finger drags the view starts no deferred end
 /// of its own: the drag carries the scroll on, the view goes on following
 /// the finger as a scroll, and the lift ends it where the drag left it.
@@ -1748,6 +1899,12 @@ fn a_nested_settle_handed_to_the_outer_view_reports_the_users_direction() {
         (70.0, 0.0),
         "premise: the list at its start hands the drag to the outer view"
     );
+    let at_release = controller.position().user_scroll_direction();
+    assert_eq!(
+        at_release,
+        ScrollDirection::Forward,
+        "premise: the drag back scrolls the outer view forward"
+    );
     release_at_rest(&mut t, &finger);
     t.settle();
     assert!(
@@ -1761,11 +1918,16 @@ fn a_nested_settle_handed_to_the_outer_view_reports_the_users_direction() {
         .filter(|(scrolling, _, pixels)| *scrolling && *pixels > dragged)
         .map(|(_, direction, _)| *direction)
         .collect();
+    assert_eq!(
+        moved
+            .iter()
+            .find(|direction| **direction != ScrollDirection::Idle),
+        Some(&at_release),
+        "the run reports the direction of the release, which the drag's end reset: {:?}",
+        heard.borrow()
+    );
     assert!(
-        !moved.is_empty()
-            && moved
-                .iter()
-                .all(|direction| *direction != ScrollDirection::Reverse),
+        !moved.contains(&ScrollDirection::Reverse),
         "the outer view reports no direction of the run: {:?}",
         heard.borrow()
     );

@@ -535,27 +535,31 @@ impl RenderSliverFloatingHeader {
     }
 
     /// Applies a snap command once per epoch: a settle snaps a partly shown header to the
-    /// nearer edge, open when more than half of it shows, and a stop halts a snap in flight.
-    pub fn apply_snap_command(&mut self, command: SnapCommand) {
+    /// nearer edge, open when more than half of it shows, and a stop halts a snap in flight. The
+    /// next layout decides a settle, once it has laid out the last steps of the scroll that
+    /// ended, so a settle asks for layout.
+    pub fn apply_snap_command(&mut self, command: SnapCommand) -> RenderUpdateImpact {
         match self.floating.admit(command) {
             Some(SnapAction::Settle(direction)) => {
-                self.floating.update_scroll_start_direction(direction);
-                self.settle();
+                self.floating.owe_settle(direction);
+                RenderUpdateImpact::LAYOUT
             }
-            Some(SnapAction::Stop) => self.floating.stop_snap(),
-            None => {}
+            Some(SnapAction::Stop) => {
+                self.floating.stop_snap();
+                RenderUpdateImpact::NONE
+            }
+            None => RenderUpdateImpact::NONE,
         }
     }
 
-    /// Snaps a partly shown header to the nearer edge. The header can hide no further than its
-    /// own place, the last layout's scroll offset, so a header still at its place stays.
-    fn settle(&mut self) {
+    /// Snaps a partly shown header to the nearer edge, from where a layout at `scroll_offset`
+    /// shows it. The header can hide no further than its own place, that offset, so a header
+    /// still at its place stays.
+    fn settle(&mut self, scroll_offset: f64) {
         let Some(effective) = self.floating.effective_scroll_offset() else {
             return;
         };
-        let hidden_at = self
-            .extent
-            .min(self.floating.last_scroll_offset().unwrap_or(0.0));
+        let hidden_at = self.extent.min(scroll_offset);
         if effective >= hidden_at {
             return;
         }
@@ -626,8 +630,17 @@ impl RenderSliver for RenderSliverFloatingHeader {
         let extent = measured
             .or_else(|| self.frame.layout().map(HeaderLayout::max_extent))
             .unwrap_or(0.0);
+        if let Some(last) = self.floating.last_scroll_offset()
+            && extent != self.extent
+        {
+            self.floating
+                .retarget_hiding_snap(self.extent.min(last), extent.min(constraints.scroll_offset));
+        }
         self.extent = extent;
         let effective = self.floating.advance(&constraints, extent);
+        if self.floating.take_owed_settle().is_some() {
+            self.settle(constraints.scroll_offset);
+        }
         let cache_extent = self.calculate_cache_offset(&constraints, 0.0, extent);
         let geometry = floating_geometry(&constraints, extent, effective, self.snap_mode)
             .with_cache_extent(cache_extent);

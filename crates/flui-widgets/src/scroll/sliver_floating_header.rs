@@ -22,12 +22,14 @@ use super::snap_trigger::SnapTrigger;
 ///
 /// The child is laid out with an unbounded main axis, and its extent is the
 /// header's. Behind a pinned sliver the header returns below it. When a user
-/// scroll ends with the header partly shown, the header snaps open if more
-/// than half of it shows and hides otherwise, with the curve and duration of
-/// its [`snap_configuration`](Self::snap_configuration): 300 ms on an ease
-/// curve by default. A new scroll stops a snap in flight. The snap follows
-/// the enclosing [`Scrollable`](crate::Scrollable): outside one the header
-/// floats and never snaps.
+/// scroll ends with the header returned part way, the header snaps open if
+/// more than half of it shows and hides otherwise, with the curve and duration
+/// of its [`snap_configuration`](Self::snap_configuration): 300 ms on an ease
+/// curve by default. A header partly shown at its own place, scrolled less
+/// than its extent from the start, moves only with the content and does not
+/// snap. A new scroll stops a snap in flight. The snap follows the enclosing
+/// [`Scrollable`](crate::Scrollable): outside one the header floats and
+/// never snaps.
 ///
 /// While it returns the header paints over the content after it, which
 /// keeps its place, or pushes that content with
@@ -192,7 +194,7 @@ impl RenderView for FloatingHeaderRenderView {
         let impact = render_object.set_snap_mode(self.snap_mode);
         render_object.set_snap_configuration(self.snap.clone());
         if let Some(command) = self.command {
-            render_object.apply_snap_command(command);
+            return impact | render_object.apply_snap_command(command);
         }
         impact
     }

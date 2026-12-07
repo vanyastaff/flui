@@ -1064,7 +1064,12 @@ no paint origin, so a header at its own place moves with the content
 headers keep the viewport's edge there). It reports no scroll obstruction, since it is not pinned.
 A settle snaps a partly shown header open when more than half shows and to its hidden
 place otherwise, where the persistent floating headers snap by the direction of the scroll that
-ended; a header still at its own place does not snap. Its layout extent is what is left of it
+ended; a header still at its own place does not snap. The layout after a settle decides it
+(`FloatingHeaderState::owe_settle`, which a stop drops): the update path can deliver the settle
+before the layout of the scroll's last steps, and the decision reads where the header shows once
+they are in. A child whose extent changes while the header snaps hidden moves the snap's end to
+where the header now hides (`FloatingHeaderState::retarget_hiding_snap`). Both are rows of
+`harness_floating_header_snaps_open_when_released_past_half`. Its layout extent is what is left of it
 past the real scroll offset (`FloatingHeaderSnapMode::Overlay`) or its paint extent (`Scroll`).
 
 ### A sliver clip is one answer, written when layout commits

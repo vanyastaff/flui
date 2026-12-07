@@ -123,11 +123,16 @@ impl SnapTriggerSlot {
     /// Starts reading a newly followed position, which is scrolling or
     /// not and has the user `direction` it reports now: the edges and the
     /// direction kept from the position followed before are dropped, and
-    /// the epoch and the pending command are kept.
+    /// the epoch is kept. A position already scrolling stamps a stop: a
+    /// snap the old position's scroll started yields to the new one's
+    /// scroll as it would to its rising edge, which this read has passed.
     fn restart(&mut self, is_scrolling: bool, direction: ScrollDirection) {
         self.was_scrolling = is_scrolling;
         self.last_direction =
             (is_scrolling && direction != ScrollDirection::Idle).then_some(direction);
+        if is_scrolling {
+            self.stamp(SnapAction::Stop);
+        }
     }
 
     /// Reads one activity notification; returns whether it stamped a new
@@ -153,6 +158,13 @@ impl SnapTriggerSlot {
             };
             SnapAction::Settle(direction)
         };
+        self.stamp(action)
+    }
+
+    /// Makes `action` the pending command under the next epoch; returns
+    /// whether it did. At an exhausted epoch nothing is stamped, and the
+    /// last command stays pending.
+    fn stamp(&mut self, action: SnapAction) -> bool {
         let Some(epoch) = self.epoch.checked_add(1) else {
             return false;
         };
