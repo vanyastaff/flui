@@ -194,6 +194,80 @@ impl FirstPanic {
             }
         }
     }
+    /// The held panic as a [`CaughtPanic`], or `None` when none is held.
+    #[must_use]
+    pub fn into_caught(mut self) -> Option<CaughtPanic> {
+        self.0.take().map(CaughtPanic)
+    }
+}
+
+impl From<CaughtPanic> for FirstPanic {
+    /// A collector holding `caught`'s panic.
+    fn from(caught: CaughtPanic) -> Self {
+        Self(Some(caught.into_payload()))
+    }
+}
+
+/// Run `run` contained: its value, or the panic it raised.
+///
+/// # Errors
+///
+/// The [`CaughtPanic`] holding `run`'s panic, when it panicked.
+pub fn catch<R>(run: impl FnOnce() -> R) -> Result<R, CaughtPanic> {
+    let mut failure = FirstPanic::new();
+    match failure.contain(run) {
+        Some(value) => Ok(value),
+        None => Err(failure
+            .into_caught()
+            .expect("BUG: a contained run that returned nothing holds its panic")),
+    }
+}
+
+/// A caught panic: it holds its payload until it is raised or taken, and
+/// dropping it destroys the payload under containment ([`discard_payload`]).
+#[must_use = "dropping a caught panic discards it"]
+pub struct CaughtPanic(Box<dyn Any + Send>);
+
+impl CaughtPanic {
+    /// The payload, to inspect it before it is raised or dropped.
+    #[must_use]
+    pub fn payload(&self) -> &(dyn Any + Send) {
+        &*self.0
+    }
+
+    /// The payload's text, when it has any ([`payload_text`]).
+    #[must_use]
+    pub fn text(&self) -> Option<&str> {
+        payload_text(self.payload())
+    }
+
+    /// The payload, for a caller that hands it on.
+    #[must_use]
+    pub fn into_payload(mut self) -> Box<dyn Any + Send> {
+        // A box of `()` allocates nothing; it is what `self` drops instead.
+        std::mem::replace(&mut self.0, Box::new(()))
+    }
+
+    /// Resume the panic. Unlike [`FirstPanic::resume`], it never returns:
+    /// raised from a destructor while the thread already unwinds, the panic
+    /// aborts, as in std (ADR-0281).
+    pub fn raise(self) -> ! {
+        std::panic::resume_unwind(self.into_payload())
+    }
+}
+
+impl std::fmt::Debug for CaughtPanic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CaughtPanic")
+            .field("text", &self.text())
+            .finish()
+    }
+}
+
+impl Drop for CaughtPanic {
+    fn drop(&mut self) {
+        discard_payload(std::mem::replace(&mut self.0, Box::new(())));
+    }
 }
 
 /// Carries the first failure across nested callback delivery and retirement.

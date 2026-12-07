@@ -541,9 +541,62 @@ fn a_first_panic_resumed_during_an_unwind_discards_what_it_holds() {
     assert_eq!(unwound.downcast_ref::<&str>(), Some(&"first failure"));
     assert_eq!(resumed.load(Ordering::Relaxed), 1, "resume returned");
 }
+
+/// `catch` hands back the closure's value, or a `CaughtPanic` that reads,
+/// raises and converts the payload it always holds; dropped, it destroys
+/// the payload under containment.
+fn a_caught_panic_holds_its_payload_until_raised_or_dropped() {
+    use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
+
+    assert_eq!(
+        catch(|| 7).ok(),
+        Some(7),
+        "a run that returns hands back its value"
+    );
+
+    let caught = catch(|| panic!("caught failure")).expect_err("the panic is caught");
+    assert_eq!(caught.text(), Some("caught failure"));
+    assert_eq!(
+        format!("{caught:?}"),
+        r#"CaughtPanic { text: Some("caught failure") }"#,
+        "its debug form names the payload's text"
+    );
+    let raised = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| caught.raise()))
+        .expect_err("raise resumes the caught panic");
+    assert_eq!(raised.downcast_ref::<&str>(), Some(&"caught failure"));
+
+    let destroyed = Arc::new(AtomicUsize::new(0));
+    let payload = HostileDrop(Arc::clone(&destroyed));
+    let hostile = catch(move || std::panic::panic_any(payload)).expect_err("caught");
+    assert_eq!(hostile.text(), None, "an opaque payload has no text");
+    drop(hostile);
+    assert_eq!(
+        destroyed.load(Ordering::Relaxed),
+        1,
+        "dropping a caught panic destroys its payload, contained"
+    );
+
+    let mut first = FirstPanic::from(catch(|| panic!("earlier")).expect_err("caught"));
+    first.contain(|| panic!("later"));
+    let kept: CaughtPanic = first.into_caught().expect("the earlier panic is held");
+    assert_eq!(
+        kept.text(),
+        Some("earlier"),
+        "a converted panic stays first"
+    );
+    assert!(
+        FirstPanic::new().into_caught().is_none(),
+        "an empty collector holds nothing"
+    );
+}
+
 #[test]
 fn recovery_preserves_provenance_and_owned_failure() {
     crate::run_table(&[
+        (
+            "caught panic",
+            a_caught_panic_holds_its_payload_until_raised_or_dropped,
+        ),
         (
             "nested delivery then computation",
             a_nested_delivery_keeps_the_first_failure_and_later_computation,

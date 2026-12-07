@@ -395,7 +395,7 @@ notification path. Worker replies and wakes retain their separate Send edges.
 
 Items below are concrete cleanups visible from `flui-foundation` outward. Each is sized for an `/aif-implement` dispatch without out-of-band clarification.
 
-- **`Notifier` re-entrancy semantics — DONE.** Both `ChangeNotifier::notify_listeners` and `Notifier::notify` now document the round-N-vs-round-N+1 behaviour (snapshot-then-fire, mid-notify removals skipped, post-snapshot additions deferred to the next round, `catch_unwind` isolation).
+- **`Notifier` re-entrancy semantics.** Both `ChangeNotifier::notify_listeners` and `Notifier::notify` now document the round-N-vs-round-N+1 behaviour (snapshot-then-fire, mid-notify removals skipped, post-snapshot additions deferred to the next round, each callback contained by `panic::catch`).
 - **State notification** — `Notifier`/`ChangeNotifier` is the owner-local listener channel (ADR-0178). Runtime-scoped signals retain their separate graph and dependency tracking in `flui-view`; their read contract lives in `read_scope` (ADR-0085).
 
 ---
