@@ -2506,10 +2506,12 @@ pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
         note.run.run_owner_turn();
         std::thread::sleep(Duration::from_millis(5));
     }
-    // A directory where the value's file is refuses every write to it.
+    // A directory where the store's lock file stands refuses every write
+    // the store compares first, and leaves the stored value as it was.
     let file = notes_path(note.root.path()).expect("the stored value's file");
-    std::fs::remove_file(&file).expect("the value's file goes");
-    std::fs::create_dir_all(file.join("in the way")).expect("a directory takes its place");
+    let lock = file.with_file_name(".flui-storage.lock");
+    std::fs::remove_file(&lock).expect("the store's lock file goes");
+    std::fs::create_dir_all(lock.join("in the way")).expect("a directory takes its place");
     note.notes()
         .set(Note("stored in the background after failing".to_owned()))
         .expect("the loaded document takes the value");
@@ -2519,7 +2521,7 @@ pub(crate) fn a_phone_holds_its_background_until_what_is_unstored_is_stored() {
         SessionEndAnswer::Block,
         "the failed write holds the background"
     );
-    std::fs::remove_dir_all(&file).expect("the directory goes");
+    std::fs::remove_dir_all(&lock).expect("the directory goes");
     assert!(
         turn_until_released(&note, 1, Duration::from_secs(3)),
         "the write stored in the background released the platform"
