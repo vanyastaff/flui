@@ -167,7 +167,7 @@ const BUILD_OUTPUTS: &[&str] = &[
     "platforms/ios/build/Debug/iphoneos/flui.app/Info.plist",
     "target/flui-out/all-platforms/android/all-platforms-debug.apk",
     "target/flui-out/all-platforms/ios/flui.app/Info.plist",
-    "target/flui-out/all-platforms/web/pkg/app_bg.wasm",
+    "target/flui-out/all-platforms/web/pkg/0123456789abcdef/app_bg.wasm",
     "target/flui-out/all-platforms/web/index.html",
     "target/flui-out/all-platforms/desktop/all-platforms.exe",
 ];

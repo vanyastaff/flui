@@ -561,9 +561,11 @@ refuses to start below it. A plain `cargo build` uses FLUI's floor alone.
 
 `flui build web` writes the page (`index.html`) on every build, and puts the
 code it loads (`app.js`, `app_bg.wasm`, `flui.js`, `flui.css`) under
-`pkg/<hash>/`, named by the hash of its content: a server may cache every file
-under `pkg/` for good (`Cache-Control: public, max-age=31536000, immutable`)
-and revalidate only `index.html`. The page has no inline script or style, so it runs under
+`pkg/<hash>/`, named by the hash of its content, and removes the bundles of
+earlier builds once the new page is written. A server may cache a bundle for
+good (`Cache-Control: public, max-age=31536000, immutable`); the page, the
+manifest, the icons and the assets keep their names and are revalidated. The
+page has no inline script or style, so it runs under
 `script-src 'self'; style-src 'self'`; it names `[web] base_href` as its
 `<base href>` (the site's root when absent: an absolute path of plain
 segments, starting and ending with `/`), asks for `viewport-fit=cover` so the

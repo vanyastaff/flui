@@ -16,12 +16,11 @@ use tokio::process::Command;
 use crate::build::error::{BuildError, BuildResult};
 use crate::build::platform::{BuildArtifacts, BuilderContext, FinalArtifacts};
 use crate::build::util::{cargo, process};
-use crate::build::web_page;
+use crate::build::{web_bundle, web_page};
 use crate::proc::{PROBE_TIMEOUT, probe_stdout};
+use web_page::OUT_NAME;
 
 const WASM_TARGET: &str = "wasm32-unknown-unknown";
-use crate::build::web_bundle;
-use web_page::OUT_NAME;
 
 /// Builder for the web platform.
 #[derive(Debug)]
@@ -177,6 +176,10 @@ impl WebBuilder {
         }
         // Beside the page, where the page-relative URL reaches them (ADR-0384 §3).
         crate::build::assets::stage(&assets, dist)?;
+        // The earlier bundle goes only now, when everything the new page
+        // loads is written: a build that failed before here left the page it
+        // replaced whole.
+        web_bundle::prune(dist, &bundle)?;
         let size_bytes = std::fs::read_dir(dist.join(bundle.as_str()))?
             .filter_map(Result::ok)
             .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "wasm"))

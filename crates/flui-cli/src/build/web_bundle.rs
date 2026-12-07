@@ -44,6 +44,15 @@ impl BundleDir {
         Self(format!("{PKG_DIR}/{hash}"))
     }
 
+    /// The hash that names the bundle.
+    #[must_use]
+    pub(crate) fn hash(&self) -> &str {
+        self.0
+            .rsplit('/')
+            .next()
+            .expect("BUG: a bundle path has a last segment")
+    }
+
     /// The bundle's path relative to the page's base.
     #[must_use]
     pub(crate) fn as_str(&self) -> &str {
@@ -67,33 +76,68 @@ pub(crate) fn staging(dist: &Path) -> std::io::Result<PathBuf> {
 }
 
 /// Names `staging` by the hash of what it holds and moves it to
-/// `pkg/<hash>` under `dist`, removing every other entry of [`PKG_DIR`]: the
-/// bundles of earlier builds, which the page no longer names. A bundle that
-/// is already there holds the same bytes and is kept.
+/// `pkg/<hash>` under `dist`. A bundle of that name that is already there is
+/// kept when it hashes the same (a rebuild of the same code) and replaced
+/// when it does not (one an interrupted build left part of).
+///
+/// Nothing else is removed: the earlier bundle stays, so the page already
+/// served keeps working until the new page names this bundle, and
+/// [`prune`] removes it once the build has written everything.
 ///
 /// # Errors
 /// The I/O error of a read, a rename or a removal.
 pub(crate) fn seal(dist: &Path, staging: &Path) -> std::io::Result<BundleDir> {
     let hash = content_hash(staging)?;
-    let pkg = dist.join(PKG_DIR);
-    let sealed = pkg.join(&hash);
-    if sealed.exists() {
+    let sealed = dist.join(PKG_DIR).join(&hash);
+    if sealed.is_dir() && content_hash(&sealed)? == hash {
         std::fs::remove_dir_all(staging)?;
     } else {
+        if std::fs::symlink_metadata(&sealed).is_ok() {
+            remove_entry(&sealed)?;
+        }
         std::fs::rename(staging, &sealed)?;
     }
-    for entry in std::fs::read_dir(&pkg)? {
+    Ok(BundleDir(format!("{PKG_DIR}/{hash}")))
+}
+
+/// Removes from `dist`'s [`PKG_DIR`] the bundles other than `keep` and an
+/// interrupted build's staging: the entries whose names this module makes.
+/// Anything else a user keeps there stays. Called after the page that names
+/// `keep` is written, so a failed build leaves the page it replaced whole.
+///
+/// # Errors
+/// The I/O error of a removal.
+pub(crate) fn prune(dist: &Path, keep: &BundleDir) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dist.join(PKG_DIR))? {
         let entry = entry?;
-        if entry.file_name() == hash.as_str() {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        } else {
-            std::fs::remove_file(entry.path())?;
+        let path = entry.path();
+        let made_here = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name == STAGING || is_bundle_name(name));
+        if made_here && entry.file_name().to_str() != Some(keep.hash()) {
+            remove_entry(&path)?;
         }
     }
-    Ok(BundleDir(format!("{PKG_DIR}/{hash}")))
+    Ok(())
+}
+
+/// Whether `name` is one [`content_hash`] makes: [`HASH_DIGITS`] lowercase
+/// hex digits.
+fn is_bundle_name(name: &str) -> bool {
+    name.len() == HASH_DIGITS
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Removes `path`, a directory with what it holds or a single file or link.
+fn remove_entry(path: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(path)?.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 /// The first [`HASH_DIGITS`] hex digits of a SHA-256 over every file under
@@ -214,22 +258,42 @@ mod tests {
         }
     }
 
-    /// A build leaves one bundle, the one its page names; an earlier build's
-    /// bundle and an interrupted build's staging are removed.
+    /// Sealing removes nothing; pruning after the page is written leaves the
+    /// new bundle and what a user keeps in `pkg/`, and removes an earlier
+    /// build's bundle and an interrupted build's staging. Staging starts
+    /// empty, so what an interrupted build left is not hashed.
     #[test]
-    fn a_build_leaves_only_its_own_bundle() {
+    fn a_build_leaves_only_its_own_bundle_and_the_users_files() {
         let dist = tempfile::tempdir().expect("tempdir");
+        let pkg = dist.path().join(PKG_DIR);
         let old = build(dist.path(), &[("app.js", b"old")]);
-        std::fs::create_dir_all(dist.path().join(PKG_DIR).join(STAGING)).expect("staging");
-        write(&dist.path().join(PKG_DIR).join(STAGING), "left.js", b"left");
+        write(&pkg, "vendor.js", b"kept");
+        write(&pkg, "notes/readme.txt", b"kept");
+        write(&pkg.join(STAGING), "left.js", b"left");
+
         let new = build(dist.path(), &[("app.js", b"new")]);
-        let left: Vec<_> = std::fs::read_dir(dist.path().join(PKG_DIR))
+        assert!(
+            !dist.path().join(new.file("left.js")).exists(),
+            "staging starts empty"
+        );
+        assert!(
+            dist.path().join(old.as_str()).is_dir(),
+            "sealing removes nothing"
+        );
+
+        prune(dist.path(), &new).expect("prune");
+        let mut left: Vec<_> = std::fs::read_dir(&pkg)
             .expect("pkg")
-            .map(|entry| entry.expect("entry").file_name())
+            .map(|entry| {
+                entry
+                    .expect("entry")
+                    .file_name()
+                    .into_string()
+                    .expect("utf-8")
+            })
             .collect();
-        assert_eq!(left.len(), 1, "{left:?}");
-        assert!(dist.path().join(new.as_str()).is_dir());
-        assert!(!dist.path().join(old.as_str()).exists());
+        left.sort_unstable();
+        assert_eq!(left, [new.hash(), "notes", "vendor.js"]);
 
         let same = build(dist.path(), &[("app.js", b"new")]);
         assert_eq!(same, new, "a rebuild of the same bytes keeps its bundle");
@@ -237,5 +301,66 @@ mod tests {
             std::fs::read(dist.path().join(same.file("app.js"))).expect("read"),
             b"new"
         );
+    }
+
+    /// A bundle of the right name that an interrupted build left part of is
+    /// replaced, not trusted.
+    #[test]
+    fn a_partial_bundle_of_the_same_name_is_replaced() {
+        let dist = tempfile::tempdir().expect("tempdir");
+        let whole = build(dist.path(), &[("app.js", b"js"), ("app_bg.wasm", b"wasm")]);
+        std::fs::remove_file(dist.path().join(whole.file("app_bg.wasm"))).expect("remove");
+        let again = build(dist.path(), &[("app.js", b"js"), ("app_bg.wasm", b"wasm")]);
+        assert_eq!(again, whole);
+        assert_eq!(
+            std::fs::read(dist.path().join(again.file("app_bg.wasm"))).expect("read"),
+            b"wasm"
+        );
+    }
+
+    /// The hash is the documented encoding: files in the byte order of their
+    /// paths, each as its path's length, the path, its content's length and
+    /// the content, little-endian `u64` lengths.
+    #[test]
+    fn the_hash_is_the_length_prefixed_sorted_encoding() {
+        let dist = tempfile::tempdir().expect("tempdir");
+        let files: [(&str, &[u8]); 3] = [("b.js", b"bb"), ("a/z.js", b"z"), ("a.js", b"")];
+        let bundle = build(dist.path(), &files);
+        let mut sorted = files;
+        sorted.sort_unstable_by_key(|(path, _)| *path);
+        let mut hasher = Sha256::new();
+        for (path, bytes) in sorted {
+            hasher.update((path.len() as u64).to_le_bytes());
+            hasher.update(path.as_bytes());
+            hasher.update((bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        let digest: [u8; 32] = hasher.finalize().into();
+        let expected = digest[..HASH_DIGITS / 2]
+            .iter()
+            .fold(String::new(), |mut text, byte| {
+                use std::fmt::Write as _;
+                write!(text, "{byte:02x}").expect("a String takes a write");
+                text
+            });
+        assert_eq!(bundle.hash(), expected);
+        assert!(is_bundle_name(&expected));
+        assert!(
+            !is_bundle_name("0123456789ABCDEF"),
+            "upper case is not a hash"
+        );
+        assert!(!is_bundle_name("0123456789abcde"), "nor a short name");
+        assert!(!is_bundle_name("0123456789abcdeg"), "nor a non-hex digit");
+    }
+
+    /// A link in the bundle is refused rather than followed out of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_bundle_is_refused() {
+        let dist = tempfile::tempdir().expect("tempdir");
+        let staging = staging(dist.path()).expect("staging");
+        std::os::unix::fs::symlink("/etc/hostname", staging.join("app.js")).expect("link");
+        let error = seal(dist.path(), &staging).expect_err("a link is refused");
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     }
 }
