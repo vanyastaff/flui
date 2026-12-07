@@ -19,7 +19,7 @@ to.
 |--|--|--|
 | A reassemble rebuilds only what changed | a reassemble of a board of 8 cells, after an edit of one preview's body, builds that preview's cells and lays out and paints no other cell | perf scenario `preview_board_reassemble` with its counts in `Baselines` (ADR-0396) |
 | A preview is found by the compiler | a preview function with a parameter, with generics, an unknown platform name, a non-finite or non-positive text scale, or a size that is not two finite positive numbers does not compile | trybuild cases `tests/ui/preview/*.rs` |
-| Nothing in a release build | a library built without the development cfg has no preview table and no preview code: the size of a release build of the generated counter is the same with and without one `#[flui::preview]` | `flui-app` test `a_build_without_the_development_cfg_has_no_preview_table`, and the `size` job's `counter` rows |
+| Nothing in a release build | a library built without the development cfg has no preview table and no preview code | `flui-app` test `a_build_without_the_development_cfg_has_no_preview_table`; the `size` job's `counter_release_bytes` does not move when FP1 lands |
 | A cell keeps its `State` across a reassemble | a counter cell pressed to 3 reads 3 after an edit of its label | `flui-cli` test `a_previewed_counter_keeps_its_count_across_two_images`, beside `an_edited_counter_keeps_its_count_across_two_images` |
 | Headless capture | one PNG per cell and `index.json`; on the canonical adapter of ADR-0400 §6 the bytes of two runs are equal, on any other adapter the run says it cannot verify them | `flui-cli` test `preview_capture_writes_one_png_per_cell` |
 
