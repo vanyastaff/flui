@@ -298,6 +298,10 @@ struct PendingFrame {
     /// so its settlement forgets the base and the next frame draws in full.
     /// A frame that replaces it inherits it.
     tainted: bool,
+    /// Whether the window reported its pixels discarded while the frame was
+    /// held: what the frame drew may have gone with them, so its settlement
+    /// forgets the base instead of moving it, as the report did.
+    lost_after: bool,
 }
 
 impl HostSlot {

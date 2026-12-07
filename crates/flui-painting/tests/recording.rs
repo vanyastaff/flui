@@ -1462,14 +1462,15 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         !same(&carded(&pixel), &carded(&decoded_again)),
         "a card whose surface draws another allocation reads apart"
     );
-    let meshed = |image: &Image| {
-        use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+    let quad = Mesh3d::quad(1.0, 1.0);
+    let meshed = |mesh: &Mesh3d, image: &Image| {
         let surface = Arc::new(drawing(&card, Color::BLUE, 5.0, image));
         let material = PbrMaterial::default()
             .try_live_2d_surface(surface, 64, 64, Color::WHITE)
             .expect("a surface one level deep is admitted");
         let scene = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
-            Mesh3d::quad(1.0, 1.0),
+            mesh.clone(),
             material,
             Matrix4::IDENTITY,
         ));
@@ -1478,12 +1479,19 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         })
     };
     assert!(
-        same(&meshed(&pixel), &meshed(&pixel)),
+        same(&meshed(&quad, &pixel), &meshed(&quad, &pixel)),
         "the same textured mesh"
     );
     assert!(
-        !same(&meshed(&pixel), &meshed(&decoded_again)),
+        !same(&meshed(&quad, &pixel), &meshed(&quad, &decoded_again)),
         "a mesh whose picture texture draws another allocation reads apart"
+    );
+    assert!(
+        !same(
+            &meshed(&quad, &pixel),
+            &meshed(&Mesh3d::quad(1.0, 1.0), &pixel)
+        ),
+        "a mesh built again from the same vertices reads apart"
     );
 
     // A list that only begins as the other does, and the same two commands

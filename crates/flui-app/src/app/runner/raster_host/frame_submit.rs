@@ -116,6 +116,7 @@ impl RasterHost {
             shown,
             key,
             tainted: false,
+            lost_after: false,
         };
         if placed.executor.inline().is_none() {
             return Self::queue(placed, address, frame, receipt);
@@ -352,7 +353,7 @@ impl RasterHost {
                 continue;
             };
             let frame = slot.pending.remove(at);
-            let forget = frame.tainted || torn;
+            let forget = frame.tainted || frame.lost_after || torn;
             let verdict = Self::settle_one(
                 placed,
                 address,

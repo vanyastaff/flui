@@ -51,17 +51,19 @@ impl DisplayList {
     /// its payloads.
     ///
     /// It compares what [`Self::fingerprint`] hashes, value by value, so it
-    /// answers for certain where a hash answers almost surely, but for a 3D
-    /// mesh, which it reads by its content hash. An image is compared by the
-    /// allocation that holds its pixels: two decodings of one file read apart.
+    /// answers for certain where a hash answers almost surely. An image and a
+    /// 3D mesh are compared by the allocations that hold their pixels or
+    /// geometry, which never change once built: two decodings of one file, or
+    /// two meshes built from the same vertices, read apart.
     /// A path that is still the shape it was constructed as (a rectangle, an
     /// oval, a rounded rectangle) is compared by that shape and the offset it
     /// was moved by, and builds no curves: an oval built in place and one built
     /// elsewhere and moved there read as the same, though their curves may
-    /// differ in the last bits. It reads apart from the same curves drawn
-    /// element by element. It costs the values of the commands up to the first
-    /// that differs, and allocates only when one command's values outgrow
-    /// `values`.
+    /// differ in the last bits, while a rounded rectangle, which defers its
+    /// move, reads apart from one built at its new place. It reads apart from
+    /// the same curves drawn element by element. It costs the values of the
+    /// commands up to the first that differs, and allocates only when one
+    /// command's values outgrow `values`.
     #[must_use]
     pub fn draws_as(&self, other: &Self, values: &mut CommandValues) -> bool {
         if self.commands.len() != other.commands.len() {
@@ -644,7 +646,14 @@ impl<S: Sink> Fingerprint<S> {
         }
         self.len(scene.instances().len());
         for inst in scene.instances() {
-            self.0.write_u64(inst.mesh.content_hash());
+            if S::COMPARES {
+                // A mesh never changes once built: its allocations name it, as
+                // an image's does.
+                self.0.write_usize(inst.mesh.vertices().as_ptr().addr());
+                self.0.write_usize(inst.mesh.indices().as_ptr().addr());
+            } else {
+                self.0.write_u64(inst.mesh.content_hash());
+            }
             self.matrix(&inst.transform);
             let mat = &inst.material;
             for v in mat.base_color {

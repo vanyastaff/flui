@@ -2148,3 +2148,99 @@ fn perf_a_varied_extent_list_asks_every_extent_in_one_layout() {
         "the frame builds only its window: {rows_built} rows"
     );
 }
+
+/// Rows in a column over a background, with no repaint boundary below the
+/// window's root: one row's shade follows a signal, as a hover shades a row.
+#[derive(Clone, StatelessView)]
+struct UnboundedRows {
+    shaded: SharedSignal<bool>,
+}
+
+/// The row of [`UnboundedRows`] whose shade follows the signal.
+#[derive(Clone, StatefulView)]
+struct ShadedRow {
+    shaded: SharedSignal<bool>,
+}
+
+struct ShadedRowState {
+    shaded: SharedSignal<bool>,
+}
+
+impl StatefulView for ShadedRow {
+    type State = ShadedRowState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        ShadedRowState {
+            shaded: self.shaded.clone(),
+        }
+    }
+}
+
+impl ViewState<ShadedRow> for ShadedRowState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.shaded.bind(ctx);
+    }
+    fn build(&self, _view: &ShadedRow, ctx: &dyn BuildContext) -> impl IntoView {
+        let shade = if self.shaded.get(ctx) {
+            HOVERED
+        } else {
+            RESTING
+        };
+        SizedBox::new(WIDTH, ROW_HEIGHT).child(ColoredBox::new(shade))
+    }
+}
+
+/// Rows of [`UnboundedRows`].
+const UNBOUNDED_ROWS: usize = 20;
+
+impl StatelessView for UnboundedRows {
+    fn build(&self, _ctx: &dyn BuildContext) -> impl IntoView {
+        let rows: Vec<BoxedView> = (0..UNBOUNDED_ROWS)
+            .map(|row| {
+                if row == UNBOUNDED_ROWS / 2 {
+                    ShadedRow {
+                        shaded: self.shaded.clone(),
+                    }
+                    .boxed()
+                } else {
+                    SizedBox::new(WIDTH, ROW_HEIGHT)
+                        .child(ColoredBox::new(RESTING))
+                        .boxed()
+                }
+            })
+            .collect();
+        ColoredBox::new(Color::rgb(250, 250, 250)).child(Column::new(rows))
+    }
+}
+
+/// A change of one row in a window with no repaint boundary below its root
+/// records that row again and keeps every other chunk, the background its
+/// mark walked through included, so the frame damages the row and not the
+/// window (ADR-0304 §2). Before, every render object the mark walked
+/// through recorded its chunk again and the damage was their union.
+#[test]
+fn perf_a_change_in_a_window_without_boundaries_damages_only_its_row() {
+    let shaded = SharedSignal::new(false);
+    let mut t = Tester::mount_unobserved(
+        UnboundedRows {
+            shaded: shaded.clone(),
+        },
+        TestWindow::default(),
+    );
+    t.pump();
+    shaded.set(true);
+    t.pump();
+    let report = t.frame().report().clone();
+    t.finish();
+    assert_eq!(counter(&report, "frames_produced"), 1, "{report:#?}");
+    assert_eq!(
+        counter(&report, "layers_produced"),
+        1,
+        "only the shaded row records again: {report:#?}"
+    );
+    assert!(
+        counter(&report, "layers_reused") >= UNBOUNDED_ROWS as u64,
+        "every other row and the background keep their chunks: {report:#?}"
+    );
+    assert_eq!(counter(&report, "damage_full"), 0, "{report:#?}");
+    assert_eq!(counter(&report, "damage_rects"), 1, "{report:#?}");
+}

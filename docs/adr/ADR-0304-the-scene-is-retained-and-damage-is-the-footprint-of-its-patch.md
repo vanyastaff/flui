@@ -194,7 +194,7 @@ paint since (`PAINT_CHANGED` is set on the node a mark names, not on the ancesto
 through), and this is its first paint in the content. Such a paint keeps its chunks unread. Any
 other paint keeps a chunk when the run it sealed draws as the previous chunk at that owner and
 ordinal does (`DisplayList::draws_as`: the same commands under the same transforms, value for
-value). That is every ancestor a descendant's mark walked through: `NEEDS_PAINT` is set on each of
+value, an image or a 3D mesh by the allocation that holds it, which never changes once built). That is every ancestor a descendant's mark walked through: `NEEDS_PAINT` is set on each of
 them up to the boundary, and by the flags alone a change at any depth would record every
 background above it again and damage their union, in a window without boundaries the whole
 surface. The comparison costs the values of the runs that are not clean, up to the first that

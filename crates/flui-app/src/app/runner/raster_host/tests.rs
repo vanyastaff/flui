@@ -2333,6 +2333,39 @@ fn a_frame_held_when_its_slots_panic_was_taken_does_not_move_the_base() {
     }
 }
 
+/// A frame the raster thread holds when the window reports its pixels lost
+/// settles with its base forgotten: its settlement does not record as shown
+/// an image the system discarded after it was sent, so the window's next
+/// frame draws in full though it changed nothing.
+///
+/// Red-check: drop `lost_after` from `RasterHost::drain_settled`'s forget,
+/// or leave the held frames unmarked in `RasterHost::forget_shown`, and the
+/// base shows the held frame.
+#[test]
+fn a_frame_held_when_its_window_lost_its_pixels_does_not_move_the_base() {
+    let (shared, slots, _wakes) = threaded_host();
+    let render = slots.hold_next_render();
+    let mut scene = TestScene::new(AT);
+    let (_first, verdict) = submit_threaded(&shared, &mut scene);
+    assert_eq!(verdict, SubmitVerdict::Queued);
+    assert!(render.has_begun_within(THREAD_WAIT), "the thread renders");
+    shared
+        .try_with(|host| host.forget_shown(address()))
+        .expect("the host is idle");
+    render.release();
+    let settled = settle_threaded(&shared, 1);
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    let shown = shared
+        .try_read(|host| {
+            host.placed
+                .as_ref()
+                .and_then(|placed| placed.slots.get(&address()))
+                .and_then(|slot| slot.base.shown_version())
+        })
+        .expect("the host is idle");
+    assert_eq!(shown, None, "the held frame does not move the base");
+}
+
 /// A frame the raster thread draws after one whose texture upload panicked
 /// is drawn over an image that misses the upload: settled in the same drain
 /// as the panicked one, it does not move the base either.
@@ -2784,6 +2817,7 @@ fn a_surface_whose_resize_panics_gets_one_retry() {
         shown,
         key: surface,
         tainted,
+        lost_after: false,
     };
     let stale = Some(flui_engine::executor::FrameStatus::SurfaceStale);
     let settle = |placed: &mut super::Placed,

@@ -72,6 +72,11 @@ impl RasterHost {
             .and_then(|placed| placed.slots.get_mut(&address))
         {
             slot.base.forget();
+            // A frame sent before the report settles after it: its settlement
+            // must not record as shown what the system discarded.
+            for held in &mut slot.pending {
+                held.lost_after = true;
+            }
         }
     }
 
