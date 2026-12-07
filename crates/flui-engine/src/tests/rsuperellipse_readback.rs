@@ -190,32 +190,12 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
     }
 
     // 5. Unsupported / degenerate / huge-scale elliptical / unrepresentable `f32` corner edge cases:
-    //    - Oversized single-side circular corner (`TL = 80, TR = 20` on `100 x 100`) routes
-    //      through `Path::from_rsuperellipse` so `(51, 0)` past the midpoint is excluded (`white`).
+    //    - Oversized single-side circular corner (`TL = 96, TR = 4` on `100 x 100`) routes
+    //      through `Path::from_rsuperellipse` so `(52, 0)` past the midpoint is excluded (`white`).
     //    - Degenerate `TL = (90, 0), TR = (40, 40)` cleans `TL` before fitting so `TR` stays `40`
-    //      on both direct `draw_rsuperellipse` and `draw_path(Path::from_rsuperellipse)`.
-    //    - Sub-micron elliptical corner `(1e-7, 1e-6)` under `scale(1e7, 1e7)` (`(1, 10)` device px)
-    //      routes to the elliptical contour rather than collapsing to circular `(1, 1)`.
-    let mut edge_canvas = Canvas::new();
-    edge_canvas.draw_rsuperellipse(
-        RSuperellipse::from_rect_and_corners(
-            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
-            Radius::circular(80.0),
-            Radius::circular(20.0),
-            Radius::ZERO,
-            Radius::ZERO,
-        ),
-        &Paint::fill(Color::BLACK),
-    );
-    let mut edge_builder = SceneBuilder::new();
-    edge_builder.add_picture(edge_canvas.finish());
-    let edge_bytes = renderer
-        .render_scene(&edge_builder.build(), (104, 104))
-        .expect("render oversized TL=80 superellipse");
-    // At `(51, 0)` (center `(51.5, 0.5)`), `((80 - 51.5)/80)^4 + ((80 - 0.5)/80)^4 = 0.016 + 0.975 < 1`?
-    // Check `(51, 0)` vs `(30, 0)`: at `x = 30.5, y = 0.5`, `(49.5/80)^4 + (79.5/80)^4 = 0.1466 + 0.9752 = 1.12 > 1` (white),
-    // and past the midpoint at `x = 51.5, y = 0.5` on `1000x1000` (`TL=800, TR=200` -> `y=1.5` at `x=510` on `100x100` is `x=51, y=0`):
-    // with `TL=96, TR=4` on `100x100`, at `(52, 0)` (`52.5, 0.5`): `((96-52.5)/96)^4 + ((96-0.5)/96)^4 = 0.042 + 0.979 = 1.021 > 1` -> white!
+    //      (excluding `(90, 2)`, whereas uncleaned `TR = 30.77` covers `(90, 2)`!).
+    //    - Sub-micron elliptical corner `(1e-7, 1e-6)` under `scale(4e7, 4e7)` (`(4, 40)` device px)
+    //      routes to the elliptical contour rather than collapsing to circular `(4, 4)`.
     let mut wide_tl = Canvas::new();
     wide_tl.draw_rsuperellipse(
         RSuperellipse::from_rect_and_corners(
@@ -237,9 +217,9 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
         [255, 255, 255, 255],
         "TL=96 corner past box midpoint (x=52.5 > 50) must exclude (52, 0), not switch to TR=4"
     );
-    let _ = edge_bytes;
 
-    // Degenerate `TL = (90, 0), TR = (40, 40)` on `100 x 100`: `TR` stays `40`, excluding `(85, 0)`.
+    // Degenerate `TL = (90, 0), TR = (40, 40)` on `100 x 100`: `TR` stays `40` (`y_curve(90.5) = 3.92`),
+    // excluding `(90, 2)` (`2.5 < 3.92`), whereas shrinking `TR` to `30.77` gives `y_curve(90.5) = 1.93` (covering `(90, 2)`!).
     let degen_rse = RSuperellipse::from_rect_and_corners(
         Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
         Radius::new(90.0, 0.0),
@@ -262,9 +242,9 @@ fn rsuperellipse_sdf_matches_cpu_path_and_handles_anisotropic_normals_and_tiny_r
         b.add_picture(dl);
         let out = renderer.render_scene(&b.build(), (104, 104)).unwrap();
         assert_eq!(
-            pixel_at(&out, 104, 85, 0),
+            pixel_at(&out, 104, 90, 2),
             [255, 255, 255, 255],
-            "{name} route must clean TL=(90,0) before normalizing so TR=40 excludes (85, 0)"
+            "{name} route must clean TL=(90,0) before normalizing so TR=40 excludes (90, 2)"
         );
     }
 

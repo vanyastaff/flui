@@ -1861,7 +1861,7 @@ mod tests {
     #[test]
     fn negative_and_non_finite_corners_clean_or_preserve_non_finiteness() {
         let box_rect = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
-        // Minor #9: negative corner `TL = (-30, -30)` with `TR = BR = BL = (20, 20)` must
+        // Negative corner `TL = (-30, -30)` with `TR = BR = BL = (20, 20)` must
         // clean to sharp `TL = 0` before fitting rather than producing a negative fit factor.
         let neg_rse = RSuperellipse::from_rect_and_corners(
             box_rect,
@@ -1887,7 +1887,7 @@ mod tests {
             }
         }
 
-        // Minor #10: non-finite corner radius (`NaN`) must keep the generated Path non-finite.
+        // Non-finite corner radius (`NaN`) must keep the generated Path non-finite.
         let nan_rrect = RRect::from_rect_and_corners(
             box_rect,
             flui_foundation::geometry::Radius::new(f64::NAN, 10.0),

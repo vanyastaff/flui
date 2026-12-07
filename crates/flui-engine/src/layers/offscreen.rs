@@ -1123,10 +1123,13 @@ pub(crate) fn apply_image_filter_passes(
             f64::from(cur_dim.0),
             f64::from(cur_dim.1),
         );
-        support = pass
-            .output_support(support)?
-            .intersect(&frame)
-            .unwrap_or_default();
+        support = if support.is_empty() {
+            flui_foundation::geometry::Rect::ZERO
+        } else {
+            pass.output_support(support)?
+                .intersect(&frame)
+                .unwrap_or_default()
+        };
         if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
             || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
             || matches!(

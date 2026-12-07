@@ -574,7 +574,9 @@ impl DrawBatcher {
         if !seg_len.is_finite() {
             return false;
         }
-        let dev_len = (m00 * dx + m10 * dy).hypot(m01 * dx + m11 * dy);
+        let dev_dx = m00 * dx + m10 * dy;
+        let dev_dy = m01 * dx + m11 * dy;
+        let dev_len = dev_dx.hypot(dev_dy);
         if dev_len <= 1e-6 && paint.stroke_cap == flui_painting::paint::StrokeCap::Butt {
             return true;
         }
@@ -583,16 +585,14 @@ impl DrawBatcher {
             // ADR-0098 §6: a hairline is 1 device pixel wide in device space, and any
             // Round/Square cap extends 0.5 device pixels along the device stroke axis so
             // anisotropic scales never stretch hairline caps beyond `DrawOp::Line` damage.
+            // Normalize `(dev_dx, dev_dy)` directly rather than `d2 - d1` so large translations
+            // never cancel low-order mantissa bits of short segments.
             let tx = matrix.w_axis.x;
             let ty = matrix.w_axis.y;
             let d1x = m00 * p1.x + m10 * p1.y + tx;
             let d1y = m01 * p1.x + m11 * p1.y + ty;
-            let d2x = m00 * p2.x + m10 * p2.y + tx;
-            let d2y = m01 * p2.x + m11 * p2.y + ty;
-            let ddx = d2x - d1x;
-            let ddy = d2y - d1y;
             let (dux, duy) = if dev_len > 0.0 {
-                (ddx / dev_len, ddy / dev_len)
+                (dev_dx / dev_len, dev_dy / dev_len)
             } else {
                 (1.0, 0.0)
             };

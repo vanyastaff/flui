@@ -102,6 +102,40 @@ pub(crate) fn clamp_tessellation_scale(max_scale: f32) -> f32 {
     }
 }
 
+/// Cleans finite non-positive corners to `Radius::ZERO` before calling
+/// [`RRect::normalized`], preserving any non-finite input so downstream finiteness
+/// checks reject invalid geometry instead of converting `NaN` into sharp corners.
+fn clean_and_normalize_rrect(rrect: &RRect) -> RRect {
+    let corners = [
+        rrect.top_left,
+        rrect.top_right,
+        rrect.bottom_right,
+        rrect.bottom_left,
+    ];
+    if !rrect.rect.is_finite()
+        || !corners
+            .into_iter()
+            .all(|r| r.x.is_finite() && r.y.is_finite())
+    {
+        return *rrect;
+    }
+    let clean = |r: flui_foundation::geometry::Radius<f64>| {
+        if r.x > 0.0 && r.y > 0.0 {
+            r
+        } else {
+            flui_foundation::geometry::Radius::ZERO
+        }
+    };
+    RRect::from_rect_and_corners(
+        rrect.rect,
+        clean(corners[0]),
+        clean(corners[1]),
+        clean(corners[2]),
+        clean(corners[3]),
+    )
+    .normalized()
+}
+
 /// Conservative `O(1)` check that `inner` lies strictly inside `outer` (`inner ⊆ outer`),
 /// allowing [`Tessellator::tessellate_drrect`] to skip boolean polygon clipping in the
 /// common concentric-border case.
@@ -595,14 +629,14 @@ impl Tessellator {
         inner: &RRect,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
-        let outer = outer.normalized();
+        let outer = clean_and_normalize_rrect(outer);
         if !(outer.width() > 0.0 && outer.height() > 0.0) {
             self.geometry.vertices.clear();
             self.geometry.indices.clear();
             return Ok((&self.geometry.vertices, &self.geometry.indices));
         }
         let outer_path = flui_painting::paint::Path::from_rrect(outer);
-        let inner = inner.normalized();
+        let inner = clean_and_normalize_rrect(inner);
         if !(inner.width() > 0.0 && inner.height() > 0.0) {
             return self.tessellate_flui_path_fill(&outer_path, paint);
         }
@@ -632,7 +666,7 @@ impl Tessellator {
         rrect: RRect,
         paint: &Paint,
     ) -> Result<(&[Vertex], &[u32])> {
-        let fitted = rrect.normalized();
+        let fitted = clean_and_normalize_rrect(&rrect);
         if matches!(paint.style, flui_painting::paint::PaintStyle::Fill)
             && !(fitted.width() > 0.0 && fitted.height() > 0.0)
         {
@@ -824,14 +858,16 @@ impl Tessellator {
         let mut contour_start = 0;
         let mut starts_on_dash = false;
         let mut ends_on_dash = false;
+        let mut awaiting_first_contour_step = false;
         let dash_tol = self.dash_tolerance();
 
         for event in events.flattened(dash_tol) {
             let (from, to, closed) = match event {
                 PathEvent::Begin { .. } => {
                     contour_start = self.scratch_dash_paths.len();
-                    starts_on_dash = drawing;
+                    starts_on_dash = false;
                     ends_on_dash = false;
+                    awaiting_first_contour_step = true;
                     current_builder = drawing.then(|| Path::builder_with_attributes(0));
                     continue;
                 }
@@ -903,11 +939,17 @@ impl Tessellator {
                         let end_x = (from_x + dir_x * next_offset) as f32;
                         let end_y = (from_y + dir_y * next_offset) as f32;
 
-                        ends_on_dash = drawing;
-                        if drawing
-                            && (start_x != end_x || start_y != end_y)
+                        if !drawing {
+                            awaiting_first_contour_step = false;
+                            ends_on_dash = false;
+                        } else if (start_x != end_x || start_y != end_y)
                             && let Some(ref mut builder) = current_builder
                         {
+                            if awaiting_first_contour_step {
+                                starts_on_dash = true;
+                                awaiting_first_contour_step = false;
+                            }
+                            ends_on_dash = true;
                             if !started_subpath {
                                 builder.begin(lyon::geom::point(start_x, start_y), &[]);
                                 started_subpath = true;
@@ -920,6 +962,7 @@ impl Tessellator {
                     }
 
                     if remaining <= f64::EPSILON {
+                        awaiting_first_contour_step = false;
                         if drawing && started_subpath {
                             if self.scratch_dash_paths.len() >= MAX_DASH_SEGMENTS {
                                 self.scratch_dash_paths.clear();
@@ -1299,5 +1342,45 @@ mod tests {
             !stroke_indices.is_empty(),
             "zero-width stroked RRect must still emit vertical edge stroke geometry"
         );
+    }
+
+    #[test]
+    fn sub_ulp_trailing_dash_on_closed_rect_does_not_splice_across_interior() {
+        let mut tessellator = Tessellator::new();
+        tessellator.set_max_scale(1.0);
+        let mut paint = Paint::stroke(Color::WHITE, 2.0);
+        // Perimeter of `40 x 40` is `160.0`: `[10.0, 70.0 - 2e-7]` places Dash 0 on top-left,
+        // Dash 1 on bottom-right, and a `4e-7` sub-f32-ULP Dash 2 at the `(10, 10)` closing seam.
+        paint.dash_pattern = Some(flui_painting::paint::DashPattern::new(
+            vec![10.0, 70.0 - 2e-7],
+            0.0,
+        ));
+        let (verts, indices) = tessellator
+            .tessellate_rect_stroke(Rect::from_xywh(10.0, 10.0, 40.0, 40.0), &paint)
+            .expect("sub-ULP seam dash");
+        assert_ne!(indices, &[] as &[u32]);
+        assert!(
+            !mesh_covers_point(verts, indices, [30.0, 30.0]),
+            "sub-ULP closing dash must not splice opposite-corner dashes across interior (30, 30)"
+        );
+    }
+
+    #[test]
+    fn tessellate_rrect_cleans_negative_corner_before_normalizing() {
+        let mut tessellator = Tessellator::new();
+        tessellator.set_max_scale(1.0);
+        let neg_rrect = RRect::from_rect_and_corners(
+            Rect::from_xywh(0.0, 0.0, 100.0, 100.0),
+            flui_foundation::geometry::Radius::circular(-30.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+        );
+        let (verts, indices) = tessellator
+            .tessellate_rrect(neg_rrect, &Paint::fill(Color::WHITE))
+            .expect("tessellate rrect with negative TL");
+        // `TL` is sharp `(0, 0)` (covers `(2, 2)`), while `TR = 20` excludes `(98, 2)`.
+        assert!(mesh_covers_point(verts, indices, [2.0, 2.0]));
+        assert!(!mesh_covers_point(verts, indices, [98.0, 2.0]));
     }
 }

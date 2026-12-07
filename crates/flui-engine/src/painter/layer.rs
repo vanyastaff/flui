@@ -336,11 +336,16 @@ impl FramePainter {
                             if *tile_mode != flui_painting::paint::TileMode::Decal
                     ) {
                     *demand
+                } else if support.is_empty() {
+                    Rect::ZERO
                 } else {
                     pass.output_support(support)
                         .map_err(RecordError::Geometry)?
                 };
                 support = support.intersect(demand).unwrap_or(Rect::ZERO);
+                if support.is_empty() && !creates_alpha {
+                    return Ok(None);
+                }
                 stage_supports.push(support);
             }
             let output_support = support;
@@ -349,12 +354,16 @@ impl FramePainter {
             }
 
             let epoch_fb = |start: usize, end: usize| -> Result<Option<FilterFrame>, RecordError> {
-                let mut union_rect = stage_supports[start];
-                for s in &stage_supports[start + 1..=end] {
-                    union_rect = union_rect.union(s);
+                let mut union_rect: Option<Rect<f64>> = None;
+                for s in &stage_supports[start..=end] {
+                    if !s.is_empty() {
+                        union_rect = Some(union_rect.map_or(*s, |u| u.union(s)));
+                    }
                 }
                 let ceiling = demands[start].expand_to_int();
-                let mut bounded = union_rect.intersect(&ceiling).unwrap_or(Rect::ZERO);
+                let mut bounded = union_rect
+                    .and_then(|u| u.intersect(&ceiling))
+                    .unwrap_or(Rect::ZERO);
                 if bounded.is_empty() {
                     if creates_alpha {
                         bounded = ceiling;
