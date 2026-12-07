@@ -371,6 +371,14 @@ pub(super) const ROWS: &[(&str, BuildTree)] = &[
     ("RenderSliverClipRRect", || {
         in_viewport(sliver_node(RenderSliverClipRRect::new()).child(adapter()))
     }),
+    ("RenderDecoratedSliver", || {
+        in_viewport(
+            sliver_node(RenderDecoratedSliver::new(BoxDecoration::with_color(
+                Color::BLUE,
+            )))
+            .child(adapter()),
+        )
+    }),
     ("RenderIndexedSemantics", || {
         box_node(RenderIndexedSemantics::new(11)).child(leaf())
     }),
@@ -729,6 +737,7 @@ const LAYOUT_FACTS: &[(&str, &str, &str)] = &[
     ("RenderListener", "has_child", "true"),
     ("RenderSliverClipRect", "clip", "0,0 400x40"),
     ("RenderSliverClipRRect", "clip", "0,0 400x40"),
+    ("RenderDecoratedSliver", "decoration_rect", "0,0 400x40"),
     ("RenderSliverCarousel", "shown", "5"),
     ("RenderSliverFixedExtentList", "shown", "11"),
     ("RenderSliverGrid", "shown", "6"),

@@ -25,6 +25,7 @@ mod animated_list;
 mod collapsing_header;
 mod config;
 mod custom_scroll_view;
+mod decorated_sliver;
 mod drag_autoscroll;
 mod focusable_sliver;
 mod grid_view;
@@ -83,6 +84,7 @@ pub use collapsing_header::{
 };
 pub use config::{ScrollView, ScrollViewConfig};
 pub use custom_scroll_view::CustomScrollView;
+pub use decorated_sliver::DecoratedSliver;
 pub use focusable_sliver::{FocusableSliver, FocusableSliverParts, IntoFocusableSliver};
 pub use grid_view::GridView;
 pub use header_frame::{HeaderFrame, HeaderFrameState, HeaderLayout};
