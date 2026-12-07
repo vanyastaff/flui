@@ -2518,7 +2518,7 @@ impl GestureBinding {
                 _ => FirstPanic::new(),
             }) {
                 Ok(failure) => failure,
-                Err(caught) => FirstPanic::from(caught),
+                Err(panic) => FirstPanic::from(panic),
             };
             let retired = caught(|| drop(prior));
             keep_first(
