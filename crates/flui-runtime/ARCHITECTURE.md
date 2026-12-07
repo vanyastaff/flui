@@ -1304,14 +1304,18 @@ change, drag-and-drop, capabilities, an input method turning on or off) is route
 entry. An injection's answer carries `observed`, the span of the window's entries its ticks made,
 measured around each batch it sent. Pinned by `tests/contracts/agent_input.rs`.
 
-**Log journal.** Once the slot exists, every `FrameFailureReport` the runtime delivers for the
-presentation is also an entry of the slot's log (`agent_log.rs`), written by
-`deliver_failure_report` through `AgentSide::journal_failure` before the application's handler
-runs, so a handler that panics does not keep it from the agent; a sampling report, queued and
-delivered without the runtime, is journaled where it is queued. Each entry takes the next sequence
-number, from 1, carries the text the runtime's `FrameFailureDetail` keeps and nothing more, and
-is emitted as a `log.entry_added` event once the slot's borrow is released. The journal keeps the
-last 256 entries; `log.journal` reads them as `input.journal` reads its own. Pinned by
+**Log journal.** Once the slot exists, every `FrameFailureReport` the runtime makes for the
+presentation is also an entry of the slot's log (`agent_log.rs`), journaled through
+`AgentSide::journal_failure` before the application's handler sees it: by
+`deliver_failure_report` for a report delivered at once, and by `queue_sampling_failure` for a
+sampling report, which is delivered later without the runtime. The journal runs contained: a
+panic in it is traced and the report still reaches its handler. Each entry takes the next
+sequence number, from 1, once its `log.entry_added` event is queued for the window's
+subscribers, so the journal and the stream hold the same entries; it carries the text the
+runtime's `FrameFailureDetail` keeps and nothing more. The readers' wakers run where the report
+is delivered: at once for an immediate report, wherever it is made, and after the pass and the
+owner checkout for a sampling report. The journal keeps the last `ENTRIES_HELD`; `log.journal`
+reads them as `input.journal` reads its own. Pinned by `agent_log.rs`'s tests and
 `tests/contracts/agent_log.rs`.
 
 **Recordings.** `AgentWindow::record` sends `UiCommand::AgentRecord`; the drain starts the

@@ -156,6 +156,7 @@ pub const GROUPS: &[(&str, GroupKind)];
 | `clock` | instrument | a window's animation clock, the presentation's `MotionClock` (ADR-0176) | `set` |
 | `overlay` | instrument | what development tools draw over a window | `show_build_status` |
 | `perf` | instrument | frame performance over a span | `start`, `stop`, `expect` |
+| `log` | instrument | the journal of the failures a window contained: a panic contained in a view, a callback or a sampling step, and each frame a failure dropped | `journal` |
 | `recording` | instrument | the input recording of ADR-0215: what a runtime applied, row by row | `start`, `stop` |
 | `inspect` | examination (`InspectReading`) | the framework's own trees | `widget_tree`, `render_tree`, `layer_tree` |
 | `audit` | examination (`AuditReport`) | rule checks that answer findings | `accessibility`, `screen`; the spec's `layout`, and its `text_scale` and `alternatives`, which act |
@@ -168,7 +169,7 @@ record that lands its first row:
 |-------|-----|
 | `os`, `device` | the lane's rows: `os.snapshot`, `os.screenshot`, `os.perform_actions`, `os.compare_projection`; `device.list` and the device's lifecycle |
 | `emulation` | overrides of what the platform reports, `emulation.set_preferences` first |
-| `navigation`, `log`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the app's log and failures; the device's clipboard, documents and displays |
+| `navigation`, `clipboard`, `storage`, `display`, `assets`, `permission`, `network` | a window's route stack; the device's clipboard, documents and displays |
 | `layout`, `pixels`, `baseline`, `trace`, `explore`, `report` | the driver spec's facilities |
 
 A contributor places a new method by these steps, taking the first that applies:
@@ -496,6 +497,8 @@ vocabulary! {
         WindowAnnouncementAdded => "window.announcement_added",
         /// An entry joined the journal `input.journal` reads.
         InputEntryAdded => "input.entry_added",
+        /// An entry joined the journal `log.journal` reads.
+        LogEntryAdded => "log.entry_added",
         /// The subscriber's queue overflowed. Sent unasked.
         EventsGap => "events.gap",
         /// One row of a recording. Sent unasked to the connection that started it.

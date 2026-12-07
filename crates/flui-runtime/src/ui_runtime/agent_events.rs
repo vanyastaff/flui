@@ -292,8 +292,8 @@ impl PresentationState {
     }
 
     /// Queues `event` for the window's subscribers and notes it for the waits parked on it,
-    /// leaving the readers' wakers to the caller: a caller inside a sampling pass or an owner
-    /// checkout wakes them where it may run a reader's code.
+    /// leaving the readers' wakers to the caller: a sampling report's readers are woken as the
+    /// report is delivered, after the pass and the owner checkout.
     pub(crate) fn publish_agent_event(&self, event: &Event) -> ReaderWakes {
         for wait in self.agent_waits.borrow_mut().iter_mut() {
             wait.note_event(event.kind());

@@ -1,6 +1,5 @@
 //! The application's log as an agent reads it: the failures a window contained (`log.journal`,
-//! the `log.entry_added` event; ADR-0403 reserves the `log` group for the app's log and
-//! failures).
+//! the `log.entry_added` event; `log` is an instrument group of ADR-0403 §1).
 //!
 //! A FLUI application keeps running through a panic in a view, a callback or a frame: the UI
 //! runtime contains it, drops the frame or substitutes an error view, and reports it (ADR-0281,
@@ -10,8 +9,9 @@
 //! for a reader, the ones it no longer holds; a reader passes the last `seq` it read as `since`
 //! to read only what is new (ADR-0403 §4, "Journals").
 //!
-//! An entry's `message` follows the application's failure-detail policy: the panic's text in a
-//! debug build, absent in a release build unless the application asked for it.
+//! An entry's `message` and `path` follow the application's failure-detail policy: the panic's
+//! text and the element path in a debug build, absent in a release build unless the application
+//! asked for them; `site` names a step of the framework and is always kept.
 
 use crate::tree::WindowId;
 
@@ -25,8 +25,9 @@ vocabulary! {
     )]
     #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
     pub enum LogEntryKind {
-        /// A view's lifecycle hook (`build`, `init_state`, …) panicked; the view was replaced
-        /// by an error view and the frame went on.
+        /// A view's lifecycle hook (`build`, `init_state`, `dispose`, …) panicked; the runtime
+        /// recovered at the nearest boundary (an error view in place of a built one) and the
+        /// frame went on.
         ViewPanic => "view_panic",
         /// An application callback (a press, a gesture, a post-frame callback, a command)
         /// panicked outside a frame; the runtime went on.
@@ -161,8 +162,8 @@ pub struct LogParams {
         serde(default, skip_serializing_if = "Option::is_none")
     )]
     pub since: Option<u64>,
-    /// Entries to answer at most, the oldest first; every entry after `since` when absent (the
-    /// journal holds at most 256).
+    /// Entries to answer at most, the oldest first; every entry after `since` the journal still
+    /// holds when absent.
     #[cfg_attr(
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")

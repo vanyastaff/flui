@@ -498,19 +498,32 @@ impl UiRuntime {
 
     /// Records `report` in `presentation`'s agent log, when an agent was handed the window,
     /// before any handler sees it, and returns the readers its event is queued for, unwoken.
-    /// The entry's text is formatted from the report; a panic there is contained, so the report
-    /// still reaches its handler.
+    /// The journal runs contained, so a panic in it (a framework defect) still lets the report
+    /// reach its handler; the panic is traced, and its payload discarded (ADR-0281).
     fn journal_failure(
         &self,
         presentation: &PresentationState,
         report: &FrameFailureReport,
     ) -> Option<ReaderWakes> {
         let agent = self.agent_side.get()?;
-        FirstPanic::new()
+        let mut caught = FirstPanic::new();
+        let wakes = caught
             .contain(|| {
                 agent.journal_failure(presentation, report, self.frame_failure_detail.get())
             })
-            .flatten()
+            .flatten();
+        if caught.is_held() {
+            // A subscriber's panic is contained too; the collectors discard both payloads.
+            FirstPanic::new().contain(|| {
+                tracing::error!(
+                    { flui_foundation::diagnostics::PRESENTATION_ID } =
+                        report.address.presentation_id.as_u64(),
+                    panic = caught.held().and_then(flui_foundation::panic::payload_text),
+                    "the development agent's log journal panicked; the failure is not journaled"
+                );
+            });
+        }
+        wakes
     }
 
     pub(crate) fn take_pending_sampling_reports(&self) -> PendingSamplingReports {

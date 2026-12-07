@@ -245,7 +245,7 @@ fn tools() -> Value {
         },
         {
             "name": "log_journal",
-            "description": "Read a window's log, the failures it contained: a panic in a view's build or another lifecycle hook (replaced by an error view), a panic in a callback such as a press, a frame dropped by a panic or a layout or paint error. The reply's `entries` each carry `seq`, `kind`, `message` (the panic's text in a debug build), `site` (the hook or frame step), `path` (the element path of a view's failure) and `frame_dropped`. Pass the last entry's `seq` as `since` next time to read only new entries; `dropped` counts entries the bounded journal let go. Read it after an action or a reload that did not do what you expected.",
+            "description": "Read a window's log, the failures it contained: a panic in a view's build or another lifecycle hook (recovered, often by an error view), a panic in a callback such as a press or in a sampling step, a frame dropped by a panic or a layout or paint error. The reply's `entries` each carry `seq`, `kind`, `message` (the panic's text in a debug build), `site` (the hook, frame step or sampling stage), `path` (the element path of a view's failure) and `frame_dropped`. Pass the last entry's `seq` as `since` next time to read only new entries; `dropped` counts entries the bounded journal let go. Read it after an action or a reload that did not do what you expected.",
             "inputSchema": {
                 "type": "object",
                 "properties": {

@@ -3,12 +3,12 @@
 //!
 //! Once an agent has been handed the window ([`UiRuntime::dev_agent_window`]), every
 //! [`FrameFailureReport`] the runtime makes for it is journaled before the application's handler
-//! sees it, so a handler that panics does not keep the failure from the agent: a report the
-//! runtime delivers at once where it is delivered, and a sampling report where the pass queues it.
-//! Each entry takes the next sequence number, from 1, and is queued for the window's subscribers
-//! as a `log.entry_added` event; their wakers run as the report is delivered, outside the
-//! sampling pass and the owner checkout. The journal holds the last [`ENTRIES_HELD`] and counts,
-//! for a reader, the ones it no longer holds.
+//! sees it: a report the runtime delivers at once where it is delivered, and a sampling report
+//! where the pass queues it. Each entry takes the next sequence number, from 1, as it is queued
+//! for the window's subscribers as a `log.entry_added` event. Their wakers run where the report
+//! is delivered: at once for an immediate report, and after the pass and the owner checkout for
+//! a sampling report. The journal holds the last [`ENTRIES_HELD`] and counts, for a reader, the
+//! ones it no longer holds.
 //!
 //! The text an entry carries is the text the runtime's [`FrameFailureDetail`] keeps: what
 //! `tracing` reports, never more.
@@ -38,20 +38,24 @@ pub(crate) struct WindowLog {
 }
 
 impl WindowLog {
-    /// Journals `report` as the next entry. The entry is built before it takes its number, so
-    /// a failure to build it leaves no gap in the sequence.
-    fn note(&mut self, report: &FrameFailureReport, detail: FrameFailureDetail) -> LogEntry {
+    /// The entry `report` makes, numbered next. Nothing is kept until [`Self::keep`] takes it,
+    /// so an entry that fails to build or to be queued for the stream leaves no gap.
+    fn next_entry(&self, report: &FrameFailureReport, detail: FrameFailureDetail) -> LogEntry {
         let seq = self
             .last
             .checked_add(1)
             .expect("BUG: a window journals fewer than 2^64 entries");
-        let entry = entry_of(seq, report, detail);
-        self.last = seq;
+        entry_of(seq, report, detail)
+    }
+
+    /// Keeps `entry`, the one [`Self::next_entry`] built last.
+    fn keep(&mut self, entry: LogEntry) {
+        debug_assert_eq!(entry.seq, self.last + 1, "BUG: entries are kept in order");
+        self.last = entry.seq;
         if self.held.len() == ENTRIES_HELD {
             self.held.pop_front();
         }
-        self.held.push_back(entry.clone());
-        entry
+        self.held.push_back(entry);
     }
 
     /// The entries after `since`, at most `max_entries`, oldest first, with how many after
@@ -69,7 +73,12 @@ impl WindowLog {
         let skip = usize::try_from(since.saturating_add(1).saturating_sub(first_held))
             .unwrap_or(usize::MAX);
         LogJournal::new(
-            self.held.iter().skip(skip).take(max).cloned().collect(),
+            self.held
+                .iter()
+                .skip(skip)
+                .take(max)
+                .cloned()
+                .collect::<Vec<LogEntry>>(),
             dropped,
         )
     }
@@ -180,19 +189,29 @@ const fn sampling_name(stage: SamplingStage) -> &'static str {
 }
 
 /// Journals `report` for `state`'s agent, once one has been handed the window, and queues the
-/// entry for the window's subscribers. Their wakers are left to the caller, which runs them
-/// where a reader's code may run; `None` where no agent holds the window.
+/// entry for the window's subscribers. The entry is kept only once its event is queued, so the
+/// journal and the stream hold the same entries. Their wakers are left to the caller, which runs
+/// them where a reader's code may run; `None` where no agent holds the window.
 pub(super) fn journal(
     state: &PresentationState,
     report: &FrameFailureReport,
     detail: FrameFailureDetail,
 ) -> Option<ReaderWakes> {
-    let entry = {
-        let mut slot = state.dev_agent.borrow_mut();
-        slot.as_mut()?.log.note(report, detail)
-    };
+    let entry = state
+        .dev_agent
+        .borrow()
+        .as_ref()?
+        .log
+        .next_entry(report, detail);
     let window = super::agent::window_of(state.id());
-    Some(state.publish_agent_event(&Event::LogEntryAdded(LogEntryAdded::new(window, entry))))
+    let wakes = state.publish_agent_event(&Event::LogEntryAdded(LogEntryAdded::new(
+        window,
+        entry.clone(),
+    )));
+    if let Some(slot) = state.dev_agent.borrow_mut().as_mut() {
+        slot.log.keep(entry);
+    }
+    Some(wakes)
 }
 
 /// What `log.journal` answers for `state`.
@@ -295,8 +314,7 @@ mod tests {
         assert!(entry.internal_invariant);
     }
 
-    /// The entry is written before the application's handler runs: a handler that panics does
-    /// not keep it from the agent.
+    /// A handler that panics leaves the entry in the journal.
     #[test]
     fn a_handler_that_panics_does_not_keep_the_entry_from_the_agent() {
         let (ui_runtime, address) = runtime();
@@ -456,6 +474,19 @@ mod tests {
                 (LogEntryKind::PipelineError, None, None, false),
             ),
             (
+                FrameFailureKind::CallbackPanic {
+                    message: PanicText::Verbatim("the press failed".into()),
+                    internal_invariant: false,
+                },
+                FrameFailureDetail::Verbatim,
+                (
+                    LogEntryKind::CallbackPanic,
+                    None,
+                    Some("the press failed"),
+                    false,
+                ),
+            ),
+            (
                 FrameFailureKind::DeviceLost {
                     recovery: DeviceRecovery::Pending,
                 },
@@ -464,7 +495,10 @@ mod tests {
             ),
         ];
         for (seq, (kind, detail, (entry_kind, site, message, invariant))) in (1_u64..).zip(cases) {
-            let dropped = !matches!(kind, FrameFailureKind::SamplingPanic { .. });
+            let dropped = !matches!(
+                kind,
+                FrameFailureKind::SamplingPanic { .. } | FrameFailureKind::CallbackPanic { .. }
+            );
             let disposition = if dropped {
                 FailureDisposition::FrameDropped
             } else {
@@ -530,5 +564,68 @@ mod tests {
             panic!("the entry was queued for the reader");
         };
         assert_eq!(added.entry, journal.entries[0]);
+    }
+
+    /// A journal that fails is contained: the report still reaches its handler, and the next
+    /// entry takes the number the failed one would have, so the journal has no gap.
+    #[test]
+    fn a_journal_that_fails_lets_the_report_reach_its_handler() {
+        let (ui_runtime, address) = runtime();
+        let handled = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = std::sync::Arc::clone(&handled);
+        ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |_| {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })));
+        let _window = ui_runtime
+            .dev_agent_window(address.presentation_id)
+            .expect("the window is open");
+        let state = ui_runtime
+            .presentations
+            .get(address.presentation_id)
+            .expect("the runtime's window is open");
+
+        {
+            // The slot is borrowed, so the journal's read of it panics.
+            let _held = state.dev_agent.borrow_mut();
+            ui_runtime.report_contained_panic(address, &"while the slot is borrowed");
+        }
+        assert_eq!(handled.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(read(&ui_runtime, None, None), LogJournal::default());
+
+        ui_runtime.report_contained_panic(address, &"the next one");
+        let journal = read(&ui_runtime, None, None);
+        assert_eq!(
+            journal
+                .entries
+                .iter()
+                .map(|entry| (entry.seq, entry.message.as_deref()))
+                .collect::<Vec<_>>(),
+            [(1, Some("the next one"))]
+        );
+    }
+
+    /// Each frame segment and sampling stage has its wire name.
+    #[test]
+    fn each_segment_and_stage_has_its_wire_name() {
+        let segments = [
+            (SegmentPhase::Build, "build"),
+            (SegmentPhase::Finalize, "finalize"),
+            (SegmentPhase::Pipeline, "pipeline"),
+            (SegmentPhase::Tail, "tail"),
+            (SegmentPhase::Scene, "scene"),
+        ];
+        for (phase, name) in segments {
+            assert_eq!(super::segment_name(phase), name);
+        }
+        let stages = [
+            (SamplingStage::Preparation, "preparation"),
+            (SamplingStage::Animation, "animation"),
+            (SamplingStage::GestureDeadline, "gesture_deadline"),
+            (SamplingStage::DeadlineDiscovery, "deadline_discovery"),
+            (SamplingStage::HapticDelivery, "haptic_delivery"),
+        ];
+        for (stage, name) in stages {
+            assert_eq!(super::sampling_name(stage), name);
+        }
     }
 }
