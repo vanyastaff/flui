@@ -46,8 +46,7 @@ use super::text_input::{ChangeCause, ContentType, TextInputClient, TextInputWire
 use crate::executor::NativeExecutor;
 use crate::host::Text;
 use crate::owner::linux::x11::{
-    Doorbell, ForwardedKey, KeyTypist, LoopText, WindowRef, WindowScale, X11Connection, X11Key,
-    X11WindowText,
+    Doorbell, KeyTypist, LoopText, WindowRef, WindowScale, X11Connection, X11Key, X11WindowText,
 };
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::slot::OwnerCell;

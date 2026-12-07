@@ -1123,10 +1123,10 @@ mod keyboard {
         /// The key event of a key an input method made and forwards: `keysym`
         /// is what it means, already shifted, and `modifiers` what the input
         /// method says is held. Its physical key is XKB key code `keycode`
-        /// when the input method names one, else the first key code that
-        /// makes `keysym` in the keyboard's state now, as GTK's input modules
-        /// look one up. It is not held and feeds no compose: the input method
-        /// made it after its own composing.
+        /// when the input method names one, else the first key that makes
+        /// `keysym` at a level of the layout in effect. It is not held and
+        /// feeds no compose: the input method made it after its own
+        /// composing.
         #[cfg(x11_host)]
         pub(crate) fn forwarded(
             &self,
@@ -1136,11 +1136,7 @@ mod keyboard {
             state: KeyState,
             time: EventTime,
         ) -> KeyEvent {
-            let keycode = keycode.or_else(|| {
-                self.keycodes
-                    .clone()
-                    .find(|keycode| self.keysym(*keycode) == keysym)
-            });
+            let keycode = keycode.or_else(|| self.key_making(keysym));
             let key = key_of(keysym, &self.keysym_text(keysym));
             let code = keycode.map_or(Code::Unidentified, |keycode| {
                 code_of(keycode.saturating_sub(EVDEV_OFFSET))
@@ -1148,6 +1144,43 @@ mod keyboard {
             KeyEvent::new(state, key, code, time)
                 .with_location(location_for_code(code))
                 .with_modifiers(modifiers)
+        }
+
+        /// The first XKB key code whose key makes `keysym` at any level of
+        /// the layout in effect: `A` is the key of `a` with Shift, as
+        /// `gdk_keymap_get_entries_for_keyval` finds it. The keymap bounds
+        /// the search: at most 248 key codes, each with a few levels.
+        #[cfg(x11_host)]
+        fn key_making(&self, keysym: u32) -> Option<u32> {
+            let layout = self.layout();
+            let keymap = self.keymap.as_ptr();
+            self.keycodes.clone().find(|keycode| {
+                // SAFETY: the live keymap; any key code and layout may be
+                // asked, and an undefined one has no levels.
+                let levels =
+                    unsafe { (self.api.xkb_keymap_num_levels_for_key)(keymap, *keycode, layout) };
+                (0..levels).any(|level| {
+                    let mut syms = std::ptr::null();
+                    // SAFETY: the live keymap; `syms` is set to an array of
+                    // the returned length that the keymap owns and keeps
+                    // while it lives, read before this call returns.
+                    let count = unsafe {
+                        (self.api.xkb_keymap_key_get_syms_by_level)(
+                            keymap,
+                            *keycode,
+                            layout,
+                            level,
+                            &raw mut syms,
+                        )
+                    };
+                    let Ok(count) = usize::try_from(count) else {
+                        return false;
+                    };
+                    !syms.is_null()
+                        // SAFETY: as above, `count` keysyms at `syms`.
+                        && unsafe { std::slice::from_raw_parts(syms, count) }.contains(&keysym)
+                })
+            })
         }
 
         /// The second half of [`Self::key`], as the key is typed: a first
@@ -1247,6 +1280,48 @@ xkb_symbols \"flui\" {
                 Key::character("e"),
                 "composed once"
             );
+        }
+
+        /// A key an input method forwards means its own keysym with the
+        /// modifiers it states, on the key code it names or, naming none, the
+        /// first key that makes the keysym now.
+        #[cfg(x11_host)]
+        #[test]
+        fn a_forwarded_key_is_its_keysym_on_the_key_that_makes_it() {
+            use flui_platform::input::keyboard::{Code, Modifiers};
+
+            if xkbcommon_dl::xkbcommon_option().is_none() {
+                eprintln!("skipped: libxkbcommon is not installed");
+                return;
+            }
+            let source =
+                KeymapSource::compositor(COMPOSITOR_KEYMAP.to_vec()).expect("the keymap is text");
+            let keyboard = Keyboard::try_new(&source).expect("the keymap compiles");
+            let time = EventTime::from_nanos(1);
+            let press = KeyState::Down(KeyPress::First);
+            let e = u32::from('e');
+            let looked_up = keyboard.forwarded(e, None, Modifiers::SHIFT, press, time);
+            assert_eq!(looked_up.key, Key::character("e"));
+            assert_eq!(looked_up.code, Code::KeyE, "the key that makes `e`");
+            assert_eq!(looked_up.modifiers, Modifiers::SHIFT);
+            assert_eq!(looked_up.state, press);
+            let named = keyboard.forwarded(
+                e,
+                Some(40 + EVDEV_OFFSET),
+                Modifiers::NONE,
+                KeyState::Up,
+                time,
+            );
+            assert_eq!(
+                named.key,
+                Key::character("e"),
+                "the keysym, not the key's own"
+            );
+            assert_eq!(named.code, Code::Quote, "the key code it names");
+            assert_eq!(named.state, KeyState::Up);
+            let unmade = keyboard.forwarded(u32::from('q'), None, Modifiers::NONE, press, time);
+            assert_eq!(unmade.key, Key::character("q"));
+            assert_eq!(unmade.code, Code::Unidentified, "no key makes `q`");
         }
 
         /// A key held but never typed (an input method took it) feeds no
@@ -1403,6 +1478,33 @@ mod tests {
             ("nothing", 0, "", Key::Named(NamedKey::Unidentified)),
         ] {
             assert_eq!(key_of(keysym, text), expected, "{case}");
+        }
+    }
+
+    /// Each bit of a core modifier mask is the modifier the core protocol
+    /// numbers there; `Mod3`, which FLUI reads as none, and the bits above
+    /// the mask hold nothing.
+    #[test]
+    fn a_core_mask_holds_the_modifiers_its_bits_name() {
+        for (mask, expected) in [
+            (0x00, Modifiers::NONE),
+            (0x01, Modifiers::SHIFT),
+            (0x02, Modifiers::CAPS_LOCK),
+            (0x04, Modifiers::CONTROL),
+            (0x08, Modifiers::ALT),
+            (0x10, Modifiers::NUM_LOCK),
+            (0x20, Modifiers::NONE),
+            (0x40, Modifiers::META),
+            (0x80, Modifiers::ALT_GRAPH),
+            (0x100, Modifiers::NONE),
+            (
+                0x0d,
+                Modifiers::SHIFT
+                    .union(Modifiers::CONTROL)
+                    .union(Modifiers::ALT),
+            ),
+        ] {
+            assert_eq!(core_mask_modifiers(mask), expected, "mask {mask:#x}");
         }
     }
 
