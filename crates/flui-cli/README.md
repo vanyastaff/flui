@@ -294,6 +294,7 @@ runs. Tools:
 | `flui_act` | Perform an action a node advertises (`invoke`, `toggle`, `set_value`, …). |
 | `flui_wait` | Hold out until an element appears, goes or matches, the window settles or frames present (`timeout_ms`). |
 | `flui_motion` | Read, pause or step the animation clock. |
+| `log_journal` | Read a window's log, the failures it contained (`log.journal`): panics in a view's lifecycle hook or a callback, frames dropped by a panic or a layout or paint error, each with its `kind`, `message`, `site` and element `path`; `since` reads only what is new, `max_entries` bounds the answer. |
 | `flui_reload` | Rebuild the app and apply the build (`at_least`: `reassemble`, `restart`, `process_restart`); answers the outcome (`applied` with the tier, `unchanged` when the app already runs the build, or `failed` with the compiler's errors), `elapsed_ms`, and `reason`, what the reload built: `edited` with the first `file` saved, relative to the run, or `requested`. |
 
 `flui_reload` is answered by the `flui run --agent` that started the app, not

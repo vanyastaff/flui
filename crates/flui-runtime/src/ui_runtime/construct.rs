@@ -486,7 +486,17 @@ impl UiRuntime {
         kind: FrameFailureKind,
     ) {
         let report = self.frame_failure_report(presentation, kind);
+        // The queued report is delivered without the runtime, so its agent records it here.
+        self.journal_failure(presentation, &report);
         self.pending_sampling_reports.borrow_mut().push(report);
+    }
+
+    /// Records `report` in `presentation`'s agent log, when an agent was handed the
+    /// window, before any handler sees it.
+    fn journal_failure(&self, presentation: &PresentationState, report: &FrameFailureReport) {
+        if let Some(agent) = self.agent_side.get() {
+            agent.journal_failure(presentation, report, self.frame_failure_detail.get());
+        }
     }
 
     pub(crate) fn take_pending_sampling_reports(&self) -> PendingSamplingReports {
@@ -504,6 +514,14 @@ impl UiRuntime {
     }
 
     pub(super) fn deliver_failure_report(&self, report: FrameFailureReport) {
+        if report.address.ui_runtime_id == self.id
+            && let Some(presentation) = self
+                .presentations
+                .iter()
+                .find(|presentation| presentation.id() == report.address.presentation_id)
+        {
+            self.journal_failure(presentation, &report);
+        }
         Self::deliver_failure_report_to(
             &self.frame_failure_handler,
             self.frame_failure_detail.get(),

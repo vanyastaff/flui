@@ -30,6 +30,7 @@ use flui_view::dev_agent::{AgentEvents, AgentRecording};
 use super::agent_held::{Frameless, Pass};
 use super::agent_inspect::StagedLayerRead;
 use super::{DrainReport, UiRuntime};
+use crate::frame_failure::{FrameFailureDetail, FrameFailureReport};
 use crate::presentation::PresentationState;
 use crate::settledness::Unsettled;
 
@@ -122,6 +123,15 @@ pub(crate) trait AgentSide {
         presentation: &PresentationState,
         input: &PlatformInput,
         injected: bool,
+    );
+
+    /// The runtime reports a failure `presentation` contained: its agent's log journal
+    /// records it, with the text `detail` keeps.
+    fn journal_failure(
+        &self,
+        presentation: &PresentationState,
+        report: &FrameFailureReport,
+        detail: FrameFailureDetail,
     );
 
     /// `presentation` left the runtime: the recordings of it end.
@@ -273,6 +283,15 @@ impl AgentSide for AgentOwnerSide {
         injected: bool,
     ) {
         ui_runtime.journal_input(presentation, input, injected);
+    }
+
+    fn journal_failure(
+        &self,
+        presentation: &PresentationState,
+        report: &FrameFailureReport,
+        detail: FrameFailureDetail,
+    ) {
+        super::agent_log::journal(presentation, report, detail);
     }
 
     fn end_recordings_of(

@@ -116,6 +116,7 @@ mod agent_held;
 mod agent_input;
 mod agent_inspect;
 mod agent_journal;
+mod agent_log;
 mod agent_perf;
 mod agent_record;
 mod agent_scroll;

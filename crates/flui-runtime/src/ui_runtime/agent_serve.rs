@@ -35,9 +35,10 @@ use flui_protocol::{
     geometry::LogicalInsets, geometry::LogicalSize, input::InputParams, input::InputPath,
     input::Journal, input::JournalParams, input::Released, inspect::InspectParams,
     inspect::InspectReading, locator::LocateParams, locator::Locator, locator::Matches,
-    locator::Target, motion::MotionParams, motion::MotionState, session::Empty, session::Placement,
-    session::Platform, session::WindowParams, tree::ReadParams, tree::Tree, tree::WindowId,
-    wait::Condition, wait::FramesParams, wait::SettledParams, wait::WaitOutcome, wait::WaitParams,
+    locator::Target, log::LogJournal, log::LogParams, motion::MotionParams, motion::MotionState,
+    session::Empty, session::Placement, session::Platform, session::WindowParams, tree::ReadParams,
+    tree::Tree, tree::WindowId, wait::Condition, wait::FramesParams, wait::SettledParams,
+    wait::WaitOutcome, wait::WaitParams,
 };
 use flui_view::__runtime::{LeaseId, Reply, WindowCall};
 
@@ -49,6 +50,7 @@ use super::agent::{
 use super::agent_input;
 use super::agent_inspect::InspectTarget;
 use super::agent_journal;
+use super::agent_log;
 use super::commands::DrainReport;
 use crate::build_overlay::{BuildBanner, UnknownBuildState};
 use crate::presentation::PresentationState;
@@ -723,5 +725,11 @@ impl Serve for method::SemanticsAnnouncements {
 impl Serve for method::InputJournal {
     fn serve(ctx: &mut ServeContext<'_, Journal>, params: JournalParams) -> Answer<Journal> {
         Answer::Now(Ok(agent_journal::read(ctx.state, &params)))
+    }
+}
+
+impl Serve for method::LogJournal {
+    fn serve(ctx: &mut ServeContext<'_, LogJournal>, params: LogParams) -> Answer<LogJournal> {
+        Answer::Now(Ok(agent_log::read(ctx.state, &params)))
     }
 }

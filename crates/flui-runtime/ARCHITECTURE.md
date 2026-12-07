@@ -1304,6 +1304,16 @@ change, drag-and-drop, capabilities, an input method turning on or off) is route
 entry. An injection's answer carries `observed`, the span of the window's entries its ticks made,
 measured around each batch it sent. Pinned by `tests/contracts/agent_input.rs`.
 
+**Log journal.** Once the slot exists, every `FrameFailureReport` the runtime delivers for the
+presentation is also an entry of the slot's log (`agent_log.rs`), written by
+`deliver_failure_report` through `AgentSide::journal_failure` before the application's handler
+runs, so a handler that panics does not keep it from the agent; a sampling report, queued and
+delivered without the runtime, is journaled where it is queued. Each entry takes the next sequence
+number, from 1, carries the text the runtime's `FrameFailureDetail` keeps and nothing more, and
+is emitted as a `log.entry_added` event once the slot's borrow is released. The journal keeps the
+last 256 entries; `log.journal` reads them as `input.journal` reads its own. Pinned by
+`tests/contracts/agent_log.rs`.
+
 **Recordings.** `AgentWindow::record` sends `UiCommand::AgentRecord`; the drain starts the
 recording as a tap of the runtime's (`agent_record.rs`), beside the application's own, so it
 covers every presentation of the runtime, and answers with the header `recording_start` gives,

@@ -192,6 +192,7 @@ addressed_by_window_field!(
     crate::audit::AuditParams,
     crate::build::BuildReportParams,
     crate::capture::CaptureParams,
+    crate::log::LogParams,
     crate::input::JournalParams,
     crate::inspect::InspectParams,
     crate::motion::MotionParams,
@@ -536,6 +537,9 @@ macro_rules! __method_table {
             /// The widget (element) tree.
             InspectWidgets = "inspect.widgets", Agent(window), ReadOnly, Inspect,
                 $crate::inspect::InspectParams => $crate::inspect::InspectReading;
+            /// The entries of the window's log since a sequence number: the failures it contained.
+            LogJournal = "log.journal", Agent(window), ReadOnly, Record,
+                $crate::log::LogParams => $crate::log::LogJournal;
             /// Change, step or read the animation clock (ADR-0176).
             MotionSet = "motion.set", Agent(window), Acts, Session,
                 $crate::motion::MotionParams => $crate::motion::MotionState;
