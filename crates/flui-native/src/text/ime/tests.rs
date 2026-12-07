@@ -83,6 +83,21 @@ fn an_edit_in_a_run_lands_at_the_caret() {
         at(2, 4, 2),
         "a surrogate pair is never moved"
     );
+    assert_eq!(
+        edit("aa", "aaa", 0),
+        at(0, 0, 1),
+        "a caret before the run stops at the text's start"
+    );
+    assert_eq!(
+        edit("xaa", "xab", 2),
+        at(2, 3, 3),
+        "a replacement whose new unit differs stays"
+    );
+    assert_eq!(
+        edit("xab", "xaa", 2),
+        at(2, 3, 3),
+        "a replacement whose old unit differs stays"
+    );
 }
 
 fn a_protected_field_is_mirrored_as_bullets() {

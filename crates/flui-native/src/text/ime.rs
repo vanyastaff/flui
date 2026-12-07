@@ -106,12 +106,13 @@ pub(crate) fn diff(old: &[u16], new: &[u16], caret: Option<usize>) -> Option<Tex
     if let Some(caret) = caret {
         // Each step moves the unit before the edit to after it, which keeps
         // both texts when that unit equals the edit's last unit on each side
-        // that has one. A surrogate is never moved, so no pair is split.
+        // (on a side the edit leaves empty, the unit before it is that unit).
+        // A surrogate is never moved, so no pair is split.
         while start > 0
             && new_end > caret
             && !is_surrogate(old[start - 1])
-            && (old_end == start || old[start - 1] == old[old_end - 1])
-            && (new_end == start || new[start - 1] == new[new_end - 1])
+            && old[start - 1] == old[old_end - 1]
+            && new[start - 1] == new[new_end - 1]
         {
             start -= 1;
             old_end -= 1;

@@ -405,3 +405,21 @@ fn a_textarea_change_inside_the_preedit_keeps_the_composition() {
         );
     }
 }
+
+/// A deletion inside a run of equal units replaces the unit before the
+/// element's caret, not the run's last one: in "aaa" a backspace after the
+/// first `a` leaves the caret at 1 and replaces `1..2`.
+#[test]
+fn a_deletion_in_a_run_replaces_the_unit_at_the_caret() {
+    let mut mirror = FieldValue::of(&units("aaa"), false);
+    let change = field_change(&mut mirror, &units("aa"), Some(1)).expect("the value changed");
+    assert_eq!(change.replaced, range(1, 2));
+    assert_eq!(change.units, 0);
+    let mut mirror = FieldValue::of(&units("aaa"), false);
+    let change = field_change(&mut mirror, &units("aa"), None).expect("the value changed");
+    assert_eq!(
+        change.replaced,
+        range(2, 3),
+        "without a caret the edit ends the run"
+    );
+}
