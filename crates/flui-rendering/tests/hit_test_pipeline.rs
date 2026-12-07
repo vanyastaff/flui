@@ -57,6 +57,59 @@ pub(crate) fn padding_child_hits_leaf_first_at_laid_out_offset() {
 }
 
 // ============================================================================
+// 1b. A walk from a subtree's root, in that root's local coordinates
+// ============================================================================
+
+pub(crate) fn a_subtree_walk_hits_in_its_roots_local_coordinates() {
+    use flui_interaction::{events::PointerKind, pointer::HitTestResult};
+
+    let mut owner = PipelineOwner::new(flui_rendering::TextContextHandle::standalone());
+    let padding_id = owner.insert(Box::new(RenderPadding::all(30.0)) as BoxedRenderObject);
+    let child_id = owner
+        .insert_child_render_object(padding_id, Box::new(RenderColoredBox::red(40.0, 40.0)))
+        .expect("child insert");
+    let mut owner = laid_out(owner, padding_id);
+    let from = |owner: &PipelineOwner, root, x, y| {
+        let mut result = HitTestResult::new();
+        let hit = owner.hit_test_from(root, Offset::new(x, y), PointerKind::Mouse, &mut result);
+        let path: Vec<_> = result.path().iter().map(|entry| entry.target).collect();
+        assert_eq!(
+            hit,
+            !path.is_empty(),
+            "the answer names whether the path holds a hit"
+        );
+        path
+    };
+
+    // (10,10) is inside the child at its own origin, and in the padding's
+    // border seen from the tree's root.
+    assert_eq!(from(&owner, child_id, 10.0, 10.0), vec![child_id]);
+    assert_eq!(
+        hits(&owner, 10.0, 10.0),
+        Vec::<flui_foundation::RenderId>::new()
+    );
+    // (50,50) is past the child's 40x40 in its own coordinates, though the
+    // tree's root has the child there.
+    assert_eq!(
+        from(&owner, child_id, 50.0, 50.0),
+        Vec::<flui_foundation::RenderId>::new()
+    );
+    assert_eq!(hits(&owner, 50.0, 50.0), vec![child_id, padding_id]);
+    // The walk from the tree's root is `hit_test`.
+    assert_eq!(
+        from(&owner, padding_id, 50.0, 50.0),
+        hits(&owner, 50.0, 50.0)
+    );
+
+    // A root no longer in the tree hits nothing.
+    owner.remove_render_object(child_id);
+    assert_eq!(
+        from(&owner, child_id, 10.0, 10.0),
+        Vec::<flui_foundation::RenderId>::new()
+    );
+}
+
+// ============================================================================
 // 2. Variadic children hit at RenderState offsets (no parent-side Vec)
 // ============================================================================
 

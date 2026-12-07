@@ -56,6 +56,30 @@ impl PipelineOwner {
         let Some(root_id) = self.root_id else {
             return false;
         };
+        self.hit_test_from(root_id, position, kind, result)
+    }
+
+    /// [`hit_test`](Self::hit_test) of the subtree under `root`, at `position`
+    /// in `root`'s own local coordinates: the walk an embedded surface showing
+    /// that subtree asks for (ADR-0207 §5). `root`'s own hit-test transform
+    /// applies as at the tree's root; its offset in its parent does not.
+    ///
+    /// Expanded hit areas resolve within the subtree, and a render object's
+    /// panic is contained and resumed as [`hit_test`](Self::hit_test) states.
+    /// A `root` that is not in the tree (removed, or a stale generation) hits
+    /// nothing.
+    ///
+    /// # Panics
+    ///
+    /// As [`hit_test`](Self::hit_test): the first render-object panic, after
+    /// `result` holds every other hit.
+    pub fn hit_test_from(
+        &self,
+        root_id: RenderId,
+        position: Offset,
+        kind: flui_interaction::events::PointerKind,
+        result: &mut flui_interaction::pointer::HitTestResult,
+    ) -> bool {
         let base = result.len();
         let mut walk = HitWalk::visual(kind);
         let mut hit = self.hit_test_subtree(root_id, position, result, &mut walk);

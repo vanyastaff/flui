@@ -248,6 +248,10 @@ fn hit_test_matrix() {
             crate::hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset,
         ),
         (
+            "hit_test_pipeline::a_subtree_walk_hits_in_its_roots_local_coordinates",
+            crate::hit_test_pipeline::a_subtree_walk_hits_in_its_roots_local_coordinates,
+        ),
+        (
             "hit_test_pipeline::transform_child_hits_through_inverse_matrix",
             crate::hit_test_pipeline::transform_child_hits_through_inverse_matrix,
         ),
