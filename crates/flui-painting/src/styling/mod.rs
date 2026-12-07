@@ -35,7 +35,7 @@ pub(crate) use gradient::valid_bounds;
 pub use gradient::{
     Gradient, GradientRotation, GradientTransform, LinearGradient, RadialGradient, SweepGradient,
 };
-pub use hsl_hsv::{HSLColor, HSVColor};
+pub use hsl_hsv::{HslColor, HsvColor};
 pub use physical_model::{Elevation, MaterialType, PhysicalShape};
 pub use shadow::{BoxShadow, Shadow, ShadowQuality};
 pub use table_border::TableBorder;

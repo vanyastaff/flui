@@ -1,0 +1,12 @@
+### Changed
+- `flui_engine::executor::SlotConfig::with_visibility`, `with_surface_color`, `with_display_color` and `with_frame_latency` are renamed to `visibility`, `surface_color`, `display_color` and `frame_latency`; `flui_engine::HeadlessRenderer::new` is renamed to `try_new`.
+- `flui_painting::TextPainter::get_offset_for_caret`, `get_position_for_offset`, `get_line_metrics`, `get_boxes_for_selection` and `get_word_boundary` are renamed to `offset_for_caret`, `position_for_offset`, `line_metrics`, `boxes_for_selection` and `word_boundary`.
+- `flui_painting::GlyphInfo` is renamed to `GlyphMetrics`, `HSLColor` and `HSVColor` to `HslColor` and `HsvColor`, `BlendMode::SrcATop` and `DstATop` to `SrcAtop` and `DstAtop`, and `RoundedPolygon::with_roundings` to `try_with_roundings`.
+- `flui_painting::typography::InvalidFontWeight` and `InvalidOpenTypeTag`, `flui_painting::scene3d::SurfaceDepthExceeded` and `flui_painting::TextPreparationPending` are renamed to `FontWeightError`, `OpenTypeTagError`, `SurfaceDepthError` and `TextPreparationPendingError`.
+- `flui_layer::Scene::of_version` and `SceneSnapshot::of_version` are renamed to `from_version`; `flui_layer::NonFinite` and `TextureIdsExhausted` to `NonFiniteError` and `TextureIdsExhaustedError`.
+- `flui_layer::ClipRectLayer::clips`, `ClipRRectLayer::clips`, `ClipSuperellipseLayer::clips`, `ClipPathLayer::clips` and `flui_painting::Clip::clips` are renamed to `is_clipping`.
+- `flui_rendering::protocol::LayoutChildCallback` and `SliverLayoutChildCallback` are removed in favour of `BoxChildLayoutCallback` and `SliverChildLayoutCallback`.
+- `flui_rendering::PipelineOwner::debug_doing_layout`, `debug_doing_paint`, `debug_doing_semantics` and `debug_doing_any_phase` are renamed to `is_laying_out`, `is_painting`, `is_assembling_semantics` and `is_in_any_phase`.
+- `flui_rendering::virtualization::SpliceOutOfRange`, `storage::ErasedConstraintsMismatch` and `ErasedGeometryMismatch` are renamed to `SpliceOutOfRangeError`, `ErasedConstraintsMismatchError` and `ErasedGeometryMismatchError`.
+- `flui_objects::RenderMetaData` is renamed to `RenderMetadata`, `flui_widgets::MetaData` to `Metadata`, `RenderPhysicalModelBase` to `RenderPhysicalClip` and `RenderSliverFloatingHeaderBase` to `RenderSliverFloatingExtentHeader`.
+- `flui_objects::InvalidSliverCrossAxisExtent` and `InvalidSliverPaddingFraction` are renamed to `SliverCrossAxisExtentError` and `SliverPaddingFractionError`.

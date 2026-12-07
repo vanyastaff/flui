@@ -266,13 +266,13 @@ impl GpuReplay {
     /// - **other tile-safe** (`is_tile_safe_for_ssaa(op.blend)` = true): composite via
     ///   `flush_texture_batch_premultiplied` with `blend_state_for(op.blend)`.
     ///   Transparent SSAA padding is a no-op for these modes (dst preserved).
-    ///   Handles Dst, DstOver, DstOut, SrcATop and Xor alongside SrcOver.
+    ///   Handles Dst, DstOver, DstOut, SrcAtop and Xor alongside SrcOver.
     ///
     /// - **advanced** (`op.blend.is_advanced()` = true): composite via
     ///   `flush_advanced_layer` with the 1× tile as foreground.  Requires a
     ///   sampleable `surface_texture`; falls back to tile-safe SrcOver if absent.
     ///
-    /// Coverage-destructive modes (Clear, Src, SrcIn, DstIn, SrcOut, DstATop,
+    /// Coverage-destructive modes (Clear, Src, SrcIn, DstIn, SrcOut, DstAtop,
     /// Modulate) never reach `render_ssaa_path` — they are kept on the tessellated
     /// (aliased) path in the record-side batchers.
     ///

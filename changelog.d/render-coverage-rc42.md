@@ -11,7 +11,7 @@
   the scroll offset the anchor was observed at, so a sliver applies it before its next layout
   queries, never summed with the corrections that layout measures. An endless list stays
   endless: what an insert pushes past `usize::MAX` falls off the far end. An `at` past the end
-  is refused with `SpliceOutOfRange` and changes nothing.
+  is refused with `SpliceOutOfRangeError` and changes nothing.
 - **`flui-rendering`**: `Virtualizer::extent_of(index)` returns the `ItemExtent` an item holds,
   exactly as `set_measured` stored it, where the difference of two offsets carries their sums'
   rounding.

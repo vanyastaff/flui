@@ -207,7 +207,7 @@ pub use interaction::{
     FocusTraversalGroup, FocusTraversalGroupState, GestureAlternatives, GestureAlternativesError,
     GestureAlternativesState, GestureCommand, GestureDetector, GestureDetectorState,
     GestureRecognizerFactory, HitSlop, Intent, Listener, MenuCause, MenuItem, MenuPresenter,
-    MenuRequest, MenuSpec, MetaData, MouseRegion, NextFocusAction, NextFocusIntent, Offstage,
+    MenuRequest, MenuSpec, Metadata, MouseRegion, NextFocusAction, NextFocusIntent, Offstage,
     PanClaimRegion, PasteTextIntent, PreviousFocusAction, PreviousFocusIntent, RawButton,
     RawGestureDetector, RawGestureDetectorState, RecognizerContext, SelectAllTextIntent,
     ShortcutCallback, Shortcuts, ShortcutsState, ShowContextMenuIntent, SingleActivator,

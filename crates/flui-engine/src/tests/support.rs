@@ -296,7 +296,7 @@ fn demanded_by(value: Option<&std::ffi::OsStr>) -> bool {
 
 /// What an unavailable GPU means, given whether this run demands one.
 ///
-/// "Unavailable", not "no adapter": `HeadlessRenderer::new`'s own `# Errors`
+/// "Unavailable", not "no adapter": `HeadlessRenderer::try_new`'s own `# Errors`
 /// says it fails "when no GPU adapter **or device** is available", so device
 /// creation failing on a host that has an adapter reaches here too. The
 /// carried `reason` is the underlying error, and naming only the adapter would
@@ -337,7 +337,7 @@ pub(crate) fn resolve_unavailable_gpu(reason: &str, require: bool) {
 /// pipelines can crash the process (the reason `GpuContext::request` joins a
 /// warm-up first).
 pub(crate) fn renderer_or_skip() -> Option<crate::headless::HeadlessRenderer> {
-    match pollster::block_on(crate::headless::HeadlessRenderer::new()) {
+    match pollster::block_on(crate::headless::HeadlessRenderer::try_new()) {
         Ok(renderer) => {
             #[cfg(not(target_arch = "wasm32"))]
             renderer.context().finish_warmup();

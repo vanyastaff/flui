@@ -14,13 +14,13 @@ use super::pass_through;
 /// A cross-axis limit must be finite and nonnegative.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("sliver cross-axis extent must be finite and nonnegative")]
-pub struct InvalidSliverCrossAxisExtent;
+pub struct SliverCrossAxisExtentError;
 
-fn validate_extent(extent: f64) -> Result<f64, InvalidSliverCrossAxisExtent> {
+fn validate_extent(extent: f64) -> Result<f64, SliverCrossAxisExtentError> {
     if extent.is_finite() && extent >= 0.0 {
         Ok(extent.max(0.0))
     } else {
-        Err(InvalidSliverCrossAxisExtent)
+        Err(SliverCrossAxisExtentError)
     }
 }
 
@@ -45,7 +45,7 @@ impl RenderSliverConstrainedCrossAxis {
     ///
     /// # Errors
     /// Refuses negative or nonfinite limits before changing layout state.
-    pub fn try_new(max_extent: f64) -> Result<Self, InvalidSliverCrossAxisExtent> {
+    pub fn try_new(max_extent: f64) -> Result<Self, SliverCrossAxisExtentError> {
         Ok(Self {
             max_extent: validate_extent(max_extent)?,
         })
@@ -58,7 +58,7 @@ impl RenderSliverConstrainedCrossAxis {
     pub fn set_max_extent(
         &mut self,
         max_extent: f64,
-    ) -> Result<RenderUpdateImpact, InvalidSliverCrossAxisExtent> {
+    ) -> Result<RenderUpdateImpact, SliverCrossAxisExtentError> {
         let max_extent = validate_extent(max_extent)?;
         if self.max_extent == max_extent {
             return Ok(RenderUpdateImpact::NONE);

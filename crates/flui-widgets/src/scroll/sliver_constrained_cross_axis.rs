@@ -1,6 +1,6 @@
 //! Cross-axis sliver limits through the normal sliver protocol.
 
-use flui_objects::{InvalidSliverCrossAxisExtent, RenderSliverConstrainedCrossAxis};
+use flui_objects::{RenderSliverConstrainedCrossAxis, SliverCrossAxisExtentError};
 use flui_rendering::protocol::SliverProtocol;
 use flui_view::{BoxedView, IntoView, ViewExt};
 
@@ -19,7 +19,7 @@ impl SliverConstrainedCrossAxis {
     pub fn try_new(
         max_extent: f64,
         child: impl IntoView,
-    ) -> Result<Self, InvalidSliverCrossAxisExtent> {
+    ) -> Result<Self, SliverCrossAxisExtentError> {
         Ok(Self {
             configuration: RenderSliverConstrainedCrossAxis::try_new(max_extent)?,
             child: child.into_view().boxed(),

@@ -297,7 +297,7 @@ impl RenderEditable {
         // Defense in depth, mirroring the caret re-clamp just above: a
         // composing range or selection that outlived a text replacement
         // degrades to an in-bounds (if wrong) slice instead of a
-        // `get_boxes_for_selection` out-of-range read.
+        // `boxes_for_selection` out-of-range read.
         self.composing_range = self
             .composing_range
             .take()
@@ -518,14 +518,14 @@ impl RenderEditable {
         if range.is_empty() {
             let caret = self
                 .painter
-                .get_offset_for_caret(TextPosition::new(range.start, TextAffinity::Downstream));
+                .offset_for_caret(TextPosition::new(range.start, TextAffinity::Downstream));
             return Some(Rect::from_origin_size(
                 Point::new(caret.dx - self.scroll_x, caret.dy),
                 Size::new(self.caret_width, self.resolved_caret_height()),
             ));
         }
         self.painter
-            .get_boxes_for_selection(range.start, range.end)
+            .boxes_for_selection(range.start, range.end)
             .into_iter()
             .map(|text_box| {
                 text_box
@@ -600,7 +600,7 @@ impl RenderEditable {
             offset: self.safe_caret_offset(position.offset),
             ..position
         };
-        let caret = self.painter.get_offset_for_caret(position);
+        let caret = self.painter.offset_for_caret(position);
         let (x, y) = (caret.dx - self.scroll_x, caret.dy);
         (x.is_finite() && y.is_finite()).then(|| {
             Rect::from_origin_size(
@@ -633,7 +633,7 @@ impl RenderEditable {
             return None;
         }
         let content_point = Offset::new(point.dx + self.scroll_x, point.dy);
-        Some(self.safe_caret_offset(self.painter.get_position_for_offset(content_point).offset))
+        Some(self.safe_caret_offset(self.painter.position_for_offset(content_point).offset))
     }
 
     /// The word surrounding the byte offset a point falls on, as a byte range.
@@ -645,7 +645,7 @@ impl RenderEditable {
         let offset = self.byte_offset_for_local_offset(point)?;
         let word = self
             .painter
-            .get_word_boundary(TextPosition::new(offset, TextAffinity::Downstream));
+            .word_boundary(TextPosition::new(offset, TextAffinity::Downstream));
         Some(self.clamp_text_range(word.start..word.end))
     }
 
@@ -808,7 +808,7 @@ impl RenderBox for RenderEditable {
         let size = self.size_for_text(&constraints, self.painter.size());
         let caret_position =
             TextPosition::downstream(self.safe_caret_offset(self.caret_byte_offset));
-        self.caret_offset = self.painter.get_offset_for_caret(caret_position);
+        self.caret_offset = self.painter.offset_for_caret(caret_position);
         let content_width = self
             .painter
             .width()
@@ -979,7 +979,7 @@ impl RenderEditable {
     /// Intersecting every highlight box with the text's size is only needed
     /// when a box query can return boxes larger than the glyphs (up to the
     /// strut). FLUI's
-    /// [`TextPainter::get_boxes_for_selection`] takes no box-style parameter: every
+    /// [`TextPainter::boxes_for_selection`] takes no box-style parameter: every
     /// box comes from the same layout that produced [`TextPainter::size`], as
     /// tall as its line, so none reaches above or below the text. A selected
     /// trailing space does reach past the measured width, which leaves
@@ -1015,7 +1015,7 @@ impl RenderEditable {
 
         let mut drawn: Vec<Rect> = Vec::new();
         let paint = Paint::fill(self.selection_color);
-        for text_box in self.painter.get_boxes_for_selection(range.start, range.end) {
+        for text_box in self.painter.boxes_for_selection(range.start, range.end) {
             if text_box.rect.is_empty() || drawn.contains(&text_box.rect) {
                 continue;
             }
