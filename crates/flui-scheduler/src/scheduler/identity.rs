@@ -30,7 +30,7 @@ impl UpdateScheduler {
 
     /// A stable, opaque identity for tracing/diagnostics only.
     ///
-    /// Never used for equality — [`ptr_eq`](Self::ptr_eq)
+    /// Never used for equality: [`ptr_eq`](Self::ptr_eq)
     /// owns that comparison. This exists so a scheduler-mismatch trace (e.g.
     /// driving an [`OwnerFrame`](crate::OwnerFrame) with the wrong
     /// `UpdateScheduler`) can name both sides without printing the whole

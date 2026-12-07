@@ -214,7 +214,7 @@ pub trait Marker: 'static + Debug {}
 /// use flui_foundation::{ElementId, ViewId};
 ///
 /// let view = ViewId::new(1);
-/// // ElementId is a distinct generational type — no `get`.
+/// // ElementId is a distinct generational type, with no `get`.
 /// let element = ElementId::new(1); // 1-based: index() == 0
 ///
 /// // Different types; the compiler prevents mixing them.
@@ -391,7 +391,7 @@ impl<T: Marker> core::ops::Add<Index> for Id<T> {
 }
 
 // `From<Index> for Id<T>` is always available (it used to be gated
-// behind `#[cfg(test)]`). The conversion is safe — `Id::new` wraps a
+// behind `#[cfg(test)]`). The conversion is safe and `Id::new` wraps a
 // 1-based usize and the niche-optimised `NonZeroUsize` guarantees zero
 // is rejected at the `From<RawId> for Index` step upstream. Production
 // callers gain `Id::from(some_index)` for ergonomics; the

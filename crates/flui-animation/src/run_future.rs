@@ -305,7 +305,7 @@ impl std::fmt::Debug for AnimationRunFuture {
 /// step, then hand back a [`RunDelivery`] that runs the user-code side
 /// (continuations, then wakers) once the caller is ready for it, typically
 /// after releasing its own state borrow. Dropped without either call, the
-/// completer publishes `Err(RunCancelled)` and delivers it itself — a run
+/// completer publishes `Err(RunCancelled)` and delivers it itself, a run
 /// nobody explicitly ended still settles rather than hanging its awaiters
 /// forever.
 #[must_use = "a pending RunCompleter cancels its future if dropped unresolved"]

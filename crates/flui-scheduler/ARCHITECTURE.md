@@ -383,7 +383,7 @@ holds the pipeline cell checked out, and reaches
 scheduler's fixed owner thread (mid-frame arm) and, via
 `request_frame_impl`, clones-and-drops `on_frame_scheduled` outside its
 lock. Deadlock would require a reverse path — a scheduler lock held across
-a call back into the pipeline — and none exists: `drive_frame` runs the
+a call back into the pipeline, and none exists: `drive_frame` runs the
 pipeline with no scheduler lock held. A mid-frame pipeline mark
 therefore finds the owner thread, records a late visual update, returns
 `false`, and pokes nothing.
