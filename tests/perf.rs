@@ -47,7 +47,7 @@ use flui::widgets::SizedBox;
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::heap::CountingAllocator;
 use flui_testing::heap::sites::SiteProfiler;
-use flui_testing::perf::{Baselines, Cost, MEASURED_STEPS};
+use flui_testing::perf::{Baselines, Cost, MEASURED_STEPS, Measured};
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::{Headless, TestWindow, Tester, Unobserved, WindowSpec};
 use flui_testing::storage::MemoryStorage;
@@ -137,18 +137,27 @@ fn measured(
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
 ) -> Cost {
+    measured_window(t, scenario, steps).cost()
+}
+
+/// [`measured`], returning the window's report beside its cost.
+fn measured_window(
+    t: &mut UnobservedTester,
+    scenario: &str,
+    steps: impl FnOnce(&mut UnobservedTester),
+) -> Measured {
     let profiler = SiteProfiler::start(format!(
         "{}/target/dhat/{scenario}.json",
         env!("CARGO_MANIFEST_DIR")
     ));
-    let cost = t.measure(steps).cost();
+    let measured = t.measure(steps);
     if let Some(profiler) = profiler {
         match profiler.finish(MEASURED_STEPS) {
             Ok(sites) => println!("{scenario}: where the measured steps allocated\n{sites}"),
             Err(error) => eprintln!("{scenario}: {error}"),
         }
     }
-    cost
+    measured
 }
 
 /// The tester every scenario drives: no agent, so its counts are the application's.

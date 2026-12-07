@@ -1,13 +1,16 @@
 //! The dashboard's flat interactions: steps whose work should not grow with the
-//! orders the table holds (design.md of the dashboard-scaling spec, table of
-//! interactions). Each runs on a fresh mount at 300, 1 000 and 3 000 orders in
-//! the 1280×800 window, with the mouse resting over the table's middle visible
-//! row unless the step moves it, and holds the window's work counters, heap
+//! orders the table holds. Each runs on a fresh mount at 300, 1 000 and 3 000
+//! orders in the 1280×800 window and holds the window's work counters, heap
 //! counts and, in `perf-gates`, instructions to one file per size.
 //!
-//! Each scenario asserts what the step did and the invariant its row of the
-//! table states. That the work is the same on every size is what
-//! `Baselines::hold_scaling` will hold over the 300 and 3 000 files.
+//! Before the window the mouse rests over the middle of the table's visible
+//! rows, where a user's mouse lies, so every frame re-checks the hover of a
+//! pointer over the table. Two steps place it elsewhere: `hover_nav` moves it
+//! from the sidebar's brand, and `key_type` runs on the Messages section, which
+//! has no table, with the mouse over its feed.
+//!
+//! Each scenario asserts what the step did and that it left the table's rows
+//! alone.
 
 use std::time::Duration;
 
@@ -20,7 +23,7 @@ use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
 use super::dashboard::page::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use super::dashboard::settled;
-use super::{UnobservedTester, baselines, paragraphs};
+use super::{UnobservedTester, aim, baselines, measured_window, paragraphs};
 
 /// The window's own rect, in logical pixels.
 fn window_rect() -> Rect {
@@ -60,17 +63,6 @@ fn order_top(t: &mut UnobservedTester, number: u32) -> f64 {
         )
 }
 
-/// The centre of the paragraph that reads `text`; the first in tree order.
-fn aim(t: &mut UnobservedTester, text: &str) -> LogicalPoint {
-    paragraphs(t)
-        .into_iter()
-        .find(|(_, shown)| shown == text)
-        .map_or_else(
-            || panic!("a paragraph reads {text:?}"),
-            |(rect, _)| centre(rect),
-        )
-}
-
 /// Move the mouse to `at` and run until the application settles.
 fn move_mouse(t: &mut UnobservedTester, at: LogicalPoint) {
     t.perform(&Gesture::new().pointer(Pointer::mouse(at)).build());
@@ -103,7 +95,7 @@ fn hold(
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
 ) -> (FrameReport, flui_testing::perf::Held) {
-    let measured = t.measure(steps);
+    let measured = measured_window(t, scenario, steps);
     let report = measured
         .report()
         .expect("the dashboard's window reads its totals at both ends")
@@ -112,13 +104,20 @@ fn hold(
     (report, held)
 }
 
-/// The window rebuilt no row of the table: a rebuild of the table rebuilds
-/// each of its rows, at least 300, while the rest of the page holds fewer
-/// elements than that.
-fn assert_table_not_rebuilt(report: &FrameReport, rows: u32) {
+/// The elements of the overview outside the table's rows: sidebar, top bar,
+/// cards, chart, filters and the table's own header. The settled overview
+/// mounts 8 924 elements over 300 orders of 28 elements each
+/// (`perf/baseline/dashboard_mounted_300.toml`), 524 besides the rows.
+const PAGE_ELEMENTS_BESIDE_ROWS: usize = 524;
+
+/// The window did not rebuild the table: a rebuild of the table rebuilds each
+/// of its rows, at least 300 × 28 elements, and no step that leaves it alone
+/// rebuilds more than the rest of the page. A rebuild of a few rows stays under
+/// this bound; the exact `elements_rebuilt` of the window's file catches it.
+fn assert_table_not_rebuilt(report: &FrameReport) {
     assert!(
-        report.build.elements_built < rows as usize,
-        "the step rebuilt {} elements, as many as a rebuild of the table's {rows} rows",
+        report.build.elements_built < PAGE_ELEMENTS_BESIDE_ROWS,
+        "the step rebuilt {} elements, more than the page holds beside the table's rows",
         report.build.elements_built
     );
 }
@@ -136,7 +135,7 @@ fn hover_row(scenario: &str, rows: u32) {
         2,
         "the row left and the row entered rebuild for their hover signals, no other"
     );
-    assert_table_not_rebuilt(&report, rows);
+    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -168,7 +167,7 @@ fn hover_nav(scenario: &str, rows: u32) {
         report.build.elements_built > 0,
         "the item under the mouse rebuilds for its hover"
     );
-    assert_table_not_rebuilt(&report, rows);
+    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -213,7 +212,7 @@ fn click_compare(scenario: &str, rows: u32) {
         t.settle();
     });
     assert_eq!(bars(&mut t), 2 * MONTHS, "each month gains last year's bar");
-    assert_table_not_rebuilt(&report, rows);
+    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -248,7 +247,7 @@ fn click_menu(scenario: &str, rows: u32) {
             .any(|(rect, text)| text == "Export as CSV" && window_rect().contains_rect(rect)),
         "the export menu is open"
     );
-    assert_table_not_rebuilt(&report, rows);
+    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -294,17 +293,22 @@ fn key_type(scenario: &str, rows: u32) {
         t.perform(&Gesture::new().text("a").build());
         t.settle();
     });
-    let typed = t
+    let mut fields = t
         .frame()
         .read_all::<RenderEditable, String>(|field| field.plain_text().to_owned())
         .into_iter()
-        .map(|(_, text)| text)
-        .collect::<Vec<String>>();
-    assert!(
-        typed.iter().any(|text| text == "a"),
-        "the character went into the reply field: {typed:?}"
+        .filter_map(|(field, text)| Some((field.rect()?.top(), text)))
+        .collect::<Vec<(f64, String)>>();
+    fields.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        fields
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<String>>(),
+        ["", "a"],
+        "the character went into the reply field, not the search field above it"
     );
-    assert_table_not_rebuilt(&report, rows);
+    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
@@ -327,9 +331,16 @@ fn perf_typing_a_reply_beside_3000_messages() {
 const NOTCH: f64 = 100.0;
 
 /// The page scrolled by `dy` with the wheel at the mouse resting over the
-/// table, `wheel` turning it from there: the laid-out content moves, and no
-/// row rebuilds but the two the resting mouse leaves and enters.
-fn scroll(scenario: &str, rows: u32, wheel: fn(LogicalPoint, f64) -> Wheel, dy: f64) {
+/// table, `wheel` turning it from there: the laid-out content moves under the
+/// still mouse, and the only rows that rebuild are those whose hover it takes
+/// or drops on the way, `hovers` rebuilds for a signal in all.
+fn scroll(
+    scenario: &str,
+    rows: u32,
+    wheel: fn(LogicalPoint, f64) -> Wheel,
+    dy: f64,
+    hovers: usize,
+) {
     let mut t = settled(rows);
     let (orders, middle, resting) = rest_on_table(&mut t);
     let number = orders[middle].1;
@@ -343,27 +354,37 @@ fn scroll(scenario: &str, rows: u32, wheel: fn(LogicalPoint, f64) -> Wheel, dy: 
         (moved - dy).abs() < 0.5,
         "the page scrolled by {dy}: it moved {moved}"
     );
-    assert_table_not_rebuilt(&report, rows);
+    assert_eq!(
+        report.build.count(RebuildReason::SignalChange),
+        hovers,
+        "only the rows whose hover the still mouse takes or drops rebuild for a signal"
+    );
+    assert_table_not_rebuilt(&report);
     t.finish();
 }
 
-/// One notch of the wheel over the table.
+/// One notch of the wheel over the table. The notch scrolls over ten frames,
+/// so the 100 pixels pass under the mouse across two edges of the 48-pixel
+/// rows: it leaves its row, enters and leaves the next, and enters a third.
 fn scroll_wheel(scenario: &str, rows: u32) {
     scroll(
         scenario,
         rows,
         |at, dy| Wheel::at(at).notched().scroll(0.0, dy),
         NOTCH,
+        4,
     );
 }
 
-/// The page scrolled by the window's height, as a trackpad moves it.
+/// The page scrolled by the window's height, as a trackpad moves it: the
+/// content jumps in one frame, so the mouse leaves its row and enters one.
 fn scroll_screen(scenario: &str, rows: u32) {
     scroll(
         scenario,
         rows,
         |at, dy| Wheel::at(at).precise().scroll(0.0, dy),
         f64::from(WINDOW_HEIGHT),
+        2,
     );
 }
 
@@ -470,7 +491,7 @@ fn live_tick(scenario: &str, rows: u32) {
         metrics_at(rows, revenue_cents, ticked + TICKS),
         "each of the four values changed exactly {TICKS} times"
     );
-    assert_table_not_rebuilt(&report, rows);
+    assert_table_not_rebuilt(&report);
     t.perform(&tap_at(switch));
     t.settle();
     t.finish();
