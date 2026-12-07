@@ -36,7 +36,7 @@
 //!   the items a larger count adds.
 
 use super::item_extent::{
-    EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, asked_extent,
+    EAGER_EXTENT_LIMIT, ExtentAnswers, ItemExtentDimensions, asked_extent,
 };
 use super::virtualized_band::{
     AuthoredExtents, estimate_at_the_mean_of_every_answer, stored_extent,
@@ -148,7 +148,7 @@ impl AnswerSettlement {
     pub(super) fn ask_pinned(
         &mut self,
         virtualizer: &Virtualizer,
-        delegate: &dyn ItemExtentDelegate,
+        delegate: &dyn ExtentAnswers,
         dimensions: &ItemExtentDimensions,
         outside_band: impl Iterator<Item = usize>,
     ) -> flui_rendering::RenderResult<()> {
@@ -201,7 +201,7 @@ impl AnswerSettlement {
     pub(super) fn prepare(
         &mut self,
         virtualizer: &mut Virtualizer,
-        delegate: &dyn ItemExtentDelegate,
+        delegate: &dyn ExtentAnswers,
         dimensions: ItemExtentDimensions,
         window: &ScrollWindow,
     ) -> flui_rendering::RenderResult<Settled> {

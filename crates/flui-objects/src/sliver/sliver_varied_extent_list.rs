@@ -68,7 +68,7 @@ use flui_rendering::{
 };
 
 use super::answer_settlement::{AnswerSettlement, Settled};
-use super::item_extent::{ItemExtentDelegate, ItemExtentDimensions};
+use super::item_extent::{ItemAnswers, ItemExtentDelegate, ItemExtentDimensions};
 use super::pinned::{PinnedChildren, PinnedPlace};
 use super::placement::{Placed, Placement, PlacementTrack};
 use super::virtualized_band::{
@@ -301,12 +301,13 @@ impl RenderSliverVariedExtentList {
         let dimensions = ItemExtentDimensions::of(&constraints);
         self.adopt_dimensions(dimensions);
         let delegate = Rc::clone(&self.delegate);
+        let answers = ItemAnswers(&*delegate);
         self.virtualizer.set_count(self.item_count);
         let window = constraints_to_scroll_window(&constraints);
         let owed =
             match self
                 .settlement
-                .prepare(&mut self.virtualizer, &*delegate, dimensions, &window)?
+                .prepare(&mut self.virtualizer, &answers, dimensions, &window)?
             {
                 Settled::Alone(correction) => {
                     return Ok((SliverGeometry::scroll_offset_correction(correction), pass));
@@ -316,7 +317,7 @@ impl RenderSliverVariedExtentList {
 
         let mut requested = false;
         let extents = BandExtents::Authored(AuthoredExtents::new(
-            &*delegate,
+            &answers,
             dimensions,
             self.settlement.held(),
         ));
@@ -375,7 +376,7 @@ impl RenderSliverVariedExtentList {
             .copied()
             .filter(|index| !(cache_first..cache_last).contains(index));
         self.settlement
-            .ask_pinned(&self.virtualizer, &*delegate, &dimensions, outside_band)?;
+            .ask_pinned(&self.virtualizer, &answers, &dimensions, outside_band)?;
         let item_count = self.item_count;
         let virtualizer = &self.virtualizer;
         let settlement = &self.settlement;

@@ -23,7 +23,7 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 
-use super::item_extent::{ItemExtentDelegate, ItemExtentDimensions, asked_extent};
+use super::item_extent::{ExtentAnswers, ItemExtentDimensions, asked_extent};
 use super::placement::Placed;
 use super::sliver_grid::{MAX_UNBOUNDED_WINDOW_CHILDREN, UNBOUNDED_SENTINEL_WINDOW};
 
@@ -168,33 +168,58 @@ pub(super) enum BandExtents<'a> {
     Authored(AuthoredExtents<'a>),
 }
 
+/// Where the rows of an authored band lie when that is not where the offset
+/// index puts them: a tree's rows, set in by their depth and moved by the
+/// blocks that reveal or hide them (`super::sliver_tree`).
+pub(super) trait BandRows {
+    /// The window of the offset index whose items cover what `constraints`
+    /// show, under the answers `virtualizer` holds now.
+    fn window(&self, virtualizer: &Virtualizer, constraints: &SliverConstraints) -> ScrollWindow;
+
+    /// How far row `index` is set in across the axis: it is laid out in the
+    /// cross-axis extent left after it, in logical pixels.
+    fn inset(&self, index: usize, cross_axis_extent: f64) -> f64;
+}
+
 /// A delegate and the dimensions its answers are asked under, for one
 /// layout.
 pub(super) struct AuthoredExtents<'a> {
-    delegate: &'a dyn ItemExtentDelegate,
+    answers: &'a dyn ExtentAnswers,
     dimensions: ItemExtentDimensions,
     /// Answers asked earlier under the same delegate and dimensions that the
     /// index does not hold (a pinned row's outside the band), by index: one
     /// the layout needs is taken from here, not asked again.
     held: &'a [(usize, f64)],
+    /// Where the rows lie when not at the index's offsets; `None` for a list.
+    rows: Option<&'a dyn BandRows>,
     /// How many answers this layout stored.
     asked: Cell<usize>,
 }
 
 impl<'a> AuthoredExtents<'a> {
-    /// Answers asked of `delegate` under `dimensions`, beside the answers
+    /// Answers asked of `answers` under `dimensions`, beside the answers
     /// `held` already holds for them.
     pub(super) fn new(
-        delegate: &'a dyn ItemExtentDelegate,
+        answers: &'a dyn ExtentAnswers,
         dimensions: ItemExtentDimensions,
         held: &'a [(usize, f64)],
     ) -> Self {
         Self {
-            delegate,
+            answers,
             dimensions,
             held,
+            rows: None,
             asked: Cell::new(0),
         }
+    }
+
+    /// The same answers, for rows that lie where `rows` puts them. The walk
+    /// queries the window `rows` maps, lays each row out in the cross-axis
+    /// extent its inset leaves, and never shortens the count: the rows'
+    /// owner is the count's one source.
+    pub(super) fn placed_by(mut self, rows: &'a dyn BandRows) -> Self {
+        self.rows = Some(rows);
+        self
     }
 
     /// Stores the answer for `index` when the index holds none yet: the one
@@ -213,7 +238,7 @@ impl<'a> AuthoredExtents<'a> {
         self.asked.set(self.asked.get() + 1);
         let extent = match self.held.iter().find(|&&(held, _)| held == index) {
             Some(&(_, answer)) => answer,
-            None => asked_extent(self.delegate, index, &self.dimensions)?,
+            None => asked_extent(self.answers, index, &self.dimensions)?,
         };
         let correction = virtualizer.set_measured(index, extent, anchor);
         accumulate_anchor_correction(pending_correction, correction);
@@ -378,6 +403,38 @@ impl BandCut {
 }
 
 impl BandExtents<'_> {
+    /// The window of the offset index the band covers: the window
+    /// `constraints` show, mapped by an authored source's rows when they do
+    /// not lie at the index's offsets.
+    fn window(&self, virtualizer: &Virtualizer, constraints: &SliverConstraints) -> ScrollWindow {
+        match self {
+            Self::Authored(AuthoredExtents {
+                rows: Some(rows), ..
+            }) => rows.window(virtualizer, constraints),
+            Self::Measured | Self::Authored(_) => constraints_to_scroll_window(constraints),
+        }
+    }
+
+    /// The cross-axis extent row `logical_i` is laid out in: the sliver's,
+    /// less the row's inset when its rows are set in.
+    fn cross_axis_extent(&self, logical_i: usize, constraints: &SliverConstraints) -> f64 {
+        let full = constraints.cross_axis_extent;
+        match self {
+            Self::Authored(AuthoredExtents {
+                rows: Some(rows), ..
+            }) => (full - rows.inset(logical_i, full)).max(0.0),
+            Self::Measured | Self::Authored(_) => full,
+        }
+    }
+
+    /// Whether a builder that answers no child ends the list there. It does
+    /// for a list, whose element reports the count next; rows whose owner is
+    /// the count's one source keep their count, and the band ends there for
+    /// the pass.
+    fn truncates_at_no_child(&self) -> bool {
+        !matches!(self, Self::Authored(AuthoredExtents { rows: Some(_), .. }))
+    }
+
     /// How many answers this layout stored from an authored source so far,
     /// held or asked; zero for a measured one.
     fn asked(&self) -> usize {
@@ -485,11 +542,50 @@ impl BandExtents<'_> {
                     return Ok(false);
                 };
                 let extent = stored_extent(virtualizer, logical_i);
-                let tight = constraints.as_box_constraints(extent, extent, None);
+                let cross = self.cross_axis_extent(logical_i, constraints);
+                let tight = constraints.as_box_constraints(extent, extent, Some(cross));
                 let _size = ctx.layout_box_child(slot, tight)?;
                 Ok(true)
             }
         }
+    }
+}
+
+/// The geometry of a band whose content is `scroll_extent` long, laid out
+/// under `constraints`: painted and cached where the window and the cache
+/// reach, overflowing when it is longer than the window or scrolled.
+pub(super) fn band_geometry(constraints: &SliverConstraints, scroll_extent: f64) -> SliverGeometry {
+    let paint_extent = calc_paint_offset(constraints, 0.0, scroll_extent);
+    let cache_extent = calc_cache_offset(constraints, 0.0, scroll_extent);
+    SliverGeometry::new(scroll_extent, paint_extent, 0.0)
+        .with_max_paint_extent(scroll_extent)
+        .with_cache_extent(cache_extent)
+        .with_visual_overflow(
+            scroll_extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
+        )
+}
+
+/// What a builder that answers no child for `logical_i` does to the count: a
+/// list's ends there, and the count the element reports next is the truth.
+/// Rows whose owner is the count's one source keep it: their builder is total
+/// over the rows it was built with, so the answer is a defect, and the band
+/// ends there for this pass only.
+fn end_of_data(
+    extents: &BandExtents<'_>,
+    item_count: &mut usize,
+    virtualizer: &mut Virtualizer,
+    logical_i: usize,
+) {
+    if extents.truncates_at_no_child() {
+        *item_count = logical_i;
+        virtualizer.set_count(logical_i);
+    } else {
+        tracing::error!(
+            index = logical_i,
+            count = *item_count,
+            "BUG: a row builder answered no child below its row count; the band ends there \
+             for this layout, and the next starts again from the count"
+        );
     }
 }
 
@@ -623,7 +719,7 @@ where
 {
     // ── 1. Sync virtualizer count ──────────────────────────────────────────
     virtualizer.set_count(*item_count);
-    let window = constraints_to_scroll_window(constraints);
+    let window = extents.window(virtualizer, constraints);
     // The answers this walk stores count from here: an eager pass before it
     // asks with a source of its own, and the band is bounded by what it adds.
     let asked_before_walk = extents.asked();
@@ -732,9 +828,8 @@ where
                     // once the request is serviced and a later pass lays it out.
                 }
                 ChildLayout::NoChild => {
-                    // Strategy declined — end of data.  Clamp count to actual.
-                    *item_count = logical_i;
-                    virtualizer.set_count(logical_i);
+                    // Strategy declined: end of data.
+                    end_of_data(extents, item_count, virtualizer, logical_i);
                     break;
                 }
                 ChildLayout::Unwired => {
@@ -814,7 +909,9 @@ where
     let mut covered_last = cache_last;
     let mut stop = false;
     while !stop && extents.may_widen(asked_before_walk) {
-        let widened = virtualizer.query(&window);
+        // Rows set in by an authored source map the window through the
+        // answers the walk stored so far.
+        let widened = virtualizer.query(&extents.window(virtualizer, constraints));
         let (next_first, next_last) = band_cut.cut(
             virtualizer,
             widened.cache_first.min(covered_first),
@@ -847,8 +944,7 @@ where
                 }
                 match on_absent(logical_i, dense_count, box_constraints, ctx) {
                     ChildLayout::NoChild => {
-                        *item_count = logical_i;
-                        virtualizer.set_count(logical_i);
+                        end_of_data(extents, item_count, virtualizer, logical_i);
                         stop = true;
                     }
                     ChildLayout::Unwired => stop = true,
@@ -906,15 +1002,7 @@ where
     }
 
     // ── 8. Compute geometry ────────────────────────────────────────────────
-    let scroll_extent = virtualizer.total_extent().value();
-    let paint_extent = calc_paint_offset(constraints, 0.0, scroll_extent);
-    let cache_extent = calc_cache_offset(constraints, 0.0, scroll_extent);
-    let geometry = SliverGeometry::new(scroll_extent, paint_extent, 0.0)
-        .with_max_paint_extent(scroll_extent)
-        .with_cache_extent(cache_extent)
-        .with_visual_overflow(
-            scroll_extent > constraints.remaining_paint_extent || constraints.scroll_offset > 0.0,
-        );
+    let geometry = band_geometry(constraints, virtualizer.total_extent().value());
 
     // ── 9. Position in-band children ───────────────────────────────────────
     placed.clear();
