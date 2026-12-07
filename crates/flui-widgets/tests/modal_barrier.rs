@@ -18,6 +18,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use flui_animation::Animation as _;
 use flui_foundation::TextDirection;
 use flui_objects::RenderSemanticsAnnotations;
 use flui_platform::TargetPlatform;
@@ -29,8 +30,8 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
     BoxedWidgetsLocalizations, Center, DefaultWidgetsLocalizations, LocalizationsDelegate,
-    PageHandle, PageRoute, PopupRoute, Routable, RouteResult, Router, Semantics, SizedBox, Text,
-    WidgetsLocalizations,
+    PageHandle, PageRoute, PopupRoute, Routable, RouteAnimation, RouteResult, Router, Semantics,
+    SizedBox, Text, WidgetsLocalizations,
 };
 
 /// The one screen the app shows.
@@ -568,21 +569,19 @@ fn a_covered_barrier_pops_nothing() {
 }
 
 /// A barrier builder wraps the barrier the popup built: the wrapper is shown,
-/// it reads the route's animation at its end once the entrance settles, and
-/// the barrier inside keeps its "Dismiss" button and its tap, which pops the
-/// popup with no value.
+/// the animation it is given is the route's (at its end once the entrance
+/// settles), and the barrier inside keeps its "Dismiss" button and its tap,
+/// which pops the popup with no value.
 #[test]
 fn a_barrier_builder_wraps_the_barrier_and_keeps_its_dismissal() {
-    use std::cell::Cell;
-
     let (mut t, page) = mounted(TargetPlatform::Android);
-    let seen = Rc::new(Cell::new(f64::NAN));
-    let record = Rc::clone(&seen);
+    let given: Rc<RefCell<Option<RouteAnimation>>> = Rc::default();
+    let record = Rc::clone(&given);
     let route =
         popup()
             .barrier_dismissible(true)
             .barrier_builder(move |_ctx, animation, barrier| {
-                record.set(animation.value());
+                *record.borrow_mut() = Some(Rc::clone(animation));
                 Semantics::new()
                     .container(true)
                     .label("Frosted")
@@ -593,12 +592,17 @@ fn a_barrier_builder_wraps_the_barrier_and_keeps_its_dismissal() {
     let result = show(&mut t, &page, route);
     t.expect(&find::text("Frosted"), matcher::count(1));
     t.expect(&find::button("Dismiss"), matcher::count(1));
-    assert_eq!(seen.get(), 1.0, "the builder reads the settled entrance");
+    let animation = given
+        .borrow()
+        .clone()
+        .expect("the builder ran when the barrier was built");
+    assert_eq!(animation.value(), 1.0, "the route's settled entrance");
 
     tap_the_corner(&mut t);
     t.wait_settled();
     t.expect(&find::text("Popup body"), matcher::gone());
     t.expect(&find::text("Frosted"), matcher::gone());
+    assert_eq!(animation.value(), 0.0, "the route's finished exit");
     assert!(
         matches!(result.try_take(), Some(Ok(None))),
         "the wrapped barrier's tap popped the popup with no value"
