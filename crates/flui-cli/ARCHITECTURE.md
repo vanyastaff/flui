@@ -622,11 +622,25 @@ re-execute the test binary as a worker.
 
 ### A web build writes its page; a project's own page is a named template
 
-`flui build web` writes `index.html`, `flui.js` and `flui.css` on every build
-(`build::web_page`, ADR-0255 decision 16). The page holds no inline script or
-style, so it runs under `script-src 'self'; style-src 'self'`: it links the
-stylesheet and loads `flui.js`, which imports and starts the module
-`wasm-bindgen` wrote. It names `[web] base_href` as its `<base href>`, a
+`flui build web` writes `index.html` on every build (`build::web_page`,
+ADR-0255 decision 16). The page holds no inline script or style, so it runs
+under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
+`flui.js`, which imports and starts the module `wasm-bindgen` wrote.
+
+Those four files and the module's snippets are one bundle, `pkg/<hash>/`
+(`build::web_bundle`): `wasm-bindgen` writes into `pkg/.staging`, the build
+adds the bootstrap module and the stylesheet, and the directory is renamed to
+the first 16 hex digits of a SHA-256 over every file's relative path and
+bytes, each prefixed by its length. The page is written after the rename and
+names the bundle; the other entries of `pkg/` (earlier bundles, an
+interrupted staging) are removed. So everything a page loads has a name its
+content decides and may be cached for good, and only `index.html` changes
+under a fixed name. One hash names the directory rather than each file, so
+the files keep the names `wasm-bindgen` gave them and reach each other by
+relative URL: nothing generated is rewritten, unlike Flutter's per-file
+hashing, which rewrites each script's `sourceMappingURL` and cannot rename a
+`.wasm`'s map. Assets keep their own names beside the page (ADR-0384 §3),
+since the runtime asks for them by key. It names `[web] base_href` as its `<base href>`, a
 checked `BaseHref` (absolute, plain segments, no escape: it cannot name
 another site), states `[web] description` and `[web] theme_color` escaped for
 their context, and asks for `viewport-fit=cover`, which the host's safe area
