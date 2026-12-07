@@ -1218,6 +1218,15 @@ impl FramePainter {
     }
 
     #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn current_segment_counts(&self) -> (usize, usize, usize) {
+        (
+            self.current_segment.vertices.len(),
+            self.current_segment.shadow_batch.len(),
+            self.current_segment.rect_batch.len(),
+        )
+    }
+
+    #[cfg(all(test, feature = "testing"))]
     pub(crate) fn texture_cache_mut(
         &mut self,
     ) -> &mut crate::resources::texture_cache::TextureCache {

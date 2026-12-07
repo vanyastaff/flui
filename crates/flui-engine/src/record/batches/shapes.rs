@@ -384,85 +384,22 @@ impl DrawBatcher {
             }
 
             // SrcOver rrect: preserve local curvature through non-translation transforms.
-            // Per-corner max radius (x and y components of each corner's radii).
-            let radius_top_left = rrect.top_left.x.max(rrect.top_left.y);
-            let radius_top_right = rrect.top_right.x.max(rrect.top_right.y);
-            let radius_bottom_right = rrect.bottom_right.x.max(rrect.bottom_right.y);
-            let radius_bottom_left = rrect.bottom_left.x.max(rrect.bottom_left.y);
-
-            // Only translation preserves the local radii unchanged. Scaling,
-            // reflection and rotation retain the original local shape through
-            // the affine, so corner identities and curvature remain correct.
-            let matrix = state.current_transform_matrix().m;
-            let translation_only = state.is_translate_scale()
-                && matrix[0] == 1.0
-                && matrix[5] == 1.0
-                && matrix[1] == 0.0
-                && matrix[4] == 0.0;
             let radii = [
-                radius_top_left as f32,
-                radius_top_right as f32,
-                radius_bottom_right as f32,
-                radius_bottom_left as f32,
+                rrect.top_left.x.max(rrect.top_left.y).max(0.0) as f32,
+                rrect.top_right.x.max(rrect.top_right.y).max(0.0) as f32,
+                rrect.bottom_right.x.max(rrect.bottom_right.y).max(0.0) as f32,
+                rrect.bottom_left.x.max(rrect.bottom_left.y).max(0.0) as f32,
             ];
-            let mut instance = if translation_only {
-                let top_left =
-                    state.apply_transform(Point::new(rrect.rect.left(), rrect.rect.top()));
-                let device_rect = if paint.anti_alias {
-                    Rect::from_xywh(
-                        top_left.x,
-                        top_left.y,
-                        rrect.rect.width(),
-                        rrect.rect.height(),
-                    )
-                } else {
-                    let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
-                        Point::new(
-                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
-                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
-                        ),
-                        Point::new(
-                            flui_foundation::geometry::DeviceCoord::from_raw(
-                                top_left.x + rrect.rect.width(),
-                            ),
-                            flui_foundation::geometry::DeviceCoord::from_raw(
-                                top_left.y + rrect.rect.height(),
-                            ),
-                        ),
-                    ));
-                    Rect::from_ltrb(
-                        snapped.left().get(),
-                        snapped.top().get(),
-                        snapped.right().get(),
-                        snapped.bottom().get(),
-                    )
-                };
-                crate::record::instancing::RectInstance::rounded_rect_corners(
-                    device_rect,
-                    color,
-                    radii[0],
-                    radii[1],
-                    radii[2],
-                    radii[3],
-                )
-            } else {
-                let Some(instance) = affine_rect_instance(segment, state, rrect.rect, color, radii)
-                else {
-                    return;
-                };
-                instance
-            };
-            if !paint.anti_alias {
-                instance = instance.aliased();
-            }
-            let clip_id = Self::intern_state_clip(segment, draw_order, state);
-            let instance = instance.with_clip_id(clip_id);
-            let _ = segment.rect_batch.add(instance);
-            segment.record_run(
-                DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
-                state.clip_chain_ref(),
+            Self::record_rounded_box_fill(
+                segment,
+                draw_order,
+                state,
+                rrect.rect,
+                color,
+                radii,
+                paint.anti_alias,
+                false,
             );
-            DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
         } else {
             // Stroked rounded rect — tessellate (fallback).
             self.prime_tessellator_scale(state);
@@ -492,6 +429,88 @@ impl DrawBatcher {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared rounded-box / superellipse SDF batch helper over disjoint recording state"
+    )]
+    fn record_rounded_box_fill(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        rect: Rect<f64>,
+        color: flui_painting::styling::Color,
+        radii: [f32; 4],
+        anti_alias: bool,
+        superellipse: bool,
+    ) {
+        if !(rect.width() > 0.0 && rect.height() > 0.0 && rect.is_finite()) {
+            return;
+        }
+        let matrix = state.current_transform_matrix().m;
+        let translation_only = state.is_translate_scale()
+            && matrix[0] == 1.0
+            && matrix[5] == 1.0
+            && matrix[1] == 0.0
+            && matrix[4] == 0.0;
+        let mut instance = if translation_only {
+            let top_left = state.apply_transform(Point::new(rect.left(), rect.top()));
+            if !top_left.x.is_finite() || !top_left.y.is_finite() {
+                return;
+            }
+            let device_rect = if anti_alias {
+                Rect::from_xywh(top_left.x, top_left.y, rect.width(), rect.height())
+            } else {
+                let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
+                    Point::new(
+                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
+                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
+                    ),
+                    Point::new(
+                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.x + rect.width()),
+                        flui_foundation::geometry::DeviceCoord::from_raw(
+                            top_left.y + rect.height(),
+                        ),
+                    ),
+                ));
+                Rect::from_ltrb(
+                    snapped.left().get(),
+                    snapped.top().get(),
+                    snapped.right().get(),
+                    snapped.bottom().get(),
+                )
+            };
+            if !(device_rect.width() > 0.0 && device_rect.height() > 0.0) {
+                return;
+            }
+            crate::record::instancing::RectInstance::rounded_rect_corners(
+                device_rect,
+                color,
+                radii[0],
+                radii[1],
+                radii[2],
+                radii[3],
+            )
+        } else {
+            let Some(instance) = affine_rect_instance(segment, state, rect, color, radii) else {
+                return;
+            };
+            instance
+        };
+        if superellipse {
+            instance = instance.superellipse();
+        }
+        if !anti_alias {
+            instance = instance.aliased();
+        }
+        let clip_id = Self::intern_state_clip(segment, draw_order, state);
+        let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+        segment.record_run(
+            DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
+    }
+
     /// Record a filled or stroked rounded superellipse (`n = 4` squircle).
     ///
     /// Circular-corner `SrcOver` solid fills batch into `segment.rect_batch` via the
@@ -517,21 +536,30 @@ impl DrawBatcher {
             rsuperellipse.br_radius(),
             rsuperellipse.bl_radius(),
         ];
-        let circular_corners = corners
-            .iter()
-            .all(|r| r.x.is_finite() && r.y.is_finite() && (r.x - r.y).abs() <= 1e-6);
+        let circular_corners = corners.iter().all(|r| {
+            r.x.is_finite()
+                && r.y.is_finite()
+                && ((r.x <= 0.0 || r.y <= 0.0) || (r.x - r.y).abs() <= 1e-6)
+        });
 
         if paint.style == PaintStyle::Fill
             && paint.blend_mode == BlendMode::SrcOver
             && !paint.has_shader()
             && circular_corners
         {
+            let clean = |r: flui_foundation::geometry::Radius<f64>| {
+                if r.x > 0.0 && r.y > 0.0 {
+                    r
+                } else {
+                    flui_foundation::geometry::Radius::ZERO
+                }
+            };
             let fitted = RRect::from_rect_and_corners(
                 rsuperellipse.outer_rect(),
-                corners[0],
-                corners[1],
-                corners[2],
-                corners[3],
+                clean(corners[0]),
+                clean(corners[1]),
+                clean(corners[2]),
+                clean(corners[3]),
             )
             .normalized();
             let color = if opacity < 1.0 {
@@ -547,76 +575,21 @@ impl DrawBatcher {
                 fitted.bottom_right.x as f32,
                 fitted.bottom_left.x as f32,
             ];
-            let matrix = state.current_transform_matrix().m;
-            let translation_only = state.is_translate_scale()
-                && matrix[0] == 1.0
-                && matrix[5] == 1.0
-                && matrix[1] == 0.0
-                && matrix[4] == 0.0;
-            let mut instance = if translation_only {
-                let top_left =
-                    state.apply_transform(Point::new(fitted.rect.left(), fitted.rect.top()));
-                let device_rect = if paint.anti_alias {
-                    Rect::from_xywh(
-                        top_left.x,
-                        top_left.y,
-                        fitted.rect.width(),
-                        fitted.rect.height(),
-                    )
-                } else {
-                    let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
-                        Point::new(
-                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
-                            flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
-                        ),
-                        Point::new(
-                            flui_foundation::geometry::DeviceCoord::from_raw(
-                                top_left.x + fitted.rect.width(),
-                            ),
-                            flui_foundation::geometry::DeviceCoord::from_raw(
-                                top_left.y + fitted.rect.height(),
-                            ),
-                        ),
-                    ));
-                    Rect::from_ltrb(
-                        snapped.left().get(),
-                        snapped.top().get(),
-                        snapped.right().get(),
-                        snapped.bottom().get(),
-                    )
-                };
-                crate::record::instancing::RectInstance::rounded_rect_corners(
-                    device_rect,
-                    color,
-                    radii[0],
-                    radii[1],
-                    radii[2],
-                    radii[3],
-                )
-            } else {
-                let Some(instance) =
-                    affine_rect_instance(segment, state, fitted.rect, color, radii)
-                else {
-                    return;
-                };
-                instance
-            }
-            .superellipse();
-            if !paint.anti_alias {
-                instance = instance.aliased();
-            }
-            let clip_id = Self::intern_state_clip(segment, draw_order, state);
-            let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
-            segment.record_run(
-                DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
-                state.clip_chain_ref(),
+            Self::record_rounded_box_fill(
+                segment,
+                draw_order,
+                state,
+                fitted.rect,
+                color,
+                radii,
+                paint.anti_alias,
+                true,
             );
-            DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
             return;
         }
 
         let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
-        if opacity < 1.0 && paint.style == PaintStyle::Fill && !paint.has_shader() {
+        if opacity < 1.0 && !paint.has_shader() {
             let mut modulated = paint.clone();
             modulated.color = paint
                 .color

@@ -51,8 +51,8 @@ pub enum PathCommand {
 
 /// The shape a path was constructed as, while nothing else has been added to it.
 ///
-/// The analytic rounded-rectangle shadow reads it through [`Path::rrect_hint`]; any edit
-/// after construction clears it.
+/// Analytic fill and shadow routes read it through [`Path::rect_hint`], [`Path::oval_hint`],
+/// [`Path::rrect_hint`], and [`Path::rsuperellipse_hint`]; any edit after construction clears it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum ShapeHint {
@@ -75,11 +75,12 @@ impl ShapeHint {
     }
 
     /// Whether a path of this shape may leave its curves unbuilt: no shape, or a rounded
-    /// rectangle the GPU fills and shadows from [`Path::rrect_hint`] without reading curves.
+    /// rectangle / rounded superellipse the GPU fills and shadows from its hint without
+    /// reading curves.
     ///
-    /// That rectangle runs left to right and top to bottom, and each corner is circular with
+    /// That shape runs left to right and top to bottom, and each corner is circular with
     /// a radius between zero and half its shorter side: the shapes `flui-engine`'s direct
-    /// rounded-rectangle fill accepts. Any other shape is drawn from its curves, so it builds
+    /// instanced SDF fill accepts. Any other shape is drawn from its curves, so it builds
     /// them at once and its clones share them. Every coordinate is within
     /// `DEFERRED_LIMIT`, so the curves built later are finite, as the path's flag already
     /// says, and stay inside [`Self::bounds`], whose widening is still above a coordinate's
@@ -89,57 +90,49 @@ impl ShapeHint {
         /// rounding (about 1e-7 at this size) stays far below [`CURVE_TOLERANCE`].
         const DEFERRED_LIMIT: f64 = 1e9;
         let small = |value: f64| value.is_finite() && value.abs() <= DEFERRED_LIMIT;
+        let defer_box = |bounds: Rect<f64>, radii: [flui_foundation::geometry::Radius<f64>; 4]| {
+            let (width, height) = (
+                bounds.right() - bounds.left(),
+                bounds.bottom() - bounds.top(),
+            );
+            let fits = width.min(height) * 0.5;
+            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                .into_iter()
+                .all(small)
+                && width >= 0.0
+                && height >= 0.0
+                && radii
+                    .into_iter()
+                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
+        };
         match self {
             Self::None => true,
             Self::Rect(_) | Self::Oval(_) => false,
-            Self::RRect(rrect) => {
-                let bounds = rrect.bounding_rect();
-                let (width, height) = (
-                    bounds.right() - bounds.left(),
-                    bounds.bottom() - bounds.top(),
-                );
-                let fits = width.min(height) * 0.5;
-                [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                    .into_iter()
-                    .all(small)
-                    && width >= 0.0
-                    && height >= 0.0
-                    && [
-                        rrect.top_left,
-                        rrect.top_right,
-                        rrect.bottom_right,
-                        rrect.bottom_left,
-                    ]
-                    .into_iter()
-                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
-            }
-            Self::RSuperellipse(rse) => {
-                let bounds = rse.outer_rect();
-                let (width, height) = (
-                    bounds.right() - bounds.left(),
-                    bounds.bottom() - bounds.top(),
-                );
-                let fits = width.min(height) * 0.5;
-                [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                    .into_iter()
-                    .all(small)
-                    && width >= 0.0
-                    && height >= 0.0
-                    && [
-                        rse.tl_radius(),
-                        rse.tr_radius(),
-                        rse.br_radius(),
-                        rse.bl_radius(),
-                    ]
-                    .into_iter()
-                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
-            }
+            Self::RRect(rrect) => defer_box(
+                rrect.bounding_rect(),
+                [
+                    rrect.top_left,
+                    rrect.top_right,
+                    rrect.bottom_right,
+                    rrect.bottom_left,
+                ],
+            ),
+            Self::RSuperellipse(rse) => defer_box(
+                rse.outer_rect(),
+                [
+                    rse.tl_radius(),
+                    rse.tr_radius(),
+                    rse.br_radius(),
+                    rse.bl_radius(),
+                ],
+            ),
         }
     }
 
-    /// Bounds that hold the curves built for the shape: a rounded rectangle's box widened by
-    /// [`CURVE_TOLERANCE`], the most its corner curves stray outside the true ellipse. Only
-    /// a rounded rectangle or no shape leaves its curves unbuilt ([`Self::may_defer`]).
+    /// Bounds that hold the curves built for the shape: the box widened by
+    /// [`CURVE_TOLERANCE`], the most its corner curves stray outside the true outline.
+    /// Only a circular-corner rounded rectangle, circular-corner rounded superellipse, or
+    /// empty path leaves its curves unbuilt ([`Self::may_defer`]).
     fn bounds(self) -> Rect<f64> {
         match self {
             Self::RRect(rrect) => rrect.bounding_rect().expand(CURVE_TOLERANCE),
@@ -157,15 +150,16 @@ impl ShapeHint {
 /// shares it, and the first mutation of a shared path copies it, so a path recorded into a
 /// display list or a clip is a pointer-sized handle, not a copy.
 ///
-/// A rounded rectangle made by its constructor that the GPU fills from its hint (circular
-/// corners that fit, see `ShapeHint::may_defer`), and an empty path, leave their curves
-/// unbuilt until something reads them ([`Self::commands`], [`Self::contains`], a stroke or
-/// an edit), and a [`Self::translate`] of such a path only records the move, even once the
-/// original has built its curves: the moved copy builds its own if read. Reading builds
-/// the curves an eager build would have laid down, moved the same way; a clone taken before
-/// that builds its own on its own read. A shape recorded, moved and drawn through
-/// its analytic route ([`Self::rrect_hint`]) never builds them at all. Any other shape,
-/// which is drawn from its curves, builds at once so its clones share them.
+/// A rounded rectangle or rounded superellipse made by its constructor that the GPU fills
+/// from its hint (circular corners that fit, see `ShapeHint::may_defer`), and an empty path,
+/// leave their curves unbuilt until something reads them ([`Self::commands`],
+/// [`Self::contains`], a stroke or an edit), and a [`Self::translate`] of such a path only
+/// records the move, even once the original has built its curves: the moved copy builds its
+/// own if read. Reading builds the curves an eager build would have laid down, moved the
+/// same way; a clone taken before that builds its own on its own read. A shape recorded,
+/// moved and drawn through its analytic route ([`Self::rrect_hint`],
+/// [`Self::rsuperellipse_hint`]) never builds them at all. Any other shape, which is drawn
+/// from its curves, builds at once so its clones share them.
 #[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(from = "PathRepr", into = "PathRepr"))]
@@ -586,13 +580,21 @@ impl Path {
     /// joined to the edges around it.
     fn add_rrect_contour(&mut self, rrect: RRect) {
         use std::f64::consts::{FRAC_PI_2, PI};
+        let rrect = rrect.normalized();
         let rect = rrect.bounding_rect();
         let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let clean = |rad: flui_foundation::geometry::Radius<f64>| {
+            if rad.x > 0.0 && rad.y > 0.0 {
+                rad
+            } else {
+                flui_foundation::geometry::Radius::ZERO
+            }
+        };
         let (tl, tr, br, bl) = (
-            rrect.top_left,
-            rrect.top_right,
-            rrect.bottom_right,
-            rrect.bottom_left,
+            clean(rrect.top_left),
+            clean(rrect.top_right),
+            clean(rrect.bottom_right),
+            clean(rrect.bottom_left),
         );
         let corner = |path: &mut Self, x: f64, y: f64, rx: f64, ry: f64, start: f64| {
             if rx > 0.0 && ry > 0.0 {
@@ -630,16 +632,23 @@ impl Path {
 
     /// Adds the outline of `rsuperellipse` as one clockwise contour, splitting each `n = 4`
     /// corner quadrant at `X = Y = 2^(-1/4)` into two smooth Hermite cubic halves so neither
-    /// endpoint suffers a tangent singularity.
+    /// endpoint suffers a tangent singularity and every control point stays inside `outer_rect()`.
     fn add_rsuperellipse_contour(&mut self, rsuperellipse: RSuperellipse) {
         let shape = rsuperellipse.normalized();
         let rect = shape.outer_rect();
         let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let clean_corner = |r: flui_foundation::geometry::Radius<f64>| {
+            if r.x > 0.0 && r.y > 0.0 {
+                r
+            } else {
+                flui_foundation::geometry::Radius::ZERO
+            }
+        };
         let (tl, tr, br, bl) = (
-            shape.tl_radius(),
-            shape.tr_radius(),
-            shape.br_radius(),
-            shape.bl_radius(),
+            clean_corner(shape.tl_radius()),
+            clean_corner(shape.tr_radius()),
+            clean_corner(shape.br_radius()),
+            clean_corner(shape.bl_radius()),
         );
 
         let mid = 0.5_f64.powf(0.25);
@@ -661,39 +670,22 @@ impl Path {
             (val_x, val_y, dx, -1.0)
         };
 
-        let emit_quadrant = |path: &mut Self,
-                             map: &dyn Fn(f64, f64) -> Point<f64>,
-                             map_tan: &dyn Fn(f64, f64) -> (f64, f64)| {
-            let step = mid * 0.5;
-            for seg in 0..2 {
-                let s0 = f64::from(seg) * step;
-                let s1 = s0 + step;
-                let (x0, y0, dx0, dy0) = half1(s0);
-                let (x1, y1, dx1, dy1) = half1(s1);
-                let p0 = map(x0, y0);
-                let p1 = map(x1, y1);
-                let (tx0, ty0) = map_tan(dx0, dy0);
-                let (tx1, ty1) = map_tan(dx1, dy1);
-                path.cubic_to(
-                    Point::new(p0.x + tx0 * (step / 3.0), p0.y + ty0 * (step / 3.0)),
-                    Point::new(p1.x - tx1 * (step / 3.0), p1.y - ty1 * (step / 3.0)),
-                    p1,
-                );
-            }
-            for seg in 0..2 {
-                let s0 = f64::from(seg) * step;
-                let s1 = s0 + step;
-                let (x0, y0, dx0, dy0) = half2(s0);
-                let (x1, y1, dx1, dy1) = half2(s1);
-                let p0 = map(x0, y0);
-                let p1 = map(x1, y1);
-                let (tx0, ty0) = map_tan(dx0, dy0);
-                let (tx1, ty1) = map_tan(dx1, dy1);
-                path.cubic_to(
-                    Point::new(p0.x + tx0 * (step / 3.0), p0.y + ty0 * (step / 3.0)),
-                    Point::new(p1.x - tx1 * (step / 3.0), p1.y - ty1 * (step / 3.0)),
-                    p1,
-                );
+        let emit_quadrant = |path: &mut Self, map: &dyn Fn(f64, f64) -> Point<f64>| {
+            const SUB_SEGMENTS: u32 = 4;
+            let step = mid / f64::from(SUB_SEGMENTS);
+            let halves: [&dyn Fn(f64) -> (f64, f64, f64, f64); 2] = [&half1, &half2];
+            for half in halves {
+                for seg in 0..SUB_SEGMENTS {
+                    let s0 = f64::from(seg) * step;
+                    let s1 = s0 + step;
+                    let (x0, y0, dx0, dy0) = half(s0);
+                    let (x1, y1, dx1, dy1) = half(s1);
+                    let c0x = (x0 + dx0 * (step / 3.0)).clamp(0.0, 1.0);
+                    let c0y = (y0 + dy0 * (step / 3.0)).clamp(0.0, 1.0);
+                    let c1x = (x1 - dx1 * (step / 3.0)).clamp(0.0, 1.0);
+                    let c1y = (y1 - dy1 * (step / 3.0)).clamp(0.0, 1.0);
+                    path.cubic_to(map(c0x, c0y), map(c1x, c1y), map(x1, y1));
+                }
             }
         };
 
@@ -701,49 +693,51 @@ impl Path {
         self.line_to(Point::new(right - tr.x, top));
         if tr.x > 0.0 && tr.y > 0.0 {
             let (cx, cy) = (right - tr.x, top + tr.y);
-            emit_quadrant(
-                self,
-                &|ux, uy| Point::new(cx + tr.x * ux, cy - tr.y * uy),
-                &|dx, dy| (tr.x * dx, -tr.y * dy),
-            );
+            emit_quadrant(self, &|ux, uy| Point::new(cx + tr.x * ux, cy - tr.y * uy));
         }
         self.line_to(Point::new(right, bottom - br.y));
         if br.x > 0.0 && br.y > 0.0 {
             let (cx, cy) = (right - br.x, bottom - br.y);
-            emit_quadrant(
-                self,
-                &|ux, uy| Point::new(cx + br.x * uy, cy + br.y * ux),
-                &|dx, dy| (br.x * dy, br.y * dx),
-            );
+            emit_quadrant(self, &|ux, uy| Point::new(cx + br.x * uy, cy + br.y * ux));
         }
         self.line_to(Point::new(left + bl.x, bottom));
         if bl.x > 0.0 && bl.y > 0.0 {
             let (cx, cy) = (left + bl.x, bottom - bl.y);
-            emit_quadrant(
-                self,
-                &|ux, uy| Point::new(cx - bl.x * ux, cy + bl.y * uy),
-                &|dx, dy| (-bl.x * dx, bl.y * dy),
-            );
+            emit_quadrant(self, &|ux, uy| Point::new(cx - bl.x * ux, cy + bl.y * uy));
         }
         self.line_to(Point::new(left, top + tl.y));
         if tl.x > 0.0 && tl.y > 0.0 {
             let (cx, cy) = (left + tl.x, top + tl.y);
-            emit_quadrant(
-                self,
-                &|ux, uy| Point::new(cx - tl.x * uy, cy - tl.y * ux),
-                &|dx, dy| (-tl.x * dy, -tl.y * dx),
-            );
+            emit_quadrant(self, &|ux, uy| Point::new(cx - tl.x * uy, cy - tl.y * ux));
         }
         self.close();
+    }
+
+    /// The plain rectangle this path was built from by [`Self::rectangle`], while nothing
+    /// else has been added to it.
+    #[must_use]
+    pub fn rect_hint(&self) -> Option<Rect<f64>> {
+        match self.shape() {
+            ShapeHint::Rect(rect) => Some(rect),
+            _ => None,
+        }
+    }
+
+    /// The bounding rectangle of the oval this path was built from by [`Self::oval`] or
+    /// [`Self::circle`], while nothing else has been added to it.
+    #[must_use]
+    pub fn oval_hint(&self) -> Option<Rect<f64>> {
+        match self.shape() {
+            ShapeHint::Oval(rect) => Some(rect),
+            _ => None,
+        }
     }
 
     /// The rounded rectangle this path was built from by [`Self::from_rrect`], while nothing
     /// else has been added to it.
     ///
-    /// The GPU shadow uses it to route rounded-rectangle shadows (Material `Card`,
-    /// `FloatingActionButton`, `Dialog`, `Chip`, …) through the analytical single-pass
-    /// Gaussian instead of the path-fill approximation. A plain rectangle, an oval or any
-    /// hand-built path returns `None`.
+    /// A zero-radius rounded rectangle is built as [`Self::rectangle`], so it returns `None`
+    /// here and `Some` from [`Self::rect_hint`].
     #[must_use]
     pub fn rrect_hint(&self) -> Option<RRect> {
         match self.shape() {
@@ -754,31 +748,13 @@ impl Path {
 
     /// The rounded superellipse this path was built from by [`Self::from_rsuperellipse`],
     /// while nothing else has been added to it.
+    ///
+    /// A zero-radius rounded superellipse is built as [`Self::rectangle`], so it returns
+    /// `None` here and `Some` from [`Self::rect_hint`].
     #[must_use]
     pub fn rsuperellipse_hint(&self) -> Option<RSuperellipse> {
         match self.shape() {
             ShapeHint::RSuperellipse(rse) => Some(rse),
-            _ => None,
-        }
-    }
-
-    /// Equivalent circular-corner [`RRect`] when this path is an unedited rectangle, circle,
-    /// rounded rectangle, or rounded superellipse, used by the analytical single-pass shadow.
-    #[must_use]
-    pub fn analytic_shadow_rrect(&self) -> Option<RRect> {
-        match self.shape() {
-            ShapeHint::Rect(rect) => Some(RRect::from_rect_circular(rect, 0.0)),
-            ShapeHint::Oval(rect) if (rect.width() - rect.height()).abs() <= 1e-6 => {
-                Some(RRect::from_rect_circular(rect, rect.width().max(0.0) * 0.5))
-            }
-            ShapeHint::RRect(rrect) => Some(rrect),
-            ShapeHint::RSuperellipse(rse) => Some(RRect::from_rect_and_corners(
-                rse.outer_rect(),
-                rse.tl_radius(),
-                rse.tr_radius(),
-                rse.br_radius(),
-                rse.bl_radius(),
-            )),
             _ => None,
         }
     }

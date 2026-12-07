@@ -253,10 +253,17 @@ fn summarize_op(cmd: DrawCommand<'_>) -> DrawCommandSummary {
             paint,
         } => {
             let rse = cmd.payload(*rsuperellipse);
+            let as_rrect = RRect::from_rect_and_corners(
+                rse.outer_rect(),
+                rse.tl_radius(),
+                rse.tr_radius(),
+                rse.br_radius(),
+                rse.bl_radius(),
+            );
             DrawCommandSummary {
                 line: format!(
-                    "DrawRSuperellipse rect={} {}",
-                    fmt_rect(rse.outer_rect()),
+                    "DrawRSuperellipse rsuperellipse={} {}",
+                    fmt_rrect(&as_rrect),
                     summarize_paint(paint),
                 ),
             }

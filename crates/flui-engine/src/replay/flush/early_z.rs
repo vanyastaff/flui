@@ -32,7 +32,7 @@ fn is_compact_rounded_rect(inst: &crate::record::instancing::RectInstance) -> bo
         && inst.transform_translate[0] == 0.0
         && inst.transform_translate[1] == 0.0
         && inst.clip_id == 0
-        && inst.aliased == 0
+        && inst.shape_flags == 0
 }
 
 fn is_compact_circle(inst: &crate::record::instancing::CircleInstance) -> bool {

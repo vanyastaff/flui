@@ -43,7 +43,7 @@ struct InstanceInput {
     @location(5) transform: vec4<f32>,           // 2x2 linear affine col-major: [a, b, c, d]
     @location(6) transform_translate: vec2<f32>, // [tx, ty] translation part of affine
     @location(7) clip_id: u32,                   // index into @group(2) clip_table (0 = unclipped)
-    @location(8) aliased: u32,                   // 1 = hard shape edge (Paint::anti_alias == false)
+    @location(8) shape_flags: u32,               // RECT_FLAG_ALIASED | RECT_FLAG_SUPERELLIPSE
 }
 
 // Vertex output / Fragment input
@@ -55,7 +55,7 @@ struct VertexOutput {
     @location(3) @interpolate(flat) corner_radii: vec4<f32>,
     @location(4) world_pos: vec2<f32>,
     @location(5) @interpolate(flat) clip_id: u32,
-    @location(6) @interpolate(flat) aliased: u32,
+    @location(6) @interpolate(flat) shape_flags: u32,
 }
 
 // Viewport uniform (for screen-space to clip-space conversion)
@@ -143,7 +143,7 @@ fn vs_main(
     // world_pos is the device-pixel position, used by the SDF clip test.
     out.world_pos = device_pos;
     out.clip_id = instance.clip_id;
-    out.aliased = instance.aliased;
+    out.shape_flags = instance.shape_flags;
 
     return out;
 }
@@ -157,7 +157,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // Convert UV [0,1] to centered coordinates [-size/2, size/2]
     let p = (in.uv - 0.5) * in.rect_size;
     let half = in.rect_size * 0.5;
-    let is_superellipse = (in.aliased & 2u) != 0u;
+    let is_superellipse = (in.shape_flags & RECT_FLAG_SUPERELLIPSE) != 0u;
 
     // Evaluate both distance fields unconditionally so screen-space derivatives
     // inside `sdfToAlpha` stay in uniform control flow for WebGPU/Tint.
@@ -171,7 +171,11 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
         sdRoundedSuperellipseNormal(p, half, in.corner_radii),
         is_superellipse,
     );
-    let alpha = select(sdfToAlpha(dist, p, normal), step(dist, 0.0), (in.aliased & 1u) != 0u);
+    let alpha = select(
+        sdfToAlpha(dist, p, normal),
+        step(dist, 0.0),
+        (in.shape_flags & RECT_FLAG_ALIASED) != 0u,
+    );
 
     // Clip coverage via per-segment clip_table (0 = unclipped).
     let clip_alpha = clipAlphaFromTable(in.position.xy, in.world_pos, in.clip_id);

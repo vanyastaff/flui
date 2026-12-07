@@ -39,9 +39,9 @@ coverage and resource admission through the painter. Unrepresentable clip
 extents refuse without overflowing integer subtraction; the same case then
 renders a healthy frame with the original budget.
 
-Known circular-corner rounded rectangle path fills reuse the existing direct
-shape route for antialiased SrcOver fills without shaders. Radii must be finite,
-nonnegative and no larger than half either extent. Degenerate and elliptical corners,
+Known circular-corner rounded rectangle and rounded superellipse path fills reuse
+the direct SDF shape route for antialiased `SrcOver` fills without shaders. Radii must be
+finite, nonnegative and no larger than half either extent. Degenerate and elliptical corners,
 strokes and other paint semantics retain path tessellation. SSAA tile admission
 intersects recorded tessellation scissors before allocating attachments, and
 the downsample pass owns its transparent clear. Supersampled color and
@@ -1473,16 +1473,16 @@ and `a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part` read it back
 Allocations and captured records remain owned by the existing DeviceDomain and
 frame admission/completion protocol; there is no nested submission owner.
 
-A transform backdrop (`ImageFilter::Transform`, the magnifier) resamples the
-same capture through the composite's bilinear sampler: device pixel `p` shows
-the backdrop at `M · F⁻¹ · M⁻¹ (p)`, with `M` the layer's device transform and
-`F` the filter's local map. Only an axis-aligned map with positive scales has
-that lowering; a rotated or sheared one, nearest sampling, and a transform on a
-layer's own content (`ImageFilterLayer`) are typed errors
-(`UnsupportedBackdropFilter`, `UnsupportedImageFilter`), never a frame drawn
-without the transform. The output is cropped to the part that maps inside the
-readable area. Damage follows what it reads: `flui-layer`'s differ grows the
-backdrop's reach to where the inverse sends its bounds.
+`ImageFilter::Transform` lowers on both `ImageFilterLayer` and `BackdropFilterLayer`
+through `apply_resample`, evaluating nearest, bilinear, or separable 16-tap
+Mitchell-Netravali bicubic (`ImageSampling::Cubic`) sampling over an invertible
+2D affine map: device pixel `p` shows the source at `M · F⁻¹ · M⁻¹ (p)`, with `M`
+the layer's device transform and `F` the filter's local map. A singular or
+overflowing map fails with a typed geometry error, never a frame drawn without
+the transform. On `BackdropFilterLayer` the output is cropped to the part that
+maps within `reach` of the readable area, with `ceil(reach)` transparent pad
+texels past the attachment edge. Damage follows what it reads: `flui-layer`'s
+differ grows the reach by `ImageSampling::reach` to where the inverse sends its bounds.
 `magnified_backdrop_doubles_the_stripes_it_covers` reads the stripes back on
 the Vulkan and GL paths.
 
@@ -1615,13 +1615,16 @@ remain one isolated shape so all tiles blend against the same backdrop.
 
 A repeated draw with nonfinite or reversed destination edges, an overflowing
 extent, or an edge that cannot advance in `f64` is omitted as a whole. This is
-a primitive omission, not a sticky frame error. Tiles accumulate in an empty
-sibling of the live recording segment until traversal completes. A later
-stalled edge therefore discards its finite prefix while retaining earlier and
-following draws. Dropping that sibling releases its charged arena capacity and
-live elements; the texture cache may still retain the loaded image, as caches
-are outside recording admission. Successful ordinary repeats publish a segment
-in painter order; advanced repeats publish one `AdvancedShape`.
+a primitive omission, not a sticky frame error. Non-advanced repeats append
+inline into the active `DrawSegment` behind a `CachedImageCheckpoint` (recording
+the clip lazily on the first valid tile) so shared-atlas tiles and icons coalesce
+into one render pass without splitting segments; a later stalled edge restores
+`cached_images`, `runs`, and `clip_table` while shrinking oversized transient
+buffers above 512 KiB. Advanced-blend repeats accumulate in an empty sibling
+segment and publish one `AdvancedShape` so all tiles blend against the same
+backdrop; dropping that sibling on refusal releases its charged arena capacity
+and live elements. The texture cache may still retain the loaded image, as caches
+are outside recording admission.
 
 A recording quota failure is different: it remains the existing sticky frame
 error, and traversal stops immediately after refusal. The shared recording

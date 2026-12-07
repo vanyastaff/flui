@@ -345,6 +345,18 @@ impl FramePainter {
             if output_support.is_empty() {
                 return Ok(None);
             }
+            let has_resample = passes
+                .iter()
+                .any(|pass| matches!(pass, ImageFilterPass::Resample { .. }));
+            let frame = if has_resample {
+                let mut bounded = input_support.intersect(&required).unwrap_or(Rect::ZERO);
+                for demand in &demands[1..] {
+                    bounded = bounded.union(&demand.expand_to_int());
+                }
+                frame.intersect(&bounded).unwrap_or(Rect::ZERO)
+            } else {
+                frame.intersect(&required).unwrap_or(Rect::ZERO)
+            };
             let grid = passes.iter().fold(2.0_f64, |acc, pass| match pass {
                 ImageFilterPass::Blur {
                     sigma_x,

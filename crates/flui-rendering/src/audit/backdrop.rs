@@ -290,10 +290,10 @@ impl Region {
         let exact = keeps_rects(transform);
         let mut sure = SmallVec::new();
         if exact {
-            let left = rrect.top_left.x.max(rrect.bottom_left.x);
-            let right = rrect.top_right.x.max(rrect.bottom_right.x);
-            let top = rrect.top_left.y.max(rrect.top_right.y);
-            let bottom = rrect.bottom_left.y.max(rrect.bottom_right.y);
+            let left = rrect.top_left.x.max(rrect.bottom_left.x).max(0.0);
+            let right = rrect.top_right.x.max(rrect.bottom_right.x).max(0.0);
+            let top = rrect.top_left.y.max(rrect.top_right.y).max(0.0);
+            let bottom = rrect.bottom_left.y.max(rrect.bottom_right.y).max(0.0);
             for band in [
                 Rect::from_ltrb(
                     rect.left() + left,
@@ -667,6 +667,11 @@ impl Walk<'_> {
                     rsuperellipse,
                     paint,
                 } => {
+                    // An `n = 4` superellipse strictly encloses its inscribed `n = 2`
+                    // `RRect`, and `Region::of_rrect` claims only the two corner-free
+                    // interior bands as surely covered: under-claiming corner shoulder
+                    // pixels stays conservative for text-contrast auditing without
+                    // risking false positives near curved edges.
                     let rse = command.payload(*rsuperellipse);
                     let inscribed = RRect::from_rect_and_corners(
                         rse.outer_rect(),

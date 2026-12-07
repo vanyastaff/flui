@@ -19,7 +19,7 @@
 //! `dispatch_shader` (gradient and shader fills for rect, rrect and circle, and
 //! the tessellated outline of a shaded path) lives on `DrawBatcher`, as do the
 //! gradient methods (`draw_gradient_rect`, `draw_sweep_gradient_rect`) and
-//! `draw_shadow_rect`. Each takes `(&mut DrawSegment, &GpuStateStack, …)` through
+//! `draw_inset_shadow`. Each takes `(&mut DrawSegment, &GpuStateStack, ...)` through
 //! the same seam. `draw_path` owns the tessellation-cache hit and miss logic;
 //! `draw_vertices` owns the per-vertex colour and uv assembly and the u16→u32
 //! index conversion.

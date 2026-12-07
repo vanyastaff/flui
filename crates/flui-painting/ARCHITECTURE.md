@@ -19,7 +19,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Concern | Files | What lives there |
 |---|---|---|
 | Recorder | `canvas/{mod,state,transform,clipping,drawing,scoped}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore |
-| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text shadow's bounded blur) |
+| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or inset box shadow's bounded blur) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
@@ -83,24 +83,26 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
 `src/canvas/mod.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
-`Shadow`) holds that `Arc` plus an inline shape hint (at most an `RRect`), a pending
+`Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
+`RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
-copies no geometry. A rounded rectangle made by its constructor whose corners are circular
-with radii between zero and half its shorter side (the shapes `flui-engine`'s direct
-rounded-rectangle fill accepts), and an empty path, leave
+copies no geometry. A rounded rectangle or rounded superellipse made by its constructor
+whose corners are circular with radii between zero and half its shorter side (the shapes
+`flui-engine`'s direct instanced SDF fill accepts), and an empty path, leave
 the `Arc` unset until something reads the elements, and a translate of such a path
 records the offset instead of moving curves: the hint moved by the offset is the shape,
 its bounds are that box widened by the curve tolerance, and the GPU's analytic
-rounded-rectangle routes read it, so a Material surface's shape is recorded, moved, filled
-and shadowed without building curves (a clip reads them when the engine draws it). The
+fill and shadow routes read it, so a Material or Cupertino surface's shape is recorded,
+moved, filled and shadowed without building curves (a path clip reads them when the engine
+draws it). The
 first read builds the hint's curves where the
 constructor would have and then moves them by the offset, the same steps an eager path
 takes, so when a path is read never changes its elements, its equality or what
 `Path::lerp` accepts; how serde keeps the hint is stated with `Path` deserialization below.
 A clone
-taken before that read builds its own curves. Any other rounded rectangle, one with a
-coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any rounding), a
-rectangle and an oval
+taken before that read builds its own curves. Any other rounded rectangle or superellipse,
+one with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
+rounding), a rectangle and an oval
 are built at once: they are drawn from their curves, so their clones share one build.
 `PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
 (`src/paint/path.rs:781`), not the storage.
@@ -381,8 +383,10 @@ the GPU backend cannot translate.
 
 `Canvas` is user-facing through `CustomPaint`, so `dart:ui`'s methods stay
 even where nothing in the workspace calls them today (`drawPoints`,
-`drawColor`, `restoreToCount`, `skew`, `drawPicture`, ...), alongside FLUI's
-`draw_scene3d` and `draw_card_scene3d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
+`drawColor`, `restoreToCount`, `skew`, `drawPicture`, `drawRSuperellipse`, ...),
+alongside FLUI's `draw_inset_shadow` (`DrawOp::InsetShadow`, used by
+`BoxDecoration` for single-pass inner box shadows) and `draw_scene3d` /
+`draw_card_scene3d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
 clip-bounds queries (whose implementation answered for the last clip only
@@ -1163,19 +1167,16 @@ Serialization preserves the existing dimensions and byte-array representation.
 `deserialized_images_validate_rgba_dimensions_and_data` in `value_contract`
 checks rejected lengths and dimensions followed by a valid round trip.
 
-`ImageTransform` deserialization uses `try_new`: every coefficient and the inverse
-must be finite, and the determinant must be finite and nonzero. Its serialized
-structure name, six coefficient fields and their order are preserved.
-`image_transforms_refuse_what_they_cannot_invert` in `value_contract` checks these
-rules through map and sequence deserializers, including NaN and infinity, and
-through a transform nested in `ImageFilter`. Affine and reflected transforms round
-trip without changing their coefficients.
+`ImageTransform` and `CubicResampler` deserialization both route through `try_new`:
+`ImageTransform` checks finiteness and invertibility, while `CubicResampler` checks
+finiteness, `0.0..=1.0` bounds and canonicalizes `-0.0` to `+0.0` so bitwise `Eq`
+and `Hash` agree.
 
 `Path` deserialization replays commands through its builders. The wire carries the
 constructor's hint and the offset the shape was moved by before its curves were built. A
 shape hint is retained only when the corresponding canonical constructor, moved by that
 offset, reproduces those commands exactly; submitted geometry remains authoritative. The
-engine uses rounded-rectangle hints to choose an analytic fill and shadow, so an unrelated
+engine uses shape hints to choose analytic fills and shadows, so an unrelated
 hint must not replace a polygon's silhouette. `deserialized_paths_keep_geometry_authoritative`
 checks a triangle carrying another shape's hint, and
 `serialized_factory_paths_preserve_their_shapes` checks exact commands and hints of factory

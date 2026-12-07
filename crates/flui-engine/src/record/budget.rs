@@ -268,9 +268,23 @@ impl<T> BudgetVec<T> {
             let removed = self.values.len() - len;
             self.values.truncate(len);
             if let Some(budget) = &self.budget {
-                budget.release(0, removed);
+                let element_size = std::mem::size_of::<T>();
+                const MAX_RETAINED_BYTES: usize = 512 * 1024;
+                let mut released_bytes = 0;
+                if let Some(raw_max) = MAX_RETAINED_BYTES.checked_div(element_size) {
+                    let max_cap = raw_max.max(16).max(len);
+                    if self.values.capacity() > max_cap {
+                        self.values.shrink_to(max_cap);
+                        let new_bytes = self.values.capacity().saturating_mul(element_size);
+                        if new_bytes < self.charged_bytes {
+                            released_bytes = self.charged_bytes - new_bytes;
+                            self.charged_bytes = new_bytes;
+                        }
+                    }
+                }
+                budget.release(released_bytes, removed);
+                self.charged_elements = self.charged_elements.saturating_sub(removed);
             }
-            self.charged_elements -= removed;
         }
     }
 
@@ -394,5 +408,60 @@ impl<T> Drop for BudgetVec<T> {
         {
             budget.release(self.charged_bytes, self.charged_elements);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_handles_unbudgeted_and_budgeted_vecs_and_shrinks_oversized_spikes() {
+        // 1. Unbudgeted `BudgetVec`: `charged_elements` stays 0, so `truncate` must not underflow.
+        let mut unbudgeted = BudgetVec::<u64>::new();
+        for idx in 0..8_u64 {
+            unbudgeted.push(idx);
+        }
+        assert_eq!(unbudgeted.len(), 8);
+        unbudgeted.truncate(3);
+        assert_eq!(&*unbudgeted, &[0, 1, 2]);
+        unbudgeted.truncate(0);
+        assert!(unbudgeted.is_empty());
+
+        // 2. Budgeted `BudgetVec`: `truncate` releases element quota so subsequent pushes succeed.
+        let small_budget = RecordingBudget::new(64 * 1024, 5);
+        let mut budgeted = BudgetVec::<u64>::with_budget(&small_budget);
+        for idx in 0..4_u64 {
+            budgeted.push(idx);
+        }
+        assert_eq!(budgeted.len(), 4);
+        budgeted.truncate(1);
+        assert_eq!(budgeted.len(), 1);
+        assert!(small_budget.error().is_none());
+        for idx in 10..14_u64 {
+            budgeted.push(idx);
+        }
+        assert!(small_budget.error().is_none());
+        assert_eq!(&*budgeted, &[0, 10, 11, 12, 13]);
+
+        // 3. Oversized transient capacity (> 512 KiB) shrinks on rollback so sibling arenas can allocate.
+        let spike_budget = RecordingBudget::new(2 * 1024 * 1024, 100_000);
+        let mut spike = BudgetVec::<[u8; 256]>::with_budget(&spike_budget);
+        for _ in 0..6_000 {
+            spike.push([0_u8; 256]);
+        }
+        assert_eq!(spike.len(), 6_000);
+        spike.truncate(0);
+        assert!(spike.is_empty());
+
+        let mut sibling = BudgetVec::<[u8; 256]>::with_budget(&spike_budget);
+        for _ in 0..4_000 {
+            sibling.push([1_u8; 256]);
+        }
+        assert!(
+            spike_budget.error().is_none(),
+            "oversized rollback must release transient byte capacity above 512 KiB"
+        );
+        assert_eq!(sibling.len(), 4_000);
     }
 }

@@ -1,10 +1,10 @@
 // resample.wgsl
 //
 // Resamples a premultiplied RGBA source through an affine map: the output
-// pixel whose centre is `p` (in output texels) shows the source at
-// `map · p`, in source texels, read through the bound sampler (nearest or
-// bilinear). A point outside `decal` reads transparent black; between
-// `decal` and the texture edge the sampler clamps.
+// pixel whose centre is `p` (in output texels) shows the source at `map · p`,
+// in source texels, read either through the bound hardware sampler (nearest or
+// bilinear) or through a separable 16-tap Mitchell-Netravali bicubic filter.
+// A point outside `decal` reads transparent black.
 //
 // ## Bind-group layout (group 0)
 //
@@ -18,24 +18,32 @@
 //
 // | Byte offset | Size | Field       | Semantics                                      |
 // |-------------|------|-------------|------------------------------------------------|
-// | 0           | 16   | map_x       | `[xx, xy, x0, mode]`: `mode = 1` selects cubic |
-// | 16          | 16   | map_y       | `[yx, yy, y0, 0]`: source y of `p`             |
+// | 0           | 16   | linear      | `[xx, xy, yx, yy]` affine 2x2 rows             |
+// | 16          | 8    | translate   | `[x0, y0]` affine translation in source texels |
+// | 24          | 8    | source_size | Source texture size in texels                  |
 // | 32          | 16   | decal       | Source texels read, `[l, t, r, b]`             |
-// | 48          | 8    | source_size | Source texture size in texels                  |
-// | 56          | 8    | cubic_bc    | Mitchell-Netravali `[b, c]` parameters         |
+// | 48          | 8    | cubic_bc    | Mitchell-Netravali `[b, c]` parameters         |
+// | 56          | 4    | mode        | `0u` = hardware sampler, `1u` = 16-tap cubic   |
+// | 60          | 4    | pad         | Explicit alignment padding                     |
+
+const RESAMPLE_MODE_SAMPLER: u32 = 0u;
+const RESAMPLE_MODE_CUBIC: u32 = 1u;
 
 struct ResampleUniforms {
-    /// Source x of output point `p` is `dot(map_x.xy, p) + map_x.z`; `map_x.w` is `1.0` for cubic.
-    map_x: vec4<f32>,
-    /// Source y of output point `p` is `dot(map_y.xy, p) + map_y.z`.
-    map_y: vec4<f32>,
+    /// `[xx, xy, yx, yy]` mapping output texel `p` to `(xx*p.x + xy*p.y, yx*p.x + yy*p.y)`.
+    linear: vec4<f32>,
+    /// `[x0, y0]` source translation in texels.
+    translate: vec2<f32>,
+    /// Source texture size in texels, to turn a texel position into UV.
+    source_size: vec2<f32>,
     /// The source texels a sample may read, `[left, top, right, bottom]`:
     /// a point outside them reads transparent black.
     decal: vec4<f32>,
-    /// Source texture size in texels, to turn a texel position into UV.
-    source_size: vec2<f32>,
-    /// Mitchell-Netravali `[b, c]` weights when `map_x.w > 0.5`.
+    /// Mitchell-Netravali `[b, c]` parameters when `mode == RESAMPLE_MODE_CUBIC`.
     cubic_bc: vec2<f32>,
+    /// `RESAMPLE_MODE_SAMPLER` (`0u`) or `RESAMPLE_MODE_CUBIC` (`1u`).
+    mode: u32,
+    pad: u32,
 }
 
 @group(0) @binding(0)
@@ -90,16 +98,15 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // The fragment position is the output pixel's centre, in output texels.
     let p = in.position.xy;
     let source = vec2<f32>(
-        dot(u.map_x.xy, p) + u.map_x.z,
-        dot(u.map_y.xy, p) + u.map_y.z,
+        dot(u.linear.xy, p) + u.translate.x,
+        dot(u.linear.zw, p) + u.translate.y,
     );
     let inside = all(source >= u.decal.xy) && all(source <= u.decal.zw);
-    if (u.map_x.w > 0.5) {
+    if (u.mode == RESAMPLE_MODE_CUBIC) {
         if (!inside) {
             return vec4<f32>(0.0);
         }
         let dims = vec2<i32>(textureDimensions(src_texture));
-        let max_coord = max(dims - vec2<i32>(1), vec2<i32>(0));
         let coord = source - vec2<f32>(0.5);
         let fl = floor(coord);
         let base = vec2<i32>(fl);
@@ -109,17 +116,21 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
         var acc = vec4<f32>(0.0);
         for (var j = 0; j < 4; j = j + 1) {
-            let cy = clamp(base.y + j - 1, 0, max_coord.y);
+            let ty = base.y + j - 1;
             var row = vec4<f32>(0.0);
-            for (var i = 0; i < 4; i = i + 1) {
-                let cx = clamp(base.x + i - 1, 0, max_coord.x);
-                row = row + textureLoad(src_texture, vec2<i32>(cx, cy), 0) * wx[i];
+            if (ty >= 0 && ty < dims.y) {
+                for (var i = 0; i < 4; i = i + 1) {
+                    let tx = base.x + i - 1;
+                    if (tx >= 0 && tx < dims.x) {
+                        row = row + textureLoad(src_texture, vec2<i32>(tx, ty), 0) * wx[i];
+                    }
+                }
             }
             acc = acc + row * wy[j];
         }
-        let alpha = max(acc.a, 0.0);
-        let rgb = clamp(acc.rgb, vec3<f32>(0.0), vec3<f32>(max(alpha, 1.0)));
-        return vec4<f32>(min(rgb, vec3<f32>(alpha)), alpha);
+        let alpha = clamp(acc.a, 0.0, 1.0);
+        let rgb = clamp(acc.rgb, vec3<f32>(0.0), vec3<f32>(alpha));
+        return vec4<f32>(rgb, alpha);
     }
 
     let texel = textureSampleLevel(src_texture, src_sampler, source / u.source_size, 0.0);

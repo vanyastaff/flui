@@ -1,5 +1,6 @@
-//! Affine resample: a texture seen through an affine map, read nearest or
-//! bilinearly, into a new texture.
+//! Affine resample: a texture seen through an affine map, read nearest,
+//! bilinearly, or through a separable 16-tap Mitchell-Netravali bicubic filter,
+//! into a new texture.
 //!
 //! [`apply_resample`] is the pass a transform image filter lowers to. Each
 //! output texel shows the source at the map of its centre, so rotation,
@@ -51,21 +52,23 @@ pub(crate) fn apply_resample(
             .layer_texture_pool_mut()
             .acquire(output_size.0, output_size.1, surface_format);
     let [xx, yx, xy, yy, x0, y0] = map.to_cols_array();
-    let (cubic_flag, cubic_bc) = match filter {
-        ResampleFilter::Nearest | ResampleFilter::Linear => (0.0, [0.0, 0.0]),
-        ResampleFilter::Cubic(cubic) => (1.0, [cubic.b(), cubic.c()]),
+    let (mode, cubic_bc) = match filter {
+        ResampleFilter::Nearest | ResampleFilter::Linear => (0_u32, [0.0, 0.0]),
+        ResampleFilter::Cubic(cubic) => (1_u32, [cubic.b(), cubic.c()]),
     };
     let uniform = resample::ResampleUniforms::new(
-        [xx as f32, xy as f32, x0 as f32, cubic_flag],
-        [yx as f32, yy as f32, y0 as f32, 0.0],
+        [xx as f32, xy as f32, yx as f32, yy as f32],
+        [x0 as f32, y0 as f32],
+        [source_size.0 as f32, source_size.1 as f32],
         [
             decal.left() as f32,
             decal.top() as f32,
             decal.right() as f32,
             decal.bottom() as f32,
         ],
-        [source_size.0 as f32, source_size.1 as f32],
         cubic_bc,
+        mode,
+        0,
     );
     let uniform_slice = resources.uniform_pool_mut().alloc(cast_slice(&[uniform]));
     let sampler = match filter.filter_mode() {

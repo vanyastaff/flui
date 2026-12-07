@@ -74,7 +74,7 @@ impl super::FramePainter {
     }
 
     /// Draw a filled or stroked rounded superellipse (`n = 4` squircle).
-    pub fn draw_rsuperellipse(
+    pub(crate) fn draw_rsuperellipse(
         &mut self,
         rsuperellipse: flui_foundation::geometry::RSuperellipse,
         paint: &flui_painting::paint::Paint,
@@ -224,8 +224,9 @@ impl super::FramePainter {
 
     /// Draw a line segment from `p1` to `p2`.
     ///
-    /// The line is tessellated into a quad with half-width `paint.stroke_width / 2.0`
-    /// (minimum 0.5 px) and submitted via the tessellated-path pipeline.
+    /// Undashed `SrcOver` solid lines (`Butt`, `Square`, `Round` caps and `0.0`
+    /// hairlines) batch into `rect_batch` (`rect_instanced.wgsl`); dashed,
+    /// shader-filled, or non-`SrcOver` lines route through `Tessellator`.
     /// `paint.color` sets the stroke color; `paint.style` is ignored (lines are
     /// always stroked).
     pub(crate) fn draw_line(
@@ -335,9 +336,9 @@ impl super::FramePainter {
 
     /// Draw an arbitrary path.
     ///
-    /// Known rounded rectangles with circular corners use the direct shape
-    /// route for antialiased SrcOver fills without shaders. Other geometry
-    /// and paint semantics retain the path route below.
+    /// Known rounded rectangles and rounded superellipses with circular corners
+    /// use the direct SDF shape route for antialiased `SrcOver` fills without
+    /// shaders. Other geometry and paint semantics retain the path route below.
     ///
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
@@ -361,54 +362,49 @@ impl super::FramePainter {
         // shapes this route accepts unbuilt (`ShapeHint::may_defer`): keep them in step. A
         // stroke, another paint or a clip of such a shape reads its curves, which each
         // recorded clone then builds for itself.
+        let is_direct_circular_box = |bounds: flui_foundation::geometry::Rect<f64>,
+                                      radii: [flui_foundation::geometry::Radius<f64>; 4]|
+         -> bool {
+            let fits = bounds.width().min(bounds.height()) * 0.5;
+            bounds.is_finite()
+                && bounds.width() > 0.0
+                && bounds.height() > 0.0
+                && radii.into_iter().all(|radius| {
+                    radius.x == radius.y
+                        && radius.x.is_finite()
+                        && radius.x >= 0.0
+                        && radius.x <= fits
+                })
+        };
         if paint.style == flui_painting::paint::PaintStyle::Fill
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
             && !paint.has_shader()
         {
             if let Some(rrect) = path.rrect_hint()
-                && rrect.bounding_rect().is_finite()
-                && rrect.bounding_rect().width() > 0.0
-                && rrect.bounding_rect().height() > 0.0
-                && [
-                    rrect.top_left,
-                    rrect.top_right,
-                    rrect.bottom_right,
-                    rrect.bottom_left,
-                ]
-                .into_iter()
-                .all(|radius| {
-                    radius.x == radius.y
-                        && radius.x.is_finite()
-                        && radius.x >= 0.0
-                        && radius.x
-                            <= rrect
-                                .bounding_rect()
-                                .width()
-                                .min(rrect.bounding_rect().height())
-                                * 0.5
-                })
+                && is_direct_circular_box(
+                    rrect.bounding_rect(),
+                    [
+                        rrect.top_left,
+                        rrect.top_right,
+                        rrect.bottom_right,
+                        rrect.bottom_left,
+                    ],
+                )
             {
                 self.draw_rrect(rrect, paint);
                 return;
             }
             if let Some(rse) = path.rsuperellipse_hint()
-                && rse.outer_rect().is_finite()
-                && rse.outer_rect().width() > 0.0
-                && rse.outer_rect().height() > 0.0
-                && [
-                    rse.tl_radius(),
-                    rse.tr_radius(),
-                    rse.br_radius(),
-                    rse.bl_radius(),
-                ]
-                .into_iter()
-                .all(|radius| {
-                    radius.x == radius.y
-                        && radius.x.is_finite()
-                        && radius.x >= 0.0
-                        && radius.x <= rse.outer_rect().width().min(rse.outer_rect().height()) * 0.5
-                })
+                && is_direct_circular_box(
+                    rse.outer_rect(),
+                    [
+                        rse.tl_radius(),
+                        rse.tr_radius(),
+                        rse.br_radius(),
+                        rse.bl_radius(),
+                    ],
+                )
             {
                 self.draw_rsuperellipse(rse, paint);
                 return;
@@ -605,7 +601,7 @@ impl super::FramePainter {
     }
 
     /// Draw an analytical single-pass inner shadow clipped to `silhouette`.
-    pub fn draw_inset_shadow(
+    pub(crate) fn draw_inset_shadow(
         &mut self,
         silhouette: flui_foundation::geometry::RRect,
         offset: flui_foundation::geometry::Offset<f64>,

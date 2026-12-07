@@ -147,6 +147,18 @@ impl ClipTable {
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
     }
+
+    /// Number of entries currently stored in this clip table.
+    #[inline]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Truncates the clip table back to `len` entries on rollback.
+    #[inline]
+    pub(crate) fn truncate(&mut self, len: usize) {
+        self.entries.truncate(len);
+    }
 }
 
 #[cfg(test)]

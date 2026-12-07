@@ -1101,10 +1101,43 @@ impl ImageTransform {
 /// Parameters `(b, c)` of a two-parameter Mitchell-Netravali bicubic reconstruction
 /// filter (`0.0 <= b <= 1.0`, `0.0 <= c <= 1.0`).
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct CubicResampler {
     b: f32,
     c: f32,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for CubicResampler {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "CubicResampler")]
+        struct CubicResamplerRepr {
+            b: f32,
+            c: f32,
+        }
+
+        let repr = <CubicResamplerRepr as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_new(repr.b, repr.c).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Why a [`CubicResampler`] could not be built.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidCubicResampler {
+    /// First Mitchell-Netravali parameter `b` is non-finite or outside `0.0..=1.0`.
+    #[error("cubic resampler parameter `b` ({value}) must be finite and in 0.0..=1.0")]
+    OutOfRangeB {
+        /// Supplied `b` value.
+        value: f32,
+    },
+    /// Second Mitchell-Netravali parameter `c` is non-finite or outside `0.0..=1.0`.
+    #[error("cubic resampler parameter `c` ({value}) must be finite and in 0.0..=1.0")]
+    OutOfRangeC {
+        /// Supplied `c` value.
+        value: f32,
+    },
 }
 
 impl CubicResampler {
@@ -1121,18 +1154,25 @@ impl CubicResampler {
     pub const B_SPLINE: Self = Self { b: 1.0, c: 0.0 };
 
     /// Constructs a bicubic filter when `b` and `c` are finite and in `0.0..=1.0`.
-    #[must_use]
-    pub const fn try_new(b: f32, c: f32) -> Option<Self> {
-        if b.is_finite() && c.is_finite() && b >= 0.0 && b <= 1.0 && c >= 0.0 && c <= 1.0 {
-            let norm_b = if b == 0.0 { 0.0 } else { b };
-            let norm_c = if c == 0.0 { 0.0 } else { c };
-            Some(Self {
-                b: norm_b,
-                c: norm_c,
-            })
-        } else {
-            None
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidCubicResampler::OutOfRangeB`] when `b` is non-finite or outside
+    /// `0.0..=1.0`, and [`InvalidCubicResampler::OutOfRangeC`] when `c` is non-finite or
+    /// outside `0.0..=1.0`.
+    pub const fn try_new(b: f32, c: f32) -> Result<Self, InvalidCubicResampler> {
+        if !(b.is_finite() && b >= 0.0 && b <= 1.0) {
+            return Err(InvalidCubicResampler::OutOfRangeB { value: b });
         }
+        if !(c.is_finite() && c >= 0.0 && c <= 1.0) {
+            return Err(InvalidCubicResampler::OutOfRangeC { value: c });
+        }
+        let norm_b = if b == 0.0 { 0.0 } else { b };
+        let norm_c = if c == 0.0 { 0.0 } else { c };
+        Ok(Self {
+            b: norm_b,
+            c: norm_c,
+        })
     }
 
     /// First Mitchell-Netravali parameter `B` in `0.0..=1.0`.
@@ -1183,6 +1223,9 @@ impl ImageSampling {
 
     /// Bicubic Catmull-Rom (`b = 0, c = 0.5`) sampling.
     pub const CATMULL_ROM: Self = Self::Cubic(CubicResampler::CATMULL_ROM);
+
+    /// Bicubic B-spline (`b = 1, c = 0`) sampling.
+    pub const B_SPLINE: Self = Self::Cubic(CubicResampler::B_SPLINE);
 
     /// How far past a sample point, in source pixels, the pixels one read
     /// takes reach: two pixels for a 4x4 bicubic read, half a pixel for a

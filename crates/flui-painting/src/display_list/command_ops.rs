@@ -168,7 +168,7 @@ fn line_width(paint: &crate::paint::Paint) -> f64 {
 }
 
 /// How many elevations a shadow's ink reaches past its path. The GPU's
-/// analytic shadow (`flui-engine`'s `draw_analytic_rrect_shadow`) blurs with
+/// analytic shadow (`flui-engine`'s `try_draw_analytic_box_shadow`) blurs with
 /// a sigma of one elevation out to three sigma, around a copy of the shape
 /// offset half an elevation down, both scaled by the transform's largest
 /// basis scale and applied the same on both axes; the path-fill fallback

@@ -433,6 +433,52 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Refusal::Omitted,
         ),
         (
+            "rsuperellipse",
+            Box::new(move |c| {
+                c.draw_rsuperellipse(
+                    flui_foundation::geometry::RSuperellipse::from_rect_and_radius(
+                        rect,
+                        flui_foundation::geometry::Radius::circular(NAN),
+                    ),
+                    &fill(),
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "inset_shadow",
+            Box::new(move |c| {
+                c.draw_inset_shadow(
+                    RRect::from_rect_circular(rect, 4.0),
+                    Offset::new(NAN, 2.0),
+                    flui_painting::BlurSigma::ZERO,
+                    1.0,
+                    Color::BLACK,
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "decoration_inset_shadow_blur",
+            Box::new(move |c| {
+                let dec = flui_painting::styling::BoxDecoration::new().set_box_shadow(Some(vec![
+                    flui_painting::styling::BoxShadow {
+                        color: Color::BLACK,
+                        offset: Offset::ZERO,
+                        blur_radius: NAN,
+                        spread_radius: 0.0,
+                        inset: true,
+                    },
+                ]));
+                dec.paint(
+                    c,
+                    rect,
+                    flui_painting::styling::DecorationPaintOptions::default(),
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
             "points",
             Box::new(move |c| {
                 c.draw_points_with_mode(PointMode::Points, vec![Point::new(NAN, 0.0)], &fill());

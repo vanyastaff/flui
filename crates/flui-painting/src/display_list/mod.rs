@@ -393,6 +393,17 @@ impl DisplayList {
         }
     }
 
+    /// Counts a draw refused before constructing its op (for instance, a shadow
+    /// whose blur radius is not finite).
+    pub(crate) fn refuse_non_finite_draw(&mut self, ctm_finite: bool) {
+        let reason = if ctm_finite {
+            NonFinite::Geometry
+        } else {
+            NonFinite::Transform
+        };
+        self.non_finite.count(reason);
+    }
+
     /// Stores `op` under `ctm`, which is finite: the identity takes no
     /// entry, a CTM equal to the last entry reuses it, and any other pushes
     /// one. `Matrix4`'s `==` is exact and reflexive on finite values.

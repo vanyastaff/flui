@@ -14,6 +14,13 @@ use super::{
     DrawBatcher, ShaderGeometry,
 };
 
+struct ShadowAffineFrame {
+    bounds: [f32; 4],
+    outer_center: [f32; 2],
+    local_size: [f32; 2],
+    inv_linear: [f32; 4],
+}
+
 // GPU rendering routinely converts between f32/u8/u32 for pixel coordinates,
 // color channels, and buffer indices. These truncations are intentional.
 impl DrawBatcher {
@@ -122,14 +129,49 @@ impl DrawBatcher {
         }
 
         // Rounded-rectangle shadows (Material Card / FAB / Dialog / Chip, …)
-        // take the analytical single-pass Gaussian path: one instance, a soft
-        // correct penumbra. The multi-layer translated-fill fallback below
-        // bands and hardens exactly at the low elevations Material uses most —
-        // a 1.0-elevation card otherwise gets a single ~0.75px-offset copy,
-        // i.e. no visible soft shadow at all.
-        if let Some(rrect) = path.analytic_shadow_rrect() {
-            Self::draw_analytic_rrect_shadow(segment, state, &rrect, color, elevation);
-            return;
+        // Unedited rectangles, ovals, rounded rectangles, and rounded superellipses
+        // take the analytical single-pass Gaussian path (`shadow.wgsl`): one instance
+        // with per-corner elliptical radii and exact `n = 2` / `n = 4` distance under
+        // the full 2D affine CTM.
+        let analytic_shape = if let Some(rrect) = path.rrect_hint() {
+            Some((rrect, 0_u32))
+        } else if let Some(rse) = path.rsuperellipse_hint() {
+            Some((
+                flui_foundation::geometry::RRect::from_rect_and_corners(
+                    rse.outer_rect(),
+                    rse.tl_radius(),
+                    rse.tr_radius(),
+                    rse.br_radius(),
+                    rse.bl_radius(),
+                ),
+                crate::record::effects::shadow::SHADOW_FLAG_SUPERELLIPSE,
+            ))
+        } else if let Some(rect) = path.rect_hint() {
+            Some((
+                flui_foundation::geometry::RRect::from_rect_circular(rect, 0.0),
+                0_u32,
+            ))
+        } else {
+            path.oval_hint().map(|rect| {
+                (
+                    flui_foundation::geometry::RRect::from_rect_elliptical(
+                        rect,
+                        rect.width() * 0.5,
+                        rect.height() * 0.5,
+                    ),
+                    0_u32,
+                )
+            })
+        };
+        if let Some((rrect, shape_flag)) = analytic_shape {
+            if rrect.rect.width() <= 0.0 || rrect.rect.height() <= 0.0 {
+                return;
+            }
+            if Self::try_draw_analytic_box_shadow(
+                segment, state, &rrect, shape_flag, color, elevation,
+            ) {
+                return;
+            }
         }
 
         // Max 8 layers for performance.
@@ -189,59 +231,168 @@ impl DrawBatcher {
         }
     }
 
-    /// Emit a rounded-rectangle drop shadow through the analytical Gaussian
-    /// pipeline (`shadow.wgsl`). The world transform is baked into device space
-    /// here — the shadow instance shader carries no model matrix — so the rect,
-    /// corner radius, blur, and offset are all pre-scaled by the CTM.
-    ///
-    /// The elevation → (blur, offset, alpha) curve is a deliberately tuned
-    /// approximation of a Material penumbra, not a 1:1 Skia ambient+key-light
-    /// reproduction — shadow shaping is a sanctioned leapfrog area.
-    fn draw_analytic_rrect_shadow(
+    /// Emit an outer box/oval/superellipse drop shadow through `shadow.wgsl` under any
+    /// invertible 2D affine CTM (`inv_linear`), preserving all four independent elliptical
+    /// corner radii and `n = 4` superellipse silhouettes.
+    fn try_draw_analytic_box_shadow(
         segment: &mut DrawSegment,
         state: &GpuStateStack,
         rrect: &flui_foundation::geometry::RRect,
+        shape_flag: u32,
         color: Color,
         elevation: f32,
-    ) {
-        let scale = state.max_scale();
+    ) -> bool {
+        if !(rrect.rect.width() > 0.0
+            && rrect.rect.height() > 0.0
+            && rrect.rect.is_finite()
+            && elevation.is_finite()
+            && elevation >= 0.0)
+        {
+            return false;
+        }
+        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
+            return false;
+        }
+        let scale = f64::from(state.max_scale());
+        if !(scale > 0.0 && scale.is_finite()) {
+            return false;
+        }
 
-        // Bake the CTM into the rectangle's endpoint coordinates.
-        // An axis-aligned reflection or half-turn reverses these endpoints
-        // on either axis, but the analytical SDF needs a positive extent.
-        let top_left = state.apply_transform(Point::new(rrect.rect.left(), rrect.rect.top()));
-        let bottom_right =
-            state.apply_transform(Point::new(rrect.rect.right(), rrect.rect.bottom()));
-        let ordered = |a: f64, b: f64| (a.min(b), a.max(b));
-        let ((left, right), (top, bottom)) = if state.is_axis_aligned() {
-            (
-                ordered(top_left.x, bottom_right.x),
-                ordered(top_left.y, bottom_right.y),
-            )
-        } else {
-            ((top_left.x, bottom_right.x), (top_left.y, bottom_right.y))
+        let fitted = rrect.normalized();
+        let sigma_local = f64::from(elevation);
+        let dev_offset = glam::Vec2::new(0.0, elevation * 0.5 * (scale as f32));
+        if !dev_offset.is_finite() {
+            return false;
+        }
+        let Some(frame) = Self::shadow_affine_frame(
+            &matrix,
+            fitted.rect,
+            sigma_local * 3.0,
+            (f64::from(dev_offset.x), f64::from(dev_offset.y)),
+        ) else {
+            return false;
         };
-        let rect_pos = [left, top];
-        let rect_size = [right - left, bottom - top];
-        let corner_radius = rrect.top_left.x * f64::from(scale);
-
-        // Elevation → shadow shape, in the same device space as `rect_pos`.
-        let blur_sigma = elevation * scale;
-        let offset = glam::Vec2::new(0.0, elevation * 0.5 * scale);
-
-        // Material's `shadowColor` is opaque black, but a real elevation shadow
-        // is a translucent penumbra — soften the core to a Material-like alpha.
+        let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
         let shadow_color = color.with_opacity(f64::from(color.opacity()) * 0.32);
-
-        let params = crate::record::effects::ShadowParams::new(offset, blur_sigma, shadow_color);
-        Self::draw_shadow_rect(
-            segment,
-            state,
-            (rect_pos).map(|v| v as f32),
-            (rect_size).map(|v| v as f32),
-            corner_radius as f32,
+        let params = crate::record::effects::ShadowParams::new(dev_offset, elevation, shadow_color);
+        let instance = crate::record::instancing::ShadowInstance::with_affine(
+            frame.bounds,
+            frame.outer_center,
+            frame.local_size,
+            frame.inv_linear,
+            outer_radii_x,
+            outer_radii_y,
+            [0.0, 0.0],
+            0.0,
+            shape_flag,
             &params,
         );
+        let _ = segment.shadow_batch.add(instance);
+        segment.record_run(
+            super::super::command_ir::DrawRun::Shadow(
+                segment.shadow_batch.len().saturating_sub(1)..segment.shadow_batch.len(),
+            ),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(&mut segment.shadow_scissors, state.current_scissor());
+        true
+    }
+
+    fn clean_shadow_radii(fitted: &flui_foundation::geometry::RRect) -> ([f32; 4], [f32; 4]) {
+        let clean = |r: flui_foundation::geometry::Radius<f64>| {
+            if r.x > 0.0 && r.y > 0.0 && r.x.is_finite() && r.y.is_finite() {
+                (r.x as f32, r.y as f32)
+            } else {
+                (0.0, 0.0)
+            }
+        };
+        let (tl_x, tl_y) = clean(fitted.top_left);
+        let (tr_x, tr_y) = clean(fitted.top_right);
+        let (br_x, br_y) = clean(fitted.bottom_right);
+        let (bl_x, bl_y) = clean(fitted.bottom_left);
+        ([tl_x, tr_x, br_x, bl_x], [tl_y, tr_y, br_y, bl_y])
+    }
+
+    fn shadow_affine_frame(
+        matrix: &glam::DMat4,
+        rect: flui_foundation::geometry::Rect<f64>,
+        local_expand: f64,
+        dev_offset: (f64, f64),
+    ) -> Option<ShadowAffineFrame> {
+        let m00 = matrix.x_axis.x;
+        let m01 = matrix.x_axis.y;
+        let m10 = matrix.y_axis.x;
+        let m11 = matrix.y_axis.y;
+        let tx = matrix.w_axis.x;
+        let ty = matrix.w_axis.y;
+
+        let det = m00 * m11 - m01 * m10;
+        if !det.is_finite() || det.abs() <= 1e-18 {
+            return None;
+        }
+        let inv_det = 1.0 / det;
+        let inv_linear = [
+            (m11 * inv_det) as f32,
+            (-m01 * inv_det) as f32,
+            (-m10 * inv_det) as f32,
+            (m00 * inv_det) as f32,
+        ];
+        if !inv_linear.into_iter().all(f32::is_finite) {
+            return None;
+        }
+
+        let local_w = rect.width() as f32;
+        let local_h = rect.height() as f32;
+        if !(local_w > 0.0 && local_h > 0.0 && local_w.is_finite() && local_h.is_finite()) {
+            return None;
+        }
+
+        let cx_local = rect.left() + rect.width() * 0.5;
+        let cy_local = rect.top() + rect.height() * 0.5;
+        let outer_center = [
+            (m00 * cx_local + m10 * cy_local + tx) as f32,
+            (m01 * cx_local + m11 * cy_local + ty) as f32,
+        ];
+        if !outer_center.into_iter().all(f32::is_finite) {
+            return None;
+        }
+
+        let l = rect.left() - local_expand;
+        let t = rect.top() - local_expand;
+        let r = rect.right() + local_expand;
+        let b = rect.bottom() + local_expand;
+        let corners = [(l, t), (r, t), (r, b), (l, b)];
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        for (px, py) in corners {
+            let dx = m00 * px + m10 * py + tx + dev_offset.0;
+            let dy = m01 * px + m11 * py + ty + dev_offset.1;
+            let dx_unshifted = m00 * px + m10 * py + tx;
+            let dy_unshifted = m01 * px + m11 * py + ty;
+            min_x = min_x.min(dx).min(dx_unshifted);
+            min_y = min_y.min(dy).min(dy_unshifted);
+            max_x = max_x.max(dx).max(dx_unshifted);
+            max_y = max_y.max(dy).max(dy_unshifted);
+        }
+        let margin = 2.0;
+        let bounds = [
+            (min_x - margin) as f32,
+            (min_y - margin) as f32,
+            (max_x - min_x + margin * 2.0) as f32,
+            (max_y - min_y + margin * 2.0) as f32,
+        ];
+        if !(bounds.into_iter().all(f32::is_finite) && bounds[2] > 0.0 && bounds[3] > 0.0) {
+            return None;
+        }
+        Some(ShadowAffineFrame {
+            bounds,
+            outer_center,
+            local_size: [local_w, local_h],
+            inv_linear,
+        })
     }
 
     /// Record an analytical single-pass inner shadow clipped to `silhouette` (`shadow.wgsl`).
@@ -268,80 +419,64 @@ impl DrawBatcher {
         {
             return;
         }
-
-        let silhouette = silhouette.normalized();
-        let scale = f64::from(state.max_scale());
-        if !(scale > 0.0 && scale.is_finite()) {
-            return;
-        }
-
-        let top_left =
-            state.apply_transform(Point::new(silhouette.rect.left(), silhouette.rect.top()));
-        let bottom_right = state.apply_transform(Point::new(
-            silhouette.rect.right(),
-            silhouette.rect.bottom(),
-        ));
-        let ordered = |a: f64, b: f64| (a.min(b), a.max(b));
-        let ((left, right), (top, bottom)) = if state.is_axis_aligned() {
-            (
-                ordered(top_left.x, bottom_right.x),
-                ordered(top_left.y, bottom_right.y),
-            )
-        } else {
-            ((top_left.x, bottom_right.x), (top_left.y, bottom_right.y))
-        };
-        let outer_w = right - left;
-        let outer_h = bottom - top;
-        if !(outer_w > 0.0 && outer_h > 0.0 && outer_w.is_finite() && outer_h.is_finite()) {
-            return;
-        }
-
-        let shifted = state.apply_transform(Point::new(
-            silhouette.rect.left() + offset.dx,
-            silhouette.rect.top() + offset.dy,
-        ));
-        let dev_offset_x = shifted.x - top_left.x;
-        let dev_offset_y = shifted.y - top_left.y;
-        let spread_dev = spread * scale;
-        let blur_sigma = (f64::from(sigma.get()) * scale) as f32;
-        if blur_sigma <= 1e-5
-            && dev_offset_x.abs() <= 1e-6
-            && dev_offset_y.abs() <= 1e-6
-            && spread_dev <= 0.0
+        if !(silhouette.rect.width() > 0.0
+            && silhouette.rect.height() > 0.0
+            && silhouette.rect.is_finite())
         {
             return;
         }
 
-        let mean_corner = 0.25
-            * (silhouette.top_left.x.max(silhouette.top_left.y)
-                + silhouette.top_right.x.max(silhouette.top_right.y)
-                + silhouette.bottom_right.x.max(silhouette.bottom_right.y)
-                + silhouette.bottom_left.x.max(silhouette.bottom_left.y));
-        let outer_r = (mean_corner * scale).clamp(0.0, 0.5 * outer_w.min(outer_h));
-        let inner_w = (outer_w - 2.0 * spread_dev).max(0.0);
-        let inner_h = (outer_h - 2.0 * spread_dev).max(0.0);
-        let inner_r = if inner_w > 0.0 && inner_h > 0.0 {
-            (outer_r - spread_dev).clamp(0.0, 0.5 * inner_w.min(inner_h))
-        } else {
-            0.0
+        let matrix = glam::DMat4::from_cols_array(&state.current_transform_matrix().m);
+        if crate::record::clip_geometry::ValidatedAffine::try_new(matrix).is_err() {
+            return;
+        }
+
+        let fitted = silhouette.normalized();
+        let sigma_local = sigma.get();
+        if sigma_local <= 1e-5
+            && offset.dx.abs() <= 1e-9
+            && offset.dy.abs() <= 1e-9
+            && spread <= 0.0
+        {
+            return;
+        }
+
+        let dev_offset_x = matrix.x_axis.x * offset.dx + matrix.y_axis.x * offset.dy;
+        let dev_offset_y = matrix.x_axis.y * offset.dx + matrix.y_axis.y * offset.dy;
+        let dev_offset = glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32);
+        let spread_f32 = spread as f32;
+        if !(dev_offset.is_finite() && spread_f32.is_finite()) {
+            return;
+        }
+
+        // Inset shadows clip strictly inside `fitted.rect`, so `local_expand = 0.0`
+        // and `dev_offset = (0, 0)` size the quad tightly around the outer silhouette.
+        let Some(frame) = Self::shadow_affine_frame(&matrix, fitted.rect, 0.0, (0.0, 0.0)) else {
+            return;
         };
+        let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
+        let inner_w = (fitted.rect.width() - 2.0 * spread).max(0.0) as f32;
+        let inner_h = (fitted.rect.height() - 2.0 * spread).max(0.0) as f32;
+        if !(inner_w.is_finite() && inner_h.is_finite()) {
+            return;
+        }
 
         let tinted = if opacity < 1.0 {
             color.with_opacity(f64::from(color.opacity() * opacity))
         } else {
             color
         };
-        let params = crate::record::effects::ShadowParams::new(
-            glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32),
-            blur_sigma,
-            tinted,
-        );
-        let instance = crate::record::instancing::ShadowInstance::new_inset(
-            [left as f32, top as f32],
-            [outer_w as f32, outer_h as f32],
-            outer_r as f32,
-            [inner_w as f32, inner_h as f32],
-            inner_r as f32,
+        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_local, tinted);
+        let instance = crate::record::instancing::ShadowInstance::with_affine(
+            frame.bounds,
+            frame.outer_center,
+            frame.local_size,
+            frame.inv_linear,
+            outer_radii_x,
+            outer_radii_y,
+            [inner_w, inner_h],
+            spread_f32,
+            crate::record::effects::shadow::SHADOW_FLAG_INSET,
             &params,
         );
         let _ = segment.shadow_batch.add(instance);
@@ -373,13 +508,12 @@ impl DrawBatcher {
             return false;
         }
 
-        let scale = f64::from(state.max_scale().max(f32::EPSILON));
-        let effective_width = if paint.stroke_width <= 0.0 {
-            1.0 / scale
-        } else {
-            paint.stroke_width
-        };
-        if !(effective_width > 0.0 && effective_width.is_finite()) {
+        let m00 = matrix.x_axis.x;
+        let m01 = matrix.x_axis.y;
+        let m10 = matrix.y_axis.x;
+        let m11 = matrix.y_axis.y;
+        let abs_det = (m00 * m11 - m01 * m10).abs();
+        if !abs_det.is_finite() || abs_det <= 1e-18 {
             return false;
         }
 
@@ -389,15 +523,27 @@ impl DrawBatcher {
         if !seg_len.is_finite() {
             return false;
         }
-        if seg_len <= 1e-9 && paint.stroke_cap == flui_painting::paint::StrokeCap::Butt {
+        let dev_len = (m00 * dx + m10 * dy).hypot(m01 * dx + m11 * dy);
+        if dev_len <= 1e-6 && paint.stroke_cap == flui_painting::paint::StrokeCap::Butt {
             return true;
         }
 
-        let (ux, uy) = if seg_len > 1e-9 {
+        let (ux, uy) = if seg_len > 0.0 {
             (dx / seg_len, dy / seg_len)
         } else {
             (1.0, 0.0)
         };
+        let effective_width = if paint.stroke_width <= 0.0 {
+            // ADR-0098 §6: a hairline is 1 device pixel perpendicular to the stroke
+            // direction under any invertible affine transform (`||M u|| / |det(M)|`).
+            let mu_len = (m00 * ux + m10 * uy).hypot(m01 * ux + m11 * uy);
+            mu_len / abs_det
+        } else {
+            paint.stroke_width
+        };
+        if !(effective_width > 0.0 && effective_width.is_finite()) {
+            return false;
+        }
         let (nx, ny) = (-uy, ux);
         let half_w = effective_width * 0.5;
         let ext = match paint.stroke_cap {
