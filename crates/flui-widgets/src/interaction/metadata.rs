@@ -1,11 +1,11 @@
-//! `MetaData` — attach an opaque payload to a subtree so a hit test can find it.
+//! `Metadata`, attach an opaque payload to a subtree so a hit test can find it.
 //!
-//! The widget over `RenderMetaData`.
+//! The widget over `RenderMetadata`.
 
 use std::any::Any;
 
 use flui_interaction::pointer::{HitMetadata, HitTestBehavior};
-use flui_objects::RenderMetaData;
+use flui_objects::RenderMetadata;
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::{Child, IntoView, RenderView, impl_render_view};
 
@@ -33,25 +33,26 @@ use flui_view::{Child, IntoView, RenderView, impl_render_view};
 /// #[derive(Debug)]
 /// struct Slot(usize);
 ///
-/// MetaData::new(Slot(3)).child(Text::new("drop here"))
+/// Metadata::new(Slot(3)).child(Text::new("drop here"))
 /// ```
 #[derive(Clone)]
-pub struct MetaData {
+#[doc(alias = "MetaData")]
+pub struct Metadata {
     payload: Option<HitMetadata>,
     behavior: HitTestBehavior,
     child: Child,
 }
 
-impl std::fmt::Debug for MetaData {
+impl std::fmt::Debug for Metadata {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MetaData")
+        f.debug_struct("Metadata")
             .field("has_payload", &self.payload.is_some())
             .field("behavior", &self.behavior)
             .finish_non_exhaustive()
     }
 }
 
-impl Default for MetaData {
+impl Default for Metadata {
     fn default() -> Self {
         Self {
             payload: None,
@@ -61,7 +62,7 @@ impl Default for MetaData {
     }
 }
 
-impl MetaData {
+impl Metadata {
     /// Attach `payload` to this subtree.
     #[must_use]
     pub fn new(payload: impl Any) -> Self {
@@ -95,15 +96,15 @@ impl MetaData {
     }
 }
 
-impl RenderView for MetaData {
+impl RenderView for Metadata {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetaData;
+    type RenderObject = RenderMetadata;
 
     fn create_render_object(
         &self,
         _ctx: &flui_view::RenderObjectContext<'_>,
     ) -> Self::RenderObject {
-        let mut render_object = RenderMetaData::new();
+        let mut render_object = RenderMetadata::new();
         render_object.set_shared_metadata(self.payload.clone());
         render_object.set_behavior(self.behavior);
         render_object
@@ -125,4 +126,4 @@ impl RenderView for MetaData {
     flui_view::single_child_view_children!();
 }
 
-impl_render_view!(MetaData);
+impl_render_view!(Metadata);

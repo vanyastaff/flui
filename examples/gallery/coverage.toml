@@ -379,10 +379,6 @@ controls = ["ActivityIndicator", "Disclosure", "Slider"]
 
 form = ["Form", "FormField", "RawTextFormField"]
 
-icon = ["AnimatedIcon", "Icon", "IconTheme"]
-
-image = ["Image", "Texture"]
-
 interaction = [
     "AbsorbPointer",
     "Actions",
@@ -403,7 +399,7 @@ interaction = [
     "GestureDetector",
     "HitSlop",
     "Listener",
-    "MetaData",
+    "Metadata",
     "MouseRegion",
     "Offstage",
     "PanClaimRegion",
@@ -492,20 +488,6 @@ semantics = [
 ]
 
 swipe = ["Dismissible", "SwipeActions"]
-
-text = [
-    "AnimatedDefaultTextStyle",
-    "DefaultSelectionControls",
-    "DefaultSelectionStyle",
-    "DefaultTextStyle",
-    "EditableText",
-    "RawTextField",
-    "RichText",
-    "SelectionArea",
-    "SelectionContainer",
-    "Text",
-    "ToolbarItems",
-]
 
 transitions = [
     "AlignTransition",

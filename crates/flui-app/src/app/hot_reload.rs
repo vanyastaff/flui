@@ -842,10 +842,10 @@ impl ScenePlugin {
                 } else {
                     flui_engine::executor::FontReset::Keep
                 };
-                raster.render_lent(scene, font_reset)
+                raster.render_immediate(scene, font_reset)
             };
             // SAFETY: `render` lends the scene to the raster executor's
-            // `render_lent`, which traverses it synchronously and keeps no
+            // `render_immediate`, which traverses it synchronously and keeps no
             // reference past the call. It ignores AnnotatedRegion payloads;
             // cached images are concrete Arc<Vec<u8>> data, and first font
             // admission copies source bytes into the host registry's

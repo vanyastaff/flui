@@ -10,7 +10,7 @@
 
 ### Added
 
-- **`flui-engine`**: `RasterSender::painter_resets` and `PainterResets`, how many times the
+- **`flui-engine`**: `RasterSender::painter_epoch` and `PainterEpoch`, how many times the
   executor let go of the painter its slots share; a window's host repaints in full when the count
   moved since its last frame.
 - **`flui-testing`**: `LaidOut::leave_unshown`, the widget harness's way to leave frames unshown as

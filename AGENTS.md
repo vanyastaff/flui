@@ -286,6 +286,10 @@ and the readers of "Before a merge" look for a change that breaks one:
   method, an AccessKit handler, a closure handed to the OS) is a constant or one call of
   `flui_foundation::panic::os_entry` (`owner::panic_boundary::os_entry` in `flui-native`), or of
   an adapter of its file that is (ADR-0151 §16).
+- A capability crate, outside its tests and `testing` kit, names the window through the seam's
+  `WindowRef`, never `PlatformWindow`, and names no contract item outside the seam: each such
+  name widens the surface whose stability decides when the contract versions on its own
+  (ADR-0153 item 5).
 - No new `unsafe impl Send` or `Sync` (ADR-0323 §3), and a `Send` or `Sync` position in the
   facade's API is one of the seven kinds of value ADR-0323 §2 lets cross a thread.
 - A Stable crate's public API names an upstream type only as ADR-0089 §2 allows, and the core

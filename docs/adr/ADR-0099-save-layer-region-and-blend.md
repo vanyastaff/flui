@@ -42,7 +42,7 @@ covers.
 2. **Mode over the whole region.** On restore the layer composites its whole region with the
    blend mode it records, the pixels its content left transparent included. A mode whose
    `BlendMode::keeps_destination_under_transparent_source()` is false (`Clear`, `Src`, `SrcIn`,
-   `DstIn`, `SrcOut`, `DstATop`, `Modulate`) changes every pixel of the region, and an empty
+   `DstIn`, `SrcOut`, `DstAtop`, `Modulate`) changes every pixel of the region, and an empty
    layer in such a mode still composites. A layer never changes a pixel its clip excludes,
    and the region bounds its content for every mode, not only the destination-replacing
    ones: nothing the layer holds shows outside its region, under a rotation or skew the
@@ -82,11 +82,11 @@ return typed errors rather than an alpha-only substitute.
 
 ## Pinned by
 
-- `flui-engine`: `layer_blend_tests::gpu_tests::a_layer_composites_its_whole_region_with_its_mode`,
-  `damage_readback_tests::an_effect_layer_composites_its_whole_region_with_its_mode`,
-  `damage_readback_tests::a_removed_translated_src_save_layer_leaves_nothing_behind`,
-  `damage_readback_tests::a_removed_destination_affecting_layer_leaves_nothing_behind`,
-  `damage_readback_tests::a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
+- `flui-engine`: `tests::layer_blend::gpu_tests::a_layer_composites_its_whole_region_with_its_mode`,
+  `tests::damage_readback::an_effect_layer_composites_its_whole_region_with_its_mode`,
+  `tests::damage_readback::a_removed_translated_src_save_layer_leaves_nothing_behind`,
+  `tests::damage_readback::a_removed_destination_affecting_layer_leaves_nothing_behind`,
+  `tests::damage_readback::a_change_beside_a_viewport_compositing_layer_matches_a_full_frame`.
 - `flui-painting`: `damage_extent::a_bounded_save_layer_extent_is_its_mapped_bounds`.
 
 The engine-side detail is mapping decision 19 in `crates/flui-engine/ARCHITECTURE.md`.

@@ -109,6 +109,7 @@ impl crate::owner::linux::x11::LoopText for PressesHeard {
         _: WindowRef,
         _: WindowScale,
         _: Option<Arc<dyn crate::owner::linux::x11::X11WindowText>>,
+        _: std::rc::Weak<dyn crate::owner::linux::x11::KeyTypist>,
     ) {
     }
 
@@ -254,4 +255,101 @@ fn an_event_mask_takes_a_word_for_each_thirty_two_types() {
         ]
     );
     assert_eq!(super::event_mask(&[]), Vec::<XIEventMask>::new());
+}
+
+/// A handler that keeps the keys it hears.
+#[derive(Default)]
+struct KeysHeard {
+    keys: std::cell::RefCell<Vec<flui_platform::input::keyboard::KeyEvent>>,
+}
+
+impl WindowHandler for KeysHeard {
+    fn input(&self, event: PlatformInput) -> DispatchEventResult {
+        if let PlatformInput::Keyboard(key) = event {
+            self.keys.borrow_mut().push(key);
+        }
+        DispatchEventResult::default()
+    }
+
+    fn state_changed(&self) {}
+
+    fn frame_requested(&self, _request: FrameRequest) -> FrameOutcome {
+        FrameOutcome::Declined
+    }
+
+    fn close_requested(&self) -> CloseDecision {
+        CloseDecision::Close
+    }
+
+    fn closed(&self) {}
+
+    fn surface_changed(&self, _change: SurfaceChange) {}
+}
+
+/// A key an input method forwards reaches its window as the key it made,
+/// with the modifiers it states, on the key of the server's keymap that
+/// makes it at another level; a window whose X id a later window took hears
+/// none.
+#[test]
+fn a_forwarded_key_reaches_its_window_as_the_input_method_made_it() {
+    use flui_platform::input::keyboard::{Code, Key, KeyPress, KeyState, Modifiers};
+
+    use crate::owner::linux::x11::{ForwardedKey, KeyTypist as _};
+
+    let Ok(connection) = X11Connection::connect() else {
+        eprintln!("no X server answers: nothing to run");
+        return;
+    };
+    let input = X11Input::new(&connection, Rc::new(KeysAsTyped));
+    if input.with_state(|state| state.keyboard.is_none()) {
+        eprintln!("the server's keyboard does not read: nothing to run");
+        return;
+    }
+    let handler = Rc::new(KeysHeard::default());
+    let window = WindowRef {
+        xid: connection.root(),
+        id: WindowId::try_from_raw(1).expect("a nonzero window id"),
+    };
+    input.window_opened(InputTarget {
+        window,
+        delivery: Arc::new(WindowDelivery::new(
+            Rc::clone(&handler) as _,
+            InputCapabilities::UNAVAILABLE,
+        )),
+        scale: WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
+    });
+    let shifted_f = ForwardedKey {
+        keysym: u32::from('F'),
+        keycode: None,
+        state: 0x01,
+        release: false,
+    };
+    input.type_key(window, shifted_f);
+    input.type_key(
+        window,
+        ForwardedKey {
+            release: true,
+            ..shifted_f
+        },
+    );
+    let gone = WindowRef {
+        id: WindowId::try_from_raw(2).expect("a nonzero window id"),
+        ..window
+    };
+    input.type_key(gone, shifted_f);
+    let keys = handler.keys.borrow();
+    assert_eq!(
+        keys.len(),
+        2,
+        "the press and the release, not the gone window's: {keys:?}"
+    );
+    assert_eq!(keys[0].key, Key::character("F"));
+    assert_eq!(
+        keys[0].code,
+        Code::KeyF,
+        "the key that makes `F` with Shift"
+    );
+    assert_eq!(keys[0].modifiers, Modifiers::SHIFT);
+    assert_eq!(keys[0].state, KeyState::Down(KeyPress::First));
+    assert_eq!(keys[1].state, KeyState::Up);
 }

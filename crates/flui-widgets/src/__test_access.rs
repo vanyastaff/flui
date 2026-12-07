@@ -258,7 +258,7 @@ impl<T: 'static> RouteProbe for PopupRoute<T> {
     }
 }
 
-/// The modal behind a [`PageRoute`].
+/// The modal behind a [`PageRoute`] or a [`PopupRoute`].
 pub trait PageRouteProbe {
     /// The route's modal handle, whose `set_offstage` the hero measurement drives.
     fn modal_handle(&self) -> ModalHandle;
@@ -267,6 +267,12 @@ pub trait PageRouteProbe {
 impl<T: 'static> PageRouteProbe for PageRoute<T> {
     fn modal_handle(&self) -> ModalHandle {
         PageRoute::modal_handle(self)
+    }
+}
+
+impl<T: 'static> PageRouteProbe for PopupRoute<T> {
+    fn modal_handle(&self) -> ModalHandle {
+        PopupRoute::modal_handle(self)
     }
 }
 

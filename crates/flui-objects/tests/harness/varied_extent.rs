@@ -28,7 +28,7 @@ use flui_rendering::testing::{
 };
 use flui_rendering::view::{CacheExtentStyle, ScrollPosition};
 
-use super::sliver_clip::{FailingBox, Failure};
+use super::sliver_testing::{FailingBox, Failure};
 
 /// What an [`Extents`] answers for an index under some dimensions.
 type Answer = Rc<dyn Fn(usize, &ItemExtentDimensions) -> f64>;
@@ -1836,30 +1836,34 @@ pub(super) fn harness_varied_extent_list_keeps_the_point_it_shows_across_an_inte
         "a failed change while owing: the list reports what it owes"
     );
 
-    // A walk's correction that the offset it was returned at cannot hold moves nothing, so it
-    // is not owed again: an endless list of 50 px rows scrolled to 1e16, where the row above
-    // the first visible one answers 51 px, returns 1 px, which leaves the offset where it was,
-    // and the next layout returns no correction.
-    let first = 200_000_000_000_000_usize;
-    let mut run = frame(scrolled(
-        0.0,
-        list(
-            Extents::by(move |index, _| if index == first - 1 { 51.0 } else { 50.0 }),
-            usize::MAX,
-            &[],
-        ),
-    ));
-    scroll_to(&mut run, 1e16);
-    let list_id = run.id("list");
-    assert!(
-        !run.owner().is_layout_poisoned(list_id) && list_scroll_offset(&run) == 1e16,
-        "a correction lost to rounding: precondition, laid out at 1e16"
-    );
-    assert_eq!(
-        run.sliver_geometry(list_id).scroll_offset_correction,
-        None,
-        "a correction lost to rounding: the last layout returns none"
-    );
+    // Only a 64-bit index reaches an offset where f64 drops a pixel: 2e14 rows of 50 px.
+    #[cfg(target_pointer_width = "64")]
+    {
+        // A walk's correction that the offset it was returned at cannot hold moves nothing, so it
+        // is not owed again: an endless list of 50 px rows scrolled to 1e16, where the row above
+        // the first visible one answers 51 px, returns 1 px, which leaves the offset where it was,
+        // and the next layout returns no correction.
+        let first = 200_000_000_000_000_usize;
+        let mut run = frame(scrolled(
+            0.0,
+            list(
+                Extents::by(move |index, _| if index == first - 1 { 51.0 } else { 50.0 }),
+                usize::MAX,
+                &[],
+            ),
+        ));
+        scroll_to(&mut run, 1e16);
+        let list_id = run.id("list");
+        assert!(
+            !run.owner().is_layout_poisoned(list_id) && list_scroll_offset(&run) == 1e16,
+            "a correction lost to rounding: precondition, laid out at 1e16"
+        );
+        assert_eq!(
+            run.sliver_geometry(list_id).scroll_offset_correction,
+            None,
+            "a correction lost to rounding: the last layout returns none"
+        );
+    }
 
     let mut run = frame(
         box_node(RenderViewport::with_offset(

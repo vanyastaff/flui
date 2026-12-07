@@ -23,7 +23,7 @@ pub use flui_painting::{
 };
 pub use flui_painting::{
     Invalidation, ShapedParagraph, TextLayoutError, TextMeasurement, TextMeasurementError,
-    TextPainter, TextPreparationPending, TextResolvedSize,
+    TextPainter, TextPreparationPendingError, TextResolvedSize,
 };
 /// Paint, style and text values: paths, shaders, colours, borders, decorations, text styles.
 pub use flui_painting::{paint, styling, typography};

@@ -300,7 +300,7 @@ pub struct HitTestEntry {
     pub pointer_target: Option<PointerTarget>,
     /// Opaque payload this render object attaches to anything that hits it.
     ///
-    /// The mechanism `RenderMetaData` uses to make a widget findable from a
+    /// The mechanism `RenderMetadata` uses to make a widget findable from a
     /// hit-test path without the searcher knowing anything about it — how
     /// `DragTarget` is discovered by a drag that has moved over it, since a
     /// drag cannot ask the element tree "who is under this point".

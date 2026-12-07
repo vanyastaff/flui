@@ -104,7 +104,7 @@ jobs:
           components: rustfmt
 
       - name: Install CI tools (typos, taplo, zizmor)
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           # Pin versions — unpinned tools surface unrelated breakage on
           # release day. Bump deliberately.
@@ -520,7 +520,7 @@ jobs:
     needs: [plan]
     if: contains(fromJSON('["wide","full"]'), needs.plan.outputs.lane)
     runs-on: ubuntu-26.04
-    timeout-minutes: 25
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -534,6 +534,14 @@ jobs:
 
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # What an application builds, on main: `--all-targets` turns on the
+      # features each crate's dev-dependency on itself names, so the arms an
+      # application gets without them (flui-native's `single_instance` stub)
+      # are linted only here. The other hosts' legs are `cross-typecheck`.
+      - name: cargo clippy, libraries and binaries as an application builds them
+        if: needs.plan.outputs.lane == 'full'
+        run: cargo clippy --workspace --lib --bins --locked -- -D warnings
 
       # Lint the feature-gated GPU suites too: `testing` gates a body of code
       # (the readback suites, the deterministic-replay tests, the bench
@@ -644,7 +652,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9
 
@@ -965,7 +973,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1036,7 +1044,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1095,7 +1103,7 @@ jobs:
 
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1189,7 +1197,7 @@ jobs:
       # the first publication every change to the contract is a break.
       - name: Install cargo-semver-checks
         if: github.event_name == 'pull_request' || github.event_name == 'push'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-semver-checks@0.51
 
@@ -1242,7 +1250,7 @@ jobs:
           packages: valgrind
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9
 
@@ -1445,7 +1453,7 @@ jobs:
         uses: ./.github/actions/rust-toolchain
 
       - name: Install cargo-deny
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@0.20
 
@@ -1677,7 +1685,7 @@ jobs:
 
 
       - name: Install cargo-hack
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hack@0.6.45
 
@@ -1817,7 +1825,7 @@ jobs:
 
       - name: Install wasm-bindgen-cli (matching the lockfile)
         id: test_runner
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: wasm-bindgen-cli@${{ steps.wasm_bindgen_version.outputs.version }}
 
@@ -1974,21 +1982,24 @@ jobs:
 
   # ─────────────────────────────────────────────────────────────────────────
   # cross-typecheck — clippy over the whole workspace for each shipped native
-  # triple, with its tests, examples and benches: once with default features,
-  # as the `clippy` job runs on Linux, then with every feature, which reaches
-  # the `testing` code and the targets behind `required-features`. Clippy does
-  # not execute native targets, but C build scripts still need target headers.
-  # Linux uses MSVC cross tools (cargo-xwin) and the bundled NDK. Both Apple
-  # targets use genuine Xcode SDKs, including os/log.h for optional macOS
-  # logging. Runtime and GPU validation remain local; a green leg proves
-  # compilation under the enabled features, not native runtime behavior.
+  # triple (x86 and x86_64 Android through armv7 and aarch64, whose cfgs they
+  # share), with its tests, examples and benches: once with default features,
+  # as the `clippy` job runs on Linux, then libraries and binaries alone with
+  # default features, the build an application gets, then every target with
+  # every feature, which reaches the `testing` code and the targets behind
+  # `required-features`. Clippy does not execute native targets, but C build
+  # scripts still need target headers. Linux uses MSVC cross tools
+  # (cargo-xwin) and the bundled NDK. The Apple targets use genuine Xcode
+  # SDKs, including os/log.h for optional macOS logging. Runtime and GPU
+  # validation remain local; a green leg proves compilation under the enabled
+  # features, not native runtime behavior.
   # ─────────────────────────────────────────────────────────────────────────
   cross-typecheck:
     name: cross-typecheck (${{ matrix.target }})
     needs: [checks, plan]
     if: needs.plan.outputs.lane == 'full'
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # The cargo-xwin release, which fixes the default MSVC version and so
       # names the SDK cache. Not `XWIN_VERSION`: cargo-xwin reads that as its
@@ -2006,9 +2017,21 @@ jobs:
           - target: aarch64-apple-darwin
             os: macos-26
             clippy: clippy
+          # `flui build` ships Intel Macs too, and flui-native has arms only
+          # `not(target_arch = "aarch64")` reaches.
+          - target: x86_64-apple-darwin
+            os: macos-26
+            clippy: clippy
           - target: aarch64-linux-android
             os: ubuntu-26.04
             clippy: clippy
+            ndk-clang: aarch64-linux-android
+          # The 32-bit ABI `flui build` ships, for the arms
+          # `not(target_pointer_width = "64")` reaches.
+          - target: armv7-linux-androideabi
+            os: ubuntu-26.04
+            clippy: clippy
+            ndk-clang: armv7a-linux-androideabi
           # The device triple, not `-sim`: the two differ in the slice, not
           # in the API surface a lint sees.
           - target: aarch64-apple-ios
@@ -2033,23 +2056,29 @@ jobs:
 
       # The C compiler is the NDK's wrapper for the API floor
       # platform-support.toml states, the level an APK declares as minSdk.
+      # armv7's wrapper names its triple `armv7a-…androideabi`, not the
+      # Rust triple.
       - name: Configure bundled Android NDK
-        if: matrix.target == 'aarch64-linux-android'
+        if: matrix.ndk-clang != ''
         run: |
           api=$(sed -n '/^\[android\]/,/^\[/s/^api = \([0-9][0-9]*\)$/\1/p' platform-support.toml)
           [ -n "$api" ] || { echo "::error::no [android] api in platform-support.toml"; exit 1; }
           tools="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          test -x "$tools/aarch64-linux-android$api-clang"
+          test -x "$tools/$NDK_CLANG$api-clang"
           test -x "$tools/llvm-ar"
-          echo "CC_aarch64_linux_android=$tools/aarch64-linux-android$api-clang" >> "$GITHUB_ENV"
-          echo "AR_aarch64_linux_android=$tools/llvm-ar" >> "$GITHUB_ENV"
+          triple=${NATIVE_TARGET//-/_}
+          echo "CC_$triple=$tools/$NDK_CLANG$api-clang" >> "$GITHUB_ENV"
+          echo "AR_$triple=$tools/llvm-ar" >> "$GITHUB_ENV"
+        env:
+          NDK_CLANG: ${{ matrix.ndk-clang }}
+          NATIVE_TARGET: ${{ matrix.target }}
 
       # stacker's Windows C shim includes windows.h. cargo-xwin provisions
       # the MSVC SDK/CRT for clang-cl while retaining the shipped MSVC triple.
       # XWIN_CACHE_DIR is where it keeps them, for every later step.
       - name: Install cargo-xwin
         if: matrix.target == 'x86_64-pc-windows-msvc'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-xwin@${{ env.CARGO_XWIN_VERSION }}
 
@@ -2074,6 +2103,19 @@ jobs:
         run: |
           read -ra clippy <<< "$CLIPPY"
           cargo "${clippy[@]}" --workspace --all-targets --locked --target "$NATIVE_TARGET" -- -D warnings
+        env:
+          CLIPPY: ${{ matrix.clippy }}
+          NATIVE_TARGET: ${{ matrix.target }}
+
+      # What an application builds: `--all-targets` compiles each crate's
+      # dev-dependency on itself, whose features (flui-native's `testing`,
+      # `http`, `single-instance`) then reach the library, so the arms an
+      # application gets without them are linted only here.
+      - name: cargo clippy for the target, libraries and binaries as an application builds them
+        if: ${{ !cancelled() }}
+        run: |
+          read -ra clippy <<< "$CLIPPY"
+          cargo "${clippy[@]}" --workspace --lib --bins --locked --target "$NATIVE_TARGET" -- -D warnings
         env:
           CLIPPY: ${{ matrix.clippy }}
           NATIVE_TARGET: ${{ matrix.target }}

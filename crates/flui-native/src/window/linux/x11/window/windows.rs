@@ -28,8 +28,8 @@ use crate::host_window::HostWindow;
 use crate::owner::OpenWindowError;
 use crate::owner::OpenWindows;
 use crate::owner::linux::x11::{
-    InputTarget, LoopWindows, PeerHeard, PeerInterest, PeerSelect, WindowRef, WindowScale,
-    X11Connection, X11Loop,
+    InputTarget, KeyTypist, LoopWindows, PeerHeard, PeerInterest, PeerSelect, WindowRef,
+    WindowScale, X11Connection, X11Loop,
 };
 use crate::owner::wake_deadline::FrameCount;
 use crate::owner::window_delivery::WindowDelivery;
@@ -530,6 +530,7 @@ impl X11Windows {
             window.window_ref(),
             window.input_scale.clone(),
             Arc::clone(&window.facets.text).x11_text(),
+            Rc::downgrade(&window.input) as std::rc::Weak<dyn KeyTypist>,
         );
         window.input.window_opened(target);
         // Mapped now unless it waits for its first frame or the application

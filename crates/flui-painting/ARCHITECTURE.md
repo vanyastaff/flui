@@ -616,9 +616,8 @@ regular-only face would draw regular.
 a face with no bold weight paints emboldened: default-family, "Roboto" and
 generic bold on the bundled Roboto Regular (decision 16), which cosmic-text
 painted as Regular. The strength is not yet checked against Skia's source per
-platform. Locked by `synthetic_bold_adds_the_interpolated_width` (width gain at
-9, 20, 36 and 144 px) and `synthetic_bold_inks_more_than_regular` (a
-readback, `flui-engine`).
+platform. Locked by `synthetic_bold_inks_more_than_regular` (a readback,
+`flui-engine`).
 
 ### 11. The font collection is app-scoped and passed explicitly; each UI runtime shapes through its own context
 
@@ -750,7 +749,7 @@ The painter shapes with:
   glyphs while the min-content width stays the widest word;
 - an explicit size on every styled run, the default 14 px where no ancestor
   sets one, so a run's letter spacing and line height apply at the size it
-  shapes at (`effective_style`);
+  shapes at (the `default_size` of `validate_request` in `parley_text/shape.rs`);
 - `max_lines` of zero as no limit (`TextPainter::set_max_lines`,
   `ParagraphSpec::max_lines`).
 
@@ -765,19 +764,19 @@ against a clone):
 
 - **A caret is per scalar.** Parley splits a cluster of several scalars (a
   combining mark, a ZWJ sequence, a ligature) into one cluster per scalar,
-  sharing the advance evenly, and `get_offset_for_caret` answers each scalar
+  sharing the advance evenly, and `offset_for_caret` answers each scalar
   offset with its own edge: a proportional slice of the grapheme. Flutter
   snaps a caret to grapheme edges. FLUI does not, because a text store answers
   an input method's rect queries per scalar and platform selection is exact
   ([ADR-0090](../../docs/adr/ADR-0090-ime-pull-text-store-contract.md);
   [flui-widgets](../flui-widgets/ARCHITECTURE.md#platform-selection-is-exact-user-selection-snaps)).
-- **A hit snaps to a grapheme.** `get_position_for_offset` takes the cluster
+- **A hit snaps to a grapheme.** `position_for_offset` takes the cluster
   under the point, the edge the point is nearer, and then the nearer of the
   enclosing ICU4X grapheme's two edges on the hit line, so a tap never lands
   between `e` and its accent or between CR and LF, as in Flutter. A hit past
   a hard break's cluster answers its start, since the position after it is on
   the next line.
-- **Selection boxes follow bidi runs.** `get_boxes_for_selection` gives one
+- **Selection boxes follow bidi runs.** `boxes_for_selection` gives one
   box per stretch of adjacent clusters of one direction on one line, in visual
   order, each carrying its run's direction, as Flutter does; a hard break gets
   no box. A box is as tall as the line box, where Flutter's default
@@ -798,7 +797,7 @@ against a clone):
   break or at the end of the paragraph, as Flutter's `LineMetrics.hardBreak`
   documents, and false on the last kept line of truncated text. Flutter's
   `TextPainter.computeLineMetrics` also shifts them by the painter's paint
-  offset; FLUI's `get_line_metrics` does not, where its carets and boxes do.
+  offset; FLUI's `line_metrics` does not, where its carets and boxes do.
   (These two checked against `dart:ui`'s `text.dart` and the framework's
   `text_painter.dart` on flutter/flutter `master`.)
 - **Word boundaries** come from ICU4X's word segmenter for non-complex
@@ -1118,7 +1117,7 @@ oblique the rasterizer applies (`paragraph_extent_covers_every_rasterized_glyph`
 rule is pinned against cosmic-text's rows by
 `parley_metrics_round_to_todays_baseline` and read back by
 `a_2x_baseline_row`; the readback rows are `parley_runs_read_back`
-(`flui-engine`, `paragraph_readback_tests.rs`).
+(`flui-engine`, `src/tests/paragraph_readback.rs`).
 
 ### 19. A ligature is one glyph and one caret stop per scalar
 

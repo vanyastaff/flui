@@ -1,9 +1,9 @@
 ### Changed
 
-- `flui_engine::SlotRecord` publishes a slot's surface state as one `SlotSurface`: whether the slot
-  holds a surface (`SurfaceHold::Held`, `Wanted`, `Restoring`, `Refused`) and its newest size with the backend's
-  answer (`SlotSize::Unsized`, `Pending`, `Applied`, `Refused`). It replaces the
-  `wants_surface` and `surface_refused` flags.
+- `flui_engine::executor::SlotStatus` publishes a slot's surface state as one `SlotSurface`:
+  whether the slot holds a surface (`SurfaceState::Attached`, `NeedsRestore`, `Restoring`,
+  `Rejected`) and its latest size with the backend's answer (`SlotSize::Unsized`, `Pending`,
+  `Applied`, `Refused`). It replaces the `wants_surface` and `surface_refused` flags.
 
 ### Fixed
 

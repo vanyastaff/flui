@@ -10,6 +10,7 @@ mod sliver_animated_opacity;
 mod sliver_clip;
 mod sliver_constrained_cross_axis;
 mod sliver_cross_axis_group;
+mod sliver_decorated;
 mod sliver_fill_remaining;
 mod sliver_fill_viewport;
 mod sliver_fixed_extent_list;
@@ -45,13 +46,14 @@ pub use sliver_clip::{
     SliverClipGeometry,
 };
 pub use sliver_constrained_cross_axis::{
-    InvalidSliverCrossAxisExtent, RenderSliverConstrainedCrossAxis,
+    RenderSliverConstrainedCrossAxis, SliverCrossAxisExtentError,
 };
 pub use sliver_cross_axis_group::RenderSliverCrossAxisGroup;
+pub use sliver_decorated::RenderDecoratedSliver;
 pub use sliver_fill_remaining::*;
 pub use sliver_fill_viewport::*;
 pub use sliver_fixed_extent_list::*;
-pub use sliver_fractional_padding::{InvalidSliverPaddingFraction, RenderSliverFractionalPadding};
+pub use sliver_fractional_padding::{RenderSliverFractionalPadding, SliverPaddingFractionError};
 pub use sliver_grid::*;
 pub use sliver_ignore_pointer::*;
 pub use sliver_layout_builder::RenderSliverLayoutBuilder;
@@ -62,7 +64,7 @@ pub use sliver_opacity::*;
 pub use sliver_padding::*;
 pub use sliver_persistent_header::{
     FloatingHeaderMode, FloatingHeaderSnapConfiguration, FloatingMode, FloatingPinnedMode,
-    OverScrollHeaderStretchConfiguration, RenderSliverFloatingHeaderBase,
+    OverScrollHeaderStretchConfiguration, RenderSliverFloatingExtentHeader,
     RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
     RenderSliverPinnedPersistentHeader, RenderSliverScrollingPersistentHeader, SnapAction,
     SnapCommand, StretchTrigger,

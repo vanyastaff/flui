@@ -29,7 +29,7 @@ mod sizing;
 
 pub use measurement::TextMeasurement;
 pub use sizing::{
-    RetiredTextSizingCohort, TextMeasurementError, TextPreparationPending, TextResolvedSize,
+    RetiredTextSizingCohort, TextMeasurementError, TextPreparationPendingError, TextResolvedSize,
     TextSizing, TextSizingAdmission, TextSizingAdmissionError, TextSizingCohort,
     TextSizingConflict, TextSizingSource,
 };

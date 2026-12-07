@@ -18,10 +18,13 @@ macro_rules! shows {
 
 mod clip;
 mod flex;
+mod icon;
+mod image;
 mod layout;
 mod paint;
 mod scroll;
 mod stack;
+mod text;
 mod wrap;
 
 /// The catalog's families, in the order the home lists them: by name, one line a family, so that
@@ -32,10 +35,13 @@ pub(super) const SECTION: Section = Section {
     families: &[
         clip::FAMILY,
         flex::FAMILY,
+        icon::FAMILY,
+        image::FAMILY,
         layout::FAMILY,
         paint::FAMILY,
         scroll::FAMILY,
         stack::FAMILY,
+        text::FAMILY,
         wrap::FAMILY,
     ],
 };

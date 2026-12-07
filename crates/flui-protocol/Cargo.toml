@@ -29,7 +29,7 @@ serde = { workspace = true, optional = true }
 schemars = { workspace = true, optional = true }
 
 [dev-dependencies]
-flui-protocol = { path = ".", features = ["testing"] }
+flui-protocol = { path = ".", features = ["serde", "testing"] }
 serde_json = { workspace = true }
 
 [[test]]

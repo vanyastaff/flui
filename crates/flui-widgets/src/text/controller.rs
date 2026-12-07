@@ -279,7 +279,7 @@ pub(super) struct ComposingState {
 /// [`Self::move_caret_left`] documents for character movement.
 ///
 /// The segments are the ones
-/// [`flui_painting::TextPainter::get_word_boundary`] picks from for a
+/// [`flui_painting::TextPainter::word_boundary`] picks from for a
 /// double-tap (through `EditableTextState::wrap_double_tap_word_select`,
 /// private to `editable_text.rs`); only the tie-breaks differ, by design,
 /// because the two answer different questions: a directional jump here, a

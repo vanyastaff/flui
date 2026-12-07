@@ -296,10 +296,10 @@ impl RasterSlot {
 
     /// Show the window and draw `scene`, lent for this call alone, into it
     /// at the size the platform last announced
-    /// ([`RasterHost::render_lent`](super::RasterHost::render_lent)): the development reload plugin's scene.
+    /// ([`RasterHost::render_immediate`](super::RasterHost::render_immediate)): the development reload plugin's scene.
     /// Answers whether it was shown; `false` while the host is turning.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn render_lent(
+    pub(crate) fn render_immediate(
         &self,
         scene: &flui_layer::Scene,
         font_reset: flui_engine::executor::FontReset,
@@ -308,7 +308,7 @@ impl RasterSlot {
         self.show(true);
         let (address, size) = (self.address, self.size);
         self.host
-            .try_with(|host| host.render_lent(address, size, scene, font_reset))
+            .try_with(|host| host.render_immediate(address, size, scene, font_reset))
             .unwrap_or(false)
     }
 

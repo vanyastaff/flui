@@ -313,7 +313,7 @@ impl RasterHost {
         all(target_arch = "wasm32", not(all(test, feature = "testing"))),
         expect(dead_code, reason = "the web runner drives no development reload hook")
     )]
-    pub(crate) fn render_lent(
+    pub(crate) fn render_immediate(
         &mut self,
         address: PresentationAddress,
         size: (u32, u32),

@@ -2,7 +2,7 @@
 //! known size ends up inside an area of a known size.
 
 use flui::geometry::{Point, Radius, Size};
-use flui::painting::paint::Path;
+use flui::painting::paint::{BlendMode, Path};
 use flui::painting::styling::{BorderRadius, BorderRadiusExt};
 use flui::prelude::*;
 
@@ -151,6 +151,25 @@ pub(crate) const RADII: [(&str, Radii); 13] = [
     ),
 ];
 
+/// An image 4 by 4 pixels of the subject's and the other swatch color in a checkerboard, with
+/// its top-left pixel the ground's color, so that a stretch, a tile or a mirror of it shows.
+pub(crate) fn checker() -> flui::painting::paint::Image {
+    let pixels = (0..16)
+        .flat_map(|index| {
+            let (x, y) = (index % 4, index / 4);
+            let color = if index == 0 {
+                swatch::GROUND
+            } else if (x + y) % 2 == 0 {
+                swatch::SUBJECT
+            } else {
+                swatch::OTHER
+            };
+            color.to_rgba8()
+        })
+        .collect::<Vec<u8>>();
+    flui::painting::paint::Image::from_rgba8(4, 4, pixels)
+}
+
 /// The nine alignments of a box's corners, edges and center.
 pub(crate) const ALIGNMENTS: [(&str, Alignment); 9] = [
     ("Alignment::TOP_LEFT", Alignment::TOP_LEFT),
@@ -224,3 +243,36 @@ pub(crate) fn cases<T: Copy>(
     .cross_axis_alignment(WrapCrossAlignment::End)
     .boxed()
 }
+
+/// Every blend mode.
+pub(crate) const BLEND_MODES: [(&str, BlendMode); 29] = [
+    ("BlendMode::Clear", BlendMode::Clear),
+    ("BlendMode::Src", BlendMode::Src),
+    ("BlendMode::Dst", BlendMode::Dst),
+    ("BlendMode::SrcOver", BlendMode::SrcOver),
+    ("BlendMode::DstOver", BlendMode::DstOver),
+    ("BlendMode::SrcIn", BlendMode::SrcIn),
+    ("BlendMode::DstIn", BlendMode::DstIn),
+    ("BlendMode::SrcOut", BlendMode::SrcOut),
+    ("BlendMode::DstOut", BlendMode::DstOut),
+    ("BlendMode::SrcAtop", BlendMode::SrcAtop),
+    ("BlendMode::DstAtop", BlendMode::DstAtop),
+    ("BlendMode::Xor", BlendMode::Xor),
+    ("BlendMode::Plus", BlendMode::Plus),
+    ("BlendMode::Modulate", BlendMode::Modulate),
+    ("BlendMode::Screen", BlendMode::Screen),
+    ("BlendMode::Overlay", BlendMode::Overlay),
+    ("BlendMode::Darken", BlendMode::Darken),
+    ("BlendMode::Lighten", BlendMode::Lighten),
+    ("BlendMode::ColorDodge", BlendMode::ColorDodge),
+    ("BlendMode::ColorBurn", BlendMode::ColorBurn),
+    ("BlendMode::HardLight", BlendMode::HardLight),
+    ("BlendMode::SoftLight", BlendMode::SoftLight),
+    ("BlendMode::Difference", BlendMode::Difference),
+    ("BlendMode::Exclusion", BlendMode::Exclusion),
+    ("BlendMode::Multiply", BlendMode::Multiply),
+    ("BlendMode::Hue", BlendMode::Hue),
+    ("BlendMode::Saturation", BlendMode::Saturation),
+    ("BlendMode::Color", BlendMode::Color),
+    ("BlendMode::Luminosity", BlendMode::Luminosity),
+];

@@ -159,7 +159,7 @@ fn the_overlay_is_one_chunk_under_a_clip_to_its_bounds() {
             other => panic!("dpr {device_pixel_ratio}: the overlay's effects are {other:?}"),
         };
         assert_eq!(clip.clip_rect(), crate::performance_overlay::BOUNDS);
-        assert!(clip.clips(), "the clip cuts the readout");
+        assert!(clip.is_clipping(), "the clip cuts the readout");
 
         let (clip_entry, _) = content
             .effect_layers()

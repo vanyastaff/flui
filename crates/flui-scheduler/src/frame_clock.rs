@@ -930,8 +930,8 @@ impl FrameClock {
     }
 
     /// Like [`Self::record_frame`], but for a submit attempt that FAILED on
-    /// a path its own caller has already armed a retry for (e.g.
-    /// `EngineError::SurfaceLost`) — reads the input
+    /// a path its own caller has already armed a retry for (such as
+    /// `flui_engine::Error::SurfaceLost`): it reads the input
     /// epochs pending before `cut` into the recorded `FrameSnapshot` WITHOUT draining them, so
     /// the eventual retry's own real [`Self::record_frame`] still finds
     /// them and can attribute them to the frame that actually reaches the

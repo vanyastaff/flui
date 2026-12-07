@@ -179,8 +179,9 @@ scenario `Tester` and requires, of every page, naming each page that fails:
 - no view of the page panicked in its build or its state. The tree keeps such a panic to the
   view and draws a `RenderErrorBox` in its place, which the end of a test does not raise, so
   the test counts those boxes when the page opens and after each change below;
-- nothing animates when the page opens, each story a button starts animates once started, and
-  nothing animates after it is stopped again;
+- nothing animates when the page opens, each story a button starts animates once started,
+  nothing animates after it is stopped again, and each story a button plays animates at the
+  press and has stopped five seconds later;
 - the end of the test, which requires the application settled, its frame clean and nothing
   left running after the unmount.
 
@@ -188,8 +189,14 @@ A view that animates for as long as it is mounted would never settle. Its story 
 `motion::on_demand`: stopped when the page opens, under a button that starts and stops it. The
 test presses the button of each such story in turn, requires the page to be animating half a
 second later and stops it, so the running state is mounted, runs frames and is disposed under
-test. `the_page_checks_refuse_each_broken_story` runs the same checks over stories made to
-break each one.
+test. A one-shot effect, a transition or an animated change would play once when the page
+opens. Its story is built with `motion::on_press`: still when the page opens, under a `Play`
+button whose presses it is built from. The test presses each `Play` in turn and requires the
+page animating 100 ms later and no longer animating five seconds after the press; the button
+has no ink of its own, so what animates is the story. A press that adds or removes a `Play` or
+`Stop` button fails the check, since each story's button is found by its index among them.
+`the_page_checks_refuse_each_broken_story` runs the same checks over stories made to break
+each one.
 
 A page is mounted under the gallery's shell in a window 800 wide and tall enough to hold every
 story at once: a scroll view leaves what is far outside its viewport out of the semantics tree,

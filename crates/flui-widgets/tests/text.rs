@@ -48,7 +48,7 @@ fn scale_system_text(t: &mut Tester, scale: f64) {
 fn selection<const START: usize, const END: usize>(paragraph: &RenderParagraph) -> Vec<Rect<f64>> {
     paragraph
         .painter()
-        .get_boxes_for_selection(START, END)
+        .boxes_for_selection(START, END)
         .into_iter()
         .map(|text_box| text_box.rect)
         .collect()
@@ -634,7 +634,7 @@ pub(crate) fn a_text_run_reads_the_ambient_direction_unless_it_names_one() {
         let read = t
             .frame()
             .read_all::<RenderParagraph, _>(|paragraph: &RenderParagraph| {
-                let glyphs = paragraph.painter().get_boxes_for_selection(0, 3);
+                let glyphs = paragraph.painter().boxes_for_selection(0, 3);
                 let left = glyphs
                     .iter()
                     .map(|text_box| text_box.rect.left())
@@ -834,9 +834,7 @@ fn glyph_boxes(
             .and_then(|node| node.as_box())
             .and_then(|node| node.render_object().downcast_ref::<RenderParagraph>())
             .expect("a mounted paragraph");
-        render
-            .painter()
-            .get_boxes_for_selection(range.start, range.end)
+        render.painter().boxes_for_selection(range.start, range.end)
     });
     let origin = laid.absolute_offset(paragraph);
     boxes

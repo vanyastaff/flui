@@ -1,3 +1,3 @@
 ### Removed
 
-- `EngineError::ResourceIo` and `EngineError::resource_io`: the engine reads no files, and nothing constructed the variant.
+- `flui_engine::Error::ResourceIo` and `flui_engine::Error::resource_io`: the engine reads no files, and nothing constructed the variant.

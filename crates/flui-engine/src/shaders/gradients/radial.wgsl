@@ -82,8 +82,8 @@ fn vertexStage(
 // Fragment shading
 // =============================================================================
 //
-// `common/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
-// `common/fragment_folded.wgsl` / `common/fragment_second_source.wgsl` own the
+// `include/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
+// `include/fragment_folded.wgsl` / `include/fragment_second_source.wgsl` own the
 // two entry points. All this module owes them is `shadeFragment`.
 
 // A finite solution must also describe a circle with nonnegative radius.
@@ -138,7 +138,7 @@ fn shadeFragment(in: VertexOutput) -> ShadedFragment {
 
     // The gradient's own rounded-box edge and the clip's edge are both partial
     // coverage, and both belong on the coverage channel rather than folded into
-    // the paint's alpha — see `common/coverage.wgsl`.
+    // the paint's alpha — see `include/coverage.wgsl`.
     // (`sdfToAlpha` takes derivatives, so it must be reached from uniform
     // control flow.)
     let edge_alpha = gradientEdgeCoverage(

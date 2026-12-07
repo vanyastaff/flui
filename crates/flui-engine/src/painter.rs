@@ -32,7 +32,7 @@ pub(crate) const MAX_RECYCLED_SEGMENTS: usize = 32;
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `FramePainter` only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports `FramePainter` only under `testing`, for the benches"
     )
 )]
 pub struct FramePainter {
@@ -169,7 +169,7 @@ pub(crate) struct ChunkEntry {
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `FramePainter` only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports `FramePainter` only under `testing`, for the benches"
     )
 )]
 impl FramePainter {

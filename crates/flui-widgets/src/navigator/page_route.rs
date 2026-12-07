@@ -46,7 +46,7 @@ use flui_painting::styling::Color;
 use flui_view::{BoxedView, BuildContext};
 
 use super::binding::{RouteBindingSlot, TransitionGroup};
-use super::modal_route::ModalRoute;
+use super::modal_route::{BarrierName, ModalRoute};
 use super::overlay_route::{NavigatorRoute, RouteAnimation, RouteContentBuilder, RoutePageBuilder};
 use super::page_transitions::{PageTransitionBuilder, chrome_of, transitions_of};
 use super::route::{PushCompletion, Route, RouteId, RouteSettings};
@@ -474,16 +474,45 @@ impl<T: 'static> PopupRoute<T> {
         self
     }
 
-    /// Name a dismissible barrier by a string of the [`WidgetsLocalizations`]
-    /// in scope where it is built, as a menu's "Dismiss menu".
-    ///
-    /// [`WidgetsLocalizations`]: crate::WidgetsLocalizations
+    /// Name a dismissible barrier by another string of the
+    /// [`WidgetsLocalizations`](crate::WidgetsLocalizations) in scope where it
+    /// is built, as a menu's "Dismiss menu".
     #[must_use]
-    pub(crate) fn localized_barrier_label(
-        mut self,
-        label: fn(&dyn crate::WidgetsLocalizations) -> &'static str,
-    ) -> Self {
-        self.modal = self.modal.localized_barrier_label(label);
+    pub(crate) fn barrier_name(mut self, name: BarrierName) -> Self {
+        self.modal = self.modal.barrier_name(name);
+        self
+    }
+
+    /// Wrap or replace the barrier, as a blur behind a dialog.
+    ///
+    /// `builder` gets the route's primary animation, which runs from 0 to 1
+    /// as the popup enters and back as it leaves, and the barrier the popup
+    /// built from [`barrier_color`](Self::barrier_color) and
+    /// [`barrier_dismissible`](Self::barrier_dismissible), and returns the
+    /// barrier to show. Returning a view that holds the given barrier keeps
+    /// its dismissal and its semantics; one that drops it drops them too.
+    /// While the popup is offstage the builder is not called and the barrier
+    /// lets pointers through.
+    ///
+    /// ```
+    /// use flui_widgets::prelude::*;
+    /// use flui_widgets::{Padding, PopupRoute, Text};
+    ///
+    /// let route = PopupRoute::<()>::new(|_ctx, _animation, _secondary| {
+    ///     Text::new("Saved").into_view().boxed()
+    /// })
+    /// .barrier_dismissible(true)
+    /// .barrier_builder(|_ctx, _animation, barrier| {
+    ///     Padding::all(8.0).child(barrier).into_view().boxed()
+    /// });
+    /// # let _ = route;
+    /// ```
+    #[must_use]
+    pub fn barrier_builder<F>(mut self, builder: F) -> Self
+    where
+        F: Fn(&dyn BuildContext, &RouteAnimation, BoxedView) -> BoxedView + 'static,
+    {
+        self.modal = self.modal.barrier_builder(Rc::new(builder));
         self
     }
 
@@ -517,6 +546,12 @@ impl<T: 'static> PopupRoute<T> {
     #[cfg(any(test, feature = "testing"))]
     pub(crate) fn transition_handle(&self) -> super::transition_route::TransitionHandle {
         self.modal.transition_handle()
+    }
+
+    /// See [`PageRoute::modal_handle`].
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) fn modal_handle(&self) -> super::modal_route::ModalHandle {
+        self.modal.handle()
     }
 }
 

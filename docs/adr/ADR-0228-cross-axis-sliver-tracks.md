@@ -22,7 +22,7 @@ view seam, which rejects an incompatible render parent.
 the child's origin and main-axis geometry. The parent track determines physical
 placement. The render object reports the actual constrained cross-axis extent;
 an invalid update leaves the previous limit authoritative. Construction and
-updates return `InvalidSliverCrossAxisExtent` rather than accepting invalid
+updates return `SliverCrossAxisExtentError` rather than accepting invalid
 floating-point state.
 
 `SliverCrossAxisGroup` lays out content tracks first and then flexible tracks.

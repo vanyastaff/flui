@@ -21,7 +21,12 @@ use flui_widgets::{
 };
 
 use crate::common::{LaidOut, lay_out_animated, tight};
-use crate::nested_scroll::{ALL_DEVICES, DEVICES, Device, Keys, Probe, at, fling, settle, slow};
+use crate::nested_scroll::{
+    ALL_DEVICES, DEVICES, Device, Keys, Probe, at, fling, framed, seq, settle, show, slow,
+};
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::ActionSequence;
+use flui_testing::scenario::{HeldPointer, Tester};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stop {
@@ -109,6 +114,19 @@ fn drag_view_in(
     )
 }
 
+/// `view` in a window with room for the drag's square and, on its right, its alternatives'
+/// controls.
+fn show_drag(view: impl IntoView) -> Tester {
+    show(SIDE + controls_width(), SIDE, view)
+}
+
+/// Where the window's last frame painted the square: its left and top edges.
+fn painted(t: &mut Tester) -> (f64, f64) {
+    let rects = t.frame().draw_list().rects_of(CONTENT);
+    let square = rects.first().expect("the frame paints the square");
+    (square.left(), square.top())
+}
+
 /// `view` laid out with room for the drag's square and, on its right, its
 /// alternatives' controls.
 fn mount(view: impl IntoView, vsync: &Vsync) -> LaidOut {
@@ -119,11 +137,6 @@ fn mount(view: impl IntoView, vsync: &Vsync) -> LaidOut {
     );
     laid.tick();
     laid
-}
-
-/// Where the square is painted: its left and top edges.
-fn painted(laid: &LaidOut) -> (f64, f64) {
-    painted_at(laid, CONTENT)
 }
 
 /// Where the first rectangle painted `color` is, through every layer above
@@ -170,43 +183,42 @@ fn near(value: f64, target: f64) -> bool {
 /// extreme anchors (ADR-0209 §9, W3).
 pub(crate) fn anchored_drag_settles_on_anchors_by_release_and_fling() {
     for device in ALL_DEVICES {
-        let vsync = Vsync::new();
         let anchors = controller(three());
-        let mut laid = mount(drag_view(&anchors, Axis::Horizontal), &vsync);
-        let mut play = |script| {
-            laid.replay(&script);
-            settle(&mut laid);
+        let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
+        let mut play = |sequence: ActionSequence| {
+            t.perform(&sequence);
+            t.settle();
             (anchors.offset(), anchors.current())
         };
         assert_eq!(
-            play(slow(device, at(100.0, 150.0), at(150.0, 150.0))),
+            play(seq::slow(device, at(100.0, 150.0), at(150.0, 150.0))),
             (0.0, Stop::Closed),
             "{device:?}: short of halfway the drag returns"
         );
         assert_eq!(
-            play(slow(device, at(100.0, 150.0), at(180.0, 150.0))),
+            play(seq::slow(device, at(100.0, 150.0), at(180.0, 150.0))),
             (120.0, Stop::Open),
             "{device:?}: past halfway it rests on the next anchor"
         );
         // Each contact goes down on the square: the strip the drag uncovers
         // is not the drag's.
         assert_eq!(
-            play(fling(device, at(200.0, 150.0), at(230.0, 150.0))),
+            play(seq::fling(device, at(200.0, 150.0), at(230.0, 150.0))),
             (240.0, Stop::Far),
             "{device:?}: a fling takes the next anchor in its direction"
         );
         assert_eq!(
-            play(slow(device, at(250.0, 150.0), at(299.0, 150.0))),
+            play(seq::slow(device, at(250.0, 150.0), at(299.0, 150.0))),
             (240.0, Stop::Far),
             "{device:?}: the highest anchor bounds the drag"
         );
         assert_eq!(
-            play(fling(device, at(290.0, 150.0), at(260.0, 150.0))),
+            play(seq::fling(device, at(290.0, 150.0), at(260.0, 150.0))),
             (120.0, Stop::Open),
             "{device:?}: a fling back takes the anchor before"
         );
         assert!(!anchors.is_moving(), "{device:?}: at rest after the settle");
-        let (left, _) = painted(&laid);
+        let (left, _) = painted(&mut t);
         assert!(
             near(left, 120.0),
             "{device:?}: the child is painted at its offset, at {left}"
@@ -219,25 +231,24 @@ pub(crate) fn anchored_drag_settles_on_anchors_by_release_and_fling() {
 pub(crate) fn anchored_drag_reads_offsets_toward_the_reading_end() {
     for device in ALL_DEVICES {
         for direction in [TextDirection::Ltr, TextDirection::Rtl] {
-            let vsync = Vsync::new();
             let anchors = controller(three());
             let view = Directionality::new(
                 direction,
                 drag_view_in(&anchors, Axis::Horizontal, direction),
             );
-            let mut laid = mount(view, &vsync);
+            let mut t = show_drag(view);
             let (from, to) = match direction {
                 TextDirection::Rtl => (at(200.0, 150.0), at(120.0, 150.0)),
                 TextDirection::Ltr => (at(100.0, 150.0), at(180.0, 150.0)),
             };
-            laid.replay(&slow(device, from, to));
-            settle(&mut laid);
+            t.perform(&seq::slow(device, from, to));
+            t.settle();
             assert_eq!(
                 (anchors.offset(), anchors.current()),
                 (120.0, Stop::Open),
                 "{device:?} {direction:?}: the drag toward the reading end opens"
             );
-            let (left, _) = painted(&laid);
+            let (left, _) = painted(&mut t);
             let expected = if direction == TextDirection::Rtl {
                 -120.0
             } else {
@@ -248,9 +259,9 @@ pub(crate) fn anchored_drag_reads_offsets_toward_the_reading_end() {
                 "{device:?} {direction:?}: painted at {left}, not {expected}"
             );
             // Toward the reading start there is nothing below Closed.
-            laid.replay(&slow(device, to, from));
-            laid.replay(&slow(device, to, from));
-            settle(&mut laid);
+            t.perform(&seq::slow(device, to, from));
+            t.perform(&seq::slow(device, to, from));
+            t.settle();
             assert_eq!(
                 anchors.offset(),
                 0.0,
@@ -337,15 +348,15 @@ pub(crate) fn anchored_drag_refuses_degenerate_anchor_sets() {
 
     for device in DEVICES {
         let paged = |page: BoxedView| {
-            let (vsync, pager) = (Vsync::new(), ScrollController::new());
+            let pager = ScrollController::new();
             let pages = flui_widgets::Row::new(vec![page, SizedBox::new(300.0, 300.0).boxed()]);
             let view = SingleChildScrollView::new()
                 .controller(pager.clone())
                 .scroll_direction(Axis::Horizontal)
                 .child(pages);
-            let mut laid = mount(view, &vsync);
-            laid.replay(&slow(device, at(250.0, 150.0), at(150.0, 150.0)));
-            settle(&mut laid);
+            let mut t = show_drag(view);
+            t.perform(&seq::slow(device, at(250.0, 150.0), at(150.0, 150.0)));
+            t.settle();
             pager.pixels()
         };
         let held = AnchoredDragController::try_new(one.clone(), Stop::Open).expect("an anchor");
@@ -369,7 +380,6 @@ pub(crate) fn anchored_drag_refuses_degenerate_anchor_sets() {
 /// extents and settles on the new anchors.
 pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
     for device in ALL_DEVICES {
-        let vsync = Vsync::new();
         let anchors = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 120.0)]));
         let replaced = Rc::new(Cell::new(0));
         let listener = {
@@ -388,9 +398,9 @@ pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
             })
         };
         let _listening = anchors.listenable().listen(listener);
-        let mut laid = mount(drag_view(&anchors, Axis::Horizontal), &vsync);
-        laid.replay(&slow(device, at(10.0, 150.0), at(290.0, 150.0)));
-        settle(&mut laid);
+        let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
+        t.perform(&seq::slow(device, at(10.0, 150.0), at(290.0, 150.0)));
+        t.settle();
         assert_eq!(
             replaced.get(),
             1,
@@ -414,8 +424,8 @@ pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
             }))
         };
         // On the square's last 30 px still in the window.
-        laid.replay(&fling(device, at(290.0, 150.0), at(260.0, 150.0)));
-        settle(&mut laid);
+        t.perform(&seq::fling(device, at(290.0, 150.0), at(260.0, 150.0)));
+        t.settle();
         assert!(settling.get(), "{device:?}: the settle crossed Open");
         let rest = anchors.offset();
         assert!(
@@ -433,15 +443,15 @@ pub(crate) fn anchored_drag_follows_anchors_replaced_mid_drag() {
 /// Unmounting in the middle of a drag leaves the child on the nearest
 /// anchor; the controller drives the next drag that shows it.
 pub(crate) fn anchored_drag_unmount_mid_drag_rests_on_the_nearest_anchor() {
-    let vsync = Vsync::new();
     let anchors = controller(three());
-    let mut laid = mount(drag_view(&anchors, Axis::Horizontal), &vsync);
-    laid.dispatch_pointer_down(10.0, 150.0);
+    let mut t = show_drag(drag_view(&anchors, Axis::Horizontal));
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, LogicalPoint::new(10.0, 150.0));
     for step in 1..=10 {
-        laid.dispatch_pointer_move_after(
-            10.0 + f64::from(step) * 10.0,
-            150.0,
-            Duration::from_millis(16),
+        t.pump_for(Duration::from_millis(16));
+        finger.move_to(
+            &mut t,
+            LogicalPoint::new(10.0 + f64::from(step) * 10.0, 150.0),
         );
     }
     assert!(anchors.is_moving(), "the drag holds the child");
@@ -450,22 +460,32 @@ pub(crate) fn anchored_drag_unmount_mid_drag_rests_on_the_nearest_anchor() {
         "the drag moved it to {}",
         anchors.offset()
     );
-    laid.pump_widget(VsyncScope::new(vsync.clone(), SizedBox::new(300.0, 300.0)));
-    laid.dispatch_pointer_move_after(200.0, 150.0, Duration::from_millis(16));
-    laid.dispatch_pointer_up(200.0, 150.0);
-    settle(&mut laid);
+    t.replace_root(framed(
+        SIDE + controls_width(),
+        SIDE,
+        SizedBox::new(300.0, 300.0),
+    ));
+    t.pump_for(Duration::from_millis(16));
+    finger.move_to(&mut t, LogicalPoint::new(200.0, 150.0));
+    finger.release(&mut t);
+    t.settle();
     assert_eq!(
         (anchors.offset(), anchors.current(), anchors.is_moving()),
         (120.0, Stop::Open, false),
         "the unmounted drag rests on its nearest anchor"
     );
-    laid.pump_widget(VsyncScope::new(
-        vsync,
+    t.replace_root(framed(
+        SIDE + controls_width(),
+        SIDE,
         drag_view(&anchors, Axis::Horizontal),
     ));
-    laid.tick();
-    laid.replay(&slow(Device::Touch, at(150.0, 150.0), at(230.0, 150.0)));
-    settle(&mut laid);
+    t.pump();
+    t.perform(&seq::slow(
+        Device::Touch,
+        at(150.0, 150.0),
+        at(230.0, 150.0),
+    ));
+    t.settle();
     assert_eq!(anchors.current(), Stop::Far, "a remounted drag moves on");
 }
 
@@ -945,6 +965,9 @@ pub(crate) fn anchored_drag_is_a_tab_stop_and_a_named_slider() {
 
 /// The offset's listenable hears every move as it happens: each step of a
 /// drag before any frame, and a programmatic move of a drag no longer shown.
+///
+/// Stays on the host: a step of the scenario tester runs a frame, so it cannot show that a move
+/// is heard before one.
 pub(crate) fn anchored_drag_offset_listenable_follows_every_move() {
     let vsync = Vsync::new();
     let anchors = controller(three());
@@ -997,17 +1020,17 @@ pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
         TargetPlatform::iOS,
         TargetPlatform::Linux,
     ] {
-        let vsync = Vsync::new();
         let anchors = controller(stops(&[(Stop::Closed, 0.0), (Stop::Open, 120.0)]));
         let view = PlatformConvention::new(platform, drag_view(&anchors, Axis::Horizontal));
-        let mut laid = mount(view, &vsync);
-        laid.dispatch_pointer_down(10.0, 150.0);
+        let mut t = show_drag(view);
+        let finger = HeldPointer::touch();
+        finger.press(&mut t, LogicalPoint::new(10.0, 150.0));
         let mut farthest = 0.0_f64;
         for step in 1..=10 {
-            laid.dispatch_pointer_move_after(
-                10.0 + f64::from(step) * 25.0,
-                150.0,
-                Duration::from_millis(16),
+            t.pump_for(Duration::from_millis(16));
+            finger.move_to(
+                &mut t,
+                LogicalPoint::new(10.0 + f64::from(step) * 25.0, 150.0),
             );
             farthest = farthest.max(anchors.offset());
         }
@@ -1015,8 +1038,8 @@ pub(crate) fn anchored_drag_stays_bounded_under_every_platform_convention() {
             farthest, 120.0,
             "{platform:?}: the drag stops at the outer anchor"
         );
-        laid.dispatch_pointer_up(260.0, 150.0);
-        settle(&mut laid);
+        finger.release(&mut t);
+        t.settle();
         assert_eq!(anchors.offset(), 120.0, "{platform:?}");
     }
 }

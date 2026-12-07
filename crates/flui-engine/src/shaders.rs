@@ -79,25 +79,25 @@ macro_rules! coverage_shaders {
 // `shadeFragment`, and finally one of the three entry points. The module
 // supplies `VertexOutput`, `shadeFragment` and `vertexStage`, a plain function
 // that both `vs_main` and `vs_isolation` call (WGSL forbids calling an entry
-// point); `common/coverage.wgsl` and the entry-point files supply everything
+// point); `include/coverage.wgsl` and the entry-point files supply everything
 // else.
 
-/// Shared SDF + clipped prelude (`common/sdf.wgsl` + `common/clip.wgsl`).
+/// Shared SDF + clipped prelude (`include/sdf.wgsl` + `include/clip.wgsl`).
 macro_rules! clip_prelude {
     () => {
         concat!(
-            wgsl_source!("common/sdf.wgsl"),
-            wgsl_source!("common/clip.wgsl")
+            wgsl_source!("include/sdf.wgsl"),
+            wgsl_source!("include/clip.wgsl")
         )
     };
 }
 
-/// Shared SDF + unclipped fast-path prelude (`common/sdf.wgsl` + `common/clip_unclipped.wgsl`).
+/// Shared SDF + unclipped fast-path prelude (`include/sdf.wgsl` + `include/clip_unclipped.wgsl`).
 macro_rules! clip_unclipped_prelude {
     () => {
         concat!(
-            wgsl_source!("common/sdf.wgsl"),
-            wgsl_source!("common/clip_unclipped.wgsl")
+            wgsl_source!("include/sdf.wgsl"),
+            wgsl_source!("include/clip_unclipped.wgsl")
         )
     };
 }
@@ -116,30 +116,30 @@ macro_rules! coverage_correct_shader {
         crate::pipelines::variants::CoverageShaderSources {
             folded: concat!(
                 clip_prelude!(),
-                wgsl_source!("common/clip_table.wgsl"),
-                wgsl_source!("common/coverage.wgsl"),
+                wgsl_source!("include/clip_table.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
-                wgsl_source!("common/fragment_folded.wgsl"),
+                wgsl_source!("include/fragment_folded.wgsl"),
             ),
             isolation: concat!(
                 clip_prelude!(),
-                wgsl_source!("common/clip_table.wgsl"),
-                wgsl_source!("common/coverage.wgsl"),
+                wgsl_source!("include/clip_table.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
-                wgsl_source!("common/fragment_isolation.wgsl"),
+                wgsl_source!("include/fragment_isolation.wgsl"),
                 "@group(2) @binding(1) var<uniform> isolation_mapping:IsolationMapping;\n",
                 $vertex,
             ),
             second_source: concat!(
                 "enable dual_source_blending;\n",
                 clip_prelude!(),
-                wgsl_source!("common/clip_table.wgsl"),
-                wgsl_source!("common/coverage.wgsl"),
+                wgsl_source!("include/clip_table.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!("gradients/stops.wgsl"),
                 wgsl_source!($module),
-                wgsl_source!("common/fragment_second_source.wgsl"),
+                wgsl_source!("include/fragment_second_source.wgsl"),
             ),
         }
     };
@@ -147,24 +147,24 @@ macro_rules! coverage_correct_shader {
         crate::pipelines::variants::CoverageShaderSources {
             folded: concat!(
                 clip_prelude!(),
-                wgsl_source!("common/coverage.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
-                wgsl_source!("common/fragment_folded.wgsl"),
+                wgsl_source!("include/fragment_folded.wgsl"),
             ),
             isolation: concat!(
                 clip_prelude!(),
-                wgsl_source!("common/coverage.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
-                wgsl_source!("common/fragment_isolation.wgsl"),
+                wgsl_source!("include/fragment_isolation.wgsl"),
                 "@group(2) @binding(0) var<uniform> isolation_mapping:IsolationMapping;\n",
                 $vertex,
             ),
             second_source: concat!(
                 "enable dual_source_blending;\n",
                 clip_prelude!(),
-                wgsl_source!("common/coverage.wgsl"),
+                wgsl_source!("include/coverage.wgsl"),
                 wgsl_source!($module),
-                wgsl_source!("common/fragment_second_source.wgsl"),
+                wgsl_source!("include/fragment_second_source.wgsl"),
             ),
         }
     };
@@ -203,7 +203,7 @@ coverage_shaders! {
 // Instanced rendering
 //
 // Every shader that evaluates a per-instance SDF clip is prepended with
-// `common/clip.wgsl`. WGSL has no include directive, but module-scope
+// `include/clip.wgsl`. WGSL has no include directive, but module-scope
 // declarations are order-independent, so plain concatenation is the whole
 // mechanism. These three shaders each carried a byte-for-byte copy of the
 // clip helpers; a distance function copied per shader drifts silently, and
@@ -220,7 +220,7 @@ shader_texts! {
     /// Instanced rectangle rendering shader.
     RECT_INSTANCED = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("rect_instanced.wgsl")
     );
     /// Instanced rectangle fast-path shader (no per-fragment clip evaluation).
@@ -238,7 +238,7 @@ shader_texts! {
     /// Instanced circle rendering shader.
     CIRCLE_INSTANCED = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("circle_instanced.wgsl")
     );
     /// Instanced circle fast-path shader (no per-fragment clip evaluation).
@@ -261,7 +261,7 @@ shader_texts! {
     /// Instanced texture rendering shader.
     TEXTURE_INSTANCED = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
@@ -269,7 +269,7 @@ shader_texts! {
     /// Image color and independent clip coverage over a cropped attachment.
     TEXTURE_ISOLATION = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         "fn filterSourceTexel(t: vec4<f32>) -> vec4<f32> { return vec4<f32>(t.rgb * t.a, t.a); }\n",
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
@@ -277,7 +277,7 @@ shader_texts! {
     /// Decoded source filtering preserves floating channels until composition.
     TEXTURE_FILTERED = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("texture_instanced.wgsl"),
         "@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> { return folded_image(input); }\n"
@@ -285,7 +285,7 @@ shader_texts! {
     /// [`TEXTURE_FILTERED`] over a cropped attachment, as [`TEXTURE_ISOLATION`].
     TEXTURE_FILTERED_ISOLATION = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         composed_wgsl!("image_source_filter"),
         wgsl_source!("texture_instanced.wgsl"),
         wgsl_source!("texture_isolation.wgsl")
@@ -293,7 +293,7 @@ shader_texts! {
     /// Instanced glyph rendering shader (the glyph atlas' consumer).
     GLYPH_INSTANCED = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
         wgsl_source!("glyph_instanced.wgsl")
     );
     /// Instanced glyph fast-path shader (no per-fragment clip evaluation).
@@ -306,10 +306,10 @@ shader_texts! {
     /// Unclipped folded linear gradient shader for Early-Z pass.
     LINEAR_GRADIENT_UNCLIPPED = concat!(
         clip_unclipped_prelude!(),
-        wgsl_source!("common/coverage.wgsl"),
+        wgsl_source!("include/coverage.wgsl"),
         wgsl_source!("gradients/stops.wgsl"),
         wgsl_source!("gradients/linear.wgsl"),
-        wgsl_source!("common/fragment_folded.wgsl"),
+        wgsl_source!("include/fragment_folded.wgsl"),
     );
 
     // Single files and composed modules, each compiled by one pipeline.
@@ -334,10 +334,10 @@ shader_texts! {
     /// Tiled and transformed `Shader::Image` rounded quad (`pipelines::custom_shader`).
     IMAGE_SHADER = concat!(
         clip_prelude!(),
-        wgsl_source!("common/clip_table.wgsl"),
-        wgsl_source!("common/coverage.wgsl"),
+        wgsl_source!("include/clip_table.wgsl"),
+        wgsl_source!("include/coverage.wgsl"),
         wgsl_source!("image_shader.wgsl"),
-        wgsl_source!("common/fragment_folded.wgsl"),
+        wgsl_source!("include/fragment_folded.wgsl"),
     );
     /// Separable dilate or erode (`filters::morphology`).
     MORPHOLOGY = wgsl_source!("effects/morphology.wgsl");
@@ -364,13 +364,13 @@ shader_texts! {
 /// Stripped host prefix prepended before a `FragmentProgram`'s WGSL body.
 pub(crate) const FRAGMENT_PROGRAM_PREFIX: &str = concat!(
     clip_prelude!(),
-    wgsl_source!("common/clip_table.wgsl"),
-    wgsl_source!("common/coverage.wgsl"),
+    wgsl_source!("include/clip_table.wgsl"),
+    wgsl_source!("include/coverage.wgsl"),
     wgsl_source!("fragment_program_host.wgsl"),
 );
 
 /// Stripped fragment entry suffix appended after a `FragmentProgram`'s WGSL body.
-pub(crate) const FRAGMENT_PROGRAM_SUFFIX: &str = wgsl_source!("common/fragment_folded.wgsl");
+pub(crate) const FRAGMENT_PROGRAM_SUFFIX: &str = wgsl_source!("include/fragment_folded.wgsl");
 
 #[cfg(test)]
 mod tests {

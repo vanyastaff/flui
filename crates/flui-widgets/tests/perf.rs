@@ -220,10 +220,13 @@ fn counter(report: &FrameReport, name: &str) -> u64 {
 
 /// A full reassemble (every element rebuilt and every render object laid
 /// out and repainted, with semantics on) touches every phase, so every
-/// counter moves but three: the damage ones, since the repaint records what
+/// counter moves but these: the damage ones, since the repaint records what
 /// was on screen and its chunks are kept (the full one moves only on a frame
-/// with no base on screen), and the depth one, which only a reparented
-/// boundary moves. Removing any other increment site fails here.
+/// with no base on screen), the depth one, which only a reparented boundary
+/// moves, the mount and creation ones, since a reassemble keeps every element
+/// and render object, the hit-test one, since it delivers no input, and the
+/// shaping one, since every paragraph is laid out again from the shape cache.
+/// Removing any other increment site fails here.
 #[test]
 fn perf_counters_are_live_on_a_full_reassemble() {
     let mut app = mount();
@@ -233,7 +236,17 @@ fn perf_counters_are_live_on_a_full_reassemble() {
     let _baseline = hold_report("full_reassemble", &report, &cost);
 
     for (name, value) in report.counters() {
-        if matches!(name, "damage_rects" | "damage_full" | "scene_depth_updates") {
+        if matches!(
+            name,
+            "damage_rects"
+                | "damage_full"
+                | "scene_depth_updates"
+                | "elements_mounted"
+                | "elements_unmounted"
+                | "render_objects_created"
+                | "hit_test_nodes_visited"
+                | "paragraphs_shaped"
+        ) {
             continue;
         }
         assert!(
@@ -1746,7 +1759,7 @@ fn hover_cost(rows: usize) -> (u64, usize, Cost) {
         hover_row(&mut t, row);
     }
     let before = HOVER_BUILDS.with(std::cell::Cell::get);
-    let cost = t.measure(|t| {
+    let measured = t.measure(|t| {
         for step in 0..HOVER_MOVES {
             hover_row(t, 3 + step);
         }
@@ -1762,7 +1775,7 @@ fn hover_cost(rows: usize) -> (u64, usize, Cost) {
         )
         .count();
     t.finish();
-    (rebuilt, shown_hovered, cost)
+    (rebuilt, shown_hovered, measured.cost())
 }
 
 /// The mouse moves down a lazy list one row at a time: each move rebuilds the
@@ -1923,7 +1936,7 @@ fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
         t.pump();
     }
     let mut total = FrameReport::default();
-    let cost = t.measure(|t| {
+    let measured = t.measure(|t| {
         for _ in 0..SPINNER_FRAMES {
             t.pump();
             total += t.frame().report();
@@ -1932,7 +1945,7 @@ fn spinner_cost(rows: usize) -> (FrameReport, Cost) {
     // The load ends, so the end's settle finds nothing repeating.
     loading.set(false);
     t.finish();
-    (total, cost)
+    (total, measured.cost())
 }
 
 /// A spinner turning over a screen of labelled rows costs the same over
@@ -2028,7 +2041,7 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
         notch(&mut t);
     }
     let before = heard.get();
-    let cost = t.measure(|t| {
+    let measured = t.measure(|t| {
         for step in 1..=LISTENED_STEPS {
             scroll
                 .jump_to(f64::from(step) * 7.0)
@@ -2039,7 +2052,7 @@ fn scroll_cost(listened: bool) -> (u32, Cost) {
     });
     let during = heard.get() - before;
     t.finish();
-    (during, cost)
+    (during, measured.cost())
 }
 
 /// A scroll step with a listener attached asks the heap for what the same step asks without

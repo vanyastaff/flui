@@ -64,7 +64,7 @@ has neither. Evidence is at `e5ba8fe8f`.
 
 | Fact | Evidence |
 |---|---|
-| Each window builds a private instance, adapter, device and queue, its own pipeline set and its own glyph atlas | `crates/flui-engine/src/painter/mod.rs:213`, `:221` |
+| Each window builds a private instance, adapter, device and queue, its own pipeline set and its own glyph atlas | `crates/flui-engine/src/painter.rs` |
 | The instance takes its display from the first window's target; wgpu keeps it "for keepalive and validation", queries it with `expect` at every `create_surface`, and refuses a surface from another display | `renderer.rs:1550-1558`; `crates/flui-engine/src/surface/target.rs:50-55`; `wgpu-core/src/instance.rs:56-62`, `:205-215` |
 | A retired window's target answers `Unavailable` from then on, so an instance holding it panics at the next surface it creates | `crates/flui-platform/src/surface_target.rs:28-56`; `crates/flui-native/src/window/linux/wayland.rs:2547-2575`; `crates/flui-native/src/window/linux/x11/window.rs:1180-1230` |
 | A surface is made only on the main thread (Apple) or the looper thread (Android) | `surface_target.rs:18-25` |
@@ -118,7 +118,7 @@ pub struct GpuContext {
     instance: wgpu::Instance,           // the one the owner's SurfaceFactory clones (§2)
     adapter: wgpu::Adapter,
     domain: Arc<DeviceDomain>,          // ADR-0100: device and queue, shared with wgpu's callbacks
-    painter: Option<WgpuPainter>,       // the shared content caches, taken for a frame
+    painter: Option<FramePainter>,      // the shared content caches, taken for a frame
     pipelines: Option<PipelineLibrary>, // a torn painter's library, kept for the next (§7)
     slots: SlotTable<SurfaceSlot>,      // §3
     _one_mutator: PhantomData<Cell<()>>, // Send, !Sync
@@ -146,14 +146,14 @@ pub struct GpuContext {
   its `SurfaceGeneration` counter (§6) and its external textures, whose `TextureId`s each
   presentation's registry mints on its own (`TextureRegistry::register`, `crates/flui-layer/src/texture_registry.rs:118-134`).
 - **The content caches live in the one painter every slot shares.** The context keeps one
-  `WgpuPainter` (`crates/flui-engine/src/painter/mod.rs`) that holds the pipeline library, the
+  `FramePainter` (`crates/flui-engine/src/painter.rs`) that holds the pipeline library, the
   glyph atlas, the image cache, the path caches and the chunk recordings derived from them
   (`crates/flui-engine/src/record/cache.rs`). A frame takes the painter, is lent its slot's
   external textures, and puts it back. Holding the caches and the recordings in one owner is
   what keeps a recording from outliving the texels it names: whatever moves those texels
   advances the recording cache's `ResourceEpoch` (ADR-0304 §9), and a painter that is dropped
   takes its recordings with it. The headless renderer and the benches draw with a
-  `WgpuPainter` of their own, so the caches keep one owning form.
+  `FramePainter` of their own, so the caches keep one owning form.
 - **The first format's pipelines are built while the first frame is.** The first slot to name a
   target format starts that format's `PipelineLibrary` on a worker thread
   (`crates/flui-engine/src/pipelines/warmup.rs`): a window slot at its attach, from the format its
@@ -174,7 +174,7 @@ pub struct GpuContext {
 - **On Vulkan the pipelines are built through a `wgpu::PipelineCache` kept between runs.** A
   device is requested with `Features::PIPELINE_CACHE` where the adapter offers it, which wgpu
   implements on Vulkan alone (`wgpu-types/src/features.rs:1163-1172`), and every pipeline site
-  creates through the context's cache (`crates/flui-engine/src/pipelines/device.rs`); elsewhere
+  creates through the context's cache (`crates/flui-engine/src/pipelines.rs`); elsewhere
   there is none. Its data lives in the application's machine-local storage under one name,
   `gpu-pipeline-cache` (`crates/flui-engine/src/pipelines/store.rs`), loaded by
   `GpuContext::load_pipeline_cache` before the first window attaches. The stored value is an
@@ -217,9 +217,9 @@ pub struct SurfaceFactory {
     _owner: PhantomData<Rc<()>>,        // !Send + !Sync: surfaces are made on the owner thread
 }
 impl SurfaceFactory {
-    pub fn create(&self, target: Arc<dyn SurfaceTarget>) -> Result<UnconfiguredSurface, EngineError>;
+    pub fn create(&self, target: Arc<dyn SurfaceTarget>) -> Result<PendingSurface, Error>;
 }
-pub struct UnconfiguredSurface {                // Send
+pub struct PendingSurface {                // Send
     lease: SurfaceLease<wgpu::Surface<'static>>, // ADR-0063: the surface and the target it needs
     target: Arc<dyn SurfaceTarget>,              // the same target, which the slot notifies (§5)
 }
@@ -228,12 +228,12 @@ impl GpuContext {
     pub async fn bootstrap(
         display: Arc<dyn DisplayConnection>,
         first: Option<Arc<dyn SurfaceTarget>>, // None: offscreen slots only (headless, tests)
-    ) -> Result<GpuBootstrap, EngineError>;    // EngineError::NoSupportedGpu when no backend answers
+    ) -> Result<GpuInit, Error>;        // Error::NoSupportedGpu when no backend answers
 }
-pub struct GpuBootstrap {
+pub struct GpuInit {
     pub context: GpuContext,
     pub factory: SurfaceFactory,
-    pub first: Option<UnconfiguredSurface>,
+    pub first_surface: Option<PendingSurface>,
 }
 ```
 
@@ -253,9 +253,9 @@ pub struct GpuBootstrap {
   command (§3). `wgpu::Instance` is `Clone + Send + Sync` (`wgpu/src/api/instance.rs:31-36`), so
   the factory and the context share one instance. The executor makes no surface either: a
   window surface still lost after a reconfigure is dropped, the frame answers
-  `EngineError::SurfaceReplacementNeeded`, and the slot's surface is `SurfaceHold::Wanted` (§6)
+  `flui_engine::Error::SurfaceReplacementNeeded`, and the slot's surface is `SurfaceState::NeedsRestore` (§6)
   until the owner sends one in a `Restore`. A `Restore` the backend cannot use makes it
-  `SurfaceHold::Refused`, so the owner tells it from a surface dropped after one it took, and
+  `SurfaceState::Rejected`, so the owner tells it from a surface dropped after one it took, and
   stops retrying that frame; one over the device's size limit keeps its surface, as after a
   rebuild, and the size it was configured at becomes `SlotSize::Refused` until a size that fits.
 - **The bootstrap runs ADR-0244 decision 1's probe once**, over the first window when there is
@@ -264,7 +264,7 @@ pub struct GpuBootstrap {
   awaits it before its first `Attach`.
 - **The first surface picks the adapter for the context's life.** A later surface the adapter
   cannot present to (`wgpu::Adapter::is_surface_supported`) is refused at `Attach` with
-  `EngineError::IncompatibleSurface`, reported where the window was opened; a WebGL2 context
+  `flui_engine::Error::IncompatibleSurface`, reported where the window was opened; a WebGL2 context
   presents to one canvas, so a second canvas on the GL backend is refused the same way, and the
   change that implements it records the one-canvas limit of WebGL2 in `docs/gaps.md`. WebGPU has
   no such limit.
@@ -276,15 +276,17 @@ pub struct GpuBootstrap {
 pub enum RasterCommand {
     Attach { slot: SlotId, address: PresentationAddress, target: SlotTarget, config: SlotConfig },
     Release { slot: SlotId },                          // the window's surface goes away
-    Restore { slot: SlotId, surface: UnconfiguredSurface },
+    Restore { slot: SlotId, surface: PendingSurface },
     Detach { slot: SlotId },
-    RetryDevice { device: ProbedDevice },              // the application asked again (ADR-0267)
+    RetryDevice { device: GpuDevice },                // the application asked again (ADR-0267)
     Frame { slot: SlotId, snapshot: SceneSnapshot },
     Configure { slot: SlotId, change: SlotChange },
     Trim(MemoryPressureLevel),
 }
-pub enum SlotTarget { Window(UnconfiguredSurface), Offscreen { size: DeviceSize, format: wgpu::TextureFormat } }
-pub enum SlotChange { Size(DeviceSize), Shown(SlotVisibility), Color(DisplayColor), Latency(FrameLatency) }
+pub enum SlotTarget { Window(PendingSurface), Offscreen { size: DeviceSize, format: wgpu::TextureFormat } }
+pub enum SlotChange {
+    Size(DeviceSize), Visibility(SlotVisibility), DisplayColor(DisplayColor), FrameLatency(FrameLatency),
+}
 pub enum RasterSendError { Full(RasterCommand), StaleSlot(RasterCommand), Gone(RasterCommand) }
 ```
 
@@ -339,9 +341,9 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   holds every undrained settlement in a ring of the placement's depth, and the executor starts no
   frame of a slot whose ring is full, so none is overwritten. A frame superseded in the inbox never
   renders and gets no settlement: the UI runtime folds its record when the sink names its stamp
-  in `QueuedReplacing` (from the sender's `SendReceipt::Replaced`), so the records a presentation
+  in `QueuedReplacing` (from the sender's `SendOutcome::Replaced`), so the records a presentation
   keeps pending stay within the placement's depth and one. Then the executor calls the host's
-  wake, with no lock held and contained (`RasterExecutor::turn`); the owner drains the record on
+  wake, with no lock held and contained (`RasterExecutor::step`); the owner drains the record on
   its own thread and calls `settle_frame` after its own borrows are released (ADR-0287 §1).
 - A settlement whose address or epoch no pending record holds is `Stale`, traced and ignored:
   `FrameEpoch` counts within one runtime's life, and the address carries the runtime's
@@ -386,7 +388,7 @@ impl UiRuntime { pub fn settle_frame(&mut self, settlement: FrameSettlement) -> 
   deadline only once a window can take a frame (the Wayland loop's `FrameHold`, ADR-0356).
 - The raster side never asks a window for a frame; a frame is asked through the window's
   `RedrawRequester` on the owner's side (ADR-0254 decision 5).
-- **A hidden slot is not acquired.** `Configure { change: Shown(..) }` carries the window's
+- **A hidden slot is not acquired.** `Configure { change: Visibility(..) }` carries the window's
   visible, minimised and occluded state (`WindowState::visible`, `mode` and `occluded`). A
   frame for a slot that is not shown applies its scene state and settles `NotShown`; the slot
   redraws in full when it is shown again. On one raster thread an acquire on a hidden window can
@@ -401,12 +403,13 @@ the raster side mints there on a lost surface, and a frame renders only when its
 applied configuration's generation. `SurfaceGeneration::ZERO` still means no surface, and a size
 with a zero or negative side mints no generation and leaves the slot unconfigured, as `resize`
 answered `None` for it in the former raster owner. Where the slot's surface and size stand is
-one state, `SlotSurface { hold: SurfaceHold, size: SlotSize }`, which changes only through its
-transition function under the inbox lock and which `SlotRecord::surface` publishes; the owner
+one state, `SlotSurface { state: SurfaceState, size: SlotSize }`, which changes only through its
+transition function under the inbox lock and which `SlotStatus::surface` publishes; the owner
 decides from it (a new surface, another size, nothing until the window changes), and a failure the
-slot holds is only what it reports. `SurfaceHold` is `Held`, `Wanted` (the slot dropped its
-surface), `Restoring` (a `Restore` is sent and not answered, so the owner sends no second one) or
-`Refused` (the newest `Restore` was refused); `SlotSize` is `Unsized`, `Pending`, `Applied` or
+slot holds is only what it reports. `SurfaceState` is `Attached`, `NeedsRestore` (the slot dropped its
+surface), `Restoring` (a `Restore` is sent and not answered, so the owner sends no second one),
+`Rejected` (the newest `Restore` was refused) or `Released` (the owner released it while the
+platform has the window); `SlotSize` is `Unsized`, `Pending`, `Applied` or
 `Refused`. A minted size is `Pending`; the backend's answer to it counts only while no size was
 minted since the one it answers, matched by generation, not by value. It makes the size
 `Applied`, or `Refused` when the size is past the device's limit (`InvalidTargetSize` naming it),
@@ -416,7 +419,7 @@ generation settle `SurfaceStale`, and the executor warns once for that size unti
 another one or a rebuilt device answers it. A size that is not settled (`Pending` or `Refused`) is
 a barrier for every newer generation, and a restore or a rebuild authorises its generation only
 after the backend's answer is in the state: neither a lost surface, a `Restore` nor a rebuild that
-cannot configure the size authorises frames laid out for a size the slot does not have. The transition table is in `raster_executor/surface.rs`, and
+cannot configure the size authorises frames laid out for a size the slot does not have. The transition table is in `executor/surface.rs`, and
 `window_slots::each_surface_event_reaches_the_record` drives each row through the executor.
 `GpuResourceGeneration`, `FrameStamp::gpu_resource_generation`,
 the former `RasterHandle::bind_gpu_resource_generation` and
@@ -482,11 +485,11 @@ executor runs each command under its own catch, in both placements.
   the request's own, `DEVICE_REQUEST_DEADLINE` (five seconds) after it started: a request
   unanswered by then is a failed attempt, so a driver that hangs inside it walks the backoff to
   the give-up instead of holding the device lost with no attempt counted, and its worker is left
-  to end on its own. The worker's answer calls the executor's `DeviceAnswered` wake from the
+  to end on its own. The worker's answer calls the executor's `DeviceWaker` wake from the
   answering thread: inline, the raster host asks every window it attached for a frame (every
   window lists its redraw requester), and the frame gate counts the request's deadline, so that
   frame's turn installs the device; threaded, it rings the raster thread, whose turn installs it
-  and wakes the owner. Each request carries a `DeviceTicket` the executor mints; it installs only the
+  and wakes the owner. Each request carries a `DeviceRequestId` the executor mints; it installs only the
   answer to the ticket it waits for, and it stops waiting when the attempt fails or the streak
   ends (the device came back, an adoption, a give-up), so a late answer installs nothing, and a
   retiring context drops its worker's answer without waiting for it. A request that answers no
@@ -504,7 +507,7 @@ executor runs each command under its own catch, in both placements.
   rebuilds exhausted the backoff may be the cause. The owner runs it (`GpuContext::probe`, over
   a window the platform still gives a surface; it blocks the owner thread and logs how long it
   took as `gpu_probe` on the `flui.gpu` target) and sends the device it answers in
-  `RetryDevice { device: ProbedDevice }`, only for a device it read given up. The executor adopts
+  `RetryDevice { device: GpuDevice }`, only for a device it read given up. The executor adopts
   every device it is sent, in order, so its instance is the one the owner's newest factory
   makes surfaces on. Adopting drops every window surface, since each was made on
   the instance the device's replaces, and restamps every slot as a rebuild does; the owner's
@@ -521,7 +524,7 @@ executor runs each command under its own catch, in both placements.
   pipelines and caches, and reconfigures each slot's surface from the new adapter's capabilities
   (ADR-0063 decision 6's rule for a rebuilt surface). On a hybrid-GPU machine the new adapter can
   differ from the old one; a slot it cannot present to settles `SurfaceStale` and reports
-  `EngineError::IncompatibleSurface` at that slot's address, an error of that slot and not of
+  `flui_engine::Error::IncompatibleSurface` at that slot's address, an error of that slot and not of
   the context. A slot whose reconfigure fails settles `SurfaceStale`, and its
   record asks the owner for a new surface, which the owner makes with the factory and sends in a
   `Restore`. A slot over the new device's size limit keeps its surface unconfigured, its size
@@ -595,9 +598,9 @@ executor and slot.
 pub enum RasterPlacement { Inline, Threaded }   // depth 1 and 2 (§5)
 pub struct RasterExecutor<B: RasterBackend = GpuContext> { /* the backend, the queue, the inboxes */ }
 impl<B: RasterBackend> RasterExecutor<B> {
-    pub fn turn(&mut self) -> TurnOutcome;                        // inline: one pass
-    pub fn render_lent(&mut self, slot: SlotId, scene: &Scene, reset_fonts: bool)
-        -> Result<PresentDisposition, EngineError>;
+    pub fn step(&mut self) -> StepOutcome;                        // inline: one pass
+    pub fn render_immediate(&mut self, slot: SlotId, scene: &Scene, font_reset: FontReset)
+        -> Result<PresentOutcome, Error>;
 }
 #[cfg(not(target_arch = "wasm32"))]
 impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
@@ -631,11 +634,11 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   at a detach (§9). Then, or when the thread died of anything else before it answered, the window
   is not refused, since the thread or its queue may still hold its surface;
   it is quarantined as §9 says. It answers a frame `Queued`, or `QueuedReplacing` with the epoch the
-  slot's `SendReceipt::Replaced` names, keeps what each held frame's verdict needs (its version,
+  slot's `SendOutcome::Replaced` names, keeps what each held frame's verdict needs (its version,
   surface and retry), and its sink's in-flight limit is the slot's (§5): the placement's depth,
   or one where the compositor paces the surface. A settlement
   carries whether a call on its slot panicked since the previous settlement and the owner has
-  not taken it (`SlotSettlement::panicked`), which is how an owner that drains later
+  not taken it (`FrameOutcome::panicked`), which is how an owner that drains later
   than the turn tells the frame a slot's panic came with; a slot holds a panic in place of a
   refusal held before it, since the owner reports the one and only logs the other; a frame the
   owner held unsettled when it took a panic, one that replaced it, and one drawn after a panicked
@@ -665,23 +668,23 @@ impl<B: RasterBackend + Send + 'static> RasterExecutor<B> {
   block (`docs/gaps.md`), which on the one raster thread would hold every window's frames.
   Windows and macOS stay inline until a run on each meets the budget; the headless host and
   every run of `flui_app::testing` stay inline. No switch chooses the placement.
-- `render_lent` serves the hot-reload plugin's scene, lent by reference for the length of one
+- `render_immediate` serves the hot-reload plugin's scene, lent by reference for the length of one
   call (`ScenePlugin::own_frame` in `crates/flui-app/src/app/hot_reload.rs`, through
-  `RasterHost::render_lent` on every native host, ADR-0391).
+  `RasterHost::render_immediate` on every native host, ADR-0391).
   It exists only on the executor the owner holds, which a threaded placement does not have, so a
   lent scene cannot cross a thread: a window on a raster thread does not ask the plugin for one.
 
 §11. **wgpu is the only rasteriser.** There is no CPU raster backend; the single-rasteriser stance
 of `crates/flui-engine/ARCHITECTURE.md:8-13` stands. A machine without a usable GPU gets
-`EngineError::NoSupportedGpu` from the probe (ADR-0244 decision 1). CI rasterises on Mesa's
+`flui_engine::Error::NoSupportedGpu` from the probe (ADR-0244 decision 1). CI rasterises on Mesa's
 software Vulkan and GL. Colour and coverage correctness keep their narrow CPU oracles
-(`crates/flui-engine/src/blend_oracle.rs:1-16`, `crates/flui-engine/src/aa_oracle_tests.rs:1-10`,
+(`crates/flui-engine/src/tests/blend_oracle.rs`, `crates/flui-engine/src/tests/aa_oracle.rs`,
 `Color::blend` at `crates/flui-painting/src/styling/color.rs:912`), and runtime tests that need no
 GPU drive a `FrameSink` (`crates/flui-runtime/src/sink.rs:96`;
 `crates/flui-runtime/src/testing.rs:356`). `RasterBackend` stays in `flui-engine` as the
 executor's GPU-free seam, as ARCHITECTURE.md describes it: `GpuContext` and the testing stand-in
 implement it, its methods name the `SlotId` they act on, and it loses its `Send` supertrait
-(`crates/flui-engine/src/raster_executor/backend.rs`); only `spawn` asks for `Send`.
+(`crates/flui-engine/src/executor/backend.rs`); only `spawn` asks for `Send`.
 
 §12. **The lane holds no lock, and nothing reaches past the commands.** `Arc<Mutex<RasterLane>>`
 (`desktop.rs:245-252`) and `LaneStamp`'s mutex (`raster_lane.rs:72-81`) are removed with their
@@ -696,10 +699,10 @@ the facade. Every production use of `with_backend` becomes:
 
 | Call site | What it does | Becomes |
 |---|---|---|
-| the former `runner/surface_lifecycle.rs:144` | follows the display's colour | `Configure { change: Color(..) }` |
+| the former `runner/surface_lifecycle.rs:144` | follows the display's colour | `Configure { change: DisplayColor(..) }` |
 | `surface_lifecycle.rs:576` | releases or rebuilds the surface on Android and iOS | `Release`, then `Restore` with a surface the factory made |
 | `surface_lifecycle.rs:657` | retries a failed surface recreation | `Restore` once the owner's retry makes a surface |
-| `android.rs:608` | renders the hot-reload plugin's lent scene | `RasterExecutor::render_lent`, inline only |
+| `android.rs:608` | renders the hot-reload plugin's lent scene | `RasterExecutor::render_immediate`, inline only |
 | `device_recovery.rs:403` | rebuilds a lost device before a frame | the context's rebuild (§8); `RetryDevice` after `Abandoned` |
 | `device_recovery.rs:438` | the same rebuild after a frame | as above |
 | `raster_lane.rs:289` | asks whether the device is lost | reads `DeviceHealth` in the executor's record (`RasterSender::device_health`) |
@@ -777,7 +780,7 @@ the facade. Every production use of `with_backend` becomes:
 - Conformance, to be added in `flui-native`: `a_surface_targets_display_equals_the_platforms_connection`,
   one row per host, in `flui-native`'s Linux suites: the Wayland row under a headless `weston`,
   the X11 row under `Xvfb`, the winit and headless rows without a display server.
-- The raster protocol's tests, per slot, in `crates/flui-engine/tests/raster_executor.rs`:
+- The raster protocol's tests, per slot, in `crates/flui-engine/tests/executor.rs`:
   `latest_frame_wins_and_superseded_damage_folds_into_the_survivor`,
   `stale_surface_generation_is_rejected_before_render`,
   `trims_coalesce_to_the_strongest_level_and_apply_before_the_frame`,
@@ -795,7 +798,7 @@ the facade. Every production use of `with_backend` becomes:
   `the_owner_waits_for_the_threads_answer_to_an_attach`,
   `a_raster_thread_that_does_not_answer_an_attach_dies_at_its_deadline`,
   `a_frame_that_panicked_settles_marked_so`, with
-  `crates/flui-engine/tests/raster_executor.rs`'s
+  `crates/flui-engine/tests/executor.rs`'s
   `a_texture_panic_after_a_failed_resize_is_the_failure_held`,
   `a_panic_takes_the_place_of_a_refusal_held_from_an_earlier_turn` and
   `a_panic_marks_the_next_settlement_until_the_owner_takes_it` (§10); on the host's threaded

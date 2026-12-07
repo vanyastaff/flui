@@ -101,6 +101,8 @@ impl PipelineOwner {
             }
             return false;
         };
+        #[cfg(any(test, feature = "testing"))]
+        self.probes.hit_test_node_visited();
 
         // Follower hit-testing: composite-resolved follower transforms. Gated behind
         // both side tables being empty — true for the overwhelming
@@ -541,6 +543,8 @@ impl PipelineOwner {
         let Some(entry) = node.as_sliver() else {
             return false;
         };
+        #[cfg(any(test, feature = "testing"))]
+        self.probes.hit_test_node_visited();
         let Some(geometry) = entry.state().geometry() else {
             return false;
         };
@@ -656,7 +660,7 @@ impl PipelineOwner {
             };
             // Attached on the sliver path as well as the box one, with a
             // matching `RenderSliver::metadata` hook so a sliver can actually
-            // supply one. No shipped sliver does today -- `RenderMetaData` is a
+            // supply one. No shipped sliver does today -- `RenderMetadata` is a
             // box proxy -- but a walk that reads a hook no implementor can
             // override is a claim of support that is not there.
             let entry = match render_object.metadata() {

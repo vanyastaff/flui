@@ -34,7 +34,7 @@
     `CrossAxisAlignment`, `MainAxisSize`, `StackFit`, `VerticalDirection`, `WrapAlignment`,
     `WrapCrossAlignment`, `OverflowBoxFit`, `HitShape`, `TableColumnWidth`,
     `TranslationFraction`, `Oval`, `ShimmerBand`, `FocusRingStyle`, `CarouselLayout` and its
-    error and kind, `MAX_ITEM_EXTENT`, `InvalidSliverCrossAxisExtent`,
+    error and kind, `MAX_ITEM_EXTENT`, `SliverCrossAxisExtentError`,
     `FloatingHeaderSnapConfiguration`, `OverScrollHeaderStretchConfiguration`,
     `StretchTrigger`): `flui::rendering::objects`;
   - `ImagePlacement`: `flui::painting`; `ImageRepeat`: `flui::painting::paint`;

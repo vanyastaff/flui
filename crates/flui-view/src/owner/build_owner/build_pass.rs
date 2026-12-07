@@ -505,6 +505,7 @@ impl BuildOwner {
                     owner_tag: self.owner_tag,
                     tree_observer: &mut self.tree_observer,
                     recovered_panics: &mut self.recovered_panics,
+                    element_counts: &self.element_counts,
                     #[cfg(any(flui_dev_reload, feature = "testing"))]
                     kept_image: &mut self.kept_image,
                     build_recovered: Some(&build_recovered),
@@ -592,10 +593,7 @@ impl BuildOwner {
             // rescheduling itself, a child notifying it back, or one half of
             // an A↔B ping-pong — see `Self::absorb_mid_drain_inbox`.
             self.built_this_frame.insert(id);
-            self.frame_builds.builds_run += 1;
-            for reason in reasons.iter() {
-                self.frame_builds.record(reason);
-            }
+            self.frame_builds.record_build(reasons);
 
             // ADR-0040: the build ran to completion (the resume_unwind branch
             // can no longer take it) and the slot is restored — safe window
@@ -754,6 +752,7 @@ impl BuildOwner {
                     owner_tag: self.owner_tag,
                     tree_observer: &mut self.tree_observer,
                     recovered_panics: &mut self.recovered_panics,
+                    element_counts: &self.element_counts,
                     #[cfg(any(flui_dev_reload, feature = "testing"))]
                     kept_image: &mut self.kept_image,
                     build_recovered: None,

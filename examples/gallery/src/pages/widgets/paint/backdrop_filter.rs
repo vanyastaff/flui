@@ -1,5 +1,5 @@
 use flui::geometry::Point;
-use flui::painting::paint::{BlendMode, ColorAdjustment, ColorMatrix, ImageFilter};
+use flui::painting::paint::{ColorAdjustment, ColorMatrix, ImageFilter};
 use flui::painting::styling::{Border, BorderSide, BorderStyle, BoxDecoration};
 use flui::prelude::*;
 
@@ -72,39 +72,6 @@ const FILTERS: [(&str, Filter); 8] = [
     }),
 ];
 
-/// Every blend mode.
-const BLEND_MODES: [(&str, BlendMode); 29] = [
-    ("BlendMode::Clear", BlendMode::Clear),
-    ("BlendMode::Src", BlendMode::Src),
-    ("BlendMode::Dst", BlendMode::Dst),
-    ("BlendMode::SrcOver", BlendMode::SrcOver),
-    ("BlendMode::DstOver", BlendMode::DstOver),
-    ("BlendMode::SrcIn", BlendMode::SrcIn),
-    ("BlendMode::DstIn", BlendMode::DstIn),
-    ("BlendMode::SrcOut", BlendMode::SrcOut),
-    ("BlendMode::DstOut", BlendMode::DstOut),
-    ("BlendMode::SrcATop", BlendMode::SrcATop),
-    ("BlendMode::DstATop", BlendMode::DstATop),
-    ("BlendMode::Xor", BlendMode::Xor),
-    ("BlendMode::Plus", BlendMode::Plus),
-    ("BlendMode::Modulate", BlendMode::Modulate),
-    ("BlendMode::Screen", BlendMode::Screen),
-    ("BlendMode::Overlay", BlendMode::Overlay),
-    ("BlendMode::Darken", BlendMode::Darken),
-    ("BlendMode::Lighten", BlendMode::Lighten),
-    ("BlendMode::ColorDodge", BlendMode::ColorDodge),
-    ("BlendMode::ColorBurn", BlendMode::ColorBurn),
-    ("BlendMode::HardLight", BlendMode::HardLight),
-    ("BlendMode::SoftLight", BlendMode::SoftLight),
-    ("BlendMode::Difference", BlendMode::Difference),
-    ("BlendMode::Exclusion", BlendMode::Exclusion),
-    ("BlendMode::Multiply", BlendMode::Multiply),
-    ("BlendMode::Hue", BlendMode::Hue),
-    ("BlendMode::Saturation", BlendMode::Saturation),
-    ("BlendMode::Color", BlendMode::Color),
-    ("BlendMode::Luminosity", BlendMode::Luminosity),
-];
-
 pub(super) const PAGE: Page = Page {
     slug: "backdrop-filter",
     title: "BackdropFilter",
@@ -134,7 +101,7 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Every blend mode of a blur of 4 with what is behind it",
             build: || {
-                stage::cases(264.0, &BLEND_MODES, |blend_mode| {
+                stage::cases(264.0, &stage::BLEND_MODES, |blend_mode| {
                     over_stripes(BackdropFilter::new(ImageFilter::blur(4.0)).blend_mode(blend_mode))
                 })
             },

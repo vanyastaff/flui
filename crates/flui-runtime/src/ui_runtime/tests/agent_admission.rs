@@ -154,9 +154,12 @@ fn agent_motion_sets_rate_and_steps_a_paused_window() {
     let window = runtime
         .dev_agent_window(runtime.presentation_id())
         .expect("window");
-    #[expect(
-        clippy::result_large_err,
-        reason = "the protocol's error object is the answer under test"
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::result_large_err,
+            reason = "the protocol's error object is the answer under test"
+        )
     )]
     let motion =
         |request| window.call::<method::MotionSet>(MotionParams::new(window.id(), request));

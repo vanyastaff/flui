@@ -73,7 +73,7 @@ impl Clip {
     /// Returns `true` if this mode performs any clipping at all.
     #[must_use]
     #[inline]
-    pub const fn clips(&self) -> bool {
+    pub const fn is_clipping(&self) -> bool {
         !matches!(self, Clip::None)
     }
 
