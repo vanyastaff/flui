@@ -28,6 +28,7 @@ use zbus::{OwnedObjectPath, Variant as Value};
 
 use super::Fence;
 use super::xim::{self, XimReach};
+use crate::owner::linux::x11::ForwardedKey;
 use crate::text::linux::input_context::{
     ANSWER_TIMEOUT, Daemon, Endpoint, IBUS_CAPABILITIES, IBUS_RELEASE, Ticket, X_KEYCODE_OFFSET,
     endpoints, fcitx_capability, ibus_address, ibus_address_file, ibus_content,
@@ -145,6 +146,8 @@ pub(crate) enum Heard {
     Preedit(ContextId, String, i32),
     /// Delete `chars` characters from `offset` characters past the cursor.
     Delete(ContextId, i32, u32),
+    /// The input method sends the window a key of its own.
+    Forward(ContextId, ForwardedKey),
     /// The engine asks for the field's state: one attached after the field
     /// last told it heard nothing of it.
     StateAsked(ContextId),
@@ -169,6 +172,7 @@ impl Heard {
             | Self::Commit(context, _)
             | Self::Preedit(context, ..)
             | Self::Delete(context, ..)
+            | Self::Forward(context, _)
             | Self::StateAsked(context)
             | Self::Spilled(context)
             | Self::Fenced(context, _)
@@ -1132,11 +1136,34 @@ impl Session {
                 let (offset, chars): (i32, u32) = body.deserialize().ok()?;
                 Some(Heard::Delete(context, offset, chars))
             }
-            (_, "ForwardKeyEvent" | "ForwardKey") => {
-                tracing::debug!(
-                    "the input method forwarded a key, which X11 windows do not take yet (docs/gaps.md#native-linux-host-wayland-and-x11)"
-                );
-                None
+            (Daemon::IBus, "ForwardKeyEvent") => {
+                // IBus's key code is the kernel's, as it was asked with, and
+                // its state carries the release and IBus's own marks above
+                // the X modifier mask.
+                let (keysym, keycode, state): (u32, u32, u32) = body.deserialize().ok()?;
+                Some(Heard::Forward(
+                    context,
+                    ForwardedKey {
+                        keysym,
+                        keycode: keycode
+                            .checked_add(X_KEYCODE_OFFSET)
+                            .and_then(|keycode| u8::try_from(keycode).ok()),
+                        state: x_modifier_mask(state),
+                        release: state & IBUS_RELEASE != 0,
+                    },
+                ))
+            }
+            (Daemon::Fcitx5, "ForwardKey") => {
+                let (keysym, state, release): (u32, u32, bool) = body.deserialize().ok()?;
+                Some(Heard::Forward(
+                    context,
+                    ForwardedKey {
+                        keysym,
+                        keycode: None,
+                        state: x_modifier_mask(state),
+                        release,
+                    },
+                ))
             }
             _ => None,
         }
@@ -1228,6 +1255,13 @@ fn ibus_text(text: &str) -> Value<'static> {
         text.to_owned(),
         attributes,
     ))
+}
+
+/// The X modifier mask in a forwarded key's state: its low eight bits, which
+/// IBus and Fcitx5 both number as the core protocol does (`Shift` to
+/// `Mod5`); the marks either daemon sets above them are its own.
+fn x_modifier_mask(state: u32) -> u16 {
+    u16::from(state.to_le_bytes()[0])
 }
 
 /// The text of an `IBusText` (its third field).

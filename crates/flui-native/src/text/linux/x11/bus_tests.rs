@@ -34,7 +34,7 @@ use zbus::{ObjectServer, OwnedObjectPath, Variant, interface};
 
 use super::bus::{Bus, CREATE_TIMEOUT, DBusDict, MAX_HEARD, MAX_WAITING, Reach};
 use super::{WindowText, X11Ime};
-use crate::owner::linux::x11::{LoopText, WindowRef, WindowScale, X11Key};
+use crate::owner::linux::x11::{ForwardedKey, KeyTypist, LoopText, WindowRef, WindowScale, X11Key};
 use crate::text::TextInput;
 use crate::text::linux::input_context::{ANSWER_TIMEOUT, Daemon, MAX_HELD_KEYS};
 
@@ -156,6 +156,11 @@ const ASKS: u32 = 'r' as u32;
 const FLOODS: u32 = 'm' as u32;
 const COMPOSES: u32 = 'p' as u32;
 const LATE: u32 = 'l' as u32;
+const FORWARDS: u32 = 'f' as u32;
+
+/// What the stand-in's engine forwards for `f`: a shifted `F` on the
+/// kernel's key code of F (33).
+const FORWARDED: (u32, u32, u32) = ('F' as u32, 33, 1);
 
 /// One input context of the stand-in: an engine that commits "あ" for `a`,
 /// lets `b` through, answers `c` after a second, composes "にほ" for `p`,
@@ -231,7 +236,14 @@ impl StandInContext {
                 self.heard.lock().push("answered".to_owned());
                 true
             }
-            COMMITS | COMPOSES | DELETES | ASKS | FLOODS => true,
+            FORWARDS if !release => {
+                let (keysym, keycode, state) = FORWARDED;
+                Self::forward_key_event(&emitter, keysym, keycode, state)
+                    .await
+                    .expect("the stand-in forwards a key");
+                true
+            }
+            COMMITS | COMPOSES | DELETES | ASKS | FLOODS | FORWARDS => true,
             _ => false,
         }
     }
@@ -304,10 +316,34 @@ impl StandInContext {
 
     #[zbus(signal)]
     async fn require_surrounding_text(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn forward_key_event(
+        emitter: &SignalEmitter<'_>,
+        keyval: u32,
+        keycode: u32,
+        state: u32,
+    ) -> zbus::Result<()>;
 }
 
 /// The keys delivered to the window, each with the field's text as it went.
 type Delivered = Rc<RefCell<Vec<(char, String)>>>;
+
+/// The window's input as the forwarded keys reach it: each is delivered with
+/// the field's text as it went, and kept as the input method stated it.
+struct ForwardedKeys {
+    delivered: Delivered,
+    store: Rc<InMemoryTextStore>,
+    keys: RefCell<Vec<(WindowRef, ForwardedKey)>>,
+}
+
+impl KeyTypist for ForwardedKeys {
+    fn type_key(&self, window: WindowRef, key: ForwardedKey) {
+        let typed = char::from_u32(key.keysym).expect("the stand-in forwards a character");
+        self.delivered.borrow_mut().push((typed, self.store.text()));
+        self.keys.borrow_mut().push((window, key));
+    }
+}
 
 /// The text input with one window, its field `store`, served by a stand-in
 /// IBus on a private bus.
@@ -321,6 +357,8 @@ struct Rig {
     store: Rc<InMemoryTextStore>,
     heard: Heard,
     delivered: Delivered,
+    /// The window's input, which the forwarded keys reach.
+    typist: Rc<ForwardedKeys>,
     /// How long the stand-in takes to make a context, in milliseconds.
     create_delay: Arc<AtomicU64>,
     /// How long the stand-in takes to answer a focus, in milliseconds.
@@ -367,12 +405,19 @@ impl Rig {
             id: WindowId::try_from_raw(1).expect("a nonzero window id"),
         };
         let text = Arc::new(WindowText::new());
+        let store = InMemoryTextStore::new("");
+        let delivered = Delivered::default();
+        let typist = Rc::new(ForwardedKeys {
+            delivered: Rc::clone(&delivered),
+            store: Rc::clone(&store),
+            keys: RefCell::default(),
+        });
         ime.window_opened(
             window,
             WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
             Some(Arc::clone(&text) as _),
+            Rc::downgrade(&typist) as std::rc::Weak<dyn KeyTypist>,
         );
-        let store = InMemoryTextStore::new("");
         text.client()
             .expect("the window's client")
             .focus_store(Some(Rc::clone(&store) as Rc<dyn TextStore>));
@@ -385,7 +430,8 @@ impl Rig {
             text,
             store,
             heard,
-            delivered: Delivered::default(),
+            delivered,
+            typist,
             create_delay,
             focus_delay,
         };
@@ -1270,4 +1316,77 @@ fn a_context_told_too_much_while_it_is_made_is_retired() {
         rig.heard_count("context for") == 3
     });
     rig.create_delay.store(0, Ordering::SeqCst);
+}
+
+/// A key the input method forwards reaches the window as the key it made,
+/// where it came in its stream: after the commit before it and before the
+/// key typed after it.
+#[test]
+fn a_forwarded_key_is_typed_between_the_edits_around_it() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.press('a');
+    rig.press('f');
+    rig.press('b');
+    rig.settle("the key let through", || rig.delivered().len() == 2);
+    assert_eq!(
+        rig.delivered(),
+        [('F', "あ".to_owned()), ('b', "あ".to_owned())],
+        "the forwarded key comes after the commit and before the key behind the one it answers"
+    );
+    let (keysym, keycode, state) = FORWARDED;
+    assert_eq!(
+        rig.typist.keys.borrow().as_slice(),
+        [(
+            rig.window,
+            ForwardedKey {
+                keysym,
+                keycode: Some(u8::try_from(keycode + 8).expect("an X key code")),
+                state: u16::try_from(state).expect("a core mask"),
+                release: false,
+            }
+        )],
+        "IBus's kernel key code is the X one less eight, and its state the core mask"
+    );
+}
+
+/// A key forwarded for the field the window served before is dropped with
+/// the rest of what the input method made for it: the key it answers went
+/// as typed already.
+#[test]
+fn a_key_forwarded_for_the_field_before_reaches_no_window() {
+    let Some(rig) = Rig::start() else {
+        return;
+    };
+    rig.press('f');
+    // The forward is heard, and waits for the owner's turn, as the
+    // application moves the focus to another field.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !rig.heard_any("key 102") {
+        assert!(
+            Instant::now() < deadline,
+            "the stand-in never heard the key"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    let next = InMemoryTextStore::new("");
+    rig.text
+        .client()
+        .expect("the window's client")
+        .focus_store(Some(Rc::clone(&next) as Rc<dyn TextStore>));
+    rig.settle("the input method hears the next field", || {
+        rig.heard_count("focus in") == 2
+    });
+    let settled = Instant::now() + Duration::from_millis(200);
+    rig.settle("the turns after", || Instant::now() >= settled);
+    assert!(
+        rig.typist.keys.borrow().is_empty(),
+        "the earlier field's forwarded key reaches no window"
+    );
+    rig.press('f');
+    rig.settle("the next field's forwarded key", || {
+        rig.typist.keys.borrow().len() == 1
+    });
 }

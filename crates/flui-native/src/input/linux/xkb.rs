@@ -430,6 +430,25 @@ mod meaning {
         }
     }
 
+    /// The modifiers a core protocol modifier mask holds (`Shift` is bit 0,
+    /// `Lock` 1, `Control` 2, `Mod1` to `Mod5` 3 to 7), as an input method
+    /// states them for a key it forwards.
+    #[must_use]
+    pub fn core_mask_modifiers(mask: u16) -> Modifiers {
+        modifiers_of(|modifier| {
+            let bit = match modifier {
+                XkbModifier::Shift => 0,
+                XkbModifier::Lock => 1,
+                XkbModifier::Control => 2,
+                XkbModifier::Mod1 => 3,
+                XkbModifier::Mod2 => 4,
+                XkbModifier::Mod4 => 6,
+                XkbModifier::Mod5 => 7,
+            };
+            mask & (1 << bit) != 0
+        })
+    }
+
     /// The modifiers of the XKB modifiers `active` says are in effect.
     #[must_use]
     pub fn modifiers_of(active: impl Fn(XkbModifier) -> bool) -> Modifiers {
@@ -547,6 +566,8 @@ mod keyboard {
     use std::sync::Arc;
 
     use flui_platform::EventTime;
+    #[cfg(x11_host)]
+    use flui_platform::input::keyboard::Code;
     use flui_platform::input::keyboard::{Key, KeyEvent, KeyPress, KeyState, Modifiers};
     use xkbcommon_dl::{
         XkbCommon, XkbCommonCompose, xkb_compose_feed_result, xkb_compose_state,
@@ -1097,6 +1118,36 @@ mod keyboard {
                 .with_location(location_for_code(code))
                 .with_modifiers(self.modifiers());
             Some((event, keysym))
+        }
+
+        /// The key event of a key an input method made and forwards: `keysym`
+        /// is what it means, already shifted, and `modifiers` what the input
+        /// method says is held. Its physical key is XKB key code `keycode`
+        /// when the input method names one, else the first key code that
+        /// makes `keysym` in the keyboard's state now, as GTK's input modules
+        /// look one up. It is not held and feeds no compose: the input method
+        /// made it after its own composing.
+        #[cfg(x11_host)]
+        pub(crate) fn forwarded(
+            &self,
+            keysym: u32,
+            keycode: Option<u32>,
+            modifiers: Modifiers,
+            state: KeyState,
+            time: EventTime,
+        ) -> KeyEvent {
+            let keycode = keycode.or_else(|| {
+                self.keycodes
+                    .clone()
+                    .find(|keycode| self.keysym(*keycode) == keysym)
+            });
+            let key = key_of(keysym, &self.keysym_text(keysym));
+            let code = keycode.map_or(Code::Unidentified, |keycode| {
+                code_of(keycode.saturating_sub(EVDEV_OFFSET))
+            });
+            KeyEvent::new(state, key, code, time)
+                .with_location(location_for_code(code))
+                .with_modifiers(modifiers)
         }
 
         /// The second half of [`Self::key`], as the key is typed: a first

@@ -17,7 +17,10 @@
 //! behind it wait in order, and it is delivered when the input method did
 //! not take it, or as not taken when its answer does not come in time. A
 //! window that loses the focus, an input context that goes and a window
-//! that closes deliver the keys they held, in order.
+//! that closes deliver the keys they held, in order. A key the input method
+//! sends the window itself (IBus `ForwardKeyEvent`, Fcitx5 `ForwardKey`) is
+//! typed into the window through the input ([`KeyTypist`]) where it comes in
+//! the input method's stream, as GTK's and Qt's input modules type it.
 //!
 //! The bus runs on the background executor (`bus`); what it hears waits for
 //! the owner's turn, which applies it with no borrow of this feature held.
@@ -27,7 +30,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{self, Rc};
 use std::sync::Arc;
 
 use flui_foundation::geometry::Bounds;
@@ -43,7 +46,8 @@ use super::text_input::{ChangeCause, ContentType, TextInputClient, TextInputWire
 use crate::executor::NativeExecutor;
 use crate::host::Text;
 use crate::owner::linux::x11::{
-    Doorbell, LoopText, WindowRef, WindowScale, X11Connection, X11Key, X11WindowText,
+    Doorbell, ForwardedKey, KeyTypist, LoopText, WindowRef, WindowScale, X11Connection, X11Key,
+    X11WindowText,
 };
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::slot::OwnerCell;
@@ -355,6 +359,8 @@ struct Attached {
     window: WindowRef,
     text: Arc<WindowText>,
     wire: Rc<BusWire>,
+    /// Types the keys the input method forwards into the window.
+    typist: rc::Weak<dyn KeyTypist>,
 }
 
 #[derive(Default)]
@@ -620,8 +626,25 @@ impl X11Ime {
             }
             return;
         }
+        let mut forward = None;
         let target = self.ime(|ime| {
             match &heard {
+                Heard::Forward(_, key) => {
+                    // A key the input method sends with what it made for the
+                    // field it served before goes with that edit: the key it
+                    // was asked about went as typed, and with it the field
+                    // already heard what the user meant.
+                    let held = ime.by_context(context)?;
+                    if held.wire.current() {
+                        forward = Some((held.typist.clone(), held.window, *key));
+                    } else {
+                        tracing::debug!(
+                            ?key,
+                            "the input method forwarded a key for the field it served before"
+                        );
+                    }
+                    return None;
+                }
                 Heard::Answer(_, ticket, taken) => {
                     // A key the input method took before it answered the
                     // field's last focus made its edit for the field
@@ -653,6 +676,15 @@ impl X11Ime {
             let held = ime.by_context(context)?;
             Some((held.text.client()?, Rc::clone(&held.wire)))
         });
+        if let Some((typist, window, key)) = forward {
+            // The window's handler runs: application code, with no borrow
+            // of the text input held. It comes where the input method put it
+            // in its stream, before the key it answers next.
+            if let Some(typist) = typist.upgrade() {
+                failure.contain(|| typist.type_key(window, key));
+            }
+            return;
+        }
         let Some((client, wire)) = target else {
             return;
         };
@@ -703,6 +735,7 @@ impl X11Ime {
             }
             Heard::Ready(_)
             | Heard::Answer(..)
+            | Heard::Forward(..)
             | Heard::Fenced(..)
             | Heard::Lost(_)
             | Heard::Spilled(_) => return,
@@ -723,6 +756,7 @@ impl LoopText for X11Ime {
         window: WindowRef,
         scale: WindowScale,
         text: Option<Arc<dyn X11WindowText>>,
+        typist: rc::Weak<dyn KeyTypist>,
     ) {
         let Some(text) = text else {
             return;
@@ -757,7 +791,12 @@ impl LoopText for X11Ime {
                 .iter()
                 .position(|held| held.window.xid == window.xid);
             let replaced = index.map(|index| ime.windows.remove(index));
-            ime.windows.push(Attached { window, text, wire });
+            ime.windows.push(Attached {
+                window,
+                text,
+                wire,
+                typist,
+            });
             replaced
         });
         if let Some(replaced) = replaced {
