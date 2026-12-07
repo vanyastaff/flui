@@ -880,6 +880,103 @@ mod tests {
         assert!(sink.0.borrow().is_empty());
     }
 
+    /// Records whether the lent read returned to it, to see that a reader
+    /// panic reaches the graph before the loan is finalized.
+    struct LoanWitness {
+        slot: OneSlot,
+        finalized: Cell<bool>,
+    }
+
+    impl ReadGraph for LoanWitness {
+        fn graph_id(&self) -> u32 {
+            self.slot.graph_id()
+        }
+
+        fn read_erased(
+            &self,
+            slot: SignalSlot,
+            read: &mut dyn FnMut(&dyn Any),
+        ) -> Result<(), SignalError> {
+            self.slot.read_erased(slot, read)?;
+            self.finalized.set(true);
+            Ok(())
+        }
+    }
+
+    fn a_reader_panic_unwinds_through_the_graph_before_its_loan_is_finalized() {
+        let graph = LoanWitness {
+            slot: OneSlot::new(1, 7u32),
+            finalized: Cell::new(false),
+        };
+        let signal = Signal::<u32>::from_slot(graph.slot.slot());
+
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = signal.peek(&graph, |_| -> u32 { panic!("reader probe") });
+        }));
+
+        let payload = outcome.expect_err("the reader panic resumes");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"reader probe"));
+        assert!(
+            !graph.finalized.get(),
+            "the graph saw the reader fail instead of a finished read"
+        );
+        assert_eq!(signal.peek(&graph, |value| *value), Ok(7));
+        assert!(graph.finalized.get(), "a finished read reaches the graph");
+    }
+
+    fn a_value_destroyed_after_a_failed_read_keeps_the_reads_outcome() {
+        let graph = OneSlot::new(1, 7u32);
+        let recorder = Recorder::default();
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&recorder),
+        };
+        let signal = Signal::<u32>::from_slot(graph.slot());
+        let captured = DropBomb("reader capture destructor probe");
+        let disposal = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(signal.with(&ctx, move |_| {
+                let _capture_stays_owned_by_the_reader = &captured;
+                DropBomb("value destructor probe")
+            }));
+        }));
+        let payload = disposal.expect_err("the disposal panic resumes");
+        assert_eq!(
+            payload.downcast_ref::<String>().map(String::as_str),
+            Some("reader capture destructor probe"),
+            "the value's destructor panic stays secondary to the disposal panic"
+        );
+
+        let refusing = ReadThenRefuse(OneSlot::new(1, 7u32));
+        let ctx = Cx {
+            graph: &refusing,
+            sink: Some(&recorder),
+        };
+        let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            Signal::<u32>::from_slot(refusing.0.slot())
+                .try_with(&ctx, |_| DropBomb("value destructor probe"))
+                .map(drop)
+        }));
+        assert!(
+            matches!(refused, Ok(Err(SignalError::Released { .. }))),
+            "the refusal is returned over the value's destructor panic"
+        );
+
+        let sink = PanickingSink;
+        let ctx = Cx {
+            graph: &graph,
+            sink: Some(&sink),
+        };
+        let subscription = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            drop(signal.with(&ctx, |_| DropBomb("value destructor probe")));
+        }));
+        let payload = subscription.expect_err("the subscription panic resumes");
+        assert_eq!(
+            payload.downcast_ref::<&str>(),
+            Some(&"subscription probe"),
+            "the value's destructor panic stays secondary to the subscription panic"
+        );
+    }
+
     #[test]
     fn read_scope_failure_priority() {
         crate::test_cases::run_cases(&[
@@ -906,6 +1003,14 @@ mod tests {
             (
                 "a foreign or stale read subscribes nobody",
                 a_foreign_or_stale_read_subscribes_nobody,
+            ),
+            (
+                "a reader panic unwinds through the graph",
+                a_reader_panic_unwinds_through_the_graph_before_its_loan_is_finalized,
+            ),
+            (
+                "a value destroyed after a failed read",
+                a_value_destroyed_after_a_failed_read_keeps_the_reads_outcome,
             ),
         ]);
     }
