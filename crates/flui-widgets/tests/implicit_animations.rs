@@ -24,7 +24,8 @@ use flui_painting::Alignment;
 use flui_painting::styling::Color;
 use flui_rendering::constraints::BoxConstraints;
 use flui_testing::fixture::Constrain;
-use flui_testing::scenario::{Tester, find};
+use flui_testing::frame::RenderGeometry;
+use flui_testing::scenario::Tester;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::{BuildContext, StatefulView};
 use flui_view::{IntoView, ViewExt, ViewState};
@@ -124,8 +125,10 @@ pub(crate) fn opacity_retarget_preserves_the_painted_velocity() {
 
 // --- Scenario tester ----------------------------------------------------------------------------
 
-/// The identifier of the view a row reads the place or size of.
-const PROBE: &str = "probe";
+/// The name of the animated view a row reads the size of.
+const VIEW: &str = "view";
+/// The name of the child a row reads the place of.
+const CHILD: &str = "child";
 
 /// `view` laid out under `constraints` at the window's top-left corner.
 fn framed(view: impl IntoView, constraints: BoxConstraints) -> Constrain {
@@ -136,32 +139,35 @@ fn mount(view: impl IntoView, constraints: BoxConstraints) -> Tester {
     Tester::mount(framed(view, constraints))
 }
 
-/// `child`, named so that [`probed`] finds it. The label keeps the node: a semantics node with
-/// nothing to announce is merged into its parent.
-fn probe(child: impl IntoView) -> Semantics {
-    Semantics::new()
-        .container(true)
-        .identifier(PROBE)
-        .label(PROBE)
-        .child(child)
+/// `child`, named `name` so that [`bounds`] finds it.
+fn probe(name: &'static str, child: impl IntoView) -> Semantics {
+    Semantics::new().identifier(name).child(child)
 }
 
-/// The bounds of the view [`probe`] named, in the window: under [`framed`] the view stands at
-/// the window's origin, so a probed child's origin is its offset in the view.
-fn probed(t: &mut Tester) -> Rect {
-    t.frame()
-        .geometry::<RenderSemanticsAnnotations>(&find::id(PROBE))
-        .expect("one probe")
-        .rect()
-        .expect("the probe is laid out")
+/// The bounds of the view [`probe`] named `name`, in the window: under [`framed`] the animated
+/// view stands at the window's origin, so a child's origin is its offset in the view.
+fn bounds(t: &mut Tester, name: &str) -> Rect {
+    let named = t
+        .frame()
+        .read_all::<RenderSemanticsAnnotations, Option<String>>(|annotations| {
+            annotations.configuration().identifier().map(str::to_owned)
+        })
+        .into_iter()
+        .filter(|(_, identifier)| identifier.as_deref() == Some(name))
+        .map(|(geometry, _)| geometry)
+        .collect::<Vec<RenderGeometry>>();
+    let [geometry] = named.as_slice() else {
+        panic!("one {name} expected, found {}", named.len());
+    };
+    geometry.rect().expect("the probe is laid out")
 }
 
-fn probed_size(t: &mut Tester) -> Size {
-    probed(t).size()
+fn size_of(t: &mut Tester, name: &str) -> Size {
+    bounds(t, name).size()
 }
 
-fn probed_origin(t: &mut Tester) -> Offset {
-    let origin = probed(t).min;
+fn origin_of(t: &mut Tester, name: &str) -> Offset {
+    let origin = bounds(t, name).min;
     Offset::new(origin.x, origin.y)
 }
 
@@ -199,7 +205,7 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
     let tree = |padding, curve: SharedCurve| {
         framed(
             AnimatedPadding::new(padding)
-                .child(probe(SizedBox::new(20.0, 10.0)))
+                .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
                 .duration(Duration::from_secs(1))
                 .curve(curve),
             tight(100.0, 80.0),
@@ -213,9 +219,9 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
     t.pump_for(Duration::from_millis(1));
     t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
-    let previous = probed_origin(&mut t);
+    let previous = origin_of(&mut t, CHILD);
     t.pump_for(h);
-    let seam = probed_origin(&mut t);
+    let seam = origin_of(&mut t, CHILD);
     let arriving = [
         (seam.dx - previous.dx) / h.as_secs_f64(),
         (seam.dy - previous.dy) / h.as_secs_f64(),
@@ -228,9 +234,9 @@ pub(crate) fn padding_retarget_preserves_the_laid_out_velocity() {
         EdgeInsets::new(30.0, 0.0, 0.0, 5.0),
         SharedCurve::new(curves::EASE_IN),
     ));
-    assert_eq!(probed_origin(&mut t), seam);
+    assert_eq!(origin_of(&mut t, CHILD), seam);
     t.pump_for(h);
-    let after = probed_origin(&mut t);
+    let after = origin_of(&mut t, CHILD);
     let departing = [
         (after.dx - seam.dx) / h.as_secs_f64(),
         (after.dy - seam.dy) / h.as_secs_f64(),
@@ -247,12 +253,12 @@ pub(crate) fn padding_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
             AnimatedPadding::new(EdgeInsets::all(target))
-                .child(probe(SizedBox::new(20.0, 10.0)))
+                .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
                 .duration(RUN)
                 .curve(curve)
         },
         |t| {
-            let offset = probed_origin(t);
+            let offset = origin_of(t, CHILD);
             [offset.dx, offset.dy]
         },
         [0.0, 40.0, 5.0],
@@ -263,6 +269,7 @@ pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
     assert_target_and_curve_retarget_preserves_sample(
         |target, curve| {
             probe(
+                VIEW,
                 AnimatedContainer::new()
                     .child(SizedBox::shrink())
                     .width(target)
@@ -272,7 +279,7 @@ pub(crate) fn container_retarget_with_a_new_curve_keeps_the_displayed_sample() {
             )
         },
         |t| {
-            let size = probed_size(t);
+            let size = size_of(t, VIEW);
             [size.width, size.height]
         },
         [20.0, 100.0, 60.0],
@@ -283,6 +290,7 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
     let tree = |width, height, curve: SharedCurve| {
         framed(
             probe(
+                VIEW,
                 AnimatedContainer::new()
                     .child(SizedBox::shrink())
                     .width(width)
@@ -300,9 +308,9 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
     // Layout rounds sizes to hundredths of a logical pixel. A 5 ms interval
     // resolves both moving axes; the tolerance includes that quantization.
     let h = Duration::from_millis(5);
-    let previous = probed_size(&mut t);
+    let previous = size_of(&mut t, VIEW);
     t.pump_for(h);
-    let seam = probed_size(&mut t);
+    let seam = size_of(&mut t, VIEW);
     let arriving = [
         (seam.width - previous.width) / h.as_secs_f64(),
         (seam.height - previous.height) / h.as_secs_f64(),
@@ -312,9 +320,9 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
         "size must be moving: previous {previous:?}, seam {seam:?}, velocities {arriving:?}"
     );
     t.replace_root(tree(40.0, 10.0, SharedCurve::new(curves::EASE_IN)));
-    assert_eq!(probed_size(&mut t), seam);
+    assert_eq!(size_of(&mut t, VIEW), seam);
     t.pump_for(h);
-    let after = probed_size(&mut t);
+    let after = size_of(&mut t, VIEW);
     let departing = [
         (after.width - seam.width) / h.as_secs_f64(),
         (after.height - seam.height) / h.as_secs_f64(),
@@ -328,60 +336,49 @@ pub(crate) fn container_retarget_preserves_the_laid_out_size_velocity() {
 }
 
 pub(crate) fn container_color_retarget_preserves_painted_alpha_progress() {
-    use flui_painting::DrawOp;
-    let alpha = |laid: &LaidOut| {
-        laid.draw_ops()
-            .into_iter()
-            .find_map(|command| {
-                if let DrawOp::Rect { paint, .. } = command.op {
-                    Some(f64::from(paint.color.alpha_f32()))
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0.0)
+    let alpha = |t: &mut Tester| {
+        t.frame()
+            .draw_list()
+            .rects()
+            .first()
+            .map_or(0.0, |(_, color)| f64::from(color.alpha_f32()))
     };
-    let registry = Vsync::new();
     let tree = |color, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedContainer::new()
                 .child(SizedBox::square(20.0))
                 .color(color)
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(Color::TRANSPARENT, SharedCurve::new(curves::LINEAR)),
-        loose(200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(Color::WHITE, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(Duration::from_millis(1));
-    for (delta, t) in [(30, 0.03_f64), (10, 0.04)] {
-        laid.pump_for(Duration::from_millis(delta));
-        let expected = t * t * (3.0 - 2.0 * t);
+    let mut t = Tester::mount(tree(Color::TRANSPARENT, SharedCurve::new(curves::LINEAR)));
+    t.replace_root(tree(Color::WHITE, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(Duration::from_millis(1));
+    for (delta, progress) in [(30, 0.03_f64), (10, 0.04)] {
+        t.pump_for(Duration::from_millis(delta));
+        let expected = progress * progress * (3.0 - 2.0 * progress);
         assert!(
-            (alpha(&laid) - expected).abs() < 1e-8,
+            (alpha(&mut t) - expected).abs() < 1e-8,
             "implicit container must record fractional alpha: {} vs {expected}",
-            alpha(&laid)
+            alpha(&mut t)
         );
     }
-    laid.pump_for(Duration::from_millis(210));
+    t.pump_for(Duration::from_millis(210));
     let h = Duration::from_millis(20);
-    let previous = alpha(&laid);
-    laid.pump_for(h);
-    let seam = alpha(&laid);
+    let previous = alpha(&mut t);
+    t.pump_for(h);
+    let seam = alpha(&mut t);
     let arriving = seam - previous;
     assert!(
         arriving >= 3.0 / 255.0,
         "painted alpha must be moving: {arriving}"
     );
-    laid.pump_widget(tree(Color::BLACK, SharedCurve::new(curves::EASE_IN)));
-    assert_eq!(alpha(&laid), seam);
-    laid.pump_for(h);
-    let departing = alpha(&laid) - seam;
+    t.replace_root(tree(Color::BLACK, SharedCurve::new(curves::EASE_IN)));
+    assert_eq!(alpha(&mut t), seam);
+    t.pump_for(h);
+    let departing = alpha(&mut t) - seam;
     assert!(
         (departing - arriving).abs() <= 2.0 / 255.0,
         "painted alpha progress was lost: {arriving} -> {departing}"
@@ -678,12 +675,12 @@ pub(crate) fn align_retarget_with_a_new_curve_keeps_the_displayed_sample() {
             } else {
                 Alignment::BOTTOM_RIGHT
             })
-            .child(probe(SizedBox::new(20.0, 10.0)))
+            .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
             .duration(RUN)
             .curve(curve)
         },
         |t| {
-            let offset = probed_origin(t);
+            let offset = origin_of(t, CHILD);
             [offset.dx, offset.dy]
         },
         [0.0, 1.0, 0.0],
@@ -691,37 +688,32 @@ pub(crate) fn align_retarget_with_a_new_curve_keeps_the_displayed_sample() {
 }
 
 pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
-    let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedAlign::new(target)
-                .child(SizedBox::new(20.0, 10.0))
+                .child(probe(CHILD, SizedBox::new(20.0, 10.0)))
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            tight(100.0, 80.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(Alignment::TOP_LEFT, SharedCurve::new(curves::LINEAR)),
-        tight(100.0, 80.0),
-        registry.clone(),
-    );
-    let position = |laid: &mut LaidOut| laid.offset(laid.child(laid.current_root(), 0));
-    laid.pump_widget(tree(
+    let mut t = Tester::mount(tree(Alignment::TOP_LEFT, SharedCurve::new(curves::LINEAR)));
+    let position = |t: &mut Tester| origin_of(t, CHILD);
+    t.replace_root(tree(
         Alignment::BOTTOM_RIGHT,
         SharedCurve::new(curves::LINEAR),
     ));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     // One-sided second-order differences, `(3x(0) − 4x(∓h) + x(∓2h)) / 2h`:
     // the departing segment accelerates, and a first-order difference would
     // read half a step of that acceleration as lost velocity.
     let h = Duration::from_micros(100);
-    let earlier = position(&mut laid);
-    laid.pump_for(h);
-    let previous = position(&mut laid);
-    laid.pump_for(h);
-    let seam = position(&mut laid);
+    let earlier = position(&mut t);
+    t.pump_for(h);
+    let previous = position(&mut t);
+    t.pump_for(h);
+    let seam = position(&mut t);
     let rate = |near: f64, middle: f64, far: f64| {
         (3.0 * near - 4.0 * middle + far) / (2.0 * h.as_secs_f64())
     };
@@ -730,16 +722,12 @@ pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
         rate(seam.dy, previous.dy, earlier.dy),
     ];
     assert!(arriving.iter().all(|velocity| *velocity > 1.0));
-    laid.pump_widget(tree(Alignment::TOP_LEFT, SharedCurve::new(curves::EASE_IN)));
-    assert_eq!(
-        position(&mut laid),
-        seam,
-        "the layout seam must be continuous"
-    );
-    laid.pump_for(h);
-    let after = position(&mut laid);
-    laid.pump_for(h);
-    let later = position(&mut laid);
+    t.replace_root(tree(Alignment::TOP_LEFT, SharedCurve::new(curves::EASE_IN)));
+    assert_eq!(position(&mut t), seam, "the layout seam must be continuous");
+    t.pump_for(h);
+    let after = position(&mut t);
+    t.pump_for(h);
+    let later = position(&mut t);
     let departing = [
         -rate(seam.dx, after.dx, later.dx),
         -rate(seam.dy, after.dy, later.dy),
@@ -753,29 +741,31 @@ pub(crate) fn align_retarget_preserves_the_laid_out_velocity() {
 }
 
 pub(crate) fn align_changes_leave_an_unchanged_factor_on_its_original_deadline() {
-    let registry = Vsync::new();
     let curve = SharedCurve::new(curves::LINEAR);
     let tree = |alignment, factor| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedAlign::new(alignment)
-                .child(SizedBox::square(10.0))
-                .width_factor(factor)
-                .duration(RUN)
-                .curve(curve.clone()),
+        framed(
+            probe(
+                VIEW,
+                AnimatedAlign::new(alignment)
+                    .child(SizedBox::square(10.0))
+                    .width_factor(factor)
+                    .duration(RUN)
+                    .curve(curve.clone()),
+            ),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(tree(Alignment::CENTER, 2.0), loose(200.0), registry.clone());
-    laid.pump_widget(tree(Alignment::BOTTOM_RIGHT, 5.0));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
-    let seam = laid.size(laid.current_root()).width;
+    let mut t = Tester::mount(tree(Alignment::CENTER, 2.0));
+    t.replace_root(tree(Alignment::BOTTOM_RIGHT, 5.0));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let seam = size_of(&mut t, VIEW).width;
     assert!(seam > 20.0 && seam < 50.0, "factor motion is live: {seam}");
-    laid.pump_widget(tree(Alignment::TOP_LEFT, 5.0));
-    assert_eq!(laid.size(laid.current_root()).width, seam);
-    laid.pump_for(Duration::from_millis(60));
+    t.replace_root(tree(Alignment::TOP_LEFT, 5.0));
+    assert_eq!(size_of(&mut t, VIEW).width, seam);
+    t.pump_for(Duration::from_millis(60));
     assert_eq!(
-        laid.size(laid.current_root()).width,
+        size_of(&mut t, VIEW).width,
         50.0,
         "changing alignment must not extend the factor's deadline"
     );
@@ -819,70 +809,61 @@ pub(crate) fn align_spring_settles_and_optional_factors_snap_independently() {
 }
 
 pub(crate) fn invalid_align_targets_preserve_all_running_layout_properties() {
-    let registry = Vsync::new();
     let curve = SharedCurve::new(curves::LINEAR);
     let tree = |alignment, factor| {
-        VsyncScope::new(
-            registry.clone(),
-            AnimatedAlign::new(alignment)
-                .child(SizedBox::square(10.0))
-                .width_factor(factor)
-                .duration(RUN)
-                .curve(curve.clone()),
+        framed(
+            probe(
+                VIEW,
+                AnimatedAlign::new(alignment)
+                    .child(probe(CHILD, SizedBox::square(10.0)))
+                    .width_factor(factor)
+                    .duration(RUN)
+                    .curve(curve.clone()),
+            ),
+            loose(200.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(Alignment::TOP_LEFT, 2.0),
-        loose(200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(Alignment::BOTTOM_RIGHT, 5.0));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(40));
-    let size = laid.size(laid.current_root());
-    let child = laid.child(laid.current_root(), 0);
-    let offset = laid.offset(child);
-    laid.pump_widget(tree(Alignment::TOP_LEFT, f64::NAN));
-    assert_eq!(laid.size(laid.current_root()), size);
-    let child = laid.child(laid.current_root(), 0);
-    assert_eq!(laid.offset(child), offset);
-    laid.pump_for(Duration::from_millis(60));
-    assert_eq!(laid.size(laid.current_root()).width, 50.0);
-    let child = laid.child(laid.current_root(), 0);
-    assert_eq!(laid.offset(child).dx, 40.0);
-    assert_eq!(laid.offset(child).dy, 190.0);
+    let mut t = Tester::mount(tree(Alignment::TOP_LEFT, 2.0));
+    t.replace_root(tree(Alignment::BOTTOM_RIGHT, 5.0));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(40));
+    let size = size_of(&mut t, VIEW);
+    let offset = origin_of(&mut t, CHILD);
+    t.replace_root(tree(Alignment::TOP_LEFT, f64::NAN));
+    assert_eq!(size_of(&mut t, VIEW), size);
+    assert_eq!(origin_of(&mut t, CHILD), offset);
+    t.pump_for(Duration::from_millis(60));
+    assert_eq!(size_of(&mut t, VIEW).width, 50.0);
+    let offset = origin_of(&mut t, CHILD);
+    assert_eq!(offset.dx, 40.0);
+    assert_eq!(offset.dy, 190.0);
 }
 
 pub(crate) fn rotation_retarget_preserves_the_painted_velocity() {
-    let registry = Vsync::new();
     let tree = |target, curve: SharedCurve| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             AnimatedRotation::new(Angle::from_turns(target))
                 .child(SizedBox::new(20.0, 10.0))
                 .path(RotationPath::Numeric)
                 .duration(Duration::from_secs(1))
                 .curve(curve),
+            tight(100.0, 80.0),
         )
     };
-    let mut laid = lay_out_animated(
-        tree(0.0, SharedCurve::new(curves::LINEAR)),
-        tight(100.0, 80.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(0.25, SharedCurve::new(curves::LINEAR)));
-    laid.pump_for(Duration::from_millis(1));
-    laid.pump_for(Duration::from_millis(250));
+    let mut t = Tester::mount(tree(0.0, SharedCurve::new(curves::LINEAR)));
+    t.replace_root(tree(0.25, SharedCurve::new(curves::LINEAR)));
+    t.pump_for(Duration::from_millis(1));
+    t.pump_for(Duration::from_millis(250));
     let h = Duration::from_micros(100);
-    let previous = layer_turns(&mut laid);
-    laid.pump_for(h);
-    let seam = layer_turns(&mut laid);
+    let previous = turns(&mut t);
+    t.pump_for(h);
+    let seam = turns(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(arriving > 0.1, "the painted rotation was moving");
-    laid.pump_widget(tree(0.0, SharedCurve::new(curves::EASE_IN)));
-    assert!((layer_turns(&mut laid) - seam).abs() < 1e-12);
-    laid.pump_for(h);
-    let departing = (layer_turns(&mut laid) - seam) / h.as_secs_f64();
+    t.replace_root(tree(0.0, SharedCurve::new(curves::EASE_IN)));
+    assert!((turns(&mut t) - seam).abs() < 1e-12);
+    t.pump_for(h);
+    let departing = (turns(&mut t) - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() < 0.01,
         "rotation must inherit velocity: before {arriving}, after {departing}"
