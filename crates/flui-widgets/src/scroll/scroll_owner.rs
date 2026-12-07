@@ -1093,14 +1093,22 @@ impl ScrollOwner {
         let taken = self.take_within_extents(step.available, step.cause);
         let delta = self.to_scroll(taken);
         if delta != 0.0 {
-            // A remainder is the user's scroll reaching this view, so its
-            // activity subscribers (a floating header's reveal and snap) hear
-            // it as they hear a drag of this view: scrolling, in the user's
-            // direction. The sequence settles this owner when it ends
-            // (`settle_owed`), which ends the activity unless a run follows.
-            // A subscriber that panics leaves the step taken and its panic
-            // with the chain's.
-            self.env.activity.step(&self.controller, delta, failure);
+            // A remainder is a scroll reaching this view, so its activity
+            // subscribers (a floating header's reveal and snap) hear it as
+            // they hear a scroll of this view. The user's input and the
+            // platform's momentum move it in the user's direction, which is
+            // recorded; motion the framework drives on the user's behalf (a
+            // drop autoscroll's step) is no direction of the user, and
+            // reports the one recorded. The sequence settles this owner when
+            // it ends (`settle_owed`), which ends the activity unless a run
+            // follows. A subscriber that panics leaves the step taken and its
+            // panic with the chain's.
+            if step.cause == ScrollCause::SideEffect {
+                self.env.activity.raise(&self.controller, failure);
+                self.env.activity.report(&self.controller, failure);
+            } else {
+                self.env.activity.step(&self.controller, delta, failure);
+            }
         }
         taken
     }
@@ -1914,11 +1922,11 @@ impl ScrollOwner {
             return;
         }
         if matches!(command, PendingScrollCommand::Cancel) {
-            let _ = self.controller.service_command(command, &self.fling);
+            let _ = self.serve_controller_command(command, failure);
             return;
         }
         let Some(id) = self.mint() else {
-            let _ = self.controller.service_command(command, &self.fling);
+            let _ = self.serve_controller_command(command, failure);
             return;
         };
         let sequence = self.begin_programmatic(id, failure);
@@ -1931,7 +1939,7 @@ impl ScrollOwner {
             None,
             failure,
         );
-        match self.controller.service_command(command, &self.fling) {
+        match self.serve_controller_command(command, failure) {
             Some(future) => self.watch_run(&run, &future, None),
             None => {
                 if self.detach_run(&run).is_some() {
@@ -1939,6 +1947,19 @@ impl ScrollOwner {
                 }
             }
         }
+    }
+
+    /// The controller serves `command` on the fling controller; a run it
+    /// starts scrolls, with no direction of the user, until its settle ends
+    /// the activity.
+    fn serve_controller_command(
+        &self,
+        command: PendingScrollCommand,
+        failure: &mut FirstPanic,
+    ) -> Option<AnimationRunFuture> {
+        let run = self.controller.service_command(command, &self.fling)?;
+        self.env.activity.raise(&self.controller, failure);
+        Some(run)
     }
 
     /// Stop the run the owner drives; its sequence ends

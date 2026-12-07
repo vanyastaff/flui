@@ -52,3 +52,12 @@
   a programmatic animation), so the run moved the view while its position reported no scroll.
   Such a step now ends the scroll after its frame only when no run carries it on, as a wheel
   pulse's step did.
+- A key, a wheel notch or an assistive action taken while a finger dragged a scroll view ended
+  the scroll after its frame, so the drag moved the view while its position reported no scroll.
+  Such a step now ends the scroll only when nothing holds or moves the view.
+- A floating persistent header moved into another scroll view during a drag kept the direction
+  and the scrolling state of the view it left, and snapped by them when the new view ended a
+  programmatic scroll. It now starts from the state of the view it is in.
+- A scroll view handed the settle of a nested scroll view within one sequence (an inner snap's
+  spring running against the user's last drag) reported the spring's direction, so a floating
+  header above it turned the other way. It now reports the direction the user last scrolled in.

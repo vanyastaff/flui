@@ -2452,12 +2452,16 @@ records the direction the user's input last moved the view in, and a run that ca
 on reports that one (a spring at zero velocity after a lift at rest, a press that caught a run or
 a key, and a run rebuilt for new extents, `ReleaseStart::Rebuild`). A scrollable that takes the
 remainder of a nested scrollable's user scroll marks its position as scrolling, in the user's
-direction (`take_remainder` in `scroll_owner.rs`); the settle the sequence owes it leaves an idle
+direction (`take_remainder` in `scroll_owner.rs`), and one that takes a remainder of motion the
+framework drives (`ScrollCause::SideEffect`) raises its activity and reports the direction it
+recorded; a programmatic animation raises the activity through the owner
+(`serve_controller_command`), not the controller; the settle the sequence owes it leaves an idle
 fling controller alone, so the activity runs on into the settle's run, and ends it when no run
 follows (`end_activity_at_rest`, which a drag's and a hold's end call too, before they resume a
 panic). A key's, a wheel pulse's or a move's step that starts no run ends its activity after the
-frame in the owner (`end_pulse_at_rest`, `ScrollActivity::end_after_frame`), unless a run of the
-fling controller started before that end, and the owner reads the scrollable's post-frame
+frame in the owner (`end_pulse_at_rest`, `ScrollActivity::end_after_frame`), only if the owner
+rests then (`ScrollOwner::rests`: no contact, no run, a fling controller that is not moving), and
+the owner reads the scrollable's post-frame
 capability from `OwnerEnv`, its one copy; it schedules the end before it resumes a panic. Every
 activity write and every stop of the fling controller runs contained, and the start of a
 release's run contains the snap policy, the physics, the simulation's first sample and the
@@ -2510,7 +2514,13 @@ for new extents, a nested remainder),
 `a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction` (the catch and lift, a
 listener that panics on the spring's rising edge, an owner replaced under the spring),
 `a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows` (a key and a
-wheel pulse, each alone and with a run started from a post-frame callback ahead of its end) and
+wheel pulse, each alone and with a run started from a post-frame callback ahead of its end),
+`a_key_pressed_during_a_drag_leaves_the_drag_scrolling`,
+`a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls` (a snapping
+persistent header moved mid-drag into a view at rest, which snaps nothing until a scroll of its
+own ends),
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction` (an inner snap settle
+whose spring runs against the drag, handed to the outer view within the sequence) and
 `a_floating_header_follows_only_the_scroll_view_it_is_in` (a keyed header moved to a viewport no
 scrollable drives and back); the retirement cases of `a_release_taken_over_by_reentrant_code_still_ends_its_sequence`
 in `nested_scroll.rs` (a physics, a rising-edge listener and a direction listener that take the
@@ -2601,6 +2611,17 @@ key's end of the earlier form, which had no run check; the capability left unset
 `a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends` and
 `a_scroll_view_whose_controller_is_replaced_mid_scroll_is_heard_to_end`, since every reader of it
 reads `OwnerEnv`.
+
+The fixes of the pull request's review comments, by hand against `widgets_it`: the trigger's
+restart left out of `SnapTrigger::follow` fails
+`a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls`; the contact check
+taken out of `ScrollOwner::rests` fails `a_key_pressed_during_a_drag_leaves_the_drag_scrolling`;
+a `SideEffect` remainder taken as a step fails
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction`, whose outer view then
+reports `Reverse` past the place the drag left it. The programmatic raise moved from
+`ScrollController::service_command` to the owner: taking it out fails
+`contracts::scroll_physics_and_activity`, `contracts::scrollbar`,
+`a_floating_header_follows_only_the_scroll_view_it_is_in` and seven `scroll_listener` tests.
 
 Gaps: the RC10 entry "A sliver under a pinned header in a main-axis group publishes the part
 the header covers" gained the floating header, which paints past its layout extent the same way

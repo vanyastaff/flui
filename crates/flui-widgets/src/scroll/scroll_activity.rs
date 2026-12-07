@@ -2,9 +2,12 @@
 //! [`Scrollable`](super::Scrollable) tell the activity subscribers of its
 //! position (a floating header's reveal and snap, a scroll listener's
 //! edges): whether a scroll is under way and the direction the user scrolls
-//! in. The owners make every one of those writes here; the scrollable's
-//! state ends the activity itself when its fling controller settles, when it
-//! retires an owner and at dispose.
+//! in. The owners make their writes here, a programmatic animation's raise
+//! included. Four writes end the activity elsewhere, where no owner acts:
+//! the scrollable's state when its fling controller settles, when it
+//! retires an owner and at dispose (`scrollable.rs`), and an
+//! [`AnchoredDrag`](super::AnchoredDrag) that rests its child on an anchor
+//! after the drag moving it is gone (`anchored_drag.rs`).
 //!
 //! The position resets its direction to idle when a scroll ends, and a run's
 //! velocity is its spring's, not the user's. So the activity keeps the

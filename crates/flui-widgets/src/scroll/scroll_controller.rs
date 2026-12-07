@@ -680,7 +680,8 @@ impl ScrollController {
     /// its notify-triggered command listener, so a command queued by
     /// `animate_to`/`jump_to` is serviced on the notify that follows it.
     ///
-    /// Returns the run an `animate_to` started, while it moves.
+    /// Returns the run an `animate_to` started, while it moves; the owner
+    /// raises the scroll activity for it.
     pub(super) fn service_command(
         &self,
         command: PendingScrollCommand,
@@ -702,20 +703,13 @@ impl ScrollController {
                 if fling.value() != pixels {
                     let _ = fling.set_value(pixels);
                 }
-                // `animate_to` runs inside a driven scroll activity, so
-                // the scrolling notifier holds true for the run — while the
-                // USER direction stays idle, because nobody's finger is down. The
-                // fling controller's status listener (installed by
-                // `ScrollableState`) ends the activity when the run settles,
-                // exactly as it does for a ballistic fling.
-                //
-                // Rejected or synchronously settled motion must not raise an
-                // activity that has no running driver to end it.
+                // Rejected or synchronously settled motion returns no run:
+                // the owner raises the scroll activity only for a run that
+                // moves, which the fling controller's settle ends.
                 let run = fling
                     .retarget(target_pixels, &MotionSpec::Curve { duration, curve })
                     .ok()
                     .filter(|_| fling.status().is_directional())?;
-                self.writer.set_is_scrolling(true);
                 Some(run)
             }
             PendingScrollCommand::JumpTo { target_pixels } => {

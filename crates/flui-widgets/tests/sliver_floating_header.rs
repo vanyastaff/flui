@@ -1680,3 +1680,95 @@ fn a_key_pressed_during_a_drag_leaves_the_drag_scrolling() {
     assert!(!position.is_scrolling(), "the lift ends the scroll");
     t.finish();
 }
+
+/// A nested list's settle run in a sequence its user scroll handed to the
+/// outer view at the list's edge reaches the outer view as motion of the
+/// framework: it moves the outer view against the user's drag, and the
+/// outer view reports the direction the user scrolled it in, not the run's.
+#[test]
+fn a_nested_settle_handed_to_the_outer_view_reports_the_users_direction() {
+    let (controller, inner) = (ScrollController::new(), ScrollController::new());
+    let toward_the_end: SharedSnapPolicy = Rc::new(SnapBy(Box::new(|_| 30.0)));
+    let body = SliverToBoxAdapter::new().child(
+        SizedBox::new(WINDOW.width, WINDOW.height).child(
+            ListView::builder(40, ITEM, |index| {
+                (index < 40).then(|| {
+                    SizedBox::new(WINDOW.width, ITEM)
+                        .child(Text::new(format!("Row {index}")))
+                        .into_view()
+                        .boxed()
+                })
+            })
+            .controller(inner.clone())
+            .snap_policy(toward_the_end),
+        ),
+    );
+    let slivers: Vec<BoxedView> = vec![
+        SliverFloatingHeader::new(header_child())
+            .into_view()
+            .boxed(),
+        body.into_view().boxed(),
+        item("After"),
+    ];
+    let within_sequence = flui_interaction::gesture::GestureSettingsSource::new(
+        crate::nested_scroll::remainder_preset(
+            flui_interaction::gesture::RemainderHandoff::AtEdgeWithinSequence,
+        ),
+    );
+    let mut t = Tester::mount(
+        Constrain::tight(WINDOW).child(crate::scroll::FlingProfile {
+            provider: within_sequence.provider(),
+            child: CustomScrollView::new(slivers)
+                .controller(controller.clone())
+                .boxed(),
+        }),
+    );
+    controller.jump_to(100.0).expect("no build is running");
+    t.pump();
+    let heard = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let (watched, log) = (controller.clone(), Rc::clone(&heard));
+    let listener = controller
+        .position()
+        .add_activity_listener(Rc::new(move || {
+            let position = watched.position();
+            log.borrow_mut().push((
+                position.is_scrolling(),
+                position.user_scroll_direction(),
+                watched.pixels(),
+            ));
+        }));
+
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(150.0));
+    drag_to(&mut t, &finger, 190.0);
+    drag_to(&mut t, &finger, 220.0);
+    let dragged = controller.pixels();
+    assert_eq!(
+        (dragged, inner.pixels()),
+        (70.0, 0.0),
+        "premise: the list at its start hands the drag to the outer view"
+    );
+    release_at_rest(&mut t, &finger);
+    t.settle();
+    assert!(
+        inner.pixels() == 0.0 && controller.pixels() > dragged,
+        "premise: the list's settle toward its end moved the outer view, to {}",
+        controller.pixels()
+    );
+    let moved: Vec<ScrollDirection> = heard
+        .borrow()
+        .iter()
+        .filter(|(scrolling, _, pixels)| *scrolling && *pixels > dragged)
+        .map(|(_, direction, _)| *direction)
+        .collect();
+    assert!(
+        !moved.is_empty()
+            && moved
+                .iter()
+                .all(|direction| *direction != ScrollDirection::Reverse),
+        "the outer view reports no direction of the run: {:?}",
+        heard.borrow()
+    );
+    listener.detach();
+    t.finish();
+}

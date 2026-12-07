@@ -2290,20 +2290,27 @@ of its own refuses the settle and is settled by that contact's release. Rows: th
 
 A scrollable's owners report the activity of its position through one `ScrollActivity`
 (`scroll/scroll_activity.rs`), held by the scrollable's state so that an owner replacing another
-keeps it; no owner writes `is_scrolling` or the user direction elsewhere. The state itself ends the
-activity when the fling controller settles, when it retires an owner for a swapped controller and
-at dispose. The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
+keeps it; an owner writes `is_scrolling` and the user direction only there, a programmatic
+animation's raise included (`ScrollOwner::serve_controller_command`). Four writes end the
+activity where no owner acts: the state's own when the fling controller settles, when it retires
+an owner for a swapped controller and at dispose (`scrollable.rs`), and an `AnchoredDrag` that
+rests its child on an anchor after the drag moving it is gone (`anchored_drag.rs`). The activity records the direction the user's input last moved the view in (a drag, a wheel packet, a key, an assistive action or a
 reveal, a remainder, a release's own velocity), and every run that carries a scroll on reports
 that one: a spring started at zero velocity after a lift at rest, after a press that caught a run
 or after a key, and a run rebuilt for new extents, whose velocity is its spring's
 (`ReleaseStart::Rebuild`). A scrollable that takes a user remainder marks its position as
-scrolling, in the user's direction, as its own drag does, so the activity listeners of its
+scrolling, in the user's direction, as its own drag does; one that takes a remainder of motion
+the framework drives (`ScrollCause::SideEffect`, an inner settle's spring handed on within the
+sequence) raises the activity and reports the direction it recorded, so a spring that runs
+against the user's last drag turns no header the other way, so the activity listeners of its
 position (a floating header's return and snap, a scroll listener's `Started`) hear a nested scroll
 that reaches it. The settle the sequence owes it leaves an idle fling controller alone, so the
 activity runs on into the settle's run, and ends it when no run follows
 (`ScrollOwner::settle_within`); a run's end ends it otherwise. A key's, a wheel pulse's or a
-move's step that starts no run ends the activity after the frame that lays it out, unless a run of
-the fling controller started before then (`ScrollActivity::end_after_frame`); the owner schedules
+move's step that starts no run ends the activity after the frame that lays it out, and only if
+the owner rests then: no contact holds the view, no run moves it and the fling controller is not
+moving (`ScrollOwner::rests`, read by `ScrollActivity::end_after_frame`), so a key or a notch
+taken during a drag leaves the drag scrolling; the owner schedules
 that end before the panic it holds resumes, through the scrollable's post-frame capability, of
 which `OwnerEnv` holds the one copy. Each activity write runs its listeners contained in the entry point's
 `FirstPanic`, and so does every stop of the fling controller, whose settled status ends the
@@ -2317,8 +2324,11 @@ run, and the release ends the activity before it resumes the panic. Rows:
 `a_release_policy_that_panics_ends_the_scroll_it_was_to_settle`,
 `a_nested_remainder_scrolls_the_outer_view_until_its_motion_ends`,
 `a_spring_after_a_lift_at_rest_keeps_the_users_direction`,
-`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction` and
-`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`.
+`a_press_that_catches_a_spring_and_lifts_springs_in_the_users_direction`,
+`a_release_taken_over_by_reentrant_code_still_ends_its_sequence`,
+`a_step_that_starts_no_run_ends_its_scroll_after_its_frame_unless_a_run_follows`,
+`a_key_pressed_during_a_drag_leaves_the_drag_scrolling` and
+`a_nested_settle_handed_to_the_outer_view_reports_the_users_direction`.
 
 A connection that two snapshots of one contact share (a press holding a moving list and
 the list moving it) hears the sequence start once and end once: the chain node counts the
@@ -2601,7 +2611,10 @@ shares scroll-edge state between its activity listener and build through an
 owner-local cell. The listener commits the latest command before requesting a
 rebuild; neither a borrow nor a lock spans that request. Command epochs refuse
 permanently at exhaustion and retain the last admitted command, verified by
-`exhausted_snap_epochs_never_reissue_a_command` with a private counter seed.
+`exhausted_snap_epochs_never_reissue_a_command` with a private counter seed. A trigger that
+follows another position (a header moved into another scroll view) restarts its edges and
+direction from that position and keeps only its epoch, so a scroll of the old view never snaps
+a header in the new one: `a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls`.
 
 Each state builds its snap controller on the subtree's frame registry in
 `create_state` and rebinds it in `did_change_dependencies` (a no-op on the
