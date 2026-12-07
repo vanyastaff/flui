@@ -287,6 +287,26 @@ fn an_edit_replaces_the_range_appkit_names() {
     }
 }
 
+/// A composition whose replacement range splits a surrogate pair replaces the
+/// whole pair and is marked over what it inserted; a protected field widens
+/// the same way, though its text is never read.
+#[test]
+fn a_split_pair_is_replaced_whole_by_a_composition_and_in_a_protected_field() {
+    // "a😀b" is units [a, D83D, DE00, b].
+    let store = InMemoryTextStore::new("a😀b");
+    let (client, _) = serving(&store);
+    client.set_marked_text("か".into(), span(1, 1), Some(span(2, 3)));
+    assert_eq!(store.text(), "aかb");
+    assert_eq!(store.composition(), Some(composing(span(1, 2))));
+    assert_eq!(store.selection(), caret(2));
+
+    let protected = InMemoryTextStore::new("a😀b");
+    protected.set_protected(true);
+    let (client, _) = serving(&protected);
+    client.insert_text(String::new(), Some(span(1, 2)));
+    assert_eq!(protected.text(), "ab");
+}
+
 #[test]
 fn a_reconversion_reads_the_field_as_it_stands() {
     let store = InMemoryTextStore::new("hello");

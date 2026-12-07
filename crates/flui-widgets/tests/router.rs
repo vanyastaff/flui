@@ -2466,8 +2466,8 @@ pub(crate) fn a_page_left_without_a_value_resolves_to_none() {
 
 /// A page holding a local history entry still leaves when a `go` drops it:
 /// the sweep pops the entry, then the page, and the page's result arrives as
-/// `Ok(None)` instead of the sweep stopping at the entry (Flutter 3.50's
-/// `popUntilWithResult` skips a route that handles a pop internally).
+/// `Ok(None)`. Flutter 3.50.1's `popUntilWithResult` handles the same case by
+/// keeping its result from a route that handles a pop internally.
 pub(crate) fn a_go_drops_a_page_holding_local_history_and_resolves_its_result() {
     use crate::navigator::local_history::HandleProbe;
     use flui_widgets::__test_access::LocalHistoryEntry;
