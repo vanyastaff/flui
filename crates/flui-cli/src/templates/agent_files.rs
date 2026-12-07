@@ -7,6 +7,8 @@
 //! The skills are the files under `src/templates/skills/`, compiled in, so the CLI's skill
 //! lint reads the same text every project receives.
 
+use std::fmt::Write as _;
+
 use super::ProjectPlan;
 
 /// One skill: its directory name and its `SKILL.md`.
@@ -81,16 +83,16 @@ fn guide(name: &str, is_library: bool, skills: &[Skill]) -> String {
         "- `flui run --agent`: run the application on this machine and serve it to an agent\n  \
          (the `flui` MCP server in `.mcp.json`); it rebuilds on each save.\n"
     };
-    let skill_list: String = skills
-        .iter()
-        .map(|skill| {
-            format!(
-                "- [`{0}`](.agents/skills/{0}/SKILL.md): {1}\n",
-                skill.name,
-                summary(skill.text)
-            )
-        })
-        .collect();
+    let mut skill_list = String::new();
+    for skill in skills {
+        writeln!(
+            skill_list,
+            "- [`{0}`](.agents/skills/{0}/SKILL.md): {1}",
+            skill.name,
+            summary(skill.text)
+        )
+        .expect("BUG: writing to a String cannot fail");
+    }
     format!(
         "# {name}\n\
          \n\

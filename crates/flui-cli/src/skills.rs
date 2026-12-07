@@ -438,6 +438,6 @@ mod tests {
             "---\r\nname: crlf\r\ndescription: d\r\n---\r\nbody\r\n",
         );
         assert_eq!(messages(root.path()), Vec::<String>::new());
-        assert!(lint(&root.path().join("absent")).is_empty());
+        assert_eq!(lint(&root.path().join("absent")), Vec::<Finding>::new());
     }
 }

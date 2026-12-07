@@ -20,6 +20,8 @@
 mod cli_add;
 #[path = "cli_agent.rs"]
 mod cli_agent;
+#[path = "cli_analyze.rs"]
+mod cli_analyze;
 #[path = "cli_build.rs"]
 mod cli_build;
 #[path = "cli_completions.rs"]
