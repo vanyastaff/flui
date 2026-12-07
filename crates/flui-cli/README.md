@@ -95,7 +95,7 @@ it. Inside the FLUI checkout, generate against the local source instead:
 | `flui perf trend <file>` | Judge a records file against the records of earlier runs and warn for a scenario slower than its history. See [Frame times across runs](#frame-times-across-runs). |
 | `flui build <platform>` | Build for `desktop`, `macos`, `windows`, `linux`, `ios`, `android` or `web`; prints every artifact with its size. |
 | `flui test` | `cargo test` with `--unit`, `--integration`, `--release`, and harness args after `--`. |
-| `flui analyze` | `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). |
+| `flui analyze` | Lints the project's agent skills (`SKILL.md` under `.agents/skills`, `.claude/skills` and `skills`), then `cargo clippy --workspace --all-targets -D warnings` (`--pedantic`, `--fix`). `--skills <DIR>…` lints only the skills under those directories. |
 | `flui format` | `cargo fmt --all` (`--check` exits 4 when unformatted). |
 | `flui clean` | Cargo artifacts and every platform's build output; `--platform <android\|ios\|web\|desktop>` cleans one platform's output instead, and `--deep` adds what platform build tools write in `platforms/`. A directory given to `flui build --output` is yours to clean. |
 | `flui add <capability>` | Link a capability crate (`flui add system`): enables its facade feature, prints the `.plugin(…)` line that registers it and what it declares for the manifests. |
@@ -140,6 +140,12 @@ Every project carries a `rust-analyzer.toml` that sends rust-analyzer's
 checks to `target/rust-analyzer`, in whatever editor runs it. The check an
 editor starts on each save then never holds the lock on `target/` that
 `flui run`'s rebuild of the same save needs.
+
+Every project also carries what an AI coding agent reads: `AGENTS.md` (the
+commands, the skills and the rules for the project; `CLAUDE.md` imports it),
+the skills under `.agents/skills/` in the [Agent Skills](https://agentskills.io/specification)
+format (`flui-views`, `flui-tests`, and for an application `flui-drive`), and
+for an application a `.mcp.json` that registers `flui mcp`.
 
 `--local` points the dependency at a FLUI checkout: bare `--local` means the
 current directory, `--local=/path/to/flui` an explicit one. The `=` is
@@ -273,8 +279,8 @@ the iOS Simulator. With `--json` it emits `run.agent.ready {endpoint, session, r
 with `forwarded` (the port's address) on Android and `relayed` (the endpoint
 this command serves) in a browser; the token stays out of the stream.
 
-The agent's client launches `flui mcp` in the same project, for example in an
-MCP client's configuration:
+The agent's client launches `flui mcp` in the same project; a project `flui create`
+made registers it in `.mcp.json`:
 
 ```json
 { "mcpServers": { "flui": { "command": "flui", "args": ["mcp"] } } }

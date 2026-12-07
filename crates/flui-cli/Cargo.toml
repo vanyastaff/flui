@@ -98,6 +98,9 @@ thiserror = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 
+# Reads the YAML front matter of an agent skill's `SKILL.md` (`src/skills.rs`).
+serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
+
 toml = "1.1"
 # Edits a project's `Cargo.toml` and `.cargo/config.toml` in place, keeping what `flui` does
 # not manage.

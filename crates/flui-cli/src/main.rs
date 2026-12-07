@@ -59,6 +59,7 @@ mod error;
 mod proc;
 mod runner;
 mod serve;
+mod skills;
 mod templates;
 #[cfg(test)]
 mod test_cases;
@@ -361,14 +362,21 @@ enum Commands {
     },
 
     /// Analyze project for issues
+    ///
+    /// Checks the project's agent skills (`.agents/skills`, `.claude/skills`,
+    /// `skills`) against the Agent Skills format, then runs clippy.
     Analyze {
         /// Automatically fix issues
-        #[arg(long)]
+        #[arg(long, conflicts_with = "skills")]
         fix: bool,
 
         /// Enable pedantic lints
-        #[arg(long)]
+        #[arg(long, conflicts_with = "skills")]
         pedantic: bool,
+
+        /// Check only the agent skills (`SKILL.md`) under these directories
+        #[arg(long, value_name = "DIR", num_args = 1..)]
+        skills: Option<Vec<std::path::PathBuf>>,
     },
 
     /// Check FLUI environment setup
@@ -942,7 +950,14 @@ fn main() {
             harness_args,
         }),
 
-        Commands::Analyze { fix, pedantic } => commands::analyze::execute(fix, pedantic),
+        Commands::Analyze {
+            fix,
+            pedantic,
+            skills,
+        } => commands::analyze::execute(match skills {
+            Some(dirs) => commands::analyze::Scope::Skills(dirs),
+            None => commands::analyze::Scope::Project { fix, pedantic },
+        }),
 
         Commands::Doctor {
             verbose: doctor_verbose,
