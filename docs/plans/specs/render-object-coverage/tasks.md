@@ -2323,8 +2323,24 @@ which draw no decoration in the pass that fails and the whole content once a lat
 the poisoned box; and a `FailingSliver` child that lays out at 30, fails at 120 and is served at
 120, over which the decoration is drawn where the child paints its content, at 30). The clip's
 `harness_sliver_clip_rejects_a_hit_outside_the_clip` gained the served case: a point 90 along,
-past the end of a clip built at 120, hits the served child. `FailingBox`, `Failure`,
-`FailingSliver` and the served run (`served_from_another_offset`) are shared from
+past the end of a clip built at 120, hits the served child.
+`harness_decorated_sliver_follows_the_constraints_over_a_degraded_child` and
+`harness_sliver_clip_follows_the_constraints_over_a_degraded_child` (the clip at
+`ClipOverlapBehavior::None`, read as the clip it reports to the walks) place the rectangle where
+the child lays out in passes a stand-in reached and that hand back the kept geometry: a box
+under an overflow box under a sliver adapter keeps failing while a cross-axis limit widens from
+40 to 60 (the reviewed scenario: the rectangle is 60 across); an adapter's poisoned box child,
+1000 long, is served while the viewport scrolls from 300 to 400 and 500 (the rectangle starts
+at -500); a `FailingSliver` that fails once and lays out again as the limit widens, its box child
+failing (60 across); and that sliver laid out again as the viewport's axis direction reverses and
+as the viewport's center moves past it, each compared with the layout line of the same tree
+mounted healthy in that state. The first case fails with the comparison by geometry the type had
+at 9cb9d47c, for both slivers. `a_served_geometry_is_placed_by_the_constraints_that_computed_it`,
+a unit test of `ComputedUnder` in `sliver/max_paint_rect.rs`, runs the order of events as a
+table, a growth direction that reverses with geometry equal included, which no tree in the
+harness produces for these slivers. `FailingBox`, `Failure`, `FailingSliver` (which now lays out
+a box child when it has one), the served run (`served_from_another_offset`), the degraded runs
+(`degraded_child_run`, `flipped_child_runs`) and `layout_line` are shared from
 `tests/harness/sliver_clip.rs`. Widget tests (`crates/flui-widgets/tests/decorated_sliver.rs`, a
 module of `widgets_it`, on `flui_testing::scenario::Tester`):
 `a_decorated_slivers_shadow_is_cut_by_the_viewport_clip` (content 1000 long scrolled to 100
@@ -2347,13 +2363,15 @@ name the decorated sliver, and `docs/platform-parity.md` was restated from it.
 Files outside the task's list: `crates/flui-objects/src/decoration_position.rs` (new),
 `src/lib.rs`, `proxy/decorated_box.rs` and `proxy/animated_decorated_box.rs` (the enum's move),
 `sliver/mod.rs`, the module documentation of `sliver/pass_through.rs` and of
-`sliver/max_paint_rect.rs`, its leading edge and `ComputedUnder`, `sliver/sliver_clip.rs` (its
-shape over a served geometry), `tests/harness/sliver_clip.rs` (its axis
-helpers and doubles made `pub(super)` for the new family, the served run and its case in the
-clip's row), `tests/harness/configuration.rs`,
+`sliver/max_paint_rect.rs`, its leading edge, `ComputedUnder` and its unit test,
+`sliver/sliver_clip.rs` (its shape over a served geometry), `tests/harness/sliver_clip.rs` (its
+axis helpers and doubles made `pub(super)` for the new family, `FailingSliver`'s box child, the
+served and degraded runs, the served case of the clip's row and its degraded row),
+`tests/harness/configuration.rs`,
 `tests/harness/sliver_pass_through.rs`, `tests/render_object_harness.rs`, the crate's
 `ARCHITECTURE.md`; `crates/flui-widgets/src/scroll/mod.rs`, `src/lib.rs`, `tests/main.rs`,
-`tests/decorated_sliver.rs`; the gallery page and `examples/gallery/src/pages/widgets/scroll/mod.rs`;
+`tests/decorated_sliver.rs`; the gallery page and `examples/gallery/src/pages/widgets/scroll/mod.rs`
+(merged with `main`'s new page, both listed);
 the facade's `tests/sliver_clip_readback.rs`; `docs/gaps.md`, the parity files; W5 of
 [design-parity.md](design-parity.md) and R4 of [requirements.md](requirements.md); and
 `changelog.d/render-coverage-rc4.md`.
@@ -2361,9 +2379,12 @@ the facade's `tests/sliver_clip_readback.rs`; `docs/gaps.md`, the parity files; 
 `cargo fmt --all`; `cargo clippy --locked -p flui-objects -p flui-widgets -p flui-gallery
 --all-targets -- -D warnings` and `cargo clippy --locked -p flui --no-default-features --test
 facade_it -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
-flui-widgets -p flui-gallery`: `flui-objects` 16 unit, 62 harness (1 ignored), 19 and 2 doc
-tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 26 perf, 1 routable, 282
-`widgets_it` and 73 and 3 doc tests passed; `flui-gallery` 16 `gallery_it` passed.
+flui-widgets -p flui-gallery` on the merge with `main`: `flui-objects` 17 unit, 63 harness
+(1 ignored), 20 and 2 doc tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 30
+perf, 1 routable, 290 `widgets_it` and 73 and 3 doc tests passed; `flui-gallery` 16 `gallery_it`
+passed. `cargo test --locked -p flui --no-default-features --test facade_it`: 13 passed (4
+ignored); `owner_local_values_fit_every_flip_position` ran out of disk in its consumer build on
+the shared host and passed when rerun alone with the consumer's debuginfo off.
 `cargo test --locked -p flui-native parity` passed after the parity document was restated
 (`FLUI_OVERWRITE=1`). `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and
 cargo-gamma were not installed, so plain cargo ran and the mutation run below was done by hand.
@@ -2383,7 +2404,18 @@ emptied when a layout starts (by the recoverable case of
 the decorated sliver or the clip placed by the serving pass's constraints, the degraded flag
 read as false, `ComputedUnder` never matching the kept geometry, keeping the record over a zero
 stand-in and never keeping a record (the served cases of the decorated row and of
-`harness_sliver_clip_rejects_a_hit_outside_the_clip`). Caught in the widget: the update dropping
+`harness_sliver_clip_rejects_a_hit_outside_the_clip`). The guard was mutated the same way, 9
+more, 8 of them caught in the harness: `ComputedUnder` restored to its comparison by geometry
+(the widened case of both degraded rows, for each sliver), the armed check dropped (the
+scrolling case), the cross-axis check dropped (the recovering case), the axis check dropped (the
+reversed axis), zero geometry never arming the record, a recorded pass left armed, the record
+replaced by a zero stand-in, and a recorded pass not kept (the degraded rows and the unit test).
+The growth check dropped survives the harness, since a reversed growth direction changes the
+geometry `FailingSliver` hands back, and is caught by
+`a_served_geometry_is_placed_by_the_constraints_that_computed_it`, which also catches the axis,
+cross-axis, armed and arming mutants. That no paint reads the rectangle a failed layout emptied
+rests on `FramePass::run_paint`, which refuses while layout work is queued, as the module
+documentation says. Caught in the widget: the update dropping
 the decoration or the position, `.foreground()` doing nothing and `.child(..)` dropping its
 child. Not compiled: the update's impacts joined with `&`. Equivalent: the configuration
 `create_render_object` passes (the position and the decoration), since the element pushes it
