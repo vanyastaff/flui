@@ -27,8 +27,8 @@ use std::rc::Rc;
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle};
 use flui_app::{
-    AppConfig, AppHandle, Application, CloseReason, CloseRequestHandler, CloseResponse, ExitPolicy,
-    WindowPolicy,
+    AppConfig, AppHandle, Application, CloseReason, CloseRequestCallback, CloseResponse,
+    ExitPolicy, WindowPolicy,
 };
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::{Launch, OpenTarget, Opened, OpenedFile, PlatformWindow, WindowId};
@@ -949,7 +949,7 @@ fn reopen_during_a_deferred_quit(resolve: impl FnOnce(PendingClose)) -> (Headles
             .config(AppConfig::new().exit_policy(ExitPolicy::ExplicitQuit))
             .on_ready(move |app: &AppHandle| {
                 *ready.borrow_mut() = Some(app.clone());
-                let keeps_open_for_a_quit = CloseRequestHandler::new(|request| {
+                let keeps_open_for_a_quit = CloseRequestCallback::new(|request| {
                     if request.reason() == CloseReason::Program {
                         CloseResponse::KeepOpen
                     } else {

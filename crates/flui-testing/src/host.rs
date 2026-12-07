@@ -48,7 +48,7 @@ use flui_platform::text::store::TextStoreHost;
 use flui_platform::{PlatformWindow, WindowIdMint};
 
 use flui_runtime::frame_failure::{
-    FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
+    FailureDisposition, FrameFailureCallback, FrameFailureDetail, FrameFailureKind,
     FrameFailureReport,
 };
 use flui_runtime::owner_turn::{CloseRequestRouter, QuitRequest, SessionEnd};
@@ -89,7 +89,7 @@ pub(crate) use work_totals::WorkTotals;
 use accessibility::HeadlessAccessibility;
 pub use clock::HostClock;
 pub use dev_agent::HeadlessDevAgent;
-pub use errors::{NotSettled, WindowSystemMismatch};
+pub use errors::{NotSettledError, WindowSystemMismatch};
 pub use os_drag::{HeadlessOsDrags, StartedOsDrag};
 // The kits' doubles this host's API hands out, beside it (ADR-0264 §4):
 // `HeadlessHost::http` returns a `ScriptedHttp`, scripted with
@@ -445,7 +445,7 @@ impl HeadlessHost {
         let failures = Rc::new(RefCell::new(Vec::new()));
         ui_runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
         let recorded = Rc::clone(&failures);
-        ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
             if let Some(text) = dropped_frame_text(report) {
                 recorded.borrow_mut().push(text);
             }

@@ -9,7 +9,7 @@ pub use flui_runtime::presentation::PointerResampling;
 
 use flui_platform::WindowMode;
 
-use super::CloseRequestHandler;
+use super::CloseRequestCallback;
 use super::dev_agent::DevAgent;
 use super::dev_tree_observer::DevTreeObserver;
 use super::hot_reload::DevReload;
@@ -18,7 +18,7 @@ use super::lifecycle::ServiceDefinition;
 use super::runtime::ExitPolicy;
 use flui_runtime::InputTapFactory;
 use flui_runtime::execution::HostExecutors;
-use flui_runtime::frame_failure::{FrameFailureDetail, FrameFailureHandlerFactory};
+use flui_runtime::frame_failure::{FrameFailureCallbackFactory, FrameFailureDetail};
 
 /// Default diagnostics policy for a managed application.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -148,7 +148,7 @@ pub struct AppConfig {
     pub(crate) executors: Option<HostExecutors>,
 
     /// The factory of frame-failure handlers; see [`Self::frame_failure_handler`].
-    pub(crate) frame_failure_handler: Option<FrameFailureHandlerFactory>,
+    pub(crate) frame_failure_handler: Option<FrameFailureCallbackFactory>,
 
     /// The factory of input taps; see [`Self::input_tap`].
     pub(crate) input_tap: Option<InputTapFactory>,
@@ -167,7 +167,7 @@ pub struct AppConfig {
     pub(crate) surface_color: flui_engine::SurfaceColor,
 
     /// The per-window close-request veto; see [`Self::close_request_handler`].
-    pub(crate) close_request_handler: Option<CloseRequestHandler>,
+    pub(crate) close_request_handler: Option<CloseRequestCallback>,
 
     /// The application services started at bootstrap; see [`Self::service`].
     #[cfg(not(target_arch = "wasm32"))]
@@ -633,16 +633,16 @@ impl AppConfig {
     ///
     /// Without one, reports remain surfaced through `tracing`; only typed
     /// delivery is skipped. See
-    /// [`FrameFailureHandler`](flui_runtime::frame_failure::FrameFailureHandler)'s
+    /// [`FrameFailureCallback`](flui_runtime::frame_failure::FrameFailureCallback)'s
     /// own doc for the delivery timing and owner-admission contract.
     ///
     /// The handler is owner-local (`Rc`), so the configuration carries a
     /// factory that crosses threads, and each runtime the app builds for a
     /// window installs a fresh handler from it before its first frame. State a
     /// handler captures is therefore per window; see
-    /// [`FrameFailureHandlerFactory`] for sharing it across windows.
+    /// [`FrameFailureCallbackFactory`] for sharing it across windows.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
-    pub fn frame_failure_handler(mut self, factory: FrameFailureHandlerFactory) -> Self {
+    pub fn frame_failure_handler(mut self, factory: FrameFailureCallbackFactory) -> Self {
         self.frame_failure_handler = Some(factory);
         self
     }
@@ -703,7 +703,7 @@ impl AppConfig {
     /// registered against the presentation's own
     /// [`PresentationAddress`](flui_foundation::PresentationAddress) and
     /// receives it back on every request, so one handler shared by several
-    /// windows can still answer per window. See [`CloseRequestHandler`]'s own
+    /// windows can still answer per window. See [`CloseRequestCallback`]'s own
     /// doc for the thread and panic contract, and
     /// [`CloseResponse::KeepOpen`](super::CloseResponse::KeepOpen) for why a
     /// veto needs no deadline.
@@ -713,7 +713,7 @@ impl AppConfig {
     /// present on iOS; UIKit scene destruction does not use the desktop
     /// close-request veto policy.
     #[must_use = "the builder returns the updated configuration; assign or chain it"]
-    pub fn close_request_handler(mut self, handler: CloseRequestHandler) -> Self {
+    pub fn close_request_handler(mut self, handler: CloseRequestCallback) -> Self {
         self.close_request_handler = Some(handler);
         self
     }

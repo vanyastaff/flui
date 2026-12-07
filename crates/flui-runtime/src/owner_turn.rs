@@ -22,7 +22,7 @@ mod quit;
 mod session_end;
 
 pub use close::{
-    ClosePublication, CloseRequest, CloseRequestError, CloseRequestHandler, CloseRequestRouter,
+    ClosePublication, CloseRequest, CloseRequestCallback, CloseRequestError, CloseRequestRouter,
     CloseResponse, PreparedCloseRequest,
 };
 pub use quit::{

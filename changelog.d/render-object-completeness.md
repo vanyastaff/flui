@@ -120,7 +120,7 @@
 ### Removed
 
 - Per-item collection totals: `SliverSlot::set_size`, `with_set_size` and
-  `SliverMultiBoxAdaptorParentData::semantic_set_size`. Declare the total through
+  `SliverMultiBoxAdapterParentData::semantic_set_size`. Declare the total through
   the host's effective semantic mapping instead.
 
 - Inert `allow_implicit_scrolling` methods and storage from `ViewportOffset`,

@@ -12,7 +12,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
-    parent_data::SliverMultiBoxAdaptorParentData,
+    parent_data::SliverMultiBoxAdapterParentData,
     protocol::ChildLayout,
     traits::{RenderSliver, SemanticsClip},
 };
@@ -264,7 +264,7 @@ impl RenderSliverCarousel {
     /// The geometry of a pass that shows nothing, its record left empty.
     fn nothing(
         &self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
     ) -> SliverGeometry {
         self.frames.replace(std::iter::empty());
         ctx.emit_retain_band(0, 0);
@@ -300,7 +300,7 @@ impl RenderSliverCarousel {
     /// announces the pinned residents it lays out.
     fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         mut pass: PartsBuilder,
     ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
@@ -437,7 +437,7 @@ impl RenderSliverCarousel {
 
 impl RenderSliver for RenderSliverCarousel {
     type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
+    type ParentData = SliverMultiBoxAdapterParentData;
 
     /// What the last layout shows: the number of children it shows.
     fn inspect_layout(&self, out: &mut Fields<'_>) {

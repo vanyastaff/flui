@@ -2141,7 +2141,7 @@ impl LaidOut {
     }
 }
 
-/// Drives a lazy sliver adaptor's (`SliverList`/`SliverGrid`) request ->
+/// Drives a lazy sliver adapter's (`SliverList`/`SliverGrid`) request ->
 /// service -> re-layout settle sequence to completion: two ticks.
 ///
 /// Lazy children build **after** paint, not during layout

@@ -56,7 +56,7 @@ use flui_rendering::constraints::BoxConstraints;
 use flui_semantics::MinimumTarget;
 use flui_view::{BoxedView, View, ViewExt};
 use flui_widgets::{
-    Alternative, CompanionGap, GestureAlternatives, GestureCommand, ShowContextMenuIntent,
+    Alternative, CompanionGapError, GestureAlternatives, GestureCommand, ShowContextMenuIntent,
     SingleActivator,
 };
 
@@ -818,7 +818,7 @@ fn tree<M>(mounted: &Mounted<M>) -> Option<A11yTree> {
 #[derive(Debug, thiserror::Error)]
 enum CompanionFailure {
     #[error("{0}")]
-    Gap(#[from] CompanionGap),
+    Gap(#[from] CompanionGapError),
     #[error("the node it named is not in the published accessibility tree")]
     Unpublished,
     #[error("it named {0} nodes for one command")]

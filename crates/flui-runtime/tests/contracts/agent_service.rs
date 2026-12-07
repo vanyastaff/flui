@@ -21,7 +21,7 @@ use flui_protocol::{
     locator::Target, reload::CodeVersion, reload::ProcessOutcome, reload::ViewsBehind,
     session::AppDescription, tree::WindowId, wire::ActionName,
 };
-use flui_runtime::agent::{Limits, Refused, Service, ServiceConfig, Session, Status};
+use flui_runtime::agent::{AcceptError, Limits, Service, ServiceConfig, Session, Status};
 use flui_runtime::ui_runtime::{NativeForms, NativeLines};
 use flui_testing::host::{HeadlessDevAgent, HeadlessHost, HeadlessWindow};
 use flui_view::CloseReason;
@@ -169,7 +169,7 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
     let first = greeted(&service, now, &waker);
     let mut second = service.accept(now).expect("a second conversation");
     second.poll(now, &waker);
-    assert_eq!(service.accept(now).err(), Some(Refused::Full));
+    assert_eq!(service.accept(now).err(), Some(AcceptError::Full));
     drop(first);
     let mut third = service.accept(now).expect("the first one's place");
     third.poll(now, &waker);
@@ -184,7 +184,7 @@ fn the_service_takes_conversations_up_to_its_limit_and_none_once_stopped() {
         session.poll(now, &waker);
         assert_eq!(session.status(), Status::Closed);
     }
-    assert_eq!(service.accept(now).err(), Some(Refused::Stopped));
+    assert_eq!(service.accept(now).err(), Some(AcceptError::Stopped));
 }
 
 /// The hello's answer to a conversation refused at its hello, and where that leaves it.

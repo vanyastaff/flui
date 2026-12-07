@@ -1,7 +1,7 @@
 ### Added
 
 - `HeadlessWindow::with_close_request_handler` and `TestWindow::close_request_handler`: a headless
-  test answers a window's close requests with the application's `CloseRequestHandler`, asked
+  test answers a window's close requests with the application's `CloseRequestCallback`, asked
   after the window's close guard for a close or a quit and first at the session's end, as a
   runner asks it.
 - `HeadlessWindow::in_browser` and `TestWindow::in_browser`: a headless host plays a browser's

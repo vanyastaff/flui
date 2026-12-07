@@ -231,7 +231,7 @@ impl DeviceRect {
     ///
     /// [`Error::InvalidArgument`] for a rectangle or a scale that is not finite, a negative size,
     /// or a scale that is not positive.
-    pub fn of_logical(rect: LogicalRect, scale: f64) -> Result<Self> {
+    pub fn try_from_logical(rect: LogicalRect, scale: f64) -> Result<Self> {
         let finite = [rect.x, rect.y, rect.width, rect.height, scale]
             .iter()
             .all(|value| value.is_finite());
@@ -273,9 +273,9 @@ impl DeviceRect {
     ///
     /// # Errors
     ///
-    /// As [`Self::of_logical`].
+    /// As [`Self::try_from_logical`].
     pub fn pixel_of(point: LogicalPoint, scale: f64) -> Result<(u32, u32)> {
-        let rect = Self::of_logical(LogicalRect::new(point.x, point.y, 0.0, 0.0), scale)?;
+        let rect = Self::try_from_logical(LogicalRect::new(point.x, point.y, 0.0, 0.0), scale)?;
         Ok((rect.x, rect.y))
     }
 
@@ -513,7 +513,9 @@ impl Capture {
     pub fn region(&self, region: Option<LogicalRect>) -> Result<Image> {
         match region {
             None => Ok(self.image.clone()),
-            Some(region) => self.image.crop(DeviceRect::of_logical(region, self.scale)?),
+            Some(region) => self
+                .image
+                .crop(DeviceRect::try_from_logical(region, self.scale)?),
         }
     }
 }

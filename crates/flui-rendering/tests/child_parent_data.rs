@@ -12,7 +12,7 @@ use flui_objects::RenderSliverFixedExtentList;
 use flui_rendering::{
     constraints::{BoxConstraints, SliverConstraints},
     context::BoxLayoutContext,
-    parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData},
+    parent_data::{BoxParentData, SliverMultiBoxAdapterParentData},
     pipeline::PipelineOwner,
     traits::RenderBox,
 };
@@ -266,7 +266,7 @@ fn a_sliver_list_child_keeps_the_layout_offset_its_list_wrote() {
             crate::common::seed_parent_data(
                 &mut owner,
                 child,
-                Box::new(SliverMultiBoxAdaptorParentData::new(index)),
+                Box::new(SliverMultiBoxAdapterParentData::new(index)),
             );
             child
         })
@@ -274,7 +274,7 @@ fn a_sliver_list_child_keeps_the_layout_offset_its_list_wrote() {
     let owner = crate::common::laid_out_tight_300x100(owner, host);
 
     for (index, &child) in children.iter().enumerate() {
-        let data = parent_data::<SliverMultiBoxAdaptorParentData>(&owner, child)
+        let data = parent_data::<SliverMultiBoxAdapterParentData>(&owner, child)
             .expect("the child keeps its parent data");
         assert_eq!(data.index, index, "the stamped index");
         #[expect(clippy::cast_precision_loss, reason = "a test index below 3")]

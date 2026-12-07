@@ -12,7 +12,7 @@ use crate::app::window_registry::PreparedWindowRegistration;
     not(target_arch = "wasm32"),
     any(test, not(target_os = "ios"))
 ))]
-use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse, PreparedCloseRequest};
+use flui_runtime::owner_turn::{CloseRequestCallback, CloseResponse, PreparedCloseRequest};
 
 use super::InstalledHost;
 use super::frame_driver::{FrameDriver, FrameInstallError, FrameRegistration, PreparedFrame};
@@ -254,7 +254,7 @@ impl WindowInstall {
         not(target_arch = "wasm32"),
         any(test, not(target_os = "ios"))
     ))]
-    pub(super) fn close_requests(&mut self, handler: Option<CloseRequestHandler>) {
+    pub(super) fn close_requests(&mut self, handler: Option<CloseRequestCallback>) {
         let address = self.prepared.address();
         let mut close = PreparedCloseRequest::new(address, self.window.native(), handler);
         if let Some(guard) = self.prepared.close_guard() {

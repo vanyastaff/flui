@@ -10,7 +10,7 @@
   is negative fails the list's layout. A row whose answer is zero takes no room and is never
   built. A change of answers keeps the point of the list the viewport shows, across a refused
   answer, a panicking delegate or a viewport pass stopped by a failed sibling.
-- `SliverVariedExtentList` in `flui-view` (the lazy adaptor alias) and in `flui-widgets` (a view
+- `SliverVariedExtentList` in `flui-view` (the lazy adapter alias) and in `flui-widgets` (a view
   with `builder` and `semantics_label`), and `ListView::varied_extent(item_count, extents,
   builder)`. An `ItemCount::Unknown` count is probed to a finite count at mount, and only an
   endless builder is windowed. A focusable `ListView::varied_extent` reaches an unbuilt row at

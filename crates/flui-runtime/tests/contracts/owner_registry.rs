@@ -423,11 +423,11 @@ fn install_beside(prepare: impl FnOnce(&UiRuntime)) -> SiblingInstalled {
     let runtime = runtime();
     let reports = Rc::new(RefCell::new(Vec::new()));
     let reported = Rc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
-        move |report| {
+    runtime.set_frame_failure_handler(Some(
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             reported.borrow_mut().push(report.address);
-        },
-    )));
+        }),
+    ));
     prepare(&runtime);
     let owner = OwnerHost::new();
     let primary = owner

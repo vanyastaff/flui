@@ -32,7 +32,7 @@ fn no_view_panicked(t: &mut Tester, when: &str) -> Result<(), String> {
 /// Refuses a page that animates with no story started, `when` saying at which point of the
 /// page's check: a story that animates without end opens stopped (ADR-0409 §4).
 fn nothing_animates(t: &mut Tester, when: &str) -> Result<(), String> {
-    if t.freeze_at(Duration::ZERO).ticking() {
+    if t.freeze_at(Duration::ZERO).is_ticking() {
         return Err(format!("it animates {when}"));
     }
     Ok(())
@@ -72,7 +72,7 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         t.try_scroll_into_view(&run).map_err(text)?;
         t.try_tap(&run).map_err(text)?;
         same_buttons(t, STOP, 1, index)?;
-        let animates = t.freeze_at(Duration::from_millis(500)).ticking();
+        let animates = t.freeze_at(Duration::from_millis(500)).is_ticking();
         no_view_panicked(t, "once started")?;
         if !animates {
             return Err(format!(
@@ -94,13 +94,13 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         t.try_scroll_into_view(&play).map_err(text)?;
         t.try_tap(&play).map_err(text)?;
         same_buttons(t, PLAY, pressed, index)?;
-        let plays = t.freeze_at(Duration::from_millis(100)).ticking();
+        let plays = t.freeze_at(Duration::from_millis(100)).is_ticking();
         no_view_panicked(t, "once played")?;
         if !plays {
             return Err(format!("story {index} under `{PLAY}` plays nothing"));
         }
         // The clock stands 100 ms after the press, so 4.9 s more is 5 s after it.
-        if t.freeze_at(Duration::from_millis(4900)).ticking() {
+        if t.freeze_at(Duration::from_millis(4900)).is_ticking() {
             return Err(format!(
                 "story {index} under `{PLAY}` still animates 5 s after its press"
             ));
@@ -491,11 +491,11 @@ fn an_on_demand_story_starts_and_stops() {
     }));
     t.expect(&find::button(RUN), exists());
     t.expect(&find::button(STOP), gone());
-    assert!(!t.freeze_at(Duration::from_millis(500)).ticking());
+    assert!(!t.freeze_at(Duration::from_millis(500)).is_ticking());
     t.tap(&find::button(RUN));
     t.expect(&find::button(STOP), exists());
     t.expect(&find::button(RUN), gone());
-    assert!(t.freeze_at(Duration::from_millis(500)).ticking());
+    assert!(t.freeze_at(Duration::from_millis(500)).is_ticking());
     t.tap(&find::button(STOP));
     t.expect(&find::button(RUN), exists());
     t.finish();

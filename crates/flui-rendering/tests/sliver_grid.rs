@@ -31,7 +31,7 @@ use flui_rendering::{
     constraints::{BoxConstraints, SliverConstraints},
     context::{BoxHitTestContext, BoxLayoutContext},
     delegates::SliverGridDelegateWithFixedCrossAxisCount,
-    parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData},
+    parent_data::{BoxParentData, SliverMultiBoxAdapterParentData},
     pipeline::PipelineOwner,
     testing::sliver as sliver_presets,
     traits::RenderBox,
@@ -160,7 +160,7 @@ fn build_grid_tree(
         crate::common::seed_parent_data(
             &mut owner,
             child_id,
-            Box::new(SliverMultiBoxAdaptorParentData::new(index)),
+            Box::new(SliverMultiBoxAdapterParentData::new(index)),
         );
         child_ids.push(child_id);
     }

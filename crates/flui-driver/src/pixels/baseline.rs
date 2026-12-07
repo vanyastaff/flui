@@ -113,7 +113,7 @@ pub struct BaselineKey {
 impl BaselineKey {
     /// The key of `capture`, taken on this OS.
     #[must_use]
-    pub fn of(capture: &Capture) -> Self {
+    pub fn from_capture(capture: &Capture) -> Self {
         Self {
             source: capture.source(),
             backend: capture.backend().to_owned(),
@@ -385,7 +385,7 @@ impl Baselines {
         masks: &[DeviceRect],
         tolerance: &Tolerance,
     ) -> Result<Comparison> {
-        let key = BaselineKey::of(capture);
+        let key = BaselineKey::from_capture(capture);
         let baseline = self.path(name, &key)?;
         let stem = key.stem();
         let folder = self.dir.join(name);

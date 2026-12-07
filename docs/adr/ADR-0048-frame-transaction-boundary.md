@@ -35,7 +35,7 @@ The failure model has two narrower containment layers below the frame seam:
 
 1. **Build phase:** a panicking user `build()` is caught per element and the
    broken widget is replaced by an `ErrorView`
-   (`crates/flui-view/src/element/behavior_commons.rs`; Flutter's
+   (`crates/flui-view/src/element/build_cycle.rs`; Flutter's
    `ComponentElement.performRebuild` → `ErrorWidget.builder`).
 2. **Layout/paint:** the pipeline wraps `perform_layout_raw`/`paint` in
    `catch_unwind` and surfaces panics as `RenderError::Poisoned`; geometry is
@@ -230,7 +230,7 @@ re-exports the types):
 
 Disposition is derived privately from `FrameFailureKind`, so an impossible
 kind/disposition pair cannot enter the delivery path. Each report is traced
-before synchronous `FrameFailureHandler` delivery. The handler is cloned out
+before synchronous `FrameFailureCallback` delivery. The handler is cloned out
 before invocation, no UI runtime borrow is held while embedder code runs, and a
 handler panic is caught at the delivery site. It neither escapes the frame
 boundary nor unregisters the handler, and the same report is not retried.

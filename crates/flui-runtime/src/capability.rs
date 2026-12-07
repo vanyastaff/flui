@@ -66,7 +66,7 @@ impl fmt::Display for ProviderTier {
 /// built, before any window opens.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum CapabilityConflict {
+pub enum CapabilityConflictError {
     /// One capability registered twice in the same tier: two plugins, two
     /// overrides, or two built-ins.
     #[error("capability `{name}` is registered twice as a {tier}")]
@@ -219,11 +219,11 @@ impl CapabilityRegistryBuilder {
     ///
     /// # Errors
     ///
-    /// The first [`CapabilityConflict`] in registration order, tiers in
+    /// The first [`CapabilityConflictError`] in registration order, tiers in
     /// precedence order: a capability registered twice in one tier, or two
     /// capabilities that share a `NAME`. Registering a capability in more
     /// than one tier is not a conflict; the higher tier answers.
-    pub fn build(mut self) -> Result<CapabilityRegistry, CapabilityConflict> {
+    pub fn build(mut self) -> Result<CapabilityRegistry, CapabilityConflictError> {
         // Stable: within a tier, registration order decides which conflict
         // is reported first.
         self.registrations.sort_by_key(|(tier, _)| *tier);
@@ -233,15 +233,15 @@ impl CapabilityRegistryBuilder {
         for (tier, provider) in self.registrations {
             let (capability, name) = (provider.capability(), provider.name());
             if let Err(reason) = flui_platform::capability::ResultKey::try_new(name) {
-                return Err(CapabilityConflict::InvalidName { name, reason });
+                return Err(CapabilityConflictError::InvalidName { name, reason });
             }
             if *names.entry(name).or_insert(capability) != capability {
-                return Err(CapabilityConflict::SharedName { name });
+                return Err(CapabilityConflictError::SharedName { name });
             }
             // Checked in every tier, answered or not: two plugins conflict
             // even where a built-in answers in their place.
             if !registered.insert((tier, capability)) {
-                return Err(CapabilityConflict::Duplicate { name, tier });
+                return Err(CapabilityConflictError::Duplicate { name, tier });
             }
             // Tiers arrive in precedence order: the first one holds it.
             chosen.entry(capability).or_insert(provider);

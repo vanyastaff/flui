@@ -107,7 +107,7 @@ pub use input_record::{
     RecordedSequence, RecordedSurface, RecordingStart, RecordingWindow,
 };
 pub use input_tap::{
-    InputTap, InputTapFactory, InputTapHandle, InputTaps, RecordingIncomplete, TapFailure,
+    InputTap, InputTapFactory, InputTapHandle, InputTaps, RecordingIncompleteError, TapFailure,
     TapFailureSite,
 };
 pub use recording_wire::Privacy;

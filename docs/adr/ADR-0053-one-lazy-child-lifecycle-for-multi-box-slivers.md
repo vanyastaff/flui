@@ -14,7 +14,7 @@ generations of code that coexisted: a fully eager fixed-extent list and eager gr
 attached as a dense child, `O(n)` per frame, no residency), a render-owned lazy list that built its
 own children mid-layout through a deferred-mutation queue (never wired to a view), and the
 request-strategy list and lazy grid whose children the element tree builds between layout passes.
-Two copies of the adaptor element existed for the last two, differing only in the render type
+Two copies of the adapter element existed for the last two, differing only in the render type
 reached by downcast and in one config field. `ListView::new(children)` and
 `GridView::count(children)` — the static constructors most apps reach for first — were the eager
 objects, so their materialised child count was unbounded, and the parity pin for Flutter's
@@ -40,9 +40,9 @@ objects, so their materialised child count was unbounded, and the parity pin for
 
 ## Decision
 
-1. **One adaptor element, generic over the render object.** `LazyMultiBoxRender` (`Config`,
+1. **One adapter element, generic over the render object.** `LazyMultiBoxRender` (`Config`,
    `create`, `update`, `item_count`, `set_item_count`, `KIND`) is the whole contract a multi-box
-   sliver owes the element tree; `SliverMultiBoxAdaptor<R>` carries `{ config, item_count,
+   sliver owes the element tree; `SliverMultiBoxAdapter<R>` carries `{ config, item_count,
    builder, find_index_by_key }` and is constructed through `with_config`, so a render object
    outside `flui-view` joins by implementing the trait; one `ChildManager`, one behavior, one
    element. `SliverList`, `SliverGrid` (the transitional `SliverGridLazy` name retired once the
@@ -71,7 +71,7 @@ objects, so their materialised child count was unbounded, and the parity pin for
    update whose builder and key callback are the same `Rc` and whose count is unchanged does not
    refresh the residents (Flutter's `shouldRebuild`: `children != oldDelegate.children` for a
    list, always `true` for a builder — a fresh closure per build never compares equal). The
-   adaptor's render update therefore no longer forces a relayout; a changed delegate marks it.
+   adapter's render update therefore no longer forces a relayout; a changed delegate marks it.
 
 ## Recorded divergences and floors
 
@@ -85,7 +85,7 @@ objects, so their materialised child count was unbounded, and the parity pin for
   does.
 - **Unknown item counts are declared, not sentinelled, and resolved by probing.** `ItemCount::
   Unknown` replaces the `usize::MAX` convention this ADR originally recorded, and
-  `SliverMultiBoxAdaptor::create_render_object` resolves it once by searching the builder for its
+  `SliverMultiBoxAdapter::create_render_object` resolves it once by searching the builder for its
   end — doubling for an upper bound, then bisection, as
   `SliverMultiBoxAdaptorElement.childCount` does. `impl From<usize>` maps `usize::MAX` to
   `Unknown` so callers still using the old sentinel get the fix rather than merely continuing to
@@ -105,7 +105,7 @@ objects, so their materialised child count was unbounded, and the parity pin for
   changed delegate triggers a single `builder(current_count)` call, and only a `Some` there — the
   source gained items — escalates to a full re-search. `delegate_changed` is true on every rebuild
   for a builder delegate, so anything more than O(1) there would restore the per-rebuild search.
-  Every probe runs through `build_item_or_error`, the same boundary the adaptor's own builder
+  Every probe runs through `build_item_or_error`, the same boundary the adapter's own builder
   calls use, so a panicking builder does not unwind out of the mount; a panicking index counts as
   PRESENT, because truncating a list when one row throws is the worse failure and the error view
   is displayable there. An `Unknown` list costs at most one builder call per rebuild more than
@@ -119,7 +119,7 @@ objects, so their materialised child count was unbounded, and the parity pin for
 
 ## Consequences
 
-- One adaptor implementation instead of two, and one door for a third layout.
+- One adapter implementation instead of two, and one door for a third layout.
 - `ListView::new` / `GridView::count|extent` become bounded in materialised children; the
   `SliverFixedExtentList` parity pin is un-ignored.
 - A downstream implementor of `LazyMultiBoxRender` owes the harness catalog entry and tests every

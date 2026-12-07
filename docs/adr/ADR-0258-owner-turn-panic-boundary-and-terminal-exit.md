@@ -106,7 +106,7 @@ callback's panic leaves the scheduler idle, so the next frame is scheduled norma
 Window and application handlers implemented by `flui-app` contain the operations they start in the
 same way, so a contained panic never reaches the call point's `or_resume`, and never an OS entry.
 
-The report reaches the application through `FrameFailureHandler`, which is documented as the
+The report reaches the application through `FrameFailureCallback`, which is documented as the
 handler of a UI runtime's contained failures, not only of frames.
 
 ### §2. What is terminal

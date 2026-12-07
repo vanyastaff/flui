@@ -278,7 +278,7 @@ impl HeldKeys {
     pub fn release_all(&mut self, mut send: impl FnMut(Keystroke) -> Result<()>) -> Result<()> {
         let mut first: Option<Error> = None;
         let modifier_held = self.held.iter().any(|&code| {
-            Modifier::of(VirtualKey {
+            Modifier::from_key(VirtualKey {
                 code,
                 extended: false,
             })

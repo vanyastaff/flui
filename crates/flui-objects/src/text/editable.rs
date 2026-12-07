@@ -572,7 +572,7 @@ impl RenderEditable {
     /// `show_caret` may be `false` — this object still has no rendering
     /// state of its own for "hidden because composing"; the owning widget
     /// achieves it by passing `show_caret = false` through the ordinary
-    /// flag, driven by `TextEditingController::caret_hidden_by_ime`
+    /// flag, driven by `TextEditingController::is_caret_hidden_by_ime`
     /// (ADR-0030). A caller that also wants the *painted* caret must check
     /// `show_caret` itself; `paint` does exactly that around its own use of
     /// this same rect.

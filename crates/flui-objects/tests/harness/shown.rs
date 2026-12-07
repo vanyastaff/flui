@@ -61,7 +61,7 @@ use flui_rendering::delegates::{
 };
 use flui_rendering::input_regions::{InputRegion, InputRegionKind};
 use flui_rendering::parent_data::{
-    BoxParentData, SliverMultiBoxAdaptorParentData, StackParentData,
+    BoxParentData, SliverMultiBoxAdapterParentData, StackParentData,
 };
 use flui_rendering::pipeline::PipelineOwner;
 use flui_rendering::testing::{
@@ -957,8 +957,8 @@ fn with_items(sliver: TreeNode, items: Vec<TreeNode>) -> TreeNode {
 
 /// `item` seeded with the logical index `index`, as the element tree stamps it.
 fn item_at(index: usize, item: TreeNode) -> TreeNode {
-    item.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-        SliverMultiBoxAdaptorParentData::new(index),
+    item.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+        SliverMultiBoxAdapterParentData::new(index),
     ))
 }
 

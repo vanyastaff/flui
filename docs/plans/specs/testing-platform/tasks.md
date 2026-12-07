@@ -925,7 +925,7 @@
   как их называет приложение: колодцы и поля — подписью (`Text`, `InputDecoration::label_text`),
   элементы выбора — меткой `Semantics` вокруг них (ADR-0407). Переформулированные и ослабленные утверждения, каждое в
   документе теста: пустота и число записей реестра кадров (`Vsync::is_empty`, `len`) читаются
-  как «ни один тикер не держит окно занятым» (`Settled::ticking`), и зарегистрированный,
+  как «ни один тикер не держит окно занятым» (`Settled::is_ticking`), и зарегистрированный,
   но остановленный контроллер этим не виден (`ink_ripple::a_resting_well_holds_no_state_layer_animation`,
   `progress_*`); замена реестра под паузой в
   `nested_pause_and_policy_changes_retain_visible_loading` убрана (у окна один реестр), а перенос
@@ -977,7 +977,7 @@
   `assert_gesture_alternatives` сама монтирует субъект на обвязке со своим `PointerScript`;
   `tabs::a_tab_is_one_node_that_takes_its_contents_and_their_actions` (тестер не шлёт действие
   фокуса доступности и не читает менеджер фокуса); `drawer::grabbing_a_closing_drawer_preserves_its_panel`
-  (снятие регистрации тикера ящика при размонтировании: `Settled::ticking` видит идущие тикеры,
+  (снятие регистрации тикера ящика при размонтировании: `Settled::is_ticking` видит идущие тикеры,
   а не зарегистрированные) и `drawer::drawer_slides_without_rebuilding_per_frame` (сборки кадра,
   который доставляет движение указателя; без устаревших форм); первый — через помощник модуля
   с `#[expect(deprecated)]`;

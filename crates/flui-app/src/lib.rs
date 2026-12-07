@@ -112,7 +112,7 @@ mod table_test;
 // Primary exports
 pub use app::{
     AppConfig, Application, DiagnosticsProfile, LaunchError, MotionOverride, PointerResampling,
-    RootRenderElement, RootRenderView, UnsupportedSystem, run_app,
+    RootRenderElement, RootRenderView, UnsupportedSystemError, run_app,
 };
 pub use flui_engine::{FrameLatency, GpuBackend, device::BackendFailure};
 // The recording hook (ADR-0215 §1): `AppConfig::input_tap` installs a tap
@@ -149,8 +149,8 @@ pub use app::{
 // only their presentation's frame; narrower lifecycle failures can be
 // contained while the frame continues. These types report both outcomes.
 pub use app::{
-    DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
+    DeviceRecovery, FailureDisposition, FrameFailureCallback, FrameFailureCallbackFactory,
+    FrameFailureDetail, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
     RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
 };
 // Multi-window policy knobs — not
@@ -165,7 +165,7 @@ pub use app::WindowPolicy;
 // down. Same iOS gate as the policy knobs above, and for the same reason.
 #[cfg(not(target_os = "ios"))]
 pub use app::{
-    CloseReason, CloseRequest, CloseRequestError, CloseRequestHandler, CloseResponse,
+    CloseReason, CloseRequest, CloseRequestCallback, CloseRequestError, CloseResponse,
     PresentationCloseError, request_presentation_close, window_handle,
 };
 // The entry macro's seam: `#[flui::main]` expands to calls into it.

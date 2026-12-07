@@ -23,7 +23,7 @@ use flui_platform::{
     ClipboardError, ClipboardExpiry, ClipboardRead, ClipboardWrite, Concealment, ExpiryClearing,
     Unsupported, UnsupportedReason,
 };
-use flui_runtime::capability::{CapabilityConflict, CapabilityRegistry, ProviderTier};
+use flui_runtime::capability::{CapabilityConflictError, CapabilityRegistry, ProviderTier};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_view::{
     BuildContext, IntoView, LifecycleContext, LifecycleContextExt, StatefulView, View, ViewState,
@@ -920,7 +920,7 @@ pub(crate) fn conflicting_registrations_fail_when_the_registry_is_built() {
         .expect_err("two plugins for one capability");
     assert_eq!(
         two_plugins,
-        CapabilityConflict::Duplicate {
+        CapabilityConflictError::Duplicate {
             name: ClipboardCapability::NAME,
             tier: ProviderTier::Plugin,
         },
@@ -934,7 +934,7 @@ pub(crate) fn conflicting_registrations_fail_when_the_registry_is_built() {
         .expect_err("two capabilities named alike");
     assert_eq!(
         shared_name,
-        CapabilityConflict::SharedName {
+        CapabilityConflictError::SharedName {
             name: ClipboardCapability::NAME,
         }
     );
@@ -945,7 +945,7 @@ pub(crate) fn conflicting_registrations_fail_when_the_registry_is_built() {
         .expect_err("a name that cannot key a result");
     assert_eq!(
         unkeyed,
-        CapabilityConflict::InvalidName {
+        CapabilityConflictError::InvalidName {
             name: "two words",
             reason: InvalidResultKey::NotPrintable,
         }

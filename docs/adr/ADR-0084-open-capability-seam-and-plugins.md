@@ -251,7 +251,7 @@ impl fmt::Display for ProviderOrigin {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 #[error("platform capability `{capability}` is registered by both {first} and {second}")]
-pub struct CapabilityConflict {
+pub struct CapabilityConflictError {
     pub capability: &'static str,
     pub first: ProviderOrigin,
     pub second: ProviderOrigin,
@@ -265,7 +265,7 @@ impl<V, F> Application<V, F> {
     pub fn capability<C: PlatformCapability>(self, provider: impl CapabilityProvider<C>) -> Self;
 }
 // and a new variant of the existing `#[non_exhaustive]` `AppRunError`:
-AppRunError::CapabilityConflict(CapabilityConflict)
+AppRunError::CapabilityConflict(CapabilityConflictError)
 ```
 
 `Plugin` and the registrar are defined in `flui-runtime` and published to package authors

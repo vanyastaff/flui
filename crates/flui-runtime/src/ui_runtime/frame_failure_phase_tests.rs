@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use flui_widgets::SizedBox;
 
-use super::{FrameFailureHandler, FrameFailureKind, SegmentPhase, UiRuntime};
+use super::{FrameFailureCallback, FrameFailureKind, SegmentPhase, UiRuntime};
 use crate::testing::ScriptedSink;
 
 fn with_quiet_panics<R>(f: impl FnOnce() -> R) -> R {
@@ -50,7 +50,7 @@ pub(crate) fn every_segment_phase_survives_unwind_and_retries_to_scene() {
         let ui_runtime = mount();
         let reported_phases = Arc::new(StdMutex::new(Vec::new()));
         let reported_phases_for_handler = Arc::clone(&reported_phases);
-        ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
             let FrameFailureKind::SegmentPanic { phase, .. } = &report.kind else {
                 panic!("phase probe must produce a SegmentPanic report");
             };
@@ -145,7 +145,7 @@ pub(crate) fn a_pipeline_frame_that_unwinds_keeps_its_tree_for_the_retry() {
     let ui_runtime = mount();
     let reported_phases = Arc::new(StdMutex::new(Vec::new()));
     let reported_phases_for_handler = Arc::clone(&reported_phases);
-    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         let FrameFailureKind::SegmentPanic { phase, .. } = &report.kind else {
             panic!("the subscriber's panic must produce a SegmentPanic report");
         };

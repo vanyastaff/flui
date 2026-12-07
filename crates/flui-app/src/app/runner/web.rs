@@ -459,7 +459,8 @@ impl WebFrameDriver {
             let mut bootstrap = match built {
                 Ok(bootstrap) => bootstrap,
                 Err(error) => {
-                    if let Some(unsupported) = crate::app::UnsupportedSystem::from_renderer(&error)
+                    if let Some(unsupported) =
+                        crate::app::UnsupportedSystemError::from_renderer(&error)
                     {
                         // No web backend the build carries gave a device (WebGPU,
                         // and WebGL2 under `webgl2`, ADR-0404): the page is

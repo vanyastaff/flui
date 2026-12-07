@@ -1,8 +1,8 @@
 ### Changed
 
-- **`ScrollController::update_dimensions` returns `Result<(), InvalidExtents>`** (`flui-widgets`):
+- **`ScrollController::update_dimensions` returns `Result<(), ScrollExtentsError>`** (`flui-widgets`):
   a viewport length or extent that is not finite, a negative viewport or `min > max` is refused
-  and the position keeps its extents, instead of panicking later in a clamp. `InvalidExtents` is
+  and the position keeps its extents, instead of panicking later in a clamp. `ScrollExtentsError` is
   exported from `flui_widgets`.
 - **`BouncingScrollPhysics` stiffens with the overscroll** (`flui-widgets`): the drag resistance
   is `overscroll_spring_coefficient · (1 − overscroll / viewport)²`, integrated over the pull, so

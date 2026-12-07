@@ -3,14 +3,14 @@
 use std::{cell::RefCell, rc::Rc};
 
 use flui_foundation::panic::FirstPanic;
-use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_runtime::owner_turn::CloseRequestCallback;
 
 use super::frame_driver::FrameDriver;
 
 enum RetiredNativeOwner {
     TextSizing(Rc<super::native_text_sizing::NativeTextSizing>),
     Frame(FrameDriver),
-    CloseHandler(CloseRequestHandler),
+    CloseHandler(CloseRequestCallback),
 }
 
 /// A strong completion handle survives replacement or teardown of app TLS.
@@ -29,7 +29,7 @@ impl NativeRetirement {
 
     pub(in crate::app) fn close_handlers(
         &self,
-        handlers: impl IntoIterator<Item = CloseRequestHandler>,
+        handlers: impl IntoIterator<Item = CloseRequestCallback>,
     ) {
         for handler in handlers {
             self.0

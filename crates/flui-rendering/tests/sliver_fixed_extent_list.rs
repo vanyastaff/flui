@@ -6,7 +6,7 @@ use flui_objects::RenderSliverFixedExtentList;
 use flui_rendering::{
     constraints::SliverConstraints,
     context::{BoxHitTestContext, BoxLayoutContext},
-    parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData},
+    parent_data::{BoxParentData, SliverMultiBoxAdapterParentData},
     pipeline::PipelineOwner,
     testing::inspect,
     traits::RenderBox,
@@ -133,7 +133,7 @@ fn fixed_extent_tree(
         crate::common::seed_parent_data(
             &mut owner,
             child_id,
-            Box::new(SliverMultiBoxAdaptorParentData::new(index)),
+            Box::new(SliverMultiBoxAdapterParentData::new(index)),
         );
         child_ids.push(child_id);
     }

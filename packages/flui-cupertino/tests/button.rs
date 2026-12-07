@@ -101,7 +101,7 @@ fn exercise_button_fade_migration(releasing: bool) {
         "active {phase} fade: {before}"
     );
     assert_eq!(opacity_layers(&mut t), 1, "the active fade composites");
-    assert!(t.freeze_at(Duration::ZERO).ticking());
+    assert!(t.freeze_at(Duration::ZERO).is_ticking());
     assert_eq!(taps.get(), 1);
 
     t.replace_root(tree(false));
@@ -133,7 +133,7 @@ fn exercise_button_fade_migration(releasing: bool) {
         "the child remains painted after the release"
     );
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "the release does not retrigger itself"
     );
     assert_eq!(taps.get(), 1);
@@ -141,17 +141,17 @@ fn exercise_button_fade_migration(releasing: bool) {
     t.tap(&button);
     t.pump_for(Duration::from_millis(20));
     assert!(
-        t.freeze_at(Duration::ZERO).ticking(),
+        t.freeze_at(Duration::ZERO).is_ticking(),
         "a second tap starts another fade"
     );
     assert_eq!(taps.get(), 2);
     t.replace_root(two_empty_registries());
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "unmount retires the active fade"
     );
     t.pump_for(Duration::from_secs(1));
-    assert!(!t.freeze_at(Duration::ZERO).ticking());
+    assert!(!t.freeze_at(Duration::ZERO).is_ticking());
     assert_eq!(taps.get(), 2);
     t.finish();
 }
@@ -504,7 +504,7 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
     t.semantics_action(&find::button("Tap"), ActionName::Invoke);
     assert_eq!(taps.get(), 1, "the click calls the handler once");
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "no fade runs, so no frames are requested"
     );
     t.pump();
@@ -515,7 +515,7 @@ pub fn a_contactless_activation_runs_the_handler_without_a_fade() {
         "a contactless activation leaves full opacity, at {alpha}"
     );
     assert_eq!(opacity_layers(&mut t), 0, "and composites no fade");
-    assert!(!t.freeze_at(Duration::ZERO).ticking());
+    assert!(!t.freeze_at(Duration::ZERO).is_ticking());
     assert_eq!(taps.get(), 1);
     t.finish();
 }

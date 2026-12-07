@@ -12,7 +12,7 @@
 //! ├── SliverParentData                  slivers in a viewport
 //! ├── SliverPhysicalParentData
 //! ├── SliverCrossAxisParentData
-//! └── SliverMultiBoxAdaptorParentData   lazy lists and grids
+//! └── SliverMultiBoxAdapterParentData   lazy lists and grids
 //! ```
 //!
 //! Siblings are the parent's ordered `children` list in the render tree, so
@@ -36,7 +36,7 @@ pub use box_variants::{
 pub(crate) use sealed::CloneParentData;
 pub use sliver_cross_axis::{SliverCrossAxisAllocation, SliverCrossAxisParentData};
 pub use sliver_parent_data::SliverParentData;
-pub use sliver_variants::{SliverMultiBoxAdaptorParentData, SliverPhysicalParentData, SliverSlot};
+pub use sliver_variants::{SliverMultiBoxAdapterParentData, SliverPhysicalParentData, SliverSlot};
 pub use table_text::{TableCellParentData, TableCellVerticalAlignment};
 
 /// Metadata stored on children by parent render objects.

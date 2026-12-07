@@ -401,7 +401,7 @@ where
     if let Err(error) = attached {
         // UIKit owns the process by now, so a refusal cannot reach
         // `run_app`'s caller: it is logged as one, and the scene fails.
-        if let Some(unsupported) = crate::app::UnsupportedSystem::from_renderer(&error) {
+        if let Some(unsupported) = crate::app::UnsupportedSystemError::from_renderer(&error) {
             tracing::error!(%unsupported, "this system cannot run FLUI");
         } else {
             tracing::error!(%error, "GPU init failed");

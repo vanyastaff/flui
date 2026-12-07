@@ -70,7 +70,7 @@ mod registry;
 mod service;
 mod session;
 
-pub use self::service::{Limits, Refused, Service, ServiceConfig};
+pub use self::service::{AcceptError, Limits, Service, ServiceConfig};
 pub use self::session::{Session, Status};
 
 /// Emits what `event` traces, contained: a subscriber is user code, and one that panics must not

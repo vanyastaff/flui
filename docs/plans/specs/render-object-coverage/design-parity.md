@@ -345,10 +345,10 @@ and `gapless_playback`, and none for colour, blend mode, opacity, inversion or f
 
 - **Shape.** `RenderSliverVariedExtentList` *(proposed, `sliver/sliver_varied_extent_list.rs`)*
   joins `LazyMultiBoxRender` (`Arity = Variable`, `ParentData =
-  SliverMultiBoxAdaptorParentData`). In `flui-view` that is not a line: each of the four lazy
+  SliverMultiBoxAdapterParentData`). In `flui-view` that is not a line: each of the four lazy
   slivers has its `LazyMultiBoxRender` implementation and its configuration type as a block
-  of `crates/flui-view/src/element/sliver_adaptor.rs` (2,159 lines). The new list's block and
-  its `pub type SliverVariedExtentList = SliverMultiBoxAdaptor<RenderSliverVariedExtentList>`
+  of `crates/flui-view/src/element/sliver_adapter.rs` (2,159 lines). The new list's block and
+  its `pub type SliverVariedExtentList = SliverMultiBoxAdapter<RenderSliverVariedExtentList>`
   go in a file of their own beside it. Its configuration holds an
   `Rc<dyn ItemExtentDelegate>`.
 - **The delegate** *(proposed, `sliver/item_extent.rs`, in `flui-objects`)*:
@@ -1105,7 +1105,7 @@ Flutter's `RenderListWheelViewport` is a box that is its own viewport: it owns a
 creates and destroys children during layout through a child manager, and paints each under a
 cylinder transform that it saves into parent data for hit testing. FLUI's lazy children exist
 only for slivers: `request_child_build` and `emit_retain_band` are on the sliver layout
-context, and the element is `SliverMultiBoxAdaptor`.
+context, and the element is `SliverMultiBoxAdapter`.
 
 - **Shape: a sliver.** `RenderSliverWheel` *(proposed, `sliver/wheel/`)* joins
   `LazyMultiBoxRender` and sits alone in an ordinary viewport built by `ListWheelScrollView`.

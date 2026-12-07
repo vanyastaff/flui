@@ -24,7 +24,7 @@ use flui_platform::{
     WindowIdMint,
 };
 
-use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_runtime::owner_turn::CloseRequestCallback;
 use flui_runtime::window_system::WindowSystem;
 
 use super::os_drag::HeadlessOsDrags;
@@ -93,7 +93,7 @@ pub struct HeadlessWindow {
     /// The application's answer to the window's close requests, taken by the
     /// host that opens the window
     /// ([`HeadlessWindow::with_close_request_handler`]).
-    pub(super) close_request_handler: Option<CloseRequestHandler>,
+    pub(super) close_request_handler: Option<CloseRequestCallback>,
 }
 
 impl std::fmt::Debug for HeadlessWindow {
@@ -325,7 +325,7 @@ impl HeadlessWindow {
     /// ([`CloseRequestRouter`]). A phone's window system never asks, so on
     /// Android and iOS it is never asked, as there.
     #[must_use]
-    pub fn with_close_request_handler(mut self, handler: CloseRequestHandler) -> Self {
+    pub fn with_close_request_handler(mut self, handler: CloseRequestCallback) -> Self {
         self.close_request_handler = Some(handler);
         self
     }

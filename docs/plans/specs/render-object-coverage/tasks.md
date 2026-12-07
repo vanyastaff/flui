@@ -21,7 +21,7 @@
   `crates/flui-widgets/tests/main.rs`. An entry in "Mapping decisions" of
   `crates/flui-objects/ARCHITECTURE.md` is its own paragraph. These edits are not ownership;
   they are rebased mechanically.
-- **`crates/flui-view/src/element/sliver_adaptor.rs` is owned, not shared.** It holds the lazy
+- **`crates/flui-view/src/element/sliver_adapter.rs` is owned, not shared.** It holds the lazy
   element's manager and, as full blocks, the `LazyMultiBoxRender` implementation and the
   configuration of each of the four lazy slivers. A new lazy sliver (RC8, RC9, RC27) puts its
   block in a file of its own beside it and does not edit it. The tasks that do edit it are
@@ -145,7 +145,7 @@ ADR for a frozen pipeline, written when that code task may start ("Execution rul
    `ARCHITECTURE.md`). RC42 is `virtualization/` alone and meets none of them. RC20 and RC18
    are `flui-painting` with different files; RC40 and RC44 are `flui-layer` with different
    files.
-6. **`sliver_adaptor.rs` has one writer at a time:** RC38, then RC39; RC24 before or after
+6. **`sliver_adapter.rs` has one writer at a time:** RC38, then RC39; RC24 before or after
    the pair, never between a branch and its merge.
 7. **RC29 waits for the owner.**
 
@@ -821,7 +821,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   proven by their existing rows staying green.
 - **Frozen-crate files:** `crates/flui-rendering/src/context/layout.rs` (the request and
   retain entries) and the erased context behind them.
-- **Owns:** those, `crates/flui-view/src/element/sliver_adaptor.rs`, `sparse_children.rs` and
+- **Owns:** those, `crates/flui-view/src/element/sliver_adapter.rs`, `sparse_children.rs` and
   the lazy slivers' files beside them. The set kept outside the band (RC38, if it has
   landed) becomes a set of keys the retain set names.
 - **Tests:** the rows of `family_sliver_lists` and the lazy-list widget suites unchanged;
@@ -830,7 +830,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   `two_keyed_children_moved_onto_each_other_are_swapped`.
 - **Checks:** clippy and nextest for `flui-rendering`, `flui-view`, `flui-objects`,
   `flui-widgets`.
-- **Depends:** RC23; not at the same time as RC38 or RC39 (`sliver_adaptor.rs`) **Size:** L
+- **Depends:** RC23; not at the same time as RC38 or RC39 (`sliver_adapter.rs`) **Size:** L
 
 ### RC25. Two-axis viewport
 
@@ -1086,7 +1086,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **Owns:** `crates/flui-objects/src/sliver/sticky_rows.rs`, `band_parts.rs` (new),
   `sliver_list.rs`, `sliver_varied_extent_list.rs` (after RC8), `virtualized_band.rs`;
   `crates/flui-objects/tests/harness/sticky_rows.rs` (new);
-  `crates/flui-view/src/element/sliver_adaptor.rs` (the trait method, the manager's kept
+  `crates/flui-view/src/element/sliver_adapter.rs` (the trait method, the manager's kept
   set and admission, `ListConfig`), `sparse_children.rs` (the reconcile and `retain_band`),
   `sliver_varied_extent_list.rs` (its configuration, after RC8); the paragraph of
   `crates/flui-view/ARCHITECTURE.md` on what the lazy element keeps built;
@@ -1096,7 +1096,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
   suites of `flui-view` and `flui-widgets` unchanged.
 - **Checks:** clippy and nextest for `flui-objects`, `flui-view` and `flui-widgets`.
 - **Depends:** RC8, RC43; not at the same time as RC9 (`virtualized_band.rs`) or RC24
-  (`sliver_adaptor.rs`) **Size:** L
+  (`sliver_adapter.rs`) **Size:** L
 
 ### RC39. Item effects
 
@@ -1106,7 +1106,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 - **Owns:** `crates/flui-objects/src/sliver/item_effect.rs` (new), `band_parts.rs` (after
   RC38), `sliver_list.rs`, `sliver_varied_extent_list.rs`, `sliver_fixed_extent_list.rs`,
   `sliver_grid.rs`; `crates/flui-objects/tests/harness/item_effect.rs` (new); the
-  configurations in `crates/flui-view/src/element/sliver_adaptor.rs` and
+  configurations in `crates/flui-view/src/element/sliver_adapter.rs` and
   `sliver_varied_extent_list.rs`; the builder methods in `crates/flui-widgets/src/scroll/`.
 - **Tests:** `harness_item_effect_scales_an_item_at_the_viewport_edge`,
   `harness_item_effect_is_hit_through_its_transform`,
@@ -2586,8 +2586,8 @@ floor (replaced by `BandCut`); a delegate of
 another type ignored; the count it holds answered as a change; the pinned item laid out loose;
 placement dropped, and a pass with a pending request taken as settled; the retained band not
 emitted. In the widgets: `ListView::varied_extent` building the measured list; the wrapper's
-`semantics_label` not forwarded; the adaptor's `update` not handing the delegate on; the count
-the adaptor is created with halved (caught by the unknown-count test; an exact count is pushed
+`semantics_label` not forwarded; the adapter's `update` not handing the delegate on; the count
+the adapter is created with halved (caught by the unknown-count test; an exact count is pushed
 again by `update_render_object`). Removed on
 reading: `set_item_count`'s own `set_count` on the index, a second writer of the count, since the
 walk's `set_count` repeats the count before anything reads the index.

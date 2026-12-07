@@ -66,10 +66,10 @@ fn a_key_name_maps_to_its_keysym_and_a_character_to_its_own() {
     ] {
         assert_eq!(keys::name_of(Keysym(keysym)), name);
     }
-    assert_eq!(Modifier::of(Keysym(0xFFE2)), Some(Modifier::Shift));
-    assert_eq!(Modifier::of(Keysym(0xFFE8)), Some(Modifier::Alt));
-    assert_eq!(Modifier::of(Keysym(0xFE03)), Some(Modifier::Level));
-    assert_eq!(Modifier::of(Keysym(0x61)), None);
+    assert_eq!(Modifier::from_key(Keysym(0xFFE2)), Some(Modifier::Shift));
+    assert_eq!(Modifier::from_key(Keysym(0xFFE8)), Some(Modifier::Alt));
+    assert_eq!(Modifier::from_key(Keysym(0xFE03)), Some(Modifier::Level));
+    assert_eq!(Modifier::from_key(Keysym(0x61)), None);
 }
 
 #[test]

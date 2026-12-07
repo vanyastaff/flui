@@ -13,7 +13,7 @@
 
 use crate::parent_data::{
     BoxParentData, FlexParentData, MultiChildLayoutParentData, ParentData,
-    SliverCrossAxisParentData, SliverMultiBoxAdaptorParentData, SliverPhysicalParentData,
+    SliverCrossAxisParentData, SliverMultiBoxAdapterParentData, SliverPhysicalParentData,
     StackParentData, TableCellParentData,
 };
 
@@ -36,12 +36,12 @@ pub enum ParentDataSeed {
     Box(BoxParentData),
     /// [`SliverPhysicalParentData`] for single-child sliver adapters.
     SliverPhysical(SliverPhysicalParentData),
-    /// [`SliverMultiBoxAdaptorParentData`] for [`RenderSliverList`] and
+    /// [`SliverMultiBoxAdapterParentData`] for [`RenderSliverList`] and
     /// `RenderSliverGrid` children — stamps the logical index so the
     /// virtualizer band walk can find the child in `logical_to_slot`.
     ///
     /// [`RenderSliverList`]: crate::traits::RenderSliver
-    SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData),
+    SliverMultiBoxAdapter(SliverMultiBoxAdapterParentData),
     /// [`TableCellParentData`] for `RenderTable` (see `flui_objects::RenderTable`)
     /// children — cell vertical alignment.
     Table(TableCellParentData),
@@ -58,7 +58,7 @@ impl ParentDataSeed {
             Self::MultiChildLayout(data) => Box::new(data.clone()),
             Self::Box(data) => Box::new(data.clone()),
             Self::SliverPhysical(data) => Box::new(data.clone()),
-            Self::SliverMultiBoxAdaptor(data) => Box::new(data.clone()),
+            Self::SliverMultiBoxAdapter(data) => Box::new(data.clone()),
             Self::Table(data) => Box::new(data.clone()),
         }
     }

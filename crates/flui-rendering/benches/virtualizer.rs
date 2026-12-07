@@ -57,7 +57,7 @@ use flui_rendering::{
     PipelineOwner,
     constraints::{BoxConstraints, SliverConstraints},
     context::{BoxHitTestContext, BoxLayoutContext},
-    parent_data::{BoxParentData, SliverMultiBoxAdaptorParentData},
+    parent_data::{BoxParentData, SliverMultiBoxAdapterParentData},
     protocol::{BoxProtocol, SliverProtocol},
     testing::sliver as sliver_presets,
     traits::{RenderBox, RenderObject},
@@ -420,7 +420,7 @@ fn bench_constraints(scroll_offset: f64) -> SliverConstraints {
 /// `RenderSliverList` never builds a child itself — construction is the
 /// element tree's `ChildManager`'s job, which this bare-pipeline bench has
 /// none of. Seeding `BENCH_RESIDENT_COUNT` residents up front (each carrying
-/// the `SliverMultiBoxAdaptorParentData` the band-reconciliation walk keys
+/// the `SliverMultiBoxAdapterParentData` the band-reconciliation walk keys
 /// off) reproduces the steady state a real `ChildManager` converges to,
 /// without needing one: no deferred inserts are ever pending, so one
 /// `run_layout` call is enough to settle.
@@ -456,7 +456,7 @@ fn build_settled_list(
             )
             .expect("sliver node must accept a resident Box child");
         let _ = owner.update_parent_data(child_id, |parent_data| {
-            parent_data.set(Box::new(SliverMultiBoxAdaptorParentData::new(
+            parent_data.set(Box::new(SliverMultiBoxAdapterParentData::new(
                 logical_index,
             )));
             flui_rendering::RenderUpdateImpact::NONE

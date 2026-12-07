@@ -14,7 +14,7 @@
   the window's state, queues checked commands (`set_title`, `set_position`, `set_size`,
   `set_constraints`, `set_resizable`, `set_decorated`, `set_mode`, `show`, `hide`, `activate`,
   `request_close`) and observes state changes (`subscribe`, `WindowSubscription`); it answers
-  `WindowClosed` once the window closes, and `WindowCommandError` converts from it. `LifecycleHandle::subscribe_notices` delivers the host's
+  `WindowClosedError` once the window closes, and `WindowCommandError` converts from it. `LifecycleHandle::subscribe_notices` delivers the host's
   `HostNotice`s (session ending, cancelled and ended, sleep, wake, session lock and unlock, memory
   pressure) with the same FIFO order and panic containment as `subscribe`. A subscriber to
   `HostNotice::SessionEnding` calls `SessionEndRequest::block` to hold the session end; the blocks

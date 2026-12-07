@@ -16,7 +16,7 @@ use flui_platform::testing::{MockWindow, WindowCall};
 use flui_platform::{Unsupported, UnsupportedReason};
 use flui_platform::{WindowCapabilities, WindowFrame, WindowMode, WindowOptions};
 use flui_platform::{WindowExtent, WindowPosition};
-use flui_view::{WindowClosed, WindowHandle};
+use flui_view::{WindowClosedError, WindowHandle};
 
 use super::*;
 
@@ -93,7 +93,7 @@ fn rig_with(
 fn router_for(
     window: &Rc<dyn PlatformWindow>,
     n: usize,
-    handler: Option<crate::app::CloseRequestHandler>,
+    handler: Option<crate::app::CloseRequestCallback>,
 ) -> CloseRequestRouter {
     let router = CloseRequestRouter::new();
     let prepared = flui_runtime::owner_turn::PreparedCloseRequest::new(address(n), window, handler);
@@ -325,7 +325,7 @@ fn a_closed_window_answers_closed() {
         .expect("open window accepts subscriptions");
     rig.source.close();
     assert_eq!(rig.handle.set_title("late"), Err(SubmitError::Closed));
-    assert_eq!(rig.handle.request_close(), Err(WindowClosed));
+    assert_eq!(rig.handle.request_close(), Err(WindowClosedError));
     assert!(rig.handle.state().is_err());
     assert!(rig.handle.subscribe(|_| {}).is_err());
     rig.source.publish_current();
@@ -727,7 +727,7 @@ fn commands_after_a_close_that_goes_ahead_are_dropped_and_after_a_veto_apply() {
 
     let kept = recording(false, None);
     let as_platform: Rc<dyn PlatformWindow> = kept.clone();
-    let veto = crate::app::CloseRequestHandler::new(|_| CloseResponse::KeepOpen);
+    let veto = crate::app::CloseRequestCallback::new(|_| CloseResponse::KeepOpen);
     let rig = rig_with(
         &as_platform,
         19,

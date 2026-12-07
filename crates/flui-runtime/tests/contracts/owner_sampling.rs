@@ -16,7 +16,7 @@ use flui_interaction::{
     ids::PointerId,
 };
 use flui_runtime::frame_failure::{
-    FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
+    FailureDisposition, FrameFailureCallback, FrameFailureDetail, FrameFailureKind,
     FrameFailureReport, PanicText, SamplingFailure, SamplingFailureOrigin, SamplingStage,
 };
 use flui_runtime::owner::{
@@ -322,7 +322,7 @@ fn query_retry_participates_in_the_pending_gate_and_then_settles() {
         let (runtime, _window) = manual_runtime(clock.clone());
         let reports = Arc::new(AtomicUsize::new(0));
         let observed_reports = Arc::clone(&reports);
-        runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
             let FrameFailureKind::SamplingPanic { first, .. } = &report.kind else {
                 panic!("expected a deadline discovery report");
             };
@@ -590,7 +590,7 @@ fn query_report_case(fail_handler: bool, fail_diagnostics: bool, fail_operation:
     let due = now + Duration::from_secs(1);
     let (runtime, _window) = manual_runtime(clock.clone());
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(observe_sampling_report)));
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(observe_sampling_report)));
     let query_calls = Rc::new(Cell::new(0));
     let member = Rc::new(DeadlineQuery {
         calls: Rc::clone(&query_calls),
@@ -916,7 +916,7 @@ fn registered_query_revision_case(fail_first_query: bool) {
     let (runtime, _window) = manual_runtime(clock.clone());
     let reports = Arc::new(Mutex::new(Vec::new()));
     let collected = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         if let FrameFailureKind::SamplingPanic {
             first,
             admitted_attempt,
@@ -1205,7 +1205,7 @@ fn standalone_owner_drain_delivers_its_query_report_and_progresses() {
     let (runtime, _window) = manual_runtime(clock.clone());
     let reports = Arc::new(Mutex::new(Vec::new()));
     let collected = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         if let FrameFailureKind::SamplingPanic {
             first,
             admitted_attempt,
@@ -1484,7 +1484,7 @@ fn hosted_background_services_deadlines_after_its_admitted_transaction() {
     let (runtime, _window) = manual_runtime(clock.clone());
     runtime.update_host_lifecycle(flui_scheduler::AppLifecycleState::Paused);
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(observe_sampling_report)));
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(observe_sampling_report)));
     let arena = runtime.gestures().arena().clone();
     let due = clock.now() + Duration::from_millis(50);
     let queries = Rc::new(Cell::new(0));

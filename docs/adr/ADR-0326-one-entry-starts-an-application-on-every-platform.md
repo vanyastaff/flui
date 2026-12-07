@@ -64,7 +64,7 @@ deleted.
 `UnsupportedSystem`, `Platform { source }` (startup or event-loop failure), on the desktop
 `InitialWindow(AppWindowError)`, `OnReadyPanicked`, `Service { source }`, and on Android
 `NoAndroidEntry`. A startup window that no GPU backend could give a device is
-`UnsupportedSystem::NoSupportedGpu`. Nothing on the start path panics with its own message; an
+`UnsupportedSystemError::NoSupportedGpu`. Nothing on the start path panics with its own message; an
 application's own panic still resumes after the teardown (ADR-0258).
 
 ### §3. `#[flui::main]`

@@ -43,7 +43,7 @@ use crate::{
 /// # use flui_foundation::Variable;
 /// # use flui_rendering::constraints::SliverGeometry;
 /// # use flui_rendering::context::SliverLayoutContext;
-/// # use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+/// # use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
 /// # use flui_rendering::traits::RenderSliver;
 /// # #[derive(Debug, Default)]
 /// # struct MySliverList;
@@ -53,11 +53,11 @@ use crate::{
 /// # }
 /// impl RenderSliver for MySliverList {
 ///     type Arity = Variable;
-///     type ParentData = SliverMultiBoxAdaptorParentData;
+///     type ParentData = SliverMultiBoxAdapterParentData;
 ///
 ///     fn perform_layout(
 ///         &mut self,
-///         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+///         ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
 ///     ) -> flui_rendering::RenderResult<SliverGeometry> {
 ///         let remaining = ctx.constraints().remaining_paint_extent;
 ///         // Lay out the visible children, then report what they consumed.

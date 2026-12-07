@@ -21,7 +21,7 @@ use flui_sdk::platform::TargetPlatform;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Alternative, Column, CompanionGap, CompanionSpec, Expanded, GestureCommand, SizedBox,
+    Alternative, Column, CompanionGapError, CompanionSpec, Expanded, GestureCommand, SizedBox,
 };
 use flui_testing::a11y::{Action, ActionData, ActionRequest, TreeId};
 use flui_testing::gesture_alternatives::{
@@ -269,7 +269,7 @@ pub(crate) fn the_end_tabs_have_no_step_beyond_them() {
         let (spec, command) = step(&controller, blocked);
         assert_eq!(
             spec.node_for(&command),
-            Err(CompanionGap::Unavailable),
+            Err(CompanionGapError::Unavailable),
             "tab {index}: the bar has no node for {blocked:?}"
         );
         let (spec, command) = step(&controller, open);
@@ -320,7 +320,7 @@ pub(crate) fn unmounting_the_tab_bar_unregisters_it() {
     t.pump();
     assert_eq!(
         spec.node_for(&command),
-        Err(CompanionGap::Unregistered),
+        Err(CompanionGapError::Unregistered),
         "an unmounted bar is no companion"
     );
 
@@ -350,7 +350,7 @@ pub(crate) fn replacing_the_controller_moves_the_pager_and_bar_to_the_new_one() 
     let (old_spec, old_command) = step(&old, "Next tab");
     assert_eq!(
         old_spec.node_for(&old_command),
-        Err(CompanionGap::Unregistered),
+        Err(CompanionGapError::Unregistered),
         "the replaced controller has no bar"
     );
     let (new_spec, new_command) = step(&new, "Previous tab");

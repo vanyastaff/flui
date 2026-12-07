@@ -15,7 +15,7 @@ use flui_platform::http::HttpCapability;
 use flui_view::background::BackgroundCapability;
 use flui_view::persist::StorageCapability;
 
-use super::{CapabilityConflict, CapabilityRegistry};
+use super::{CapabilityConflictError, CapabilityRegistry};
 
 /// The providers a host ships for an application in one window system.
 ///
@@ -94,13 +94,13 @@ impl BuiltIns {
     ///
     /// # Errors
     ///
-    /// The first [`CapabilityConflict`] among them.
+    /// The first [`CapabilityConflictError`] among them.
     pub fn compose<'p>(
         self,
         overrides: CapabilityRegistrar,
         host: HostBridge,
         plugins: impl IntoIterator<Item = &'p dyn Plugin>,
-    ) -> Result<CapabilityRegistry, CapabilityConflict> {
+    ) -> Result<CapabilityRegistry, CapabilityConflictError> {
         let mut builder = CapabilityRegistry::builder()
             .overrides(overrides)
             .built_ins(self.registrar)

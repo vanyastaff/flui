@@ -11,6 +11,6 @@
   naming it. Every motion follows `MotionOverride::Reduce`.
 - **`flui-objects`**: `Placement` and `PlacementSlot` — FLIP placement for
   `RenderSliverList` and `RenderSliverGrid` (`set_placement`), reached through the lazy
-  adaptor's `SliverMultiBoxAdaptor::placement` and `LazyMultiBoxRender::set_placement`. A child
+  adapter's `SliverMultiBoxAdapter::placement` and `LazyMultiBoxRender::set_placement`. A child
   slides only when the owner's roster generation changed and the child was laid out in both
   passes, so scrolling, an estimate correction or a resize places children at once.

@@ -18,7 +18,7 @@
 //! [`InputRecord::Gap`] row in a second contained call, retried before its
 //! next row while it keeps failing. Finishing delivers its pending gap and an
 //! [`InputRecord::End`] row; a recording that cannot get both out reports
-//! [`RecordingIncomplete`] instead of claiming to be whole.
+//! [`RecordingIncompleteError`] instead of claiming to be whole.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -63,7 +63,7 @@ impl<F: Fn(&InputRecord)> InputTap for F {
 /// registry was gone when it finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the recording is incomplete: {lost_rows} rows were lost and its end was not delivered")]
-pub struct RecordingIncomplete {
+pub struct RecordingIncompleteError {
     /// Every row the tap lost.
     pub lost_rows: u64,
 }
@@ -550,18 +550,18 @@ impl InputTapHandle {
     ///
     /// # Errors
     ///
-    /// [`RecordingIncomplete`] when the tap panicked on the final gap or the
+    /// [`RecordingIncompleteError`] when the tap panicked on the final gap or the
     /// end row (neither is retried), or the runtime's registry is gone.
-    pub fn finish(self) -> Result<(), RecordingIncomplete> {
+    pub fn finish(self) -> Result<(), RecordingIncompleteError> {
         let Some(state) = self.state.upgrade() else {
-            return Err(RecordingIncomplete { lost_rows: 0 });
+            return Err(RecordingIncompleteError { lost_rows: 0 });
         };
         // Inside a tap call this delivers nothing: the running pass owns the
         // rows, and the ones it has not offered this registration are lost.
         state.deliver();
         // Only its handle unregisters a registration, so this one is here.
         let Some(registration) = state.registration(self.generation) else {
-            return Err(RecordingIncomplete { lost_rows: 0 });
+            return Err(RecordingIncompleteError { lost_rows: 0 });
         };
         state.skip_undelivered(&registration);
         let complete = state.deliver_pending_gap(&registration)
@@ -580,7 +580,7 @@ impl InputTapHandle {
         if complete {
             Ok(())
         } else {
-            Err(RecordingIncomplete { lost_rows })
+            Err(RecordingIncompleteError { lost_rows })
         }
     }
 

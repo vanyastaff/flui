@@ -295,15 +295,15 @@ impl HeadlessHost {
     /// # Errors
     ///
     /// What [`UiRuntime::navigate`] refuses with:
-    /// [`NoPresentation`](flui_view::navigation::NavigationRefused::NoPresentation)
+    /// [`NoPresentation`](flui_view::navigation::NavigationError::NoPresentation)
     /// for a window that has closed,
-    /// [`NoUrlOwner`](flui_view::navigation::NavigationRefused::NoUrlOwner)
+    /// [`NoUrlOwner`](flui_view::navigation::NavigationError::NoUrlOwner)
     /// for a tree with no `Router`, and the Router's own refusals.
     pub fn navigate(
         &self,
         window: HeadlessWindowId,
         intent: flui_view::navigation::NavigationIntent,
-    ) -> Result<(), flui_view::navigation::NavigationRefused> {
+    ) -> Result<(), flui_view::navigation::NavigationError> {
         self.ui_runtime().navigate(window.0, intent)
     }
 
@@ -322,7 +322,7 @@ impl HeadlessHost {
         &self,
         window: HeadlessWindowId,
         url: &str,
-    ) -> Result<(), flui_view::navigation::OpenUrlRefused> {
+    ) -> Result<(), flui_view::navigation::OpenUrlError> {
         self.ui_runtime().open_url(window.0, url)
     }
 
@@ -339,10 +339,7 @@ impl HeadlessHost {
     /// # Errors
     ///
     /// What [`UiRuntime::set_page_origin`] refuses `origin` with.
-    pub fn set_page_origin(
-        &self,
-        origin: &str,
-    ) -> Result<(), flui_view::navigation::OpenUrlRefused> {
+    pub fn set_page_origin(&self, origin: &str) -> Result<(), flui_view::navigation::OpenUrlError> {
         self.ui_runtime().set_page_origin(origin)
     }
 

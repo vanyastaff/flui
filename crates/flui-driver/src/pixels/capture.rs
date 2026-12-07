@@ -415,7 +415,7 @@ fn mask_rects(
                     rects.push(device_rect(bounds));
                 }
             }
-            Mask::Region(region) => rects.push(DeviceRect::of_logical(*region, scale)?),
+            Mask::Region(region) => rects.push(DeviceRect::try_from_logical(*region, scale)?),
         }
     }
     Ok(rects)

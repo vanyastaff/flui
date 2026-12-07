@@ -21,5 +21,5 @@
 
 - `PageController::with_params` and `PageSnap::new` take a `ViewportFraction`, built with
   `ViewportFraction::new` (or `TryFrom<f64>`), which refuses a NaN, infinite, zero or negative
-  share with `InvalidViewportFraction`; an infinite fraction no longer panics a `PageView` at
+  share with `ViewportFractionError`; an infinite fraction no longer panics a `PageView` at
   mount. `ViewportFraction::FULL` is a page the viewport's length.

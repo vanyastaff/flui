@@ -40,7 +40,7 @@ use flui_objects::{
 };
 use flui_rendering::constraints::AxisDirection;
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
-use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
 use flui_rendering::testing::{
     LayoutRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
@@ -240,13 +240,13 @@ fn adapter(axis: AxisDirection, main: f64, label: &'static str) -> TreeNode {
     sliver_node(RenderSliverToBoxAdapter::new()).child(sized(axis, main).label(label))
 }
 
-/// `children`, each seeded with its logical index, as a multi-box adaptor's
+/// `children`, each seeded with its logical index, as a multi-box adapter's
 /// children are when the element tree has adopted them.
 fn seeded(mut sliver: TreeNode, children: impl IntoIterator<Item = TreeNode>) -> TreeNode {
     for (index, child) in children.into_iter().enumerate() {
         sliver = sliver.child(
-            child.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                SliverMultiBoxAdaptorParentData::new(index),
+            child.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                SliverMultiBoxAdapterParentData::new(index),
             )),
         );
     }

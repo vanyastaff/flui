@@ -35,7 +35,7 @@ use flui::platform::StorageName;
 use flui::prelude::*;
 use flui::scheduler::{AsyncDriver, TaskToken};
 use flui::view::persist::{DecodeError, Document, PersistError, Persisted, Revision, SaveStatus};
-use flui::view::{CloseGuard, StaleClose};
+use flui::view::{CloseGuard, StaleCloseError};
 use flui::widgets::{
     AnimatedBuilder, BoxedResultFuture, ConnectionState, Form, FormHandle, FutureBuilder, SafeArea,
     WidgetStateProperty,
@@ -1525,14 +1525,14 @@ fn close_decision(close: Option<&CloseWatch>) -> BoxedView {
             TextButton::new(Text::new("Close without saving"))
                 .on_pressed(move |_ctx| {
                     if let Some(pending) = discard.pending() {
-                        let _gone: Result<(), StaleClose> = pending.discard_and_close();
+                        let _gone: Result<(), StaleCloseError> = pending.discard_and_close();
                     }
                 })
                 .boxed(),
             TextButton::new(Text::new("Keep open"))
                 .on_pressed(move |_ctx| {
                     if let Some(pending) = keep.pending() {
-                        let _gone: Result<(), StaleClose> = pending.stay_open();
+                        let _gone: Result<(), StaleCloseError> = pending.stay_open();
                     }
                 })
                 .boxed(),

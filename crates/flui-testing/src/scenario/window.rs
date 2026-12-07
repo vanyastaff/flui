@@ -3,7 +3,7 @@
 
 use flui_foundation::geometry::{DevicePixelRatio, EdgeInsets};
 use flui_platform::{InvalidInsets, TargetPlatform, WindowInsets};
-use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_runtime::owner_turn::CloseRequestCallback;
 
 use crate::host::{AppRegistrations, HeadlessWindow};
 use crate::storage::MemoryStorage;
@@ -125,7 +125,7 @@ pub struct TestWindow {
     pub(crate) in_browser: bool,
     pub(crate) storage: WindowStorage,
     pub(crate) registrations: AppRegistrations,
-    pub(crate) close_request_handler: Option<CloseRequestHandler>,
+    pub(crate) close_request_handler: Option<CloseRequestCallback>,
 }
 
 impl std::fmt::Debug for TestWindow {
@@ -198,7 +198,7 @@ impl TestWindow {
     /// guard for the user's close and a quit, and first at the session's end,
     /// on the platforms whose window system asks.
     #[must_use]
-    pub fn close_request_handler(mut self, handler: CloseRequestHandler) -> Self {
+    pub fn close_request_handler(mut self, handler: CloseRequestCallback) -> Self {
         self.close_request_handler = Some(handler);
         self
     }

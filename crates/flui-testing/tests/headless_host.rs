@@ -249,7 +249,7 @@ fn an_uncontained_unwind_is_raised_as_itself() {
 struct ClosesAgainOnDetach {
     detached: Rc<Cell<usize>>,
     /// What each close asked from inside the observer was answered.
-    asked: Rc<RefCell<Vec<Result<(), flui_view::WindowClosed>>>>,
+    asked: Rc<RefCell<Vec<Result<(), flui_view::WindowClosedError>>>>,
 }
 
 /// Born subscribed: the subscription lives as long as the state.
@@ -361,7 +361,7 @@ fn a_close_a_widget_asks_for_is_carried_out_at_the_next_turn() {
     assert_eq!(host.window_of(host.primary_window()).close_requests(), 0);
     assert_eq!(
         window.request_close(),
-        Err(flui_view::WindowClosed),
+        Err(flui_view::WindowClosedError),
         "a closed window's handle answers that it closed"
     );
 }

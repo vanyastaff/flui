@@ -6,7 +6,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
 use flui_foundation::{CreationSite, ManualClock, MonotonicClock, TreeContext};
-use flui_runtime::frame_failure::{FrameFailureHandler, FrameFailureKind};
+use flui_runtime::frame_failure::{FrameFailureCallback, FrameFailureKind};
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::{RuntimeHostServices, UiRuntime};
 use flui_view::prelude::*;
@@ -94,7 +94,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
     .expect("runtime");
     let contexts: Arc<Mutex<Vec<TreeContext>>> = Arc::default();
     let reported = Arc::clone(&contexts);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         if let FrameFailureKind::RecoveredPanic { context, .. } = &report.kind {
             reported.lock().push(context.clone());
         }
@@ -146,14 +146,14 @@ fn a_handler_factory_gives_each_runtime_its_own_handler() {
     let clock = ManualClock::new();
     let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let reports: Arc<Mutex<Vec<(usize, u32)>>> = Arc::default();
-    let factory = flui_runtime::frame_failure::FrameFailureHandlerFactory::new({
+    let factory = flui_runtime::frame_failure::FrameFailureCallbackFactory::new({
         let built = Arc::clone(&built);
         let reports = Arc::clone(&reports);
         move || {
             let handler = built.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let seen = std::rc::Rc::new(std::cell::Cell::new(0_u32));
             let reports = Arc::clone(&reports);
-            FrameFailureHandler::new(move |report| {
+            FrameFailureCallback::new(move |report| {
                 if matches!(report.kind, FrameFailureKind::RecoveredPanic { .. }) {
                     seen.set(seen.get() + 1);
                     reports.lock().push((handler, seen.get()));

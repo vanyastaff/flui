@@ -600,9 +600,9 @@ The clipboard landing spells the shape of §3 as follows; the properties of §2 
 - **Refusals name the capability.** `Unsupported::of::<C>` and its erased form
   `Unsupported::named` set the name `Unsupported::capability` returns.
 - **The registry.** `flui_runtime::capability::CapabilityRegistry::builder()` takes
-  `overrides`, `built_ins` and each `plugin`; `build` answers `CapabilityConflict::Duplicate`
+  `overrides`, `built_ins` and each `plugin`; `build` answers `CapabilityConflictError::Duplicate`
   (one capability twice in one tier, checked in every tier even where a higher one answers) or
-  `CapabilityConflict::SharedName`. An application registers through
+  `CapabilityConflictError::SharedName`. An application registers through
   `flui_app::Application`'s `capability::<C>(provider)` and `plugin(plugin)`, the one builder
   every platform starts a run from (`run_app(root)` is `Application::new().run(root)`). The
   conflict is found before the platform is created: the run answers

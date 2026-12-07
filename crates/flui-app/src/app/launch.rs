@@ -245,10 +245,10 @@ pub enum LaunchError {
     /// plugins, or two overrides, for one capability, or two capabilities
     /// sharing a name. Found before the platform starts.
     #[error("capability registration failed: {0}")]
-    CapabilityConflict(#[source] flui_runtime::capability::CapabilityConflict),
+    CapabilityConflict(#[source] flui_runtime::capability::CapabilityConflictError),
     /// The system is below FLUI's floor (ADR-0244 §3). Nothing started.
     #[error("this system cannot run FLUI: {0}")]
-    UnsupportedSystem(#[source] UnsupportedSystem),
+    UnsupportedSystem(#[source] UnsupportedSystemError),
     /// The configuration's window options ask for numbers no window can be
     /// asked for (`AppConfig::size`, `min_size`, `max_size`, `position`);
     /// the error names the option. Found before anything starts, on every
@@ -318,7 +318,7 @@ pub enum LaunchError {
 /// application may branch on is a capability, not a version.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum UnsupportedSystem {
+pub enum UnsupportedSystemError {
     /// The system runs a release older than FLUI's floor there.
     #[error("{environment} {found} is below FLUI's floor, {floor}")]
     #[non_exhaustive]
@@ -355,7 +355,7 @@ pub enum UnsupportedSystem {
     },
 }
 
-impl UnsupportedSystem {
+impl UnsupportedSystemError {
     /// The refusal `error` is, or `error` itself when it is another failure.
     #[expect(
         clippy::wildcard_enum_match_arm,
@@ -403,7 +403,7 @@ impl LaunchError {
     /// A platform failure: the refusal of a system below FLUI's floor, or
     /// any other failure as [`Platform`](Self::Platform).
     pub(crate) fn from_platform(error: flui_native::PlatformError) -> Self {
-        match UnsupportedSystem::from_platform(error) {
+        match UnsupportedSystemError::from_platform(error) {
             Ok(unsupported) => Self::UnsupportedSystem(unsupported),
             Err(error) => Self::Platform {
                 source: std::sync::Arc::new(error),
@@ -422,7 +422,7 @@ impl LaunchError {
     /// gave a device (ADR-0244 §1), or the window failure itself.
     pub(crate) fn initial_window(error: super::AppWindowError) -> Self {
         if let super::AppWindowError::Renderer { source } = &error
-            && let Some(unsupported) = UnsupportedSystem::from_renderer(source.as_ref())
+            && let Some(unsupported) = UnsupportedSystemError::from_renderer(source.as_ref())
         {
             return Self::UnsupportedSystem(unsupported);
         }

@@ -6021,7 +6021,7 @@ platform of the process, is read before the platform starts, and one that cannot
 the start. The `Activity` a provider gets is scoped by the `CapabilityId` its registration minted
 (compared by address, so no caller names another capability by its string); the capability's
 name, which the registry holds unique and to the `ResultKey` rule
-(`CapabilityConflict::InvalidName`), keys requests across Activities, so a request's `RequestKey`
+(`CapabilityConflictError::InvalidName`), keys requests across Activities, so a request's `RequestKey`
 is two parts, the capability's name and the provider's key, kept and compared apart in Rust, in
 Java and in the saved state. Installing the bridge hands it its `ResultMint`
 (`ActivityBridge::bind`), the only maker of the tickets, data, results and requests it hands

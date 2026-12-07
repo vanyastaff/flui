@@ -45,15 +45,15 @@ pub(crate) mod window_registry;
 // drive it from here.
 pub(crate) use flui_runtime::{presentation, ui_runtime};
 #[cfg(test)]
-pub(crate) mod window_test_support;
+pub(crate) mod test_window;
 
 pub use config::{AppConfig, DiagnosticsProfile, MotionOverride, PointerResampling};
 pub use flui_runtime::frame_failure::{
-    DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure,
+    DeviceRecovery, FailureDisposition, FrameFailureCallback, FrameFailureCallbackFactory,
+    FrameFailureDetail, FrameFailureKind, FrameFailureReport, PanicText, SamplingFailure,
     SamplingFailureOrigin, SamplingStage, SegmentPhase,
 };
-pub use flui_runtime::owner_turn::CloseRequestHandler;
+pub use flui_runtime::owner_turn::CloseRequestCallback;
 #[cfg(not(target_os = "ios"))]
 pub use flui_runtime::owner_turn::{CloseRequest, CloseRequestError, CloseResponse};
 #[cfg(not(target_os = "ios"))]
@@ -65,7 +65,7 @@ pub use flui_runtime::{
     DecisionRow, HostInput, InputRecord, InputRow, InputTap, InputTapFactory, PreferencesRow,
     RecordingStart, RecordingWindow, ShownFrame,
 };
-pub use launch::{Application, LaunchError, UnsupportedSystem};
+pub use launch::{Application, LaunchError, UnsupportedSystemError};
 #[cfg(not(target_arch = "wasm32"))]
 pub use lifecycle::{
     CancellationSignal, JoinTimeout, LifecycleWatch, PublishError, ServiceContext,

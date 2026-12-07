@@ -78,8 +78,8 @@ fn rejected_text_recovers(recovery: Recovery) {
     let reports = Arc::clone(&failures);
     let corrected_size = Arc::clone(&font_size);
     let correction_rebuild = Arc::clone(&rebuild);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
-        move |report| {
+    runtime.set_frame_failure_handler(Some(
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             assert!(matches!(
                 &report.kind,
                 flui_runtime::frame_failure::FrameFailureKind::Pipeline {
@@ -96,8 +96,8 @@ fn rejected_text_recovers(recovery: Recovery) {
                     .clone();
                 handle.schedule(flui_foundation::RebuildReason::StateChange);
             }
-        },
-    )));
+        }),
+    ));
     let mut sink = Sink::default();
     let mut now = web_time::Instant::now();
     let mut pump = |runtime: &mut flui_runtime::ui_runtime::UiRuntime, sink: &mut Sink| {
@@ -177,8 +177,8 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
     }));
     let failures = Arc::new(AtomicUsize::new(0));
     let reports = Arc::clone(&failures);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
-        move |report| {
+    runtime.set_frame_failure_handler(Some(
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             assert!(matches!(
                 &report.kind,
                 flui_runtime::frame_failure::FrameFailureKind::Pipeline {
@@ -186,8 +186,8 @@ fn a_competing_text_loan_waits_for_an_explicit_input_change() {
                 } if matches!(error.error(), flui_rendering::RenderError::TextContextBusy)
             ));
             reports.fetch_add(1, Ordering::SeqCst);
-        },
-    )));
+        }),
+    ));
     let font_size = Arc::new(AtomicU64::new(16.0_f64.to_bits()));
     let rebuild = Arc::new(parking_lot::Mutex::new(None));
     runtime
@@ -300,7 +300,7 @@ fn text_frame_completion_waits_for_measurement(pending: bool) {
     let preparation_reports = Arc::new(AtomicUsize::new(0));
     let mut runtime = crate::owner_publication::runtime();
     let reports = Arc::clone(&preparation_reports);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
+    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureCallback::new(
         move |report| {
             assert!(matches!(
                 &report.kind,
@@ -359,7 +359,7 @@ fn an_unregistered_capture_parks_until_its_provider_changes() {
     let completed = Arc::new(AtomicUsize::new(0));
     let failures = Arc::new(AtomicUsize::new(0));
     let reports = Arc::clone(&failures);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
+    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureCallback::new(
         move |report| {
             assert!(matches!(
                 &report.kind,
@@ -760,8 +760,8 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
     *store.borrow_mut() = Some(focused);
     let pending_reports = Arc::new(AtomicUsize::new(0));
     let reports = Arc::clone(&pending_reports);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
-        move |report| {
+    runtime.set_frame_failure_handler(Some(
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             let flui_runtime::frame_failure::FrameFailureKind::Pipeline { error } = &report.kind
             else {
                 panic!("expected a pipeline failure");
@@ -778,8 +778,8 @@ fn parked_partial_text_geometry_is_unavailable_to_the_real_ime_store() {
                 }]
             );
             reports.fetch_add(1, Ordering::SeqCst);
-        },
-    )));
+        }),
+    ));
     pending.set(true);
     let handle = rebuild
         .borrow()
@@ -1214,8 +1214,8 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
     let deadline_calls = Rc::new(Cell::new(0));
     let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(flui_runtime::frame_failure::FrameFailureHandler::new(
-        move |report| {
+    runtime.set_frame_failure_handler(Some(
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             let sampling = match &report.kind {
                 FrameFailureKind::SamplingPanic {
                     first,
@@ -1235,8 +1235,8 @@ fn animated_preparation_retains_its_tick(failing_deadline: bool) {
                 report.consecutive_failures,
                 sampling,
             ));
-        },
-    )));
+        }),
+    ));
     let _deadline = failing_deadline.then(|| {
         use flui_interaction::gesture::GestureRecognizer as _;
         let calls = Rc::clone(&deadline_calls);
@@ -1569,7 +1569,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
         utf16::{Utf16Offset, Utf16Range},
     };
     use flui_runtime::frame_failure::{
-        FailureDisposition, FrameFailureHandler, FrameFailureKind, SamplingFailureOrigin,
+        FailureDisposition, FrameFailureCallback, FrameFailureKind, SamplingFailureOrigin,
         SamplingStage,
     };
     use flui_runtime::ui_runtime::TextSizingSettlement;
@@ -1592,7 +1592,7 @@ fn retained_deadline_failure_case(background: bool, fail_query: bool) {
     }
     let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         let sampling = match &report.kind {
             FrameFailureKind::SamplingPanic {
                 first,
@@ -2409,7 +2409,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
     use flui_animation::Animation as _;
     use flui_foundation::Listenable as _;
     use flui_runtime::frame_failure::{
-        FailureDisposition, FrameFailureHandler, FrameFailureKind, SamplingFailureOrigin,
+        FailureDisposition, FrameFailureCallback, FrameFailureKind, SamplingFailureOrigin,
         SamplingStage,
     };
     use flui_runtime::ui_runtime::TextSizingSettlement;
@@ -2521,7 +2521,7 @@ fn authority_report_case(late: bool, replace: bool, retained: bool) {
     let changes = Arc::new(AtomicUsize::new(0));
     let accepted_changes = Arc::clone(&changes);
     let primary_id = runtime.presentation_id();
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         let sampling = match &report.kind {
             FrameFailureKind::SamplingPanic {
                 first,
@@ -2675,7 +2675,7 @@ fn a_late_preparation_report_replaces_its_own_ready_text_before_geometry_publica
 fn sampling_report_replacement_case(late_preparation: bool) {
     use flui_foundation::Listenable as _;
     use flui_runtime::frame_failure::{
-        FailureDisposition, FrameFailureHandler, FrameFailureKind, SamplingFailureOrigin,
+        FailureDisposition, FrameFailureCallback, FrameFailureKind, SamplingFailureOrigin,
         SamplingStage,
     };
     use flui_runtime::ui_runtime::TextSizingSettlement;
@@ -2776,7 +2776,7 @@ fn sampling_report_replacement_case(late_preparation: bool) {
     let target_id = runtime.presentation_id();
     let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         let sampling = match &report.kind {
             FrameFailureKind::SamplingPanic {
                 first, blocking, ..

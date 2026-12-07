@@ -554,7 +554,7 @@ no raw platform event crosses into it. `owner_input_contract`'s
 While a tap is registered (`UiRuntime::input_taps`, ADR-0215 §1) the runtime
 emits an `InputRecord` per applied input from the methods that apply it —
 `handle_input_addressed`, `apply_window_observation` (and the merged pending
-window state, one row per value), `note_frame_vsync` and `dispatch_accessibility`
+window state, one row per value), `note_frame_request` and `dispatch_accessibility`
 — so the owner FIFO and a headless host record the same rows. Each row is
 admitted after its dispatch committed (a dispatch panic is recorded, then
 resumed), followed by the arena decisions a `GestureObserver` on each presentation's
@@ -579,7 +579,7 @@ second contained call or before its next row, and a removed tap is retired after
 the failure is reported, so its destructor's panic never comes first. Finishing (the
 handle's `finish`, or the registry's drop for taps installed for the runtime's
 life) delivers that tap's pending gap and `End` row, or reports
-`RecordingIncomplete`; finishing inside a tap call counts the rows its pass has
+`RecordingIncompleteError`; finishing inside a tap call counts the rows its pass has
 not offered that tap yet (the running row too, when its call has not started),
 and rows queued for a later pass, as lost in those final rows.
 An AT request no handler ran for is recorded `Unhandled`, as a key is. Handles are
@@ -819,7 +819,7 @@ that window alone) and is no term of `next_wake`, which a host delivers to every
 `owed_frame_requests` makes the request only where the instant differs from what the window was
 last asked, so a window hears an instant once whatever other windows draw, and withdraws it once
 nothing is owed; `OwedFrameRequest::deliver` records it as asked after the host's call returns.
-`OwnerDelivery` delivers them at the end of every runtime work item that is not terminal and
+`deliver_owed_frames` (`owner/delivery.rs`) delivers them at the end of every runtime work item that is not terminal and
 after an installation, with the runtime back; the headless host after each pump, observation and
 notice, and before it computes its wait or decides it has settled. Only a frame of the
 presentation's own window, delivered once its instant has come (`note_frame_request`), serves the

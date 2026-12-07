@@ -6,7 +6,7 @@ use std::rc::Rc;
 use flui_foundation::PresentationId;
 use flui_platform::PlatformWindow;
 
-use flui_runtime::owner_turn::{CloseRequestHandler, CloseRequestRouter, PreparedCloseRequest};
+use flui_runtime::owner_turn::{CloseRequestCallback, CloseRequestRouter, PreparedCloseRequest};
 
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::CloseReason;
@@ -87,7 +87,7 @@ pub(super) fn register_close_requests(
     ui_runtime: &UiRuntime,
     presentation: PresentationId,
     window: &Rc<HeadlessWindow>,
-    handler: Option<CloseRequestHandler>,
+    handler: Option<CloseRequestCallback>,
 ) {
     let address = flui_foundation::PresentationAddress {
         ui_runtime_id: ui_runtime.id(),

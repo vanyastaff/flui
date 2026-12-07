@@ -18,7 +18,7 @@ use flui_painting::paint::{BlendMode, ColorFilter, FilterQuality, Image, ImageRe
 use flui_painting::styling::Color;
 use flui_painting::{Canvas, DisplayList};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
-use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
 use flui_rendering::testing::seam::{self, OWED_FACTS};
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe as _, RenderTester, TreeNode, box_node, sliver_node,
@@ -540,7 +540,7 @@ fn what_a_layout_computed_is_in_the_layout_record() {
     for index in 0..3 {
         list = list.child(
             box_node(RenderSizedBox::fixed(4.0, 4.0)).with_parent_data_seed(
-                ParentDataSeed::SliverMultiBoxAdaptor(SliverMultiBoxAdaptorParentData::new(index)),
+                ParentDataSeed::SliverMultiBoxAdapter(SliverMultiBoxAdapterParentData::new(index)),
             ),
         );
     }
@@ -812,7 +812,7 @@ fn parent_data_describes_what_a_view_set_under_parent_names() {
         Box::new(SliverPhysicalParentData::default()),
         Box::new(TableCellParentData::default()),
         Box::new(SliverCrossAxisParentData::default()),
-        Box::new(SliverMultiBoxAdaptorParentData::new(3)),
+        Box::new(SliverMultiBoxAdapterParentData::new(3)),
     ];
     let described = set
         .into_iter()

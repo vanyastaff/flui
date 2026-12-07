@@ -137,7 +137,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
   lease holds (`crates/flui-view/src/element/sparse_children.rs`): the reconcile carries a
   keyless resident outside the band over without rebuilding it unless it is held, and
   `retain_band` exempts the held children from eviction. A build request for an index
-  outside the band is skipped (`sliver_adaptor.rs`), so a header whose row has left the band
+  outside the band is skipped (`sliver_adapter.rs`), so a header whose row has left the band
   is evicted today and cannot be asked back.
 - **Shape.** A mode of the two lists on the shared walk (`RenderSliverList`,
   `RenderSliverVariedExtentList`), in a module of its own, `sliver/sticky_rows.rs` *(proposed)*:
@@ -177,7 +177,7 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
 - **Limits, stated in the documentation:** one level pins; the fixed-extent list and the grid
   keep walks of their own and are not covered.
 - **Widgets.** `SliverList` and `SliverVariedExtentList` gain `.sticky_rows(..)`; `ListView`'s
-  builders pass it through. The lists' configurations in `sliver_adaptor.rs` carry the
+  builders pass it through. The lists' configurations in `sliver_adapter.rs` carry the
   `Rc<StickyRows>`, so `ListConfig` stops being `Copy`.
 - **Crates.** `flui-objects`, `flui-view` (the trait method, the manager's kept set and its
   three readers, the configurations), `flui-widgets`. No frozen crate. The kept set is

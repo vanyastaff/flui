@@ -11,7 +11,7 @@ use flui_widgets::{Column, SizedBox};
 
 use super::*;
 use crate::frame_failure::{
-    DeviceRecovery, FailureDisposition, FrameFailureHandler, FrameFailureKind, PanicText,
+    DeviceRecovery, FailureDisposition, FrameFailureCallback, FrameFailureKind, PanicText,
 };
 use crate::testing::ScriptedSink;
 use flui_view::__runtime::{LifecycleHook, RecoveredAt};
@@ -45,7 +45,7 @@ enum ObservedKind {
 fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<Mutex<Vec<ObservedFailure>>> {
     let observed = Arc::new(Mutex::new(Vec::new()));
     let handler_observed = Arc::clone(&observed);
-    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         let kind = match &report.kind {
             FrameFailureKind::SamplingPanic { .. } => ObservedKind::Sampling,
             FrameFailureKind::RecoveredPanic {
@@ -193,7 +193,7 @@ pub(crate) fn panicking_handler_does_not_escape_or_duplicate_recovery() {
     let ui_runtime = UiRuntime::for_test();
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let handler_calls = Arc::clone(&calls);
-    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |_| {
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |_| {
         handler_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         panic!("handler panic")
     })));

@@ -60,7 +60,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverGeometry, child_paint_offset, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
-    parent_data::SliverMultiBoxAdaptorParentData,
+    parent_data::SliverMultiBoxAdapterParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
     traits::RenderSliver,
@@ -84,7 +84,7 @@ const FIRST_ESTIMATE: f64 = 50.0;
 /// A request-strategy lazy list whose items take the extent a delegate gives each of them
 /// (see the module documentation).
 ///
-/// The element tree builds the children: `SliverAdaptorElement<RenderSliverVariedExtentList>`
+/// The element tree builds the children: `SliverAdapterElement<RenderSliverVariedExtentList>`
 /// in `flui-view` services the build requests this object emits for the absent items of its
 /// band and evicts the children outside the band it retains.
 ///
@@ -294,7 +294,7 @@ impl RenderSliverVariedExtentList {
     /// lays out outside the band.
     fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         mut pass: PartsBuilder,
     ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
@@ -424,7 +424,7 @@ impl Inspect for RenderSliverVariedExtentList {
 
 impl RenderSliver for RenderSliverVariedExtentList {
     type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
+    type ParentData = SliverMultiBoxAdapterParentData;
 
     /// What the last layout shows, the number of children it shows, whether its scroll extent
     /// is exact (every item answered), and the correction it owes the viewport.

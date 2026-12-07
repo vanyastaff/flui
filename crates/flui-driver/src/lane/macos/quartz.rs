@@ -106,7 +106,7 @@ fn key_event(
         CGEvent::new_keyboard_event(Some(&*source), key.0, down),
         "a key",
     )?;
-    if Modifier::of(key).is_some() {
+    if Modifier::from_key(key).is_some() {
         // A modifier is a flags change, its state read from the flags it leaves.
         CGEvent::set_type(Some(&*event), CGEventType::FlagsChanged);
     }

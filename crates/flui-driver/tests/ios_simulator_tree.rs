@@ -2340,7 +2340,7 @@ fn the_screen_projects_to_the_apps_tree() {
             6,
             "the announcers are left out"
         );
-        let projection = Projection::of(&app, &projected);
+        let projection = Projection::from_trees(&app, &projected);
         assert!(
             projection.is_equal(),
             "{identifiers}: {:?}",
@@ -2411,7 +2411,7 @@ fn the_elements_of_a_container_voiceover_skips_find_their_nodes() {
     container.children = std::mem::take(&mut wrapped.elements);
     wrapped.elements = vec![container];
     let projected = tree::read(&wrapped, &controls(), placing()).expect("matched");
-    assert!(Projection::of(&controls(), &projected).is_equal());
+    assert!(Projection::from_trees(&controls(), &projected).is_equal());
 }
 
 /// An app node matched once is matched to nothing else: an element inside an element no node
@@ -2811,7 +2811,7 @@ fn the_lane_reads_and_presses_through_the_simulators_window() {
     assert!(AccessibilityApi::SimulatorAx.activates());
     assert!(!AccessibilityApi::UiAutomator.activates());
     let projected = lane.read_tree(&placement(), &app).expect("the tree");
-    assert!(Projection::of(&app, &projected).is_equal());
+    assert!(Projection::from_trees(&app, &projected).is_equal());
     assert_eq!(projected.roots[0].window, Some(window()));
     assert_eq!(screen.requests(), [request()]);
     lane.invoke(&placement(), "like", &app).expect("pressed");

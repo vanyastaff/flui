@@ -254,7 +254,7 @@ impl<'d> Window<'d> {
     /// As [`Self::read`] and [`Self::os_tree`]; [`Error::Busy`](crate::Error::Busy) as above.
     pub fn compare_projection(&mut self) -> Result<Projection> {
         let (app, os) = self.read_against()?;
-        Ok(Projection::of(&app, &os))
+        Ok(Projection::from_trees(&app, &os))
     }
 
     /// Whether the window is the one `spec` describes.

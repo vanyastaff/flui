@@ -9,7 +9,7 @@ use std::rc::Rc;
 use flui_foundation::{PresentationAddress, PresentationId, UiRuntimeId};
 use flui_platform::PlatformWindow;
 use flui_runtime::owner_turn::{
-    CloseRequestHandler, CloseRequestRouter, CloseResponse, PreparedCloseRequest, QuitRequest,
+    CloseRequestCallback, CloseRequestRouter, CloseResponse, PreparedCloseRequest, QuitRequest,
     QuitVerdict,
 };
 use flui_view::CloseReason;
@@ -60,7 +60,7 @@ fn register(
     router: &CloseRequestRouter,
     at: PresentationAddress,
     window: &Rc<dyn PlatformWindow>,
-    handler: CloseRequestHandler,
+    handler: CloseRequestCallback,
 ) {
     let prepared = PreparedCloseRequest::new(at, window, Some(handler));
     router
@@ -91,7 +91,7 @@ fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
         &router,
         closes_itself,
         &window,
-        CloseRequestHandler::new(move |_| {
+        CloseRequestCallback::new(move |_| {
             let _ = &capture;
             let router = own_router.upgrade().expect("the router asks");
             drop(router.take(closes_itself));
@@ -135,7 +135,7 @@ fn a_quit_whose_consultation_panics_is_cancelled_and_resumed_once() {
         &router,
         refuses,
         &window,
-        CloseRequestHandler::new(|request| {
+        CloseRequestCallback::new(|request| {
             assert_ne!(
                 request.reason(),
                 CloseReason::Program,
@@ -180,7 +180,7 @@ fn the_router_contains_the_report_of_a_handlers_panic() {
         &router,
         at,
         &window,
-        CloseRequestHandler::new(|_| panic!("deliberate handler panic under test")),
+        CloseRequestCallback::new(|_| panic!("deliberate handler panic under test")),
     );
     let _diagnostics = crate::scoped_diagnostics(FailsOnEveryEvent);
     for reason in [

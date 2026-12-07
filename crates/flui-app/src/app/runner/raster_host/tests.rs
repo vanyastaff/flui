@@ -2492,7 +2492,7 @@ fn a_window_the_raster_thread_settled_owes_no_floor_beside_one_it_renders() {
     let _loop_host = LoopRasterHost::swap_in(&shared);
     let runtime = || {
         let ui_runtime = crate::app::runner::host::build_ui_runtime(
-            crate::app::window_test_support::headless_test_window(),
+            crate::app::test_window::headless_test_window(),
             1.0,
         )
         .expect("the runner builds a runtime");

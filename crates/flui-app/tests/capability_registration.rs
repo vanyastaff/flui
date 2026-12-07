@@ -10,7 +10,7 @@ use flui_platform::ClipboardRead;
 use flui_platform::capability::{
     Capability, CapabilityRegistrar, Plugin, ProviderContext, Resolver,
 };
-use flui_runtime::capability::{CapabilityConflict, ProviderTier};
+use flui_runtime::capability::{CapabilityConflictError, ProviderTier};
 use flui_view::prelude::*;
 use flui_widgets::SizedBox;
 
@@ -76,7 +76,7 @@ pub(crate) fn conflicting_registrations_fail_run_before_the_platform_starts() {
         matches!(
             two_plugins,
             Err(LaunchError::CapabilityConflict(
-                CapabilityConflict::Duplicate {
+                CapabilityConflictError::Duplicate {
                     name: "clipboard",
                     tier: ProviderTier::Plugin,
                 }
@@ -90,7 +90,7 @@ pub(crate) fn conflicting_registrations_fail_run_before_the_platform_starts() {
         matches!(
             shared_name,
             Err(LaunchError::CapabilityConflict(
-                CapabilityConflict::SharedName { name: "clipboard" }
+                CapabilityConflictError::SharedName { name: "clipboard" }
             ))
         ),
         "{shared_name:?}"
@@ -108,7 +108,7 @@ pub(crate) fn conflicting_registrations_fail_run_before_the_platform_starts() {
         matches!(
             two_overrides,
             Err(LaunchError::CapabilityConflict(
-                CapabilityConflict::Duplicate {
+                CapabilityConflictError::Duplicate {
                     tier: ProviderTier::Override,
                     ..
                 }
@@ -137,7 +137,7 @@ pub(crate) fn a_conflicting_launch_fails_run_app_before_the_platform_starts() {
         matches!(
             launched,
             Err(LaunchError::CapabilityConflict(
-                CapabilityConflict::Duplicate {
+                CapabilityConflictError::Duplicate {
                     name: "clipboard",
                     tier: ProviderTier::Plugin,
                 }

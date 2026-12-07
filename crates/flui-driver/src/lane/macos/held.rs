@@ -138,7 +138,7 @@ impl HeldKeys {
                 let held_shift = self
                     .held
                     .iter()
-                    .any(|&code| Modifier::of(KeyCode(code)) == Some(Modifier::Shift));
+                    .any(|&code| Modifier::from_key(KeyCode(code)) == Some(Modifier::Shift));
                 if *shift && !held_shift {
                     vec![
                         Keystroke::ShiftFor(key.0),
@@ -306,6 +306,6 @@ impl HeldKeys {
 /// The `CGEventFlags` of the modifiers among `held`.
 fn flags_of(held: &[u16]) -> u64 {
     held.iter()
-        .filter_map(|&code| Modifier::of(KeyCode(code)))
+        .filter_map(|&code| Modifier::from_key(KeyCode(code)))
         .fold(0, |flags, modifier| flags | modifier.flag())
 }

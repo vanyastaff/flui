@@ -63,7 +63,7 @@ runtimes are doing, and runs no application code where it is not allowed to.
 `SESSION_END_BUDGET` is 3 s, counted from the start of the `Ending` phase, for the framework's work.
 
 1. **Query.** For each presentation of a UI runtime in its slot, the close is asked with
-   `CloseReason::SessionEnd`: the `CloseRequestHandler`, then the guard. `hold` does not refuse it
+   `CloseReason::SessionEnd`: the `CloseRequestCallback`, then the guard. `hold` does not refuse it
    (the registry writes what the hold protects); `require_decision` and a `KeepOpen` do, and record
    `PendingClose(SessionEnd)`. The answer is `Block` when any presentation refuses or any
    `SessionEndBlock` lives (ADR-0237 decision 8), and `Proceed` otherwise. A UI runtime that is

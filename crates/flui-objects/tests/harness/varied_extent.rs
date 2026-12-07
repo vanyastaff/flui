@@ -22,7 +22,7 @@ use flui_objects::{
 };
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
-use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
 use flui_rendering::testing::{
     FrameRun, ParentDataSeed, Probe, RenderTester, TreeNode, box_node, sliver_node,
 };
@@ -143,8 +143,8 @@ fn with_seeds(sliver: TreeNode, seeded: &[(usize, f64)]) -> TreeNode {
             node.child(
                 box_node(RenderColoredBox::red(300.0, height))
                     .label(label)
-                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                        SliverMultiBoxAdaptorParentData::new(index),
+                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                        SliverMultiBoxAdapterParentData::new(index),
                     )),
             )
         })
@@ -1490,8 +1490,8 @@ pub(super) fn harness_sliver_list_records_each_child_at_its_own_extent() {
             node.child(
                 box_node(RenderColoredBox::red(300.0, height))
                     .label(label)
-                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                        SliverMultiBoxAdaptorParentData::new(index),
+                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                        SliverMultiBoxAdapterParentData::new(index),
                     )),
             )
         },

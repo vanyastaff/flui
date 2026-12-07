@@ -69,7 +69,7 @@ use parking_lot::RwLock;
 
 #[cfg(test)]
 use super::frame_failure::{FailureDisposition, FrameFailureKind, SegmentPhase};
-use super::frame_failure::{FrameFailureDetail, FrameFailureHandler};
+use super::frame_failure::{FrameFailureCallback, FrameFailureDetail};
 use super::presentation_forest::PresentationForest;
 
 /// Default bound of the owner inbox, matching the pipeline dirty-channel
@@ -360,7 +360,7 @@ pub struct UiRuntime {
     /// bootstrap via [`Self::set_frame_failure_handler`]). Runtime-scoped,
     /// never process-global; cloned out of the cell before every delivery
     /// so the callback runs with no UI runtime borrow held.
-    frame_failure_handler: Rc<RefCell<Option<FrameFailureHandler>>>,
+    frame_failure_handler: Rc<RefCell<Option<FrameFailureCallback>>>,
     /// Addressed scheduling reports accepted while the runtime is checked out.
     /// They leave with an owned delivery batch before its owner lease returns.
     pending_sampling_reports: RefCell<Vec<crate::frame_failure::FrameFailureReport>>,

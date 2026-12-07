@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
+use flui_runtime::owner_turn::{CloseRequestCallback, CloseResponse};
 use flui_testing::host::{HeadlessHost, HeadlessWindow};
 use flui_testing::widgets::{lay_out, tight};
 use flui_view::{
@@ -603,9 +603,9 @@ pub(crate) fn a_window_of_another_window_system_is_refused() {
 
 /// A close handler that records the reason of every close it is asked and
 /// keeps the window open.
-fn keeping_open(asked: &Rc<RefCell<Vec<CloseReason>>>) -> CloseRequestHandler {
+fn keeping_open(asked: &Rc<RefCell<Vec<CloseReason>>>) -> CloseRequestCallback {
     let asked = Rc::clone(asked);
-    CloseRequestHandler::new(move |request| {
+    CloseRequestCallback::new(move |request| {
         asked.borrow_mut().push(request.reason());
         CloseResponse::KeepOpen
     })
@@ -666,9 +666,9 @@ pub(crate) fn a_close_handler_is_asked_after_the_guard_and_first_at_a_session_en
 
 /// A close handler that records the reason of every close it is asked and
 /// lets the window close.
-fn letting_close(asked: &Rc<RefCell<Vec<CloseReason>>>) -> CloseRequestHandler {
+fn letting_close(asked: &Rc<RefCell<Vec<CloseReason>>>) -> CloseRequestCallback {
     let asked = Rc::clone(asked);
-    CloseRequestHandler::new(move |request| {
+    CloseRequestCallback::new(move |request| {
         asked.borrow_mut().push(request.reason());
         CloseResponse::Close
     })

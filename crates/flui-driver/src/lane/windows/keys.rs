@@ -69,7 +69,7 @@ pub enum Modifier {
 impl Modifier {
     /// The modifier `key` is, if it is one.
     #[must_use]
-    pub fn of(key: VirtualKey) -> Option<Self> {
+    pub fn from_key(key: VirtualKey) -> Option<Self> {
         match key.code {
             0x10 | 0xA0 | 0xA1 => Some(Self::Shift),
             0x11 | 0xA2 | 0xA3 => Some(Self::Control),

@@ -233,9 +233,10 @@ fn anti_aliased_pixels_count_unless_the_tolerance_excuses_them() {
 #[test]
 fn a_logical_region_covers_every_device_pixel_it_touches() {
     let rect =
-        DeviceRect::of_logical(LogicalRect::new(1.25, 0.5, 2.0, 1.0), 2.0).expect("a region");
+        DeviceRect::try_from_logical(LogicalRect::new(1.25, 0.5, 2.0, 1.0), 2.0).expect("a region");
     assert_eq!(rect, DeviceRect::new(2, 1, 5, 2));
-    let left_of = DeviceRect::of_logical(LogicalRect::new(-3.0, 0.0, 4.0, 1.0), 1.0).expect("cut");
+    let left_of =
+        DeviceRect::try_from_logical(LogicalRect::new(-3.0, 0.0, 4.0, 1.0), 1.0).expect("cut");
     assert_eq!(left_of, DeviceRect::new(0, 0, 1, 1));
     for (rect, scale) in [
         (LogicalRect::new(f64::NAN, 0.0, 1.0, 1.0), 1.0),
@@ -243,7 +244,7 @@ fn a_logical_region_covers_every_device_pixel_it_touches() {
         (LogicalRect::new(0.0, 0.0, 1.0, 1.0), 0.0),
         (LogicalRect::new(0.0, 0.0, 1e300, 1.0), 1.0),
     ] {
-        let refused = DeviceRect::of_logical(rect, scale).expect_err("no device pixels");
+        let refused = DeviceRect::try_from_logical(rect, scale).expect_err("no device pixels");
         assert!(
             matches!(refused, Error::InvalidArgument { .. }),
             "{refused:?}"
@@ -436,7 +437,10 @@ fn update_modes_write_baselines_and_a_written_one_still_fails() {
     );
     assert!(
         Baselines::new(dir.path())
-            .path("../escape", &flui_driver::pixels::BaselineKey::of(&first))
+            .path(
+                "../escape",
+                &flui_driver::pixels::BaselineKey::from_capture(&first)
+            )
             .is_err()
     );
 }
@@ -447,7 +451,10 @@ fn a_baseline_past_its_bounds_or_not_a_png_is_refused_before_it_is_decoded() {
     let baselines = Baselines::new(dir.path());
     let capture = capture_of(image(2, 2, WHITE));
     let path = baselines
-        .path("broken", &flui_driver::pixels::BaselineKey::of(&capture))
+        .path(
+            "broken",
+            &flui_driver::pixels::BaselineKey::from_capture(&capture),
+        )
         .expect("a path");
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("the folder");
     std::fs::write(&path, b"not a png").expect("the file");

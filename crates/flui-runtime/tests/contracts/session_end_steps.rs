@@ -16,7 +16,7 @@ use flui_platform::{
     TargetPlatform,
 };
 use flui_runtime::owner_turn::{
-    CloseRequestHandler, CloseRequestRouter, CloseResponse, NoticeDelivery, PreparedCloseRequest,
+    CloseRequestCallback, CloseRequestRouter, CloseResponse, NoticeDelivery, PreparedCloseRequest,
     SessionEnd, SessionEndHost, SessionEndStep,
 };
 use flui_runtime::window_system::WindowSystem;
@@ -124,7 +124,7 @@ fn register(
     router: &CloseRequestRouter,
     at: PresentationAddress,
     window: &Rc<dyn PlatformWindow>,
-    handler: CloseRequestHandler,
+    handler: CloseRequestCallback,
 ) {
     let prepared = PreparedCloseRequest::new(at, window, Some(handler));
     router
@@ -158,7 +158,7 @@ fn a_window_whose_question_panics_refuses_and_a_failing_report_costs_nothing() {
             &router,
             panics,
             &windows[0],
-            CloseRequestHandler::new(move |_| {
+            CloseRequestCallback::new(move |_| {
                 let _ = &capture;
                 let router = own_router.upgrade().expect("the router asks");
                 drop(router.take(panics));
@@ -171,7 +171,7 @@ fn a_window_whose_question_panics_refuses_and_a_failing_report_costs_nothing() {
             &router,
             asked_after,
             &windows[1],
-            CloseRequestHandler::new(move |request| {
+            CloseRequestCallback::new(move |request| {
                 recorded.borrow_mut().push(request.reason());
                 CloseResponse::Close
             }),

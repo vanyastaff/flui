@@ -36,7 +36,7 @@ pub enum ProjectionDifference {
 impl Projection {
     /// The projections of `app` and `os`.
     #[must_use]
-    pub fn of(app: &Tree, os: &Tree) -> Self {
+    pub fn from_trees(app: &Tree, os: &Tree) -> Self {
         Self {
             app: normalized_outline(&app.roots),
             os: normalized_outline(&os.roots),

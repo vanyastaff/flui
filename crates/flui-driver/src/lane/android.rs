@@ -290,7 +290,7 @@ impl AndroidLane {
             None
         };
         let uinput = probe_uinput(adb.as_mut());
-        let dump_files = uiautomator::DumpFiles::of_session(&crate::launch::launch_token()?[..16]);
+        let dump_files = uiautomator::DumpFiles::for_session(&crate::launch::launch_token()?[..16]);
         Ok(Self {
             adb,
             package,

@@ -28,7 +28,7 @@ use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
 use flui_rendering::delegates::SliverGridDelegateWithFixedCrossAxisCount;
 use flui_rendering::input_regions::InputRegionKind;
-use flui_rendering::parent_data::{SliverMultiBoxAdaptorParentData, StackParentData};
+use flui_rendering::parent_data::{SliverMultiBoxAdapterParentData, StackParentData};
 use flui_rendering::testing::seam;
 use flui_rendering::testing::{ParentDataSeed, RenderTester, TreeNode, box_node, sliver_node};
 use flui_rendering::traits::TextBaseline;
@@ -70,8 +70,8 @@ fn adapter() -> TreeNode {
 fn with_items(mut node: TreeNode) -> TreeNode {
     for index in 0..12 {
         node = node.child(
-            leaf().with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                SliverMultiBoxAdaptorParentData::new(index),
+            leaf().with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                SliverMultiBoxAdapterParentData::new(index),
             )),
         );
     }
@@ -929,8 +929,8 @@ fn a_scroll_offset_is_read_from_what_the_layout_laid_out() {
     let mut list = sliver_node(RenderSliverFixedExtentList::new(50.0, 12));
     for index in 0..12 {
         list = list.child(
-            leaf().with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                SliverMultiBoxAdaptorParentData::new(index),
+            leaf().with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                SliverMultiBoxAdapterParentData::new(index),
             )),
         );
     }

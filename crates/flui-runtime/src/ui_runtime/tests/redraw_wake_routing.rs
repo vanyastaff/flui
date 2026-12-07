@@ -321,7 +321,7 @@ pub(crate) fn a_tail_panic_whose_wake_panics_keeps_its_report_and_backoff() {
     );
     let reports = Arc::new(AtomicU32::new(0));
     let counted = Arc::clone(&reports);
-    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
+    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureCallback::new(
         move |_| {
             counted.fetch_add(1, AtomicOrdering::SeqCst);
         },

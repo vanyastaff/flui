@@ -108,7 +108,7 @@ blocks) and the runtime does not.
    rate of its own held frames. Both generations, the preparation's and the AppKit tick's below,
    come from an `IdMint`; an exhausted mint mints no more, so a frame held by a segment its
    premises still accept waits for its window to be seen, and a request arms no tick.
-3. **Every host delivers at the end of a work item.** `OwnerDelivery` takes the requests under the
+3. **Every host delivers at the end of a work item.** `deliver_owed_frames` takes the requests under the
    lease of each runtime work item that is not terminal, and after an installation that succeeded,
    and delivers them once the runtime is back, each contained in the work item's `FirstPanic`.
    `flui_testing::host::HeadlessHost` delivers after each pump, window observation and system notice, and

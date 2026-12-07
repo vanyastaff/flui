@@ -7,7 +7,7 @@ use super::ParentData;
 use flui_foundation::geometry::{Offset, canonical_bits_f64};
 
 // ============================================================================
-// SLIVER MULTI BOX ADAPTOR PARENT DATA
+// SLIVER MULTI BOX ADAPTER PARENT DATA
 // ============================================================================
 
 /// The pair a lazy sliver hands down to each materialised child.
@@ -26,7 +26,7 @@ pub struct SliverSlot {
     pub logical: usize,
     /// The position within the semantic set, or `None` for a child that is not
     /// a member of it — see
-    /// [`SliverMultiBoxAdaptorParentData::semantic_index`].
+    /// [`SliverMultiBoxAdapterParentData::semantic_index`].
     pub semantic: Option<usize>,
 }
 
@@ -53,11 +53,12 @@ impl SliverSlot {
     }
 }
 
-/// Parent data for sliver multi-box adaptor children (SliverList, etc).
+/// Parent data for sliver multi-box adapter children (SliverList, etc).
 ///
 /// Combines logical offset, index, and keep-alive functionality.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SliverMultiBoxAdaptorParentData {
+#[doc(alias = "SliverMultiBoxAdaptorParentData")]
+pub struct SliverMultiBoxAdapterParentData {
     /// Logical offset in scrollable axis.
     pub layout_offset: f64,
 
@@ -80,7 +81,7 @@ pub struct SliverMultiBoxAdaptorParentData {
     pub semantic_index: Option<usize>,
 }
 
-impl SliverMultiBoxAdaptorParentData {
+impl SliverMultiBoxAdapterParentData {
     /// Create with a logical index that is also its semantic position.
     pub const fn new(index: usize) -> Self {
         Self {
@@ -132,13 +133,13 @@ impl SliverMultiBoxAdaptorParentData {
     }
 }
 
-impl Default for SliverMultiBoxAdaptorParentData {
+impl Default for SliverMultiBoxAdapterParentData {
     fn default() -> Self {
         Self::zero()
     }
 }
 
-impl Hash for SliverMultiBoxAdaptorParentData {
+impl Hash for SliverMultiBoxAdapterParentData {
     fn hash<H: Hasher>(&self, state: &mut H) {
         canonical_bits_f64(self.layout_offset).hash(state);
         self.index.hash(state);
@@ -148,7 +149,7 @@ impl Hash for SliverMultiBoxAdaptorParentData {
 /// Describes nothing: the index and the semantic position are the child's slot in its list,
 /// which the element side stamps and the list's layout rewrites, and the layout offset is the
 /// layout's output. No view sets any of them.
-impl crate::parent_data::ParentData for SliverMultiBoxAdaptorParentData {}
+impl crate::parent_data::ParentData for SliverMultiBoxAdapterParentData {}
 
 // ============================================================================
 // SLIVER PHYSICAL PARENT DATA
@@ -221,7 +222,7 @@ mod tests {
     /// disagree with themselves.
     #[test]
     fn with_index_moves_the_semantic_position_too() {
-        let moved = SliverMultiBoxAdaptorParentData::zero().with_index(9);
+        let moved = SliverMultiBoxAdapterParentData::zero().with_index(9);
         assert_eq!(
             (moved.index, moved.semantic_index),
             (9, Some(9)),

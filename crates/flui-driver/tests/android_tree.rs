@@ -467,7 +467,7 @@ fn a_dump_is_matched_to_the_apps_tree_and_projects_to_what_it_published() {
         "an empty text reads as the app's empty value"
     );
     assert_eq!(os.roots[0].window, app.roots[0].window);
-    let projection = Projection::of(&app, &os);
+    let projection = Projection::from_trees(&app, &os);
     assert!(projection.is_equal(), "{:?}", projection.differences());
     assert!(!os.truncated);
 }
@@ -484,7 +484,7 @@ fn a_node_off_by_more_than_the_tolerance_or_of_another_class_is_not_matched() {
     let far = CONTROLS.replace("bounds=\"[0,94][119,173]\"", "bounds=\"[0,94][123,173]\"");
     let os = tree::read(&dump(&far), PACKAGE, &app, MAPPING).expect("the rest matches");
     assert_eq!(find(&os.roots, "like"), None);
-    assert!(!Projection::of(&app, &os).is_equal());
+    assert!(!Projection::from_trees(&app, &os).is_equal());
     // A switch served as a plain button, a name changed, a state flipped: no match either.
     for changed in [
         CONTROLS.replace("android.widget.ToggleButton", "android.widget.Button"),
@@ -1084,7 +1084,7 @@ fn what_a_dump_cannot_show_is_no_difference() {
         10,
         "the two announcers are left out"
     );
-    let differences = Projection::of(&app, &os).differences();
+    let differences = Projection::from_trees(&app, &os).differences();
     assert_eq!(
         differences,
         vec![ProjectionDifference::MissingFromOs(

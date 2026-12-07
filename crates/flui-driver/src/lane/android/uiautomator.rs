@@ -42,7 +42,7 @@ pub struct DumpFiles {
 impl DumpFiles {
     /// The dumps of the session `session` (lowercase hex) in [`DUMP_DIRECTORY`].
     #[must_use]
-    pub fn of_session(session: &str) -> Self {
+    pub fn for_session(session: &str) -> Self {
         Self::in_directory(DUMP_DIRECTORY, session)
     }
 

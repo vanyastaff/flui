@@ -1572,9 +1572,9 @@ fn offer_semantic_index_to_fragments(
 /// The lazy-sliver slot a host stamped into this node's parent data.
 fn stamped_sliver_parent_data(
     node: &RenderNode,
-) -> Option<&crate::parent_data::SliverMultiBoxAdaptorParentData> {
+) -> Option<&crate::parent_data::SliverMultiBoxAdapterParentData> {
     node.parent_data()
-        .and_then(|pd| pd.downcast_ref::<crate::parent_data::SliverMultiBoxAdaptorParentData>())
+        .and_then(|pd| pd.downcast_ref::<crate::parent_data::SliverMultiBoxAdapterParentData>())
 }
 
 /// Publish a lazy sliver child's position in the set, from the index its host

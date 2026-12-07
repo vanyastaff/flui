@@ -5,7 +5,7 @@ use super::input::FocusCoordinator;
 use super::presentation_lifecycle::HostLifecycle;
 use super::{DEFAULT_COMMAND_CAPACITY, UiRuntime, UiRuntimeError};
 use crate::frame_failure::{
-    FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
+    FailureDisposition, FrameFailureCallback, FrameFailureDetail, FrameFailureKind,
     FrameFailureReport,
 };
 use crate::presentation::{PresentationState, PresentationWindow, RuntimeCapabilities};
@@ -371,7 +371,7 @@ impl UiRuntime {
     /// Install (or clear) the embedder's typed frame-failure callback.
     /// Called by each backend's bootstrap with
     /// `AppConfig::frame_failure_handler` right after UI runtime construction.
-    pub fn set_frame_failure_handler(&self, handler: Option<FrameFailureHandler>) {
+    pub fn set_frame_failure_handler(&self, handler: Option<FrameFailureCallback>) {
         let _prev = std::mem::replace(&mut *self.frame_failure_handler.borrow_mut(), handler);
     }
 
@@ -394,7 +394,7 @@ impl UiRuntime {
     /// presentation's close, the presentation closing, which may already be
     /// gone. The payload stays the caller's: it is read, never dropped here.
     ///
-    /// Delivered through tracing and the registered [`FrameFailureHandler`].
+    /// Delivered through tracing and the registered [`FrameFailureCallback`].
     pub fn report_contained_panic(
         &self,
         address: flui_foundation::PresentationAddress,
@@ -435,7 +435,7 @@ impl UiRuntime {
     ///
     /// The handler is cloned out of its cell before the call so no UI runtime
     /// borrow is held while embedder code runs; see
-    /// [`FrameFailureHandler`]'s doc for the re-entrancy contract it must
+    /// [`FrameFailureCallback`]'s doc for the re-entrancy contract it must
     /// still honor (it runs mid-frame, inside the pump).
     pub(super) fn report_frame_failure(
         &self,
@@ -512,7 +512,7 @@ impl UiRuntime {
     }
 
     fn deliver_failure_report_to(
-        handler: &RefCell<Option<FrameFailureHandler>>,
+        handler: &RefCell<Option<FrameFailureCallback>>,
         detail: FrameFailureDetail,
         report: FrameFailureReport,
     ) {
@@ -664,7 +664,7 @@ impl UiRuntime {
                         { flui_foundation::diagnostics::PRESENTATION_ID } =
                             report.address.presentation_id.as_u64(),
                         ui_runtime_id = report.address.ui_runtime_id.as_u64(),
-                        "FrameFailureHandler delivery failed; the frame failure remains contained"
+                        "FrameFailureCallback delivery failed; the frame failure remains contained"
                     );
                 }))
             {
@@ -679,7 +679,7 @@ impl UiRuntime {
 /// an embedder participate in the owner runtime's checkout protocol.
 pub(crate) struct PendingSamplingReports {
     reports: Vec<FrameFailureReport>,
-    handler: Rc<RefCell<Option<FrameFailureHandler>>>,
+    handler: Rc<RefCell<Option<FrameFailureCallback>>>,
     detail: FrameFailureDetail,
 }
 

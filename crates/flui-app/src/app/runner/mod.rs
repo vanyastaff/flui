@@ -332,7 +332,7 @@ pub fn window_handle(
 /// close-request handler.
 ///
 /// This is how an application finishes a close it kept open: a
-/// [`CloseRequestHandler`](crate::CloseRequestHandler) that answered
+/// [`CloseRequestCallback`](crate::CloseRequestCallback) that answered
 /// [`CloseResponse::KeepOpen`](crate::CloseResponse) in order to save
 /// unsaved work calls this with the address it received in the
 /// [`CloseRequest`](crate::CloseRequest) once the work is done, and the

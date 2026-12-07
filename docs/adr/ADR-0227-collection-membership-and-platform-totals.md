@@ -14,7 +14,7 @@ announce an unrelated count.
 ## Decision
 
 `SemanticSetMapping` remains the combined authority for membership, composed
-offset and declared member count. The generic lazy adaptor installs that count
+offset and declared member count. The generic lazy adapter installs that count
 on its render host through a required `LazyMultiBoxRender` method, independently
 of resident slots. Unknown declarations remain unknown after layout probes.
 

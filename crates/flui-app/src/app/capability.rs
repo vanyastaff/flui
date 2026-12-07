@@ -24,7 +24,7 @@ use flui_platform::{
 };
 
 use super::clipboard_expiry::ClipboardExpiries;
-use flui_runtime::capability::{BuiltIns, CapabilityConflict, CapabilityRegistry};
+use flui_runtime::capability::{BuiltIns, CapabilityConflictError, CapabilityRegistry};
 use flui_runtime::execution::ExecutionServices;
 use flui_view::background::{Background, BackgroundCapability};
 use flui_view::persist::{StorageCapability, StorageHandle};
@@ -40,7 +40,7 @@ pub(crate) type ClipboardSlot = Rc<RefCell<Option<Rc<ClipboardExpiries>>>>;
 ///
 /// Filled by [`Application`](crate::Application)'s `capability` and
 /// `plugin`. Two overrides or two plugins for one capability, or two
-/// capabilities sharing a name, fail the run with a [`CapabilityConflict`]
+/// capabilities sharing a name, fail the run with a [`CapabilityConflictError`]
 /// before the platform starts.
 #[derive(Default)]
 pub(crate) struct AppCapabilities {
@@ -75,11 +75,11 @@ impl AppCapabilities {
     ///
     /// # Errors
     ///
-    /// The first [`CapabilityConflict`] among them.
+    /// The first [`CapabilityConflictError`] among them.
     pub(crate) fn into_registry(
         self,
         slots: &CapabilitySlots,
-    ) -> Result<CapabilityRegistry, CapabilityConflict> {
+    ) -> Result<CapabilityRegistry, CapabilityConflictError> {
         built_ins(slots).compose(
             self.overrides,
             slots.host.clone(),

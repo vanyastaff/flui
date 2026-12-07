@@ -39,10 +39,7 @@ fn prepared_runtime() -> WindowInstall {
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::new(10.0, 10.0))
         .expect("mount root");
-    prepare_replacement_ui_runtime(
-        runtime,
-        crate::app::window_test_support::headless_test_window(),
-    )
+    prepare_replacement_ui_runtime(runtime, crate::app::test_window::headless_test_window())
 }
 
 fn installed_driver(
@@ -80,7 +77,7 @@ fn a_reentrant_rendered_install_publishes_runtime_and_driver_together() {
             runtime
                 .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
                 .expect("mount root");
-            let window = crate::app::window_test_support::headless_test_window();
+            let window = crate::app::test_window::headless_test_window();
             let mut prepared = super::super::owner_dispatch::prepare_ui_runtime_alongside(
                 runtime,
                 Rc::clone(&window),
@@ -717,7 +714,7 @@ fn native_operation_retains_owners_after_the_last_external_handle_is_released() 
             ui_runtime_id: runtime.id(),
             presentation_id: runtime.presentation_id(),
         };
-        let window = crate::app::window_test_support::headless_test_window();
+        let window = crate::app::test_window::headless_test_window();
         let native = NativeBindings::new();
         let retired = Arc::new(AtomicUsize::new(0));
         let driver_capture = RetirementCapture {
@@ -732,7 +729,7 @@ fn native_operation_retains_owners_after_the_last_external_handle_is_released() 
         let close = PreparedCloseRequest::new(
             address,
             &window,
-            Some(crate::app::CloseRequestHandler::new(move |_| {
+            Some(crate::app::CloseRequestCallback::new(move |_| {
                 let _ = &handler_capture;
                 flui_runtime::owner_turn::CloseResponse::Close
             })),
@@ -977,7 +974,7 @@ fn assert_native_retirement_failures(retire: fn(PresentationDispatcher)) {
         (Some("driver retirement"), Some("handler retirement")),
     ] {
         let _clear = OwnerHostClearGuard::arm();
-        let window = crate::app::window_test_support::headless_test_window();
+        let window = crate::app::test_window::headless_test_window();
         let mut installation = prepare_replacement_ui_runtime(UiRuntime::for_test(), window);
         let dispatcher = installation.dispatcher();
         let retired = Arc::new(AtomicUsize::new(0));
@@ -1000,7 +997,7 @@ fn assert_native_retirement_failures(retire: fn(PresentationDispatcher)) {
             retired: Arc::clone(&retired),
             failure: handler_failure,
         };
-        installation.close_requests(Some(crate::app::CloseRequestHandler::new(move |_| {
+        installation.close_requests(Some(crate::app::CloseRequestCallback::new(move |_| {
             let _ = &handler_capture;
             flui_runtime::owner_turn::CloseResponse::Close
         })));
@@ -1170,7 +1167,7 @@ fn deadlines_survive_a_sibling_install_and_close() {
         });
         let mut installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
             UiRuntime::for_test(),
-            crate::app::window_test_support::headless_test_window(),
+            crate::app::test_window::headless_test_window(),
         );
         let dispatcher = installation.dispatcher();
         let frame = installation
@@ -1271,7 +1268,7 @@ fn a_window_whose_frames_are_off_wakes_the_loop_for_none_of_its_surface() {
         });
         let mut installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
             UiRuntime::for_test(),
-            crate::app::window_test_support::headless_test_window(),
+            crate::app::test_window::headless_test_window(),
         );
         let dispatcher = installation.dispatcher();
         let frame = installation
@@ -1347,7 +1344,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
     let _previous = LoopRasterHost::swap_in(&shared);
     let prepared = || {
         let runtime = super::super::host::build_ui_runtime(
-            crate::app::window_test_support::headless_test_window(),
+            crate::app::test_window::headless_test_window(),
             1.0,
         )
         .expect("the runner builds a runtime");
@@ -1356,7 +1353,7 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
             .expect("the root attaches");
         super::super::owner_dispatch::prepare_ui_runtime_alongside(
             runtime,
-            crate::app::window_test_support::headless_test_window(),
+            crate::app::test_window::headless_test_window(),
         )
     };
     let (mut settled, mut drawn) = (prepared(), prepared());
@@ -1680,7 +1677,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
         runtime
             .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
             .expect("the root attaches");
-        let window = crate::app::window_test_support::headless_test_window();
+        let window = crate::app::test_window::headless_test_window();
         let asked = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let reassembled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let reload = CodeReload::from_config(&crate::app::AppConfig::new().dev_reload(SceneHook {
@@ -1795,7 +1792,7 @@ fn unpublished_window_retires_native_resources_independently() {
             };
             let mut installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
                 UiRuntime::for_test(),
-                crate::app::window_test_support::headless_test_window(),
+                crate::app::test_window::headless_test_window(),
             );
             let frame = installation
                 .frame_driver(FrameDriver::Test(TestFrameDriver {
@@ -1808,7 +1805,7 @@ fn unpublished_window_retires_native_resources_independently() {
                     resize: None,
                 }))
                 .expect("prepare unpublished driver");
-            installation.close_requests(Some(crate::app::CloseRequestHandler::new(move |_| {
+            installation.close_requests(Some(crate::app::CloseRequestCallback::new(move |_| {
                 let _ = &handler;
                 flui_runtime::owner_turn::CloseResponse::Close
             })));
@@ -1871,7 +1868,7 @@ fn unfinished_installation_closes_its_native_window() {
     for (deferred, publish) in [(false, false), (true, false), (false, true)] {
         let _clear = OwnerHostClearGuard::arm();
         let outer = installed_runtime();
-        let window = crate::app::window_test_support::headless_test_window();
+        let window = crate::app::test_window::headless_test_window();
         let closed = Arc::new(AtomicUsize::new(0));
         let closing = Arc::clone(&closed);
         let installation = super::super::owner_dispatch::prepare_ui_runtime_alongside(
@@ -1973,7 +1970,7 @@ fn agent_notification_follows_live_native_initialization() {
         DuringInstall::CloseFromAgent,
     ] {
         let _clear = OwnerHostClearGuard::arm();
-        let host = crate::app::window_test_support::headless_test_host_window();
+        let host = crate::app::test_window::headless_test_host_window();
         let mock = (&*host as &dyn std::any::Any)
             .downcast_ref::<flui_native::testing::HeadlessHostWindow>()
             .expect("a headless window")

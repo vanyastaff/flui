@@ -366,7 +366,7 @@ const fn taps_to_toggle(modifier: Modifier) -> Option<(u8, &'static str)> {
 
 fn has(held: &[u16], modifier: Modifier) -> bool {
     held.iter()
-        .any(|&code| Modifier::of(KeyCode(code)) == Some(modifier))
+        .any(|&code| Modifier::from_key(KeyCode(code)) == Some(modifier))
 }
 
 /// What takes a press of `key` while the keys `held` are down, if the system does. macOS's
@@ -452,7 +452,7 @@ impl ModifierTaps {
     /// A press of `key`, the keys `held` down before it; what it takes, if anything.
     pub(crate) fn press(&mut self, key: KeyCode, held: &[u16]) -> Option<&'static str> {
         let taken = press_takes(key, held);
-        match Modifier::of(key) {
+        match Modifier::from_key(key) {
             // A run of another modifier stays: the release and `pending` count only a run of the
             // modifier they read, so the next tap of this one starts at one either way.
             Some(modifier) if held.iter().all(|&code| code == key.0) => {
@@ -468,7 +468,7 @@ impl ModifierTaps {
 
     /// A release of `key`; what it completes, if anything.
     pub(crate) fn release(&mut self, key: KeyCode) -> Option<&'static str> {
-        let modifier = Modifier::of(key);
+        let modifier = Modifier::from_key(key);
         let mut completed = None;
         if let Some(modifier) = modifier
             && self.lone == Some(modifier)

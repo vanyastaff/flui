@@ -439,9 +439,7 @@ the dispatch layer moves there too.
   (`a_subscriber_reading_the_deadline_inside_its_abandonment_event_finds_it_gone`).
   Direct mode's closure builds its scene with the renderer free; a scene
   built across a resize is not drawn and the frame is asked again, and a
-  frame asked for inside the build declines
-  (`a_scene_built_across_a_resize_is_not_drawn_and_the_frame_is_asked_again`,
-  `a_frame_asked_for_inside_the_build_declines`). A close handler and a
+  frame asked for inside the build declines. A close handler and a
   memory receiver may hold `Rc` state
   (`a_refused_quit_waits_for_the_record_then_exits`,
   `an_owner_thread_memory_receiver_is_reclaimed_per_notice`). What another

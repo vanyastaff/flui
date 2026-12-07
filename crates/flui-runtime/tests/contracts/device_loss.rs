@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flui_foundation::{ManualClock, MonotonicClock};
 use flui_runtime::frame_failure::{
-    DeviceRecovery, FailureDisposition, FrameFailureHandler, FrameFailureKind,
+    DeviceRecovery, FailureDisposition, FrameFailureCallback, FrameFailureKind,
 };
 use flui_runtime::sink::{FrameSink, SubmitVerdict};
 use flui_runtime::ui_runtime::UiRuntime;
@@ -62,7 +62,7 @@ impl Lost {
             .expect("mount text");
         let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let seen = Arc::clone(&reports);
-        runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+        runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
             let FrameFailureKind::DeviceLost { recovery, .. } = report.kind else {
                 panic!("only device loss fails here: {:?}", report.kind);
             };

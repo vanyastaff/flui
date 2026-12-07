@@ -60,7 +60,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
-    parent_data::SliverMultiBoxAdaptorParentData,
+    parent_data::SliverMultiBoxAdapterParentData,
     protocol::ChildLayout,
     traits::RenderSliver,
 };
@@ -411,7 +411,7 @@ impl RenderSliverFixedExtentList {
     /// pinned residents it lays out outside the window.
     fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         mut pass: PartsBuilder,
     ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
@@ -550,7 +550,7 @@ impl RenderSliverFixedExtentList {
 
 impl RenderSliver for RenderSliverFixedExtentList {
     type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
+    type ParentData = SliverMultiBoxAdapterParentData;
 
     /// What the last layout shows: the number of children it shows.
     fn inspect_layout(&self, out: &mut Fields<'_>) {

@@ -101,7 +101,7 @@ record with the four lazy slivers that exist ("The shown answer", "What lands wh
 | W26 blend group and mask | R26 | x | | x | | `flui-layer`, `flui-engine`, `flui-rendering` | |
 
 In the `flui-view` column W8, W9 and W15 add a file each beside
-`crates/flui-view/src/element/sliver_adaptor.rs` (the render object's `LazyMultiBoxRender`
+`crates/flui-view/src/element/sliver_adapter.rs` (the render object's `LazyMultiBoxRender`
 implementation and its configuration), and W20 edits the lazy element's manager.
 
 W18 (R18) is a document change to `crates/flui-objects/ARCHITECTURE.md` and
@@ -919,7 +919,7 @@ What is still unknown, and what would settle each. Nothing below is built on unr
   with a second placement pass.
 - **A lazy child whose index moves (W9).** That the lazy element re-slots a keyed child when a
   row is inserted above it, so the row keeps its state, was not traced through
-  `crates/flui-view/src/element/sliver_adaptor.rs`. R6's
+  `crates/flui-view/src/element/sliver_adapter.rs`. R6's
   `a_row_keeps_its_state_when_rows_are_inserted_above_it` settles it; if the element rebuilds
   the row, the fix is in the element, which is unfrozen.
 - **The reverse growth group for a looping wheel (W15).** A sliver in the reverse group counts

@@ -19,7 +19,7 @@ away from, and wrong for the row that has keyboard focus: a screen reader loses 
 focus geometry reads a rect from a pass that no longer holds, and the next arrow key has nothing to
 move from. The lazy multi-box slivers are `RenderSliverList`, `RenderSliverVariedExtentList`,
 `RenderSliverFixedExtentList`, `RenderSliverGrid` and `RenderSliverCarousel`, driven by
-`SliverAdaptorManager` in `flui-view`.
+`SliverAdapterManager` in `flui-view`.
 How does a lazy child stay measurable and announced outside the band without changing what the
 sliver paints, hits or reports as its extent?
 
@@ -57,7 +57,7 @@ releases both. The table records pins per holder beside the holds and resolves t
 through the tree when asked, as it resolves holds (`KeepAliveHolds::pinned_children`), so a pinned
 row that moves under reconcile or between hosts keeps its pin.
 
-After each band eviction `SliverAdaptorManager` resolves the pinned residents to their logical
+After each band eviction `SliverAdapterManager` resolves the pinned residents to their logical
 indices, keeps those outside the retained band, and hands the set to the render object through
 `LazyMultiBoxRender::set_pinned_indices(&mut self, &BTreeSet<usize>) -> RenderUpdateImpact`; a
 changed set relays out the sliver and republishes its semantics. The manager registers the host's
@@ -94,7 +94,7 @@ the new pin before it releases the old one. The bound on built rows is therefore
 cache and one pinned row.
 
 The list's accessible name is the label of the lazy sliver's own list node
-(`SliverMultiBoxAdaptor::semantics_label`, which `SliverGrid` and `GridView` take too), not a
+(`SliverMultiBoxAdapter::semantics_label`, which `SliverGrid` and `GridView` take too), not a
 label node wrapped around it. While the list has rows its focus node publishes nothing; the rows
 are announced, each through its own focusable content. An empty list publishes one focusable list
 node named by `empty_label`, so Tab still stops on it and a screen reader can focus it. The row

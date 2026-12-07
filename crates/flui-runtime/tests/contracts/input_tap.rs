@@ -12,7 +12,7 @@ use flui_platform::{PlatformInput, WindowExecutionState};
 use flui_runtime::owner::{OwnerEffects, OwnerHost, PresentationDispatcher};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_runtime::{
-    HostInput, InputRecord, InputTapHandle, InputTaps, RecordingIncomplete, TapFailureSite,
+    HostInput, InputRecord, InputTapHandle, InputTaps, RecordingIncompleteError, TapFailureSite,
 };
 
 use crate::HostInputExt as _;
@@ -443,7 +443,7 @@ fn a_tap_that_fails_at_finish_reports_an_incomplete_recording() {
     fixture.key(Code::F1);
     assert_eq!(
         handle.finish(),
-        Err(RecordingIncomplete { lost_rows: 0 }),
+        Err(RecordingIncompleteError { lost_rows: 0 }),
         "an undelivered end row"
     );
     assert!(!fixture.taps.is_recording(), "finishing unregistered it");
@@ -462,7 +462,10 @@ fn a_tap_that_fails_at_finish_reports_an_incomplete_recording() {
     };
     let handle = fixture.taps.install(tap).expect("registration");
     fixture.key(Code::F1);
-    assert_eq!(handle.finish(), Err(RecordingIncomplete { lost_rows: 1 }));
+    assert_eq!(
+        handle.finish(),
+        Err(RecordingIncompleteError { lost_rows: 1 })
+    );
     assert!(
         recorded.borrow().is_empty(),
         "no end row claims completeness"

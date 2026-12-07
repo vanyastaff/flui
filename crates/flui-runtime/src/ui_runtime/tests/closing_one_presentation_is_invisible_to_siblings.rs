@@ -10,7 +10,7 @@ fn close_frame_reports(ui_runtime: &UiRuntime) -> Arc<parking_lot::Mutex<Vec<Str
     let reports = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let captured = Arc::clone(&reports);
     ui_runtime.set_frame_failure_detail(crate::frame_failure::FrameFailureDetail::Verbatim);
-    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
+    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureCallback::new(
         move |report| captured.lock().push(format!("{report:?}")),
     )));
     reports
@@ -2004,7 +2004,7 @@ fn a_handler_capture_sending_on_drop_is_refused() {
         sender: ui_runtime.command_sender(),
         target: Some(graph.signal(0_u32).detach()),
     };
-    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
+    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureCallback::new(
         move |_| {
             let _ = &capture;
         },

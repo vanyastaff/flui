@@ -59,7 +59,7 @@
 //!
 //! An application registers a handler through `flui-app`'s
 //! `AppConfig::close_request_handler`, the same embedder-facing route
-//! [`FrameFailureHandler`](crate::frame_failure::FrameFailureHandler) takes,
+//! [`FrameFailureCallback`](crate::frame_failure::FrameFailureCallback) takes,
 //! and a headless test through `flui-testing`'s `TestWindow`. A widget
 //! declares its own unsaved work through the presentation's close guard,
 //! which this router asks before the handler.
@@ -92,7 +92,7 @@ use flui_view::CloseReason;
 
 /// One platform close request, addressed to the presentation being asked.
 ///
-/// Handed to a [`CloseRequestHandler`] synchronously on the UI thread, from
+/// Handed to a [`CloseRequestCallback`] synchronously on the UI thread, from
 /// inside the platform's own close-request handling and *before* anything
 /// irreversible has happened: the native window is still open, the
 /// presentation is still installed, and nothing has been torn down.
@@ -173,9 +173,9 @@ pub enum CloseResponse {
 /// contained and logged at error level; the handler stays registered and a
 /// later request reaches it normally.
 #[derive(Clone)]
-pub struct CloseRequestHandler(Rc<dyn Fn(&CloseRequest) -> CloseResponse>);
+pub struct CloseRequestCallback(Rc<dyn Fn(&CloseRequest) -> CloseResponse>);
 
-impl CloseRequestHandler {
+impl CloseRequestCallback {
     /// Wrap a callback as a registerable handler.
     pub fn new(handler: impl Fn(&CloseRequest) -> CloseResponse + 'static) -> Self {
         Self(Rc::new(handler))
@@ -209,10 +209,10 @@ impl CloseRequestHandler {
     }
 }
 
-impl std::fmt::Debug for CloseRequestHandler {
+impl std::fmt::Debug for CloseRequestCallback {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The wrapped closure is opaque; identity is all Debug can say.
-        f.debug_tuple("CloseRequestHandler").finish()
+        f.debug_tuple("CloseRequestCallback").finish()
     }
 }
 
@@ -271,7 +271,7 @@ struct PresentationCloseEntry {
     /// alive past the teardown ordering a Wayland crash at quit
     /// established.
     window: std::rc::Weak<dyn PlatformWindow>,
-    handler: Option<CloseRequestHandler>,
+    handler: Option<CloseRequestCallback>,
     /// The presentation's close guard: a close one of its holds refuses is
     /// recorded there and answered `KeepOpen` before the handler is asked.
     guard: Option<flui_view::__runtime::CloseGuardSource>,
@@ -315,7 +315,7 @@ impl PreparedCloseRequest {
     pub fn new(
         address: PresentationAddress,
         window: &std::rc::Rc<dyn PlatformWindow>,
-        handler: Option<CloseRequestHandler>,
+        handler: Option<CloseRequestCallback>,
     ) -> Self {
         Self(PresentationCloseEntry {
             address,
@@ -395,7 +395,7 @@ impl CloseRequestRouter {
     }
 
     /// Remove the entry and return its handler for retirement outside host borrows.
-    pub fn take(&self, address: PresentationAddress) -> Option<CloseRequestHandler> {
+    pub fn take(&self, address: PresentationAddress) -> Option<CloseRequestCallback> {
         let removed = {
             let mut entries = self.entries.borrow_mut();
             let index = entries.iter().position(|entry| entry.address == address)?;
@@ -412,7 +412,7 @@ impl CloseRequestRouter {
     /// per-UI runtime teardown ever names. Since a second `Platform::run` on the
     /// same thread reuses the runner's loop state, those would otherwise be
     /// consulted by the NEXT loop's windows.
-    pub fn take_all(&self) -> Vec<CloseRequestHandler> {
+    pub fn take_all(&self) -> Vec<CloseRequestCallback> {
         let removed = self.entries.take();
         removed
             .into_iter()
@@ -501,7 +501,7 @@ impl CloseRequestRouter {
         &self,
         address: PresentationAddress,
     ) -> Option<(
-        Option<CloseRequestHandler>,
+        Option<CloseRequestCallback>,
         Option<flui_view::__runtime::CloseGuardSource>,
     )> {
         self.entries
@@ -609,7 +609,7 @@ mod tests {
     // What replaced the run-time thread checks: neither the router nor a
     // handler can reach another thread.
     static_assertions::assert_not_impl_any!(CloseRequestRouter: Send, Sync);
-    static_assertions::assert_not_impl_any!(CloseRequestHandler: Send, Sync);
+    static_assertions::assert_not_impl_any!(CloseRequestCallback: Send, Sync);
 
     fn address(ui_runtime: usize, presentation: usize) -> PresentationAddress {
         PresentationAddress {
@@ -629,7 +629,7 @@ mod tests {
         router: &CloseRequestRouter,
         address: PresentationAddress,
         window: &Rc<dyn PlatformWindow>,
-        handler: Option<CloseRequestHandler>,
+        handler: Option<CloseRequestCallback>,
     ) {
         let prepared = PreparedCloseRequest::new(address, window, handler);
         router
@@ -653,7 +653,7 @@ mod tests {
             &router,
             keeps_open,
             &window(1),
-            Some(CloseRequestHandler::new(move |_| {
+            Some(CloseRequestCallback::new(move |_| {
                 asked.set(asked.get() + 1);
                 CloseResponse::KeepOpen
             })),
@@ -662,7 +662,7 @@ mod tests {
             &router,
             closes,
             &window(2),
-            Some(CloseRequestHandler::new(|_| CloseResponse::Close)),
+            Some(CloseRequestCallback::new(|_| CloseResponse::Close)),
         );
 
         assert_eq!(
@@ -701,7 +701,7 @@ mod tests {
             &router,
             a,
             &window(1),
-            Some(CloseRequestHandler::new(move |_| {
+            Some(CloseRequestCallback::new(move |_| {
                 assert!(
                     !panics_in_handler.get(),
                     "deliberate handler panic under test"
@@ -755,7 +755,7 @@ mod tests {
             &router,
             a,
             &window(1),
-            Some(CloseRequestHandler::new(move |request| {
+            Some(CloseRequestCallback::new(move |request| {
                 seen.borrow_mut().push(request.reason());
                 CloseResponse::KeepOpen
             })),
@@ -823,7 +823,7 @@ mod tests {
         let prepared = PreparedCloseRequest::new(
             at,
             &window(1),
-            Some(CloseRequestHandler::new(move |_| {
+            Some(CloseRequestCallback::new(move |_| {
                 counted.set(counted.get() + 1);
                 CloseResponse::Close
             })),
@@ -872,7 +872,7 @@ mod tests {
         let prepared = PreparedCloseRequest::new(
             at,
             &window(1),
-            Some(CloseRequestHandler::new(move |_| {
+            Some(CloseRequestCallback::new(move |_| {
                 assert!(!panicking.get(), "deliberate handler panic under test");
                 CloseResponse::KeepOpen
             })),
@@ -952,7 +952,7 @@ mod tests {
                 &router,
                 self.address,
                 &window(self.window_id),
-                Some(CloseRequestHandler::new(|_| CloseResponse::KeepOpen)),
+                Some(CloseRequestCallback::new(|_| CloseResponse::KeepOpen)),
             );
         }
     }
@@ -971,7 +971,7 @@ mod tests {
                 &router,
                 old,
                 &window(1),
-                Some(CloseRequestHandler::new(move |_| {
+                Some(CloseRequestCallback::new(move |_| {
                     let _ = &capture;
                     CloseResponse::Close
                 })),

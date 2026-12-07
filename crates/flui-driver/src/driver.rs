@@ -870,7 +870,7 @@ impl Driver {
 
     /// Whether the session launched its app, which therefore ends with it.
     #[must_use]
-    pub fn launched_app(&self) -> bool {
+    pub fn has_launched_app(&self) -> bool {
         self.process.is_some()
             || self.launched_page
             || self.target_isolation == Isolation::InProcess

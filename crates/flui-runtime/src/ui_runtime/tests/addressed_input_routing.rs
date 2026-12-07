@@ -588,9 +588,11 @@ pub(crate) fn a_panicking_key_cancel_still_moves_window_focus() {
         );
         let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
         let reported = Rc::clone(&reports);
-        ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
-            move |report| reported.borrow_mut().push(report.address.presentation_id),
-        )));
+        ui_runtime.set_frame_failure_handler(Some(
+            crate::frame_failure::FrameFailureCallback::new(move |report| {
+                reported.borrow_mut().push(report.address.presentation_id)
+            }),
+        ));
         let outcome = catch_unwind(AssertUnwindSafe(|| match sibling {
             Some(sibling) => ui_runtime.update_window_focus(sibling, true),
             None => ui_runtime.update_window_focus(id, false),
@@ -661,7 +663,7 @@ pub(crate) fn a_windows_failure_in_a_pass_nested_in_its_own_stays_its_own() {
         .expect("lifecycle subscription while open");
     let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
     let reported = Rc::clone(&reports);
-    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
+    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureCallback::new(
         move |report| reported.borrow_mut().push(report.address.presentation_id),
     )));
     let ui_runtime = Rc::new(ui_runtime);
@@ -715,7 +717,7 @@ pub(crate) fn a_report_handler_that_changes_a_window_starts_its_own_pass() {
     let runtime = Rc::downgrade(&ui_runtime);
     let reports = Rc::new(std::cell::RefCell::new(Vec::new()));
     let reported = Rc::clone(&reports);
-    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureHandler::new(
+    ui_runtime.set_frame_failure_handler(Some(crate::frame_failure::FrameFailureCallback::new(
         move |report| {
             reported.borrow_mut().push(report.address.presentation_id);
             if report.address.presentation_id == a {

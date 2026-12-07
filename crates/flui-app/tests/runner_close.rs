@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit, StandInRenderer, TeardownStep};
 use flui_app::{
-    AppConfig, AppHandle, AppWindowError, Application, CloseReason, CloseRequestHandler,
-    CloseResponse, DeviceRecovery, ExitPolicy, FrameFailureHandler, FrameFailureHandlerFactory,
+    AppConfig, AppHandle, AppWindowError, Application, CloseReason, CloseRequestCallback,
+    CloseResponse, DeviceRecovery, ExitPolicy, FrameFailureCallback, FrameFailureCallbackFactory,
     FrameFailureKind, WindowPolicy, open_window, request_presentation_close,
 };
 use flui_foundation::Leaf;
@@ -270,10 +270,10 @@ fn observed_app(
     let frame_panics = Arc::clone(&observed.frame_panics);
     let mut config = AppConfig::new()
         .exit_policy(ExitPolicy::OnLastWindowClosed)
-        .frame_failure_handler(FrameFailureHandlerFactory::new(move || {
+        .frame_failure_handler(FrameFailureCallbackFactory::new(move || {
             let reports = Arc::clone(&device_reports);
             let panics = Arc::clone(&frame_panics);
-            FrameFailureHandler::new(move |report| match report.kind {
+            FrameFailureCallback::new(move |report| match report.kind {
                 FrameFailureKind::DeviceLost { recovery, .. } => reports.lock().push(recovery),
                 FrameFailureKind::CallbackPanic { .. } => {
                     panics.fetch_add(1, Ordering::SeqCst);
@@ -304,7 +304,7 @@ fn start(observed: &Observed) -> Started {
 }
 
 /// [`start`], with `handler` answering the windows' close requests.
-fn start_with(observed: &Observed, handler: Option<CloseRequestHandler>) -> Started {
+fn start_with(observed: &Observed, handler: Option<CloseRequestCallback>) -> Started {
     start_configured(observed, move |config| match handler {
         Some(handler) => config.close_request_handler(handler),
         None => config,
@@ -573,8 +573,8 @@ enum Veto {
 
 /// A handler that keeps the window open for `refused`, and lets every other
 /// close through.
-fn keep_open_for(refused: CloseReason) -> CloseRequestHandler {
-    CloseRequestHandler::new(move |request| {
+fn keep_open_for(refused: CloseReason) -> CloseRequestCallback {
+    CloseRequestCallback::new(move |request| {
         if request.reason() == refused {
             CloseResponse::KeepOpen
         } else {
@@ -672,7 +672,7 @@ pub(crate) fn a_handler_that_closes_its_own_window_closes_it_once() {
     let closed_inside: Rc<RefCell<Vec<bool>>> = Rc::default();
     let handler = {
         let (own_window, closed_inside) = (Rc::clone(&own_window), Rc::clone(&closed_inside));
-        CloseRequestHandler::new(move |_| {
+        CloseRequestCallback::new(move |_| {
             if let Some(address) = own_window.get() {
                 closed_inside
                     .borrow_mut()
@@ -800,7 +800,7 @@ pub(crate) fn a_refused_quit_waits_for_the_record_then_exits() {
         let asked = Rc::new(Cell::new(0_usize));
         let counted = Rc::clone(&asked);
         let handler = matches!(veto, Veto::Handler).then(|| {
-            CloseRequestHandler::new(move |request| {
+            CloseRequestCallback::new(move |request| {
                 if request.reason() == CloseReason::Program {
                     counted.set(counted.get() + 1);
                     CloseResponse::KeepOpen
@@ -847,7 +847,7 @@ pub(crate) fn a_quit_the_window_stays_open_for_is_cancelled() {
         .flat_map(|panics| [QuitFrom::Application, QuitFrom::Platform].map(|from| (panics, from)));
     for (panics, from) in cases {
         let observed = Observed::default();
-        let handler = CloseRequestHandler::new(move |request| {
+        let handler = CloseRequestCallback::new(move |request| {
             if request.reason() != CloseReason::Program {
                 return CloseResponse::Close;
             }

@@ -412,7 +412,7 @@ fn a_script_finds_its_target_by_role_and_label_and_settles_within_a_limit() {
         .expect("attach");
     assert_eq!(
         spinning.pump_until_settled(ms(16), 12),
-        Err(flui_testing::host::NotSettled { frames: 12 }),
+        Err(flui_testing::host::NotSettledError { frames: 12 }),
         "a repeating animation never settles; the limit ends the run"
     );
 }

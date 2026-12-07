@@ -70,7 +70,7 @@
   futures удерживаются намеренно. Notes проверяет освобождение только при unmount
   (`tests/fixtures/notes_flow.rs:820-866`).
 - **Паника.** В `build` поддерево подменяется на `ErrorView`
-  (`crates/flui-view/src/element/behavior_commons.rs:202-217`). Сегмент кадра изолирован
+  (`crates/flui-view/src/element/build_cycle.rs:202-217`). Сегмент кадра изолирован
   (ADR-0048). Обработчик ввода выходит за dispatch, но перед этим перевзводит redraw
   (`crates/flui-runtime/ARCHITECTURE.md`, «Addressed dispatch retains redraw demand»). Паника
   в обработчике вето закрытия уже даёт `KeepOpen` (`crates/flui-runtime/src/owner_turn/close.rs`,

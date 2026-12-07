@@ -1677,7 +1677,7 @@ mod tests {
                     );
                     let outer = install_platform_ui_runtime(
                         UiRuntime::for_test(),
-                        &crate::app::window_test_support::headless_test_window(),
+                        &crate::app::test_window::headless_test_window(),
                     );
                     let reply = Rc::new(RefCell::new(None));
                     let requested = Rc::clone(&reply);
@@ -1776,7 +1776,7 @@ mod tests {
                     );
                     let outer = install_platform_ui_runtime(
                         UiRuntime::for_test(),
-                        &crate::app::window_test_support::headless_test_window(),
+                        &crate::app::test_window::headless_test_window(),
                     );
                     // The callback's own panic would be contained by the
                     // dispatch: what it saw is asserted after it.
@@ -1785,8 +1785,7 @@ mod tests {
                     dispatch_platform_ui_runtime(
                         outer,
                         RuntimeTask::TestCallback(Box::new(move |_| {
-                            let window =
-                                crate::app::window_test_support::headless_test_host_window();
+                            let window = crate::app::test_window::headless_test_host_window();
                             let routes =
                                 super::super::window_routes::WindowRoutes::of(window.as_ref());
                             let adopted = adopt_main_into(KeptMain { window, routes }).is_ok();
@@ -1936,7 +1935,7 @@ mod tests {
                     });
                     let outer = install_platform_ui_runtime(
                         UiRuntime::for_test(),
-                        &crate::app::window_test_support::headless_test_window(),
+                        &crate::app::test_window::headless_test_window(),
                     );
                     dispatch_platform_ui_runtime(
                         outer,
@@ -1987,7 +1986,7 @@ mod tests {
                 );
                 let outer = install_platform_ui_runtime(
                     flui_runtime::ui_runtime::UiRuntime::for_test(),
-                    &crate::app::window_test_support::headless_test_window(),
+                    &crate::app::test_window::headless_test_window(),
                 );
                 let reply = Rc::new(RefCell::new(None));
                 let requested = Rc::clone(&reply);
@@ -2028,7 +2027,7 @@ mod tests {
 
         use std::cell::Cell;
 
-        use crate::app::UnsupportedSystem;
+        use crate::app::UnsupportedSystemError;
 
         fn run_refused(refusal: flui_native::PlatformError) -> (LaunchError, bool) {
             let built = Rc::new(Cell::new(false));
@@ -2050,7 +2049,7 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                LaunchError::UnsupportedSystem(UnsupportedSystem::OsBelowFloor { environment: Environment::Windows, found, floor })
+                LaunchError::UnsupportedSystem(UnsupportedSystemError::OsBelowFloor { environment: Environment::Windows, found, floor })
                     if found.to_string() == "build 9600" && floor.to_string() == "build 10240"
             ),
             "{error:?}"
@@ -2064,7 +2063,7 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                LaunchError::UnsupportedSystem(UnsupportedSystem::MissingRequirement {
+                LaunchError::UnsupportedSystem(UnsupportedSystemError::MissingRequirement {
                     environment: Environment::Linux,
                     requirement: "the X11 RandR 1.5 extension",
                 })

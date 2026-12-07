@@ -168,7 +168,7 @@ enum Alternative { VisibleControl(ControlSpec), ContextMenu(MenuSpec), Companion
 ControlSpec::new(GestureCommand, content).control(GestureCommand, content).placement(ControlPlacement)
 MenuSpec::new(GestureCommand, presenter: impl Fn(&mut EventContext, MenuRequest)).item(GestureCommand)
 CompanionSpec::new<I: Intent>(GestureCommand, &CompanionLink<I>).command(GestureCommand)
-CompanionSpec::node_for(&self, &GestureCommand) -> Result<SemanticsAnchor, CompanionGap>
+CompanionSpec::node_for(&self, &GestureCommand) -> Result<SemanticsAnchor, CompanionGapError>
 CompanionLink::<I>::new() -> CompanionLink<I>
 CompanionLink::register(&self, impl Fn(&I) -> Option<SemanticsAnchor>) -> CompanionRegistration
 GestureCommand::new(label, impl Intent).key(SingleActivator)
@@ -204,7 +204,7 @@ GestureAlternatives::handle(&self, &dyn BuildContext) -> CommandHandle   // the 
   dropped, which is how a companion leaves on unmount. Nothing is borrowed while a companion's
   resolver, or the captures of a registration being dropped, run, so a companion may register or
   leave during the owner's build and a resolver may read the link; a read answers for the
-  companions registered when it began, the first to name a node winning. `CompanionGap`
+  companions registered when it began, the first to name a node winning. `CompanionGapError`
   (`Unregistered`, `Unavailable`) says why a command has no node. The companion's node is a
   `SemanticsAnchor` (ADR-0205), never a label. The same mechanism serves carousel dots,
   steppers and external Previous and Next buttons.

@@ -628,7 +628,7 @@ pub fn a_settled_well_detaches_its_painter() {
 pub fn a_resting_well_holds_no_state_layer_animation() {
     let mut t = mount(tinted(well()));
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a mounted well runs no animation"
     );
 
@@ -642,7 +642,7 @@ pub fn a_resting_well_holds_no_state_layer_animation() {
     }
     assert!(layers(&mut t).is_empty(), "the layer faded out");
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a well back at rest holds no running animation"
     );
 

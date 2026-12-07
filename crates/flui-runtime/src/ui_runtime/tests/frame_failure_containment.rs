@@ -3,10 +3,10 @@ use parking_lot::Mutex as StdMutex;
 use flui_widgets::SizedBox;
 
 use super::*;
-use crate::frame_failure::{FrameFailureHandler, FrameFailureKind, PanicText, SamplingFailure};
+use crate::frame_failure::{FrameFailureCallback, FrameFailureKind, PanicText, SamplingFailure};
 
 /// Failure reports collected through the real registered-handler
-/// route — the same `FrameFailureHandler` an embedder registers via
+/// route — the same `FrameFailureCallback` an embedder registers via
 /// `AppConfig::frame_failure_handler`. Flattened to owned
 /// fields because `FrameFailureReport` itself is delivered by
 /// reference and deliberately not `Clone`.
@@ -51,7 +51,7 @@ enum SeenKind {
 fn install_collecting_handler(ui_runtime: &UiRuntime) -> Arc<StdMutex<Vec<SeenFailure>>> {
     let seen = Arc::new(StdMutex::new(Vec::new()));
     let sink = Arc::clone(&seen);
-    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         let kind = match &report.kind {
             FrameFailureKind::SamplingPanic {
                 first,
@@ -402,7 +402,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
     let ui_runtime = UiRuntime::for_test();
     let delivered = Arc::new(StdMutex::new(Vec::new()));
     let sink = Arc::clone(&delivered);
-    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         sink.lock().push(match &report.kind {
             FrameFailureKind::SamplingPanic { .. } => "sampling_panic",
             FrameFailureKind::SegmentPanic { .. } => "segment_panic",
@@ -411,7 +411,7 @@ pub(crate) fn a_panicking_handler_during_a_pipeline_report_is_delivered_once_not
             FrameFailureKind::CallbackPanic { .. } => "callback_panic",
             FrameFailureKind::DeviceLost { .. } => "device_lost",
         });
-        panic!("FrameFailureHandler — intentional embedder-bug test panic");
+        panic!("FrameFailureCallback — intentional embedder-bug test panic");
     })));
     ui_runtime.pipeline_for_test().with_mut(|owner| {
         let root_id = owner.insert(Box::new(PanicOnLayoutForReportBox)
@@ -483,7 +483,7 @@ pub(crate) fn run_opaque_frame_child(kind: &str) {
     let count = Arc::clone(&calls);
     let handler_drops = Arc::clone(&drops);
     let fail_handler = matches!(kind, "handler" | "competition");
-    ui_runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    ui_runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         assert!(matches!(report.kind, FrameFailureKind::SegmentPanic { .. }));
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if fail_handler {

@@ -11,7 +11,7 @@
 //! or retained attempt; delivery-only and outside-frame operations without an
 //! attempt remain contained. These outcomes surface as a [`FrameFailureReport`]
 //! instead of a silent skip: `tracing` carries the structured diagnostics, and an embedder
-//! that registered a [`FrameFailureHandler`] via
+//! that registered a [`FrameFailureCallback`] via
 //! `flui_app::AppConfig::frame_failure_handler` receives the typed
 //! report synchronously on the UI thread. The types here are re-exported at
 //! the root of `flui_app`, which is where an application names them.
@@ -517,7 +517,7 @@ impl FrameFailureKind {
 
 /// One addressed frame failure or contained lifecycle recovery.
 ///
-/// Delivered to the registered [`FrameFailureHandler`] (if any) and
+/// Delivered to the registered [`FrameFailureCallback`] (if any) and
 /// mirrored into `tracing` at error level. A [`FailureDisposition::FrameDropped`]
 /// report never submits a blank or partial scene in place of the last
 /// successful frame. [`FailureDisposition::Contained`] records an inner
@@ -546,7 +546,7 @@ pub struct FrameFailureReport {
 
 /// An embedder-registered callback receiving every [`FrameFailureReport`].
 ///
-/// Register a [`FrameFailureHandlerFactory`] via
+/// Register a [`FrameFailureCallbackFactory`] via
 /// `flui_app::AppConfig::frame_failure_handler`; each runtime the app
 /// builds for a window gets its own handler from it. Invoked synchronously on the UI thread. Sampling reports arrive after every
 /// presentation has sampled and established recovery, before the build walk;
@@ -574,13 +574,13 @@ pub struct FrameFailureReport {
 /// If an ordinary aggregate destructor panics again while unwinding its first
 /// failure, Rust aborts before the catch boundary can regain control.
 #[derive(Clone)]
-pub struct FrameFailureHandler(std::rc::Rc<dyn Fn(&FrameFailureReport)>);
+pub struct FrameFailureCallback(std::rc::Rc<dyn Fn(&FrameFailureReport)>);
 
-impl FrameFailureHandler {
+impl FrameFailureCallback {
     /// Wrap a callback as a registerable handler. The handler is owner-local:
     /// it is called only on its runtime's owner thread, so it needs no
     /// `Send + Sync`. An application registers handlers through a
-    /// [`FrameFailureHandlerFactory`].
+    /// [`FrameFailureCallbackFactory`].
     pub fn new(handler: impl Fn(&FrameFailureReport) + 'static) -> Self {
         Self(std::rc::Rc::new(handler))
     }
@@ -591,17 +591,17 @@ impl FrameFailureHandler {
     }
 }
 
-impl std::fmt::Debug for FrameFailureHandler {
+impl std::fmt::Debug for FrameFailureCallback {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // The wrapped closure is opaque; identity is all Debug can say.
-        f.debug_tuple("FrameFailureHandler").finish()
+        f.debug_tuple("FrameFailureCallback").finish()
     }
 }
 
-/// What a [`FrameFailureHandlerFactory`] calls once per runtime.
-type MakeFrameFailureHandler = dyn Fn() -> FrameFailureHandler + Send + Sync;
+/// What a [`FrameFailureCallbackFactory`] calls once per runtime.
+type MakeFrameFailureCallback = dyn Fn() -> FrameFailureCallback + Send + Sync;
 
-/// Makes one [`FrameFailureHandler`] per runtime: the embedder's typed
+/// Makes one [`FrameFailureCallback`] per runtime: the embedder's typed
 /// frame-failure callback, which `flui-app` installs on every runtime it
 /// builds for a window. A handler lives on its runtime's owner thread (`Rc`),
 /// so the factory, not the handler, crosses threads. The factory is shared
@@ -618,11 +618,11 @@ type MakeFrameFailureHandler = dyn Fn() -> FrameFailureHandler + Send + Sync;
 /// it, as a panic out of an input-tap factory does; on desktop that
 /// installation fails with `AppWindowError::InstallerPanicked`.
 #[derive(Clone)]
-pub struct FrameFailureHandlerFactory(std::sync::Arc<MakeFrameFailureHandler>);
+pub struct FrameFailureCallbackFactory(std::sync::Arc<MakeFrameFailureCallback>);
 
-impl FrameFailureHandlerFactory {
+impl FrameFailureCallbackFactory {
     /// A factory calling `make` once for each runtime it is installed on.
-    pub fn new(make: impl Fn() -> FrameFailureHandler + Send + Sync + 'static) -> Self {
+    pub fn new(make: impl Fn() -> FrameFailureCallback + Send + Sync + 'static) -> Self {
         Self(std::sync::Arc::new(make))
     }
 
@@ -632,9 +632,9 @@ impl FrameFailureHandlerFactory {
     }
 }
 
-impl std::fmt::Debug for FrameFailureHandlerFactory {
+impl std::fmt::Debug for FrameFailureCallbackFactory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("FrameFailureHandlerFactory").finish()
+        f.debug_tuple("FrameFailureCallbackFactory").finish()
     }
 }
 

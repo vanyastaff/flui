@@ -9,7 +9,7 @@
 pub use flui_app::DevReload;
 pub use flui_app::{
     AppConfig, AppId, AppIdError, AppIdentity, BackendFailure, DiagnosticsProfile, EXIT_CODE_HUNG,
-    FontRegistrationError, FrameLatency, GpuBackend, PointerResampling, UnsupportedSystem,
+    FontRegistrationError, FrameLatency, GpuBackend, PointerResampling, UnsupportedSystemError,
     register_font,
 };
 
@@ -32,8 +32,8 @@ pub use flui_app::{
 
 // A frame that fails, and the hooks around the application's lifecycle.
 pub use flui_app::{
-    DeviceRecovery, FailureDisposition, FrameFailureDetail, FrameFailureHandler,
-    FrameFailureHandlerFactory, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
+    DeviceRecovery, FailureDisposition, FrameFailureCallback, FrameFailureCallbackFactory,
+    FrameFailureDetail, FrameFailureKind, FrameFailureReport, LifecycleHook, PanicText,
     RecoveredAt, SamplingFailure, SamplingFailureOrigin, SamplingStage, SegmentPhase,
 };
 
@@ -42,7 +42,7 @@ pub use flui_app::{
 pub use flui_app::ExitPolicy;
 #[cfg(not(target_os = "ios"))]
 pub use flui_app::{
-    CloseReason, CloseRequest, CloseRequestError, CloseRequestHandler, CloseResponse,
+    CloseReason, CloseRequest, CloseRequestCallback, CloseRequestError, CloseResponse,
     PresentationCloseError, request_presentation_close, window_handle,
 };
 

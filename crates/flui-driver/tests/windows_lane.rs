@@ -71,9 +71,9 @@ fn a_key_name_maps_to_its_virtual_key_or_to_the_layout() {
         assert_eq!(keys::resolve(name), *expected, "{name:?}");
     }
     assert!(keys::is_extended(0x25) && !keys::is_extended(0x41));
-    assert_eq!(Modifier::of(keys::SHIFT), Some(Modifier::Shift));
-    assert_eq!(Modifier::of(keys::META), Some(Modifier::Meta));
-    assert_eq!(Modifier::of(keys::ENTER), None);
+    assert_eq!(Modifier::from_key(keys::SHIFT), Some(Modifier::Shift));
+    assert_eq!(Modifier::from_key(keys::META), Some(Modifier::Meta));
+    assert_eq!(Modifier::from_key(keys::ENTER), None);
 }
 
 #[test]
@@ -1747,13 +1747,13 @@ fn the_projection_drops_what_one_backend_reports_and_names_the_differences() {
         normalized_outline(&app.roots),
         "- button \"Like\" [identifier=\"like\"]\n- label \"Likes\" [value=\"1\"]\n"
     );
-    let projection = Projection::of(&app, &os);
+    let projection = Projection::from_trees(&app, &os);
     assert!(projection.is_equal(), "{projection:?}");
     assert_eq!(projection.differences(), []);
 
     let mut renamed = os;
     renamed.roots[0].children[1].name = Some("Liked".into());
-    let differs = Projection::of(&app, &renamed);
+    let differs = Projection::from_trees(&app, &renamed);
     assert!(!differs.is_equal());
     assert_eq!(
         differs.differences(),
@@ -1774,7 +1774,7 @@ fn a_long_text_is_cut_at_the_same_place_on_both_sides() {
     app_root.children = vec![node(2, Role::Label, &long)];
     let mut os_root = node(10, Role::Window, "os");
     os_root.children = vec![node(11, Role::Label, &cut)];
-    let projection = Projection::of(
+    let projection = Projection::from_trees(
         &Tree::new(vec![app_root], false),
         &Tree::new(vec![os_root], false),
     );

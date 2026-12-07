@@ -19,7 +19,7 @@ use flui_foundation::geometry::Offset;
 use flui_rendering::RenderUpdateImpact;
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::context::SliverLayoutContext;
-use flui_rendering::parent_data::SliverMultiBoxAdaptorParentData;
+use flui_rendering::parent_data::SliverMultiBoxAdapterParentData;
 
 use crate::shown::PartsBuilder;
 
@@ -60,7 +60,7 @@ impl PinnedChildren {
     pub(super) fn lay_out(
         &self,
         band: Range<usize>,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         pass: &mut PartsBuilder,
         mut place: impl FnMut(usize) -> Option<PinnedPlace>,
     ) -> flui_rendering::RenderResult<()> {

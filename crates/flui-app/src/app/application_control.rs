@@ -188,7 +188,7 @@ impl AppHandle {
     /// its five-second deadline, so about ninety seconds when every one does):
     /// the window reports
     /// [`DeviceRecovery::Abandoned`](crate::DeviceRecovery::Abandoned) through
-    /// its [`FrameFailureHandler`](crate::FrameFailureHandler), attempts no
+    /// its [`FrameFailureCallback`](crate::FrameFailureCallback), attempts no
     /// more frames and stays as it was until this call, typically after the
     /// user installed a driver or reconnected a GPU. The rebuild then starts
     /// over at once, with a fresh streak. A window whose device is healthy,
@@ -793,7 +793,7 @@ mod tests {
     /// verdict: the reopen stays held and no window is asked for.
     fn a_panicked_quit_consultation_releases_the_held_reopen() {
         use flui_runtime::owner_turn::{
-            CloseRequestHandler, CloseRequestRouter, CloseResponse, PreparedCloseRequest,
+            CloseRequestCallback, CloseRequestRouter, CloseResponse, PreparedCloseRequest,
         };
 
         let (ingress, _owner) = ingress();
@@ -816,7 +816,7 @@ mod tests {
         let prepared = PreparedCloseRequest::new(
             at,
             &window,
-            Some(CloseRequestHandler::new(move |_| {
+            Some(CloseRequestCallback::new(move |_| {
                 let _ = &capture;
                 let router = own_router.upgrade().expect("the router asks");
                 drop(router.take(at));

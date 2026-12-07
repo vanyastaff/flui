@@ -85,7 +85,7 @@ for the code only.
 transport drives it:
 
 ```rust
-let mut session = service.accept(now)?;      // Refused::Full | Refused::Stopped
+let mut session = service.accept(now)?;      // AcceptError::Full | AcceptError::Stopped
 session.receive(&bytes, now);                // what the connection read
 session.peer_closed();                       // its input ended
 session.poll(now, &waker);                   // run what it holds; waker woken when more

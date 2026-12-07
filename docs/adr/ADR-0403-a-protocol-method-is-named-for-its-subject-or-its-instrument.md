@@ -641,8 +641,8 @@ pub struct WindowDefaults {
 }
 pub struct StorageReading { pub dir: StorageDir, pub placement: bool }
 pub enum StorageDir { None, Default, Custom }   // never the path
-pub enum InstalledHook { DevReload, DevAgent, DevTreeObserver, FrameFailureHandler, InputTap,
-                         ErrorViewBuilder, CloseRequestHandler }
+pub enum InstalledHook { DevReload, DevAgent, DevTreeObserver, FrameFailureCallback, InputTap,
+                         ErrorViewBuilder, CloseRequestCallback }
 
 // flui_runtime::agent
 pub struct ServiceConfig {

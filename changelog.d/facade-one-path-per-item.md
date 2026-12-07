@@ -5,7 +5,7 @@
   the widget and Material names and no longer carries `AppConfig`, `AppWindowError`,
   `WindowPolicy`, `register_font`, `open_window` or `open_secondary_window`.
   - `AppConfig`, `AppWindowError`, `WindowPolicy`, `open_window`, `open_secondary_window`,
-    `AppControlError`, `AppHandle`, `BackendFailure`, `GpuBackend`, `UnsupportedSystem`,
+    `AppControlError`, `AppHandle`, `BackendFailure`, `GpuBackend`, `UnsupportedSystemError`,
     `FontRegistrationError` and `register_font` leave the crate root for `flui::app`.
   - `flui::app` no longer re-exports `run_app`, `main`, `Application`, `LaunchError`: use
     `flui::run_app`, `flui::main`, `flui::Application`, `flui::LaunchError`.

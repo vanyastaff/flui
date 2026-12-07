@@ -202,7 +202,7 @@ pub trait NestedScrollConnection {
 - Публичная поверхность сверх исходной формы — намеренная, каждый пункт из поправок ADR-0209 или из
   виджета, который его потребляет: `accepts_programmatic` (§2), поля шага `contact`, `focal_point`,
   `device_pixel_ratio` (§1; плоскости участников и долг оседания §6a — внутренние, публичного API нет),
-  `NestedScroll` (единственный вход участника в цепочку), `ViewportFraction` и `InvalidViewportFraction`
+  `NestedScroll` (единственный вход участника в цепочку), `ViewportFraction` и `ViewportFractionError`
   (`PageSnap`, `PageController`, `flui-material` `TabController`), семейство `CollapsingHeader`
   (`HeaderExtents`, `HeaderExtentsError`, `HeaderOrder`, C4), `RefreshController` и
   `RefreshIndicatorStyle` (C3; состояние обновления для индикаторов `flui-material`), `ScrollLatchEnd`,
@@ -307,9 +307,9 @@ pub trait NestedScrollConnection {
 
 Сверх перечня W, с причиной и потребителем:
 
-- `Alternative::Companion` (`CompanionSpec`, `CompanionLink`, `CompanionRegistration`, `CompanionGap`) —
+- `Alternative::Companion` (`CompanionSpec`, `CompanionLink`, `CompanionRegistration`, `CompanionGapError`) —
   третья одноуказательная альтернатива ADR-0216: виджет, уже рисующий элементы управления (вкладки
-  `flui-material`), регистрирует их на ссылке вместо второго набора кнопок; `CompanionGap` — отказ
+  `flui-material`), регистрирует их на ссылке вместо второго набора кнопок; `CompanionGapError` — отказ
   `assert_gesture_alternatives`.
 - `SwipeAlternative::PresentedMenu` — меню `SwipeActions`, показанное презентером пакета дизайна, а не
   бестемным `ContextMenuArea`; строка таблицы владения в `flui-testing` его проверяет.

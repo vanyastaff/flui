@@ -271,7 +271,7 @@ pub const STICKY_KEYS: &str = "the accessibility shortcut (StickyKeys)";
 pub fn press_takes(keysym: Keysym, held: &[Modifier]) -> Option<&'static str> {
     let control = held.contains(&Modifier::Control);
     let alt = held.contains(&Modifier::Alt);
-    if Modifier::of(keysym) == Some(Modifier::Super) || held.contains(&Modifier::Super) {
+    if Modifier::from_key(keysym) == Some(Modifier::Super) || held.contains(&Modifier::Super) {
         return Some("the desktop shell (the Super key)");
     }
     match keysym.0 {
@@ -316,7 +316,7 @@ impl ShellShortcuts {
         alone: bool,
     ) -> Option<&'static str> {
         let refused = press_takes(keysym, held);
-        if Modifier::of(keysym) == Some(Modifier::Shift) {
+        if Modifier::from_key(keysym) == Some(Modifier::Shift) {
             self.lone_shift = alone;
         } else {
             self.lone_shift = false;
@@ -328,7 +328,7 @@ impl ShellShortcuts {
     /// A release of the key typing `keysym`; what it completes, if anything.
     pub(crate) fn release(&mut self, keysym: Keysym) -> Option<&'static str> {
         let mut completed = None;
-        if Modifier::of(keysym) == Some(Modifier::Shift) && self.lone_shift {
+        if Modifier::from_key(keysym) == Some(Modifier::Shift) && self.lone_shift {
             self.shift_taps = self.shift_taps.saturating_add(1);
             if self.shift_taps >= STICKY_KEYS_TAPS {
                 completed = Some(STICKY_KEYS);

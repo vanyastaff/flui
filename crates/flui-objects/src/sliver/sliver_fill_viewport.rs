@@ -14,7 +14,7 @@ use flui_rendering::{
 /// main-axis extent.
 ///
 /// Children are direct: lazy child creation remains deferred to the
-/// future multi-box-adaptor layer; attached children are laid out eagerly.
+/// future multi-box-adapter layer; attached children are laid out eagerly.
 ///
 /// Incoming constraints live only in `perform_layout` and
 /// the committed `geometry` lives solely on `RenderState<SliverProtocol>`;

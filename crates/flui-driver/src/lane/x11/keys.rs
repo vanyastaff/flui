@@ -102,7 +102,7 @@ pub fn named(name: &str) -> Option<Keysym> {
 /// (`0x0100_0000` plus the code point) for the rest; `None` for a control character, which no
 /// key types.
 #[must_use]
-pub fn of_char(c: char) -> Option<Keysym> {
+pub fn keysym_from_char(c: char) -> Option<Keysym> {
     let code = u32::from(c);
     match code {
         0x20..=0x7E | 0xA0..=0xFF => Some(Keysym(code)),
@@ -123,7 +123,7 @@ pub fn name_of(keysym: Keysym) -> String {
     } else {
         keysym.0
     };
-    match char::from_u32(code).filter(|c| of_char(*c) == Some(keysym)) {
+    match char::from_u32(code).filter(|c| keysym_from_char(*c) == Some(keysym)) {
         Some(c) => c.to_string(),
         None => format!("keysym {:#x}", keysym.0),
     }
@@ -138,7 +138,7 @@ pub fn resolve(name: &str) -> Option<Keysym> {
     }
     let mut chars = name.chars();
     match (chars.next(), chars.next()) {
-        (Some(c), None) => of_char(c),
+        (Some(c), None) => keysym_from_char(c),
         _ => None,
     }
 }
@@ -163,7 +163,7 @@ pub enum Modifier {
 impl Modifier {
     /// The modifier `keysym` is, if it is one.
     #[must_use]
-    pub fn of(keysym: Keysym) -> Option<Self> {
+    pub fn from_key(keysym: Keysym) -> Option<Self> {
         match keysym.0 {
             0xFFE1 | 0xFFE2 => Some(Self::Shift),
             0xFFE3 | 0xFFE4 => Some(Self::Control),
@@ -213,7 +213,7 @@ pub fn text_strokes(text: &str) -> Result<Vec<TextStroke>, char> {
             }
             '\n' => strokes.push(TextStroke::Key(RETURN)),
             '\t' => strokes.push(TextStroke::Key(TAB)),
-            c => strokes.push(TextStroke::Char(of_char(c).ok_or(c)?)),
+            c => strokes.push(TextStroke::Char(keysym_from_char(c).ok_or(c)?)),
         }
     }
     Ok(strokes)

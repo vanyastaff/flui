@@ -866,7 +866,7 @@ const MAX_HELD_PER_WINDOW: usize = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Refusal {
     /// The application does not open the URL: its
-    /// [`OpenUrlRefused::reason`](flui_view::navigation::OpenUrlRefused::reason).
+    /// [`OpenUrlError::reason`](flui_view::navigation::OpenUrlError::reason).
     NotAdmitted(&'static str),
     /// A newer URL for the application as a whole took its place: the
     /// window it waits for opens on one location.

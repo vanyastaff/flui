@@ -3,7 +3,7 @@
 use flui_animation::{Animation, AnimationController, Vsync};
 use flui_foundation::{Listenable, ManualClock, MonotonicClock};
 use flui_runtime::frame_failure::{
-    FailureDisposition, FrameFailureDetail, FrameFailureHandler, FrameFailureKind,
+    FailureDisposition, FrameFailureCallback, FrameFailureDetail, FrameFailureKind,
     FrameFailureReport, PanicText, SamplingFailureOrigin, SamplingStage,
 };
 use flui_runtime::pump::{FrameClockSource, SampledClock};
@@ -400,7 +400,7 @@ fn late_font_diagnostic_case(change_on_report: bool) {
         .as_ref()
         .expect("mounted probe owns rebuild capability")
         .clone();
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         reported.lock().push(record_failure(report));
         if report.address.presentation_id == primary_id
             && matches!(report.kind, FrameFailureKind::SamplingPanic { .. })
@@ -560,7 +560,7 @@ fn background_deadline_case(unknown: bool) {
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
     let reports = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         reported.lock().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));
@@ -727,7 +727,7 @@ fn delivery_case(delivery: Delivery) {
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
     let reports = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         reported.lock().push(record_failure(report));
     })));
     let armed = Rc::new(Cell::new(true));
@@ -1063,7 +1063,7 @@ fn source_failure_case(failure: SourceFailure) {
     runtime.set_frame_failure_detail(FrameFailureDetail::Verbatim);
     let reports = Arc::new(Mutex::new(Vec::new()));
     let reported = Arc::clone(&reports);
-    runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
+    runtime.set_frame_failure_handler(Some(FrameFailureCallback::new(move |report| {
         reported.lock().push(record_failure(report));
     })));
     let primary_mounted = Rc::new(RefCell::new(None));

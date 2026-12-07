@@ -233,7 +233,7 @@ pub fn switching_to_a_value_stops_the_bars() {
     let mut t = mount_bar(TextDirection::Ltr, LinearProgressIndicator::new());
     t.pump_for(ms(1749));
     assert!(
-        t.freeze_at(Duration::ZERO).ticking(),
+        t.freeze_at(Duration::ZERO).is_ticking(),
         "indeterminate: running"
     );
     t.replace_root(view(
@@ -241,7 +241,7 @@ pub fn switching_to_a_value_stops_the_bars() {
         LinearProgressIndicator::new().value(Some(0.25)),
     ));
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "determinate: the controller is released"
     );
     assert_eq!(bars(&mut t), [(0.0, 60.0)]);
@@ -265,7 +265,7 @@ pub fn values_outside_the_range_are_clamped() {
         let painted_right = painted.first().map_or(0.0, |bar| bar.1);
         assert_eq!(painted_right, right, "{value:?}");
         assert!(
-            !t.freeze_at(Duration::ZERO).ticking(),
+            !t.freeze_at(Duration::ZERO).is_ticking(),
             "a value runs no controller"
         );
         t.finish();
@@ -365,7 +365,7 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         t.pump_for(ms(350));
         assert_eq!(bars(&mut t), stopped, "Reduce stops visible motion");
         assert!(
-            !t.freeze_at(Duration::ZERO).ticking(),
+            !t.freeze_at(Duration::ZERO).is_ticking(),
             "a parked indicator needs no continuation"
         );
         assert_eq!(
@@ -380,7 +380,7 @@ pub fn reduced_motion_keeps_visible_loading_without_continuation() {
         assert_ne!(bars(&mut t), resumed, "Full resumes visible motion");
         t.replace_root(SizedBox::shrink());
         assert!(
-            !t.freeze_at(Duration::ZERO).ticking(),
+            !t.freeze_at(Duration::ZERO).is_ticking(),
             "an unmounted indicator runs nothing"
         );
         t.finish();
@@ -428,7 +428,7 @@ pub fn initially_inactive_loading_stays_visible_without_a_percentage() {
         );
         t.replace_root(SizedBox::shrink());
         assert!(
-            !t.freeze_at(Duration::ZERO).ticking(),
+            !t.freeze_at(Duration::ZERO).is_ticking(),
             "an unmounted indicator runs nothing"
         );
         t.finish();
@@ -518,7 +518,7 @@ pub fn nested_pause_and_policy_changes_retain_visible_loading() {
         stopped,
         "resuming the configured mode does not override Reduce"
     );
-    assert!(!t.freeze_at(Duration::ZERO).ticking());
+    assert!(!t.freeze_at(Duration::ZERO).is_ticking());
     t.platform().set_motion(MotionOverride::Full);
     t.pump();
     let resumed = bars(&mut t);
@@ -531,7 +531,7 @@ pub fn nested_pause_and_policy_changes_retain_visible_loading() {
         "live pause replaces the animated painter immediately"
     );
     t.replace_root(SizedBox::shrink());
-    assert!(!t.freeze_at(Duration::ZERO).ticking());
+    assert!(!t.freeze_at(Duration::ZERO).is_ticking());
     t.finish();
 }
 
@@ -558,12 +558,12 @@ pub fn reduced_motion_determinate_switches_keep_their_meaning() {
             (180.0, 240.0)
         };
         assert_eq!(bars(&mut t), [expected]);
-        assert!(!t.freeze_at(Duration::ZERO).ticking());
+        assert!(!t.freeze_at(Duration::ZERO).is_ticking());
         assert_eq!(announced(&mut t, "Loading").as_deref(), Some("25%"));
         t.replace_root(view(direction, LinearProgressIndicator::new()));
         t.pump_for(ms(500));
         assert_eq!(bars(&mut t), unknown);
-        assert!(!t.freeze_at(Duration::ZERO).ticking());
+        assert!(!t.freeze_at(Duration::ZERO).is_ticking());
         assert_eq!(announced(&mut t, "Loading"), None);
         t.finish();
     }

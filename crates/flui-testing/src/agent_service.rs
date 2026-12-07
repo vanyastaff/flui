@@ -64,13 +64,13 @@ impl HeadlessAgentService {
     ///
     /// # Errors
     ///
-    /// [`ConversationRefused`] when the service serves as many conversations as it takes, or has
+    /// [`ConversationRefusedError`] when the service serves as many conversations as it takes, or has
     /// stopped.
-    pub fn connect(&self, now: Instant) -> Result<HeadlessConversation, ConversationRefused> {
+    pub fn connect(&self, now: Instant) -> Result<HeadlessConversation, ConversationRefusedError> {
         self.service
             .accept(now)
             .map(|session| HeadlessConversation { session })
-            .map_err(|refused| ConversationRefused(refused.to_string()))
+            .map_err(|refused| ConversationRefusedError(refused.to_string()))
     }
 }
 
@@ -85,7 +85,7 @@ impl fmt::Debug for HeadlessAgentService {
 /// Why [`HeadlessAgentService::connect`] opened no conversation.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("the agent took no conversation: {0}")]
-pub struct ConversationRefused(String);
+pub struct ConversationRefusedError(String);
 
 /// The hook [`HeadlessAgentService::dev_agent`] attaches.
 struct ServiceHook {

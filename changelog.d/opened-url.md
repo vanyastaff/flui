@@ -4,6 +4,6 @@
   over `OpenedUrl::MAX_LEN` bytes, splits it (`OpenedUrl::parse`, RFC 3986 appendix B, the path
   without its authority as Flutter's `uri.path`), admits it by the application's
   `OpenDeclarations` (`url_schemes`, and `associated_domains` for `http`/`https`), and applies its
-  path as a `Go`. A refusal is an `OpenUrlRefused`. `UiRuntime::set_open_declarations` sets the
+  path as a `Go`. A refusal is an `OpenUrlError`. `UiRuntime::set_open_declarations` sets the
   declarations; `HeadlessHost::open_url` and `HeadlessHost::set_open_declarations` drive the same
   path in tests.

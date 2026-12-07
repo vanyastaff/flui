@@ -45,7 +45,7 @@ Its frame driver is `HeadlessHost`, which pumps a
   pin both. The widget harness closes through the same path.
 - **A turn runs a runner's owner-turn steps, not copies of them.** The host
   registers every window with a `flui_runtime::owner_turn::CloseRequestRouter`
-  (its close guard, and the application's `CloseRequestHandler` a
+  (its close guard, and the application's `CloseRequestCallback` a
   `HeadlessWindow` or `TestWindow` carries where the platform asks before a
   window closes), keeps a quit in a `QuitRequest` and answers a session end
   through a `SessionEnd`, the types a runner's turn uses; the closes the

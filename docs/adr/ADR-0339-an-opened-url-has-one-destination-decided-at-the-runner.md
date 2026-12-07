@@ -57,7 +57,7 @@ keeps a hostile URL from opening a window, and adds no second navigation path.
 ```rust
 // flui-view: the one admission rule, which the runner and `UiRuntime::open_url` both apply
 impl OpenDeclarations {
-    pub fn admit(&self, url: &OpenedUrl, page_origin: Option<&OpenedUrl>) -> Result<(), OpenUrlRefused>;
+    pub fn admit(&self, url: &OpenedUrl, page_origin: Option<&OpenedUrl>) -> Result<(), OpenUrlError>;
 }
 
 // flui-app (crate-private): where a URL for a target goes now

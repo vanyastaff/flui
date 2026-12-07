@@ -2,7 +2,7 @@
 
 use flui_foundation::PresentationId;
 use flui_view::navigation::{
-    NavigationIntent, NavigationRefused, OpenDeclarations, OpenUrlRefused, OpenedUrl,
+    NavigationError, NavigationIntent, OpenDeclarations, OpenUrlError, OpenedUrl,
 };
 
 use super::UiRuntime;
@@ -18,22 +18,22 @@ impl UiRuntime {
     ///
     /// # Errors
     ///
-    /// [`NavigationRefused::NoPresentation`] when this UI runtime hosts no
-    /// such presentation; [`NavigationRefused::NoUrlOwner`] when its tree has
+    /// [`NavigationError::NoPresentation`] when this UI runtime hosts no
+    /// such presentation; [`NavigationError::NoUrlOwner`] when its tree has
     /// no `Router`; and whatever the Router refuses with
-    /// ([`NavigationRefused::NoMatch`] for a path none of its routes match,
-    /// [`NavigationRefused::Busy`] in the middle of another edit or a build).
+    /// ([`NavigationError::NoMatch`] for a path none of its routes match,
+    /// [`NavigationError::Busy`] in the middle of another edit or a build).
     /// A refused intent leaves the stack unchanged.
     pub fn navigate(
         &self,
         presentation: PresentationId,
         intent: NavigationIntent,
-    ) -> Result<(), NavigationRefused> {
+    ) -> Result<(), NavigationError> {
         let slot = self
             .presentations
             .get(presentation)
             .map(|state| state.url_owner.clone())
-            .ok_or(NavigationRefused::NoPresentation)?;
+            .ok_or(NavigationError::NoPresentation)?;
         self.enter(|_| slot.navigate(intent))
     }
 
@@ -51,11 +51,11 @@ impl UiRuntime {
     ///
     /// # Errors
     ///
-    /// The [`OpenUrlRefused`] of a URL that is too long, malformed or not
-    /// declared, and [`OpenUrlRefused::Navigation`] with what
+    /// The [`OpenUrlError`] of a URL that is too long, malformed or not
+    /// declared, and [`OpenUrlError::Navigation`] with what
     /// [`navigate`](Self::navigate) refuses (`NoUrlOwner` only after the
     /// first frame). A refused URL leaves the stack unchanged.
-    pub fn open_url(&self, presentation: PresentationId, url: &str) -> Result<(), OpenUrlRefused> {
+    pub fn open_url(&self, presentation: PresentationId, url: &str) -> Result<(), OpenUrlError> {
         let url = OpenedUrl::parse(url)?;
         self.open_declarations
             .get()
@@ -64,7 +64,7 @@ impl UiRuntime {
             .presentations
             .get(presentation)
             .map(|state| state.url_owner.clone())
-            .ok_or(NavigationRefused::NoPresentation)?;
+            .ok_or(NavigationError::NoPresentation)?;
         let path = url.path().clone();
         Ok(self.enter(|_| slot.open_at(path))?)
     }
@@ -90,10 +90,10 @@ impl UiRuntime {
     ///
     /// What [`OpenedUrl::parse`] refuses `origin` with; nothing is admitted
     /// then.
-    pub fn set_page_origin(&self, origin: &str) -> Result<(), OpenUrlRefused> {
+    pub fn set_page_origin(&self, origin: &str) -> Result<(), OpenUrlError> {
         let origin = OpenedUrl::parse(origin)?;
         if origin.host().is_none() {
-            return Err(OpenUrlRefused::UndeclaredDomain { host: None });
+            return Err(OpenUrlError::UndeclaredDomain { host: None });
         }
         *self.page_origin.borrow_mut() = Some(origin);
         Ok(())

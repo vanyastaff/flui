@@ -139,7 +139,7 @@ request.
   longer spins on it.
 - A machine whose GPU does not come back stops rebuilding after about twelve seconds; the window
   shows its last frame until the application asks again.
-- An application that installs no `FrameFailureHandler` is not told; the runner logs the give-up at
+- An application that installs no `FrameFailureCallback` is not told; the runner logs the give-up at
   `error`.
 - `AppHandle` exists on the desktop runner, so only desktop windows can be asked again by the
   application. An Android or iOS window whose rebuild was given up stays given up until the

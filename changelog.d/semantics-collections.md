@@ -23,7 +23,7 @@
   included, suppresses the stamp.
 - `IndexedSemantics::new`, `RenderIndexedSemantics::new` and
   `SemanticsConfiguration::set_collection_index` take a `usize`; `SliverSlot`,
-  `SliverMultiBoxAdaptorParentData::semantic_index` and
+  `SliverMultiBoxAdapterParentData::semantic_index` and
   `SemanticSetMapping::{composed_at, interleaved}` carry `usize` and `SetSize` instead of `i32`
   and `Option<i32>`.
 

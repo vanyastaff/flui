@@ -32,7 +32,7 @@ pub use flui_rendering::input_regions::InputRegionSink;
 pub use flui_rendering::parent_data::{
     BoxParentData, FlexFit, FlexParentData, HorizontalInsets, MultiChildLayoutParentData,
     ParentData, SliverCrossAxisAllocation, SliverCrossAxisParentData,
-    SliverMultiBoxAdaptorParentData, SliverParentData, SliverPhysicalParentData, SliverSlot,
+    SliverMultiBoxAdapterParentData, SliverParentData, SliverPhysicalParentData, SliverSlot,
     StackParentData, TableCellParentData, TableCellVerticalAlignment,
 };
 pub use flui_rendering::pipeline::{

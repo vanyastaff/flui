@@ -907,7 +907,7 @@ mod tests {
         assert_eq!(outer.downcast_ref::<&str>(), Some(&"outer panic"));
         assert_eq!(
             retained.borrow().as_ref().expect("retained").0.snapshot(),
-            Err(flui_view::LifecycleClosed)
+            Err(flui_view::LifecycleClosedError)
         );
     }
 

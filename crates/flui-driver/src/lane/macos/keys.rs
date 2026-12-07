@@ -128,7 +128,7 @@ impl Modifier {
 
     /// The modifier `key` is, if it is one.
     #[must_use]
-    pub fn of(key: KeyCode) -> Option<Self> {
+    pub fn from_key(key: KeyCode) -> Option<Self> {
         match key {
             SHIFT | RIGHT_SHIFT => Some(Self::Shift),
             CONTROL | RIGHT_CONTROL => Some(Self::Control),
@@ -320,7 +320,7 @@ pub fn resolve(name: &str) -> Option<KeyName> {
 /// does is owed to a run on a Mac.
 #[must_use]
 pub fn scanned_for_held(code: u16) -> bool {
-    code < 0x80 && Modifier::of(KeyCode(code)).is_none() && KeyCode(code) != CAPS_LOCK
+    code < 0x80 && Modifier::from_key(KeyCode(code)).is_none() && KeyCode(code) != CAPS_LOCK
 }
 
 /// The key `code` by name, for people: its W3C name, the character an ANSI keyboard prints on it,
@@ -337,7 +337,7 @@ pub fn name_of(code: u16) -> String {
             plain.to_string()
         };
     }
-    match Modifier::of(KeyCode(code)) {
+    match Modifier::from_key(KeyCode(code)) {
         Some(modifier) => format!("{modifier:?}"),
         None => format!("key code {code:#04x}"),
     }

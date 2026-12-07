@@ -95,7 +95,7 @@ the history independently of whoever attached.
 `ComposingState { range, caret_hidden }`, not a range plus a sibling
 `caret_hidden: bool`. Every site that ends composition (`commit_text`,
 `clear_composing`, non-IME edits, the empty-preedit path) drops `caret_hidden`
-with it, so the flag cannot outlive the composition. `caret_hidden_by_ime()`
+with it, so the flag cannot outlive the composition. `is_caret_hidden_by_ime()`
 returns `false` when nothing is composing.
 
 Direct caret movement while composing clears `caret_hidden` and leaves the
@@ -116,7 +116,7 @@ composition continues.
   must not coexist.
 - **Hidden caret at the widget layer.** `RenderEditable` keeps its single
   `show_caret` flag; the widget sets it to
-  `focused && !controller.caret_hidden_by_ime()`.
+  `focused && !controller.is_caret_hidden_by_ime()`.
 - **Focus gates the composing range.** The range is passed to the render
   object only while the field is enabled and has primary focus (Flutter's
   `withComposing: !readOnly && _hasFocus`). Under the implemented ADR-0142 item 4

@@ -877,14 +877,14 @@ fn a_held_close_waits_for_its_hold_and_a_session_end_does_not() {
 /// recorded on the window's guard and the window stays.
 #[test]
 fn a_close_handler_the_test_registers_keeps_the_window_open() {
-    use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
+    use flui_runtime::owner_turn::{CloseRequestCallback, CloseResponse};
 
     let asked = Rc::new(std::cell::Cell::new(0));
     let counted = Rc::clone(&asked);
     let (view, _opened) = notebook(false);
     let mut t = Tester::mount_in(
         view,
-        TestWindow::default().close_request_handler(CloseRequestHandler::new(move |request| {
+        TestWindow::default().close_request_handler(CloseRequestCallback::new(move |request| {
             assert_eq!(request.reason(), flui_view::CloseReason::User);
             counted.set(counted.get() + 1);
             CloseResponse::KeepOpen
@@ -941,7 +941,7 @@ impl tracing::Subscriber for FailsOnOwnerTurnEvents {
 /// cancelled, not left consulting, is `quit_consultation`'s.
 #[test]
 fn a_quit_whose_consultation_panics_still_lets_the_turn_write() {
-    use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
+    use flui_runtime::owner_turn::{CloseRequestCallback, CloseResponse};
 
     let panics = Rc::new(std::cell::Cell::new(true));
     let panicking = Rc::clone(&panics);
@@ -952,7 +952,7 @@ fn a_quit_whose_consultation_panics_still_lets_the_turn_write() {
         view,
         TestWindow::default()
             .storage(storage.clone())
-            .close_request_handler(CloseRequestHandler::new(move |_| {
+            .close_request_handler(CloseRequestCallback::new(move |_| {
                 if panicking.get() {
                     note(&saved)
                         .set(Note("draft".to_owned()))

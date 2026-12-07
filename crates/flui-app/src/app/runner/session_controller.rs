@@ -465,7 +465,7 @@ mod tests {
         Box::new(flui_native::testing::HeadlessPlatform::new()).run(crate::app::runner::app_handler(move |owner| {
             let window = owner.open_routed(flui_platform::WindowOptions::default())?.try_ready()?;
             let retained_window = Rc::clone(&window);
-            let outer = install_platform_ui_runtime(crate::app::ui_runtime::UiRuntime::for_test(), &crate::app::window_test_support::headless_test_window());
+            let outer = install_platform_ui_runtime(crate::app::ui_runtime::UiRuntime::for_test(), &crate::app::test_window::headless_test_window());
             let address = Rc::new(Cell::new(None));
             let admitted = Rc::clone(&address);
             dispatch_platform_ui_runtime(outer, RuntimeTask::TestCallback(Box::new(move |_| {
@@ -493,7 +493,7 @@ mod tests {
                     .try_ready()?;
                 let outer = install_platform_ui_runtime(
                     crate::app::ui_runtime::UiRuntime::for_test(),
-                    &crate::app::window_test_support::headless_test_window(),
+                    &crate::app::test_window::headless_test_window(),
                 );
                 let built = Rc::new(Cell::new(0));
                 let builds = Rc::clone(&built);

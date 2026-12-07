@@ -17,7 +17,7 @@ help: the trait `ParentData` is not implemented for `Offset`
              FlexParentData
              MultiChildLayoutParentData
              SliverCrossAxisParentData
-             SliverMultiBoxAdaptorParentData
+             SliverMultiBoxAdapterParentData
              SliverParentData
              SliverPhysicalParentData
              StackParentData

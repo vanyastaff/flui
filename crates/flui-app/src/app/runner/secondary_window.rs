@@ -16,7 +16,7 @@ use flui_foundation::panic::FirstPanic;
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
-use flui_runtime::owner_turn::CloseRequestHandler;
+use flui_runtime::owner_turn::CloseRequestCallback;
 
 #[cfg(all(
     not(target_os = "android"),
@@ -245,7 +245,7 @@ struct SecondaryWindowInstallConfig {
     policy: WindowPolicy,
     shared_with: Option<flui_foundation::UiRuntimeId>,
     reservation: WindowReservation,
-    close_request_handler: Option<CloseRequestHandler>,
+    close_request_handler: Option<CloseRequestCallback>,
     frame_failure_detail: FrameFailureDetail,
     pointer_resampling: flui_runtime::presentation::PointerResampling,
     motion_override: flui_animation::MotionOverride,
@@ -1339,7 +1339,7 @@ mod tests {
                 super::super::host::install_owner_platform(owner).expect("install owner");
                 let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                     UiRuntime::for_test(),
-                    &crate::app::window_test_support::headless_test_window(),
+                    &crate::app::test_window::headless_test_window(),
                 );
                 let count =
                     APP_RUNTIME.with(|slot| Arc::clone(&slot.borrow().pending_window_reservations));
@@ -1378,7 +1378,7 @@ mod tests {
                         stage: CompletionStage::Content(Box::new(move |window| {
                             let runtime = UiRuntime::for_test();
                             runtime.set_frame_failure_handler(Some(
-                                flui_runtime::frame_failure::FrameFailureHandler::new(
+                                flui_runtime::frame_failure::FrameFailureCallback::new(
                                     move |report| {
                                         reports.lock().push(report.address);
                                     },
@@ -1829,7 +1829,7 @@ mod tests {
                     super::super::host::install_owner_platform(owner).expect("owner");
                     let outer = super::super::owner_dispatch::install_platform_ui_runtime(
                         UiRuntime::for_test(),
-                        &crate::app::window_test_support::headless_test_window(),
+                        &crate::app::test_window::headless_test_window(),
                     );
                     dispatch_platform_ui_runtime(
                         outer,

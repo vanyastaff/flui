@@ -246,15 +246,15 @@ handle is a value on the owner thread, addressed to a presentation:
 pub enum NavigationOp { Push(RoutePath), Replace(RoutePath), Pop, Go(RoutePath) }
 pub struct NavigationIntent { pub op: NavigationOp }
 pub trait UrlOwner: 'static { // !Send: owner-thread state
-    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
+    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationError>;
 }
 #[non_exhaustive]
-pub enum NavigationRefused { NoPresentation, NoUrlOwner, NoMatch(RoutePath), Busy }
+pub enum NavigationError { NoPresentation, NoUrlOwner, NoMatch(RoutePath), Busy }
 
 // flui-runtime
 impl UiRuntime {
     pub fn navigate(&self, presentation: PresentationId, intent: NavigationIntent)
-        -> Result<(), NavigationRefused>;
+        -> Result<(), NavigationError>;
 }
 ```
 

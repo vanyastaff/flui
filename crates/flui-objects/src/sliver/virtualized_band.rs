@@ -33,7 +33,7 @@ use flui_rendering::constraints::AxisDirection;
 use flui_rendering::{
     constraints::{BoxConstraints, SliverConstraints, SliverGeometry, child_paint_offset},
     context::SliverLayoutContext,
-    parent_data::SliverMultiBoxAdaptorParentData,
+    parent_data::SliverMultiBoxAdapterParentData,
     protocol::{BoxChildSize, ChildLayout},
     virtualization::{AnchorCorrection, ScrollWindow, Virtualizer},
 };
@@ -132,7 +132,7 @@ pub(super) fn main_axis_extent(
 /// laid out over a failed descendant is measured: that is the size it paints
 /// at.
 fn resident_extent(
-    ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+    ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
     slot: usize,
     box_constraints: BoxConstraints,
     axis_direction: AxisDirection,
@@ -458,7 +458,7 @@ impl BandExtents<'_> {
     )]
     fn settle(
         &self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         virtualizer: &mut Virtualizer,
         logical_i: usize,
         slot: Option<usize>,
@@ -608,7 +608,7 @@ pub(super) fn walk_virtualizer_band<'ctx, G>(
     // discipline as the fixed-extent list's `warned_truncation_for`.
     warned_unbounded: &mut Option<usize>,
     constraints: &SliverConstraints,
-    ctx: &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdaptorParentData>,
+    ctx: &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdapterParentData>,
     extents: &BandExtents<'_>,
     on_absent: &mut G,
     placed: &mut Vec<Placed>,
@@ -618,7 +618,7 @@ where
         usize, // logical_i
         usize, // dense_count (pre-loop; ignored by the request strategy)
         BoxConstraints,
-        &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdaptorParentData>,
+        &mut SliverLayoutContext<'ctx, Variable, SliverMultiBoxAdapterParentData>,
     ) -> ChildLayout,
 {
     // ── 1. Sync virtualizer count ──────────────────────────────────────────

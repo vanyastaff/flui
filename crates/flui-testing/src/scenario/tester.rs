@@ -1424,9 +1424,9 @@ impl<C: Target> Settled<'_, C> {
     /// every frame and keeps the window busy. No cause is named for a controller registered with
     /// the window but stopped, nor for a running one while the window is hidden or closing, its
     /// frames are off or its motion clock is paused. Read at the instant it holds, as
-    /// `t.freeze_at(ZERO).ticking()`, it runs no frame.
+    /// `t.freeze_at(ZERO).is_ticking()`, it runs no frame.
     #[must_use]
-    pub fn ticking(&self) -> bool {
+    pub fn is_ticking(&self) -> bool {
         self.running
             .iter()
             .any(|cause| cause.reason == UnsettledReason::Ticker)

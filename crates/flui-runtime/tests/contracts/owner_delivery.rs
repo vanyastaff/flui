@@ -320,7 +320,7 @@ fn a_failed_frame_is_contained_and_the_fifo_tail_runs() {
     let reports = std::sync::Arc::clone(&failures);
     let first_runtime = runtime();
     first_runtime.set_frame_failure_handler(Some(
-        flui_runtime::frame_failure::FrameFailureHandler::new(move |report| {
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             assert!(matches!(
                 report.kind,
                 flui_runtime::frame_failure::FrameFailureKind::CallbackPanic { .. }
@@ -417,7 +417,7 @@ fn listener_panic_reaches_the_realm_report() {
     let ui_runtime = runtime();
     ui_runtime.set_frame_failure_detail(flui_runtime::frame_failure::FrameFailureDetail::Verbatim);
     ui_runtime.set_frame_failure_handler(Some(
-        flui_runtime::frame_failure::FrameFailureHandler::new(move |report| {
+        flui_runtime::frame_failure::FrameFailureCallback::new(move |report| {
             let message = match &report.kind {
                 flui_runtime::frame_failure::FrameFailureKind::CallbackPanic {
                     message, ..

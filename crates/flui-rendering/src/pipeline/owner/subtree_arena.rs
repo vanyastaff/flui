@@ -1449,7 +1449,7 @@ fn layout_sliver_subtree_borrowed_impl(
     // Seeded before `perform_layout` runs, as in the Box walk. The lent parent data lets lazy
     // sliver consumers (e.g. `RenderSliverList`) read the logical index the element tree stamped
     // on insertion (`stamp_sliver_logical_index` in
-    // `flui-view/src/element/behavior_commons.rs`) on a previous frame.
+    // `flui-view/src/element/build_cycle.rs`) on a previous frame.
     let mut child_states = LentChildren::new(
         arena,
         id,

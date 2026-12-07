@@ -536,7 +536,7 @@ fn settle_names_a_repeating_animation_and_freeze_at_holds_its_frame() {
     let frozen = t.freeze_at(Duration::from_millis(500));
     assert!(frozen.frame() > before, "the clock ran to the instant");
     assert!(
-        frozen.ticking(),
+        frozen.is_ticking(),
         "the ticker still runs at the frozen frame"
     );
     t.finish_unchecked("a repeating animation never settles");

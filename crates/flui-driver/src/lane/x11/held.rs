@@ -206,7 +206,7 @@ impl HeldInput {
     fn held_shift(&self) -> Option<Keycode> {
         self.keys
             .iter()
-            .find(|(_, keysym)| Modifier::of(*keysym) == Some(Modifier::Shift))
+            .find(|(_, keysym)| Modifier::from_key(*keysym) == Some(Modifier::Shift))
             .map(|(code, _)| *code)
     }
 
@@ -381,7 +381,7 @@ impl HeldInput {
                 let modifiers: Vec<Modifier> = self
                     .keys
                     .iter()
-                    .filter_map(|(_, held)| Modifier::of(*held))
+                    .filter_map(|(_, held)| Modifier::from_key(*held))
                     .collect();
                 let alone = self.keys.is_empty();
                 let completed = self.shortcuts.press(keysym, &modifiers, alone);
@@ -462,7 +462,7 @@ impl HeldInput {
         let modifier_held = self
             .keys
             .iter()
-            .any(|(_, keysym)| Modifier::of(*keysym).is_some());
+            .any(|(_, keysym)| Modifier::from_key(*keysym).is_some());
         if modifier_held && let Some(mask) = self.mask(keymap) {
             let masked = self
                 .send_unless_shortcut(Keystroke::Press(mask), keymap, &mut send)

@@ -246,7 +246,7 @@ pub struct Held {
 impl Held {
     fn holds_modifier(&self, modifier: Modifier) -> bool {
         self.keys.iter().any(|&code| {
-            Modifier::of(VirtualKey {
+            Modifier::from_key(VirtualKey {
                 code,
                 extended: false,
             }) == Some(modifier)
@@ -327,7 +327,7 @@ pub const LANGUAGE_SWITCH: &str = "the Windows input-language switch";
 
 fn has(held: &[u16], modifier: Modifier) -> bool {
     held.iter().any(|&code| {
-        Modifier::of(VirtualKey {
+        Modifier::from_key(VirtualKey {
             code,
             extended: false,
         }) == Some(modifier)
@@ -342,7 +342,7 @@ pub fn press_takes(key: VirtualKey, held: &[u16]) -> Option<&'static str> {
         has(held, Modifier::Control),
         has(held, Modifier::Alt),
     );
-    if Modifier::of(key) == Some(Modifier::Meta) {
+    if Modifier::from_key(key) == Some(Modifier::Meta) {
         return Some("the Windows shell (the Windows key)");
     }
     match key.code {
@@ -392,7 +392,7 @@ impl ShellShortcuts {
             has(held, Modifier::Control),
             has(held, Modifier::Alt),
         );
-        match Modifier::of(key) {
+        match Modifier::from_key(key) {
             Some(Modifier::Shift) => {
                 self.lone_shift = held.iter().all(|code| *code == key.code);
                 self.modifier_chord |= alt || control;
@@ -412,7 +412,7 @@ impl ShellShortcuts {
 
     /// A release of `key`, the keys `held` down after it; what it completes, if anything.
     pub(crate) fn release(&mut self, key: VirtualKey, held: &[u16]) -> Option<&'static str> {
-        let modifier = Modifier::of(key);
+        let modifier = Modifier::from_key(key);
         let mut completed = None;
         if modifier == Some(Modifier::Shift) && self.lone_shift {
             self.shift_taps = self.shift_taps.saturating_add(1);

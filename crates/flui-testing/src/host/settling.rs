@@ -15,7 +15,7 @@ use flui_runtime::settledness::{HostHalf, Unsettled};
 use flui_runtime::ui_runtime::UiRuntime;
 use flui_view::dev_agent::AgentAnswer;
 
-use super::errors::NotSettled;
+use super::errors::NotSettledError;
 use super::text_sizing::{self, ScriptedTextSizing};
 use super::{HeadlessHost, HeadlessWindowId};
 
@@ -318,13 +318,13 @@ impl HeadlessHost {
     ///
     /// # Errors
     ///
-    /// [`NotSettled`] when work remains after `max_frames` frames, such as a
+    /// [`NotSettledError`] when work remains after `max_frames` frames, such as a
     /// repeating animation.
     pub fn pump_until_settled(
         &mut self,
         frame: Duration,
         max_frames: usize,
-    ) -> Result<usize, NotSettled> {
+    ) -> Result<usize, NotSettledError> {
         for frames in 0..=max_frames {
             if self.unsettled().is_empty() {
                 return Ok(frames);
@@ -333,7 +333,7 @@ impl HeadlessHost {
                 let _ = self.pump(frame);
             }
         }
-        Err(NotSettled { frames: max_frames })
+        Err(NotSettledError { frames: max_frames })
     }
 
     /// Apply `observation` of `presentation`'s window as a runner delivers

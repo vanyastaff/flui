@@ -76,7 +76,7 @@ impl MouseButton {
     /// # Errors
     ///
     /// `not_supported` naming the button for one no mouse event carries.
-    pub fn of(button: PointerButton) -> Result<Self> {
+    pub fn try_from_button(button: PointerButton) -> Result<Self> {
         match button {
             PointerButton::Primary => Ok(Self::LEFT),
             PointerButton::Secondary => Ok(Self::RIGHT),
@@ -217,7 +217,7 @@ impl Pointer {
         match step {
             Step::Move { to, .. } => Ok(vec![MouseEvent::new(self.drag_kind(), to)]),
             Step::Down { button, .. } => {
-                let button = MouseButton::of(button)?;
+                let button = MouseButton::try_from_button(button)?;
                 let at = self
                     .at
                     .ok_or_else(|| unsent("a mouse press before the pointer moved anywhere"))?;
@@ -227,7 +227,7 @@ impl Pointer {
                 Ok(vec![MouseEvent::new(MouseKind::Down(button), at)])
             }
             Step::Up { button, .. } => {
-                let button = MouseButton::of(button)?;
+                let button = MouseButton::try_from_button(button)?;
                 let at = self
                     .at
                     .ok_or_else(|| unsent("a mouse release before the pointer moved anywhere"))?;

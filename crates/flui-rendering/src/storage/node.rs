@@ -540,7 +540,7 @@ impl RenderNode {
     ///
     /// Used by the deferred-insert path to seed a freshly-inserted node with
     /// the parent-data box that the build backend pre-built (e.g.
-    /// `SliverMultiBoxAdaptorParentData { index: logical_index }`).  Prefer
+    /// `SliverMultiBoxAdapterParentData { index: logical_index }`).  Prefer
     /// [`Self::parent_data_mut`] when the node already has parent-data and
     /// only a field needs updating.
     #[inline]

@@ -19,7 +19,7 @@ use flui_protocol::wait::{
     ClearedBy, Condition, SettleScope, SettledParams, UnsettledCause, UnsettledReason, WaitEnd,
     WaitOutcome, WaitParams,
 };
-use flui_runtime::owner_turn::{CloseRequestHandler, CloseResponse};
+use flui_runtime::owner_turn::{CloseRequestCallback, CloseResponse};
 use flui_runtime::settledness::Unsettled;
 use flui_runtime::ui_runtime::DEFAULT_REFRESH_PERIOD;
 use flui_scheduler::Instant;
@@ -524,7 +524,7 @@ fn written_rows() -> Vec<Row> {
             persists: false,
             state: || {
                 let window = HeadlessWindow::new(40, 40).with_close_request_handler(
-                    CloseRequestHandler::new(|_| CloseResponse::KeepOpen),
+                    CloseRequestCallback::new(|_| CloseResponse::KeepOpen),
                 );
                 let mut served = Served::mounted(window, &still());
                 served.host.request_quit();

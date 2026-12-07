@@ -81,14 +81,14 @@ impl fmt::Debug for ServiceConfig {
 /// Why [`Service::accept`] took no conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
-pub enum Refused {
+pub enum AcceptError {
     /// [`Limits::max_connections`] conversations are being served.
     Full,
     /// The service has stopped.
     Stopped,
 }
 
-impl fmt::Display for Refused {
+impl fmt::Display for AcceptError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Full => "the agent serves as many conversations as it takes",
@@ -97,7 +97,7 @@ impl fmt::Display for Refused {
     }
 }
 
-impl std::error::Error for Refused {}
+impl std::error::Error for AcceptError {}
 
 /// One development agent: the windows it serves, and the conversations it holds about them.
 /// See the [module docs](super).
@@ -256,12 +256,12 @@ impl Service {
     ///
     /// # Errors
     ///
-    /// [`Refused::Full`] while [`Limits::max_connections`] conversations live, and
-    /// [`Refused::Stopped`] once the service has stopped. The transport closes the connection
+    /// [`AcceptError::Full`] while [`Limits::max_connections`] conversations live, and
+    /// [`AcceptError::Stopped`] once the service has stopped. The transport closes the connection
     /// unread.
-    pub fn accept(&self, now: Instant) -> Result<Session, Refused> {
+    pub fn accept(&self, now: Instant) -> Result<Session, AcceptError> {
         if self.shared.is_stopped() {
-            return Err(Refused::Stopped);
+            return Err(AcceptError::Stopped);
         }
         let max = self.shared.limits.max_connections;
         self.shared
@@ -269,7 +269,7 @@ impl Service {
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |live| {
                 (live < max).then_some(live + 1)
             })
-            .map_err(|_| Refused::Full)?;
+            .map_err(|_| AcceptError::Full)?;
         let conversation = self.shared.next_conversation.fetch_add(1, Ordering::SeqCst);
         Ok(Session::new(Arc::clone(&self.shared), conversation, now))
     }

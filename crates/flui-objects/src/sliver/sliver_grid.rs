@@ -11,7 +11,7 @@
 //! (`compute_max_scroll_offset`), no virtualizer or estimate is needed.  The
 //! visible+cache window is computed directly from the delegate's grid layout.
 //!
-//! **Parent-data type is `SliverMultiBoxAdaptorParentData`** (not a
+//! **Parent-data type is `SliverMultiBoxAdapterParentData`** (not a
 //! grid-specific type) to route through the lazy-build backend, which
 //! hardcodes that seed type.  The cross-axis offset is recomputed from the
 //! delegate each pass; storing it in parent data is not load-bearing (paint
@@ -41,7 +41,7 @@
 //!
 //! # Lifecycle
 //!
-//! The owning multi-box-adaptor element services `request_child_build`
+//! The owning multi-box-adapter element services `request_child_build`
 //! through its `ChildManager` and mounts the requested tiles. A standalone
 //! render tree must provide children or service those requests itself;
 //! the render object never constructs views during layout.
@@ -58,7 +58,7 @@ use flui_rendering::{
     constraints::{SliverConstraints, SliverGeometry, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
     delegates::{SliverGridDelegate, SliverGridLayout},
-    parent_data::SliverMultiBoxAdaptorParentData,
+    parent_data::SliverMultiBoxAdapterParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
     traits::RenderSliver,
@@ -364,7 +364,7 @@ impl RenderSliverGrid {
     /// pinned residents it lays out outside the window.
     fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         mut pass: PartsBuilder,
     ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
@@ -525,7 +525,7 @@ impl RenderSliverGrid {
                 ctx.layout_box_child(slot, tile_constraints)?;
             } else {
                 // Absent — emit a build request.  The element tree's
-                // `SliverAdaptorManager<RenderSliverGrid>::service` builds it between
+                // `SliverAdapterManager<RenderSliverGrid>::service` builds it between
                 // layout passes of this frame's fixpoint.
                 requested |= matches!(
                     ctx.request_child_build(logical_index),
@@ -649,7 +649,7 @@ impl RenderSliverGrid {
 
 impl RenderSliver for RenderSliverGrid {
     type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
+    type ParentData = SliverMultiBoxAdapterParentData;
 
     /// What the last layout shows: the number of children it shows.
     fn inspect_layout(&self, out: &mut Fields<'_>) {

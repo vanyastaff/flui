@@ -168,7 +168,7 @@ pub struct CloseChanged { /* эпоха */ }   // Future<Output = ()> + Send
   входит. `CloseGuard` — одно состояние на presentation, внутри него защёлка «доставка закрытия
   выполнена или идёт» (D-L1).
 
-`flui-app`: `CloseRequestHandler` остаётся синхронным `Close`/`KeepOpen`; добавляется
+`flui-app`: `CloseRequestCallback` остаётся синхронным `Close`/`KeepOpen`; добавляется
 `CloseRequest::reason(&self) -> CloseReason`. `KeepOpen` записывает `PendingClose` для этой
 причины. `with_withdrawal` и `DetachNotifier` удалены.
 
@@ -196,7 +196,7 @@ pub trait LifecycleContext: BuildContext { fn flush_registry(&self) -> Option<Fl
 
 | Элемент | Крейт | Фасад | Production-вызов |
 |---|---|---|---|
-| `FrameFailureKind::CallbackPanic { message: PanicText, internal_invariant: bool }`; `Contained`. Должен появиться в снимке поверхности (release R3); `FrameFailureHandler` документируется как обработчик сбоев realm | `flui-runtime` | `flui::app::FrameFailureKind` | per-task catch |
+| `FrameFailureKind::CallbackPanic { message: PanicText, internal_invariant: bool }`; `Contained`. Должен появиться в снимке поверхности (release R3); `FrameFailureCallback` документируется как обработчик сбоев realm | `flui-runtime` | `flui::app::FrameFailureKind` | per-task catch |
 | `UiRealm::report_contained_panic(&self, address: PresentationAddress, payload: &(dyn Any + Send))`. Адрес задачи: для задач уровня realm — первичный адрес слота; для закрытия не единственной presentation — закрываемая (может быть уже закрыта) | `flui-runtime` | нет | per-task catch |
 | `SessionEnd`, `SessionEndAnswer`, `Platform::on_session_end(Box<dyn FnMut(SessionEnd) -> SessionEndAnswer>)` (без `Send`: owner-поток), `HeadlessPlatform::simulate_session_end` (прецедент `simulate_close`) | `flui-platform` | нет, внутреннее для `flui-platform`/`flui-app` | `run_with_platform` |
 
@@ -290,7 +290,7 @@ HDD; ещё ~0,5 с — запас на `ShutdownBlockReasonDestroy` и `PostQui
 установившемся режиме — около 1 попытки в секунду.
 
 **Одна граница для пользовательского кода teardown.** Teardown вызывает код приложения в
-нескольких местах: обработчик закрытия (`CloseRequestHandler`), наблюдатели Detached,
+нескольких местах: обработчик закрытия (`CloseRequestCallback`), наблюдатели Detached,
 waker'ы `CloseChanged`, writer реестра сброса, `Drop` захватов. Для всех них — один
 helper локализации (catch, payload и оставшиеся значения уничтожаются под локализацией по
 ADR-0281 §2–§3, первая ошибка главная, отчёт

@@ -222,7 +222,7 @@ use flui_rendering::{
         SliverGridDelegateWithFixedCrossAxisCount,
     },
     parent_data::{
-        HorizontalInsets, MultiChildLayoutParentData, SliverMultiBoxAdaptorParentData,
+        HorizontalInsets, MultiChildLayoutParentData, SliverMultiBoxAdapterParentData,
         StackParentData, TableCellParentData,
     },
     testing::{
@@ -1172,8 +1172,8 @@ fn fixed_extent_list(item_extent: f64, children: Vec<TreeNode>) -> TreeNode {
     let mut node = sliver_node(RenderSliverFixedExtentList::new(item_extent, count));
     for (index, child) in children.into_iter().enumerate() {
         node = node.child(
-            child.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                SliverMultiBoxAdaptorParentData::new(index),
+            child.with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                SliverMultiBoxAdapterParentData::new(index),
             )),
         );
     }
@@ -9531,8 +9531,8 @@ fn harness_sliver_carousel_geometry_and_frames() {
         sliver = sliver.child(
             box_node(RenderColoredBox::red(10.0, 10.0))
                 .label(["item0", "item1", "item2", "item3", "item4"][index])
-                .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                    SliverMultiBoxAdaptorParentData::new(index),
+                .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                    SliverMultiBoxAdapterParentData::new(index),
                 )),
         );
     }
@@ -9776,7 +9776,7 @@ fn harness_sliver_list_seeded_residents_laid_out_at_expected_offsets() {
     // in the tree; the band walk lays them out from `logical_to_slot` and only
     // emits a request for the absent index 2.
     //
-    // Fails before SliverMultiBoxAdaptor seeding is wired: without the seed the
+    // Fails before SliverMultiBoxAdapter seeding is wired: without the seed the
     // parent-data index is never stamped, logical_to_slot stays empty, and the
     // walk fires requests for ALL 3 indices instead of just index 2.
     let mut run = RenderTester::mount(viewport(
@@ -9785,15 +9785,15 @@ fn harness_sliver_list_seeded_residents_laid_out_at_expected_offsets() {
             .child(
                 box_node(RenderColoredBox::red(300.0, 48.0))
                     .label("item0")
-                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                        SliverMultiBoxAdaptorParentData::new(0),
+                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                        SliverMultiBoxAdapterParentData::new(0),
                     )),
             )
             .child(
                 box_node(RenderColoredBox::red(300.0, 48.0))
                     .label("item1")
-                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                        SliverMultiBoxAdaptorParentData::new(1),
+                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                        SliverMultiBoxAdapterParentData::new(1),
                     )),
             ),
     ))
@@ -9892,8 +9892,8 @@ impl LazySliver {
                     .with_container(true),
             )
             .child(box_node(paint))
-            .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                SliverMultiBoxAdaptorParentData::new(index),
+            .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                SliverMultiBoxAdapterParentData::new(index),
             ));
             if index == 0 {
                 row = row.label("item0");
@@ -10069,8 +10069,8 @@ fn harness_sliver_list_anchor_correction_emits_in_both_scroll_directions() {
             .child(
                 box_node(RenderColoredBox::red(300.0, 60.0))
                     .label("item0")
-                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-                        SliverMultiBoxAdaptorParentData::new(0),
+                    .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+                        SliverMultiBoxAdapterParentData::new(0),
                     )),
             ),
     ))
@@ -10137,8 +10137,8 @@ fn placement_slots(count: usize) -> Vec<Rc<PlacementSlot>> {
 
 fn seeded(node: TreeNode, label: &'static str, index: usize) -> TreeNode {
     node.label(label)
-        .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdaptor(
-            SliverMultiBoxAdaptorParentData::new(index),
+        .with_parent_data_seed(ParentDataSeed::SliverMultiBoxAdapter(
+            SliverMultiBoxAdapterParentData::new(index),
         ))
 }
 

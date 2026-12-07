@@ -284,34 +284,34 @@ pub enum NavigationOp { Push(RoutePath), Replace(RoutePath), Pop, Go(RoutePath) 
 #[non_exhaustive]
 pub struct NavigationIntent { pub op: NavigationOp }
 pub trait UrlOwner: 'static { // !Send: owner-thread state
-    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationRefused>;
+    fn navigate(&self, intent: NavigationIntent) -> Result<(), NavigationError>;
 }
 #[non_exhaustive]
-pub enum NavigationRefused { NoPresentation, NoUrlOwner, NoMatch(RoutePath), NothingToPop, Busy }
+pub enum NavigationError { NoPresentation, NoUrlOwner, NoMatch(RoutePath), NothingToPop, Busy }
 
 // flui-view, the URLs the platform opens
 pub struct OpenedUrl { /* scheme, host, port, path: RoutePath */ }
 impl OpenedUrl {
     pub const MAX_LEN: usize = 8192;
-    pub fn parse(url: &str) -> Result<Self, OpenUrlRefused>;
+    pub fn parse(url: &str) -> Result<Self, OpenUrlError>;
     pub fn same_origin(&self, other: &Self) -> bool;
 }
 #[derive(Clone, Copy, Default)]
 pub struct OpenDeclarations { /* url_schemes, associated_domains: &'static [&'static str] */ }
 #[non_exhaustive]
-pub enum OpenUrlRefused {
+pub enum OpenUrlError {
     TooLong { len: usize }, Malformed { url: String, reason: &'static str }, Path(RouteParseError),
     UndeclaredScheme { scheme: String }, UndeclaredDomain { host: Option<String> },
-    Navigation(NavigationRefused),
+    Navigation(NavigationError),
 }
 
 // flui-runtime
 impl UiRuntime {
     pub fn navigate(&self, presentation: PresentationId, intent: NavigationIntent)
-        -> Result<(), NavigationRefused>;
-    pub fn open_url(&self, presentation: PresentationId, url: &str) -> Result<(), OpenUrlRefused>;
+        -> Result<(), NavigationError>;
+    pub fn open_url(&self, presentation: PresentationId, url: &str) -> Result<(), OpenUrlError>;
     pub fn set_open_declarations(&self, declarations: OpenDeclarations);
-    pub fn set_page_origin(&self, origin: &str) -> Result<(), OpenUrlRefused>;
+    pub fn set_page_origin(&self, origin: &str) -> Result<(), OpenUrlError>;
 }
 ```
 

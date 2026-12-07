@@ -394,13 +394,13 @@ fn down_input(offset: f64) -> PlatformInput {
 }
 
 fn test_window() -> Rc<dyn flui_platform::PlatformWindow> {
-    crate::app::window_test_support::headless_test_window()
+    crate::app::test_window::headless_test_window()
 }
 
 /// A headless window as the host hands it out, and the same window as the
 /// runner holds it: the first reaches the headless window's own controls.
 fn test_host_window() -> (Rc<dyn flui_native::HostWindow>, Rc<dyn PlatformWindow>) {
-    let host = crate::app::window_test_support::headless_test_host_window();
+    let host = crate::app::test_window::headless_test_host_window();
     let window: Rc<dyn PlatformWindow> = host.clone();
     (host, window)
 }
@@ -3025,11 +3025,9 @@ fn a_registration_from_inside_a_ui_runtime_task_reaches_that_ui_runtime_after_it
 
 fn font_notification_survives_the_primary_window_closing_before_delivery() {
     let primary = install_test_ui_runtime();
-    let sibling = install_presentation_alongside(
-        primary,
-        crate::app::window_test_support::headless_test_window(),
-    )
-    .expect("shared presentation");
+    let sibling =
+        install_presentation_alongside(primary, crate::app::test_window::headless_test_window())
+            .expect("shared presentation");
     clear_redraw(primary);
     dispatch_platform_ui_runtime(
         primary,

@@ -5,7 +5,7 @@ use flui_runtime::window_system::WindowSystem;
 /// The UI runtime still had work after a bounded run of frames.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("the UI runtime had not settled after {frames} frames")]
-pub struct NotSettled {
+pub struct NotSettledError {
     /// The frames pumped.
     pub frames: usize,
 }

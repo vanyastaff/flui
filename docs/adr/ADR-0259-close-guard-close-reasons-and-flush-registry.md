@@ -32,7 +32,7 @@
 
 A window closes in several ways: the user's close button or shortcut, the application quitting
 through its own code, the operating system ending the session. Today a close request carries only
-its presentation's address; the application's `CloseRequestHandler` answers `Close` or `KeepOpen`,
+its presentation's address; the application's `CloseRequestCallback` answers `Close` or `KeepOpen`,
 and `KeepOpen` leaves no record: nothing finishes the close when the reason to keep the window is
 gone. `AppHandle::request_quit` asks no one.
 
@@ -83,7 +83,7 @@ when the UI runtime cannot run.
 pub enum CloseReason { User, Program, SessionEnd }
 ```
 
-`CloseRequest::reason()` carries it to the application's `CloseRequestHandler`, which stays
+`CloseRequest::reason()` carries it to the application's `CloseRequestCallback`, which stays
 synchronous (`Close` or `KeepOpen`). A platform with another kind of close adds a variant.
 
 ### §2. The close guard
@@ -104,8 +104,8 @@ impl CloseGuard {
 pub struct PendingClose { /* reason + which recording of it */ }
 impl PendingClose {
     pub fn reason(&self) -> CloseReason;
-    pub fn discard_and_close(self) -> Result<(), StaleClose>; // close past the holds
-    pub fn stay_open(self) -> Result<(), StaleClose>;         // withdraw this record only
+    pub fn discard_and_close(self) -> Result<(), StaleCloseError>; // close past the holds
+    pub fn stay_open(self) -> Result<(), StaleCloseError>;         // withdraw this record only
 }
 ```
 
@@ -123,7 +123,7 @@ impl PendingClose {
   is queued on the owner. The handler is not asked again.
 - **A record names one recording.** `PendingClose` carries the recording's epoch; once that
   recording is carried out, withdrawn or resolved, `discard_and_close` and `stay_open` answer
-  `StaleClose` and do nothing, even if the same reason was recorded again since.
+  `StaleCloseError` and do nothing, even if the same reason was recorded again since.
 - **Withdrawal is per reason.** `CloseGuardSource::withdraw(reason)` removes that reason's record
   only: a cancelled log-off withdraws `SessionEnd`, and the user's earlier `User` close stays
   pending.
@@ -138,7 +138,7 @@ borrow or lock, and calls `OwnerNotify` with a `LifecycleEvent` (`CloseChanged`,
 `FlushChanged`). The callback only signals: it wakes the owner's loop. On its turn the owner calls
 `CloseGuardSource::settle` and `FlushHost::settle`, which hand back the due close and the wakers of
 the futures the change resolved; the owner carries the close out and wakes the wakers itself, one by
-one, inside its containment boundary. A signal that cannot be delivered (`Undeliverable`) loses
+one, inside its containment boundary. A signal that cannot be delivered (`UndeliverableError`) loses
 nothing: the transition stays recorded and the next settle finds it. A waker that panics loses
 neither the due close, which the owner already holds, nor the wakers after it.
 
@@ -251,7 +251,7 @@ it, `CloseGuardSource` takes its `OwnerNotify` and calls it outside its state, a
 - Bad, because a close recorded for a reason the platform later stops letting the application
   refuse is carried out with whatever was published: a hold cannot outlive a session that is
   ending.
-- Neutral, because `CloseRequestHandler` stays synchronous; the asynchronous part is the guard.
+- Neutral, because `CloseRequestCallback` stays synchronous; the asynchronous part is the guard.
 
 ### Confirmation
 

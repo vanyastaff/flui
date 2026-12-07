@@ -68,8 +68,11 @@ fn a_key_name_maps_to_its_key_code_and_the_character_it_types() {
     for (name, expected) in rows {
         assert_eq!(keys::resolve(name), *expected, "{name:?}");
     }
-    assert_eq!(Modifier::of(keys::RIGHT_COMMAND), Some(Modifier::Command));
-    assert_eq!(Modifier::of(keys::RETURN), None);
+    assert_eq!(
+        Modifier::from_key(keys::RIGHT_COMMAND),
+        Some(Modifier::Command)
+    );
+    assert_eq!(Modifier::from_key(keys::RETURN), None);
     // What a release that failed names.
     for (code, name) in [
         (0x38, "Shift"),
@@ -1597,7 +1600,7 @@ fn the_frame_controls_are_left_out_and_the_content_root_gives_the_window_its_chi
         normalized_outline(&app.roots),
         normalized_outline(&os.roots)
     );
-    assert!(Projection::of(&app, &os).is_equal());
+    assert!(Projection::from_trees(&app, &os).is_equal());
 
     // A named group is the app's own node, never lifted.
     let mut named = node(3, Role::Group, "AXGroup", Some("Toolbar"));

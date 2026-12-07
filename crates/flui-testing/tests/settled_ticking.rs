@@ -55,7 +55,7 @@ impl ViewState<Repeating> for RepeatingState {
     }
 }
 
-/// `Settled::ticking` reads the ticker among the causes held: true while the controller runs;
+/// `Settled::is_ticking` reads the ticker among the causes held: true while the controller runs;
 /// false once it is stopped, though it stays registered with the window, and while a rebuild
 /// the test asked for keeps the window busy.
 ///
@@ -70,7 +70,7 @@ fn a_held_frame_ticks_while_its_controller_runs_and_not_once_it_stops() {
     });
     t.pump();
     assert!(
-        t.freeze_at(Duration::ZERO).ticking(),
+        t.freeze_at(Duration::ZERO).is_ticking(),
         "a running controller keeps a ticker running"
     );
     kept.borrow()
@@ -86,7 +86,7 @@ fn a_held_frame_ticks_while_its_controller_runs_and_not_once_it_stops() {
             !held.running().is_empty(),
             "the rebuild the test asked for keeps the window busy"
         );
-        assert!(!held.ticking(), "a stopped controller names no ticker");
+        assert!(!held.is_ticking(), "a stopped controller names no ticker");
     }
     t.pump();
     t.finish();

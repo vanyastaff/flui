@@ -894,7 +894,7 @@ impl ViewState<LifecycleProbe> for LifecycleProbeState {
 )]
 fn presentation_lifecycle_subscription_runs_through_the_facade() {
     use flui::testing::Tester;
-    use flui::view::{AppLifecycleState, LifecycleClosed};
+    use flui::view::{AppLifecycleState, LifecycleClosedError};
     let view = LifecycleProbe {
         captured: Rc::default(),
         events: Rc::default(),
@@ -932,7 +932,7 @@ fn presentation_lifecycle_subscription_runs_through_the_facade() {
             AppLifecycleState::Detached
         ]
     );
-    assert_eq!(handle.snapshot(), Err(LifecycleClosed));
+    assert_eq!(handle.snapshot(), Err(LifecycleClosedError));
     assert!(handle.subscribe(|_| {}).is_err());
 }
 

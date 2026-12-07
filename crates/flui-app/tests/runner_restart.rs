@@ -12,8 +12,8 @@ use flui_app::testing::{
     HeadlessRun, HeadlessRunHandle, RestartReason, ScriptedOutcome, ScriptedReload,
 };
 use flui_app::{
-    AppConfig, AppHandle, Application, CloseRequestHandler, CloseResponse, ExitPolicy, LaunchError,
-    ServiceDefinition, ServiceLifetime, WindowPolicy, open_secondary_window,
+    AppConfig, AppHandle, Application, CloseRequestCallback, CloseResponse, ExitPolicy,
+    LaunchError, ServiceDefinition, ServiceLifetime, WindowPolicy, open_secondary_window,
 };
 use flui_view::dev_reload::{CodeVersion, LayoutEpoch, Revision, Unapplied};
 
@@ -240,7 +240,7 @@ fn a_restart_closes_the_windows_the_application_opened_without_asking() {
         .config(development(&hook))
         .on_ready(move |_| {
             let counted = Arc::clone(&counted);
-            let refuses = CloseRequestHandler::new(move |_| {
+            let refuses = CloseRequestCallback::new(move |_| {
                 counted.fetch_add(1, Ordering::SeqCst);
                 CloseResponse::KeepOpen
             });

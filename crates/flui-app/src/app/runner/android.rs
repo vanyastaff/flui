@@ -384,7 +384,7 @@ where
     let _owner_host_clear_guard = OwnerHostClearGuard::arm();
     // A bootstrap that found no GPU backend leaves its refusal here, typed,
     // for the launch's result (ADR-0244 §3).
-    let refused: std::rc::Rc<std::cell::Cell<Option<crate::app::UnsupportedSystem>>> =
+    let refused: std::rc::Rc<std::cell::Cell<Option<crate::app::UnsupportedSystemError>>> =
         std::rc::Rc::default();
     let refusal = std::rc::Rc::clone(&refused);
     let ended = Arc::clone(&disconnect);
@@ -422,7 +422,7 @@ where
                 refusal.set(
                     error
                         .downcast_ref::<flui_engine::Error>()
-                        .and_then(|error| crate::app::UnsupportedSystem::from_renderer(error)),
+                        .and_then(|error| crate::app::UnsupportedSystemError::from_renderer(error)),
                 );
             })?;
             Ok(())

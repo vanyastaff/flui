@@ -6,7 +6,7 @@
 //! [`SliverLayoutContext::request_child_build`], which parks
 //! `(sliver_id, logical_index)` in the arena's request sink, and after the walk
 //! it declares the retained band through [`SliverLayoutContext::emit_retain_band`].
-//! The element tree — `SliverAdaptorElement<RenderSliverList>` in `flui-view`, registered as
+//! The element tree — `SliverAdapterElement<RenderSliverList>` in `flui-view`, registered as
 //! this sliver's `ChildManager` — drains both signals between layout passes of
 //! the frame's layout↔build fixpoint: it mounts the requested children, evicts
 //! the off-band ones, and marks this sliver for the next pass, so a fresh band
@@ -35,7 +35,7 @@ use flui_foundation::inspect::{Fields, Inspect, Unit};
 use flui_rendering::{
     constraints::{SliverGeometry, child_paint_offset, grid_child_paint_offset},
     context::{PaintContext, SliverHitTestContext, SliverLayoutContext},
-    parent_data::SliverMultiBoxAdaptorParentData,
+    parent_data::SliverMultiBoxAdapterParentData,
     pipeline::LocalRenderInvalidationHandle,
     protocol::ChildLayout,
     traits::RenderSliver,
@@ -61,7 +61,7 @@ use crate::shown::{PartsBuilder, SliverParts};
 /// # Child manager
 ///
 /// The manager that services child-build requests is
-/// `SliverAdaptorElement<RenderSliverList>` (`flui-view`); this object is the
+/// `SliverAdapterElement<RenderSliverList>` (`flui-view`); this object is the
 /// render half of that split.
 ///
 /// # Construction
@@ -286,7 +286,7 @@ impl RenderSliverList {
     /// pinned residents it lays out outside the band.
     fn lay_out(
         &mut self,
-        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdaptorParentData>,
+        ctx: &mut SliverLayoutContext<'_, Variable, SliverMultiBoxAdapterParentData>,
         mut pass: PartsBuilder,
     ) -> flui_rendering::RenderResult<(SliverGeometry, PartsBuilder)> {
         let constraints = *ctx.constraints();
@@ -356,7 +356,7 @@ impl RenderSliverList {
 
 impl RenderSliver for RenderSliverList {
     type Arity = Variable;
-    type ParentData = SliverMultiBoxAdaptorParentData;
+    type ParentData = SliverMultiBoxAdapterParentData;
 
     /// What the last layout shows, the number of children it shows, and the anchor correction
     /// it holds for the next pass.

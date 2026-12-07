@@ -142,7 +142,7 @@ laid out.
   and keep its state) and therefore skips the keyless residents the band is
   about to drop — a scroll that rebuilds the host costs no builder call for an
   item it does not keep. The `_didUnderflow` look-ahead one past the last key is covered
-  structurally: the adaptor's render update forces a layout, and the band walk
+  structurally: the adapter's render update forces a layout, and the band walk
   re-requests the next index inside the same frame's fixpoint. `updateChild`'s
   layout-offset preservation across a render swap is covered by the walk
   rewriting every in-band offset from the virtualizer each pass.

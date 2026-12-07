@@ -451,7 +451,7 @@ pub fn circular_indeterminate_is_the_activity_arc() {
     assert_ne!(arcs(&drawn(&mut t), primary), first, "the arc moves");
     assert_eq!(announced(&mut t), None);
     assert!(
-        t.freeze_at(Duration::ZERO).ticking(),
+        t.freeze_at(Duration::ZERO).is_ticking(),
         "the arc's controller runs"
     );
     t.finish_unchecked(RUNS);
@@ -534,7 +534,7 @@ pub fn waves_rise_lie_flat_and_travel() {
         "a still frame under reduced motion"
     );
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a parked indicator needs no continuation"
     );
     assert_eq!(announced(&mut t), None);
@@ -646,7 +646,7 @@ pub fn flat_waves_need_no_frames() {
     );
     t.pump_for(ms(100));
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a flat wave at rest requests no frames"
     );
     let rebuild = |t: &mut Tester, value: f64| {
@@ -659,19 +659,19 @@ pub fn flat_waves_need_no_frames() {
     rebuild(&mut t, 0.5);
     t.pump_for(ms(600));
     assert!(
-        t.freeze_at(Duration::ZERO).ticking(),
+        t.freeze_at(Duration::ZERO).is_ticking(),
         "a visible wave travels"
     );
     rebuild(&mut t, 0.05);
     t.pump_for(ms(250));
     assert!(
-        t.freeze_at(Duration::ZERO).ticking(),
+        t.freeze_at(Duration::ZERO).is_ticking(),
         "the wave keeps travelling while it eases out"
     );
     t.pump_for(ms(300));
     t.pump_for(ms(16));
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a settled flat wave stops"
     );
     assert_eq!(linear_swing(&drawn(&mut t), colors().0), 0.0);
@@ -816,7 +816,7 @@ pub fn loading_indicator_morphs_on_a_spring() {
         "the spring overshoots the cookie at 325 ms: {o}, {c}"
     );
     assert!(
-        tester.freeze_at(Duration::ZERO).ticking(),
+        tester.freeze_at(Duration::ZERO).is_ticking(),
         "the motion runs"
     );
     assert_eq!(announced(&mut tester), None, "busy, without a value");
@@ -851,7 +851,7 @@ pub fn loading_indicator_stands_still() {
         "it stays still"
     );
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a still indicator requests no frames"
     );
     t.finish();
@@ -906,7 +906,7 @@ pub fn loading_indicator_follows_its_value() {
         TextDirection::Ltr,
     );
     assert!(
-        !t.freeze_at(Duration::ZERO).ticking(),
+        !t.freeze_at(Duration::ZERO).is_ticking(),
         "a determinate indicator needs no frames"
     );
     for value in [f64::NAN, f64::INFINITY] {
