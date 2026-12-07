@@ -168,7 +168,7 @@ fn line_width(paint: &crate::paint::Paint) -> f64 {
 }
 
 /// How many elevations a shadow's ink reaches past its path. The GPU's
-/// analytic shadow (`flui-engine`'s `draw_analytic_rrect_shadow`) blurs with
+/// analytic shadow (`flui-engine`'s `try_draw_analytic_box_shadow`) blurs with
 /// a sigma of one elevation out to three sigma, around a copy of the shape
 /// offset half an elevation down, both scaled by the transform's largest
 /// basis scale and applied the same on both axes; the path-fill fallback
@@ -193,6 +193,7 @@ impl DrawOp {
             Self::Line { .. }
             | Self::Rect { .. }
             | Self::RRect { .. }
+            | Self::RSuperellipse { .. }
             | Self::Circle { .. }
             | Self::Oval { .. }
             | Self::Path { .. }
@@ -205,13 +206,15 @@ impl DrawOp {
             | Self::ImageFiltered { .. }
             | Self::Texture { .. }
             | Self::Shadow { .. }
+            | Self::InsetShadow { .. }
             | Self::Arc { .. }
             | Self::DRRect { .. }
             | Self::Points { .. }
             | Self::Vertices { .. }
             | Self::Color { .. }
             | Self::Paint { .. }
-            | Self::Atlas { .. } => false,
+            | Self::Atlas { .. }
+            | Self::Spatial { .. } => false,
         }
     }
 
@@ -251,7 +254,19 @@ impl DrawOp {
                 bounded(rect.expand(stroke(paint)))
             }
             DrawOp::Arc { rect, paint, .. } => bounded(rect.expand(stroke(paint) * 2.0)),
-            DrawOp::RRect { rrect, paint } => bounded(rrect.bounding_rect().expand(stroke(paint))),
+            DrawOp::RRect { rrect, paint } => bounded(
+                resolve(payloads, *rrect)
+                    .bounding_rect()
+                    .expand(stroke(paint)),
+            ),
+            DrawOp::RSuperellipse {
+                rsuperellipse,
+                paint,
+            } => bounded(
+                resolve(payloads, *rsuperellipse)
+                    .outer_rect()
+                    .expand(stroke(paint)),
+            ),
             DrawOp::DRRect { rrects, paint } => bounded(
                 resolve(payloads, *rrects)
                     .outer
@@ -285,6 +300,9 @@ impl DrawOp {
                 rect: resolve(payloads, *path).compute_bounds(),
                 spread: *elevation * SHADOW_REACH,
             }),
+            DrawOp::InsetShadow { silhouette, .. } => {
+                bounded(resolve(payloads, *silhouette).bounding_rect())
+            }
             DrawOp::Paragraph {
                 paragraph, offset, ..
             } => {
@@ -328,26 +346,27 @@ impl DrawOp {
             | DrawOp::ImageRepeat { .. }
             | DrawOp::ImageNineSlice { .. }
             | DrawOp::Texture { .. }
+            | DrawOp::Spatial { .. }
             | DrawOp::Vertices { .. } => self.local_bounds(payloads).map(DamageExtent::rect),
-            DrawOp::Atlas {
-                sprites,
-                transforms,
-                ..
-            } => sprites
-                .iter()
-                .zip(transforms.iter())
-                .map(|(sprite, transform)| {
-                    let size = Rect::from_xywh(0.0, 0.0, sprite.width(), sprite.height());
-                    let placed = Rect::from_xywh(
-                        transform.m[12],
-                        transform.m[13],
-                        sprite.width(),
-                        sprite.height(),
-                    );
-                    placed.union(&transform.transform_rect(&size))
-                })
-                .reduce(|acc, rect| acc.union(&rect))
-                .map(DamageExtent::rect),
+            DrawOp::Atlas { atlas, .. } => {
+                let atlas = resolve(payloads, *atlas);
+                atlas
+                    .sprites
+                    .iter()
+                    .zip(atlas.transforms.iter())
+                    .map(|(sprite, transform)| {
+                        let size = Rect::from_xywh(0.0, 0.0, sprite.width(), sprite.height());
+                        let placed = Rect::from_xywh(
+                            transform.m[12],
+                            transform.m[13],
+                            sprite.width(),
+                            sprite.height(),
+                        );
+                        placed.union(&transform.transform_rect(&size))
+                    })
+                    .reduce(|acc, rect| acc.union(&rect))
+                    .map(DamageExtent::rect)
+            }
             DrawOp::ClipRect { .. }
             | DrawOp::ClipRRect { .. }
             | DrawOp::ClipRSuperellipse { .. }
@@ -376,7 +395,18 @@ impl DrawOp {
             }
             DrawOp::RRect { rrect, paint } => {
                 let outset = paint.effective_stroke_width() * 0.5;
-                Some(rrect.bounding_rect().expand(outset))
+                Some(resolve(payloads, *rrect).bounding_rect().expand(outset))
+            }
+            DrawOp::RSuperellipse {
+                rsuperellipse,
+                paint,
+            } => {
+                let outset = paint.effective_stroke_width() * 0.5;
+                Some(
+                    resolve(payloads, *rsuperellipse)
+                        .outer_rect()
+                        .expand(outset),
+                )
             }
             DrawOp::DRRect { rrects, paint } => {
                 let outset = paint.effective_stroke_width() * 0.5;
@@ -399,9 +429,10 @@ impl DrawOp {
             DrawOp::ImageRegion { region, .. } => Some(resolve(payloads, *region).dst),
             DrawOp::Image { dst, .. }
             | DrawOp::ImageRepeat { dst, .. }
-            | DrawOp::ImageNineSlice { dst, .. }
             | DrawOp::ImageFiltered { dst, .. }
-            | DrawOp::Texture { dst, .. } => Some(*dst),
+            | DrawOp::Spatial { dst, .. } => Some(*dst),
+            DrawOp::ImageNineSlice { placement, .. } => Some(resolve(payloads, *placement).dst),
+            DrawOp::Texture { placement, .. } => Some(resolve(payloads, *placement).dst),
             DrawOp::Line { p1, p2, paint } => {
                 let stroke_half = paint.effective_stroke_width() * 0.5;
                 point_bounds([p1, p2].into_iter()).map(|b| b.expand(stroke_half))
@@ -413,20 +444,25 @@ impl DrawOp {
             DrawOp::Shadow {
                 path, elevation, ..
             } => Some(resolve(payloads, *path).compute_bounds().expand(*elevation)),
+            DrawOp::InsetShadow { silhouette, .. } => {
+                Some(resolve(payloads, *silhouette).bounding_rect())
+            }
             DrawOp::Points { points, paint, .. } => {
                 let stroke_half = paint.effective_stroke_width() * 0.5;
                 point_bounds(points.iter()).map(|b| b.expand(stroke_half))
             }
-            DrawOp::Vertices { vertices, .. } => point_bounds(vertices.iter()),
-            DrawOp::Atlas {
-                sprites,
-                transforms: sprite_transforms,
-                ..
-            } => sprites
-                .iter()
-                .zip(sprite_transforms.iter())
-                .map(|(sprite_rect, sprite_transform)| sprite_transform.transform_rect(sprite_rect))
-                .reduce(|acc, r| acc.union(&r)),
+            DrawOp::Vertices { mesh, .. } => point_bounds(resolve(payloads, *mesh).vertices.iter()),
+            DrawOp::Atlas { atlas, .. } => {
+                let atlas = resolve(payloads, *atlas);
+                atlas
+                    .sprites
+                    .iter()
+                    .zip(atlas.transforms.iter())
+                    .map(|(sprite_rect, sprite_transform)| {
+                        sprite_transform.transform_rect(sprite_rect)
+                    })
+                    .reduce(|acc, r| acc.union(&r))
+            }
             // The laid-out box the recorder measured, not the ink extent of
             // the glyphs — the `Offset.zero & size` box a paragraph render
             // object reports. A text op that contributed nothing here would

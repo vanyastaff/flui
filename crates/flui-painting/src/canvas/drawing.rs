@@ -21,7 +21,7 @@ use crate::{
     paint::{Image, Path},
     styling::Color,
 };
-use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, RSuperellipse, Rect};
 
 use super::Canvas;
 use crate::display_list::{
@@ -48,7 +48,16 @@ impl Canvas {
     /// Draws a rounded rectangle.
     pub fn draw_rrect(&mut self, rrect: RRect, paint: &Paint) {
         let paint = self.intern_paint(paint);
-        self.record(DrawOp::RRect { rrect, paint });
+        self.record_with(rrect, |rrect| DrawOp::RRect { rrect, paint });
+    }
+
+    /// Draws a rounded superellipse (`n = 4` squircle).
+    pub fn draw_rsuperellipse(&mut self, rsuperellipse: RSuperellipse, paint: &Paint) {
+        let paint = self.intern_paint(paint);
+        self.record_with(rsuperellipse, |rsuperellipse| DrawOp::RSuperellipse {
+            rsuperellipse,
+            paint,
+        });
     }
 
     /// Draws a circle.
@@ -198,12 +207,14 @@ impl Canvas {
         paint: Option<&Paint>,
     ) {
         let paint = self.intern_optional_paint(paint);
-        self.record(DrawOp::ImageNineSlice {
-            image,
-            center_slice,
-            dst,
-            paint,
-        });
+        self.record_with(
+            crate::display_list::ImageNineSlicePlacement::new(center_slice, dst),
+            |placement| DrawOp::ImageNineSlice {
+                image,
+                placement,
+                paint,
+            },
+        );
     }
 
     /// Draws an image with a color filter applied.
@@ -232,13 +243,18 @@ impl Canvas {
         filter_quality: FilterQuality,
         opacity: f64,
     ) {
-        self.record(DrawOp::Texture {
-            texture_id,
-            dst,
-            src,
-            filter_quality,
-            opacity: opacity.clamp(0.0, 1.0),
-        });
+        self.record_with(
+            crate::display_list::TexturePlacement::new(
+                dst,
+                src,
+                filter_quality,
+                opacity.clamp(0.0, 1.0),
+            ),
+            |placement| DrawOp::Texture {
+                texture_id,
+                placement,
+            },
+        );
     }
 
     /// Draws a shadow.
@@ -257,6 +273,25 @@ impl Canvas {
             path,
             color,
             elevation,
+        });
+    }
+
+    /// Draws an inner shadow clipped to `silhouette`, displaced by `offset`,
+    /// contracted inward by `spread` logical pixels before blurring with `sigma`.
+    pub fn draw_inset_shadow(
+        &mut self,
+        silhouette: RRect,
+        offset: Offset<f64>,
+        sigma: BlurSigma,
+        spread: f64,
+        color: Color,
+    ) {
+        self.record_with(silhouette, |silhouette| DrawOp::InsetShadow {
+            silhouette,
+            offset,
+            sigma,
+            spread,
+            color,
         });
     }
 
@@ -314,13 +349,10 @@ impl Canvas {
         paint: &Paint,
     ) {
         let paint = self.intern_paint(paint);
-        self.record(DrawOp::Vertices {
-            vertices,
-            colors,
-            tex_coords,
-            indices,
-            paint,
-        });
+        self.record_with(
+            crate::display_list::VertexMesh::new(vertices, colors, tex_coords, indices),
+            |mesh| DrawOp::Vertices { mesh, paint },
+        );
     }
 
     /// Fills entire canvas with a color (respects clipping).
@@ -366,13 +398,35 @@ impl Canvas {
         }
 
         let paint = self.intern_optional_paint(paint);
-        self.record(DrawOp::Atlas {
-            image,
-            sprites,
-            transforms,
-            colors,
-            blend_mode,
-            paint,
-        });
+        self.record_with(
+            crate::display_list::SpriteAtlas::new(sprites, transforms, colors, blend_mode),
+            |atlas| DrawOp::Atlas {
+                image,
+                atlas,
+                paint,
+            },
+        );
+    }
+
+    /// Draws a `3D-in-2D` PBR [`Scene3d`](crate::scene3d::Scene3d) into `dst`.
+    ///
+    /// Executed as a `RenderGraph` pass (`MSAA` + `Depth32Float` + optional shadow
+    /// map + live 2D texture attachments) and composited into the 2D canvas under
+    /// the current clip stack and layer effects.
+    pub fn draw_scene3d(&mut self, dst: Rect<f64>, scene: crate::scene3d::Scene3d) {
+        self.record_with(
+            crate::display_list::SpatialPlacement::Scene3d(Arc::new(scene)),
+            |spatial| DrawOp::Spatial { dst, spatial },
+        );
+    }
+
+    /// Draws a `2D-in-3D` [`CardScene3d`](crate::scene3d::CardScene3d)
+    /// card group into `dst` with perspective `Mat4` projection, shared
+    /// `Depth32Float` Z-testing across intersecting cards, and order-independent transparency.
+    pub fn draw_card_scene3d(&mut self, dst: Rect<f64>, cards: crate::scene3d::CardScene3d) {
+        self.record_with(
+            crate::display_list::SpatialPlacement::CardScene3d(Arc::new(cards)),
+            |spatial| DrawOp::Spatial { dst, spatial },
+        );
     }
 }

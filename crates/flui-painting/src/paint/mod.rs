@@ -8,6 +8,7 @@ mod effects;
 mod image;
 #[cfg(feature = "decode")]
 mod image_decode;
+pub(crate) mod ktx2;
 mod path;
 mod shader;
 mod shapes;
@@ -19,12 +20,20 @@ pub use canvas::{
 };
 pub use clipping::{Clip, ClipOp};
 pub use effects::{
-    ColorAdjustment, ColorMatrix, ImageFilter, ImageSampling, ImageTransform, InvalidImageTransform,
+    ColorAdjustment, ColorLut, ColorLutKind, ColorMatrix, CubicResampler, ImageFilter,
+    ImageSampling, ImageTransform, InvalidColorLut, InvalidCubicResampler, InvalidImageTransform,
 };
 pub use image::{ColorFilter, Image, ImageDataError, ImageRepeat, MAX_ENCODED_IMAGE_BYTES};
 #[cfg(feature = "decode")]
 pub use image_decode::{ImageDecodeError, MAX_DECODED_IMAGE_BYTES};
-pub use path::{Path, PathCommand};
-pub use shader::{ImageShader, Shader};
+pub use ktx2::{
+    KTX2_MAGIC, Ktx2Error, Ktx2Format, Ktx2Image, Ktx2MipLevel, MAX_KTX2_DIMENSION,
+    MAX_KTX2_UNCOMPRESSED_BYTES,
+};
+pub use path::{ContourMeasure, Path, PathCommand, PathMeasure, PathOp};
+pub use shader::{
+    FragmentProgram, FragmentShader, FragmentShaderError, GradientColorSpace, ImageShader,
+    MAX_FRAGMENT_UNIFORM_BYTES, Shader,
+};
 pub use shapes::{CornerRounding, Morph, RoundedPolygon, ShapeError, material_shapes};
 pub use style::{DashPattern, Paint, PaintBuilder, PaintStyle};

@@ -196,6 +196,8 @@ mod path_geometry;
 mod recording;
 #[path = "rich_text_example.rs"]
 mod rich_text_example;
+#[path = "scene3d_contract.rs"]
+mod scene3d_contract;
 #[path = "shape_cache.rs"]
 mod shape_cache;
 #[path = "shapes_contract.rs"]
@@ -274,8 +276,8 @@ fn parley_oracle_contract() {
                 parley_oracle::glyph_images_admit_only_complete_mask_and_color_buffers,
             ),
             (
-                "swash_matches_the_recorded_reference",
-                parley_oracle::swash_matches_the_recorded_reference,
+                "rasterizer_matches_the_recorded_reference",
+                parley_oracle::rasterizer_matches_the_recorded_reference,
             ),
             (
                 "rasterizing_a_key_twice_draws_the_same_bitmap",
@@ -541,6 +543,14 @@ fn value_contract() {
                 "an_arc_joins_an_open_contour_and_starts_a_closed_one_fresh",
                 values::an_arc_joins_an_open_contour_and_starts_a_closed_one_fresh,
             ),
+            (
+                "cubic_resampler_validates_bounds_and_canonicalizes_negative_zero",
+                values::cubic_resampler_validates_bounds_and_canonicalizes_negative_zero,
+            ),
+            (
+                "rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners",
+                values::rsuperellipse_paths_preserve_split_bounds_and_degenerate_corners,
+            ),
             #[cfg(feature = "serde")]
             (
                 "deserialized_paths_keep_geometry_authoritative",
@@ -788,6 +798,10 @@ fn decoration_contract() {
             (
                 "circle_uniform_border_is_a_stroked_circle_not_a_drrect",
                 decoration_unit::circle_uniform_border_is_a_stroked_circle_not_a_drrect,
+            ),
+            (
+                "inset_shadow_paints_inside_padding_box_below_border",
+                decoration_unit::inset_shadow_paints_inside_padding_box_below_border,
             ),
         ],
     );
@@ -1143,6 +1157,32 @@ fn shape_cache_contract() {
             (
                 "a_kept_paragraph_under_another_root_colour_is_painted_apart",
                 sc::a_kept_paragraph_under_another_root_colour_is_painted_apart,
+            ),
+        ],
+    );
+}
+
+#[test]
+fn scene3d_contract() {
+    use scene3d_contract as s3d;
+    run_cases(
+        "scene3d",
+        &[
+            (
+                "glb_roundtrip_and_malformed_chunk_rejection",
+                s3d::glb_roundtrip_and_malformed_chunk_rejection,
+            ),
+            (
+                "bvh_sah_split_and_watertight_raycast",
+                s3d::bvh_sah_split_and_watertight_raycast,
+            ),
+            (
+                "scene3d_draw_ops_bounds_finiteness_and_fingerprint",
+                s3d::scene3d_draw_ops_bounds_finiteness_and_fingerprint,
+            ),
+            (
+                "security_and_validator_hardening",
+                s3d::security_and_validator_hardening,
             ),
         ],
     );

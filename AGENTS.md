@@ -26,9 +26,11 @@ What the code doesn't tell you about FLUI, an open-source declarative UI framewo
   memory, the size it scales to, binary size) and the shape of the API an application author
   writes, each taken from FLUI's budgets and the best result another framework or library
   reports for the same work, with the measurement that will show it. The targets open the spec's
-  `requirements.md` or, without a spec, the pull request body, and a test or a perf scenario
-  holds each number. "Sorts the list" is a task; "sorts 10 000 rows in under 1 ms with no
-  allocation" is its bar.
+  `requirements.md` or, without a spec, the pull request body (as a `## Targets` table of target,
+  bar and the test or assertion holding it), and a test or a perf scenario holds each number: in a
+  code pull request every test or constant named there resolves at `HEAD` (`rg`), and its test
+  asserts every variant, preset, byte size and zero-work count the row states. "Sorts the list" is
+  a task; "sorts 10 000 rows in under 1 ms with no allocation" is its bar.
 - **Rules are types:** the compiler first, a clippy lint next, then a tool CI already runs or a
   test of the owning crate (ADR-0303). Before the first release no program holds a rule none of
   those states: it is written down and read for before a merge (ADR-0371). An
@@ -176,8 +178,10 @@ conversation:
   one place (a manifest, `platform-support.toml`, `docs/gaps.md`) and other documents link it.
   A PR that changes a fact someone copied fixes each copy.
 - A consumer-visible change adds `changelog.d/<branch-slug>.md`
-  (`### Added|Changed|Deprecated|Removed|Fixed|Security` and bullets), so parallel PRs never
-  edit `CHANGELOG.md`. A platform-support change updates `crates/flui-native/platform-parity.toml`
+  (`### Added|Changed|Deprecated|Removed|Fixed|Security` and bullets, or the domain topic when
+  the branch name carries a step or stage marker; [`changelog.d/README.md`](changelog.d/README.md)),
+  so parallel PRs never edit `CHANGELOG.md`; test files likewise take one module per topic rather
+  than a batch name. A platform-support change updates `crates/flui-native/platform-parity.toml`
   and restates `docs/platform-parity.md` from it (✅ only
   after a run on that platform) and `docs/gaps.md`.
 - **One writer per file set.** A task is its own worktree, branch and PR, and two agents never
@@ -246,7 +250,7 @@ are checked by `cargo heli nextest run` of the crates that own them.
 | Every name a catalog root exports (`flui::widgets`, `flui::material`, `flui::cupertino`) is shown by one gallery page, whose file uses it, or classified in `examples/gallery/coverage.toml`, where `support` holds no name the sources declare as a view; every page opens with no view panicked, runs each on-demand story and settles | the gallery's `shows!` under `#![deny(unused_imports)]`, and flui-gallery's `every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles` (ADR-0409) |
 | Every `tests/*.rs` file of a crate that sets `autotests = false` is a test target or a module of one: a file that is neither never compiles | a step of CI's `checks` job (ADR-0383 §9) |
 | No two records in `docs/adr/` share a number | a step of CI's `checks` job (ADR-0383 §9) |
-| A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list | `tools/prose-check.sh`, a step of CI's `checks` job |
+| A line a change adds to Markdown or a Rust comment holds no long dash and no word of the prose stop-list, and an added, copied or renamed-into file path outside `docs/plans/` holds no process marker | `tools/prose-check.sh`, a step of CI's `checks` job |
 | A value crosses a thread because the compiler proves it may: `send_wrapper`-style crates are banned | `deny.toml` (ADR-0323 §3) |
 | User code runs through `flui_foundation::panic` (`commit`, `FirstPanic`) and an OS entry through `os_entry`: `std::panic::catch_unwind` is a disallowed method, and a site that still catches by hand carries `#[expect(clippy::disallowed_methods, reason = "ADR-0287: …")]` on its statement or function (ADR-0303 §6) | clippy (`disallowed-methods`) |
 | State two threads share is locked with `parking_lot`, which does not poison: a std `Mutex`, `RwLock` or `Condvar` guard is a disallowed method (ADR-0408) | clippy (`disallowed-methods`) |
@@ -400,8 +404,12 @@ under each line ([testing](docs/testing.md#a-changes-own-lines)).
 
 The author merges a pull request once CI is green, so the author's reading is the only one a
 change is sure to get, and it is the one least able to find what is wrong: the list above is
-answered by the reasoning that wrote the code. Before the merge, readers that did not write the
-change read it to break it, all at once, and a judge decides what the author must answer:
+answered by the reasoning that wrote the code. A pull request is merged or reported ready to merge
+only after `tools/preflight.sh` and the independent readers below have read the committed `HEAD`
+(and again with `--since` after their fixes); a pull request opened earlier opens as a draft or
+marks `## Review` as `To follow.` while the read runs. Before the merge, readers that did not
+write the change read it to break it, all at once, and a judge decides what the author must
+answer:
 
 - **Fresh contexts, one lens each.** Seven subagents or sessions that have seen none of the
   author's conversation read the change in parallel, each through one lens: *records*
@@ -491,6 +499,11 @@ embarrassed by, with the better shape. What this repository keeps getting wrong:
   defaults;
 - a pixel claim whose readback samples don't distinguish fixed from broken; a `wgpu::Instance`
   created apart from its surface;
+- a 2D draw path, SDF shader or image filter tested only under axis-aligned uniform scale, uniform
+  corners or a 1D single-channel input: check non-axis-aligned and non-uniform-scale transforms
+  against damage bounds, four independent elliptical/zero/negative corner radii, negative-lobe
+  filter alpha clamping to `0.0..=1.0`, asymmetric 2D four-channel filter inputs, and a `const`
+  `size_of` assertion on each modified `#[repr(C)]` GPU struct;
 - state owned by the process instead of a UI runtime; event translation tested only
   synthetically;
 - shapes transliterated from another framework (Dart-style names, setter/getter pairs);

@@ -1,0 +1,156 @@
+use flui::foundation::TextDirection;
+use flui::painting::typography::{
+    FontStyle, FontWeight, TextAlign, TextDecoration, TextSpan, TextStyle,
+};
+use flui::prelude::*;
+
+use crate::page::{Page, Story};
+use crate::pages::{stage, swatch};
+
+shows!(Text);
+
+/// A paragraph long enough to wrap in a cell.
+pub(super) const PARAGRAPH: &str =
+    "A paragraph long enough to wrap onto a second and a third line.";
+
+/// A style as code writes it.
+type Styled = fn() -> TextStyle;
+
+/// One style field each.
+const STYLES: [(&str, Styled); 7] = [
+    (".with_font_size(24.0)", || {
+        TextStyle::new().with_font_size(24.0)
+    }),
+    (".with_font_weight(FontWeight::BOLD)", || {
+        TextStyle::new().with_font_weight(FontWeight::BOLD)
+    }),
+    (".with_font_style(FontStyle::Italic)", || {
+        TextStyle::new().with_font_style(FontStyle::Italic)
+    }),
+    (".with_color(..)", || {
+        TextStyle::new().with_color(swatch::SUBJECT)
+    }),
+    (".with_letter_spacing(4.0)", || {
+        TextStyle::new().with_letter_spacing(4.0)
+    }),
+    (".with_height(2.0)", || TextStyle::new().with_height(2.0)),
+    (".with_decoration(TextDecoration::UNDERLINE)", || {
+        TextStyle::new().with_decoration(TextDecoration::UNDERLINE)
+    }),
+];
+
+/// Every alignment, `Justify` included.
+pub(super) const ALIGNS: [(&str, TextAlign); 6] = [
+    ("TextAlign::Start", TextAlign::Start),
+    ("TextAlign::End", TextAlign::End),
+    ("TextAlign::Left", TextAlign::Left),
+    ("TextAlign::Right", TextAlign::Right),
+    ("TextAlign::Center", TextAlign::Center),
+    ("TextAlign::Justify", TextAlign::Justify),
+];
+
+/// A text that counts the times its link opens.
+#[derive(Clone, StatefulView)]
+struct Linked;
+
+struct Opened(Signal<u32>);
+
+impl StatefulView for Linked {
+    type State = Opened;
+
+    fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
+        Opened(ctx.signal(0))
+    }
+}
+
+impl ViewState<Linked> for Opened {
+    fn build(&self, _view: &Linked, ctx: &dyn BuildContext) -> impl IntoView {
+        let opened = self.0;
+        let count = opened.get(ctx);
+        Column::new((
+            Text::rich(
+                TextSpan::new("the FLUI repository")
+                    .with_link("https://github.com/vanyastaff/flui")
+                    .with_style(TextStyle::new().with_decoration(TextDecoration::UNDERLINE)),
+            )
+            .on_link(move |ctx, _link| opened.update(ctx, |count| *count += 1)),
+            Text::new(format!("Opened {count} times")),
+        ))
+        .spacing(8.0)
+    }
+}
+
+pub(super) const PAGE: Page = Page {
+    slug: "text",
+    title: "Text",
+    summary: "Draws a run of text in the ambient style, which its own style overrides field by field.",
+    shows: SHOWS,
+    stories: &[
+        Story {
+            name: "In the ambient style",
+            build: || stage::left(Text::new("The quick brown fox")),
+        },
+        Story {
+            name: "A style of its own, one field each",
+            build: || {
+                stage::cases(400.0, &STYLES, |style| {
+                    Text::new("Hxgy fox").style(style()).boxed()
+                })
+            },
+        },
+        Story {
+            name: "Every alignment in a 240 wide cell",
+            build: || {
+                stage::cases(240.0, &ALIGNS, |align| {
+                    Text::new(PARAGRAPH).align(align).boxed()
+                })
+            },
+        },
+        Story {
+            name: "Right to left, where Start is the right edge",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[
+                        ("TextDirection::Ltr", TextDirection::Ltr),
+                        ("TextDirection::Rtl", TextDirection::Rtl),
+                    ],
+                    |direction| {
+                        Text::new(PARAGRAPH)
+                            .direction(direction)
+                            .align(TextAlign::Start)
+                            .boxed()
+                    },
+                )
+            },
+        },
+        Story {
+            name: "At most one and two lines",
+            build: || {
+                stage::cases(
+                    240.0,
+                    &[(".max_lines(1)", 1), (".max_lines(2)", 2)],
+                    |lines| Text::new(PARAGRAPH).max_lines(lines).boxed(),
+                )
+            },
+        },
+        Story {
+            name: "Spans with styles of their own",
+            build: || {
+                stage::left(Text::rich(TextSpan::with_children(vec![
+                    TextSpan::new("Plain, "),
+                    TextSpan::styled(
+                        "bold, ",
+                        TextStyle::new().with_font_weight(FontWeight::BOLD),
+                    ),
+                    TextSpan::styled("colored ", TextStyle::new().with_color(swatch::SUBJECT)),
+                    TextSpan::styled("and large", TextStyle::new().with_font_size(24.0)),
+                ])))
+            },
+        },
+        Story {
+            name: "A link span and the times it opened",
+            build: || stage::left(Linked),
+        },
+    ],
+};

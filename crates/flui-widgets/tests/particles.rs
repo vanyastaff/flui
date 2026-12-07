@@ -40,13 +40,11 @@ fn frame(laid: &LaidOut) -> Frame {
     let mut atlases = 0;
     let mut particles = Vec::new();
     for command in laid.draw_ops() {
-        if let DrawOp::Atlas {
-            transforms, colors, ..
-        } = command.op
-        {
+        if let DrawOp::Atlas { atlas, .. } = &command.op {
+            let atlas = command.payload(*atlas);
             atlases += 1;
-            let colors = colors.expect("particles are tinted");
-            for (transform, color) in transforms.into_iter().zip(colors) {
+            let colors = atlas.colors.as_ref().expect("particles are tinted");
+            for (&transform, &color) in atlas.transforms.iter().zip(colors.iter()) {
                 let (x, y) = transform.transform_point(SPRITE_CENTRE, SPRITE_CENTRE);
                 particles.push((Point::new(x, y), color, transform));
             }

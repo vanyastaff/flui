@@ -43,11 +43,11 @@ use crate::record::command_ir::{
 };
 use crate::record::effects::GradientStop;
 use crate::record::instancing::{
-    ArcInstance, CircleInstance, ClippableInstance, GlyphInstance, LinearGradientInstance,
-    RadialGradientInstance, RectInstance, ShadowInstance, SweepGradientInstance,
+    ArcInstance, CircleInstance, GlyphInstance, LinearGradientInstance, RadialGradientInstance,
+    RectInstance, ShadowInstance, SweepGradientInstance,
 };
 use crate::record::pixel_shift::{GridExtent, PixelOrigin, PixelShift, Shift, split_translation};
-use crate::record::recency::{Place, RecencyList};
+use crate::record::recency::{EntryId, RecencyList};
 use crate::record::state_stack::ResolvedClip;
 use crate::record::tallied_map::TalliedMap;
 use crate::record::vertex::Vertex;
@@ -59,22 +59,22 @@ pub(crate) const BUDGET_BYTES: usize = 64 * 1024 * 1024;
 /// damage is `Full(DamageOff)` (`FLUI_DAMAGE=off`) records every chunk: the
 /// switch is the fallback for stale pixels, the cache's among them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CacheReads {
-    On,
-    Off,
+pub(crate) enum CachePolicy {
+    Enabled,
+    Bypass,
 }
 
-impl CacheReads {
-    /// The reads a frame of `damage` is drawn with: off for
+impl CachePolicy {
+    /// The cache policy a frame of `damage` is drawn with: bypassed for
     /// `Full(DamageOff)`.
     pub(crate) fn for_damage(damage: &flui_layer::DamageRegion) -> Self {
         match damage {
             flui_layer::DamageRegion::Full(reason)
                 if *reason == flui_layer::FullReason::DamageOff =>
             {
-                Self::Off
+                Self::Bypass
             }
-            _ => Self::On,
+            _ => Self::Enabled,
         }
     }
 }
@@ -111,7 +111,7 @@ impl RasterKey {
     /// The key of a chunk entered under `ctm` and the origin it is drawn at;
     /// `None` for a transform that is not a finite 2D affine one, or
     /// translates past the f32 lattice.
-    pub(crate) fn of(ctm: &Matrix4) -> Option<(Self, PixelOrigin)> {
+    pub(crate) fn from_transform(ctm: &Matrix4) -> Option<(Self, PixelOrigin)> {
         let m = &ctm.m;
         let planar = [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
             .iter()
@@ -132,7 +132,7 @@ impl RasterKey {
             linear: [m[0], m[1], m[4], m[5]].map(canonical_bits_f64),
             fraction: [m[12], m[13]].map(|t| canonical_bits_f64(split_translation(t).1)),
         };
-        Some((key, PixelOrigin::of_bounded(m[12], m[13])))
+        Some((key, PixelOrigin::from_bounded(m[12], m[13])))
     }
 }
 
@@ -153,7 +153,7 @@ pub(crate) struct AmbientKey {
 impl AmbientKey {
     /// The ambient of a chunk entered at `opacity` on a target of `viewport`
     /// pixels.
-    pub(crate) fn of(opacity: f32, viewport: (u32, u32)) -> Self {
+    pub(crate) fn new(opacity: f32, viewport: (u32, u32)) -> Self {
         Self {
             opacity: canonical_bits(opacity),
             viewport,
@@ -516,6 +516,7 @@ impl DrawSegment {
             cached_images,
             external_images,
             attachment_to_root: _,
+            clip_table: _,
             runs,
             record_error: _,
         } = self;
@@ -592,6 +593,7 @@ impl DrawSegment {
             cached_images,
             external_images,
             attachment_to_root: _,
+            clip_table: _,
             runs,
             record_error: _,
         } = self;
@@ -797,6 +799,7 @@ impl DrawSegment {
             cached_images: _,
             external_images: _,
             attachment_to_root: _,
+            clip_table: _,
             runs: _,
             record_error: _,
         } = &*self;
@@ -891,48 +894,51 @@ impl DrawSegment {
         // Every device position moves from where the chunk was recorded to
         // where it is entered; scissors and clips are the entry's already.
         let shift = origin.shift_to(ambient.origin);
-        extend_clipped(&mut self.rect_batch.instances, rects, shift, reclip, entry);
-        extend_clipped(
-            &mut self.circle_batch.instances,
-            circles,
-            shift,
-            reclip,
-            entry,
-        );
+        let clip_id = self
+            .clip_table
+            .intern(entry)
+            .expect("BUG: caller ensures segment clip_table has room before splice");
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.rect_batch.instances.extend_from_slice(rects);
+        } else {
+            self.rect_batch.instances.extend(
+                rects
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
+        if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+            self.circle_batch.instances.extend_from_slice(circles);
+        } else {
+            self.circle_batch.instances.extend(
+                circles
+                    .iter()
+                    .map(|&instance| moved(instance, shift).with_clip_id(clip_id)),
+            );
+        }
         extend_moved(&mut self.arc_batch.instances, arcs, shift);
         extend_moved(&mut self.shadow_batch.instances, shadows, shift);
+        let _ = reclip;
         self.linear_gradient_batch
             .instances
             .extend(linear_gradients.iter().map(|&instance| {
-                let instance =
-                    moved(instance, shift).with_stop_offset(instance.stop_offset + stop_base);
-                if reclip {
-                    instance.with_clip(entry)
-                } else {
-                    instance
-                }
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
             }));
         self.radial_gradient_batch
             .instances
             .extend(radial_gradients.iter().map(|&instance| {
-                let instance =
-                    moved(instance, shift).with_stop_offset(instance.stop_offset + stop_base);
-                if reclip {
-                    instance.with_clip(entry)
-                } else {
-                    instance
-                }
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
             }));
         self.sweep_gradient_batch
             .instances
             .extend(sweep_gradients.iter().map(|&instance| {
-                let instance =
-                    moved(instance, shift).with_stop_offset(instance.stop_offset + stop_base);
-                if reclip {
-                    instance.with_clip(entry)
-                } else {
-                    instance
-                }
+                moved(instance, shift)
+                    .with_stop_offset(instance.stop_offset + stop_base)
+                    .with_clip_id(clip_id)
             }));
         // A recording holds every glyph its chunk placed; the ones wholly
         // outside the entry scissor are left out here, as recording the
@@ -948,26 +954,23 @@ impl DrawSegment {
             _ => None,
         };
         match &kept {
-            None => extend_clipped(
-                &mut self.glyph_batch.instances,
-                glyphs,
-                shift,
-                reclip,
-                entry,
-            ),
+            None => {
+                if shift.is_none() && clip_id == 0 && clip.kind[0] == 0 {
+                    self.glyph_batch.instances.extend_from_slice(glyphs);
+                } else {
+                    self.glyph_batch.instances.extend(
+                        glyphs
+                            .iter()
+                            .map(|&glyph| moved(glyph, shift).with_clip_id(clip_id)),
+                    );
+                }
+            }
             Some(kept) => self.glyph_batch.instances.extend(
                 glyphs
                     .iter()
                     .zip(kept.windows(2))
                     .filter(|(_, counts)| counts[1] > counts[0])
-                    .map(|(&glyph, _)| {
-                        let glyph = moved(glyph, shift);
-                        if reclip {
-                            glyph.with_clip(entry)
-                        } else {
-                            glyph
-                        }
-                    }),
+                    .map(|(&glyph, _)| moved(glyph, shift).with_clip_id(clip_id)),
             ),
         }
         self.current_gradient_stops.extend_from_slice(stops);
@@ -981,11 +984,7 @@ impl DrawSegment {
         self.cached_images
             .extend(cached_images.iter().map(|draw| CachedImageDraw {
                 scissor: ambient.scissor,
-                instance: if reclip {
-                    moved(draw.instance, shift).with_clip(entry)
-                } else {
-                    moved(draw.instance, shift)
-                },
+                instance: moved(draw.instance, shift).with_clip_id(clip_id),
                 ..draw.clone()
             }));
 
@@ -1055,7 +1054,7 @@ impl DrawSegment {
         let mut appended = 0;
         let mut absorbed = 0;
         if leads && let Some(first) = tess_batches.first() {
-            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain.clone()) {
+            if !self.push_tess_batch_apart(rebase_batch(first), ambient.chain) {
                 absorbed += 1;
             }
             appended = 1;
@@ -1080,10 +1079,9 @@ impl DrawSegment {
             if let DrawRun::Tess(range) = &mut run {
                 let end = range.end.min(tess_batches.len());
                 if after_cull && range.start == appended && appended < end {
-                    if !self.push_tess_batch_apart(
-                        rebase_batch(&tess_batches[appended]),
-                        ambient.chain.clone(),
-                    ) {
+                    if !self
+                        .push_tess_batch_apart(rebase_batch(&tess_batches[appended]), ambient.chain)
+                    {
                         absorbed += 1;
                     }
                     appended += 1;
@@ -1106,7 +1104,7 @@ impl DrawSegment {
                 }
                 None => {}
                 Some(kind) if merges => {
-                    self.record_run(kind, ambient.chain.clone());
+                    self.record_run(kind, ambient.chain);
                     merges = false;
                     after_cull = false;
                 }
@@ -1160,7 +1158,7 @@ impl DrawSegment {
     fn push_tess_batch_apart(
         &mut self,
         batch: TessellatedBatch,
-        chain: crate::record::clip_chain::ClipChain,
+        chain: &crate::record::clip_chain::ClipChain,
     ) -> bool {
         let before = self.tess_batches.len();
         self.push_tess_batch(batch, chain);
@@ -1267,26 +1265,6 @@ fn extend_moved<T: Shift>(
     match shift {
         Some(by) => arena.extend(items.iter().map(|&item| item.shifted(by))),
         None => arena.extend_from_slice(items),
-    }
-}
-
-/// Appends `instances`, each moved by `shift` and under `clip` when
-/// `reclip`.
-fn extend_clipped<T: ClippableInstance + Shift>(
-    arena: &mut crate::record::budget::BudgetVec<T>,
-    instances: &[T],
-    shift: Option<PixelShift>,
-    reclip: bool,
-    clip: ResolvedClip,
-) {
-    if reclip {
-        arena.extend(
-            instances
-                .iter()
-                .map(|&instance| moved(instance, shift).with_clip(clip)),
-        );
-    } else {
-        extend_moved(arena, instances, shift);
     }
 }
 
@@ -1479,7 +1457,7 @@ struct Entry {
 /// lineage's `Vec`, a few tens of bytes more per entry.
 const ENTRY_OVERHEAD: usize = std::mem::size_of::<Entry>() - std::mem::size_of::<ChunkRecording>()
     + RecencyList::<Box<Entry>>::NODE_BYTES
-    + 2 * std::mem::size_of::<Place>();
+    + 2 * std::mem::size_of::<EntryId>();
 
 /// A chunk keeps at most this many recordings (two transforms or ambients,
 /// say a chunk drawn in two places), so one that moves every frame does not
@@ -1500,8 +1478,8 @@ const PER_CONTENT: usize = 2;
 /// empty it lets the room of all three go.
 #[derive(Debug)]
 pub(crate) struct RecordingCache {
-    by_content: TalliedMap<ContentVersion, SmallVec<[Place; PER_CONTENT]>>,
-    by_lineage: TalliedMap<Lineage, Vec<Place>>,
+    by_content: TalliedMap<ContentVersion, SmallVec<[EntryId; PER_CONTENT]>>,
+    by_lineage: TalliedMap<Lineage, Vec<EntryId>>,
     recency: RecencyList<Box<Entry>>,
     /// What the kept recordings hold, each with [`ENTRY_OVERHEAD`].
     bytes: usize,
@@ -1567,7 +1545,7 @@ impl RecordingCache {
     }
 
     /// The place of the recording `key` names.
-    fn place(&mut self, key: &RecordingKey) -> Option<Place> {
+    fn place(&mut self, key: &RecordingKey) -> Option<EntryId> {
         let Self {
             by_content,
             recency,
@@ -1590,7 +1568,7 @@ impl RecordingCache {
 
     /// Takes the recording at `place` out of the list and its lineage's
     /// list, and counts it evicted; its content's places are the caller's.
-    fn take_out(&mut self, place: Place) -> Box<Entry> {
+    fn take_out(&mut self, place: EntryId) -> Box<Entry> {
         let entry = self.recency.remove(place);
         let lineage = entry.key.content.lineage();
         if let Some(places) = self.by_lineage.get_mut(&lineage) {
@@ -1612,7 +1590,7 @@ impl RecordingCache {
     }
 
     /// Takes the recording at `place`, which `key` names, out of the cache.
-    fn take(&mut self, key: &RecordingKey, place: Place) {
+    fn take(&mut self, key: &RecordingKey, place: EntryId) {
         if let Some(places) = self.by_content.get_mut(&key.content) {
             places.retain(|kept| *kept != place);
             if places.is_empty() {
@@ -1645,7 +1623,7 @@ impl RecordingCache {
         if self.epoch != Some(key.epoch) {
             return;
         }
-        let siblings: SmallVec<[Place; PER_CONTENT]> = self
+        let siblings: SmallVec<[EntryId; PER_CONTENT]> = self
             .by_content
             .get(&key.content)
             .cloned()
@@ -1757,12 +1735,12 @@ impl RecordingCache {
     /// The room of the recency list, of the content and lineage indexes and
     /// of the candidates' list and index, in nodes and entries.
     #[cfg(test)]
-    fn room(&self) -> [usize; 5] {
-        let [candidates, candidate_places] = self.candidates.room();
+    fn capacity(&self) -> [usize; 5] {
+        let [candidates, candidate_places] = self.candidates.capacity();
         [
-            self.recency.room(),
-            self.by_content.room(),
-            self.by_lineage.room(),
+            self.recency.capacity(),
+            self.by_content.capacity(),
+            self.by_lineage.capacity(),
             candidates,
             candidate_places,
         ]
@@ -1786,7 +1764,7 @@ impl RecordingCache {
     pub(crate) fn check_indexes(&mut self) {
         let held = self.recency.len();
         let by_content: usize = self.by_content.values().map(SmallVec::len).sum();
-        let lists: Vec<Vec<Place>> = self.by_lineage.values().cloned().collect();
+        let lists: Vec<Vec<EntryId>> = self.by_lineage.values().cloned().collect();
         assert_eq!(by_content, held, "places by content");
         assert_eq!(
             lists.iter().map(Vec::len).sum::<usize>(),
@@ -1834,9 +1812,11 @@ impl DrawSegment {
             cached_images,
             external_images,
             attachment_to_root,
+            clip_table,
             runs,
             record_error,
         } = self;
+        out.extend_from_slice(clip_table.as_bytes());
         for bytes in [
             bytemuck::cast_slice::<RectInstance, u8>(&rect_batch.instances),
             bytemuck::cast_slice(&circle_batch.instances),
@@ -1928,7 +1908,7 @@ mod tests {
             cached_images: Vec::new(),
             runs: Vec::new(),
             clip: ResolvedClip::NONE,
-            origin: PixelOrigin::of_bounded(0.0, 0.0),
+            origin: PixelOrigin::from_bounded(0.0, 0.0),
             glyph_keys: Vec::new(),
             glyph_extent: None,
             bytes: bytes
@@ -1942,8 +1922,10 @@ mod tests {
         let ctm = translated(x, 0.0);
         RecordingKey {
             content,
-            raster: RasterKey::of(&ctm).expect("a translation is kept").0,
-            ambient: AmbientKey::of(1.0, (64, 64)),
+            raster: RasterKey::from_transform(&ctm)
+                .expect("a translation is kept")
+                .0,
+            ambient: AmbientKey::new(1.0, (64, 64)),
             epoch: cache.epoch().expect("a fresh cache has an epoch"),
         }
     }
@@ -1978,7 +1960,7 @@ mod tests {
                 true,
             ),
         ] {
-            assert_eq!(RasterKey::of(&ctm).is_some(), kept, "{row}");
+            assert_eq!(RasterKey::from_transform(&ctm).is_some(), kept, "{row}");
         }
     }
 
@@ -1987,7 +1969,8 @@ mod tests {
     /// origin, and a fractional one changes the key.
     #[test]
     fn a_raster_key_holds_the_fraction_and_the_origin_the_whole_pixels() {
-        let split = |x: f64, y: f64| RasterKey::of(&translated(x, y)).expect("in range");
+        let split =
+            |x: f64, y: f64| RasterKey::from_transform(&translated(x, y)).expect("in range");
         let mut scaled = translated(3.0, 4.0);
         scaled.m[0] = 2.0;
         let scaled_moved = {
@@ -2020,14 +2003,14 @@ mod tests {
             ),
             (
                 "a whole move under a scale",
-                RasterKey::of(&scaled).expect("in range"),
-                RasterKey::of(&scaled_moved).expect("in range"),
+                RasterKey::from_transform(&scaled).expect("in range"),
+                RasterKey::from_transform(&scaled_moved).expect("in range"),
                 true,
             ),
             (
                 "another scale",
                 split(3.0, 4.0),
-                RasterKey::of(&scaled).expect("in range"),
+                RasterKey::from_transform(&scaled).expect("in range"),
                 false,
             ),
         ] {
@@ -2061,7 +2044,7 @@ mod tests {
         use crate::record::instancing::RectInstance;
         use crate::record::pixel_shift::Shift;
         use flui_painting::styling::Color;
-        let origin = |x, y| PixelOrigin::of_bounded(x, y);
+        let origin = |x, y| PixelOrigin::from_bounded(x, y);
         assert_eq!(origin(3.5, 4.0).shift_to(origin(3.25, 4.75)), None);
         let rect =
             |x: f64, y: f64| RectInstance::rect(Rect::from_xywh(x, y, 2.0, 2.0), Color::RED).bounds;
@@ -2089,15 +2072,18 @@ mod tests {
     /// scissor or clip: the splice applies the entry's (ADR-0306 §2).
     #[test]
     fn an_ambient_key_holds_the_opacity_and_the_target_size() {
-        assert_eq!(AmbientKey::of(1.0, (64, 64)), AmbientKey::of(1.0, (64, 64)));
+        assert_eq!(
+            AmbientKey::new(1.0, (64, 64)),
+            AmbientKey::new(1.0, (64, 64))
+        );
         assert_ne!(
-            AmbientKey::of(1.0, (64, 64)),
-            AmbientKey::of(1.0, (32, 64)),
+            AmbientKey::new(1.0, (64, 64)),
+            AmbientKey::new(1.0, (32, 64)),
             "size"
         );
         assert_ne!(
-            AmbientKey::of(0.5, (64, 64)),
-            AmbientKey::of(1.0, (64, 64)),
+            AmbientKey::new(0.5, (64, 64)),
+            AmbientKey::new(1.0, (64, 64)),
             "opacity"
         );
     }
@@ -2319,12 +2305,12 @@ mod tests {
                 cache.insert(key, recording(UNIT));
             }
             assert!(
-                cache.room().iter().all(|&room| room > 0),
+                cache.capacity().iter().all(|&room| room > 0),
                 "{row}: filled {:?}",
-                cache.room()
+                cache.capacity()
             );
             empty(&mut cache, keys[0].content.lineage());
-            let room = cache.room();
+            let room = cache.capacity();
             assert_eq!((cache.len(), &room[..3]), (0, &[0; 3][..]), "{row}");
             assert_eq!(
                 room[3..].iter().all(|&room| room == 0),

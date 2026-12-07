@@ -4,7 +4,7 @@
 
 use std::ops::{Add, Mul, Neg, Sub};
 
-use super::traits::{NumericUnit, Unit};
+use super::traits::{CoordinateSpace, NumericUnit};
 use crate::geometry::{Offset, Size};
 
 /// A rectangle expressed as distances from the edges of a parent rectangle.
@@ -14,7 +14,7 @@ use crate::geometry::{Offset, Size};
 /// `Positioned` and `RelativeRectTween`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct RelativeRect<T: Unit = f64> {
+pub struct RelativeRect<T: CoordinateSpace = f64> {
     /// Offset from the left edge of the parent.
     pub left: T,
     /// Offset from the top edge of the parent.
@@ -30,7 +30,7 @@ pub struct RelativeRect<T: Unit = f64> {
 // Basic Constructors (generic over Unit)
 // ============================================================================
 
-impl<T: Unit> RelativeRect<T> {
+impl<T: CoordinateSpace> RelativeRect<T> {
     /// Creates a relative rect from offsets to the left, top, right, and
     /// bottom parent edges.
     #[inline]
@@ -137,7 +137,7 @@ where
 // Default Implementation
 // ============================================================================
 
-impl<T: Unit> Default for RelativeRect<T> {
+impl<T: CoordinateSpace> Default for RelativeRect<T> {
     fn default() -> Self {
         Self {
             left: T::zero(),

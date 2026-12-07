@@ -9,7 +9,7 @@ use super::BeforeFrame;
 
 use super::shared_host::SharedRasterHost;
 
-use flui_engine::{DeviceHealth, RasterPlacement, SlotVisibility};
+use flui_engine::{RasterPlacement, device::DeviceHealth, executor::SlotVisibility};
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::{FrameEpoch, PresentationAddress};
 use flui_layer::ScenePublication;
@@ -284,12 +284,16 @@ impl RasterSlot {
     /// ([`RasterHost::render_lent`](super::RasterHost::render_lent)): the development reload plugin's scene.
     /// Answers whether it was shown; `false` while the host is turning.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn render_lent(&self, scene: &flui_layer::Scene, reset_fonts: bool) -> bool {
+    pub(crate) fn render_lent(
+        &self,
+        scene: &flui_layer::Scene,
+        font_reset: flui_engine::executor::FontReset,
+    ) -> bool {
         // A window back from the background draws the plugin's scene first.
         self.show(true);
         let (address, size) = (self.address, self.size);
         self.host
-            .try_with(|host| host.render_lent(address, size, scene, reset_fonts))
+            .try_with(|host| host.render_lent(address, size, scene, font_reset))
             .unwrap_or(false)
     }
 
@@ -433,7 +437,7 @@ impl RasterSlot {
             .host
             .try_read(|host| {
                 host.placed.as_ref().is_some_and(|placed| {
-                    placed.sender.health() == flui_engine::ExecutorHealth::Died
+                    placed.sender.health() == flui_engine::executor::ExecutorHealth::Died
                 })
             })
             .unwrap_or(false);

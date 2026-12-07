@@ -6088,7 +6088,9 @@ fn harness_skeleton_sizes_by_width_factor_and_clamps_corners() {
                     .picture()
                     .iter()
                     .find_map(|command| match &command.op {
-                        flui_painting::DrawOp::RRect { rrect, .. } => Some(*rrect),
+                        flui_painting::DrawOp::RRect { rrect, .. } => {
+                            Some(*command.payload(*rrect))
+                        }
                         _ => None,
                     })
             }

@@ -3,10 +3,21 @@
 use std::sync::Arc;
 
 use crate::{
-    paint::{BlendMode, effects::ColorMatrix},
+    paint::{
+        BlendMode,
+        effects::ColorMatrix,
+        ktx2::{Ktx2Error, Ktx2Image},
+    },
     styling::Color,
 };
 use flui_foundation::geometry::Size;
+
+#[derive(Clone, Debug)]
+struct ImageInner {
+    data: Vec<u8>,
+    mipmapped: bool,
+    ktx2: Option<Arc<Ktx2Image>>,
+}
 
 /// A handle to an image resource.
 ///
@@ -23,7 +34,6 @@ use flui_foundation::geometry::Size;
 /// println!("Image size: {}x{}", image.width(), image.height());
 /// ```
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Image {
     /// The width of the image in pixels.
     width: u32,
@@ -31,10 +41,20 @@ pub struct Image {
     /// The height of the image in pixels.
     height: u32,
 
-    /// The RGBA8 pixels, shared by every clone. `Arc<Vec<u8>>` rather than
-    /// `Arc<[u8]>`: it takes the decoder's buffer as it is, where
-    /// `Arc<[u8]>::from(Vec)` would copy every pixel into a new allocation.
-    data: Arc<Vec<u8>>,
+    /// Shared pixel buffer, mipmap policy, and optional `KTX2` payload (`16` bytes total for `Image`).
+    inner: Arc<ImageInner>,
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Image {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("Image", 3)?;
+        s.serialize_field("width", &self.width)?;
+        s.serialize_field("height", &self.height)?;
+        s.serialize_field("data", &self.inner.data)?;
+        s.end()
+    }
 }
 
 #[cfg(feature = "serde")]
@@ -96,7 +116,11 @@ impl Default for Image {
         Self {
             width: 0,
             height: 0,
-            data: Arc::new(Vec::new()),
+            inner: Arc::new(ImageInner {
+                data: Vec::new(),
+                mipmapped: false,
+                ktx2: None,
+            }),
         }
     }
 }
@@ -155,8 +179,68 @@ impl Image {
         Ok(Self {
             width,
             height,
-            data: Arc::new(data),
+            inner: Arc::new(ImageInner {
+                data,
+                mipmapped: false,
+                ktx2: None,
+            }),
         })
+    }
+
+    /// Creates an [`Image`] backed by a parsed [`Ktx2Image`] (`BCn`, `ETC2`,
+    /// `ASTC 4x4`, or uncompressed `RGBA8` with optional mipmap pyramid).
+    ///
+    /// Decodes mip 0 on the CPU once so `Image::data()` remains populated for
+    /// software fallbacks, while retaining the `KTX2` blocks and mip pyramid for
+    /// zero-copy GPU upload on adapters with matching compression support.
+    #[must_use]
+    pub fn from_ktx2(ktx2: Ktx2Image) -> Self {
+        let width = ktx2.width();
+        let height = ktx2.height();
+        let mipmapped = ktx2.levels().len() > 1;
+        let rgba0 = ktx2
+            .decode_level_rgba8(0)
+            .unwrap_or_else(|| vec![0u8; (width as usize) * (height as usize) * 4]);
+        Self {
+            width,
+            height,
+            inner: Arc::new(ImageInner {
+                data: rgba0,
+                mipmapped,
+                ktx2: Some(Arc::new(ktx2)),
+            }),
+        }
+    }
+
+    /// Parses a `KTX 2.0` container and wraps it in an [`Image`].
+    ///
+    /// # Errors
+    /// Returns [`Ktx2Error`] when `bytes` is not a valid `KTX 2.0` 2D image.
+    pub fn from_ktx2_bytes(bytes: &[u8]) -> Result<Self, Ktx2Error> {
+        Ok(Self::from_ktx2(Ktx2Image::parse(bytes)?))
+    }
+
+    /// Requests GPU mipmap generation and trilinear filtering when uploaded to
+    /// the texture cache.
+    #[must_use]
+    #[inline]
+    pub fn with_mipmaps(mut self) -> Self {
+        Arc::make_mut(&mut self.inner).mipmapped = true;
+        self
+    }
+
+    /// Whether this image requests a GPU mipmap pyramid.
+    #[must_use]
+    #[inline]
+    pub fn wants_mipmaps(&self) -> bool {
+        self.inner.mipmapped
+    }
+
+    /// The `KTX 2.0` compressed / pre-mipmapped payload, when constructed from one.
+    #[must_use]
+    #[inline]
+    pub fn ktx2(&self) -> Option<&Ktx2Image> {
+        self.inner.ktx2.as_deref()
     }
 
     /// Returns the width of the image in pixels.
@@ -186,18 +270,18 @@ impl Image {
     #[inline]
     #[must_use]
     pub fn data(&self) -> &[u8] {
-        &self.data[..]
+        &self.inner.data[..]
     }
 
     /// Returns a stable pointer-based identity for this image.
     ///
-    /// Images that share the same underlying `Arc<Vec<u8>>` (i.e., cloned
-    /// handles) will return the same value. This is O(1) and suitable for
-    /// use as a cache key to avoid re-hashing large pixel buffers every frame.
+    /// Images that share the same underlying `Arc` (i.e., cloned handles)
+    /// return the same value. This is O(1) and suitable for use as a cache
+    /// key to avoid re-hashing large pixel buffers every frame.
     #[inline]
     #[must_use]
     pub fn data_ptr(&self) -> usize {
-        Arc::as_ptr(&self.data) as usize
+        Arc::as_ptr(&self.inner) as usize
     }
 
     /// Creates a clone of the image that shares the underlying data.
@@ -289,7 +373,7 @@ impl PartialEq for Image {
     fn eq(&self, other: &Self) -> bool {
         self.width == other.width
             && self.height == other.height
-            && Arc::ptr_eq(&self.data, &other.data)
+            && Arc::ptr_eq(&self.inner, &other.inner)
     }
 }
 

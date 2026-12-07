@@ -228,17 +228,21 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
         ),
         DrawOp::ImageNineSlice {
             image,
-            center_slice,
-            dst,
+            placement,
             paint,
-        } => record.line(
-            depth,
-            format_args!(
-                "DrawCommand {{ transform: {transform:?}, op: ImageNineSlice {{ image: {}, \
-                 center_slice: {center_slice:?}, dst: {dst:?}, paint: {paint:?} }} }}",
-                Pixels(image),
-            ),
-        ),
+        } => {
+            let slice = command.payload(*placement);
+            record.line(
+                depth,
+                format_args!(
+                    "DrawCommand {{ transform: {transform:?}, op: ImageNineSlice {{ image: {}, \
+                     center_slice: {:?}, dst: {:?}, paint: {paint:?} }} }}",
+                    Pixels(image),
+                    slice.center_slice,
+                    slice.dst,
+                ),
+            );
+        }
         DrawOp::ImageFiltered {
             image,
             dst,
@@ -253,36 +257,67 @@ pub fn write_command(record: &mut Record<'_>, depth: usize, command: DrawCommand
                 command.payload(*filter),
             ),
         ),
+        DrawOp::Spatial { dst, spatial } => {
+            let summary = match command.payload(*spatial) {
+                flui_painting::SpatialPlacement::Scene3d(scene) => {
+                    format!(
+                        "Scene3d(instances: {}, lights: {}, msaa: {})",
+                        scene.instances().len(),
+                        scene.lights().len(),
+                        scene.msaa_samples()
+                    )
+                }
+                flui_painting::SpatialPlacement::CardScene3d(group) => {
+                    format!(
+                        "CardScene3d(cards: {}, wboit: {})",
+                        group.cards().len(),
+                        group.uses_wboit()
+                    )
+                }
+            };
+            record.line(
+                depth,
+                format_args!(
+                    "DrawCommand {{ transform: {transform:?}, op: Spatial {{ dst: {dst:?}, spatial: {summary} }} }}"
+                ),
+            );
+        }
         DrawOp::Atlas {
             image,
-            sprites,
-            transforms,
-            colors,
-            blend_mode,
+            atlas,
             paint,
-        } => record.line(
-            depth,
-            format_args!(
-                "DrawCommand {{ transform: {transform:?}, op: Atlas {{ image: {}, sprites: \
-                 {sprites:?}, transforms: {transforms:?}, colors: {colors:?}, blend_mode: \
-                 {blend_mode:?}, paint: {paint:?} }} }}",
-                Pixels(image),
-            ),
-        ),
+        } => {
+            let atlas = command.payload(*atlas);
+            record.line(
+                depth,
+                format_args!(
+                    "DrawCommand {{ transform: {transform:?}, op: Atlas {{ image: {}, sprites: \
+                     {:?}, transforms: {:?}, colors: {:?}, blend_mode: \
+                     {:?}, paint: {paint:?} }} }}",
+                    Pixels(image),
+                    atlas.sprites,
+                    atlas.transforms,
+                    atlas.colors,
+                    atlas.blend_mode,
+                ),
+            );
+        }
         DrawOp::Texture {
             texture_id,
-            dst,
-            src,
-            filter_quality,
-            opacity,
+            placement,
         } => {
+            let placement = command.payload(*placement);
             let texture = record.number(texture_id.shared());
             record.line(
                 depth,
                 format_args!(
                     "DrawCommand {{ transform: {transform:?}, op: Texture {{ texture: Texture#{texture}, \
-                     dst: {dst:?}, src: {src:?}, filter_quality: {filter_quality:?}, opacity: \
-                     {opacity:?} }} }}",
+                     dst: {:?}, src: {:?}, filter_quality: {:?}, opacity: \
+                     {:?} }} }}",
+                    placement.dst,
+                    placement.src,
+                    placement.filter_quality,
+                    placement.opacity,
                 ),
             );
         }

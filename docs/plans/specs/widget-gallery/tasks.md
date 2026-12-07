@@ -15,7 +15,7 @@
 | WG1 | Пакет, оболочка, тест покрытия, сценарии, страницы семей layout, flex, stack, wrap и первые страницы Material и Cupertino | | `examples/gallery/`, ADR-0409, эта спека | сделана |
 | WG2 | `flui::widgets`: остаток вёрстки | `layout`, `flex`, `stack` | `src/pages/widgets/{layout,flex,stack}/` | сделана |
 | WG3 | `flui::widgets`: отрисовка и обрезка | `paint`, `clip`, `physical_model` | `src/pages/widgets/{paint,clip}/` | сделана |
-| WG4 | `flui::widgets`: текст, иконки, изображения | `text`, `icon`, `image`; история `BoxDecoration::image` на странице `DecoratedBox` | `src/pages/widgets/{text,icon,image}/` | не начата |
+| WG4 | `flui::widgets`: текст, иконки, изображения | `text`, `icon`, `image`; история `BoxDecoration::image` на странице `DecoratedBox`. У `Image::asset` и `Image::network` истории нет: ресурс читается из набора, который приложение объявляет в `flui.toml`, а у галереи его нет, и страница не обращается к сети без спроса (комментарий модуля страницы `Image`) | `src/pages/widgets/{text,icon,image}/` | сделана |
 | WG5 | `flui::widgets`: неявные анимации, переходы, motion | `animated`, `transitions`, `motion` | `src/pages/widgets/{animated,transitions,motion}/` | не начата |
 | WG6 | `flui::widgets`: жесты, фокус, действия, перетаскивание, элементы управления | `interaction`, `controls`, `swipe`, `reorderable`, `magnifier` | `src/pages/widgets/{interaction,controls}/` | не начата |
 | WG7 | `flui::widgets`: прокрутка и сливеры | `scroll` | `src/pages/widgets/scroll/` | не начата |

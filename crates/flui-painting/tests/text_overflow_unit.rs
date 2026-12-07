@@ -15,10 +15,10 @@ use flui_painting::typography::TextSpan;
 /// The rightmost device column any glyph of `paragraph` inks at scale 1 from
 /// the origin, drawn by the rasterizer the engine uses.
 fn rasterized_ink_right(paragraph: &ShapedParagraph) -> f64 {
+    use flui_painting::glyphs::FontRasterizer;
     use flui_painting::glyphs::GlyphRasterizer;
-    use flui_painting::glyphs::SwashRasterizer;
 
-    let mut rasterizer = SwashRasterizer::new();
+    let mut rasterizer = FontRasterizer::new();
     let mut right = f64::NEG_INFINITY;
     for run in paragraph.runs() {
         let key = rasterizer
@@ -127,7 +127,7 @@ pub(crate) fn a_truncated_paragraph_paints_exactly_the_lines_it_measured() {
 /// constraints and must keep the recoloured paragraph.
 pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
     use flui_foundation::geometry::Offset;
-    use flui_painting::glyphs::{PlacedGlyph, SwashRasterizer};
+    use flui_painting::glyphs::{FontRasterizer, PlacedGlyph};
     use flui_painting::{Canvas, DrawOp, Invalidation, TextContext};
     use flui_painting::{styling::Color, typography::TextStyle};
     use std::sync::Arc;
@@ -158,7 +158,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
         color: Color,
         glyphs: Vec<PlacedGlyph>,
     }
-    fn painted(painter: &TextPainter, rasterizer: &mut SwashRasterizer) -> Painted {
+    fn painted(painter: &TextPainter, rasterizer: &mut FontRasterizer) -> Painted {
         let mut canvas = Canvas::new();
         painter.paint(&mut canvas, Offset::ZERO);
         let DrawOp::Paragraph {
@@ -193,7 +193,7 @@ pub(crate) fn a_recolour_paints_what_a_fresh_layout_paints() {
     // One context for every painter: the faces, and so the glyph keys, are
     // the same ones.
     let mut ctx: TextContext = text_ctx();
-    let mut rasterizer = SwashRasterizer::new();
+    let mut rasterizer = FontRasterizer::new();
     fn painter_on(
         text: TextSpan,
         ctx: &mut TextContext,

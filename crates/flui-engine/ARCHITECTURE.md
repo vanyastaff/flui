@@ -18,7 +18,7 @@ Cross-crate contracts carry an ADR; crate-local shapes are recorded under
 [Mapping decisions](#mapping-decisions).
 
 [`flui_layer::Scene`]: ../flui-layer/src/scene/mod.rs
-[`RasterBackend`]: src/raster_executor/backend.rs
+[`RasterBackend`]: src/executor/backend.rs
 
 ---
 
@@ -39,9 +39,9 @@ coverage and resource admission through the painter. Unrepresentable clip
 extents refuse without overflowing integer subtraction; the same case then
 renders a healthy frame with the original budget.
 
-Known circular-corner rounded rectangle path fills reuse the existing direct
-shape route for antialiased SrcOver fills without shaders. Radii must be finite,
-nonnegative and no larger than half either extent. Degenerate and elliptical corners,
+Known circular-corner rounded rectangle and rounded superellipse path fills reuse
+the direct SDF shape route for antialiased `SrcOver` fills without shaders. Radii must be
+finite, nonnegative and no larger than half either extent. Degenerate and elliptical corners,
 strokes and other paint semantics retain path tessellation. SSAA tile admission
 intersects recorded tessellation scissors before allocating attachments, and
 the downsample pass owns its transparent clear. Supersampled color and
@@ -59,25 +59,26 @@ oversized radii against the same public path commands without a shape hint.
 
 `src/` groups its modules by concept: `device/`, `surface/`, `pipelines/`,
 `filters/`, `layers/`, `frame/`, `record/`, `replay/` and `resources/`, each
-group's `mod.rs` stating what it holds. The entry points (`gpu_context.rs`,
-`headless.rs`, `raster_executor/`), `painter/`, `offscreen/`, `shaders/` and the
-readback suites stay at the root.
+group's root file stating what it holds. The entry points (`gpu_context.rs`,
+`headless.rs`, `executor.rs`), `painter.rs`, `blit.rs`, `shaders.rs` and
+`tests.rs` stay at the root.
 
 | Concern | Files | What lives there |
 |---|---|---|
-| Entry points | `gpu_context.rs`, `device/adapter.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1; each slot's external textures kept apart, since each presentation mints its own `TextureId`s, uploaded only when the slot draws (a frame that wrote and submitted nothing flushes the writes, since `write_texture` holds staging memory until a submission), lent to the painter for the slot's frame and uploaded again on a rebuilt device; `bootstrap` probes the backends over the host's `DisplayConnection` and the first window, and the raster executor's backend); `SurfaceFactory` (the owner thread's `!Send` maker of `UnconfiguredSurface`s on the context's instance, which refuses a target on another display before wgpu sees it, §2); `WindowSlot` (a window's surface, configuration, frame protocol and recovery inside the context; it attaches unconfigured and its first size configures it, and a surface still lost after a reconfigure is dropped for the owner to replace through the factory and `Restore`, never made again by the executor); the acquire and present path of a window slot (`surface_present`, its escalation pinned GPU-free through the `SurfaceAcquireBackend` seam); the adapter and negotiated device a probed backend attempt asks for (`adapter`, with `GpuCapabilities`); `HeadlessRenderer` (a context with one offscreen slot, rasterising a tree to RGBA8 bytes) |
+| Entry points | `gpu_context.rs`, `device/adapter.rs`, `surface/factory.rs`, `surface/slot.rs`, `surface/present.rs`, `headless.rs` | `GpuContext` (one instance, device and painter shared by every slot, ADR-0305 §1; each slot's external textures kept apart, since each presentation mints its own `TextureId`s, uploaded only when the slot draws (a frame that wrote and submitted nothing flushes the writes, since `write_texture` holds staging memory until a submission), lent to the painter for the slot's frame and uploaded again on a rebuilt device; `bootstrap` probes the backends over the host's `DisplayConnection` and the first window, and the raster executor's backend); `SurfaceFactory` (the owner thread's `!Send` maker of `PendingSurface`s on the context's instance, which refuses a target on another display before wgpu sees it, §2); `WindowSlot` (a window's surface, configuration, frame protocol and recovery inside the context; it attaches unconfigured and its first size configures it, and a surface still lost after a reconfigure is dropped for the owner to replace through the factory and `Restore`, never made again by the executor); the acquire and present path of a window slot (`surface_present`, its escalation pinned GPU-free through the `SurfaceAcquireBackend` seam); the adapter and negotiated device a probed backend attempt asks for (`adapter`, with `GpuCapabilities`); `HeadlessRenderer` (a context with one offscreen slot, rasterising a tree to RGBA8 bytes) |
 | Window ownership | `surface/target.rs`, `surface/lease.rs`, `device/adapter.rs` | The owned `'static` handle source a surface is created over; the lease that pins surface-before-target drop order; adapter/device acquisition policy |
 | Frame walk | `layers/walk.rs`, `layers/render.rs`, `layers/dispatcher.rs`, `layers/offscreen.rs`, `layers/compositor.rs` | Iterative layer traversal; per-variant lowering of `Layer`; `DrawCommand` → painter routing; offscreen layer rendering and compositing; save/restore layer state |
-| Recording | `painter/`, `record/batches/`, `record/command_ir.rs`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `WgpuPainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
-| Replay | `replay/`, `pipelines/variants.rs`, `pipelines/set.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders/` | Command IR → wgpu encoding; pipeline caching keyed by blend/coverage state; instance layouts; WGSL |
-| Offscreen effects | `filters/`, `pipelines/effects.rs`, `replay/ssaa.rs` | Ordered shader masks and backdrop filters, colour filters, dst-read blends and supersampled path AA over pooled textures |
-| Presentation blit | `offscreen/` | Cached intermediate-to-surface copy, independent of layer effects |
-| GPU resources | `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/mod.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, the glyph atlas (rasterised-glyph pages the glyph pipeline samples), and the one adapter over an external crate (`lyon` for tessellation) |
-| Raster protocol | `raster_executor/`, `device/worker.rs`, `raster.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceTicket`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline turn and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentDisposition`, what a frame became; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner |
-| GPU frame time | `device/timer.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; absent without `TIMESTAMP_QUERY` |
+| Recording | `painter.rs`, `painter/`, `record/batches/`, `record/command_ir.rs`, `record/command_ir/`, `record/state_stack.rs`, `record/cache.rs`, `record/recency.rs` | `FramePainter` (per-frame coordinator), `DrawBatcher` (per-primitive record methods), the Command IR they write, the transform/clip stacks, the recordings of unchanged chunks kept across frames and the recency order they are evicted in |
+| Replay | `replay.rs`, `replay/`, `pipelines/variants.rs`, `pipelines/set.rs`, `record/instancing.rs`, `record/vertex.rs`, `shaders.rs` | Command IR → wgpu encoding; pipeline caching keyed by blend/coverage state; instance layouts; WGSL |
+| Offscreen effects | `filters/`, `pipelines/effects.rs`, `pipelines/fragment_program.rs`, `replay/ssaa.rs` | Ordered shader masks, separable Gaussian and Dual Kawase backdrop/image blurs (`filters/blur.rs`), morphological dilate/erode (`filters/morphology.rs`), colour matrices, 1D and 3D hardware-interpolated colour LUTs (`filters/lut.rs`), Naga AST-validated WGSL `FragmentProgram` shaders (`pipelines/fragment_program.rs`), dst-read blends and supersampled path AA over pooled textures |
+| Render graph & 3D | `graph.rs`, `graph/{node,compile,transient}.rs`, `scene3d.rs`, `scene3d/{uniforms,pipelines,resources,pbr,cards,record}.rs` | `RenderGraph` DAG (RAW/WAW/WAR pass sort, dead-pass culling, empty `Clear` pass folding, transient texture aliasing, TBDR `StoreOp::Discard`, ADR-0414); `Scene3d` (`3D-in-2D` MSAA 4x + `Depth32Float` Cook-Torrance GGX PBR + lazy directional PCF shadow map + live 2D `SurfacePicture` textures) and `CardScene3d` (`2D-in-3D` `4x4` `Mat4` projective `Card3d` quads with shared `Depth32Float` Z-testing, McGuire-Bavoil `WBOIT`, and `ClipChain` group compositing) |
+| Presentation blit | `blit.rs`, `blit/` | Cached intermediate-to-surface copy, independent of layer effects |
+| GPU resources | `resources.rs`, `resources/texture_pool.rs`, `resources/texture_cache.rs`, `resources/mipmap.rs`, `resources/buffer_pool.rs`, `resources/uniform_pool.rs`, `record/path_cache.rs`, `resources/external_textures.rs`, `resources/atlas.rs`, `resources/glyph_atlas.rs`, `record/tessellator.rs` | Pooling, caching, GPU mipmap generator and KTX2 `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` uploads, `StagingBelt`-staged vertex and index buffers (`buffer_pool.rs`), `queue.write_buffer` sub-allocated uniform ring buffers and `@group(2)` `ClipTable` uniform buffers (`uniform_pool.rs`), the 2-page glyph atlas (`R8Unorm` mask and `Rgba8Unorm` colour / `COLRv0`/`COLRv1` / bitmap / 3-channel MSDF, ADR-0413), and the `lyon` tessellator adapter |
+| Raster protocol | `executor.rs`, `executor/`, `device/worker.rs` | `RasterExecutor` (ADR-0305 §3–§6, §8 for the device request a worker answers under a `DeviceRequestId`): slot ids the owner mints, the closed commands, each slot's inbox (a mutex held only to swap values; the device record has another) and settlement ring, the inline step and the raster thread (`RasterExecutor::spawn`, `ExecutorHandle`, a doorbell every send rings, a deadline-bounded wait for an attach's answer, a detach and a stop, each settlement marked when a call on its slot panicked since the previous one and the owner has not taken the panic, a panic held in place of a refusal), and `RasterBackend`, its GPU-free seam; `PresentOutcome`, what a frame became; a frame's GPU time (`flui_foundation::GpuFrameTime`), which `RasterSender::drain_gpu_times` hands the owner |
+| GPU frame time | `device/timer.rs`, `device/pass_profiler.rs` | `FrameGpuTimer` (ADR-0388): per slot, a ring of three timestamp query sets around a frame's encoder, read back after the GPU finished; `GpuPassProfiler` (`PassTiming`): per-render-pass GPU nanosecond profiling via `RenderPassTimestampWrites`, armed after queue submission, absent without `TIMESTAMP_QUERY` |
 | GPU work tally | `frame/encoder.rs` | `FrameEncoder`, the command encoder a frame records into, and `CountedPass`, the render pass it begins: every render pass, pipeline bind, bind group bind, draw, texture copy and clip mask of a frame is tallied into `GpuWork` (a clip mask through `FrameEncoder::begin_clip_mask_pass`), which `RasterCounters::gpu` carries to the engine's gate tests and the frame's trace event. `wgpu::CommandEncoder::begin_render_pass` and `copy_texture_to_texture` are disallowed methods (`clippy.toml`), so no pass or copy escapes the count; the GPU timer's timestamp passes go through `FrameEncoder::untallied` and are not counted |
 | Damage | `frame/damage.rs`, `frame/region_cost.rs`, `frame/retained_target.rs`, `frame/protocol.rs` | The damage accumulator, a `Region` (ADR-0061, ADR-0304 §5), `plan_frame` (where a frame renders), `frame/region_cost.rs` (whether a partial frame redraws its region in one pass per rect or one under its bounding box, by their predicted cost, ADR-0304 §9), `begin_partial` (a pass's scissored clear), the retained target a partial frame repaints into (ADR-0087 §4), and `FrameProtocol`, the plan-to-GPU sequence the renderer and the readback capture share |
-| Test support | `testing.rs`, `test_support.rs`, `readback_dump.rs`, `surface/fake_target.rs`, `blend_oracle.rs`, `*_tests.rs` | The `testing` kit (`ScriptedSlots`, a `RasterBackend` without a GPU, and `noop_surface_factory`, window surfaces from wgpu's no-op backend); device acquisition, staged readback, the CPU blender oracle, and the readback suites (`cfg(test)`, most under the `testing` feature) |
+| Test support | `testing.rs`, `surface/target.rs`, `tests.rs`, `tests/` | The `testing` kit (`ScriptedSlots`, a `RasterBackend` without a GPU, and `noop_surface_factory`); device acquisition, staged readback, `tests/pixel_diff.rs` (`compare_rgba8` / `PixelDiff`), the CPU blender oracle, and the readback suites (`cfg(test)`, most under the `testing` feature) |
 
 `wgsl_bindgen` generates the uniform-layout wrappers for the filter shaders
 into `OUT_DIR` from `build.rs`; each `<filter>/generated.rs` is the committed
@@ -104,7 +105,7 @@ commands. `retained_frame_submits_once_and_recovers_without_changing_committed_p
 uses the production capture protocol with a private one-submission quota and
 checks direct, full, partial and failed-frame recovery against actual pixels.
 
-`OffscreenRenderer` caches only the intermediate-to-surface presentation blit.
+`SurfaceBlitter` caches only the intermediate-to-surface presentation blit.
 Shader masks and backdrop filters use ordered painter IR and the shared layer
 recorder. The `offscreen_resource_cache` benchmark exercises public layer captures
 (including GPU completion and RGBA readback), with pixel preconditions before timing.
@@ -113,7 +114,7 @@ recorder. The `offscreen_resource_cache` benchmark exercises public layer captur
 
 ## Caller-owned frames
 
-`WgpuPainter` is crate-private; the crate root re-exports it only under
+`FramePainter` is crate-private; `flui_engine::testing` re-exports it under
 `testing`, for the benches and the warm-path allocation test. Those callers
 check `begin_frame`'s result before recording, may flush with `render_to_view`
 several times, then call `finish_frame` once after the final encoder submission
@@ -153,7 +154,7 @@ LayerDispatcher                   routes each DrawCommand { transform, op }
     │                             to the painter under that transform and
     │                             owns the clip/opacity discipline
     ▼
-WgpuPainter (record)              DrawBatcher writes the Command IR:
+FramePainter (record)             DrawBatcher writes the Command IR:
     │                             DrawSegment + draw_order: Vec<DrawItem>
     ▼
 GpuReplay::submit (replay)        ordered Command IR → render passes
@@ -297,19 +298,19 @@ Managed submission transfers leases and their bookkeeping charges to completion;
 CPU `finish_frame` is not evidence of GPU completion. The weak domain stamp avoids
 a queue/callback/domain cycle and checks engine routing, not raw wgpu provenance.
 
-`WgpuPainter` is a coordinator, not a recorder: it holds `GpuStateStack`
+`FramePainter` is a coordinator, not a recorder: it holds `GpuStateStack`
 (transform / scissor / SDF-clip stacks), `LayerCompositor` (save-layer
 state), `GpuResources`, `PipelineSet`, the open `DrawSegment` and
 `draw_order`, and `GpuReplay`. Its `draw_*` methods field-split `self` and
 hand `DrawBatcher` the narrowest disjoint borrows it needs (`&mut
-DrawSegment`, `&GpuStateStack`, …) — never `&mut WgpuPainter` — so the
+DrawSegment`, `&GpuStateStack`, …), never `&mut FramePainter`, so the
 borrow checker is what keeps record logic out of the coordinator.
 
 `GpuStateStack` stores transforms as `glam::Mat4`; the conversion from
 `flui_foundation::geometry::Matrix4` happens once, at `LayerDispatcher`'s `CommandRenderer`
 implementation, and `Matrix4` never appears in `record/batches/`, `pipelines/set.rs`,
 or `replay/`. Direct `glam` is expected in the GPU modules and kept out of
-the GPU-free ones (`raster*`, `layers::dispatch`, `error`, `fonts`,
+the GPU-free ones (`executor`, `layers::routing`, `error`, `fonts`,
 `layers::state_stack`, `superellipse`).
 
 ### Layer traversal is iterative and reads the scene in place
@@ -349,12 +350,12 @@ and one damage closure.
 | FLUI module | wgpu API surface |
 |---|---|
 | `gpu_context.rs` `GpuContext`, `surface/factory.rs`, `surface/slot.rs` | `Instance`, `Adapter`, `Device`, `Queue`, `Surface<'static>`, `SurfaceConfiguration`, `TextureFormat`, `PresentMode`, `CurrentSurfaceTexture`, `CompositeAlphaMode` |
-| `painter/` `WgpuPainter`, `replay/` `GpuReplay` | `Buffer`, `RenderPipeline`, `BindGroup`, `ShaderModule`, `Texture`, `TextureView`, `Sampler`, render-pass descriptors |
-| `offscreen/`, the filter pipelines | `RenderPipeline`, `BindGroupLayout`, `BindGroup`, `Sampler` over pooled textures |
+| `painter.rs` `FramePainter`, `replay.rs` `GpuReplay` | `Buffer`, `RenderPipeline`, `BindGroup`, `ShaderModule`, `Texture`, `TextureView`, `Sampler`, render-pass descriptors |
+| `blit/`, the filter pipelines | `RenderPipeline`, `BindGroupLayout`, `BindGroup`, `Sampler` over pooled textures |
 | `pipelines/variants.rs` / `pipelines/set.rs` | `RenderPipelineDescriptor`, `VertexBufferLayout`, `ColorTargetState`, `BlendState`; `Features::DUAL_SOURCE_BLENDING` gates the coverage-correct variants |
 | `resources/texture_pool.rs` | `TextureDescriptor`, `TextureUsages` |
 | `record/tessellator.rs` | none — the adapter over `lyon` |
-| `resources/glyph_atlas.rs` | `Texture`, `TextureView`, `Sampler`, `BindGroup` for the two pages; `etagere` packs them |
+| `resources/glyph_atlas.rs` | `Texture`, `TextureView`, `Sampler`, `BindGroup` for the mask, colour, and MSDF pages; `etagere` packs them |
 
 **Surface acquisition escalates.** `Outdated`, `Lost` and `Validation`
 reconfigure and retry once; a surface still `Lost` after that is gone for
@@ -389,7 +390,7 @@ then WARP, Metal alone. Each attempt gets an instance of its own for that one
 backend, because a combined mask does not retry (on the web wgpu commits to
 WebGPU as soon as `navigator.gpu` exists). The chosen backend is logged once
 (`GPU backend selected`); when none answers,
-`EngineError::NoSupportedGpu` names each one tried with its reason.
+`Error::NoSupportedGpu` names each one tried with its reason.
 `WGPU_BACKEND` narrows the order, which is how the suites run on the
 fallback. Gradient stops live in a texture, not a storage buffer, because
 GLES 3.0 and WebGL2 have no storage buffers in a fragment stage. Enabling two
@@ -405,7 +406,7 @@ no backend at all, and every
 check` does not.
 
 `testing` gates the GPU readback/oracle suites and the bench scaffolding they
-share (`OffscreenRenderer`, `PathCache` re-exports). It is off
+share (`SurfaceBlitter`, `PathCache` re-exports). It is off
 by default, not part of the public API, and the same name and meaning as
 flui-layer's and flui-rendering's `testing`. CI's `test` job runs
 both the engine and facade readback suites with `FLUI_REQUIRE_GPU=1`, so
@@ -429,13 +430,13 @@ shared handle is a wgpu ref-count.
 |---|---|---|
 | `GpuContext::domain` | `Arc<DeviceDomain>` over wgpu's `Device` / `Queue` | wgpu's own ref-counted handles, shared with the painter, the offscreen blit and the pipeline warm-up |
 | `WindowSlot::lease` | `SurfaceLease<wgpu::Surface<'static>>` | Owned. The lease keeps the presentation target alive as long as the surface exists, and drops the surface first; a released lease never gets a surface back, so a restored surface arrives in a lease of its own from the owner's `SurfaceFactory` |
-| `GpuContext::painter` | `Option<WgpuPainter>` | Owned outright; every slot records and replays with it, one at a time |
+| `GpuContext::painter` | `Option<FramePainter>` | Owned outright; every slot records and replays with it, one at a time |
 | `GpuContext::_one_mutator` | `PhantomData<Cell<()>>` | Makes `GpuContext: !Sync` by declaration rather than by whichever field happens to be `!Sync`; pinned by `assert_impl_all!(GpuContext: Send)` / `assert_not_impl_any!(GpuContext: Sync)` |
-| `TexturePool` | inventory + mpsc return channel | Single-mutator by construction; `Send` only (the receiver is `!Sync`) |
+| `TexturePool` | inventory + `Arc<parking_lot::Mutex<Vec<GpuTexture>>>` return queue | Directly owned inventory; dropped `PooledTexture` handles push into the shared return queue without per-drop allocation, drained on every `&mut self` operation |
 | `GpuContext::requested` | `Option<DeviceWorker<(Adapter, Device, Queue)>>` over an `mpsc::Receiver` | Owned. The worker asks the adapter for its device and hands the answer, or the payload of its panic, over once; it is deliberately not joined, so a driver that hangs holds no owner: dropping the request (a newer one, an adoption, the context's retirement) leaves the worker to drop its device when it finds nobody to take it, and an answer already handed over is dropped with the request, on the dropping thread |
 | `GpuContext::warmup` | `Option<PipelineWarmup>` over a `JoinHandle<PipelineLibrary>` | Owned. The worker holds its own `Arc<DeviceDomain>` and hands the library back whole at the join; dropping the warm-up joins the worker, so no build outlives the context or the device a rebuild let go |
 | `GpuContext::pipeline_store` | `Option<PipelineStore>`: a `wgpu::PipelineCache`, its adapter key and an `Arc<dyn Storage>` | Owned; cloned into the warm-up worker, which saves the cache once its library is built. Every pipeline is created through it (`PipelineDevice`); a structure that builds pipelines on first use keeps a clone of the cache handle. A rebuild replaces it with a cold cache on the new device, unsaved from the lost one; nothing saves at retirement, since the runners stop admitting storage writes before the context drops. `Storage::publish` accepts the bytes before returning and writes them on the store's threads, so no save waits on a disk or takes a lock on the frame path |
-| `RasterExecutor` shared state | one `Mutex` per slot inbox (`SlotInbox`); in `Shared` (`raster_executor/sender.rs`) one `Mutex` for the device's record, the atomics `health`, `sending` and `trim`, and the bounded `crossbeam_channel` lifecycle queue | The mutexes are held only to swap values and nothing that can run user code runs under them (`raster_executor` module doc); the atomics take no lock, and the executor only `try_recv`s the queue and waits on no lock |
+| `RasterExecutor` shared state | one `Mutex` per slot inbox (`SlotInbox`); in `SharedState` (`executor/shared.rs`) one `Mutex` for the device's record, the atomics `health`, `sending` and `trim`, and the bounded `crossbeam_channel` lifecycle queue | The mutexes are held only to swap values and nothing that can run user code runs under them (`executor` module doc); the atomics take no lock, and the executor only `try_recv`s the queue and waits on no lock |
 
 **Unsafe.** `#![cfg_attr(not(test), deny(unsafe_code))]` in `lib.rs`, and two
 production exceptions, each with its own `expect`. `pipelines::store::create_cache`
@@ -458,7 +459,7 @@ wgpu's safe `create_surface` over an owned surface target
 ([ADR-0063](../../docs/adr/ADR-0063-the-renderer-owns-its-surface-target.md)),
 and there is no manual `Send`/`Sync` impl. `deny` rather than `forbid` because
 `wgsl_bindgen`'s generated wrappers declare an `unsafe fn from_raw` the crate
-never calls and `allow` it locally. `surface/fake_target.rs` uses test-only
+never calls and `allow` it locally. `surface/target.rs` uses test-only
 raw-handle borrows for synthetic window and display handles.
 
 ---
@@ -709,7 +710,7 @@ Non-finite dashed segment lengths refuse the draw before walking it.
 difference overflows, then a valid stroke. Invalid input contributes no partial
 geometry. Large finite dash intervals bound the broken walk; debug Lyon would
 reject its generated non-finite point rather than loop indefinitely.
-A dash step must also advance its raster-space offset: a positive interval can
+A dash step must also advance its `f64` walker offset: a positive interval can
 round back to the current offset on a long contour. Failure rejects the whole
 stroke before further geometry is built. The public painter row
 `dashed_intervals_that_cannot_advance_refuse_the_whole_stroke` checks a bounded
@@ -834,7 +835,7 @@ ties each class to the destination factor `blend_state_for` gives it and to
 `Color::blend`.
 `coverage_blend_reads_back_as_specified` checks the portable result, including
 transparent Clear, gradient alpha and intrinsic edges, crop ordering and saturated
-SSAA Plus. `WgpuPainter::render_to_texture` creates its own base-mip view from a
+SSAA Plus. `FramePainter::render_to_texture` creates its own base-mip view from a
 validated backing texture. `featureless_direct_aa_refusal_recovers` retains the
 view-only refusal and next-frame contract; `limited_mrt_coverage_refusal_recovers`
 and `invalid_texture_target_recovers` pin requested limits and target admission.
@@ -954,7 +955,7 @@ minimised to zero is a pause, not a new surface epoch.
 ### 13. Frame failure does not leak painter state
 
 The swapchain frame's content step (`FrameSteps::content`) returns
-`EngineResult`; on the error path the painter's
+`Result`; on the error path the painter's
 end-of-frame maintenance still runs before the error propagates, so the next
 frame starts from balanced stacks rather than the failed frame's leftovers.
 The raster executor does the same for a slot's frame: a panic inside the
@@ -1019,7 +1020,7 @@ A paragraph arrives as the `ShapedParagraph` its recorder measured
 face goes into the atlas rasterizer's registry (`FontRegistry::prepare_run`;
 a run whose blob holds no face is warned and skipped), each glyph the run
 places (`ShapedRun::placed_glyphs`, a `GlyphKey` per glyph) is looked up in
-the atlas, rasterised on first use through `SwashRasterizer`, and pushed as a
+the atlas, rasterised on first use through `FontRasterizer`, and pushed as a
 `GlyphInstance` into
 `DrawSegment::glyph_batch` under the same scissor run, immutable clip expression, and layer
 opacity every other instance gets. `DrawRun::Glyph` preserves its recorded
@@ -1033,7 +1034,7 @@ conversion glyphon applied to text on a gamma-space target
 (`glyph_colour_lands_as_recorded`). A rotated or anisotropic CTM reaches
 the glyphs: each quad carries the CTM's linear part over the raster scale.
 The engine names no shaper and depends on none: no cosmic-text, Parley,
-fontique, skrifa or swash type or crate, and no text context, font collection
+fontique, skrifa, zeno or swash type or crate, and no text context, font collection
 or paragraph spec either (`the_engine_does_not_shape`). `etagere` stays
 behind `resources/glyph_atlas.rs` the way `lyon` stays behind `record/tessellator.rs`.
 
@@ -1042,7 +1043,7 @@ batcher with `GlyphInk::Silhouette`: every glyph is filled with the shadow's
 colour, and a colour glyph's page is read as coverage (atlas lane `2` in
 `glyph_instanced.wgsl`), so an emoji casts a silhouette. A blurred shadow opens
 an image-filter layer around its glyphs within
-`WgpuPainter::draw_paragraph_shadow`. The layer is the glyph quads' box grown by
+`FramePainter::draw_paragraph_shadow`. The layer is the glyph quads' box grown by
 the kernel, since glyphs count in a filter's source bounds like every other
 bounded primitive. The sigma is converted to device pixels with the transform's
 largest scale and clamped to `MAX_TEXT_SHADOW_DEVICE_SIGMA` (64), which keeps a
@@ -1053,7 +1054,7 @@ shadow sharp. A style value never becomes a recording error
 
 `GlyphAtlas<R: GlyphRasterizer>` is generic over where bitmaps come from: it
 hashes `R::Key` and owns `R`, taking it by `&mut` on a miss and on a grow. The
-painter's is a `TextAtlas`, `GlyphAtlas<SwashRasterizer>`: the rasterizer owns
+painter's is a `TextAtlas`, `GlyphAtlas<FontRasterizer>`: the rasterizer owns
 the registry of every face a paragraph drawn through it named, so a key stays
 valid while the atlas lives, and rasterization takes no lock and shares no
 font state with any UI runtime. A window slot's lent render (`WindowSlot::render_lent`) selects a plugin
@@ -1076,7 +1077,7 @@ captures. Each transition starts with `NoDamage`. The private retained capture
 uses the production source selector and frame protocol; painting's
 `testing::paragraph_with_font_ids` models image-local counters restarting, which
 cannot be injected through the production paragraph constructors. Plugin atlases
-use `SwashRasterizer::with_owned_fonts` to copy a newly admitted font into
+use `FontRasterizer::with_owned_fonts` to copy a newly admitted font into
 host-owned bytes (painting's decision 18); ordinary atlases retain shared sources
 to preserve their weak source-cache identity. Switching sources
 also allocates a fresh atlas, while frames within one source retain it.
@@ -1113,7 +1114,7 @@ size and content kind its slot was given. A glyph that fails the grow
 check is dropped from the cache, as after a `None`, so its next use asks
 again; its allocation is freed at the end of the frame if the frame already
 drew from it, so no other glyph is packed into a region a recorded draw
-samples. `swash_glyphs_land_and_equal_keys_share_a_slot` pins the placement
+samples. `rasterized_glyphs_land_and_equal_keys_share_a_slot` pins the placement
 path a real rasterizer takes.
 `failed_glyph_replay_retries_without_reusing_recorded_regions` models a missing
 bitmap, valid bitmaps with changed size or content, and competing failures on independent keys through the private
@@ -1249,7 +1250,7 @@ scissor over pixels the owner never saw.
 FLUI has no per-buffer damage accumulation (buffer age), so it keeps a committed
 retained image and prepares a candidate; it rounds damage outward with a 1 px anti-aliasing
 margin (`DamageRect::try_covering`) rather than aligning to tiles; and a frame with
-nothing damaged does not present (`PresentDisposition::NoDamage`).
+nothing damaged does not present (`PresentOutcome::NoDamage`).
 
 Before candidate isolation, `render_throughput`'s `damage_retained_target` group (1920×1080,
 translucent full-surface layers, 128 px damage, one desktop adapter): full
@@ -1472,16 +1473,16 @@ and `a_backdrop_filter_filters_the_pixel_a_clip_edge_shows_in_part` read it back
 Allocations and captured records remain owned by the existing DeviceDomain and
 frame admission/completion protocol; there is no nested submission owner.
 
-A transform backdrop (`ImageFilter::Transform`, the magnifier) resamples the
-same capture through the composite's bilinear sampler: device pixel `p` shows
-the backdrop at `M · F⁻¹ · M⁻¹ (p)`, with `M` the layer's device transform and
-`F` the filter's local map. Only an axis-aligned map with positive scales has
-that lowering; a rotated or sheared one, nearest sampling, and a transform on a
-layer's own content (`ImageFilterLayer`) are typed errors
-(`UnsupportedBackdropFilter`, `UnsupportedImageFilter`), never a frame drawn
-without the transform. The output is cropped to the part that maps inside the
-readable area. Damage follows what it reads: `flui-layer`'s differ grows the
-backdrop's reach to where the inverse sends its bounds.
+`ImageFilter::Transform` lowers on both `ImageFilterLayer` and `BackdropFilterLayer`
+through `apply_resample`, evaluating nearest, bilinear, or separable 16-tap
+Mitchell-Netravali bicubic (`ImageSampling::Cubic`) sampling over an invertible
+2D affine map: device pixel `p` shows the source at `M · F⁻¹ · M⁻¹ (p)`, with `M`
+the layer's device transform and `F` the filter's local map. A singular or
+overflowing map fails with a typed geometry error, never a frame drawn without
+the transform. On `BackdropFilterLayer` the output is cropped to the part that
+maps within `reach` of the readable area, with `ceil(reach)` transparent pad
+texels past the attachment edge. Damage follows what it reads: `flui-layer`'s
+differ grows the reach by `ImageSampling::reach` to where the inverse sends its bounds.
 `magnified_backdrop_doubles_the_stripes_it_covers` reads the stripes back on
 the Vulkan and GL paths.
 
@@ -1538,7 +1539,7 @@ Screenshots complement the numerical readbacks; they do not replace them.
 
 ### 22. The raster seam's outcome enums are closed
 
-`PresentDisposition`, `SendReceipt` and `RasterVerdict` carry no enum-level
+`PresentOutcome`, `SendReceipt` and `RasterVerdict` carry no enum-level
 `#[non_exhaustive]`, for ADR-0068 §2's reason: the raster host in `flui-app`
 turns each into a frame verdict or a stamp, and a variant added later must stop
 compiling at that match instead of falling into a default that drops owed work.
@@ -1614,13 +1615,16 @@ remain one isolated shape so all tiles blend against the same backdrop.
 
 A repeated draw with nonfinite or reversed destination edges, an overflowing
 extent, or an edge that cannot advance in `f64` is omitted as a whole. This is
-a primitive omission, not a sticky frame error. Tiles accumulate in an empty
-sibling of the live recording segment until traversal completes. A later
-stalled edge therefore discards its finite prefix while retaining earlier and
-following draws. Dropping that sibling releases its charged arena capacity and
-live elements; the texture cache may still retain the loaded image, as caches
-are outside recording admission. Successful ordinary repeats publish a segment
-in painter order; advanced repeats publish one `AdvancedShape`.
+a primitive omission, not a sticky frame error. Non-advanced repeats append
+inline into the active `DrawSegment` behind a `CachedImageCheckpoint` (recording
+the clip lazily on the first valid tile) so shared-atlas tiles and icons coalesce
+into one render pass without splitting segments; a later stalled edge restores
+`cached_images`, `runs`, and `clip_table` while shrinking oversized transient
+buffers above 512 KiB. Advanced-blend repeats accumulate in an empty sibling
+segment and publish one `AdvancedShape` so all tiles blend against the same
+backdrop; dropping that sibling on refusal releases its charged arena capacity
+and live elements. The texture cache may still retain the loaded image, as caches
+are outside recording admission.
 
 A recording quota failure is different: it remains the existing sticky frame
 error, and traversal stops immediately after refusal. The shared recording

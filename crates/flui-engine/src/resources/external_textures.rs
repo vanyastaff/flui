@@ -19,7 +19,7 @@
 
 use crate::{
     device::domain::DeviceDomain,
-    error::{EngineResult, ExternalTextureError},
+    error::{ExternalTextureError, Result},
 };
 use flui_painting::paint::TextureId;
 use rustc_hash::FxHashMap;
@@ -37,7 +37,7 @@ pub enum ExternalSampling {
 }
 
 /// How the encoded source components represent coverage.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(
     feature = "testing",
     expect(
@@ -62,7 +62,7 @@ pub enum ExternalAlpha {
 }
 
 /// Color representation admitted by the current texture pipeline.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ExternalColorEncoding {
     /// Nonlinear sRGB components in an unorm view, blended in encoded space.
@@ -72,7 +72,7 @@ pub enum ExternalColorEncoding {
 
 /// Explicit interpretation of an imported allocation. Dimensions and format
 /// come from the texture rather than caller-supplied duplicate metadata.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ExternalTextureDescriptor {
     /// Default sampling for draws that select resource sampling.
     pub sampling: ExternalSampling,
@@ -133,7 +133,7 @@ impl ExternalAllocationLease {
         Arc::as_ptr(&self.0) as usize
     }
 
-    pub(crate) fn same_allocation(&self, other: &Self) -> bool {
+    pub(crate) fn is_same_allocation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
 }
@@ -162,7 +162,7 @@ impl ExternalTextureEntry {
 }
 
 /// Imported allocations owned by one painter/device domain.
-/// Reach this registry through WgpuPainter's registry accessors.
+/// Reach this registry through FramePainter's registry accessors.
 #[derive(Debug)]
 pub struct ExternalTextureRegistry {
     textures: FxHashMap<u64, ExternalTextureEntry>,
@@ -190,14 +190,14 @@ impl ExternalTextureRegistry {
 
     /// Upload each frame of `updates` as its texture's current allocation
     /// and release the retired textures (see
-    /// [`WgpuPainter::apply_texture_updates`](crate::painter::WgpuPainter::apply_texture_updates)).
+    /// [`FramePainter::apply_texture_updates`](crate::painter::FramePainter::apply_texture_updates)).
     ///
     /// # Errors
     /// The first frame refused; every other frame and every retirement is
-    /// still applied. [`EngineError::DeviceLost`](crate::error::EngineError::DeviceLost)
+    /// still applied. [`Error::DeviceLost`](crate::error::Error::DeviceLost)
     /// for every frame once the registry's device is gone.
     #[cfg(test)]
-    pub(crate) fn apply(&mut self, updates: flui_layer::TextureUpdates) -> EngineResult<()> {
+    pub(crate) fn apply(&mut self, updates: flui_layer::TextureUpdates) -> Result<()> {
         let flui_layer::TextureUpdates {
             frames, retired, ..
         } = updates;
@@ -208,7 +208,7 @@ impl ExternalTextureRegistry {
             return Ok(());
         }
         let Some(domain) = self.domain.upgrade() else {
-            return Err(crate::error::EngineError::DeviceLost);
+            return Err(crate::error::Error::DeviceLost);
         };
         let mut first_error = None;
         for (id, frame) in frames {
@@ -226,7 +226,7 @@ impl ExternalTextureRegistry {
         domain: &DeviceDomain,
         id: TextureId,
         frame: &flui_painting::paint::Image,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let size = wgpu::Extent3d {
             width: frame.width(),
             height: frame.height(),
@@ -301,9 +301,9 @@ impl ExternalTextureRegistry {
         id: TextureId,
         texture: wgpu::Texture,
         descriptor: ExternalTextureDescriptor,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         if self.textures.contains_key(&id.get()) {
-            return Err(ExternalTextureError::DuplicateTexture { id: id.get() }.into());
+            return Err(ExternalTextureError::Duplicate { id: id.get() }.into());
         }
         self.validate(&texture, descriptor.color)?;
         let entry = self.allocate(texture, descriptor)?;
@@ -319,11 +319,11 @@ impl ExternalTextureRegistry {
     /// # Errors
     /// Unknown ID, unsupported metadata, incompatible size/format or generation
     /// exhaustion. Every returned error preserves the previous entry.
-    pub fn update(&mut self, id: TextureId, texture: wgpu::Texture) -> EngineResult<()> {
+    pub fn update(&mut self, id: TextureId, texture: wgpu::Texture) -> Result<()> {
         let previous = self
             .textures
             .get(&id.get())
-            .ok_or(ExternalTextureError::UnknownTexture { id: id.get() })?;
+            .ok_or_else(|| ExternalTextureError::Unknown { id: id.get() })?;
         self.validate(&texture, previous.descriptor().color)?;
         let size = (texture.width(), texture.height());
         let format = texture.format();
@@ -342,20 +342,20 @@ impl ExternalTextureRegistry {
         Ok(())
     }
 
-    fn validate(&self, texture: &wgpu::Texture, color: ExternalColorEncoding) -> EngineResult<()> {
+    fn validate(&self, texture: &wgpu::Texture, color: ExternalColorEncoding) -> Result<()> {
         let actual = texture.dimension();
         if actual != wgpu::TextureDimension::D2 {
-            return Err(ExternalTextureError::InvalidTextureDimension { actual }.into());
+            return Err(ExternalTextureError::InvalidDimension { actual }.into());
         }
         let size = texture.size();
         if size.depth_or_array_layers != 1 {
-            return Err(ExternalTextureError::InvalidTextureLayers {
+            return Err(ExternalTextureError::InvalidLayers {
                 actual: size.depth_or_array_layers,
             }
             .into());
         }
         if texture.sample_count() != 1 {
-            return Err(ExternalTextureError::InvalidTextureSamples {
+            return Err(ExternalTextureError::InvalidSamples {
                 actual: texture.sample_count(),
             }
             .into());
@@ -365,7 +365,7 @@ impl ExternalTextureRegistry {
             || size.width > self.max_dimension
             || size.height > self.max_dimension
         {
-            return Err(ExternalTextureError::InvalidTextureSize {
+            return Err(ExternalTextureError::InvalidSize {
                 width: size.width,
                 height: size.height,
             }
@@ -375,7 +375,7 @@ impl ExternalTextureRegistry {
             .usage()
             .contains(wgpu::TextureUsages::TEXTURE_BINDING)
         {
-            return Err(ExternalTextureError::MissingTextureBindingUsage.into());
+            return Err(ExternalTextureError::MissingBindingUsage.into());
         }
         let format = texture.format();
         let supported = match color {
@@ -385,7 +385,7 @@ impl ExternalTextureRegistry {
             ),
         };
         if !supported {
-            return Err(ExternalTextureError::UnsupportedTextureFormat { format }.into());
+            return Err(ExternalTextureError::UnsupportedFormat { format }.into());
         }
         Ok(())
     }
@@ -396,7 +396,7 @@ impl ExternalTextureRegistry {
         &mut self,
         texture: wgpu::Texture,
         descriptor: ExternalTextureDescriptor,
-    ) -> EngineResult<ExternalTextureEntry> {
+    ) -> Result<ExternalTextureEntry> {
         let generation = self
             .generation
             .checked_add(1)
@@ -466,10 +466,10 @@ impl ExternalTextureRegistry {
 
 /// Refuse a frame no texture of a device whose largest 2D texture side is
 /// `max_dimension` can hold.
-fn check_frame_size(max_dimension: u32, frame: &flui_painting::paint::Image) -> EngineResult<()> {
+fn check_frame_size(max_dimension: u32, frame: &flui_painting::paint::Image) -> Result<()> {
     let (width, height) = (frame.width(), frame.height());
     if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
-        return Err(ExternalTextureError::InvalidTextureSize { width, height }.into());
+        return Err(ExternalTextureError::InvalidSize { width, height }.into());
     }
     Ok(())
 }
@@ -518,7 +518,7 @@ impl KeptTextures {
         &mut self,
         domain: &Arc<DeviceDomain>,
         updates: flui_layer::TextureUpdates,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let flui_layer::TextureUpdates {
             frames, retired, ..
         } = updates;
@@ -546,7 +546,7 @@ impl KeptTextures {
 
     /// Whether [`Self::prepare`] would write to `domain`'s queue: there are
     /// allocations to make on this device or waiting images to upload.
-    pub(crate) fn would_write(&self, domain: &Arc<DeviceDomain>) -> bool {
+    pub(crate) fn has_pending_writes(&self, domain: &Arc<DeviceDomain>) -> bool {
         let on_device = self
             .registry
             .as_ref()
@@ -563,7 +563,7 @@ impl KeptTextures {
     /// refuses (one past a new device's texture limit) leaves its texture's
     /// previous image, reported as a warning.
     pub(crate) fn prepare(&mut self, domain: &Arc<DeviceDomain>) -> bool {
-        if !self.would_write(domain) {
+        if !self.has_pending_writes(domain) {
             return false;
         }
         let fresh = !self
@@ -645,7 +645,7 @@ impl KeptTextures {
 
     /// How many textures have an image waiting for the device.
     #[cfg(test)]
-    pub(crate) fn waiting(&self) -> usize {
+    pub(crate) fn pending_count(&self) -> usize {
         self.waiting.len()
     }
 }
@@ -661,7 +661,7 @@ mod tests {
     /// new one, without putting it back on a refusal, and the texture is gone.
     #[test]
     fn a_refused_resize_keeps_the_previous_image() {
-        let Some((device, queue)) = crate::test_support::try_test_device_and_queue(
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
             "a_refused_resize_keeps_the_previous_image",
         ) else {
             return;
@@ -695,7 +695,7 @@ mod tests {
     /// device draws an image this one never showed.
     #[test]
     fn a_waiting_frame_refused_at_upload_leaves_the_drawn_image() {
-        let Some((device, queue)) = crate::test_support::try_test_device_and_queue(
+        let Some((device, queue)) = crate::tests::support::try_test_device_and_queue(
             "a_waiting_frame_refused_at_upload_leaves_the_drawn_image",
         ) else {
             return;
@@ -722,7 +722,11 @@ mod tests {
 
         kept.apply(&domain, updates(4)).expect("the frame fits");
         assert!(kept.prepare(&domain));
-        assert_eq!(kept.waiting(), 0, "a refused frame does not wait again");
+        assert_eq!(
+            kept.pending_count(),
+            0,
+            "a refused frame does not wait again"
+        );
         assert_eq!(
             kept.registry
                 .as_ref()

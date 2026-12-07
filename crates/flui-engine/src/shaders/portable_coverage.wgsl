@@ -1,4 +1,5 @@
 struct Mode { value: vec4<u32>, };
+override clamp_plus: bool = true;
 @group(0) @binding(0) var paint: texture_2d<f32>;
 @group(0) @binding(1) var coverage: texture_2d<f32>;
 @group(0) @binding(2) var destination: texture_2d<f32>;
@@ -28,7 +29,12 @@ struct Mode { value: vec4<u32>, };
         case 9u: { return p*d.a+d*(1.0-p.a); }
         case 10u: { return p*(1.0-d.a)+d*(1.0-c+p.a); }
         case 11u: { return p*(1.0-d.a)+d*(1.0-p.a); }
-        case 12u: { return min(p+d*c, vec4<f32>(c))+d*(1.0-c); }
+        case 12u: {
+            if clamp_plus {
+                return min(p+d*c, vec4<f32>(c))+d*(1.0-c);
+            }
+            return vec4<f32>(p.rgb+d.rgb, min(p.a+d.a*c, c)+d.a*(1.0-c));
+        }
         case 13u: { return p*d+d*(1.0-c); }
         default: { return d; }
     }

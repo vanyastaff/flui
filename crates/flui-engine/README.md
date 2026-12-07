@@ -13,7 +13,7 @@ RasterExecutor (flui-engine)          renders every slot of one GpuContext
     |                                 (instance, adapter, device, queue); a
     |                                 window's slot holds its surface
     v
-Scene walk -> LayerDispatcher -> WgpuPainter
+Scene walk -> LayerDispatcher -> FramePainter
     |                                 record: batched Command IR (record/command_ir.rs)
     v
 GpuReplay                             replay: Command IR -> wgpu draw calls

@@ -12,7 +12,13 @@ use kurbo::{Affine, ParamCurve, ParamCurveArclen, PathEl, Shape};
 
 use crate::display_list::fingerprint::Fingerprint;
 use crate::paint::PathFillType;
-use flui_foundation::geometry::{Offset, Point, RRect, Rect};
+use flui_foundation::geometry::{Offset, Point, RRect, RSuperellipse, Rect};
+
+mod measure;
+mod ops;
+
+pub use measure::{ContourMeasure, PathMeasure};
+pub use ops::PathOp;
 
 /// How close the curves built for an oval or an arc stay to the true ellipse, in logical
 /// pixels. Tight enough that at an 8x device scale the error is still a hundredth of a
@@ -45,8 +51,8 @@ pub enum PathCommand {
 
 /// The shape a path was constructed as, while nothing else has been added to it.
 ///
-/// The analytic rounded-rectangle shadow reads it through [`Path::rrect_hint`]; any edit
-/// after construction clears it.
+/// Analytic fill and shadow routes read it through [`Path::rect_hint`], [`Path::oval_hint`],
+/// [`Path::rrect_hint`], and [`Path::rsuperellipse_hint`]; any edit after construction clears it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 enum ShapeHint {
@@ -54,6 +60,7 @@ enum ShapeHint {
     Rect(Rect<f64>),
     Oval(Rect<f64>),
     RRect(RRect),
+    RSuperellipse(RSuperellipse),
 }
 
 impl ShapeHint {
@@ -63,15 +70,17 @@ impl ShapeHint {
             Self::Rect(rect) => Self::Rect(rect.translate_offset(offset)),
             Self::Oval(rect) => Self::Oval(rect.translate_offset(offset)),
             Self::RRect(rrect) => Self::RRect(rrect.translate_offset(offset)),
+            Self::RSuperellipse(rse) => Self::RSuperellipse(rse.translate_offset(offset)),
         }
     }
 
     /// Whether a path of this shape may leave its curves unbuilt: no shape, or a rounded
-    /// rectangle the GPU fills and shadows from [`Path::rrect_hint`] without reading curves.
+    /// rectangle / rounded superellipse the GPU fills and shadows from its hint without
+    /// reading curves.
     ///
-    /// That rectangle runs left to right and top to bottom, and each corner is circular with
+    /// That shape runs left to right and top to bottom, and each corner is circular with
     /// a radius between zero and half its shorter side: the shapes `flui-engine`'s direct
-    /// rounded-rectangle fill accepts. Any other shape is drawn from its curves, so it builds
+    /// instanced SDF fill accepts. Any other shape is drawn from its curves, so it builds
     /// them at once and its clones share them. Every coordinate is within
     /// `DEFERRED_LIMIT`, so the curves built later are finite, as the path's flag already
     /// says, and stay inside [`Self::bounds`], whose widening is still above a coordinate's
@@ -81,39 +90,53 @@ impl ShapeHint {
         /// rounding (about 1e-7 at this size) stays far below [`CURVE_TOLERANCE`].
         const DEFERRED_LIMIT: f64 = 1e9;
         let small = |value: f64| value.is_finite() && value.abs() <= DEFERRED_LIMIT;
+        let defer_box = |bounds: Rect<f64>, radii: [flui_foundation::geometry::Radius<f64>; 4]| {
+            let (width, height) = (
+                bounds.right() - bounds.left(),
+                bounds.bottom() - bounds.top(),
+            );
+            let fits = width.min(height) * 0.5;
+            [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
+                .into_iter()
+                .all(small)
+                && width >= 0.0
+                && height >= 0.0
+                && radii
+                    .into_iter()
+                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
+        };
         match self {
             Self::None => true,
             Self::Rect(_) | Self::Oval(_) => false,
-            Self::RRect(rrect) => {
-                let bounds = rrect.bounding_rect();
-                let (width, height) = (
-                    bounds.right() - bounds.left(),
-                    bounds.bottom() - bounds.top(),
-                );
-                let fits = width.min(height) * 0.5;
-                [bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]
-                    .into_iter()
-                    .all(small)
-                    && width >= 0.0
-                    && height >= 0.0
-                    && [
-                        rrect.top_left,
-                        rrect.top_right,
-                        rrect.bottom_right,
-                        rrect.bottom_left,
-                    ]
-                    .into_iter()
-                    .all(|radius| radius.x == radius.y && radius.x >= 0.0 && radius.x <= fits)
-            }
+            Self::RRect(rrect) => defer_box(
+                rrect.bounding_rect(),
+                [
+                    rrect.top_left,
+                    rrect.top_right,
+                    rrect.bottom_right,
+                    rrect.bottom_left,
+                ],
+            ),
+            Self::RSuperellipse(rse) => defer_box(
+                rse.outer_rect(),
+                [
+                    rse.tl_radius(),
+                    rse.tr_radius(),
+                    rse.br_radius(),
+                    rse.bl_radius(),
+                ],
+            ),
         }
     }
 
-    /// Bounds that hold the curves built for the shape: a rounded rectangle's box widened by
-    /// [`CURVE_TOLERANCE`], the most its corner curves stray outside the true ellipse. Only
-    /// a rounded rectangle or no shape leaves its curves unbuilt ([`Self::may_defer`]).
+    /// Bounds that hold the curves built for the shape: the box widened by
+    /// [`CURVE_TOLERANCE`], the most its corner curves stray outside the true outline.
+    /// Only a circular-corner rounded rectangle, circular-corner rounded superellipse, or
+    /// empty path leaves its curves unbuilt ([`Self::may_defer`]).
     fn bounds(self) -> Rect<f64> {
         match self {
             Self::RRect(rrect) => rrect.bounding_rect().expand(CURVE_TOLERANCE),
+            Self::RSuperellipse(rse) => rse.outer_rect().expand(CURVE_TOLERANCE),
             Self::None | Self::Rect(_) | Self::Oval(_) => Rect::ZERO,
         }
     }
@@ -127,15 +150,16 @@ impl ShapeHint {
 /// shares it, and the first mutation of a shared path copies it, so a path recorded into a
 /// display list or a clip is a pointer-sized handle, not a copy.
 ///
-/// A rounded rectangle made by its constructor that the GPU fills from its hint (circular
-/// corners that fit, see `ShapeHint::may_defer`), and an empty path, leave their curves
-/// unbuilt until something reads them ([`Self::commands`], [`Self::contains`], a stroke or
-/// an edit), and a [`Self::translate`] of such a path only records the move, even once the
-/// original has built its curves: the moved copy builds its own if read. Reading builds
-/// the curves an eager build would have laid down, moved the same way; a clone taken before
-/// that builds its own on its own read. A shape recorded, moved and drawn through
-/// its analytic route ([`Self::rrect_hint`]) never builds them at all. Any other shape,
-/// which is drawn from its curves, builds at once so its clones share them.
+/// A rounded rectangle or rounded superellipse made by its constructor that the GPU fills
+/// from its hint (circular corners that fit, see `ShapeHint::may_defer`), and an empty path,
+/// leave their curves unbuilt until something reads them ([`Self::commands`],
+/// [`Self::contains`], a stroke or an edit), and a [`Self::translate`] of such a path only
+/// records the move, even once the original has built its curves: the moved copy builds its
+/// own if read. Reading builds the curves an eager build would have laid down, moved the
+/// same way; a clone taken before that builds its own on its own read. A shape recorded,
+/// moved and drawn through its analytic route ([`Self::rrect_hint`],
+/// [`Self::rsuperellipse_hint`]) never builds them at all. Any other shape, which is drawn
+/// from its curves, builds at once so its clones share them.
 #[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(from = "PathRepr", into = "PathRepr"))]
@@ -437,6 +461,7 @@ impl Path {
             ShapeHint::Rect(rect) => path.add_rect(rect),
             ShapeHint::Oval(rect) => path.add_oval(rect),
             ShapeHint::RRect(rrect) => path.add_rrect_contour(rrect),
+            ShapeHint::RSuperellipse(rse) => path.add_rsuperellipse_contour(rse),
         }
         let mut built = path.curves.into_inner().unwrap_or_default();
         if offset != Offset::ZERO {
@@ -478,6 +503,7 @@ impl Path {
             ShapeHint::None => {}
             ShapeHint::Rect(rect) | ShapeHint::Oval(rect) => fp.rect(&rect),
             ShapeHint::RRect(rrect) => fp.rrect(&rrect),
+            ShapeHint::RSuperellipse(rse) => fp.rsuperellipse(&rse),
         }
         fp.tag(&self.fill_type);
         fp.bool(self.finite);
@@ -554,6 +580,35 @@ impl Path {
     /// joined to the edges around it.
     fn add_rrect_contour(&mut self, rrect: RRect) {
         use std::f64::consts::{FRAC_PI_2, PI};
+        let raw_corners = [
+            rrect.top_left,
+            rrect.top_right,
+            rrect.bottom_right,
+            rrect.bottom_left,
+        ];
+        if !rrect.rect.is_finite()
+            || !raw_corners
+                .into_iter()
+                .all(|rad| rad.x.is_finite() && rad.y.is_finite())
+        {
+            self.move_to(Point::new(f64::NAN, f64::NAN));
+            return;
+        }
+        let clean = |rad: flui_foundation::geometry::Radius<f64>| {
+            if rad.x > 0.0 && rad.y > 0.0 {
+                rad
+            } else {
+                flui_foundation::geometry::Radius::ZERO
+            }
+        };
+        let rrect = RRect::from_rect_and_corners(
+            rrect.rect,
+            clean(raw_corners[0]),
+            clean(raw_corners[1]),
+            clean(raw_corners[2]),
+            clean(raw_corners[3]),
+        )
+        .normalized();
         let rect = rrect.bounding_rect();
         let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
         let (tl, tr, br, bl) = (
@@ -584,17 +639,164 @@ impl Path {
         self.close();
     }
 
+    /// Creates a path outlining a rounded superellipse (`n = 4` squircle), each corner a
+    /// fourth-order superellipse quadrant joined smoothly to the straight edges.
+    ///
+    /// A rounded superellipse with zero corner radii is a plain rectangle.
+    #[must_use]
+    pub fn from_rsuperellipse(rsuperellipse: RSuperellipse) -> Self {
+        if rsuperellipse.is_rect() {
+            return Self::rectangle(rsuperellipse.outer_rect());
+        }
+        Self::of_shape(ShapeHint::RSuperellipse(rsuperellipse))
+    }
+
+    /// Adds the outline of `rsuperellipse` as one clockwise contour, splitting each `n = 4`
+    /// corner quadrant at `X = Y = 2^(-1/4)` into two smooth Hermite cubic halves so neither
+    /// endpoint suffers a tangent singularity and every control point stays inside `outer_rect()`.
+    fn add_rsuperellipse_contour(&mut self, rsuperellipse: RSuperellipse) {
+        let raw_corners = [
+            rsuperellipse.tl_radius(),
+            rsuperellipse.tr_radius(),
+            rsuperellipse.br_radius(),
+            rsuperellipse.bl_radius(),
+        ];
+        if !rsuperellipse.outer_rect().is_finite()
+            || !raw_corners
+                .into_iter()
+                .all(|rad| rad.x.is_finite() && rad.y.is_finite())
+        {
+            self.move_to(Point::new(f64::NAN, f64::NAN));
+            return;
+        }
+        let clean_corner = |r: flui_foundation::geometry::Radius<f64>| {
+            if r.x > 0.0 && r.y > 0.0 {
+                r
+            } else {
+                flui_foundation::geometry::Radius::ZERO
+            }
+        };
+        let shape = RSuperellipse::from_rect_and_corners(
+            rsuperellipse.outer_rect(),
+            clean_corner(raw_corners[0]),
+            clean_corner(raw_corners[1]),
+            clean_corner(raw_corners[2]),
+            clean_corner(raw_corners[3]),
+        )
+        .normalized();
+        let rect = shape.outer_rect();
+        let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let (tl, tr, br, bl) = (
+            shape.tl_radius(),
+            shape.tr_radius(),
+            shape.br_radius(),
+            shape.bl_radius(),
+        );
+
+        let mid = 0.5_f64.powf(0.25);
+        // Evaluates `(X, Y, dX/ds, dY/ds)` on Half 1 (`X = param` in `[0, mid]`).
+        let half1 = |param: f64| -> (f64, f64, f64, f64) {
+            let p4 = (param * param) * (param * param);
+            let one_minus = (1.0 - p4).max(1e-30);
+            let val_y = one_minus.powf(0.25);
+            let dy = -(param * param * param) * one_minus.powf(-0.75);
+            (param, val_y, 1.0, dy)
+        };
+        // Evaluates `(X, Y, dX/ds, dY/ds)` on Half 2 (`Y = mid - param`, `param` in `[0, mid]`).
+        let half2 = |param: f64| -> (f64, f64, f64, f64) {
+            let val_y = (mid - param).max(0.0);
+            let y4 = (val_y * val_y) * (val_y * val_y);
+            let one_minus = (1.0 - y4).max(1e-30);
+            let val_x = one_minus.powf(0.25);
+            let dx = (val_y * val_y * val_y) * one_minus.powf(-0.75);
+            (val_x, val_y, dx, -1.0)
+        };
+
+        let emit_quadrant = |path: &mut Self, map: &dyn Fn(f64, f64) -> Point<f64>| {
+            const SUB_SEGMENTS: u32 = 4;
+            let step = mid / f64::from(SUB_SEGMENTS);
+            let halves: [&dyn Fn(f64) -> (f64, f64, f64, f64); 2] = [&half1, &half2];
+            for half in halves {
+                for seg in 0..SUB_SEGMENTS {
+                    let s0 = f64::from(seg) * step;
+                    let s1 = s0 + step;
+                    let (x0, y0, dx0, dy0) = half(s0);
+                    let (x1, y1, dx1, dy1) = half(s1);
+                    let c0x = (x0 + dx0 * (step / 3.0)).clamp(0.0, 1.0);
+                    let c0y = (y0 + dy0 * (step / 3.0)).clamp(0.0, 1.0);
+                    let c1x = (x1 - dx1 * (step / 3.0)).clamp(0.0, 1.0);
+                    let c1y = (y1 - dy1 * (step / 3.0)).clamp(0.0, 1.0);
+                    path.cubic_to(map(c0x, c0y), map(c1x, c1y), map(x1, y1));
+                }
+            }
+        };
+
+        self.move_to(Point::new(left + tl.x, top));
+        self.line_to(Point::new(right - tr.x, top));
+        if tr.x > 0.0 && tr.y > 0.0 {
+            let (cx, cy) = (right - tr.x, top + tr.y);
+            emit_quadrant(self, &|ux, uy| Point::new(cx + tr.x * ux, cy - tr.y * uy));
+        }
+        self.line_to(Point::new(right, bottom - br.y));
+        if br.x > 0.0 && br.y > 0.0 {
+            let (cx, cy) = (right - br.x, bottom - br.y);
+            emit_quadrant(self, &|ux, uy| Point::new(cx + br.x * uy, cy + br.y * ux));
+        }
+        self.line_to(Point::new(left + bl.x, bottom));
+        if bl.x > 0.0 && bl.y > 0.0 {
+            let (cx, cy) = (left + bl.x, bottom - bl.y);
+            emit_quadrant(self, &|ux, uy| Point::new(cx - bl.x * ux, cy + bl.y * uy));
+        }
+        self.line_to(Point::new(left, top + tl.y));
+        if tl.x > 0.0 && tl.y > 0.0 {
+            let (cx, cy) = (left + tl.x, top + tl.y);
+            emit_quadrant(self, &|ux, uy| Point::new(cx - tl.x * uy, cy - tl.y * ux));
+        }
+        self.close();
+    }
+
+    /// The plain rectangle this path was built from by [`Self::rectangle`], while nothing
+    /// else has been added to it.
+    #[must_use]
+    pub fn rect_hint(&self) -> Option<Rect<f64>> {
+        match self.shape() {
+            ShapeHint::Rect(rect) => Some(rect),
+            _ => None,
+        }
+    }
+
+    /// The bounding rectangle of the oval this path was built from by [`Self::oval`] or
+    /// [`Self::circle`], while nothing else has been added to it.
+    #[must_use]
+    pub fn oval_hint(&self) -> Option<Rect<f64>> {
+        match self.shape() {
+            ShapeHint::Oval(rect) => Some(rect),
+            _ => None,
+        }
+    }
+
     /// The rounded rectangle this path was built from by [`Self::from_rrect`], while nothing
     /// else has been added to it.
     ///
-    /// The GPU shadow uses it to route rounded-rectangle shadows (Material `Card`,
-    /// `FloatingActionButton`, `Dialog`, `Chip`, …) through the analytical single-pass
-    /// Gaussian instead of the path-fill approximation. A plain rectangle, an oval or any
-    /// hand-built path returns `None`.
+    /// A zero-radius rounded rectangle is built as [`Self::rectangle`], so it returns `None`
+    /// here and `Some` from [`Self::rect_hint`].
     #[must_use]
     pub fn rrect_hint(&self) -> Option<RRect> {
         match self.shape() {
             ShapeHint::RRect(rrect) => Some(rrect),
+            _ => None,
+        }
+    }
+
+    /// The rounded superellipse this path was built from by [`Self::from_rsuperellipse`],
+    /// while nothing else has been added to it.
+    ///
+    /// A zero-radius rounded superellipse is built as [`Self::rectangle`], so it returns
+    /// `None` here and `Some` from [`Self::rect_hint`].
+    #[must_use]
+    pub fn rsuperellipse_hint(&self) -> Option<RSuperellipse> {
+        match self.shape() {
+            ShapeHint::RSuperellipse(rse) => Some(rse),
             _ => None,
         }
     }
@@ -620,8 +822,18 @@ impl Path {
     /// is contained as the curve it draws.
     #[must_use]
     pub fn contains(&self, point: Point<f64>) -> bool {
+        self.hit_test(point, self.fill_type)
+    }
+
+    /// Geometric hit-test of `point` under an explicit `fill_type` (`NonZero` or `EvenOdd`),
+    /// without mutating or cloning this path.
+    #[must_use]
+    pub fn hit_test(&self, point: Point<f64>, fill_type: PathFillType) -> bool {
+        if !point.x.is_finite() || !point.y.is_finite() || !self.finite {
+            return false;
+        }
         let winding = self.winding(to_kurbo(point));
-        match self.fill_type {
+        match fill_type {
             PathFillType::NonZero => winding != 0,
             PathFillType::EvenOdd => winding % 2 != 0,
         }
@@ -630,7 +842,8 @@ impl Path {
     /// The winding number of `point` with every open contour closed.
     fn winding(&self, point: kurbo::Point) -> i32 {
         let elements = self.geometry().elements();
-        let mut closed = Vec::with_capacity(elements.len() + 1);
+        let mut closed: smallvec::SmallVec<[PathEl; 32]> =
+            smallvec::SmallVec::with_capacity(elements.len() + 1);
         let mut open = false;
         for &element in elements {
             match element {
@@ -739,6 +952,17 @@ impl Path {
         self.edit(|path| path.curve_to(to_kurbo(control1), to_kurbo(control2), to_kurbo(end)));
     }
 
+    /// Adds a rational quadratic Bézier (conic) curve from the pen to `end` with `control`
+    /// and rational weight `weight` (`weight == 1.0` is an ordinary quadratic; `weight == cos(θ/2)`
+    /// traces an exact circular/elliptical arc of sweep `θ`).
+    pub fn conic_to(&mut self, control: Point<f64>, end: Point<f64>, weight: f64) {
+        self.begin_at_pen();
+        let p0 = self.pen();
+        let p1 = to_kurbo(control);
+        let p2 = to_kurbo(end);
+        self.edit(|path| append_conic(path, p0, p1, p2, weight, 0));
+    }
+
     /// Closes the current contour with a line back to its start. Does nothing when no contour
     /// is open.
     pub fn close(&mut self) {
@@ -829,6 +1053,13 @@ impl Path {
         }
     }
 
+    /// Process-local identity of the shared curve buffer once built, for O(1)
+    /// cache keying while a clone of the path keeps that buffer alive.
+    #[must_use]
+    pub fn commands_ptr(&self) -> Option<usize> {
+        self.curves.get().map(|arc| Arc::as_ptr(arc) as usize)
+    }
+
     /// Whether `self` and `other` are known to be equal without building or
     /// walking either one's curves: they share their curves, or neither has
     /// built them and both name the same constructor shape. `false` says
@@ -908,13 +1139,30 @@ impl Path {
 
     /// A path with this geometry and fill type and no shape hint.
     fn derived(&self, geometry: kurbo::BezPath) -> Self {
+        Self::from_bezpath_internal(geometry, self.fill_type)
+    }
+
+    pub(super) fn from_bezpath_internal(geometry: kurbo::BezPath, fill_type: PathFillType) -> Self {
         Self {
             finite: elements_are_finite(geometry.elements()),
             curves: OnceLock::from(Arc::new(geometry)),
             hint: ShapeHint::None,
             offset: Offset::ZERO,
-            fill_type: self.fill_type,
+            fill_type,
         }
+    }
+
+    /// Build a [`PathMeasure`] table for arc-length queries (`position_and_tangent_at`, `extract`).
+    #[must_use]
+    pub fn measure(&self) -> PathMeasure {
+        PathMeasure::new(self)
+    }
+
+    /// Combine `self` and `other` with boolean set operation `op`, returning `None` if either
+    /// path contains non-finite coordinates.
+    #[must_use]
+    pub fn op(&self, other: &Self, op: PathOp) -> Option<Self> {
+        ops::compute_path_op(self, other, op)
     }
 
     /// The path's segments in order.
@@ -1017,7 +1265,7 @@ impl Path {
             vec![(start * total, total), (0.0, end * total)]
         };
 
-        let segments: Vec<_> = self
+        let segments: Vec<(Segment, LocalSegment, f64)> = self
             .segments()
             .into_iter()
             .map(|segment| {
@@ -1308,6 +1556,63 @@ impl Path {
     }
 }
 
+/// Subdivide rational quadratic `(p0, p1, p2, weight)` into ordinary quadratics within `CURVE_TOLERANCE`.
+fn append_conic(
+    path: &mut kurbo::BezPath,
+    p0: kurbo::Point,
+    p1: kurbo::Point,
+    p2: kurbo::Point,
+    weight: f64,
+    depth: u8,
+) {
+    if !weight.is_finite()
+        || !p0.x.is_finite()
+        || !p0.y.is_finite()
+        || !p1.x.is_finite()
+        || !p1.y.is_finite()
+        || !p2.x.is_finite()
+        || !p2.y.is_finite()
+    {
+        path.line_to((f64::NAN, f64::NAN));
+        return;
+    }
+    if weight <= 0.0 {
+        path.line_to(p2);
+        return;
+    }
+    if (weight - 1.0).abs() <= 1e-9 {
+        path.quad_to(p1, p2);
+        return;
+    }
+
+    let inv_denom = 1.0 / (1.0 + weight);
+    let mid = kurbo::Point::new(
+        (p0.x + 2.0 * weight * p1.x + p2.x) * 0.5 * inv_denom,
+        (p0.y + 2.0 * weight * p1.y + p2.y) * 0.5 * inv_denom,
+    );
+    let chord_mid = kurbo::Point::new(f64::midpoint(p0.x, p2.x), f64::midpoint(p0.y, p2.y));
+    let dx = p0.x - 2.0 * p1.x + p2.x;
+    let dy = p0.y - 2.0 * p1.y + p2.y;
+    let err = ((weight - 1.0).abs() * 0.125 * inv_denom) * dx.hypot(dy);
+    if err <= CURVE_TOLERANCE || depth >= 8 {
+        let q_ctrl = kurbo::Point::new(2.0 * mid.x - chord_mid.x, 2.0 * mid.y - chord_mid.y);
+        path.quad_to(q_ctrl, p2);
+        return;
+    }
+
+    let sub_weight = f64::midpoint(1.0, weight).sqrt();
+    let left_ctrl = kurbo::Point::new(
+        (p0.x + weight * p1.x) * inv_denom,
+        (p0.y + weight * p1.y) * inv_denom,
+    );
+    let right_ctrl = kurbo::Point::new(
+        (weight * p1.x + p2.x) * inv_denom,
+        (weight * p1.y + p2.y) * inv_denom,
+    );
+    append_conic(path, p0, left_ctrl, mid, sub_weight, depth + 1);
+    append_conic(path, mid, right_ctrl, p2, sub_weight, depth + 1);
+}
+
 /// Whether every point of `elements` is finite.
 fn elements_are_finite(elements: &[PathEl]) -> bool {
     elements.iter().all(|element| {
@@ -1345,7 +1650,7 @@ struct PathRepr {
 impl From<Path> for PathRepr {
     fn from(path: Path) -> Self {
         Self {
-            commands: path.commands().collect(),
+            commands: path.commands().collect::<Vec<PathCommand>>(),
             fill_type: path.fill_type,
             hint: path.hint,
             offset: path.offset,
@@ -1379,6 +1684,7 @@ impl From<PathRepr> for Path {
             ShapeHint::Rect(rect) => Some(Self::rectangle(rect)),
             ShapeHint::Oval(rect) => Some(Self::oval(rect)),
             ShapeHint::RRect(rrect) => Some(Self::from_rrect(rrect)),
+            ShapeHint::RSuperellipse(rse) => Some(Self::from_rsuperellipse(rse)),
         };
         let hinted = hinted.map(|hinted| hinted.translate(repr.offset));
         if let Some(hinted) = hinted
@@ -1469,5 +1775,135 @@ mod tests {
         let built = Path::from_rrect(rrect).translate(Offset::new(0.0, 20.0));
         let _ = built.commands().len();
         assert_eq!(built, this_frame);
+    }
+
+    #[test]
+    fn conic_quadrant_circle_and_path_measure_and_boolean_ops_are_exact() {
+        // 1. Unit circle of radius 100 built from 4 rational quadratic conics (`w = sqrt(2)/2`).
+        let r = 100.0;
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let mut conic_circle = Path::new();
+        conic_circle.move_to(Point::new(r, 0.0));
+        conic_circle.conic_to(Point::new(r, r), Point::new(0.0, r), w);
+        conic_circle.conic_to(Point::new(-r, r), Point::new(-r, 0.0), w);
+        conic_circle.conic_to(Point::new(-r, -r), Point::new(0.0, -r), w);
+        conic_circle.conic_to(Point::new(r, -r), Point::new(r, 0.0), w);
+        conic_circle.close();
+
+        let measure = conic_circle.measure();
+        let circumference = std::f64::consts::TAU * r;
+        assert!(
+            (measure.total_length() - circumference).abs() < 0.05,
+            "conic circle circumference: got {}, expected {circumference}",
+            measure.total_length()
+        );
+        let (pos_quarter, tan_quarter) = measure
+            .position_and_tangent_at(circumference * 0.25)
+            .expect("quarter arc query");
+        assert!(
+            pos_quarter.x.abs() < 0.1 && (pos_quarter.y - r).abs() < 0.1,
+            "quarter circle position: {pos_quarter:?}"
+        );
+        assert!(
+            (tan_quarter.x + 1.0).abs() < 0.02 && tan_quarter.y.abs() < 0.02,
+            "quarter circle tangent (-1, 0): {tan_quarter:?}"
+        );
+
+        let half_arc = measure.extract(0.0, circumference * 0.5);
+        assert!(
+            (half_arc.length() - circumference * 0.5).abs() < 0.05,
+            "extracted half-circle length: {}",
+            half_arc.length()
+        );
+
+        // 2. Hit-testing NonZero vs EvenOdd on concentric same-winding squares.
+        let mut concentric = Path::new();
+        concentric.add_rect(Rect::from_xywh(0.0, 0.0, 100.0, 100.0));
+        concentric.add_rect(Rect::from_xywh(25.0, 25.0, 50.0, 50.0));
+        assert!(concentric.hit_test(Point::new(50.0, 50.0), PathFillType::NonZero));
+        assert!(!concentric.hit_test(Point::new(50.0, 50.0), PathFillType::EvenOdd));
+        assert!(concentric.hit_test(Point::new(10.0, 50.0), PathFillType::EvenOdd));
+
+        // 3. Boolean PathOps: Union, Intersect, Difference (overlapping + donut hole), Xor.
+        let rect_a = Path::rectangle(Rect::from_xywh(0.0, 0.0, 60.0, 60.0));
+        let rect_b = Path::rectangle(Rect::from_xywh(30.0, 30.0, 60.0, 60.0));
+
+        let union = rect_a.op(&rect_b, PathOp::Union).expect("union");
+        assert!(union.contains(Point::new(10.0, 10.0)));
+        assert!(union.contains(Point::new(45.0, 45.0)));
+        assert!(union.contains(Point::new(80.0, 80.0)));
+        assert!(!union.contains(Point::new(80.0, 10.0)));
+
+        let inter = rect_a.op(&rect_b, PathOp::Intersect).expect("intersect");
+        assert!(!inter.contains(Point::new(10.0, 10.0)));
+        assert!(inter.contains(Point::new(45.0, 45.0)));
+        assert!(!inter.contains(Point::new(80.0, 80.0)));
+
+        let xor = rect_a.op(&rect_b, PathOp::Xor).expect("xor");
+        assert!(xor.contains(Point::new(10.0, 10.0)));
+        assert!(!xor.contains(Point::new(45.0, 45.0)));
+        assert!(xor.contains(Point::new(80.0, 80.0)));
+
+        // Disconnected concentric Difference (donut with hole).
+        let outer = Path::rectangle(Rect::from_xywh(0.0, 0.0, 100.0, 100.0));
+        let inner = Path::oval(Rect::from_xywh(25.0, 25.0, 50.0, 50.0));
+        let donut = outer.op(&inner, PathOp::Difference).expect("donut");
+        assert!(
+            donut.contains(Point::new(10.0, 50.0)),
+            "donut ring is inside"
+        );
+        assert!(
+            !donut.contains(Point::new(50.0, 50.0)),
+            "donut center hole is outside"
+        );
+    }
+
+    #[test]
+    fn negative_and_non_finite_corners_clean_or_preserve_non_finiteness() {
+        let box_rect = Rect::from_xywh(0.0, 0.0, 100.0, 100.0);
+        // Negative corner `TL = (-30, -30)` with `TR = BR = BL = (20, 20)` must
+        // clean to sharp `TL = 0` before fitting rather than producing a negative fit factor.
+        let neg_rse = RSuperellipse::from_rect_and_corners(
+            box_rect,
+            flui_foundation::geometry::Radius::circular(-30.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+            flui_foundation::geometry::Radius::circular(20.0),
+        );
+        let neg_path = Path::from_rsuperellipse(neg_rse);
+        assert!(neg_path.is_finite());
+        for cmd in neg_path.commands() {
+            let pts: &[Point<f64>] = match &cmd {
+                PathCommand::MoveTo(p) | PathCommand::LineTo(p) => std::slice::from_ref(p),
+                PathCommand::QuadraticTo(c, p) => &[*c, *p],
+                PathCommand::CubicTo(c1, c2, p) => &[*c1, *c2, *p],
+                PathCommand::Close => &[],
+            };
+            for pt in pts {
+                assert!(
+                    pt.x >= -1e-6 && pt.x <= 100.0 + 1e-6 && pt.y >= -1e-6 && pt.y <= 100.0 + 1e-6,
+                    "negative corner radius produced out-of-bounds contour point: {pt:?}"
+                );
+            }
+        }
+
+        // Non-finite corner radius (`NaN`) must keep the generated Path non-finite.
+        let nan_rrect = RRect::from_rect_and_corners(
+            box_rect,
+            flui_foundation::geometry::Radius::new(f64::NAN, 10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+        );
+        assert!(!Path::from_rrect(nan_rrect).is_finite());
+
+        let nan_rse = RSuperellipse::from_rect_and_corners(
+            box_rect,
+            flui_foundation::geometry::Radius::new(f64::NAN, 10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+            flui_foundation::geometry::Radius::circular(10.0),
+        );
+        assert!(!Path::from_rsuperellipse(nan_rse).is_finite());
     }
 }

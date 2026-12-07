@@ -48,14 +48,22 @@ icu_properties = { workspace = true, optional = true }
 # the segmenters Parley marks its clusters with.
 icu_segmenter = { workspace = true }
 # The Parley path (`parley_text`, `TextContext`): Parley shapes and measures
-# over fontique's shared collection, swash rasterizes.
-swash = { workspace = true }
+# over fontique's shared collection; `FontRasterizer` draws outlines, COLRv0/v1,
+# bitmap strikes, and MSDF fields directly from the same skrifa 0.49.
+skrifa = { workspace = true }
+zeno = { workspace = true }
+yazi = { workspace = true }
 parley = { workspace = true }
 lru = { workspace = true }
 # Hash tables keyed by ids the process mints (fonts, glyphs, textures).
 rustc-hash = { workspace = true }
 # The canvas paint pool, inline for the few paints one recording holds.
 smallvec = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Native WGSL AST + type validation in `FragmentProgram::try_new`; wasm32 leaves
+# `wgsl-in` off so browser builds delegate WGSL compilation to WebGPU/Tint.
+naga = { workspace = true }
 
 [dev-dependencies]
 # `testing::heap::CountingAllocator`, the global allocator of the test target and the fuzz target.

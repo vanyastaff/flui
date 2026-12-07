@@ -1,4 +1,4 @@
-//! [`BlurSigma`], the blur a text shadow is drawn with (ADR-0309 §4).
+//! [`BlurSigma`], the bounded Gaussian blur sigma a text or inset box shadow is drawn with (ADR-0309 §4).
 
 /// The standard deviation of a Gaussian blur, in logical pixels: finite,
 /// non-negative and at most [`BlurSigma::MAX`]. Zero is sharp.
@@ -12,7 +12,7 @@ impl BlurSigma {
     /// No blur.
     pub const ZERO: Self = Self(0.0);
 
-    /// The widest blur a text shadow takes, in logical pixels.
+    /// The widest blur a shadow takes, in logical pixels.
     pub const MAX: Self = Self(128.0);
 
     /// `sigma` logical pixels, or `None` unless it is finite, non-negative

@@ -41,8 +41,8 @@ one image's byte-layout invariant does not prove same-key determinism.
   accessors expose the admitted value. `data()` returns a borrowed byte slice.
   No mutable access or unchecked constructor can invalidate the relationship.
 
-The producer constructs the complete bitmap once. `SwashRasterizer` validates
-its converted Swash output through this constructor. If construction fails,
+The producer constructs the complete bitmap once. `FontRasterizer` validates
+its rasterized output through this constructor. If construction fails,
 its existing `rasterize` method returns `None`; the trait remains
 `rasterize(key) -> Option<GlyphImage>`. External producers may propagate the
 constructor error at their own boundary or map it to the same `None` outcome.

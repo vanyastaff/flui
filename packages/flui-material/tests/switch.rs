@@ -145,7 +145,9 @@ fn painted_switch(t: &mut Tester) -> SwitchFrame {
     let track = ops
         .iter()
         .find_map(|command| match &command.op {
-            DrawOp::RRect { rrect, paint } if (rrect.width() - 52.0).abs() < 1e-9 => {
+            DrawOp::RRect { rrect, paint }
+                if (command.payload(*rrect).width() - 52.0).abs() < 1e-9 =>
+            {
                 Some(paint.color)
             }
             _ => None,

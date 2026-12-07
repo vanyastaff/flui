@@ -7,9 +7,7 @@ use smallvec::SmallVec;
 
 use flui_foundation::geometry::{Matrix4, Point, Rect, Size};
 
-use super::content::{
-    BlockHolds, BoundaryContent, Bounds, ChunkBlock, Entry, EntryIndex, LinkRole,
-};
+use super::content::{BlockHolds, BoundaryContent, Bounds, Entry, EntryIndex, LinkRole};
 use super::footprint::TextureDamageScratch;
 use super::geometry::{Folded, Geometry, Links, Reach};
 use super::id::{Lineage, NodeKey, SceneNodeId, SceneVersionId};
@@ -651,12 +649,11 @@ impl<'v> SubtreeCull<'v> {
             !meets(chain.content_reach(bounds), rect)
         };
         let mut position = start;
-        let levels: SmallVec<[(usize, &[ChunkBlock]); 8]> = content.chunk_levels().collect();
         let mut stopped_meeting = false;
         'run: while position < entries.len() {
             // The widest block that starts here and holds only chunks under
             // `parent`, narrowing while one meets the rect.
-            for &(span, blocks) in levels.iter().rev() {
+            for (span, blocks) in content.chunk_levels().rev() {
                 if !position.is_multiple_of(span) {
                     continue;
                 }

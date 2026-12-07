@@ -12,8 +12,8 @@
 //! | Shader              | OUT_DIR file                  | Uniform size | Imports        |
 //! |---------------------|-------------------------------|--------------|----------------|
 //! | gamma.wgsl          | gamma_generated.rs            | 16 bytes     | color_filter   |
-//! | blur.wgsl           | blur_generated.rs             | 32 bytes     | —              |
-//! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | —              |
+//! | blur.wgsl           | blur_generated.rs             | 48 bytes     | none           |
+//! | morphology.wgsl     | morphology_generated.rs       | 48 bytes     | none           |
 //! | resample.wgsl       | resample_generated.rs         | 64 bytes     | —              |
 //! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
 //! | effects/mode.wgsl   | mode_generated.rs             | 32 bytes     | color_filter   |
@@ -122,7 +122,7 @@ struct ShaderConfig {
     overrides: BindingOverrides,
 }
 
-/// All import-free filter-pass shaders (P1 + P2a).
+/// All import-free filter-pass shaders.
 const SHADER_CONFIGS: &[ShaderConfig] = &[
     ShaderConfig {
         shader_name: "blur.wgsl",

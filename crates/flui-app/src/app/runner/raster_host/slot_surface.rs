@@ -9,7 +9,9 @@ use super::shared_host::resume_unless_unwinding;
 use super::{BeforeFrame, Placed, RasterHost, RestorePace, device_retry};
 
 use flui_engine::{
-    EngineError, RasterCommand, SendReceipt, SlotChange, SlotSize, SlotVisibility, SurfaceHold,
+    Error as EngineError,
+    executor::{RasterCommand, SendOutcome, SlotChange, SlotSize, SlotVisibility},
+    surface::SurfaceState,
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
@@ -43,7 +45,7 @@ impl RasterHost {
         slot.display = Some(color);
         match placed.sender.send(RasterCommand::Configure {
             slot: slot.slot,
-            change: SlotChange::Color(color),
+            change: SlotChange::DisplayColor(color),
         }) {
             Ok(_) => true,
             Err(error) => {
@@ -84,7 +86,7 @@ impl RasterHost {
         }
         let command = RasterCommand::Configure {
             slot: slot.slot,
-            change: SlotChange::Shown(visibility),
+            change: SlotChange::Visibility(visibility),
         };
         // A configuration is folded into the slot's inbox, never queued, so
         // no full queue refuses it; an executor that stopped, or a slot it
@@ -108,7 +110,7 @@ impl RasterHost {
         size: (u32, u32),
     ) -> Option<SurfaceGeneration> {
         let slot = placed.slots.get(&address)?;
-        let record = placed.sender.record(slot.slot)?;
+        let record = placed.sender.slot_status(slot.slot)?;
         // A size past `i32` is one no device configures: unconfigured.
         let (Ok(width), Ok(height)) = (i32::try_from(size.0), i32::try_from(size.1)) else {
             return None;
@@ -128,29 +130,29 @@ impl RasterHost {
         }
         // A surface released by the platform waits for it; one on its way is
         // not asked for again; another attempt waits out its pace.
-        if record.surface.hold == SurfaceHold::Held {
+        if record.surface.state == SurfaceState::Attached {
             placed
                 .slots
                 .get_mut(&address)
                 .expect("BUG: the slot was found above")
                 .restore = RestorePace::default();
-        } else if slot.needs_surface(record.surface.hold) {
+        } else if slot.needs_surface(record.surface.state) {
             if !Self::restore_surface(placed, address, web_time::Instant::now()) {
                 return None;
             }
-        } else if record.surface.hold != SurfaceHold::Restoring {
+        } else if record.surface.state != SurfaceState::Restoring {
             // Released, and the platform has not given it back.
             return None;
         }
         let slot = placed.slots.get(&address)?;
-        if record.surface.size.newest() != Some(size) {
+        if record.surface.size.latest() != Some(size) {
             match placed.sender.send(RasterCommand::Configure {
                 slot: slot.slot,
                 change: SlotChange::Size(size),
             }) {
-                Ok(SendReceipt::Configured(_)) => {}
+                Ok(SendOutcome::Configured(_)) => {}
                 Ok(
-                    SendReceipt::Unconfigured | SendReceipt::Accepted | SendReceipt::Replaced(_),
+                    SendOutcome::Unconfigured | SendOutcome::Accepted | SendOutcome::Replaced(_),
                 ) => {
                     return None;
                 }
@@ -160,7 +162,7 @@ impl RasterHost {
                 }
             }
         }
-        let generation = placed.sender.record(slot.slot)?.required_generation;
+        let generation = placed.sender.slot_status(slot.slot)?.required_generation;
         (generation != SurfaceGeneration::ZERO).then_some(generation)
     }
 
@@ -173,7 +175,7 @@ impl RasterHost {
         // A dead executor restores nothing, whoever asks (the restore pace, a
         // surface the platform gives back, a lent frame): a surface made for
         // it would only be refused and dropped again.
-        if placed.sender.health() == flui_engine::ExecutorHealth::Died {
+        if placed.sender.health() == flui_engine::executor::ExecutorHealth::Died {
             return false;
         }
         let Some(slot) = placed.slots.get_mut(&address) else {
@@ -275,8 +277,8 @@ impl RasterHost {
         restoring
             && placed
                 .sender
-                .record(id)
-                .is_some_and(|record| record.surface.hold == SurfaceHold::Held)
+                .slot_status(id)
+                .is_some_and(|record| record.surface.state == SurfaceState::Attached)
     }
 
     /// Draw `scene`, lent for this call alone, into `address`'s window at
@@ -291,7 +293,7 @@ impl RasterHost {
         address: PresentationAddress,
         size: (u32, u32),
         scene: &flui_layer::Scene,
-        reset_fonts: bool,
+        font_reset: flui_engine::executor::FontReset,
     ) -> bool {
         let Some(placed) = self.placed.as_mut() else {
             return false;
@@ -316,10 +318,10 @@ impl RasterHost {
             tracing::warn!("raster host: a lent scene met a raster thread, which cannot draw it");
             return false;
         };
-        let rendered = caught.contain(|| executor.render_lent(id, scene, reset_fonts));
+        let rendered = caught.contain(|| executor.render_immediate(id, scene, font_reset));
         slot.panic.absorb(caught);
         match rendered {
-            Some(Ok(shown)) => shown == flui_engine::PresentDisposition::Presented,
+            Some(Ok(shown)) => shown == flui_engine::executor::PresentOutcome::Presented,
             Some(Err(error)) => {
                 tracing::error!(%error, "raster host: the plugin's scene failed to render");
                 false
@@ -344,7 +346,7 @@ impl RasterHost {
         let id = slot.slot;
         let owed = placed
             .sender
-            .record(id)
+            .slot_status(id)
             .is_some_and(|record| slot.surface_on_pace(&record.surface));
         if !owed || !Self::restore_surface(placed, address, now) {
             return false;
@@ -352,8 +354,8 @@ impl RasterHost {
         let _settled = Self::turn_for(placed, address);
         placed
             .sender
-            .record(id)
-            .is_some_and(|record| record.surface.hold == SurfaceHold::Held)
+            .slot_status(id)
+            .is_some_and(|record| record.surface.state == SurfaceState::Attached)
     }
 
     /// What `address`'s window does before its frame at `now`, with no
@@ -390,7 +392,7 @@ impl RasterHost {
         let Some(placed) = self.placed.as_mut() else {
             return false;
         };
-        let now = placed.sender.painter_resets();
+        let now = placed.sender.painter_epoch();
         placed
             .slots
             .get_mut(&address)
@@ -436,7 +438,7 @@ impl RasterHost {
     fn surface_retry_at_for(&self, address: PresentationAddress) -> Option<Instant> {
         let placed = self.placed.as_ref()?;
         let slot = placed.slots.get(&address)?;
-        let record = placed.sender.record(slot.slot)?;
+        let record = placed.sender.slot_status(slot.slot)?;
         slot.surface_on_pace(&record.surface)
             .then_some(slot.restore.next)
             .flatten()
@@ -481,7 +483,7 @@ impl RasterHost {
         placed
             .slots
             .get(&address)
-            .and_then(|slot| placed.sender.record(slot.slot))
+            .and_then(|slot| placed.sender.slot_status(slot.slot))
             .is_some_and(|record| {
                 record.surface.size == SlotSize::Refused(DeviceSize::new(width, height))
             })

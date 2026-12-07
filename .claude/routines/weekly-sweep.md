@@ -35,7 +35,7 @@ Read what changed in the last seven days, and at most five older items the previ
 not list:
 
 - **Libraries FLUI depends on.** For each direct dependency of the workspace `Cargo.toml` that
-  shapes the architecture (wgpu and naga, accesskit, parley, swash, kurbo, image, tracing), and
+  shapes the architecture (wgpu and naga, accesskit, parley, skrifa, zeno, kurbo, image, tracing), and
   any other part 1 met, compare the locked version with the latest release and read the
   changelog between them: a new API that replaces code FLUI carries, a deprecation FLUI uses, a
   performance change, a fixed defect FLUI works around.

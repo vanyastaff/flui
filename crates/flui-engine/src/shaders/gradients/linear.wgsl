@@ -14,21 +14,14 @@ struct VertexInput {
     @location(0) position: vec2<f32>,  // [0-1, 0-1]
 }
 
-// Instance input (per-gradient rectangle)
+// Instance input (96 bytes per gradient rectangle)
 struct InstanceInput {
     @location(2) bounds: vec4<f32>,
-    // Adjacent Rust fields share one attribute without changing their byte ABI:
-    // linear parameter coefficients; radial center/radius/padding; sweep center/angles.
     @location(3) geometry: vec4<f32>,
     @location(4) corner_radii: vec4<f32>,
-    @location(5) stops: vec2<u32>, // count, offset
-    @location(6) clip_bounds: vec4<f32>,
-    @location(7) clip_radii: vec4<f32>,
-    @location(8) clip_kind: vec4<u32>,
-    @location(9) clip_device_to_local: vec4<f32>,
-    @location(10) clip_local_origin: vec4<f32>,
-    @location(11) transform: vec4<f32>,
-    @location(12) transform_translate: vec4<f32>,
+    @location(5) stops_and_clip: vec4<u32>, // [stop_count, stop_offset, clip_id, 0]
+    @location(6) transform: vec4<f32>,
+    @location(7) transform_translate: vec4<f32>,
 }
 
 // Vertex output / Fragment input
@@ -41,11 +34,7 @@ struct VertexOutput {
     @location(5) corner_radii: vec4<f32>,
     @location(6) @interpolate(flat) stop_count: u32,
     @location(7) @interpolate(flat) stop_offset: u32,
-    @location(8) clip_bounds: vec4<f32>,
-    @location(9) clip_radii: vec4<f32>,
-    @location(10) @interpolate(flat) clip_kind: u32,
-    @location(11) clip_device_to_local: vec4<f32>,
-    @location(12) clip_local_origin: vec4<f32>,
+    @location(8) @interpolate(flat) clip_and_flags: vec2<u32>,
 }
 
 // Uniforms
@@ -80,20 +69,15 @@ fn vertexStage(
     let clip_x = ((world_pos.x - viewport.root_origin.x) / viewport.size.x) * 2.0 - 1.0;
     let clip_y = 1.0 - ((world_pos.y - viewport.root_origin.y) / viewport.size.y) * 2.0;
 
-    out.clip_position = vec4<f32>(clip_x, clip_y, 0.0, 1.0);
+    out.clip_position = vec4<f32>(clip_x, clip_y, instance.transform_translate.z, 1.0);
     out.world_pos = world_pos;
     out.local_pos = local_pos;
     out.linear_parameter = instance.geometry;
     out.rect_size = instance.bounds.zw;
     out.corner_radii = instance.corner_radii;
-    out.stop_count = instance.stops.x;
-    out.stop_offset = instance.stops.y;
-    out.clip_bounds = instance.clip_bounds;
-    out.clip_radii = instance.clip_radii;
-    // Bit 2 carries the clip layer's Clip mode; `clipAlpha` unpacks it.
-    out.clip_kind = instance.clip_kind.x | (instance.clip_kind.z << 2u);
-    out.clip_device_to_local = instance.clip_device_to_local;
-    out.clip_local_origin = instance.clip_local_origin;
+    out.stop_count = instance.stops_and_clip.x;
+    out.stop_offset = instance.stops_and_clip.y;
+    out.clip_and_flags = instance.stops_and_clip.zw;
 
     return out;
 }
@@ -107,43 +91,44 @@ fn vertexStage(
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(in: VertexOutput) -> ShadedFragment {
-    // Check if we're inside rounded corners (for clipping)
-    let centered_pos = (in.local_pos / in.rect_size - 0.5) * in.rect_size;
+    // Evaluate derivatives in uniform control flow before per-fragment tile/stop branches.
+    let centered_pos = in.local_pos - in.rect_size * 0.5;
     let dist = sdRoundedBox(centered_pos, in.rect_size * 0.5, in.corner_radii);
-
-    // Local distance is not device distance under affine scaling. Evaluate
-    // derivatives unconditionally; coverage, rather than a local-unit cutoff,
-    // determines the edge contribution.
-
-    // CPU-derived affine coefficients avoid distant-endpoint subtraction.
-    let t = dot(in.local_pos, in.linear_parameter.xy) + in.linear_parameter.z;
-
-    // Interpolate color from gradient stops
-    var color = interpolateGradient(t, gradientStopCount(in.stop_count), in.stop_offset);
-
-    // The gradient's own rounded-box edge and the clip's edge are both partial
-    // coverage, and both belong on the coverage channel rather than folded into
-    // the paint's alpha — see `common/coverage.wgsl`.
-    // (`sdfToAlpha` takes derivatives, so it must be reached from uniform
-    // control flow.)
     let edge_alpha = gradientEdgeCoverage(
         in.stop_count,
         sdfToAlpha(dist, centered_pos, sdRoundedBoxNormal(centered_pos, in.rect_size * 0.5, in.corner_radii)),
     );
-    // Clip coverage — see `clipAlpha` in `common/clip.wgsl`.
-    let clip_alpha = clipAlpha(
+    let clip_alpha = clipAlphaFromTable(
         in.clip_position.xy,
         in.world_pos,
-        in.clip_bounds,
-        in.clip_radii,
-        in.clip_kind,
-        in.clip_device_to_local,
-        in.clip_local_origin,
+        in.clip_and_flags.x,
+    );
+
+    // CPU-derived affine coefficients avoid distant-endpoint subtraction.
+    var t = dot(in.local_pos, in.linear_parameter.xy) + in.linear_parameter.z;
+    var valid = 1.0;
+    let tile_mode = in.clip_and_flags.y & 3u;
+    let color_space = (in.clip_and_flags.y >> 2u) & 3u;
+    if (tile_mode == 1u) {
+        t = t - floor(t);
+    } else if (tile_mode == 2u) {
+        let repeated = t - 2.0 * floor(t * 0.5);
+        t = 1.0 - abs(repeated - 1.0);
+    } else if (tile_mode == 3u && (t < 0.0 || t > 1.0)) {
+        valid = 0.0;
+    }
+
+    // Interpolate color from gradient stops
+    var color = interpolateGradientInSpace(
+        select(0.0, t, valid != 0.0),
+        gradientStopCount(in.stop_count),
+        in.stop_offset,
+        color_space,
     );
 
     var shaded: ShadedFragment;
     shaded.color = color;
-    shaded.coverage = edge_alpha * clip_alpha;
+    shaded.coverage = edge_alpha * clip_alpha * valid;
     return shaded;
 }
 

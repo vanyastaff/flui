@@ -19,14 +19,15 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Concern | Files | What lives there |
 |---|---|---|
 | Recorder | `canvas/{mod,state,transform,clipping,drawing,scoped}.rs` | `Canvas`: the `dart:ui` surface, save/restore, transforms, clips, `draw_*`, and the `with_*` helpers that pair a save with its restore |
-| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text shadow's bounded blur) |
+| Wire vocabulary | `display_list/{mod,command,command_ops,paragraph}.rs` | `DisplayList` (interned transforms, ops, payloads and cached bounds), `DrawCommand` (the transform and op the reader yields, which resolves the op's payload ids), `DrawCommandBuf` (an owned command with its payloads), `DrawOp` (the closed enum `flui-engine` matches exhaustively), `DrawCommand::bounds`, `ShapedParagraph` (the shaped text `DrawOp::Paragraph` and `DrawOp::ParagraphShadow` carry, decision 18), `BlurSigma` (a text or inset box shadow's bounded blur) |
 | Text | `text_layout/{host,fallback_chain,fallback_tables,font_resolve}.rs`, `text_painter/{mod,measure,paint,baseline}.rs` | `TextPainter`; `HostFonts` (the one host font scan a collection is fed from), the per-platform fallback lists and the order a fed collection falls back in, family resolution |
 | Per-UI runtime text context | `text_layout/context.rs` | `FontCollection` (the app's shared, add-only fontique collection), `HostFontFeed` (the host's faces, added off the owner thread), `HostFaceCache` (what the feed delivered, for a restart's fresh collection) and `TextContext` (one UI runtime's Parley font and layout contexts over it, used through `&mut`); constructed by the runtime, one context per UI runtime; every `TextPainter` measurement shapes on it |
 | Parley shaping | `parley_text/{shape,shape_cache,caret}.rs` | `TextContext::shape`: a `ParagraphSpec` (styled spans, width, line height, direction, `max_lines`, ellipsis) to a `ParagraphLayout` whose `metrics()` read the laid-out lines, whose `to_shaped()` is the paragraph paint records, and whose caret, hit-test, selection, line and word queries `TextPainter` answers from (decision 15) |
 | Text boundaries | `text_boundaries.rs` | Grapheme and word boundaries over ICU4X, the segmenters Parley clusters with: what hit-testing snaps to and word selection picks from, and what `flui-widgets`' editor steps through (ADR-0092 §6); each query segments from the start of its line |
-| Raster side | `glyphs/{mod,key,registry,swash}.rs` | `GlyphKey` (a face named by font blob), `FontRegistry` (faces and interned variation instances), `SwashRasterizer` (the engine's atlas draws through it), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
-| Paint values | `paint/{style,path,shader,effects,image,clipping,blend_mode,canvas}.rs` | `Paint`, `Path` (with its shape hint), shaders, filters, images, clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
-| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), borders, radii, decorations, gradients, shadows |
+| Raster side | `glyphs/{mod,key,registry,rasterizer,colr,bitmap,msdf}.rs` | `GlyphKey` (a face named by font blob, plus MSDF mode), `FontRegistry` (faces and interned variation instances), `FontRasterizer` (unified `skrifa` scaler for outlines, `COLRv0`/`COLRv1`, bitmap strikes, and 3-channel MSDF), `GlyphRasterizer`, `PlacedGlyph`, `GlyphImage` |
+| Paint values | `paint/{style,path,shader,effects,image,ktx2,clipping,blend_mode,canvas}.rs`, `paint/path/` | `Paint`, `Path` (with shape hint, `PathOp` boolean ops, `DashPattern`, `PathMeasure`, and `hit_test`), shaders (`GradientColorSpace::Srgb` and `Oklab`, plus Naga AST-validated WGSL `FragmentProgram`s), filters (`Blur` with `TileMode`, `Dilate`, `Erode`, `Matrix`, `ColorLut` 1D and 3D LUTs), images (`Rgba8` and `Ktx2Image` `BC1`/`BC3`/`BC7`/`ETC2`/`ASTC`/`RGBA8` containers with mipmaps), clip and blend modes: the vocabulary the recorder records. `BlendMode::coverage_class` is the one classification coverage, compositing and damage route on; it and every blend predicate derived from it, `ColorFilter::modifies_transparent_black` and `Color::blend` name every mode with no wildcard arm |
+| Scene 3D | `scene3d.rs`, `scene3d/{camera,mesh,bvh,glb,scene}.rs` | `Camera3d` (`Perspective` and `Orthographic` projections, `screen_to_ray`), `Mesh3d` (`Vertex3d`, `quad`/`cube`/`uv_sphere`, Khronos binary glTF 2.0 `.glb` loader and encoder), `MeshBvh` (binned SAH BVH and watertight `f64` Möller-Trumbore raycasting), `SurfaceContent` (`Image` and depth-bounded `SurfacePicture`, ADR-0414), `Scene3d` (`PbrMaterial`, directional and hemisphere lights), and `CardScene3d` (`Card3d` with `4x4` `Matrix4`, shared depth testing, and `WBOIT`), recorded via `Canvas::draw_scene3d` and `Canvas::draw_card_scene3d` (`DrawOp::Spatial`) |
+| Style values | `styling/*.rs`, `lerp_impls.rs` | `Color` (straight-alpha sRGB; `lerp` in premultiplied Oklab), `LinearRgba` (unclamped linear RGBA / Display P3), borders, radii, decorations, gradients, shadows |
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
@@ -82,35 +83,39 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
 `src/canvas/mod.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
-`Shadow`) holds that `Arc` plus an inline shape hint (at most an `RRect`), a pending
+`Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
+`RSuperellipse`), a pending
 offset, a fill type and a finiteness flag, and recording a caller's path
-copies no geometry. A rounded rectangle made by its constructor whose corners are circular
-with radii between zero and half its shorter side (the shapes `flui-engine`'s direct
-rounded-rectangle fill accepts), and an empty path, leave
+copies no geometry. A rounded rectangle or rounded superellipse made by its constructor
+whose corners are circular with radii between zero and half its shorter side (the shapes
+`flui-engine`'s direct instanced SDF fill accepts), and an empty path, leave
 the `Arc` unset until something reads the elements, and a translate of such a path
 records the offset instead of moving curves: the hint moved by the offset is the shape,
 its bounds are that box widened by the curve tolerance, and the GPU's analytic
-rounded-rectangle routes read it, so a Material surface's shape is recorded, moved, filled
-and shadowed without building curves (a clip reads them when the engine draws it). The
+fill and shadow routes read it, so a Material or Cupertino surface's shape is recorded,
+moved, filled and shadowed without building curves (a path clip reads them when the engine
+draws it). The
 first read builds the hint's curves where the
 constructor would have and then moves them by the offset, the same steps an eager path
 takes, so when a path is read never changes its elements, its equality or what
 `Path::lerp` accepts; how serde keeps the hint is stated with `Path` deserialization below.
 A clone
-taken before that read builds its own curves. Any other rounded rectangle, one with a
-coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any rounding), a
-rectangle and an oval
+taken before that read builds its own curves. Any other rounded rectangle or superellipse,
+one with a coordinate beyond 1e9 (so the bounds' 1e-3 widening stays far above any
+rounding), a rectangle and an oval
 are built at once: they are drawn from their curves, so their clones share one build.
 `PathCommand` (`src/paint/path.rs:28`) is the element `Path::commands` yields
 (`src/paint/path.rs:781`), not the storage.
 A stored command is its `DrawOp` and one word for its transform id. The
-payloads larger than the rest (a path, `DRRect`'s two rounded rectangles, an
-image region's placement, a colour filter) live in the list's payload buffer,
-which `clear` empties and keeps, and the op holds a `PayloadId<T>` that
+payloads larger than the rest (a path, a rounded rectangle, a rounded
+superellipse, `DRRect`'s two rounded rectangles, an image region's placement,
+an image nine-slice placement, a texture placement, a vertex mesh, a sprite
+atlas, and a colour filter) live in the list's payload buffer, which `clear`
+empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
-`src/display_list/mod.rs` hold `DrawOp` at most 112 bytes and a stored command
-at most 120; `display_list_record` (criterion) measures the recording cost.
+`src/display_list/mod.rs` hold `DrawOp` at most 64 bytes and a stored command
+at most 72; `display_list_record` (criterion) measures the recording cost.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`
 and a `tracing::warn!`, then the list ships as recorded, which is what
@@ -257,14 +262,14 @@ position these are the rules cosmic-text placed glyphs with; cosmic-text
 truncated, which placed a glyph differently on each side of 0. The atlas draws through the `GlyphRasterizer` trait: a key type
 plus `rasterize(&mut self, key)`, deterministic per key, with `None` for a key
 the rasterizer cannot draw (the atlas does not place it and asks again next
-use). `SwashRasterizer` implements it with `GlyphKey`: blob id and face index,
+use). `FontRasterizer` implements it with `GlyphKey`: blob id and face index,
 glyph id, exact size bits, an interned variation instance, a horizontal
-quarter-pixel bin, hinting and synthesis. A `VariationId` carries the random
+quarter-pixel bin, hinting, MSDF mode and synthesis. A `VariationId` carries the random
 identity of the `FontRegistry` that minted it, so a rasterizer over another
 registry refuses it instead of drawing its own instance at the same index. It
-drives swash with the sources, format and offsets cosmic-text's rasterizer
-used, so for the same face bytes, glyph, size and bin it draws the bitmap
-cosmic-text drew; `tests/parley_oracle.rs` checks that bit for bit on
+drives `skrifa` 0.49 outlines, `COLRv0`/`COLRv1` paint graphs and embedded
+bitmap strikes with `zeno`'s analytic scanline coverage, matching the recorded
+bitmaps `tests/parley_oracle.rs` checks bit for bit on
 Parley-shaped Latin, Cyrillic and Greek (Roboto) and icon glyphs (Material
 Icons), against bitmaps recorded from cosmic-text before it was removed
 (`tests/support/raster_recorded.rs`), on vendored faces only so the result
@@ -281,7 +286,7 @@ unrepresentable size or incomplete buffer cannot cross the rasterizer boundary.
 Either zero dimension requires zero bytes before any dimension conversion or
 multiplication. Immutable getters expose placement, format and `&[u8]`, with
 no dimension setter, mutable buffer or serialization constructor bypass.
-`SwashRasterizer` admits its scaler output through the same constructor and
+`FontRasterizer` admits its scaler output through the same constructor and
 returns `None` when that output cannot form an image. Deterministic output per
 key remains a rasterizer obligation: validation proves a complete bitmap, not
 that a later rasterization has the same dimensions or texels.
@@ -292,7 +297,7 @@ format/length disagreement, empty-axis extremes, overflow and a healthy next
 image. `compile_fail::trybuild_ui` pins E0451 for literal construction, E0616
 for dimension mutation and E0594 for pixel mutation through the getter, with a
 passing constructor-and-getter caller. `GlyphImage`'s compile-fail doctests
-illustrate these restrictions. The existing Swash bitmap oracle continues to
+illustrate these restrictions. The bitmap oracle continues to
 pin actual producer output.
 
 ---
@@ -317,7 +322,7 @@ OS scheduling or wall-clock overlap. The
 `FontCollection` they share is fontique's shared mode: a registration takes
 fontique's mutex and bumps a version, and each context re-reads the collection
 under that mutex once, on its next shape; otherwise a shape costs one atomic
-load (ADR-0092 §3 cites the fontique lines). `SwashRasterizer` takes no lock
+load (ADR-0092 §3 cites the fontique lines). `FontRasterizer` takes no lock
 either: it owns its `FontRegistry` and scaler, is `Send`, and is used through
 `&mut` by whoever owns the atlas, so it can rasterize on another thread while
 shaping continues. A `ShapedParagraph` is immutable and `Send + Sync`; its
@@ -378,7 +383,10 @@ the GPU backend cannot translate.
 
 `Canvas` is user-facing through `CustomPaint`, so `dart:ui`'s methods stay
 even where nothing in the workspace calls them today (`drawPoints`,
-`drawColor`, `restoreToCount`, `skew`, `drawPicture`, …). What is NOT `dart:ui`
+`drawColor`, `restoreToCount`, `skew`, `drawPicture`, `drawRSuperellipse`, ...),
+alongside FLUI's `draw_inset_shadow` (`DrawOp::InsetShadow`, used by
+`BoxDecoration` for single-pass inner box shadows) and `draw_scene3d` /
+`draw_card_scene3d` entry points (`DrawOp::Spatial`). What is NOT `dart:ui`
 and had no consumer is gone: the closure helpers beyond `with_transform` /
 `with_clip_*` / `with_blend_mode` / `with_opacity`, multi-canvas composition,
 clip-bounds queries (whose implementation answered for the last clip only
@@ -471,8 +479,9 @@ identically. The batcher now marks the instance and the shader takes coverage fr
 instead of the smoothstep ramp. The flag rides in lane 1 of the existing `clip_kind` attribute —
 no new vertex attribute, no stride change — with `0` meaning anti-aliased, because every
 construction site zeroes that attribute and the opposite polarity would have silently turned AA
-off everywhere. `ClippableInstance::with_clip` assigns that attribute LANE BY LANE for the same
-reason: it used to write the whole vector, which dropped the paint's bit, and did so silently.
+off everywhere. Each instance's `clip_id` indexes the segment's `@group(2)`
+`ClipTable` independently of `RectInstance::aliased`, so setting a clip slot
+never overwrites the paint's anti-alias flag.
 
 **Alternatives:**
 - `BoxDecoration::anti_alias` — rejected per the above. It is additive (`#[non_exhaustive]`) and
@@ -581,17 +590,17 @@ intrinsics: **Unasserted:** no test pins this.
 ### 10. Synthetic bold uses an interpolated stroke width
 
 **Rule:** a face with no bold weight is emboldened at raster time when the
-style asks for bold. cosmic-text has no fake bold at all (its swash call sets
-no `embolden`, only a 14° skew for `FAKE_ITALIC`), so there is no in-repo
+style asks for bold. cosmic-text had no fake bold at all (its rasterizer set
+no `embolden`, only a 14 degree skew for `FAKE_ITALIC`), so there is no in-repo
 reference.
 
-**Choice:** `SwashRasterizer` grows the
-outline by `size × ratio` in total, the ratio interpolated linearly from 1/24
+**Choice:** `FontRasterizer` grows the
+outline by `size * ratio` in total, the ratio interpolated linearly from 1/24
 at 9 px to 1/32 at 36 px and clamped outside. The constants are the
 interpolation `SkScalerContext` uses (`kStdFakeBoldInterpKeys` `{9, 36}`,
 `kStdFakeBoldInterpValues` `{1/24, 1/32}`), recalled from Skia source and not
 checked against a clone. Skia's FreeType backend may embolden in the font host
-instead, with a different strength, so the result is not known to match Skia's on Android and Linux. swash moves each point by its strength on each side,
+instead, with a different strength, so the result is not known to match Skia's on Android and Linux. The contour emboldener moves each point by its strength on each side,
 so the strength passed is half the width.
 
 **Why:** the growth stays a moderate share of the stem at large sizes, where
@@ -1035,7 +1044,7 @@ paragraph. Holding the handle also keeps fontique's weakly cached blob, and so
 its id, alive while a paragraph or an ordinary raster registry names it.
 The default registry retains the shared source, preserving fontique's weak
 source-cache identity across pruning. A plugin rasterizer instead uses
-`FontRegistry::with_owned_sources` through `SwashRasterizer::with_owned_fonts`:
+`FontRegistry::with_owned_sources` through `FontRasterizer::with_owned_fonts`:
 it copies each newly registered face into concrete `Arc<[u8]>` storage, retaining
 neither the source's erased `AsRef` vtable nor a borrowed slice into an unloadable
 image. The plugin source can retire after registration.
@@ -1158,19 +1167,16 @@ Serialization preserves the existing dimensions and byte-array representation.
 `deserialized_images_validate_rgba_dimensions_and_data` in `value_contract`
 checks rejected lengths and dimensions followed by a valid round trip.
 
-`ImageTransform` deserialization uses `try_new`: every coefficient and the inverse
-must be finite, and the determinant must be finite and nonzero. Its serialized
-structure name, six coefficient fields and their order are preserved.
-`image_transforms_refuse_what_they_cannot_invert` in `value_contract` checks these
-rules through map and sequence deserializers, including NaN and infinity, and
-through a transform nested in `ImageFilter`. Affine and reflected transforms round
-trip without changing their coefficients.
+`ImageTransform` and `CubicResampler` deserialization both route through `try_new`:
+`ImageTransform` checks finiteness and invertibility, while `CubicResampler` checks
+finiteness, `0.0..=1.0` bounds and canonicalizes `-0.0` to `+0.0` so bitwise `Eq`
+and `Hash` agree.
 
 `Path` deserialization replays commands through its builders. The wire carries the
 constructor's hint and the offset the shape was moved by before its curves were built. A
 shape hint is retained only when the corresponding canonical constructor, moved by that
 offset, reproduces those commands exactly; submitted geometry remains authoritative. The
-engine uses rounded-rectangle hints to choose an analytic fill and shadow, so an unrelated
+engine uses shape hints to choose analytic fills and shadows, so an unrelated
 hint must not replace a polygon's silhouette. `deserialized_paths_keep_geometry_authoritative`
 checks a triangle carrying another shape's hint, and
 `serialized_factory_paths_preserve_their_shapes` checks exact commands and hints of factory

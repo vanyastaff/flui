@@ -21,7 +21,7 @@ use std::sync::{
 
 use flui_foundation::FrameEpoch;
 
-use crate::raster_executor::GpuFrameTime;
+use crate::executor::GpuFrameTime;
 
 /// How many frames of one slot can be timed while the GPU has not answered
 /// the earliest: past it a frame goes untimed.
@@ -332,7 +332,7 @@ mod frame_tests {
     /// and, after a ring's worth of failed frames, no frame is timed again.
     #[test]
     fn frames_that_never_submit_give_their_entries_back() {
-        let Some(renderer) = crate::test_support::renderer_or_skip() else {
+        let Some(renderer) = crate::tests::support::renderer_or_skip() else {
             return;
         };
         let mut capture = renderer.retained_capture((16, 16)).expect("capture");
@@ -370,7 +370,7 @@ mod frame_tests {
             times.push(time.epoch.get());
         }
         let failed = u64::try_from(GPU_TIMER_RING).expect("a small ring") + 2;
-        if capture.times_frames() {
+        if capture.has_frame_timer() {
             assert_eq!(
                 times,
                 [1, 2, 3 + failed],

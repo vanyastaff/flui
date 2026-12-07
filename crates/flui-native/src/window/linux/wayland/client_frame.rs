@@ -9,7 +9,7 @@
 //! renderer's alone (ADR-0063); the frame is drawn here, on the owner
 //! thread, into shared memory, with the title shaped and rasterized by the
 //! same text stack the renderer draws text with (`flui-painting`: Parley
-//! shapes, swash rasterizes).
+//! shapes, `FontRasterizer` rasterizes).
 //!
 //! # What the compositor sees
 //!
@@ -1496,11 +1496,11 @@ pub(crate) fn paint_margin(width: u32, height: u32) -> Option<Pixels> {
 
 pub(crate) mod title {
     //! The title, shaped and rasterized by FLUI's text stack: Parley shapes
-    //! it over a font collection, swash rasterizes its glyphs, as the
-    //! renderer's own text is drawn.
+    //! it over a font collection, `FontRasterizer` rasterizes its glyphs, as
+    //! the renderer's own text is drawn.
 
     use flui_foundation::TextDirection;
-    use flui_painting::glyphs::SwashRasterizer;
+    use flui_painting::glyphs::FontRasterizer;
     use flui_painting::parley_text::ParagraphSpec;
     use flui_painting::typography::{FontWeight, TextAlign, TextStyle};
     use flui_painting::{FontCollection, TextContext};
@@ -1511,7 +1511,7 @@ pub(crate) mod title {
     /// What a title is shaped and rasterized with, kept between titles.
     pub(crate) struct TitleText {
         context: TextContext,
-        rasterizer: SwashRasterizer,
+        rasterizer: FontRasterizer,
     }
 
     impl std::fmt::Debug for TitleText {
@@ -1525,7 +1525,7 @@ pub(crate) mod title {
         pub(crate) fn new(fonts: &FontCollection) -> Self {
             Self {
                 context: TextContext::new(fonts),
-                rasterizer: SwashRasterizer::new(),
+                rasterizer: FontRasterizer::new(),
             }
         }
 
@@ -1604,7 +1604,7 @@ pub(crate) mod title {
                             // colour.
                             let offset = match image.content() {
                                 GlyphContent::Mask => 0,
-                                GlyphContent::Color => 3,
+                                GlyphContent::Color | GlyphContent::Msdf => 3,
                             };
                             let Some(&value) = usize::try_from(index + offset)
                                 .ok()

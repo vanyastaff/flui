@@ -1,4 +1,4 @@
-//! Device-scoped pipeline collection for `WgpuPainter`.
+//! Device-scoped pipeline collection for `FramePainter`.
 //!
 //! [`crate::pipelines::set::PipelineSet`] is the single owner of the named
 //! instanced and shadow `wgpu::RenderPipeline`s, plus the two on-demand caches
@@ -37,16 +37,14 @@
 //! painter must also be created against this accessor; a layout with other
 //! entries causes a wgpu validation error at the first draw.
 //!
-//! ## Borrow-split safety
+//! ## Gradient stop bindings
 //!
-//! The gradient bind-group update is encapsulated in
-//! [`PipelineSet::prepare_gradient_bind_group`](crate::pipelines::set::PipelineSet::prepare_gradient_bind_group),
-//! which takes `device` and `queue`
-//! as shared references and manages both the texture upload and bind-group
-//! recreation internally. This prevents a borrow conflict that would arise if the
-//! caller needed `&mut self.gradient_bind_group` while also holding
-//! `&self.gradient_bind_group_layout`. The pattern mirrors
-//! [`GpuResources`](crate::resources::GpuResources).
+//! `GpuReplay` owns a reusable pool of gradient-stop textures and bind groups
+//! built against [`PipelineSet::gradient_bind_group_layout`]
+//! (`replay/ordered.rs::prepare_pooled_gradient_bind_group`), keeping
+//! `PipelineSet` immutable during replay.
+
+use std::cell::Cell;
 
 use rustc_hash::FxHashMap;
 
@@ -60,7 +58,7 @@ use crate::{
     filters::mode::ModePipeline,
     filters::morphology::MorphologyPipeline,
     filters::resample::ResamplePipeline,
-    pipelines::device::PipelineDevice,
+    pipelines::PipelineDevice,
     pipelines::effects::GradientPipelines,
     pipelines::variants::{PipelineVariants, blend_state_for},
     replay::ssaa::SsaaDownsamplePipeline,
@@ -82,7 +80,7 @@ pub(crate) fn gradient_stop_rows(stops_bytes: usize, max_rows: u32) -> Option<u3
         .filter(|rows| *rows <= max_rows)
 }
 
-/// Device-scoped collection of all `wgpu::RenderPipeline`s used by [`crate::painter::WgpuPainter`].
+/// Device-scoped collection of all `wgpu::RenderPipeline`s used by [`crate::painter::FramePainter`].
 ///
 /// Construction: [`PipelineSet::new`] is format-parametric so a single call
 /// serves both windowed and offscreen painter paths.
@@ -106,9 +104,19 @@ pub(crate) struct PipelineSet {
     // ── Named render pipelines ──────────────────────────────────────────
     /// Instanced rect — straight `ALPHA_BLENDING` for UI shapes.
     pub(crate) instanced_rect: wgpu::RenderPipeline,
+    /// Instanced rect fast-path (unclipped runs; skips per-fragment clip SDF).
+    pub(crate) instanced_rect_unclipped: wgpu::RenderPipeline,
+    /// Strictly-opaque axis-aligned rect with Early-Z depth writes (Depth32Float).
+    pub(crate) instanced_rect_opaque_z: wgpu::RenderPipeline,
+    /// Compact 52-byte axis-aligned rounded/translucent rect depth-tested against Early-Z.
+    pub(crate) instanced_rrect_unclipped_z: wgpu::RenderPipeline,
 
     /// Instanced circle — straight `ALPHA_BLENDING`.
     pub(crate) instanced_circle: wgpu::RenderPipeline,
+    /// Instanced circle fast-path (unclipped runs; skips per-fragment clip SDF).
+    pub(crate) instanced_circle_unclipped: wgpu::RenderPipeline,
+    /// Compact 32-byte uniform circle depth-tested against Early-Z.
+    pub(crate) instanced_circle_unclipped_z: wgpu::RenderPipeline,
 
     /// Instanced arc — straight `ALPHA_BLENDING`.
     pub(crate) instanced_arc: wgpu::RenderPipeline,
@@ -129,13 +137,16 @@ pub(crate) struct PipelineSet {
     /// chroma `C` uniformly across the already-premultiplied texel.
     ///
     /// **Selection invariant:** `flush_texture_batch_with_blend` picks this pipeline
-    /// when `premultiplied == true`; the straight pipeline otherwise. Do not
-    /// change this selection logic — it is a round-5c color-correctness fix.
+    /// when `premultiplied == true`; the straight pipeline otherwise.
     pub(crate) instanced_texture_premul: wgpu::RenderPipeline,
 
     /// Instanced glyph — straight `ALPHA_BLENDING`, sampling the glyph atlas'
-    /// two pages through [`Self::glyph_atlas_bind_group_layout`].
+    /// mask, colour, and MSDF pages through [`Self::glyph_atlas_bind_group_layout`].
     pub(crate) instanced_glyph: wgpu::RenderPipeline,
+    /// Instanced glyph fast-path (unclipped runs; skips per-fragment clip SDF).
+    pub(crate) instanced_glyph_unclipped: wgpu::RenderPipeline,
+    /// Instanced glyph fast-path with Early-Z depth test (`LessEqual`, no depth write).
+    pub(crate) instanced_glyph_unclipped_z: wgpu::RenderPipeline,
 
     /// The linear / radial / sweep gradient pipelines, one per blend mode drawn.
     ///
@@ -144,6 +155,8 @@ pub(crate) struct PipelineSet {
     /// `ALPHA_BLENDING`, so every mode rendered as `SrcOver`. See
     /// [`GradientPipelines`].
     pub(crate) gradients: GradientPipelines,
+    /// Unclipped SrcOver linear gradient with Early-Z depth test (`LessEqual`, no depth write).
+    pub(crate) linear_gradient_unclipped_z: wgpu::RenderPipeline,
 
     /// Shadow pipeline — analytical shadows with single-pass rendering.
     pub(crate) shadow: wgpu::RenderPipeline,
@@ -162,9 +175,9 @@ pub(crate) struct PipelineSet {
 
     /// Bind group layout for gradient pipelines (gradient-stops texture at binding 0).
     ///
-    /// Private: callers reach it via [`Self::prepare_gradient_bind_group`] to
-    /// avoid the borrow-split described in the module doc.
-    gradient_bind_group_layout: wgpu::BindGroupLayout,
+    /// Used by `GpuReplay::prepare_pooled_gradient_bind_group` to build pooled
+    /// stop-texture bind groups during replay.
+    pub(crate) gradient_bind_group_layout: wgpu::BindGroupLayout,
 
     // ── Advanced-blend composite pipeline ────────────────────────────────────
     /// Backdrop-read advanced-blend pipeline used by `flush_opacity_layer`
@@ -233,6 +246,10 @@ pub(crate) struct PipelineSet {
     /// Uses `FilterMode::Linear` + `SamplerBindingType::Filtering` (bilinear),
     /// distinct from the morphology pipeline (`NonFiltering` nearest).
     pub(crate) blur: BlurPipeline,
+    pub(crate) lut: crate::filters::lut::LutPipeline,
+    pub(crate) fragment_programs:
+        Option<crate::pipelines::fragment_program::FragmentProgramPipelines>,
+    pub(crate) scene3d: Option<crate::scene3d::Scene3dPipelines>,
 
     // ── SSAA tile composite pipeline cache ───────────────────────────────────
     //
@@ -251,20 +268,23 @@ pub(crate) struct PipelineSet {
     /// Surface format stored for on-demand composite pipeline creation.
     ssaa_tile_surface_format: wgpu::TextureFormat,
     portable_coverage: Option<crate::replay::portable_coverage::PortableCoveragePipeline>,
+    clip_mask: Option<crate::replay::clip_mask::ClipMaskPipeline>,
     image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     filtered_image_isolation: Option<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
+    /// Bind group layout for per-segment SDF clip tables (`@group(2) @binding(0)`).
+    pub(crate) clip_table_bind_group_layout: wgpu::BindGroupLayout,
     pub(crate) image_filter_layout: wgpu::BindGroupLayout,
+    filtered_texture_layout: Option<wgpu::PipelineLayout>,
     filtered_texture_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
 
     /// Cache of premultiplied SSAA tile composite pipelines keyed by blend mode.
-    ///
-    /// Populated lazily on the first encounter of each tile-safe non-SrcOver mode.
     texture_composite_cache: FxHashMap<BlendMode, wgpu::RenderPipeline>,
 
-    /// The driver's pipeline cache this set's device was given, which the
-    /// pipelines built on first use are created through as the eager ones
-    /// were.
+    /// The driver's pipeline cache this set's device was given.
     driver_cache: Option<wgpu::PipelineCache>,
+
+    /// Count of fallback pipelines built after [`Self::new`] completed.
+    mid_frame_builds: Cell<u32>,
 }
 
 impl PipelineSet {
@@ -273,6 +293,62 @@ impl PipelineSet {
     /// outside the set (the replay's clip mask).
     pub(crate) fn pipeline_device<'a>(&'a self, device: &'a wgpu::Device) -> PipelineDevice<'a> {
         PipelineDevice::new(device, self.driver_cache.as_ref())
+    }
+
+    pub(crate) fn take_pipeline_builds(&self) -> u32 {
+        self.mid_frame_builds.replace(0)
+            + self.shape_cache.take_mid_frame_builds()
+            + self.gradients.take_mid_frame_builds()
+            + self.fragment_programs.as_ref().map_or(
+                0,
+                crate::pipelines::fragment_program::FragmentProgramPipelines::take_mid_frame_builds,
+            )
+    }
+
+    pub(crate) fn clip_mask(&self) -> Option<&crate::replay::clip_mask::ClipMaskPipeline> {
+        self.clip_mask.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) const fn surface_format(&self) -> wgpu::TextureFormat {
+        self.ssaa_tile_surface_format
+    }
+
+    pub(crate) fn ensure_fragment_programs(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<&mut crate::pipelines::fragment_program::FragmentProgramPipelines> {
+        if self.fragment_programs.is_none()
+            && device.limits().max_bind_groups >= 3
+            && device.limits().max_uniform_buffers_per_shader_stage >= 3
+        {
+            self.fragment_programs = Some(
+                crate::pipelines::fragment_program::FragmentProgramPipelines::new(
+                    PipelineDevice::new(device, self.driver_cache.as_ref()),
+                    self.ssaa_tile_surface_format,
+                    self.shape_cache.viewport_bind_group_layout(),
+                    &self.clip_table_bind_group_layout,
+                ),
+            );
+        }
+        self.fragment_programs.as_mut()
+    }
+
+    pub(crate) fn ensure_scene3d(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<&crate::scene3d::Scene3dPipelines> {
+        if self.scene3d.is_none()
+            && device.limits().max_bind_groups >= 2
+            && device.limits().max_sampled_textures_per_shader_stage >= 4
+            && device.limits().max_color_attachments >= 2
+        {
+            self.scene3d = crate::scene3d::Scene3dPipelines::try_new(
+                PipelineDevice::new(device, self.driver_cache.as_ref()),
+                self.ssaa_tile_surface_format,
+            );
+        }
+        self.scene3d.as_ref()
     }
 
     pub(crate) fn image_isolation(
@@ -287,42 +363,20 @@ impl PipelineSet {
         })
         .is_none()
         {
-            let mapping = crate::pipelines::variants::create_isolation_bind_group_layout(device);
-            let bind_group_layouts = [
-                Some(self.viewport_bind_group_layout()),
-                Some(&self.texture_bind_group_layout),
-                Some(&mapping),
-                Some(&self.image_filter_layout),
-            ];
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("Image source and coverage isolation"),
-                bind_group_layouts: &bind_group_layouts[..if filtered { 4 } else { 3 }],
-                immediate_size: 0,
-            });
-            let targets =
-                crate::pipelines::variants::isolation_targets(self.ssaa_tile_surface_format);
-            let pipeline = create_unit_quad_pipeline_with_targets(
+            let built = create_image_isolation_pair(
                 PipelineDevice::new(device, self.driver_cache.as_ref()),
-                &layout,
-                &QuadPipelineSpec {
-                    shader_label: "Image isolation shader",
-                    pipeline_label: "Image isolation pipeline",
-                    shader_source: if filtered {
-                        crate::shaders::TEXTURE_FILTERED_ISOLATION
-                    } else {
-                        crate::shaders::TEXTURE_ISOLATION
-                    },
-                    instance_layout: crate::record::instancing::TextureInstance::desc(),
-                    blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-                    constants: &[("premultiplied_source", 1.0)],
-                },
-                &targets,
-                "vs_isolation",
+                self.ssaa_tile_surface_format,
+                self.viewport_bind_group_layout(),
+                &self.texture_bind_group_layout,
+                &self.image_filter_layout,
+                filtered,
             );
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
             if filtered {
-                self.filtered_image_isolation = Some((mapping, pipeline));
+                self.filtered_image_isolation = Some(built);
             } else {
-                self.image_isolation = Some((mapping, pipeline));
+                self.image_isolation = Some(built);
             }
         }
         (if filtered {
@@ -338,10 +392,14 @@ impl PipelineSet {
         &mut self,
         device: &wgpu::Device,
     ) -> &crate::replay::portable_coverage::PortableCoveragePipeline {
+        let mid_frame_builds = &self.mid_frame_builds;
+        let driver_cache = self.driver_cache.as_ref();
+        let format = self.ssaa_tile_surface_format;
         self.portable_coverage.get_or_insert_with(|| {
+            mid_frame_builds.set(mid_frame_builds.get().saturating_add(1));
             crate::replay::portable_coverage::PortableCoveragePipeline::new(
-                PipelineDevice::new(device, self.driver_cache.as_ref()),
-                self.ssaa_tile_surface_format,
+                PipelineDevice::new(device, driver_cache),
+                format,
             )
         })
     }
@@ -367,21 +425,135 @@ impl PipelineSet {
             create_viewport_bind_group_layout(device),
         );
 
+        let clip_table_bind_group_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("Segment Clip Table Bind Group Layout"),
+                entries: &[wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: std::num::NonZeroU64::new(
+                            crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+                        ),
+                    },
+                    count: None,
+                }],
+            });
+
         // ── Shared instanced pipeline layout (rect / circle / arc) ────────────
         //
-        // All three instanced shape pipelines share the same layout (viewport at
-        // group 0 only).
+        // Unclipped instanced shape pipelines bind viewport at group 0 only;
+        // clipped instanced rect/circle pipelines also bind the per-segment
+        // clip table at group 2.
         let instanced_shape_layout =
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("Instanced Shape Pipeline Layout"),
                 bind_group_layouts: &[Some(shape_cache.viewport_bind_group_layout())],
                 immediate_size: 0,
             });
+        let instanced_shape_clipped_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Instanced Shape Clipped Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    None,
+                    Some(&clip_table_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
 
         let instanced_rect =
-            create_instanced_rect_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_rect_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
+        let instanced_rect_unclipped = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rect Unclipped Shader",
+                pipeline_label: "Instanced Rect Unclipped Pipeline",
+                shader_source: crate::shaders::RECT_INSTANCED_UNCLIPPED,
+                instance_layout: crate::record::instancing::RectInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
+        let instanced_rect_opaque_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rect Opaque Early-Z Shader",
+                pipeline_label: "Instanced Rect Opaque Early-Z Pipeline",
+                shader_source: crate::shaders::RECT_OPAQUE_Z,
+                instance_layout: crate::record::instancing::CompactOpaqueRectInstance::layout(),
+                blend: wgpu::BlendState::REPLACE,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
+        let instanced_rrect_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Rounded Rect Early-Z Shader",
+                pipeline_label: "Instanced Rounded Rect Early-Z Pipeline",
+                shader_source: crate::shaders::RECT_ROUNDED_Z,
+                instance_layout: crate::record::instancing::CompactRoundedRectInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
         let instanced_circle =
-            create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_layout);
+            create_instanced_circle_pipeline(gpu, surface_format, &instanced_shape_clipped_layout);
+        let instanced_circle_unclipped = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Circle Unclipped Shader",
+                pipeline_label: "Instanced Circle Unclipped Pipeline",
+                shader_source: crate::shaders::CIRCLE_INSTANCED_UNCLIPPED,
+                instance_layout: crate::record::instancing::CircleInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
+        let instanced_circle_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &instanced_shape_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Circle Compact Early-Z Shader",
+                pipeline_label: "Instanced Circle Compact Early-Z Pipeline",
+                shader_source: crate::shaders::CIRCLE_COMPACT_Z,
+                instance_layout: crate::record::instancing::CompactCircleInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
+        );
         let instanced_arc =
             create_instanced_arc_pipeline(gpu, surface_format, &instanced_shape_layout);
 
@@ -393,14 +565,34 @@ impl PipelineSet {
                 bind_group_layouts: &[
                     Some(shape_cache.viewport_bind_group_layout()),
                     Some(&texture_bind_group_layout),
+                    Some(&clip_table_bind_group_layout),
                 ],
                 immediate_size: 0,
             });
 
-        let instanced_texture =
-            create_instanced_texture_pipeline(gpu, surface_format, &texture_pipeline_layout);
-        let instanced_texture_premul =
-            create_instanced_texture_premul_pipeline(gpu, surface_format, &texture_pipeline_layout);
+        let texture_shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("Instanced Texture Shader"),
+            source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_INSTANCED.into()),
+        });
+        let instanced_texture = create_instanced_texture_pipeline_from_module(
+            gpu,
+            surface_format,
+            &texture_pipeline_layout,
+            &texture_shader_module,
+            "Instanced Texture Pipeline",
+            TextureSourceAlpha::Straight,
+        );
+        let instanced_texture_premul = create_instanced_texture_pipeline_from_module(
+            gpu,
+            surface_format,
+            &texture_pipeline_layout,
+            &texture_shader_module,
+            "Instanced Texture Premultiplied Pipeline",
+            TextureSourceAlpha::Premultiplied {
+                blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                replaces_destination: false,
+            },
+        );
 
         // ── Glyph pipeline ────────────────────────────────────────────────────
         let glyph_atlas_bind_group_layout = create_glyph_atlas_bind_group_layout(device);
@@ -413,17 +605,60 @@ impl PipelineSet {
                 ],
                 immediate_size: 0,
             });
+        let glyph_clipped_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Instanced Glyph Clipped Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&glyph_atlas_bind_group_layout),
+                    Some(&clip_table_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
         let instanced_glyph = create_unit_quad_pipeline(
             gpu,
             surface_format,
-            &glyph_pipeline_layout,
+            &glyph_clipped_pipeline_layout,
             &QuadPipelineSpec {
                 shader_label: "Instanced Glyph Shader",
                 pipeline_label: "Instanced Glyph Pipeline",
                 shader_source: crate::shaders::GLYPH_INSTANCED,
-                instance_layout: crate::record::instancing::GlyphInstance::desc(),
+                instance_layout: crate::record::instancing::GlyphInstance::layout(),
                 blend: wgpu::BlendState::ALPHA_BLENDING,
                 constants: &[],
+            },
+        );
+        let instanced_glyph_unclipped = create_unit_quad_pipeline(
+            gpu,
+            surface_format,
+            &glyph_pipeline_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Glyph Unclipped Shader",
+                pipeline_label: "Instanced Glyph Unclipped Pipeline",
+                shader_source: crate::shaders::GLYPH_INSTANCED_UNCLIPPED,
+                instance_layout: crate::record::instancing::GlyphInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+        );
+        let instanced_glyph_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &glyph_pipeline_layout,
+            &QuadPipelineSpec {
+                shader_label: "Instanced Glyph Compact Early-Z Shader",
+                pipeline_label: "Instanced Glyph Compact Early-Z Pipeline",
+                shader_source: crate::shaders::GLYPH_COMPACT_Z,
+                instance_layout: crate::record::instancing::CompactGlyphInstance::layout(),
+                blend: wgpu::BlendState::ALPHA_BLENDING,
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
             },
         );
 
@@ -435,6 +670,38 @@ impl PipelineSet {
             surface_format,
             shape_cache.viewport_bind_group_layout(),
             &gradient_bind_group_layout,
+            &clip_table_bind_group_layout,
+        );
+        let linear_gradient_z_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Linear Gradient Early-Z Pipeline Layout"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&gradient_bind_group_layout),
+                ],
+                immediate_size: 0,
+            });
+        let linear_gradient_unclipped_z = create_unit_quad_pipeline_with_depth(
+            gpu,
+            surface_format,
+            &linear_gradient_z_layout,
+            &QuadPipelineSpec {
+                shader_label: "Linear Gradient Unclipped Early-Z Shader",
+                pipeline_label: "Linear Gradient Unclipped Early-Z Pipeline",
+                shader_source: crate::shaders::LINEAR_GRADIENT_UNCLIPPED,
+                instance_layout: crate::record::effects::LinearGradientInstance::layout(),
+                blend: crate::pipelines::variants::blend_state_for(
+                    flui_painting::paint::BlendMode::SrcOver,
+                ),
+                constants: &[],
+            },
+            wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            },
         );
 
         let shadow = crate::pipelines::effects::create_shadow_pipeline(
@@ -467,19 +734,84 @@ impl PipelineSet {
                 bind_group_layouts: &[
                     Some(shape_cache.viewport_bind_group_layout()),
                     Some(&texture_bind_group_layout),
+                    Some(&clip_table_bind_group_layout),
                 ],
                 immediate_size: 0,
             });
 
+        let texture_composite_cache = FxHashMap::default();
+
+        let image_filter_layout = crate::filters::image_source::layout(device);
+        let can_filter_image =
+            crate::filters::image_source::ImageSourceFilter::can_build_pipelines(device);
+        let mut filtered_texture_composite_cache =
+            FxHashMap::with_capacity_and_hasher(2, rustc_hash::FxBuildHasher);
+        let filtered_texture_layout = if can_filter_image {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Filtered decoded image"),
+                bind_group_layouts: &[
+                    Some(shape_cache.viewport_bind_group_layout()),
+                    Some(&texture_bind_group_layout),
+                    Some(&clip_table_bind_group_layout),
+                    Some(&image_filter_layout),
+                ],
+                immediate_size: 0,
+            });
+            let filtered_texture_shader =
+                device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("Filtered decoded image"),
+                    source: wgpu::ShaderSource::Wgsl(crate::shaders::TEXTURE_FILTERED.into()),
+                });
+            let source = TextureSourceAlpha::Premultiplied {
+                blend: blend_state_for(BlendMode::SrcOver),
+                replaces_destination: false,
+            };
+            let p = create_unit_quad_pipeline_from_module(
+                gpu,
+                surface_format,
+                &layout,
+                source.blend(),
+                ModuleQuadSpec {
+                    shader: &filtered_texture_shader,
+                    pipeline_label: "Filtered decoded image",
+                    vertex_entry: "vs_main",
+                    instance_layout: crate::record::instancing::TextureInstance::layout(),
+                    constants: source.constants(),
+                },
+            );
+            filtered_texture_composite_cache.insert(BlendMode::SrcOver, p);
+            Some(layout)
+        } else {
+            None
+        };
+
+        let portable_coverage = None;
+        let image_isolation = None;
+        let filtered_image_isolation = None;
+        let clip_mask = crate::replay::clip_mask::validate_device_limits(device)
+            .is_ok()
+            .then(|| crate::replay::clip_mask::ClipMaskPipeline::new(gpu));
+        let lut = crate::filters::lut::LutPipeline::new(gpu, surface_format);
+        let fragment_programs = None;
+        let scene3d = None;
+
         Self {
             shape_cache,
             instanced_rect,
+            instanced_rect_unclipped,
+            instanced_rect_opaque_z,
+            instanced_rrect_unclipped_z,
             instanced_circle,
+            instanced_circle_unclipped,
+            instanced_circle_unclipped_z,
             instanced_arc,
             instanced_texture,
             instanced_texture_premul,
             instanced_glyph,
+            instanced_glyph_unclipped,
+            instanced_glyph_unclipped_z,
             gradients,
+            linear_gradient_unclipped_z,
             shadow,
             texture_bind_group_layout,
             glyph_atlas_bind_group_layout,
@@ -489,18 +821,25 @@ impl PipelineSet {
             morphology,
             resample,
             blur,
+            lut,
+            fragment_programs,
+            scene3d,
             mode,
             gamma,
             ssaa_downsample,
             ssaa_tile_composite_layout,
             ssaa_tile_surface_format: surface_format,
-            portable_coverage: None,
-            image_isolation: None,
-            filtered_image_isolation: None,
-            image_filter_layout: crate::filters::image_source::layout(device),
-            filtered_texture_composite_cache: FxHashMap::default(),
-            texture_composite_cache: FxHashMap::default(),
+            portable_coverage,
+            clip_mask,
+            image_isolation,
+            filtered_image_isolation,
+            clip_table_bind_group_layout,
+            image_filter_layout,
+            filtered_texture_layout,
+            filtered_texture_composite_cache,
+            texture_composite_cache,
             driver_cache: gpu.owned_cache(),
+            mid_frame_builds: Cell::new(0),
         }
     }
 
@@ -527,53 +866,6 @@ impl PipelineSet {
     }
 
     // ── Gradient bind-group refresh ────────────────────────────────────────────
-
-    /// Every encoded segment owns a distinct immutable stop table binding: a
-    /// texture of [`GRADIENT_STOP_TEXTURE_WIDTH`] texels a row, two per stop
-    /// (`gradients/stops.wgsl`), padded with zeros to whole rows.
-    ///
-    /// `stops_bytes` is a whole number of stops; [`gradient_stop_rows`] says
-    /// whether it fits the device before a caller gets here.
-    pub(crate) fn prepare_gradient_bind_group(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        stops_bytes: &[u8],
-    ) -> wgpu::BindGroup {
-        use wgpu::util::DeviceExt;
-        let rows = stops_bytes.len().div_ceil(GRADIENT_STOP_ROW_BYTES).max(1);
-        let mut texels = stops_bytes.to_vec();
-        texels.resize(rows * GRADIENT_STOP_ROW_BYTES, 0);
-        let texture = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Immutable Gradient Stops"),
-                size: wgpu::Extent3d {
-                    width: GRADIENT_STOP_TEXTURE_WIDTH,
-                    height: u32::try_from(rows)
-                        .expect("BUG: gradient_stop_rows bounded the rows by the device"),
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba32Float,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &texels,
-        );
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Gradient Stops Bind Group"),
-            layout: &self.gradient_bind_group_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            }],
-        })
-    }
 
     /// Ensure the premultiplied composite pipeline for `mode` is in the cache.
     ///
@@ -605,6 +897,8 @@ impl PipelineSet {
 
         // `FxHashMap::entry` does a single lookup on both miss and hit paths.
         self.texture_composite_cache.entry(mode).or_insert_with(|| {
+            self.mid_frame_builds
+                .set(self.mid_frame_builds.get().saturating_add(1));
             let blend_state = blend_state_for(mode);
             create_instanced_texture_with_blend_state(
                 PipelineDevice::new(device, self.driver_cache.as_ref()),
@@ -622,9 +916,9 @@ impl PipelineSet {
     /// modes, returns the pipeline inserted by
     /// [`Self::ensure_texture_composite`].
     ///
-    /// # Panics (debug)
+    /// # Panics
     ///
-    /// Debug-panics if `mode` is not `SrcOver` and the cache entry is missing.
+    /// Panics if `mode` is not `SrcOver` and the cache entry is missing.
     /// Call `ensure_texture_composite` before calling this method.
     pub(crate) fn texture_composite_for(&self, mode: BlendMode) -> &wgpu::RenderPipeline {
         if mode == BlendMode::SrcOver {
@@ -632,7 +926,7 @@ impl PipelineSet {
         }
         self.texture_composite_cache.get(&mode).unwrap_or_else(|| {
             panic!(
-                "texture_composite_for: no cached pipeline for {mode:?}; \
+                "BUG: texture_composite_for: no cached pipeline for {mode:?}; \
                  call ensure_texture_composite first"
             )
         })
@@ -643,40 +937,43 @@ impl PipelineSet {
         device: &wgpu::Device,
         mode: BlendMode,
     ) -> &wgpu::RenderPipeline {
+        let viewport_layout = self.shape_cache.viewport_bind_group_layout();
+        let texture_layout = &self.texture_bind_group_layout;
+        let clip_layout = &self.clip_table_bind_group_layout;
+        let filter_layout = &self.image_filter_layout;
+        let layout = self.filtered_texture_layout.get_or_insert_with(|| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("Filtered decoded image"),
+                bind_group_layouts: &[
+                    Some(viewport_layout),
+                    Some(texture_layout),
+                    Some(clip_layout),
+                    Some(filter_layout),
+                ],
+                immediate_size: 0,
+            })
+        });
+        let layout_ref = &*layout;
         self.filtered_texture_composite_cache
             .entry(mode)
             .or_insert_with(|| {
-                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("Filtered decoded image"),
-                    bind_group_layouts: &[
-                        Some(self.shape_cache.viewport_bind_group_layout()),
-                        Some(&self.texture_bind_group_layout),
-                        None,
-                        Some(&self.image_filter_layout),
-                    ],
-                    immediate_size: 0,
-                });
+                self.mid_frame_builds
+                    .set(self.mid_frame_builds.get().saturating_add(1));
+                let source = TextureSourceAlpha::Premultiplied {
+                    blend: blend_state_for(mode),
+                    replaces_destination: !mode.keeps_destination_under_transparent_source(),
+                };
                 create_unit_quad_pipeline(
                     PipelineDevice::new(device, self.driver_cache.as_ref()),
                     self.ssaa_tile_surface_format,
-                    &layout,
+                    layout_ref,
                     &QuadPipelineSpec {
                         shader_label: "Filtered decoded image",
                         pipeline_label: "Filtered decoded image",
                         shader_source: crate::shaders::TEXTURE_FILTERED,
-                        instance_layout: crate::record::instancing::TextureInstance::desc(),
-                        blend: blend_state_for(mode),
-                        constants: &[
-                            ("premultiplied_source", 1.0),
-                            (
-                                "replaces_destination",
-                                if mode.keeps_destination_under_transparent_source() {
-                                    0.0
-                                } else {
-                                    1.0
-                                },
-                            ),
-                        ],
+                        instance_layout: crate::record::instancing::TextureInstance::layout(),
+                        blend: source.blend(),
+                        constants: source.constants(),
                     },
                 )
             })
@@ -741,6 +1038,14 @@ impl PipelineLibrary {
     #[cfg(test)]
     pub(crate) fn sets_built(&self) -> usize {
         self.sets.len()
+    }
+
+    pub(crate) fn reclaim_fragment_programs(&mut self) {
+        for (_, set) in &mut self.sets {
+            if let Some(fp) = set.fragment_programs.as_mut() {
+                fp.reclaim();
+            }
+        }
     }
 }
 
@@ -926,12 +1231,12 @@ pub(crate) fn create_unit_quad_pipeline(
     create_unit_quad_pipeline_with_targets(gpu, layout, spec, &targets, "vs_main")
 }
 
-pub(crate) fn create_unit_quad_pipeline_with_targets(
+fn create_unit_quad_pipeline_with_depth(
     gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
     spec: &QuadPipelineSpec<'_>,
-    targets: &[Option<wgpu::ColorTargetState>],
-    vertex_entry: &'static str,
+    depth_stencil: wgpu::DepthStencilState,
 ) -> wgpu::RenderPipeline {
     let shader = gpu
         .device()
@@ -939,13 +1244,18 @@ pub(crate) fn create_unit_quad_pipeline_with_targets(
             label: Some(spec.shader_label),
             source: wgpu::ShaderSource::Wgsl(spec.shader_source.into()),
         });
+    let targets = [Some(wgpu::ColorTargetState {
+        format: surface_format,
+        blend: Some(spec.blend),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
     gpu.device()
         .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(spec.pipeline_label),
             layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some(vertex_entry),
+                entry_point: Some("vs_main"),
                 buffers: &[
                     Some(unit_quad_vertex_buffer_layout()),
                     Some(spec.instance_layout.clone()),
@@ -954,6 +1264,74 @@ pub(crate) fn create_unit_quad_pipeline_with_targets(
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &targets,
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: spec.constants,
+                    ..Default::default()
+                },
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                strip_index_format: None,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                polygon_mode: wgpu::PolygonMode::Fill,
+                unclipped_depth: false,
+                conservative: false,
+            },
+            depth_stencil: Some(depth_stencil),
+            multisample: single_sample_multisample_state(),
+            multiview_mask: None,
+            cache: gpu.cache(),
+        })
+}
+
+/// Pre-compiled shader module and specialization parameters for a unit-quad pipeline.
+pub(crate) struct ModuleQuadSpec<'a> {
+    pub shader: &'a wgpu::ShaderModule,
+    pub pipeline_label: &'a str,
+    pub vertex_entry: &'static str,
+    pub instance_layout: wgpu::VertexBufferLayout<'static>,
+    pub constants: &'a [(&'static str, f64)],
+}
+
+pub(crate) fn create_unit_quad_pipeline_from_module(
+    gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
+    layout: &wgpu::PipelineLayout,
+    blend: wgpu::BlendState,
+    spec: ModuleQuadSpec<'_>,
+) -> wgpu::RenderPipeline {
+    let targets = [Some(wgpu::ColorTargetState {
+        format: surface_format,
+        blend: Some(blend),
+        write_mask: wgpu::ColorWrites::ALL,
+    })];
+    create_unit_quad_pipeline_with_targets_from_module(gpu, layout, &targets, spec)
+}
+
+pub(crate) fn create_unit_quad_pipeline_with_targets_from_module(
+    gpu: PipelineDevice<'_>,
+    layout: &wgpu::PipelineLayout,
+    targets: &[Option<wgpu::ColorTargetState>],
+    spec: ModuleQuadSpec<'_>,
+) -> wgpu::RenderPipeline {
+    gpu.device()
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(spec.pipeline_label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: spec.shader,
+                entry_point: Some(spec.vertex_entry),
+                buffers: &[
+                    Some(unit_quad_vertex_buffer_layout()),
+                    Some(spec.instance_layout),
+                ],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: spec.shader,
                 entry_point: Some("fs_main"),
                 targets,
                 compilation_options: wgpu::PipelineCompilationOptions {
@@ -969,6 +1347,102 @@ pub(crate) fn create_unit_quad_pipeline_with_targets(
         })
 }
 
+pub(crate) fn create_unit_quad_pipeline_with_targets(
+    gpu: PipelineDevice<'_>,
+    layout: &wgpu::PipelineLayout,
+    spec: &QuadPipelineSpec<'_>,
+    targets: &[Option<wgpu::ColorTargetState>],
+    vertex_entry: &'static str,
+) -> wgpu::RenderPipeline {
+    let shader = gpu
+        .device()
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(spec.shader_label),
+            source: wgpu::ShaderSource::Wgsl(spec.shader_source.into()),
+        });
+    create_unit_quad_pipeline_with_targets_from_module(
+        gpu,
+        layout,
+        targets,
+        ModuleQuadSpec {
+            shader: &shader,
+            pipeline_label: spec.pipeline_label,
+            vertex_entry,
+            instance_layout: spec.instance_layout.clone(),
+            constants: spec.constants,
+        },
+    )
+}
+
+fn create_image_isolation_pair(
+    gpu: PipelineDevice<'_>,
+    surface_format: wgpu::TextureFormat,
+    viewport_layout: &wgpu::BindGroupLayout,
+    texture_layout: &wgpu::BindGroupLayout,
+    image_filter_layout: &wgpu::BindGroupLayout,
+    filtered: bool,
+) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+    let device = gpu.device();
+    let mapping = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("Image isolation clip and mapping layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(
+                        crate::record::clip_table::CLIP_TABLE_UNIFORM_BYTES,
+                    ),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(32),
+                },
+                count: None,
+            },
+        ],
+    });
+    let bind_group_layouts = [
+        Some(viewport_layout),
+        Some(texture_layout),
+        Some(&mapping),
+        Some(image_filter_layout),
+    ];
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("Image source and coverage isolation"),
+        bind_group_layouts: &bind_group_layouts[..if filtered { 4 } else { 3 }],
+        immediate_size: 0,
+    });
+    let targets = crate::pipelines::variants::isolation_targets(surface_format);
+    let pipeline = create_unit_quad_pipeline_with_targets(
+        gpu,
+        &layout,
+        &QuadPipelineSpec {
+            shader_label: "Image isolation shader",
+            pipeline_label: "Image isolation pipeline",
+            shader_source: if filtered {
+                crate::shaders::TEXTURE_FILTERED_ISOLATION
+            } else {
+                crate::shaders::TEXTURE_ISOLATION
+            },
+            instance_layout: crate::record::instancing::TextureInstance::layout(),
+            blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+            constants: &[("premultiplied_source", 1.0)],
+        },
+        &targets,
+        "vs_isolation",
+    );
+    (mapping, pipeline)
+}
+
 fn create_instanced_rect_pipeline(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
@@ -982,7 +1456,7 @@ fn create_instanced_rect_pipeline(
             shader_label: "Instanced Rect Shader",
             pipeline_label: "Instanced Rect Pipeline",
             shader_source: crate::shaders::RECT_INSTANCED,
-            instance_layout: crate::record::instancing::RectInstance::desc(),
+            instance_layout: crate::record::instancing::RectInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },
@@ -1002,7 +1476,7 @@ fn create_instanced_circle_pipeline(
             shader_label: "Instanced Circle Shader",
             pipeline_label: "Instanced Circle Pipeline",
             shader_source: crate::shaders::CIRCLE_INSTANCED,
-            instance_layout: crate::record::instancing::CircleInstance::desc(),
+            instance_layout: crate::record::instancing::CircleInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },
@@ -1022,7 +1496,7 @@ fn create_instanced_arc_pipeline(
             shader_label: "Instanced Arc Shader",
             pipeline_label: "Instanced Arc Pipeline",
             shader_source: crate::shaders::ARC_INSTANCED,
-            instance_layout: crate::record::instancing::ArcInstance::desc(),
+            instance_layout: crate::record::instancing::ArcInstance::layout(),
             blend: wgpu::BlendState::ALPHA_BLENDING,
             constants: &[],
         },
@@ -1126,70 +1600,36 @@ fn create_instanced_texture_pipeline_for(
             shader_label,
             pipeline_label,
             shader_source: crate::shaders::TEXTURE_INSTANCED,
-            instance_layout: crate::record::instancing::TextureInstance::desc(),
+            instance_layout: crate::record::instancing::TextureInstance::layout(),
             blend: source.blend(),
             constants: source.constants(),
         },
     )
 }
 
-fn create_instanced_texture_pipeline(
+fn create_instanced_texture_pipeline_from_module(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,
     layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    pipeline_label: &str,
+    source: TextureSourceAlpha,
 ) -> wgpu::RenderPipeline {
-    create_instanced_texture_pipeline_for(
+    create_unit_quad_pipeline_from_module(
         gpu,
         surface_format,
         layout,
-        "Instanced Texture Shader",
-        "Instanced Texture Pipeline",
-        TextureSourceAlpha::Straight,
-    )
-}
-
-/// Creates the **premultiplied** source-over texture pipeline used exclusively
-/// for compositing offscreen layer textures (`flush_opacity_layer`).
-///
-/// Identical to [`create_instanced_texture_pipeline`] except for the source
-/// kind: `PREMULTIPLIED_ALPHA_BLENDING` (src factor `One`) composites
-/// premultiplied texels without re-multiplying by alpha, and the same value
-/// tells the shader's clip to scale all four channels. See
-/// [`PipelineSet::instanced_texture_premul`] for the full rationale. Do not
-/// change the source kind here.
-fn create_instanced_texture_premul_pipeline(
-    gpu: PipelineDevice<'_>,
-    surface_format: wgpu::TextureFormat,
-    layout: &wgpu::PipelineLayout,
-) -> wgpu::RenderPipeline {
-    create_instanced_texture_pipeline_for(
-        gpu,
-        surface_format,
-        layout,
-        "Instanced Texture Premultiplied Shader",
-        "Instanced Texture Premultiplied Pipeline",
-        TextureSourceAlpha::Premultiplied {
-            blend: wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
-            replaces_destination: false,
+        source.blend(),
+        ModuleQuadSpec {
+            shader,
+            pipeline_label,
+            vertex_entry: "vs_main",
+            instance_layout: crate::record::instancing::TextureInstance::layout(),
+            constants: source.constants(),
         },
     )
 }
 
-/// Creates a premultiplied-source texture composite pipeline with an arbitrary
-/// `blend_state`.
-///
-/// Used by [`PipelineSet::ensure_texture_composite`] to build
-/// per-blend-mode variants for SSAA 1× tile compositing.  The SSAA tile is
-/// always premultiplied (box-downsample averages premultiplied values), so the
-/// shader is the same as `TEXTURE_INSTANCED`; only the wgpu `blend_state`
-/// changes.
-///
-/// `blend_state` must be appropriate for premultiplied source — callers should
-/// derive it from [`crate::pipelines::variants::blend_state_for`] using the desired
-/// [`flui_painting::paint::BlendMode`], and `replaces_destination` from the
-/// same mode (see [`TextureSourceAlpha::Premultiplied`]). The SSAA tile only
-/// ever asks for modes that keep the destination, so its transparent border
-/// is still discarded.
 fn create_instanced_texture_with_blend_state(
     gpu: PipelineDevice<'_>,
     surface_format: wgpu::TextureFormat,

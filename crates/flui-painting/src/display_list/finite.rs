@@ -97,6 +97,7 @@ pub(crate) fn refusal(op: DrawOp) -> Refused {
         DrawOp::Line { .. }
         | DrawOp::Rect { .. }
         | DrawOp::RRect { .. }
+        | DrawOp::RSuperellipse { .. }
         | DrawOp::Circle { .. }
         | DrawOp::Oval { .. }
         | DrawOp::Path { .. }
@@ -109,13 +110,15 @@ pub(crate) fn refusal(op: DrawOp) -> Refused {
         | DrawOp::ImageFiltered { .. }
         | DrawOp::Texture { .. }
         | DrawOp::Shadow { .. }
+        | DrawOp::InsetShadow { .. }
         | DrawOp::Arc { .. }
         | DrawOp::DRRect { .. }
         | DrawOp::Points { .. }
         | DrawOp::Vertices { .. }
         | DrawOp::Color { .. }
         | DrawOp::Paint { .. }
-        | DrawOp::Atlas { .. } => Refused::Omitted,
+        | DrawOp::Atlas { .. }
+        | DrawOp::Spatial { .. } => Refused::Omitted,
     }
 }
 
@@ -135,41 +138,40 @@ impl DrawOp {
         let optional_paint = |paint: &Option<Arc<Paint>>| paint.as_ref().is_none_or(&paint_finite);
         match self {
             DrawOp::ClipRect { rect, .. } => rect_finite(rect),
-            DrawOp::ClipRRect { rrect, .. } => rrect_finite(rrect),
-            DrawOp::ClipRSuperellipse { rsuperellipse, .. } => rsuperellipse_finite(rsuperellipse),
             // A payload is checked apart, by `payload_finite`.
-            DrawOp::ClipPath { .. } => true,
+            DrawOp::ClipRRect { .. }
+            | DrawOp::ClipRSuperellipse { .. }
+            | DrawOp::ClipPath { .. } => true,
             DrawOp::Line { p1, p2, paint } => {
                 point_finite(p1) && point_finite(p2) && paint_finite(paint)
             }
             DrawOp::Rect { rect, paint } | DrawOp::Oval { rect, paint } => {
                 rect_finite(rect) && paint_finite(paint)
             }
-            DrawOp::RRect { rrect, paint } => rrect_finite(rrect) && paint_finite(paint),
+            DrawOp::RRect { paint, .. }
+            | DrawOp::RSuperellipse { paint, .. }
+            | DrawOp::Path { paint, .. }
+            | DrawOp::DRRect { paint, .. } => paint_finite(paint),
             DrawOp::Circle {
                 center,
                 radius,
                 paint,
             } => point_finite(center) && radius.is_finite() && paint_finite(paint),
-            DrawOp::Path { paint, .. } | DrawOp::DRRect { paint, .. } => paint_finite(paint),
             DrawOp::Paragraph { offset, .. } | DrawOp::ParagraphShadow { offset, .. } => {
                 offset_finite(offset)
             }
             DrawOp::Image { dst, paint, .. } | DrawOp::ImageRepeat { dst, paint, .. } => {
                 rect_finite(dst) && optional_paint(paint)
             }
-            DrawOp::ImageRegion { paint, .. } => optional_paint(paint),
-            DrawOp::ImageNineSlice {
-                center_slice,
-                dst,
-                paint,
-                ..
-            } => rect_finite(center_slice) && rect_finite(dst) && optional_paint(paint),
+            DrawOp::ImageRegion { paint, .. } | DrawOp::ImageNineSlice { paint, .. } => {
+                optional_paint(paint)
+            }
             DrawOp::ImageFiltered { dst, paint, .. } => rect_finite(dst) && optional_paint(paint),
-            DrawOp::Texture {
-                dst, src, opacity, ..
-            } => rect_finite(dst) && src.as_ref().is_none_or(rect_finite) && opacity.is_finite(),
+            DrawOp::Texture { .. } => true,
             DrawOp::Shadow { elevation, .. } => elevation.is_finite(),
+            DrawOp::InsetShadow { offset, spread, .. } => {
+                offset_finite(offset) && spread.is_finite()
+            }
             DrawOp::Arc {
                 rect,
                 start_angle,
@@ -185,30 +187,11 @@ impl DrawOp {
             DrawOp::Points { points, paint, .. } => {
                 points.iter().all(point_finite) && paint_finite(paint)
             }
-            DrawOp::Vertices {
-                vertices,
-                tex_coords,
-                paint,
-                ..
-            } => {
-                vertices.iter().all(point_finite)
-                    && tex_coords
-                        .as_ref()
-                        .is_none_or(|coords| coords.iter().all(point_finite))
-                    && paint_finite(paint)
-            }
+            DrawOp::Vertices { paint, .. } => paint_finite(paint),
             DrawOp::Color { .. } => true,
             DrawOp::Paint { paint } => paint_finite(paint),
-            DrawOp::Atlas {
-                sprites,
-                transforms,
-                paint,
-                ..
-            } => {
-                sprites.iter().all(rect_finite)
-                    && transforms.iter().all(matrix_finite)
-                    && optional_paint(paint)
-            }
+            DrawOp::Atlas { paint, .. } => optional_paint(paint),
+            DrawOp::Spatial { dst, .. } => rect_finite(dst),
             DrawOp::SaveLayer { bounds, paint } => {
                 bounds.as_ref().is_none_or(rect_finite) && paint_finite(paint)
             }
@@ -273,6 +256,13 @@ fn shader_finite(shader: &Shader) -> bool {
         Shader::Image(ImageShader { transform, .. }) => transform
             .as_ref()
             .is_none_or(|rows| rows.iter().flatten().all(|value| value.is_finite())),
+        Shader::InColorSpace { shader, .. } => shader_finite(shader),
+        Shader::Fragment(fragment) => fragment
+            .uniform_bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&bytes| f32::from_ne_bytes(bytes).is_finite()),
     }
 }
 
@@ -293,6 +283,8 @@ fn point_finite(point: &Point<f64>) -> bool {
 pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
     match payload {
         StoredPayload::Path(path) => path.is_finite(),
+        StoredPayload::RRect(rrect) => rrect_finite(rrect),
+        StoredPayload::RSuperellipse(rse) => rsuperellipse_finite(rse),
         StoredPayload::NestedRRects(rrects) => {
             rrect_finite(&rrects.outer) && rrect_finite(&rrects.inner)
         }
@@ -302,7 +294,29 @@ pub(crate) fn payload_finite(payload: &StoredPayload) -> bool {
                 && region.tile.as_ref().is_none_or(rect_finite)
                 && region.filter.as_ref().is_none_or(color_filter_finite)
         }
+        StoredPayload::ImageNineSlice(slice) => {
+            rect_finite(&slice.center_slice) && rect_finite(&slice.dst)
+        }
+        StoredPayload::Texture(placement) => {
+            rect_finite(&placement.dst)
+                && placement.src.as_ref().is_none_or(rect_finite)
+                && placement.opacity.is_finite()
+        }
+        StoredPayload::Vertices(mesh) => {
+            mesh.vertices.iter().all(point_finite)
+                && mesh
+                    .tex_coords
+                    .as_ref()
+                    .is_none_or(|coords| coords.iter().all(point_finite))
+        }
+        StoredPayload::Atlas(atlas) => {
+            atlas.sprites.iter().all(rect_finite) && atlas.transforms.iter().all(matrix_finite)
+        }
         StoredPayload::ColorFilter(filter) => color_filter_finite(filter),
+        StoredPayload::Spatial(spatial) => match spatial {
+            super::payload::SpatialPlacement::Scene3d(scene) => scene.is_finite(),
+            super::payload::SpatialPlacement::CardScene3d(group) => group.is_finite(),
+        },
     }
 }
 fn offset_finite(offset: &Offset<f64>) -> bool {

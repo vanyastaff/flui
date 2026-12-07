@@ -264,7 +264,7 @@ where
             host,
             address: owner_dispatch.address,
             size: (phys_size.width as u32, phys_size.height as u32),
-            device: flui_engine::DeviceHealth::Healthy,
+            device: flui_engine::device::DeviceHealth::Healthy,
             renderer_dead: false,
         };
         let surface_host = raster.host.clone();
@@ -421,7 +421,7 @@ where
             bootstrap_android(root, config, hot_reload).inspect_err(|error| {
                 refusal.set(
                     error
-                        .downcast_ref::<flui_engine::EngineError>()
+                        .downcast_ref::<flui_engine::Error>()
                         .and_then(|error| crate::app::UnsupportedSystem::from_renderer(error)),
                 );
             })?;

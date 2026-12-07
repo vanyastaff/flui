@@ -20,7 +20,7 @@ use std::{
 /// [`BlockComment`] when the code of a line opens a block comment (`/*`): only
 /// line comments are stripped, and a `//` inside a block comment would cut it
 /// in half. A `/*` inside a line comment is part of that comment.
-pub(crate) fn code_of(source: &str) -> Result<String, BlockComment> {
+pub(crate) fn strip_comments(source: &str) -> Result<String, BlockComment> {
     let mut code = String::with_capacity(source.len());
     for (index, line) in source.lines().enumerate() {
         let line = line
@@ -38,7 +38,7 @@ pub(crate) fn code_of(source: &str) -> Result<String, BlockComment> {
     Ok(code)
 }
 
-/// A shader source opens a block comment, which [`code_of`] does not strip.
+/// A shader source opens a block comment, which [`strip_comments`] does not strip.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct BlockComment {
     /// The 1-based line that opens it.
@@ -107,7 +107,8 @@ pub(crate) fn write_copies(
     }
     fs::create_dir_all(copies_root)?;
     for (below_root, source) in sources {
-        let code = code_of(source).map_err(|error| format!("{}: {error}", below_root.display()))?;
+        let code =
+            strip_comments(source).map_err(|error| format!("{}: {error}", below_root.display()))?;
         let copy = copies_root.join(below_root);
         if let Some(parent) = copy.parent() {
             fs::create_dir_all(parent)?;
@@ -121,7 +122,7 @@ pub(crate) fn write_copies(
 mod tests {
     use std::{fs, path::PathBuf};
 
-    use super::{BlockComment, code_of, read_sources, write_copies};
+    use super::{BlockComment, read_sources, strip_comments, write_copies};
 
     #[test]
     fn a_shader_keeps_its_code_and_loses_comments_indentation_and_blank_lines() {
@@ -134,7 +135,7 @@ mod tests {
             ("let a = 6 / 2;\n", "let a = 6 / 2;\n"),
             ("", ""),
         ] {
-            assert_eq!(code_of(source).as_deref(), Ok(code), "{source:?}");
+            assert_eq!(strip_comments(source).as_deref(), Ok(code), "{source:?}");
         }
     }
 
@@ -145,7 +146,11 @@ mod tests {
             ("let a = 1;\nlet b = 2; /* two */\n", 2),
             ("let a = 1;\n/* opens // and goes on\n*/\n", 2),
         ] {
-            assert_eq!(code_of(source), Err(BlockComment { line }), "{source:?}");
+            assert_eq!(
+                strip_comments(source),
+                Err(BlockComment { line }),
+                "{source:?}"
+            );
         }
     }
 

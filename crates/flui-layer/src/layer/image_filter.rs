@@ -81,6 +81,18 @@ impl ImageFilterLayer {
         Self::new(ImageFilter::blur_directional(sigma_x, sigma_y))
     }
 
+    /// A Gaussian blur with per-axis standard deviations and explicit edge tiling.
+    #[inline]
+    pub fn blur_with_tile_mode(
+        sigma_x: f64,
+        sigma_y: f64,
+        tile_mode: flui_painting::paint::TileMode,
+    ) -> Self {
+        Self::new(ImageFilter::blur_with_tile_mode(
+            sigma_x, sigma_y, tile_mode,
+        ))
+    }
+
     /// A morphological dilation by `radius` pixels: bright regions grow (glow).
     #[inline]
     pub fn dilate(radius: f64) -> Self {
