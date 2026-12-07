@@ -84,6 +84,10 @@ const _GENERATED_MORPH_OP_OFFSET_CHECK: () = {
 pub(crate) struct MorphologyPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
+    /// Cached group-0 bind-group layout reused across morphology passes.
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    /// Cached nearest ClampToEdge sampler reused across morphology passes.
+    pub(crate) sampler: wgpu::Sampler,
 }
 
 impl MorphologyPipeline {
@@ -92,7 +96,7 @@ impl MorphologyPipeline {
     /// WGSL shader compilation happens here; a wgpu validation error surfaces
     /// at this call site, which the GPU construction test exercises.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -153,6 +157,21 @@ impl MorphologyPipeline {
             cache: gpu.cache(),
         });
 
-        Self { pipeline }
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Morphology Nearest Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
+        Self {
+            pipeline,
+            bind_group_layout,
+            sampler,
+        }
     }
 }

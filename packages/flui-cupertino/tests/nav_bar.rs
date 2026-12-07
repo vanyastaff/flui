@@ -306,7 +306,9 @@ pub fn a_translucent_bar_blurs_its_backdrop_and_an_opaque_one_does_not() {
         assert!(
             matches!(
                 blur,
-                ImageFilter::Blur { sigma_x, sigma_y } if sigma_x == 10.0 && sigma_y == 10.0
+                ImageFilter::Blur {
+                    sigma_x, sigma_y, ..
+                } if sigma_x == 10.0 && sigma_y == 10.0
             ),
             "{name}: a sigma-10 blur: {blur:?}"
         );

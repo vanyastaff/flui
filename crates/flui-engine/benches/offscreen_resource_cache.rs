@@ -60,10 +60,7 @@ fn backdrops(side: u32, anisotropic: bool) -> LayerTree {
         tree.push_child(
             tree.root(),
             Layer::from(BackdropFilterLayer::new(
-                ImageFilter::Blur {
-                    sigma_x: 3.0,
-                    sigma_y: if anisotropic { 0.0 } else { 3.0 },
-                },
+                ImageFilter::blur_directional(3.0, if anisotropic { 0.0 } else { 3.0 }),
                 BlendMode::Src,
                 Rect::from_xywh(
                     inset,

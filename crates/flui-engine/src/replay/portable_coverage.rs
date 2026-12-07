@@ -1,16 +1,15 @@
 //! One ordered draw isolated into independent paint and geometric coverage.
 use crate::{
     device::domain::PreparedCost,
-    error::{EngineError, EngineResult},
-    frame::render_target::RenderTarget,
+    error::{Error, Result},
+    frame::RenderTarget,
     resources::GpuResources,
     resources::texture_pool::PooledTexture,
 };
 use flui_painting::paint::BlendMode;
-use wgpu::util::DeviceExt;
 
-fn limit(resource: &'static str, requested: usize, limit: usize) -> EngineError {
-    EngineError::PreparedResourceLimit {
+fn limit(resource: &'static str, requested: usize, limit: usize) -> Error {
+    Error::PreparedResourceLimit {
         resource,
         requested,
         limit,
@@ -24,8 +23,7 @@ pub(crate) struct PortableCoveragePipeline {
 }
 
 pub(crate) struct PreparedCoverageBackdrop {
-    texture: wgpu::Texture,
-    view: wgpu::TextureView,
+    snapshot: PooledTexture,
     origin: (u32, u32),
     extent: (u32, u32),
     target_size: (u32, u32),
@@ -41,11 +39,9 @@ impl PreparedCoverageBackdrop {
         extent: (u32, u32),
         format: wgpu::TextureFormat,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<Self> {
+    ) -> Result<Self> {
         PortableCoveragePipeline::validate_device_limits(device, format)?;
-        let destination = target
-            .texture
-            .ok_or(EngineError::CompositeBackdropUnavailable)?;
+        let destination = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
         let target_size = (destination.width(), destination.height());
         if destination.format() != format
             || destination.dimension() != wgpu::TextureDimension::D2
@@ -65,13 +61,14 @@ impl PreparedCoverageBackdrop {
                 .checked_add(extent.1)
                 .is_none_or(|end| end > target_size.1)
         {
-            return Err(EngineError::InvalidRenderTarget {
+            return Err(Error::InvalidRenderTarget {
                 reason: "invalid coverage tile destination or extent",
             });
         }
+        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
         let bytes = (extent.0 as usize)
             .checked_mul(extent.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(4))
+            .and_then(|pixels| pixels.checked_mul(bpp))
             .and_then(|bytes| bytes.checked_add(16))
             .ok_or_else(|| limit("coverage tile bytes", usize::MAX, usize::MAX - 1))?;
         resources.reserve_prepared(PreparedCost {
@@ -81,20 +78,9 @@ impl PreparedCoverageBackdrop {
                 + 4 * std::mem::size_of::<wgpu::BindGroupEntry<'_>>(),
             objects: 4,
         })?;
-        let snapshot = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Coverage Tile Destination Snapshot"),
-            size: wgpu::Extent3d {
-                width: extent.0,
-                height: extent.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
+        let snapshot = resources
+            .layer_texture_pool_mut()
+            .acquire(extent.0, extent.1, format);
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: destination,
@@ -107,7 +93,7 @@ impl PreparedCoverageBackdrop {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
-                texture: &snapshot,
+                texture: snapshot.texture(),
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -119,8 +105,7 @@ impl PreparedCoverageBackdrop {
             },
         );
         Ok(Self {
-            view: snapshot.create_view(&wgpu::TextureViewDescriptor::default()),
-            texture: snapshot,
+            snapshot,
             origin,
             extent,
             target_size,
@@ -136,13 +121,14 @@ impl PreparedCoverageBackdrop {
         self,
         pipeline: &PortableCoveragePipeline,
         device: &wgpu::Device,
+        resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         foreground: &PooledTexture,
         coverage: &PooledTexture,
         mode: BlendMode,
         scissor: Option<(u32, u32, u32, u32)>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         for tile in [foreground, coverage] {
             let texture = tile.texture();
             if texture.dimension() != wgpu::TextureDimension::D2
@@ -157,10 +143,11 @@ impl PreparedCoverageBackdrop {
                     texture.format(),
                     wgpu::TextureFormat::Rgba8Unorm
                         | wgpu::TextureFormat::Bgra8Unorm
+                        | wgpu::TextureFormat::Rgba16Float
                         | wgpu::TextureFormat::R8Unorm
                 )
             {
-                return Err(EngineError::InvalidRenderTarget {
+                return Err(Error::InvalidRenderTarget {
                     reason: "invalid coverage tile source",
                 });
             }
@@ -170,14 +157,14 @@ impl PreparedCoverageBackdrop {
             _coverage: None,
             source: foreground.view().clone(),
             coverage: coverage.view().clone(),
-            destination: self.view,
-            _destination: self.texture,
+            destination: self.snapshot.view().clone(),
+            _destination: self.snapshot,
             size: self.extent,
             origin: self.origin,
             target_size: self.target_size,
             format: self.format,
         }
-        .composite(pipeline, device, encoder, target, mode, scissor)
+        .composite(pipeline, device, resources, encoder, target, mode, scissor)
     }
 }
 
@@ -185,12 +172,14 @@ impl PortableCoveragePipeline {
     pub(crate) fn validate_device_limits(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         if !matches!(
             format,
-            wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            wgpu::TextureFormat::Rgba8Unorm
+                | wgpu::TextureFormat::Bgra8Unorm
+                | wgpu::TextureFormat::Rgba16Float
         ) {
-            return Err(EngineError::CompositeBackdropUnavailable);
+            return Err(Error::CompositeBackdropUnavailable);
         }
         let attachment_cost = format
             .target_pixel_byte_cost()
@@ -199,7 +188,7 @@ impl PortableCoveragePipeline {
                     .target_pixel_byte_cost()
                     .and_then(|coverage| paint.checked_add(coverage))
             })
-            .ok_or(EngineError::InvalidRenderTarget {
+            .ok_or(Error::InvalidRenderTarget {
                 reason: "unsupported coverage attachment cost",
             })?;
         let limits = device.limits();
@@ -246,7 +235,7 @@ impl PortableCoveragePipeline {
     }
 
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -305,7 +294,17 @@ impl PortableCoveragePipeline {
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[(
+                        "clamp_plus",
+                        if format == wgpu::TextureFormat::Rgba16Float {
+                            0.0
+                        } else {
+                            1.0
+                        },
+                    )],
+                    ..Default::default()
+                },
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
@@ -322,9 +321,9 @@ impl PortableCoveragePipeline {
 }
 
 pub(crate) struct PreparedCoverage {
-    _source: Option<wgpu::Texture>,
-    _coverage: Option<wgpu::Texture>,
-    _destination: wgpu::Texture,
+    _source: Option<PooledTexture>,
+    _coverage: Option<PooledTexture>,
+    _destination: PooledTexture,
     source: wgpu::TextureView,
     coverage: wgpu::TextureView,
     destination: wgpu::TextureView,
@@ -341,10 +340,8 @@ impl PreparedCoverage {
         target: RenderTarget<'_>,
         region: (u32, u32, u32, u32),
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<Self> {
-        let texture = target
-            .texture
-            .ok_or(EngineError::CompositeBackdropUnavailable)?;
+    ) -> Result<Self> {
+        let texture = target.texture.ok_or(Error::CompositeBackdropUnavailable)?;
         let format = texture.format();
         PortableCoveragePipeline::validate_device_limits(device, format)?;
         if texture.dimension() != wgpu::TextureDimension::D2
@@ -354,7 +351,7 @@ impl PreparedCoverage {
                 .usage()
                 .contains(wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::RENDER_ATTACHMENT)
         {
-            return Err(EngineError::InvalidRenderTarget {
+            return Err(Error::InvalidRenderTarget {
                 reason: "coverage requires a single-layer, single-sample D2 COPY_SRC render attachment",
             });
         }
@@ -370,7 +367,7 @@ impl PreparedCoverage {
                 .checked_add(size.1)
                 .is_none_or(|end| end > target_size.1)
         {
-            return Err(EngineError::InvalidRenderTarget {
+            return Err(Error::InvalidRenderTarget {
                 reason: "coverage crop exceeds target extent",
             });
         }
@@ -378,14 +375,16 @@ impl PreparedCoverage {
             || size.1 == 0
             || size.0.max(size.1) > device.limits().max_texture_dimension_2d
         {
-            return Err(EngineError::InvalidTargetSize {
+            return Err(Error::InvalidTargetSize {
                 width: size.0,
                 height: size.1,
             });
         }
+        let bpp = format.block_copy_size(None).unwrap_or(4) as usize;
+        let bytes_per_pixel = bpp.saturating_mul(2).saturating_add(1);
         let bytes = (size.0 as usize)
             .checked_mul(size.1 as usize)
-            .and_then(|pixels| pixels.checked_mul(9))
+            .and_then(|pixels| pixels.checked_mul(bytes_per_pixel))
             .and_then(|bytes| bytes.checked_add(48))
             .ok_or_else(|| limit("coverage prepared bytes", usize::MAX, usize::MAX - 1))?;
         resources.reserve_prepared(PreparedCost {
@@ -395,35 +394,10 @@ impl PreparedCoverage {
                 + 5 * std::mem::size_of::<wgpu::BindGroupEntry<'_>>(),
             objects: 10,
         })?;
-        let create = |label, format, usage| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let isolation_usage =
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        let source = create("Isolated Paint", format, isolation_usage);
-        let coverage = create(
-            "Independent Geometry Coverage",
-            wgpu::TextureFormat::R8Unorm,
-            isolation_usage,
-        );
-        let destination = create(
-            "Coverage Destination Snapshot",
-            format,
-            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
+        let pool = resources.layer_texture_pool_mut();
+        let source = pool.acquire(size.0, size.1, format);
+        let coverage = pool.acquire(size.0, size.1, wgpu::TextureFormat::R8Unorm);
+        let destination = pool.acquire(size.0, size.1, format);
         encoder.copy_texture_to_texture(
             wgpu::TexelCopyTextureInfo {
                 texture,
@@ -436,7 +410,7 @@ impl PreparedCoverage {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyTextureInfo {
-                texture: &destination,
+                texture: destination.texture(),
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -448,9 +422,9 @@ impl PreparedCoverage {
             },
         );
         Ok(Self {
-            source: source.create_view(&wgpu::TextureViewDescriptor::default()),
-            coverage: coverage.create_view(&wgpu::TextureViewDescriptor::default()),
-            destination: destination.create_view(&wgpu::TextureViewDescriptor::default()),
+            source: source.view().clone(),
+            coverage: coverage.view().clone(),
+            destination: destination.view().clone(),
             _source: Some(source),
             _coverage: Some(coverage),
             _destination: destination,
@@ -468,18 +442,23 @@ impl PreparedCoverage {
         &self.coverage
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "disjoint borrows of pipeline, device, resources, encoder, and target"
+    )]
     pub(crate) fn composite(
         self,
         pipeline: &PortableCoveragePipeline,
         device: &wgpu::Device,
+        resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
         target: RenderTarget<'_>,
         mode: BlendMode,
         scissor: Option<(u32, u32, u32, u32)>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let mode = mode_index(mode)?;
         if pipeline.format != self.format {
-            return Err(EngineError::CompositeBackdropUnavailable);
+            return Err(Error::CompositeBackdropUnavailable);
         }
         let scissor = scissor.unwrap_or((0, 0, self.target_size.0, self.target_size.1));
         if scissor.2 == 0 || scissor.3 == 0 {
@@ -494,7 +473,7 @@ impl PreparedCoverage {
                 .checked_add(scissor.3)
                 .is_none_or(|bottom| bottom > self.target_size.1)
         {
-            return Err(EngineError::InvalidTargetSize {
+            return Err(Error::InvalidTargetSize {
                 width: scissor.2,
                 height: scissor.3,
             });
@@ -507,11 +486,12 @@ impl PreparedCoverage {
             return Ok(());
         }
         let scissor = (left, top, right - left, bottom - top);
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Portable Coverage Mode"),
-            contents: bytemuck::cast_slice(&[mode, self.origin.0, self.origin.1, 0]),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let uniform_slice = resources.uniform_pool_mut().alloc(bytemuck::cast_slice(&[
+            mode,
+            self.origin.0,
+            self.origin.1,
+            0,
+        ]));
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Portable Coverage Composite"),
             layout: &pipeline.layout,
@@ -530,7 +510,7 @@ impl PreparedCoverage {
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
-                    resource: uniform.as_entire_binding(),
+                    resource: uniform_slice.as_binding_resource(),
                 },
             ],
         });
@@ -555,7 +535,7 @@ impl PreparedCoverage {
     }
 }
 
-fn mode_index(mode: BlendMode) -> EngineResult<u32> {
+fn mode_index(mode: BlendMode) -> Result<u32> {
     Ok(match mode {
         BlendMode::Clear => 0,
         BlendMode::Src => 1,
@@ -585,6 +565,6 @@ fn mode_index(mode: BlendMode) -> EngineResult<u32> {
         | BlendMode::Hue
         | BlendMode::Saturation
         | BlendMode::Color
-        | BlendMode::Luminosity => return Err(EngineError::UnsupportedCoverageBlend { mode }),
+        | BlendMode::Luminosity => return Err(Error::UnsupportedCoverageBlend { mode }),
     })
 }

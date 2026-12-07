@@ -1,7 +1,6 @@
 //! Decoded image filter parameters, shared by recording and both replay paths.
 
 use flui_painting::paint::ColorFilter;
-use wgpu::util::DeviceExt;
 
 /// A uniform is also the batch identity: two draws only share a batch when all
 /// effective filter parameters agree. Images keep their original texture key.
@@ -41,6 +40,16 @@ mod generated {
 }
 
 impl ImageSourceFilter {
+    pub(crate) fn can_build_pipelines(device: &wgpu::Device) -> bool {
+        let limits = device.limits();
+        let uniform_bytes =
+            size_of::<generated::image_source_filter_layout::ImageSourceFilter>() as u64;
+        limits.max_bind_groups >= 4
+            && limits.max_uniform_buffers_per_shader_stage >= 3
+            && limits.max_uniform_buffer_binding_size >= uniform_bytes
+            && limits.max_buffer_size >= uniform_bytes
+    }
+
     pub(crate) fn from_filter(filter: ColorFilter) -> Option<Self> {
         let mut value = generated::image_source_filter_layout::ImageSourceFilter::zeroed();
         match filter {
@@ -77,7 +86,7 @@ impl ImageSourceFilter {
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         resources: &mut crate::resources::GpuResources,
-    ) -> crate::error::EngineResult<wgpu::BindGroup> {
+    ) -> crate::error::Result<wgpu::BindGroup> {
         let limits = device.limits();
         let uniform_bytes =
             size_of::<generated::image_source_filter_layout::ImageSourceFilter>() as u64;
@@ -99,7 +108,7 @@ impl ImageSourceFilter {
             ),
         ] {
             if requested > limit {
-                return Err(crate::EngineError::PreparedResourceLimit {
+                return Err(crate::Error::PreparedResourceLimit {
                     resource,
                     requested: requested as usize,
                     limit: limit as usize,
@@ -112,17 +121,13 @@ impl ImageSourceFilter {
             cpu_bytes: bytes.len(),
             objects: 2,
         })?;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Decoded image source filter"),
-            contents: bytes,
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
+        let slice = resources.uniform_pool_mut().alloc(bytes);
         Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Decoded image source filter"),
             layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: buffer.as_entire_binding(),
+                resource: slice.as_binding_resource(),
             }],
         }))
     }

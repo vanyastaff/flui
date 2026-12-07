@@ -1,0 +1,169 @@
+//! GPU readback and container validation tests for `KTX2` block-compressed textures,
+//! BC1 RGB vs RGBA 1-bit punchthrough alpha semantics, and ZLIB supercompression (`3`).
+
+use flui_foundation::geometry::Rect;
+use flui_layer::SceneBuilder;
+use flui_painting::{
+    Canvas,
+    paint::{Image, Ktx2Error, Ktx2Format, Ktx2Image, Paint},
+    styling::Color,
+};
+
+fn pixel_at(bytes: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
+    let idx = ((y * width + x) * 4) as usize;
+    [bytes[idx], bytes[idx + 1], bytes[idx + 2], bytes[idx + 3]]
+}
+
+#[test]
+fn ktx2_bc1_rgb_vs_rgba_and_zlib_supercompression_read_back() {
+    let Some(renderer) = crate::tests::support::renderer_or_skip() else {
+        return;
+    };
+
+    assert_eq!(
+        Ktx2Image::parse(b"not a ktx2"),
+        Err(Ktx2Error::InvalidHeader)
+    );
+
+    // 1. Two-mip BC1 KTX2 image: left half Red, right half Green.
+    let make_red_green = |w: u32, h: u32| -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _y in 0..h {
+            for x in 0..w {
+                if x < w / 2 {
+                    rgba.extend_from_slice(&[255, 0, 0, 255]);
+                } else {
+                    rgba.extend_from_slice(&[0, 255, 0, 255]);
+                }
+            }
+        }
+        rgba
+    };
+    let mip0 = Ktx2Image::compress_rgba8_to_bc1(16, 16, &make_red_green(16, 16));
+    let mip1 = Ktx2Image::compress_rgba8_to_bc1(8, 8, &make_red_green(8, 8));
+    let encoded =
+        Ktx2Image::encode(Ktx2Format::Bc1RgbaUnorm, 16, 16, &[mip0, mip1]).expect("encode KTX2");
+
+    assert!(matches!(
+        Ktx2Image::parse(&encoded[..encoded.len() - 1]),
+        Err(Ktx2Error::CorruptLevel { level: 1 })
+    ));
+
+    let ktx_img = Image::from_ktx2_bytes(&encoded).expect("parse KTX2 image");
+    let mut builder = SceneBuilder::new();
+    let mut canvas = Canvas::new();
+    canvas.draw_image(ktx_img, Rect::from_xywh(0.0, 0.0, 16.0, 16.0), None);
+    builder.add_picture(canvas.finish());
+
+    let bytes = renderer
+        .render_scene(&builder.build(), (16, 16))
+        .expect("render BC1 KTX2 texture");
+    let left = pixel_at(&bytes, 16, 2, 8);
+    let right = pixel_at(&bytes, 16, 13, 8);
+    assert!(left[0] >= 245 && left[1] <= 8 && left[2] <= 8 && left[3] == 255);
+    assert!(right[1] >= 245 && right[0] <= 8 && right[2] <= 8 && right[3] == 255);
+
+    // 2. BC1 3-color mode (`color0 <= color1`) with all texels selecting index `3`:
+    //    - `Bc1RgbUnorm` (`VK_FORMAT_BC1_RGB_UNORM_BLOCK`) decodes index 3 as OPAQUE black `[0, 0, 0, 255]`.
+    //    - `Bc1RgbaUnorm` (`VK_FORMAT_BC1_RGBA_UNORM_BLOCK`) decodes index 3 as TRANSPARENT `[0, 0, 0, 0]`.
+    let block_index3 = [0x00_u8, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
+    let bc1_rgb_bytes = Ktx2Image::encode(Ktx2Format::Bc1RgbUnorm, 4, 4, &[block_index3.to_vec()])
+        .expect("encode BC1 RGB");
+    let bc1_rgba_bytes =
+        Ktx2Image::encode(Ktx2Format::Bc1RgbaUnorm, 4, 4, &[block_index3.to_vec()])
+            .expect("encode BC1 RGBA");
+
+    let img_rgb = Image::from_ktx2_bytes(&bc1_rgb_bytes).expect("parse BC1 RGB");
+    let img_rgba = Image::from_ktx2_bytes(&bc1_rgba_bytes).expect("parse BC1 RGBA");
+    assert_ne!(
+        {
+            let mut c = Canvas::new();
+            c.draw_image(img_rgb.clone(), Rect::from_xywh(0.0, 0.0, 4.0, 4.0), None);
+            c.finish().fingerprint()
+        },
+        {
+            let mut c = Canvas::new();
+            c.draw_image(img_rgba.clone(), Rect::from_xywh(0.0, 0.0, 4.0, 4.0), None);
+            c.finish().fingerprint()
+        },
+        "distinct KTX2 format payloads must produce distinct DisplayList fingerprints"
+    );
+
+    let mut alpha_sb = SceneBuilder::new();
+    let mut alpha_cv = Canvas::new();
+    alpha_cv.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 16.0, 8.0),
+        &Paint::fill(Color::rgb(0, 255, 0)),
+    );
+    alpha_cv.draw_image(img_rgb, Rect::from_xywh(0.0, 0.0, 8.0, 8.0), None);
+    alpha_cv.draw_image(img_rgba, Rect::from_xywh(8.0, 0.0, 8.0, 8.0), None);
+    alpha_sb.add_picture(alpha_cv.finish());
+    let alpha_out = renderer
+        .render_scene(&alpha_sb.build(), (16, 8))
+        .expect("render BC1 RGB vs RGBA over green backdrop");
+    assert_eq!(
+        pixel_at(&alpha_out, 16, 4, 4),
+        [0, 0, 0, 255],
+        "BC1 RGB index 3 must paint opaque black over the green backdrop"
+    );
+    assert_eq!(
+        pixel_at(&alpha_out, 16, 12, 4),
+        [0, 255, 0, 255],
+        "BC1 RGBA index 3 must stay transparent, letting the green backdrop through"
+    );
+
+    // 3. KTX2 supercompressionScheme: `2` (Zstandard) is refused with
+    //    `UnsupportedSupercompression { scheme: 2 }`, while `3` (ZLIB) inflates and renders.
+    let raw_cyan = [0_u8, 200, 255, 255].repeat(4 * 4);
+    let zlib_payload = {
+        let len = raw_cyan.len() as u16;
+        let nlen = !len;
+        let mut s1 = 1_u32;
+        let mut s2 = 0_u32;
+        for &b in &raw_cyan {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        let adler = (s2 << 16) | s1;
+        let mut z = Vec::with_capacity(7 + raw_cyan.len() + 4);
+        z.extend_from_slice(&[0x78, 0x01, 0x01]);
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&nlen.to_le_bytes());
+        z.extend_from_slice(&raw_cyan);
+        z.extend_from_slice(&adler.to_be_bytes());
+        z
+    };
+    let make_supercompressed = |scheme: u32| -> Vec<u8> {
+        let level_offset = 104_usize;
+        let mut buf = vec![0_u8; level_offset + zlib_payload.len()];
+        buf[0..12].copy_from_slice(&[
+            0xAB, 0x4B, 0x54, 0x58, 0x20, 0x32, 0x30, 0xBB, 0x0D, 0x0A, 0x1A, 0x0A,
+        ]);
+        buf[12..16].copy_from_slice(&37_u32.to_le_bytes()); // VK_FORMAT_R8G8B8A8_UNORM
+        buf[16..20].copy_from_slice(&1_u32.to_le_bytes());
+        buf[20..24].copy_from_slice(&4_u32.to_le_bytes());
+        buf[24..28].copy_from_slice(&4_u32.to_le_bytes());
+        buf[36..40].copy_from_slice(&1_u32.to_le_bytes());
+        buf[40..44].copy_from_slice(&1_u32.to_le_bytes());
+        buf[44..48].copy_from_slice(&scheme.to_le_bytes());
+        buf[80..88].copy_from_slice(&(level_offset as u64).to_le_bytes());
+        buf[88..96].copy_from_slice(&(zlib_payload.len() as u64).to_le_bytes());
+        buf[96..104].copy_from_slice(&(raw_cyan.len() as u64).to_le_bytes());
+        buf[level_offset..].copy_from_slice(&zlib_payload);
+        buf
+    };
+    assert_eq!(
+        Ktx2Image::parse(&make_supercompressed(2)),
+        Err(Ktx2Error::UnsupportedSupercompression { scheme: 2 })
+    );
+    let zlib_img =
+        Image::from_ktx2_bytes(&make_supercompressed(3)).expect("scheme 3 ZLIB KTX2 parses");
+    let mut zlib_sb = SceneBuilder::new();
+    let mut zlib_cv = Canvas::new();
+    zlib_cv.draw_image(zlib_img, Rect::from_xywh(0.0, 0.0, 4.0, 4.0), None);
+    zlib_sb.add_picture(zlib_cv.finish());
+    let zlib_out = renderer
+        .render_scene(&zlib_sb.build(), (4, 4))
+        .expect("render ZLIB KTX2");
+    assert_eq!(pixel_at(&zlib_out, 4, 2, 2), [0, 200, 255, 255]);
+}

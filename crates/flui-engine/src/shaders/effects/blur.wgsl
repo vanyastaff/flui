@@ -1,81 +1,27 @@
 // blur.wgsl
 //
-// Separable Gaussian blur — one fragment shader parameterised by `direction`
-// covers both the horizontal (U-axis) and vertical (V-axis) sub-passes.
+// Separable Gaussian blur (`fs_main`) and Dual Kawase pyramid blur
+// (`fs_kawase_down`, `fs_kawase_up`) with full `TileMode` boundary addressing
+// (`Decal`, `Clamp`, `Repeat`, `Mirror`).
 //
-// ## Correctness contracts
-//
-// **Premultiplied-direct, sRGB-encoded, NO unpremultiply.**
-// The source texture is premultiplied RGBA in sRGB-encoded space (as rendered by
-// the engine). Gaussian filtering in sRGB space with premultiplied values matches
-// Impeller `gaussian_blur_filter_contents.cc:935` (`apply_unpremultiply=false`).
-// This avoids the "dark halo" artefact that unpremultiply-first blur produces
-// around translucent edges.
-//
-// **Exact √3-sigma kernel (Impeller match).**
-// The kernel half-radius is `ceil(sigma × √3)`, matching Impeller's
-// `kKernelRadiusPerSigma = √3` (`sigma.h:24`).  This is a deliberately tight
-// kernel; running-sum renormalisation (below) compensates for the truncation.
-//
-// **Running-sum renormalisation.**
-// Weights are accumulated into `tally` and the final `acc` is divided by `tally`
-// rather than the theoretical integral. This exactly renormalises the truncated
-// kernel: the result is correct even when the kernel is small relative to sigma.
-//
-// **Decal semantics.**
-// wgpu has no `AddressMode::Decal`.  The H pass implements decal in-shader:
-// samples outside `content_rect_uv` → `vec4(0.0)`.  The V pass decals at the
-// texture edge `[0,1]` (reads the H-pass halo).
-//
-// **Anisotropic.**
-// `sigma` is the sigma for *this* sub-pass: `sigma_x` for the H pass, `sigma_y`
-// for the V pass.  The CPU driver (`apply_blur`) selects the sigma per direction.
-//
-// ## Bind-group layout (group 0)
-//
-// | Binding | Stage | Type                     | Content                          |
-// |---------|-------|--------------------------|----------------------------------|
-// | 0       | FS    | Uniform buffer           | `BlurUniforms` (32 bytes)        |
-// | 1       | FS    | 2D float texture         | Source (premultiplied RGBA)      |
-// | 2       | FS    | Linear-filtering sampler | Bilinear + ClampToEdge           |
-//
-// ## Vertex stage
-//
-// No vertex buffer. The VS synthesises 6 vertices from @builtin(vertex_index)
-// covering the full viewport ([0,0]→[1,1] NDC quad, two CCW triangles).
-// Mirrors morphology.wgsl exactly.
-//
-// ## Uniform layout (`BlurUniforms`, 32 bytes)
-//
-// | Byte offset | Size | Field            | Semantics                         |
-// |-------------|------|------------------|-----------------------------------|
-// | 0           | 8    | texture_size     | Source texture size in pixels     |
-// | 8           | 4    | sigma            | Gaussian σ for this sub-pass      |
-// | 12          | 4    | direction        | 0.0 = horizontal, 1.0 = vertical  |
-// | 16          | 16   | content_rect_uv  | [min_u, min_v, max_u, max_v]      |
-//
-// Total = 32 bytes ✓
+// Premultiplied-direct, sRGB-encoded (or linear float when bound to an
+// `Rgba16Float` working target), matching Impeller's Gaussian contract.
 
-// ─── Uniforms ────────────────────────────────────────────────────────────────
-
-// WGSL uniform-block layout (§13.4.1 / WebGPU §3.13.3):
-//   vec2<f32>  →  8 bytes  (align 8)
-//   f32        →  4 bytes  (align 4)
-//   f32        →  4 bytes  (align 4)   — texture_size + sigma + direction = 16 bytes at offset 0
-//   vec4<f32>  →  16 bytes (align 16)  — content_rect_uv at offset 16
-// Total = 32 bytes ✓
 struct BlurUniforms {
-    /// Source texture size in pixels — used to convert kernel offsets to UV.
+    // Source texture size in pixels (`src_texture` dimensions).
     texture_size: vec2<f32>,
-    /// Gaussian sigma for this sub-pass (sigma_x for H, sigma_y for V).
+    // Gaussian sigma for this sub-pass (`sigma_x` for H, `sigma_y` for V).
     sigma: f32,
-    /// Pass direction: 0.0 = horizontal (U axis), 1.0 = vertical (V axis).
+    // Pass direction: 0.0 = horizontal (U axis), 1.0 = vertical (V axis).
     direction: f32,
-    /// Content rectangle in UV space `[min_u, min_v, max_u, max_v]`.
-    ///
-    /// H pass: decal at the content rect — samples outside → `vec4(0.0)`.
-    /// V pass: `[0.0, 0.0, 1.0, 1.0]` — decal at texture edge to include H halo.
+    // Content rectangle in UV space `[min_u, min_v, max_u, max_v]`.
     content_rect_uv: vec4<f32>,
+    // Dual Kawase per-axis tap step multiplier.
+    kawase_offset: vec2<f32>,
+    // Boundary addressing mode: 0 = Decal, 1 = Clamp, 2 = Repeat, 3 = Mirror.
+    tile_mode: u32,
+    // Reserved flags word keeping the uniform block 16-byte aligned (48 bytes).
+    pass_flags: u32,
 }
 
 @group(0) @binding(0)
@@ -87,22 +33,17 @@ var src_texture: texture_2d<f32>;
 @group(0) @binding(2)
 var src_sampler: sampler;
 
-// ─── Vertex stage ─────────────────────────────────────────────────────────────
-
 struct VertexOutput {
     @builtin(position) position: vec4<f32>,
     @location(0)       uv:       vec2<f32>,
 }
 
-// Full-viewport quad: 6 vertices from vertex_index, two CCW triangles.
-// Covers NDC [(-1,-1)..(1,1)] with UV [(0,0)..(1,1)].
-// Identical pattern to morphology.wgsl — no vertex buffer.
 @vertex
 fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
-    let xs = array<f32,6>(-1.0,  1.0, -1.0,  1.0,  1.0, -1.0);
-    let ys = array<f32,6>(-1.0, -1.0,  1.0, -1.0,  1.0,  1.0);
-    let us = array<f32,6>( 0.0,  1.0,  0.0,  1.0,  1.0,  0.0);
-    let vs = array<f32,6>( 1.0,  1.0,  0.0,  1.0,  0.0,  0.0);
+    let xs = array<f32, 6>(-1.0,  1.0, -1.0,  1.0,  1.0, -1.0);
+    let ys = array<f32, 6>(-1.0, -1.0,  1.0, -1.0,  1.0,  1.0);
+    let us = array<f32, 6>( 0.0,  1.0,  0.0,  1.0,  1.0,  0.0);
+    let vs = array<f32, 6>( 1.0,  1.0,  0.0,  1.0,  0.0,  0.0);
 
     var out: VertexOutput;
     out.position = vec4<f32>(xs[vi], ys[vi], 0.0, 1.0);
@@ -110,76 +51,140 @@ fn vs_main(@builtin(vertex_index) vi: u32) -> VertexOutput {
     return out;
 }
 
-// ─── Fragment stage ───────────────────────────────────────────────────────────
+// Sample `src_texture` at `uv` honoring `u.tile_mode` over `u.content_rect_uv`.
+fn sample_tiled(uv: vec2<f32>) -> vec4<f32> {
+    if u.tile_mode == 0u {
+        let inside: bool =
+            uv.x >= u.content_rect_uv.x &&
+            uv.y >= u.content_rect_uv.y &&
+            uv.x <= u.content_rect_uv.z &&
+            uv.y <= u.content_rect_uv.w;
+        return select(
+            vec4<f32>(0.0),
+            textureSampleLevel(src_texture, src_sampler, uv, 0.0),
+            inside,
+        );
+    }
+
+    let half_texel: vec2<f32> = vec2<f32>(0.5) / u.texture_size;
+    let center: vec2<f32> = 0.5 * (u.content_rect_uv.xy + u.content_rect_uv.zw);
+    let lo: vec2<f32> = min(u.content_rect_uv.xy + half_texel, center);
+    let hi: vec2<f32> = max(u.content_rect_uv.zw - half_texel, center);
+
+    if u.tile_mode == 1u {
+        return textureSampleLevel(src_texture, src_sampler, clamp(uv, lo, hi), 0.0);
+    }
+
+    let span: vec2<f32> = max(u.content_rect_uv.zw - u.content_rect_uv.xy, half_texel * 2.0);
+    let t: vec2<f32> = (uv - u.content_rect_uv.xy) / span;
+    if u.tile_mode == 2u {
+        let wrapped: vec2<f32> = u.content_rect_uv.xy + (t - floor(t)) * span;
+        return textureSampleLevel(src_texture, src_sampler, clamp(wrapped, lo, hi), 0.0);
+    }
+
+    let t_mod: vec2<f32> = t - 2.0 * floor(t * 0.5);
+    let t_mir: vec2<f32> = vec2<f32>(1.0) - abs(t_mod - vec2<f32>(1.0));
+    let mirrored: vec2<f32> = u.content_rect_uv.xy + t_mir * span;
+    return textureSampleLevel(src_texture, src_sampler, clamp(mirrored, lo, hi), 0.0);
+}
+
+fn is_interior_uv(uv: vec2<f32>, lo: vec2<f32>, hi: vec2<f32>) -> bool {
+    return uv.x >= lo.x && uv.y >= lo.y && uv.x <= hi.x && uv.y <= hi.y;
+}
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Degenerate case: sigma <= 0 → identity (kernel_radius = 0, only centre tap).
-    // `u` is the pass's uniform buffer, so this branch — and the
-    // `textureSample` it guards — is in uniform control flow for WebGPU's
-    // analysis. wgsl-uniformity: uniform
     if u.sigma <= 0.0 {
-        let centre_uv: vec2<f32> = in.uv;
-        let inside_centre: bool =
-            centre_uv.x >= u.content_rect_uv.x &&
-            centre_uv.y >= u.content_rect_uv.y &&
-            centre_uv.x <= u.content_rect_uv.z &&
-            centre_uv.y <= u.content_rect_uv.w;
-        return select(
-            vec4<f32>(0.0),
-            textureSample(src_texture, src_sampler, centre_uv),
-            inside_centre,
-        );
+        return sample_tiled(in.uv);
     }
 
-    // Texel step size in UV for one pixel.
-    let texel_size: vec2<f32> = vec2<f32>(1.0) / u.texture_size;
-
-    // Direction vector: (1, 0) for horizontal (U), (0, 1) for vertical (V).
-    let dir: vec2<f32> = select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5);
-
-    // Kernel half-radius in taps: ceil(sigma × √3).
-    // √3 = 1.7320508 — Impeller's kKernelRadiusPerSigma (sigma.h:24).
+    let step_uv: vec2<f32> =
+        select(vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), u.direction > 0.5) / u.texture_size;
     let r: i32 = i32(ceil(u.sigma * 1.7320508));
+    let inv_2sigma2: f32 = -0.5 / (u.sigma * u.sigma);
 
-    // Accumulate weighted colour and running weight sum.
-    // Running-sum normalisation: dividing by `tally` compensates for the
-    // truncated tail (kernel sums to ~0.78 of the Gaussian integral at √3·sigma).
-    var acc: vec4<f32> = vec4<f32>(0.0);
-    var tally: f32 = 0.0;
+    let half_texel: vec2<f32> = vec2<f32>(0.5) / u.texture_size;
+    let center: vec2<f32> = 0.5 * (u.content_rect_uv.xy + u.content_rect_uv.zw);
+    let pair_lo: vec2<f32> = select(
+        min(u.content_rect_uv.xy + half_texel, center),
+        u.content_rect_uv.xy,
+        u.tile_mode == 0u,
+    );
+    let pair_hi: vec2<f32> = select(
+        max(u.content_rect_uv.zw - half_texel, center),
+        u.content_rect_uv.zw,
+        u.tile_mode == 0u,
+    );
 
-    // `r` derives from `u.sigma` alone, so every invocation runs the same
-    // trip count and the sampling inside stays uniform. wgsl-uniformity: uniform
-    for (var i: i32 = -r; i <= r; i++) {
-        let sample_uv: vec2<f32> = in.uv + dir * f32(i) * texel_size;
+    var acc: vec4<f32> = sample_tiled(in.uv);
+    var tally: f32 = 1.0;
 
-        // Decal guard: samples outside content_rect_uv → vec4(0.0).
-        // H pass: content_rect_uv = actual content bounds in UV.
-        // V pass: content_rect_uv = [0,1] (texture-edge decal — reads the H halo).
-        let inside: bool =
-            sample_uv.x >= u.content_rect_uv.x &&
-            sample_uv.y >= u.content_rect_uv.y &&
-            sample_uv.x <= u.content_rect_uv.z &&
-            sample_uv.y <= u.content_rect_uv.w;
+    var k: i32 = 1;
+    loop {
+        if k > r {
+            break;
+        }
+        let kf: f32 = f32(k);
+        let w1: f32 = exp(kf * kf * inv_2sigma2);
+        if k + 1 <= r {
+            let k2f: f32 = kf + 1.0;
+            let w2: f32 = exp(k2f * k2f * inv_2sigma2);
+            let w_pair: f32 = w1 + w2;
+            let offset: f32 = (kf * w1 + k2f * w2) / w_pair;
+            let uv_p1: vec2<f32> = in.uv + step_uv * kf;
+            let uv_p2: vec2<f32> = in.uv + step_uv * k2f;
+            if is_interior_uv(uv_p1, pair_lo, pair_hi) && is_interior_uv(uv_p2, pair_lo, pair_hi) {
+                acc += textureSampleLevel(src_texture, src_sampler, in.uv + step_uv * offset, 0.0) * w_pair;
+            } else {
+                acc += sample_tiled(uv_p1) * w1 + sample_tiled(uv_p2) * w2;
+            }
 
-        let texel: vec4<f32> = select(
-            vec4<f32>(0.0),
-            textureSample(src_texture, src_sampler, sample_uv),
-            inside,
-        );
-
-        // Gaussian weight: exp(-0.5 * i² / σ²).
-        // WGSL: no method syntax — use free function `exp()`.
-        let weight: f32 = exp(-0.5 * f32(i) * f32(i) / (u.sigma * u.sigma));
-
-        acc   += texel * weight;
-        tally += weight;
+            let uv_n1: vec2<f32> = in.uv - step_uv * kf;
+            let uv_n2: vec2<f32> = in.uv - step_uv * k2f;
+            if is_interior_uv(uv_n1, pair_lo, pair_hi) && is_interior_uv(uv_n2, pair_lo, pair_hi) {
+                acc += textureSampleLevel(src_texture, src_sampler, in.uv - step_uv * offset, 0.0) * w_pair;
+            } else {
+                acc += sample_tiled(uv_n1) * w1 + sample_tiled(uv_n2) * w2;
+            }
+            tally += 2.0 * w_pair;
+            k += 2;
+        } else {
+            acc += sample_tiled(in.uv + step_uv * kf) * w1;
+            acc += sample_tiled(in.uv - step_uv * kf) * w1;
+            tally += 2.0 * w1;
+            k += 1;
+        }
     }
 
-    // Renormalise: divide accumulated colour by sum of weights.
-    // Guard against near-zero tally (only reachable at extreme sigma → r=0).
     if tally > 0.0 {
         return acc / tally;
     }
     return acc;
+}
+
+// 5-tap Dual Kawase downsample pass (2x reduction per level).
+@fragment
+fn fs_kawase_down(in: VertexOutput) -> @location(0) vec4<f32> {
+    let step: vec2<f32> = (vec2<f32>(1.0) / u.texture_size) * u.kawase_offset;
+    let c0: vec4<f32> = sample_tiled(in.uv) * 4.0;
+    let c1: vec4<f32> = sample_tiled(in.uv + vec2<f32>(-step.x, -step.y));
+    let c2: vec4<f32> = sample_tiled(in.uv + vec2<f32>( step.x, -step.y));
+    let c3: vec4<f32> = sample_tiled(in.uv + vec2<f32>(-step.x,  step.y));
+    let c4: vec4<f32> = sample_tiled(in.uv + vec2<f32>( step.x,  step.y));
+    return (c0 + c1 + c2 + c3 + c4) * 0.125;
+}
+
+// 8-tap Dual Kawase tent upsample pass (2x expansion per level).
+@fragment
+fn fs_kawase_up(in: VertexOutput) -> @location(0) vec4<f32> {
+    let half_px: vec2<f32> = (vec2<f32>(0.5) / u.texture_size) * u.kawase_offset;
+    var acc: vec4<f32> = sample_tiled(in.uv + vec2<f32>(-2.0 * half_px.x, 0.0));
+    acc += sample_tiled(in.uv + vec2<f32>(-half_px.x, half_px.y)) * 2.0;
+    acc += sample_tiled(in.uv + vec2<f32>(0.0, 2.0 * half_px.y));
+    acc += sample_tiled(in.uv + vec2<f32>(half_px.x, half_px.y)) * 2.0;
+    acc += sample_tiled(in.uv + vec2<f32>(2.0 * half_px.x, 0.0));
+    acc += sample_tiled(in.uv + vec2<f32>(half_px.x, -half_px.y)) * 2.0;
+    acc += sample_tiled(in.uv + vec2<f32>(0.0, -2.0 * half_px.y));
+    acc += sample_tiled(in.uv + vec2<f32>(-half_px.x, -half_px.y)) * 2.0;
+    return acc * (1.0 / 12.0);
 }

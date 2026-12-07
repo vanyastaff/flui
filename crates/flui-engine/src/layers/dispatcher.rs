@@ -1,6 +1,6 @@
 //! `LayerDispatcher`, the engine's one implementation of `CommandRenderer` and
 //! `LayerStateStack`: it forwards each `DrawCommand` and each layer push/pop of
-//! the walk to a [`WgpuPainter`], which records it. Nothing is drawn here; the
+//! the walk to a [`FramePainter`], which records it. Nothing is drawn here; the
 //! GPU target and effects are chosen later, at replay.
 
 use flui_foundation::geometry::{Matrix4, Offset, Point, RRect, Rect};
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use crate::{layers::command_renderer::CommandRenderer, layers::state_stack::LayerStateStack};
 use crate::{
-    painter::WgpuPainter,
+    painter::FramePainter,
     record::command_ir::GroupClip,
     record::command_ir::{GammaDirection, ImageFilterPass, ImageFilterSpec, LayerFilter, MorphOp},
 };
@@ -24,7 +24,7 @@ use crate::{
 ///
 /// Borrows the recorder only. GPU target and effects are selected during replay.
 pub(crate) struct LayerDispatcher<'frame> {
-    painter: &'frame mut WgpuPainter,
+    painter: &'frame mut FramePainter,
     /// Cached command matrix and the ambient CTM it temporarily replaces.
     /// Switching commands restores only the CTM: clips captured by commands
     /// remain active until an explicit scope restore. Layer boundaries flush
@@ -76,7 +76,7 @@ enum ClipFrame {
 impl<'frame> LayerDispatcher<'frame> {
     /// Create a new LayerDispatcher that borrows the given painter for the frame.
     ///
-    pub(crate) fn new(painter: &'frame mut WgpuPainter) -> Self {
+    pub(crate) fn new(painter: &'frame mut FramePainter) -> Self {
         Self {
             painter,
             active_transform: None,
@@ -87,12 +87,12 @@ impl<'frame> LayerDispatcher<'frame> {
     }
 
     /// Get a reference to the underlying painter.
-    pub(crate) fn painter(&self) -> &WgpuPainter {
+    pub(crate) fn painter(&self) -> &FramePainter {
         self.painter
     }
 
     /// Get a mutable reference to the underlying painter.
-    pub(crate) fn painter_mut(&mut self) -> &mut WgpuPainter {
+    pub(crate) fn painter_mut(&mut self) -> &mut FramePainter {
         &mut *self.painter
     }
 
@@ -123,7 +123,7 @@ impl<'frame> LayerDispatcher<'frame> {
     ///
     /// `Some(clip)` means the push wants the offscreen and `clip` is the
     /// coverage its group composite applies — see
-    /// [`WgpuPainter::save_layer_clipped`]. The group's complete inherited
+    /// [`FramePainter::save_layer_clipped`]. The group's complete inherited
     /// expression applies at composite; child runs carry their local suffix.
     /// `None` means the push installed its clip per draw and wants no layer.
     ///
@@ -151,7 +151,7 @@ impl<'frame> LayerDispatcher<'frame> {
     /// independently of transforms used by subsequent drawing commands.
     fn with_transform<F>(&mut self, transform: &Matrix4, draw_fn: F)
     where
-        F: FnOnce(&mut WgpuPainter),
+        F: FnOnce(&mut FramePainter),
     {
         if transform.is_identity() {
             self.flush_active_transform();
@@ -293,6 +293,17 @@ impl CommandRenderer for LayerDispatcher<'_> {
         });
     }
 
+    fn render_rsuperellipse(
+        &mut self,
+        rsuperellipse: flui_foundation::geometry::RSuperellipse,
+        paint: &Paint,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_rsuperellipse(rsuperellipse, paint);
+        });
+    }
+
     fn render_circle(
         &mut self,
         center: Point<f64>,
@@ -384,7 +395,7 @@ impl CommandRenderer for LayerDispatcher<'_> {
     ) {
         let position = Point::new(offset.dx, offset.dy);
         self.with_transform(transform, |painter| {
-            painter.draw_paragraph(Arc::clone(paragraph), position, color);
+            painter.draw_paragraph(paragraph, position, color);
         });
     }
 
@@ -541,6 +552,20 @@ impl CommandRenderer for LayerDispatcher<'_> {
         });
     }
 
+    fn render_inset_shadow(
+        &mut self,
+        silhouette: RRect,
+        offset: Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: Color,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            painter.draw_inset_shadow(silhouette, offset, sigma, spread, color);
+        });
+    }
+
     fn render_color(&mut self, color: Color, blend_mode: BlendMode, transform: &Matrix4) {
         self.with_transform(transform, |painter| {
             let viewport_bounds = painter.viewport_bounds();
@@ -583,7 +608,7 @@ impl CommandRenderer for LayerDispatcher<'_> {
             return;
         }
         // The `Clip` MODE rides through; the painter decides how each shape
-        // honours it (see `WgpuPainter::clip_rect` for the one that cannot).
+        // honours it (see `FramePainter::clip_rect` for the one that cannot).
         self.with_transform(transform, |painter| {
             painter.clip_rect_operation(rect, clip_behavior, recorded_clip_op(clip_op));
         });
@@ -676,6 +701,17 @@ impl CommandRenderer for LayerDispatcher<'_> {
         // Clear the command override before restoring the saved scope.
         self.flush_active_transform();
         self.painter.restore();
+    }
+
+    fn render_spatial(
+        &mut self,
+        dst: Rect<f64>,
+        spatial: &flui_painting::SpatialPlacement,
+        transform: &Matrix4,
+    ) {
+        self.with_transform(transform, |painter| {
+            crate::scene3d::record_spatial_draw(painter, dst, spatial);
+        });
     }
 
     // ===== Layer Tree Operations =====
@@ -792,7 +828,7 @@ impl LayerStateStack for LayerDispatcher<'_> {
             None => {
                 // An unmatched pop, and it must NOT reach the painter.
                 //
-                // `WgpuPainter::restore` leaves state unchanged only when its
+                // `FramePainter::restore` leaves state unchanged only when its
                 // own stack is EMPTY. Here the clip stack ran out while the
                 // painter's may not have: an enclosing `push_offset` or
                 // `push_transform` has a save on it, and restoring would pop
@@ -932,18 +968,22 @@ impl LayerStateStack for LayerDispatcher<'_> {
         let matrix = self.painter.current_transform_matrix().m;
 
         match filter {
-            ImageFilter::Blur { sigma_x, sigma_y } => {
-                // Full GPU separable Gaussian blur via two H/V sub-passes
-                // (premultiplied-direct, sRGB-encoded, √3·σ kernel).
+            ImageFilter::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
                 self.painter
                     .save_layer_with_image_filter(ImageFilterSpec::Blur {
                         sigma_x: (*sigma_x as f32),
                         sigma_y: (*sigma_y as f32),
+                        tile_mode: *tile_mode,
                     });
                 tracing::trace!(
                     sigma_x,
                     sigma_y,
-                    "push_image_filter(Blur): GPU Gaussian blur layer opened"
+                    ?tile_mode,
+                    "push_image_filter(Blur): GPU blur layer opened"
                 );
             }
             ImageFilter::Dilate { radius } => {
@@ -978,7 +1018,6 @@ impl LayerStateStack for LayerDispatcher<'_> {
                 );
             }
             ImageFilter::ColorAdjust(adjustment) => {
-                // Promote to a color matrix so the same GPU pass handles it.
                 let matrix = adjustment.to_color_matrix();
                 self.painter
                     .save_layer_with_filter(None, LayerFilter::ColorMatrix(matrix.values));
@@ -986,6 +1025,10 @@ impl LayerStateStack for LayerDispatcher<'_> {
                     ?adjustment,
                     "push_image_filter(ColorAdjust): GPU color-matrix filter layer"
                 );
+            }
+            ImageFilter::ColorLut(lut) => {
+                self.painter
+                    .save_layer_with_image_filter(ImageFilterSpec::Lut(lut.clone()));
             }
             ImageFilter::Compose(filters) => {
                 // Flatten the AST at record time (depth-first, left-to-right =
@@ -1087,10 +1130,15 @@ pub(crate) fn flatten_compose(
     use flui_painting::paint::ImageFilter;
     for filter in filters {
         match filter {
-            ImageFilter::Blur { sigma_x, sigma_y } => {
+            ImageFilter::Blur {
+                sigma_x,
+                sigma_y,
+                tile_mode,
+            } => {
                 out.push(ImageFilterPass::Blur {
                     sigma_x: (*sigma_x as f32),
                     sigma_y: (*sigma_y as f32),
+                    tile_mode: *tile_mode,
                 });
             }
             ImageFilter::Dilate { radius } => {
@@ -1112,6 +1160,9 @@ pub(crate) fn flatten_compose(
                 out.push(ImageFilterPass::ColorMatrix(
                     adjustment.to_color_matrix().values,
                 ));
+            }
+            ImageFilter::ColorLut(lut) => {
+                out.push(ImageFilterPass::Lut(lut.clone()));
             }
             ImageFilter::Compose(inner_filters) => {
                 // Depth-first recursion: inner_filters[0] is innermost at this level.
@@ -1150,7 +1201,7 @@ fn transform_pass(
     matrix: &[f64; 16],
 ) -> Result<ImageFilterPass, crate::record::command_ir::RecordError> {
     use crate::record::command_ir::RecordError;
-    let filter = crate::filters::resample::ResampleFilter::of(sampling).ok_or(
+    let filter = crate::filters::resample::ResampleFilter::from_sampling(sampling).ok_or(
         RecordError::ImageFilter("a transform image filter has no lowering for this sampling"),
     )?;
     let map =
@@ -1180,7 +1231,9 @@ fn validate_image_filter_parameters(
         Ok(())
     };
     match filter {
-        ImageFilter::Blur { sigma_x, sigma_y } => {
+        ImageFilter::Blur {
+            sigma_x, sigma_y, ..
+        } => {
             validate(*sigma_x)?;
             validate(*sigma_y)?;
         }

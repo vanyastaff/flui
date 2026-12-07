@@ -3,10 +3,11 @@
 - **Status:** Accepted (2026-11-03)
 - **Date:** 2026-09-28
 - **Revised:** 2026-11-03 — what is not built moves from the Status line and the "Implementation status" section to [Accepted ADR sections not built yet](../gaps.md#accepted-adr-sections-not-built-yet).
+- **Revised:** 2026-12-06: §5 names the sealed scalar trait `CoordinateSpace` (avoiding collision with `inspect::Unit`) and continuous device coordinates `DeviceCoord`, with `snap_device_edges` and `cover_device` alongside logical `snap_edges` and `cover`.
 - **Revised:** 2026-11-03 — containment is half-open for every axis-aligned box (§3, "Containment"),
   and a space is a scalar type, the set of scalars is sealed, and continuous device coordinates
-  have their own scalar `DeviceF64` (§5, "Spaces are scalars"). §1's list no longer deletes the
-  `Unit`, `NumericUnit` and `FloatUnit` traits: they carry the space.
+  have their own scalar `DeviceCoord` (§5, "Spaces are scalars"). §1's list no longer deletes the
+  `CoordinateSpace`, `NumericUnit` and `FloatUnit` traits: they carry the space.
 - **Revised:** 2026-10-11 — implemented empty-union/touching-intersection behavior is distinguished from pending containment policy; the NaN comparison explanation is corrected.
 - **Superseded-by:** [ADR-0149](ADR-0149-interpolation-contracts.md) for §7's `Color::lerp`
   bullet only (colour now interpolates in Oklab, premultiplied).
@@ -73,7 +74,7 @@ the sealed set of spaces.
 
 A logical length is a plain number: `10.0` is ten logical pixels, as in Flutter, SwiftUI, egui
 and Xilem. A newtype survives only where it enforces an invariant beyond "is a length", and its
-doc comment names the invariant (§5's `DevicePixelRatio` and `DeviceF64` are two).
+doc comment names the invariant (§5's `DevicePixelRatio` and `DeviceCoord` are two).
 
 ### 2. One scalar: `f64`, narrowed once
 
@@ -177,7 +178,7 @@ Rules:
   - `DevicePixelRatio`, a newtype whose constructor rejects non-finite, zero and negative values.
 
   Continuous physical coordinates (the engine's device-space maths) have their own scalar,
-  `DeviceF64`, below.
+  `DeviceCoord`, below.
 - **Spaces are scalars.** The space a geometry value is in is its scalar type, and the set of
   scalars is closed. A further space is a further scalar, never a marker parameter on `Point`,
   `Size`, `Rect` or `Offset`: a phantom field would end the struct literals that §3 "Layout"'s
@@ -188,7 +189,7 @@ Rules:
   |---|---|---|
   | `f64` | logical pixels | every framework value (§2) |
   | `i32` | the device-pixel grid | `DevicePoint`, `DeviceSize`, `DeviceRect` |
-  | `DeviceF64` | continuous device coordinates of a raster target | snapping, covering bounds and the engine's device-space maths (§6) |
+  | `DeviceCoord` | continuous device coordinates of a raster target | snapping, covering bounds and the engine's device-space maths (§6) |
   | `f32` | GPU data, below the narrowing point of §2 | not a framework space; no production geometry value is built on it today |
 
   ```rust
@@ -196,37 +197,35 @@ Rules:
   impl sealed::Sealed for f64 {}
   impl sealed::Sealed for i32 {}
   impl sealed::Sealed for f32 {}
-  impl sealed::Sealed for DeviceF64 {}
+  impl sealed::Sealed for DeviceCoord {}
 
   /// The scalar a geometry type is built from; a downstream crate cannot add a space.
-  pub trait Unit: sealed::Sealed + Copy + Clone + Debug + Default + PartialEq + PartialOrd { /* … */ }
+  pub trait CoordinateSpace: sealed::Sealed + Copy + Clone + Debug + Default + PartialEq + PartialOrd { /* … */ }
 
   /// A coordinate on a raster target's pixel lattice, not yet rounded to a pixel. Arithmetic with
-  /// `f64` does not compile; the only ways in are `DevicePixelRatio::to_device` and
-  /// `DeviceF64::from_raw`, the named entry for a coordinate already mapped through a composed
+  /// `f64` does not compile; the only ways in are `DevicePixelRatio::to_device_coord` and
+  /// `DeviceCoord::from_raw`, the named entry for a coordinate already mapped through a composed
   /// transform.
   #[repr(transparent)]
   #[derive(Clone, Copy, Debug, Default, PartialEq, PartialOrd)]
-  pub struct DeviceF64(f64);
-  impl DeviceF64 { pub const fn from_raw(value: f64) -> Self; pub const fn get(self) -> f64; }
-  impl NumericUnit for DeviceF64 { /* same-space Add, Sub, abs, min, max */ }
+  pub struct DeviceCoord(f64);
+  impl DeviceCoord { pub const fn from_raw(value: f64) -> Self; pub const fn get(self) -> f64; }
+  impl NumericUnit for DeviceCoord { /* same-space Add, Sub, abs, min, max */ }
 
   impl DevicePixelRatio {
-      pub fn to_device(self, logical: f64) -> DeviceF64;
-      pub fn to_logical(self, device: DeviceF64) -> f64;
+      pub fn to_device_coord(self, logical: f64) -> DeviceCoord;
+      pub fn from_device_coord(self, device: DeviceCoord) -> f64;
   }
-  pub fn snap_edges(rect: Rect<DeviceF64>) -> Rect<DeviceF64>;
-  pub fn cover(rect: Rect<DeviceF64>) -> Rect<DeviceF64>;
+  pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord>;
+  pub fn cover_device(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord>;
   ```
 
   `device_rect_covering` keeps its signature (a logical `Rect` and a ratio in, a `DeviceRect`
   out): it is the one place a logical rectangle becomes a device one, and it goes through
-  `DeviceF64` inside. `DeviceF64` does not require finite input, because a transform of a NaN
+  `DeviceCoord` inside. `DeviceCoord` does not require finite input, because a transform of a NaN
   coordinate is NaN; the crossing to `i32` is the existing saturating conversion, which maps NaN
   to 0 and out-of-range values to the `i32` limits (`snap.rs:103-111`), so no non-finite or
-  overflowing value reaches a `DeviceRect`. Today `to_device` returns a bare `f64`
-  (`snap.rs:47`), `snap_edges` and `cover` take the logical `Rect`, and `Unit` is an open trait
-  (`traits.rs:22`); the shape above is not implemented.
+  overflowing value reaches a `DeviceRect`.
 - **Each platform keeps its own source of truth:**
   - Windows reports the physical client size, and the logical size is `physical / ratio`, never
     rounded back.
@@ -411,8 +410,8 @@ Lands with the steps of §9:
   These four exist as `point_plus_point.rs`, `size_as_offset.rs`, `device_point_as_point.rs` and
   `device_pixel_ratio_literal.rs` in `crates/flui-painting/tests/compile_fail/`, beside
   `mixed_point_offset.rs` and `mixed_rect_ops.rs`. To be added with §5's spaces:
-  `device_f64_as_logical.rs` (a `Rect<DeviceF64>` passed where a `Rect` is expected, and
-  `DeviceF64 + f64`) and `unit_is_sealed.rs` (a downstream `impl Unit for` a new type).
+  `device_coord_as_logical.rs` (a `Rect<DeviceCoord>` passed where a `Rect` is expected, and
+  `DeviceCoord + f64`) and `coordinate_space_is_sealed.rs` (a downstream `impl CoordinateSpace for` a new type).
 - **Containment (to be added).** A table test `rect_containment_is_half_open` in
   `crates/flui-foundation/tests/geometry/scalar.rs` covers `Rect`, `contains_offset`, `Size`,
   `Bounds` and `DeviceRect`: a point on `min` is inside, a point on `max` is outside, two

@@ -290,10 +290,10 @@ impl Region {
         let exact = keeps_rects(transform);
         let mut sure = SmallVec::new();
         if exact {
-            let left = rrect.top_left.x.max(rrect.bottom_left.x);
-            let right = rrect.top_right.x.max(rrect.bottom_right.x);
-            let top = rrect.top_left.y.max(rrect.top_right.y);
-            let bottom = rrect.bottom_left.y.max(rrect.bottom_right.y);
+            let left = rrect.top_left.x.max(rrect.bottom_left.x).max(0.0);
+            let right = rrect.top_right.x.max(rrect.bottom_right.x).max(0.0);
+            let top = rrect.top_left.y.max(rrect.top_right.y).max(0.0);
+            let bottom = rrect.bottom_left.y.max(rrect.bottom_right.y).max(0.0);
             for band in [
                 Rect::from_ltrb(
                     rect.left() + left,
@@ -608,7 +608,7 @@ impl Walk<'_> {
                     current.clip = current.clip.narrowed(&region, *clip_op);
                 }
                 DrawOp::ClipRRect { rrect, clip_op, .. } => {
-                    let region = Region::of_rrect(&transform, rrect);
+                    let region = Region::of_rrect(&transform, command.payload(*rrect));
                     current.clip = current.clip.narrowed(&region, *clip_op);
                 }
                 DrawOp::ClipRSuperellipse {
@@ -616,7 +616,8 @@ impl Walk<'_> {
                     clip_op,
                     ..
                 } => {
-                    let region = Region::of_bounds(&transform, rsuperellipse.outer_rect());
+                    let region =
+                        Region::of_bounds(&transform, command.payload(*rsuperellipse).outer_rect());
                     current.clip = current.clip.narrowed(&region, *clip_op);
                 }
                 DrawOp::ClipPath { path, clip_op, .. } => {
@@ -656,7 +657,31 @@ impl Walk<'_> {
                 }
                 DrawOp::RRect { rrect, paint } => {
                     self.fill(
-                        Region::of_rrect(&transform, rrect),
+                        Region::of_rrect(&transform, command.payload(*rrect)),
+                        paint,
+                        stroke(paint),
+                        &current,
+                    );
+                }
+                DrawOp::RSuperellipse {
+                    rsuperellipse,
+                    paint,
+                } => {
+                    // An `n = 4` superellipse strictly encloses its inscribed `n = 2`
+                    // `RRect`, and `Region::of_rrect` claims only the two corner-free
+                    // interior bands as surely covered: under-claiming corner shoulder
+                    // pixels stays conservative for text-contrast auditing without
+                    // risking false positives near curved edges.
+                    let rse = command.payload(*rsuperellipse);
+                    let inscribed = RRect::from_rect_and_corners(
+                        rse.outer_rect(),
+                        rse.tl_radius(),
+                        rse.tr_radius(),
+                        rse.br_radius(),
+                        rse.bl_radius(),
+                    );
+                    self.fill(
+                        Region::of_rrect(&transform, &inscribed),
                         paint,
                         stroke(paint),
                         &current,
@@ -716,11 +741,22 @@ impl Walk<'_> {
                         .inflate(spread, spread);
                     self.paint_other(Some(transform.transform_rect(&local)), &current);
                 }
+                DrawOp::InsetShadow { silhouette, .. } => {
+                    let local = command.payload(*silhouette).bounding_rect();
+                    self.paint_other(Some(transform.transform_rect(&local)), &current);
+                }
                 DrawOp::Image { dst, .. }
                 | DrawOp::ImageRepeat { dst, .. }
-                | DrawOp::ImageNineSlice { dst, .. }
                 | DrawOp::ImageFiltered { dst, .. }
-                | DrawOp::Texture { dst, .. } => {
+                | DrawOp::Spatial { dst, .. } => {
+                    self.paint_other(Some(transform.transform_rect(dst)), &current);
+                }
+                DrawOp::ImageNineSlice { placement, .. } => {
+                    let dst = &command.payload(*placement).dst;
+                    self.paint_other(Some(transform.transform_rect(dst)), &current);
+                }
+                DrawOp::Texture { placement, .. } => {
+                    let dst = &command.payload(*placement).dst;
                     self.paint_other(Some(transform.transform_rect(dst)), &current);
                 }
                 DrawOp::Points { points, paint, .. } => {
@@ -734,8 +770,10 @@ impl Walk<'_> {
                         self.paint_other(Some(transform.transform_rect(&local)), &current);
                     }
                 }
-                DrawOp::Vertices { vertices, .. } => {
-                    let local = vertices
+                DrawOp::Vertices { mesh, .. } => {
+                    let local = command
+                        .payload(*mesh)
+                        .vertices
                         .iter()
                         .map(|point| Rect::from_points(*point, *point))
                         .reduce(|all, point| all.union(&point));

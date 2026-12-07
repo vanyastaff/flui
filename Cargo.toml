@@ -388,6 +388,8 @@ flui-devtools = { path = "packages/flui-devtools", version = "=0.2.0-dev" }
 # Update policy: bump within the same minor on security/bug fixes; bump major after
 # verifying API migration on a dedicated branch (see docs/adr/ADR-0027-owner-affine-ui-realms.md).
 wgpu = { version = "30.0", default-features = false, features = ["wgsl", "naga-ir"] }
+# Same naga 30 wgpu pulls on native targets, for AOT FragmentProgram WGSL validation.
+naga = { version = "30.0", default-features = false, features = ["wgsl-in"] }
 # Linux display source (flui-native `wayland` / `x11` features): the output
 # list and refresh rate from the compositor, on a connection of its own. `x11rb`
 # runs on its pure-Rust connection (no libxcb) and needs RandR only;
@@ -514,9 +516,11 @@ bitflags = "2.10"
 # servo/rust-url implementation of the URL path-segment set. Already in the
 # graph through `url`.
 percent-encoding = "2"
-# The Parley path's glyph rasterizer (ADR-0092 §5). `render` carries
-# `scale::Render`, which draws a glyph's outline or bitmap into an image.
-swash = { version = "0.2.10", default-features = false, features = ["std", "scale", "render"] }
+# Glyph outline/COLRv1/bitmap scaling on the same skrifa 0.49 Parley already builds,
+# paired with zeno's analytic scanline coverage and yazi's zero-dep zlib stream for PNG strikes.
+skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
+zeno = { version = "0.3.3", default-features = false, features = ["std", "eval"] }
+yazi = { version = "0.2.1", default-features = false, features = ["std"] }
 # Host font discovery (ADR-0092 §7): one scan of the platform's font
 # directories, and fontconfig's configuration through a pure-Rust parser.
 fontdb = { version = "0.24", default-features = false, features = [

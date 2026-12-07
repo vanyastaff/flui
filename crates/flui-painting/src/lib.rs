@@ -31,7 +31,7 @@
 //! the shape a `RenderParagraph` drives. It shapes on Parley through the
 //! UI runtime's [`TextContext`], paints the layout that measured as a
 //! [`ShapedParagraph`], whose glyphs the engine rasterizes through
-//! [`glyphs::SwashRasterizer`], and answers carets, selection, hit-testing
+//! [`glyphs::FontRasterizer`], and answers carets, selection, hit-testing
 //! and line metrics from that same layout. A face registered through
 //! [`FontCollection::register_font`] reaches measurement, paint and carets
 //! alike.
@@ -92,6 +92,7 @@ pub mod glyphs;
 mod image_placement;
 mod lerp_impls;
 pub mod paint;
+pub mod scene3d;
 pub mod styling;
 pub mod text_boundaries;
 mod text_layout;
@@ -112,8 +113,9 @@ pub use box_fit::{BoxFit, BoxShape, FittedSizes};
 pub use canvas::Canvas;
 pub use display_list::{
     BlurSigma, DamageExtent, DisplayList, DrawCommand, DrawCommandBuf, DrawCommands, DrawOp,
-    FontBlob, FontFace, ImageRegionPlacement, NestedRRects, NonFiniteOps, Payload, PayloadId,
-    ShapedGlyph, ShapedParagraph, ShapedRun,
+    FontBlob, FontFace, ImageNineSlicePlacement, ImageRegionPlacement, NestedRRects, NonFiniteOps,
+    Payload, PayloadId, ShapedGlyph, ShapedParagraph, ShapedRun, SpatialPlacement, SpriteAtlas,
+    TexturePlacement, VertexMesh,
 };
 pub use error::RegisterFontError;
 pub use image_placement::ImagePlacement;

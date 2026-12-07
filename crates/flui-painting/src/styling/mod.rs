@@ -28,7 +28,7 @@ pub use border_radius::{BorderRadius, BorderRadiusDirectional, BorderRadiusExt};
 pub use box_border::{Border, BorderDirectional, BoxBorder};
 pub use box_decoration_paint::DecorationPaintOptions;
 pub use color::{
-    Color, Oklab, ParseColorError, PremultipliedOklab, linear_to_srgb, srgb_to_linear,
+    Color, LinearRgba, Oklab, ParseColorError, PremultipliedOklab, linear_to_srgb, srgb_to_linear,
 };
 pub use decoration::{BoxDecoration, Decoration, DecorationImage};
 pub(crate) use gradient::valid_bounds;

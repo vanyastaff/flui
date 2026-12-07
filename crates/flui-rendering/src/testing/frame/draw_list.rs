@@ -130,6 +130,7 @@ impl DrawList {
                 DrawOp::Line { paint, .. }
                 | DrawOp::Rect { paint, .. }
                 | DrawOp::RRect { paint, .. }
+                | DrawOp::RSuperellipse { paint, .. }
                 | DrawOp::Circle { paint, .. }
                 | DrawOp::Oval { paint, .. }
                 | DrawOp::Path { paint, .. }
@@ -141,6 +142,7 @@ impl DrawList {
                 DrawOp::Paragraph { color, .. }
                 | DrawOp::ParagraphShadow { color, .. }
                 | DrawOp::Shadow { color, .. }
+                | DrawOp::InsetShadow { color, .. }
                 | DrawOp::Color { color, .. } => Some(*color),
                 _ => None,
             })

@@ -28,22 +28,20 @@ use rustc_hash::FxHashMap;
 use crate::pipelines::store::PipelineStore;
 use crate::{
     FrameLatency,
+    blit::SurfaceBlitter,
     device::backend::Attempt,
     device::domain::DeviceDomain,
-    device::probe::{GpuProbe, ProbedDevice},
-    error::{EngineError, EngineResult},
+    device::probe::{DeviceProbe, GpuDevice},
+    error::{Error, Result},
+    executor::PresentOutcome,
+    executor::{DeviceRequestId, DeviceWaker, RasterBackend, SlotConfig, SlotId, SlotTarget},
     layers::dispatcher::LayerDispatcher,
-    offscreen::OffscreenRenderer,
-    painter::WgpuPainter,
-    pipelines::device::PipelineDevice,
+    painter::FramePainter,
+    pipelines::PipelineDevice,
     pipelines::set::PipelineLibrary,
-    raster::PresentDisposition,
-    raster_executor::{
-        DeviceAnswered, DeviceTicket, RasterBackend, SlotConfig, SlotId, SlotTarget,
-    },
     resources::external_textures::{ExternalTextureRegistry, KeptTextures},
-    surface::factory::{SurfaceFactory, UnconfiguredSurface},
-    surface::slot::{Gpu, WindowSlot},
+    surface::factory::{PendingSurface, SurfaceFactory},
+    surface::slot::{SlotDevice, WindowSlot},
 };
 
 #[cfg(test)]
@@ -57,122 +55,8 @@ thread_local! {
     pub(crate) static INSTANCES_CREATED: Cell<usize> = const { Cell::new(0) };
 }
 
-/// An offscreen slot: a texture the executor reads back.
-struct OffscreenSlot {
-    /// `None` after a device rebuild that could not make it at the slot's
-    /// size: the slot renders nothing until a resize makes one.
-    texture: Option<wgpu::Texture>,
-    format: wgpu::TextureFormat,
-    size: (u32, u32),
-}
-
-impl OffscreenSlot {
-    /// The slot's target.
-    ///
-    /// # Errors
-    /// [`EngineError::InvalidTargetSize`] while the device has no target of
-    /// the slot's size (a rebuilt device with a smaller limit).
-    fn target(&self) -> EngineResult<&wgpu::Texture> {
-        self.texture.as_ref().ok_or(EngineError::InvalidTargetSize {
-            width: self.size.0,
-            height: self.size.1,
-        })
-    }
-}
-
-/// What one slot renders into.
-enum SurfaceSlot {
-    Offscreen(OffscreenSlot),
-    Window(Box<WindowSlot>),
-}
-
-/// The slots of one context, by the index of the id the owner minted.
-#[derive(Default)]
-struct SlotTable {
-    entries: Vec<Option<(SlotId, SurfaceSlot)>>,
-}
-
-impl SlotTable {
-    /// Hold `slot` under `id`; `false` when `id`'s index is taken.
-    fn insert(&mut self, id: SlotId, slot: SurfaceSlot) -> bool {
-        let index = id.index() as usize;
-        if self.entries.len() <= index {
-            self.entries.resize_with(index + 1, || None);
-        }
-        if self.entries[index].is_some() {
-            return false;
-        }
-        self.entries[index] = Some((id, slot));
-        true
-    }
-
-    fn get_mut(&mut self, id: SlotId) -> Option<&mut SurfaceSlot> {
-        match self.entries.get_mut(id.index() as usize)? {
-            Some((held, slot)) if *held == id => Some(slot),
-            _ => None,
-        }
-    }
-
-    fn get(&self, id: SlotId) -> Option<&SurfaceSlot> {
-        match self.entries.get(id.index() as usize)? {
-            Some((held, slot)) if *held == id => Some(slot),
-            _ => None,
-        }
-    }
-
-    fn iter(&self) -> impl Iterator<Item = (SlotId, &SurfaceSlot)> {
-        self.entries.iter().flatten().map(|(id, slot)| (*id, slot))
-    }
-
-    fn iter_mut(&mut self) -> impl Iterator<Item = (SlotId, &mut SurfaceSlot)> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .map(|(id, slot)| (*id, slot))
-    }
-
-    /// Takes the slot out; `None` for a stale id or one already detached.
-    fn remove(&mut self, id: SlotId) -> Option<SurfaceSlot> {
-        let entry = self.entries.get_mut(id.index() as usize)?;
-        if entry.as_ref().is_some_and(|(held, _)| *held == id) {
-            return entry.take().map(|(_, slot)| slot);
-        }
-        None
-    }
-}
-
-/// The slots a device rebuild found the new device cannot serve, kept across
-/// attempts: a window whose surface an attempt dropped answers `Ok` to the
-/// next (it is released), so a rebuild that unwinds or fails after the drop
-/// must not forget that the owner owes it a surface (ADR-0305 §8).
-#[derive(Default)]
-struct RebuildRefusals {
-    held: Vec<(SlotId, EngineError)>,
-}
-
-impl RebuildRefusals {
-    /// The new device cannot serve `slot`, for `error`.
-    fn refuse(&mut self, slot: SlotId, error: EngineError) {
-        self.held.retain(|(held, _)| *held != slot);
-        self.held.push((slot, error));
-    }
-
-    /// The new device serves `slot`; one left without its target (a window
-    /// an earlier attempt released) keeps its refusal.
-    fn served(&mut self, slot: SlotId, holds_target: bool) {
-        if holds_target {
-            self.held.retain(|(held, _)| *held != slot);
-        }
-    }
-
-    /// The refusals of the rebuild that finished, for the slots the context
-    /// holds.
-    fn take(&mut self, holds: impl Fn(SlotId) -> bool) -> Vec<(SlotId, EngineError)> {
-        let mut refused = std::mem::take(&mut self.held);
-        refused.retain(|(slot, _)| holds(*slot));
-        refused
-    }
-}
+mod slots;
+use slots::{ContextSlot, OffscreenSlot, RebuildRefusals, SlotTable};
 
 /// How a context's device was requested, so a rebuild asks for the same kind
 /// on the same instance (ADR-0305 §8).
@@ -193,7 +77,7 @@ impl DeviceRecipe {
         self,
         instance: &wgpu::Instance,
         surface: Option<&wgpu::Surface<'static>>,
-    ) -> EngineResult<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+    ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
         let adapter = self.adapter(instance, surface).await?;
         let (device, queue) = self.device(&adapter).await?;
         Ok((adapter, device, queue))
@@ -206,7 +90,7 @@ impl DeviceRecipe {
         self,
         instance: &wgpu::Instance,
         surface: Option<&wgpu::Surface<'static>>,
-    ) -> EngineResult<wgpu::Adapter> {
+    ) -> Result<wgpu::Adapter> {
         match self {
             Self::Probed(attempt) => {
                 crate::device::adapter::adapter_for(instance, attempt, surface).await
@@ -217,13 +101,13 @@ impl DeviceRecipe {
                     surface,
                 ))
                 .await
-                .map_err(EngineError::adapter_request),
+                .map_err(Error::adapter_request),
         }
     }
 
     /// This recipe's device on `adapter`: what the rebuild asks on a worker,
     /// since the driver may take hundreds of milliseconds to answer it.
-    async fn device(self, adapter: &wgpu::Adapter) -> EngineResult<(wgpu::Device, wgpu::Queue)> {
+    async fn device(self, adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue)> {
         match self {
             Self::Probed(_) => crate::device::adapter::device_on(adapter)
                 .await
@@ -237,7 +121,7 @@ impl DeviceRecipe {
 async fn offscreen_device(
     adapter: &wgpu::Adapter,
     wanted_features: wgpu::Features,
-) -> EngineResult<(wgpu::Device, wgpu::Queue)> {
+) -> Result<(wgpu::Device, wgpu::Queue)> {
     // Deliberately NOT `adapter::request_flui_device`: an offscreen context
     // wants wgpu's default (downlevel-friendly) device rather than the
     // probed attempt's capability-negotiated one, plus the features asked for,
@@ -254,22 +138,22 @@ async fn offscreen_device(
             ..Default::default()
         })
         .await
-        .map_err(EngineError::device_creation)
+        .map_err(Error::device_creation)
 }
 
 /// Wait for an adapter request on the executor's thread, which enumerates the
 /// instance's adapters: its device is asked on a worker (ADR-0305 §8).
 #[cfg(not(target_arch = "wasm32"))]
-fn block_on<T>(request: impl std::future::Future<Output = EngineResult<T>>) -> EngineResult<T> {
+fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     pollster::block_on(request)
 }
 
 /// On the web a request is a future the owner spawns, which the inline
 /// executor cannot wait for: the device stays lost.
 #[cfg(target_arch = "wasm32")]
-fn block_on<T>(request: impl std::future::Future<Output = EngineResult<T>>) -> EngineResult<T> {
+fn block_on<T>(request: impl std::future::Future<Output = Result<T>>) -> Result<T> {
     drop(request);
-    Err(EngineError::GpuUnavailable)
+    Err(Error::GpuUnavailable)
 }
 
 /// What a context has built over its life, read by the tests that pin the
@@ -317,7 +201,7 @@ pub struct GpuContext {
     /// Taken for the length of a frame. A frame that unwinds tears what it
     /// was recording, so the painter is dropped then and only its pipeline
     /// library is kept, in `pipelines` (ADR-0305 §7).
-    painter: Option<WgpuPainter>,
+    painter: Option<FramePainter>,
     /// The pipelines of a painter a frame unwound with, for the next painter
     /// to build on: a panic costs the caches every slot shares, not the
     /// pipelines.
@@ -334,7 +218,7 @@ pub struct GpuContext {
     /// The presentation blit of window slots whose frames render into a
     /// retained target, one pipeline per surface format; built at the first
     /// window frame.
-    blit: Option<OffscreenRenderer>,
+    blit: Option<SurfaceBlitter>,
     slots: SlotTable,
     /// Each slot's external textures: a presentation mints its texture ids
     /// alone, so two slots' ids collide in the shared painter, which is lent
@@ -372,9 +256,8 @@ pub struct GpuContext {
     /// When set, the next torn painter's drop panics.
     #[cfg(test)]
     panic_in_next_cleanup: bool,
-    /// What the last offscreen frame's walk and recording did.
-    #[cfg(test)]
-    slot_counters: crate::frame::protocol::RasterCounters,
+    /// Unread frame tallies keyed by the slot that rendered them.
+    unread_counters: FxHashMap<SlotId, crate::frame::protocol::RasterCounters>,
     /// How many of the next device rebuilds fail.
     #[cfg(test)]
     rebuilds_failing: u32,
@@ -384,6 +267,16 @@ pub struct GpuContext {
     _one_mutator: PhantomData<Cell<()>>,
 }
 
+impl std::fmt::Debug for GpuContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuContext")
+            .field("adapter", &self.adapter.get_info().name)
+            .field("rebuilding", &self.rebuilding)
+            .field("device_lost", &self.domain.is_lost())
+            .finish_non_exhaustive()
+    }
+}
+
 static_assertions::assert_impl_all!(GpuContext: Send);
 static_assertions::assert_not_impl_any!(GpuContext: Sync);
 
@@ -391,20 +284,20 @@ static_assertions::assert_not_impl_any!(GpuContext: Sync);
 /// made with, and the first window's surface when there was one
 /// ([`GpuContext::bootstrap`]).
 #[non_exhaustive]
-pub struct GpuBootstrap {
+pub struct GpuInit {
     /// The context, for the raster executor.
     pub context: GpuContext,
     /// The owner's factory over the context's instance.
     pub factory: SurfaceFactory,
     /// The first window's surface, for its slot's attach.
-    pub first: Option<UnconfiguredSurface>,
+    pub first_surface: Option<PendingSurface>,
 }
 
-impl std::fmt::Debug for GpuBootstrap {
+impl std::fmt::Debug for GpuInit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("GpuBootstrap")
-            .field("first", &self.first.is_some())
+            .debug_struct("GpuInit")
+            .field("first_surface", &self.first_surface.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -424,13 +317,13 @@ impl GpuContext {
     pub async fn bootstrap(
         display: Arc<dyn DisplayConnection>,
         first: Option<Arc<dyn SurfaceTarget>>,
-    ) -> EngineResult<GpuBootstrap> {
-        let GpuProbe {
+    ) -> Result<GpuInit> {
+        let DeviceProbe {
             device,
             factory,
-            first,
+            first_surface,
         } = Self::probe(display, first).await?;
-        let ProbedDevice {
+        let GpuDevice {
             instance,
             adapter,
             device,
@@ -438,10 +331,10 @@ impl GpuContext {
             recipe,
         } = device;
         let context = Self::from_device(instance, adapter, device, queue, recipe);
-        Ok(GpuBootstrap {
+        Ok(GpuInit {
             context,
             factory,
-            first,
+            first_surface,
         })
     }
 
@@ -452,8 +345,8 @@ impl GpuContext {
     /// fallback with `WGPU_BACKEND=gl` (ADR-0244 §1).
     ///
     /// # Errors
-    /// [`EngineError`] when no GPU adapter or device is available.
-    pub(crate) async fn offscreen(wanted_features: wgpu::Features) -> EngineResult<Self> {
+    /// [`Error`] when no GPU adapter or device is available.
+    pub(crate) async fn offscreen(wanted_features: wgpu::Features) -> Result<Self> {
         #[cfg(test)]
         INSTANCES_CREATED.with(|created| created.set(created.get() + 1));
         let instance =
@@ -469,7 +362,7 @@ impl GpuContext {
     pub(crate) fn twin(
         &self,
         wanted_features: wgpu::Features,
-    ) -> impl std::future::Future<Output = EngineResult<Self>> + use<> {
+    ) -> impl std::future::Future<Output = Result<Self>> + use<> {
         Self::on_adapter(self.instance.clone(), self.adapter.clone(), wanted_features)
     }
 
@@ -479,7 +372,7 @@ impl GpuContext {
         instance: wgpu::Instance,
         adapter: wgpu::Adapter,
         wanted_features: wgpu::Features,
-    ) -> EngineResult<Self> {
+    ) -> Result<Self> {
         let (device, queue) = offscreen_device(&adapter, wanted_features).await?;
         let recipe = DeviceRecipe::Offscreen(wanted_features);
         Ok(Self::from_device(instance, adapter, device, queue, recipe))
@@ -529,8 +422,7 @@ impl GpuContext {
             panics_ahead: 0,
             #[cfg(test)]
             panic_in_next_cleanup: false,
-            #[cfg(test)]
-            slot_counters: crate::frame::protocol::RasterCounters::default(),
+            unread_counters: FxHashMap::default(),
             #[cfg(test)]
             panic_in_next_setup: false,
             #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -553,7 +445,15 @@ impl GpuContext {
     /// # Errors
     /// The adapter request failed, or the operating system refused the
     /// worker; the context keeps its lost device and every slot as it was.
-    fn request(&mut self, ticket: DeviceTicket, answered: DeviceAnswered) -> EngineResult<()> {
+    #[cfg_attr(
+        target_arch = "wasm32",
+        expect(
+            clippy::needless_pass_by_ref_mut,
+            reason = "wasm32 has no worker to store on self and shares the backend trait signature \
+                      with native"
+        )
+    )]
+    fn request(&mut self, ticket: DeviceRequestId, answered: DeviceWaker) -> Result<()> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.requested = None;
@@ -571,11 +471,11 @@ impl GpuContext {
         #[cfg(test)]
         if self.rebuilds_failing > 0 {
             self.rebuilds_failing -= 1;
-            return Err(EngineError::GpuUnavailable);
+            return Err(Error::GpuUnavailable);
         }
         let compatible = self.slots.iter().find_map(|(_, slot)| match slot {
-            SurfaceSlot::Window(window) => window.surface(),
-            SurfaceSlot::Offscreen(_) => None,
+            ContextSlot::Window(window) => window.surface(),
+            ContextSlot::Offscreen(_) => None,
         });
         let adapter = block_on(self.recipe.adapter(&self.instance, compatible))?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -600,7 +500,7 @@ impl GpuContext {
         #[cfg(target_arch = "wasm32")]
         {
             let _unanswered = (adapter, ticket, answered);
-            Err(EngineError::GpuUnavailable)
+            Err(Error::GpuUnavailable)
         }
     }
 
@@ -621,6 +521,7 @@ impl GpuContext {
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
             clippy::unnecessary_wraps,
             reason = "wasm32 has no worker to request a device on, so every request is refused \
                       through the shape the backend trait shares with native"
@@ -628,16 +529,16 @@ impl GpuContext {
     )]
     fn install_requested(
         &mut self,
-        ticket: DeviceTicket,
-    ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
+        ticket: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>> {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let Some(mut worker) = self.requested.take() else {
-                return Some(Err(EngineError::GpuUnavailable));
+                return Some(Err(Error::GpuUnavailable));
             };
-            if worker.ticket() != ticket {
+            if worker.request_id() != ticket {
                 // An answer nobody waits for: its device goes with it.
-                return Some(Err(EngineError::GpuUnavailable));
+                return Some(Err(Error::GpuUnavailable));
             }
             let Some(answer) = worker.try_answer() else {
                 self.requested = Some(worker);
@@ -648,7 +549,7 @@ impl GpuContext {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ticket;
-            Some(Err(EngineError::GpuUnavailable))
+            Some(Err(Error::GpuUnavailable))
         }
     }
 
@@ -660,8 +561,8 @@ impl GpuContext {
     /// the probe's factory.
     ///
     /// Answers the slots the new device cannot serve, with why.
-    fn adopt(&mut self, probed: ProbedDevice) -> Vec<(SlotId, EngineError)> {
-        let ProbedDevice {
+    fn adopt(&mut self, probed: GpuDevice) -> Vec<(SlotId, Error)> {
+        let GpuDevice {
             instance,
             adapter,
             device,
@@ -681,7 +582,7 @@ impl GpuContext {
         self.instance = instance;
         self.recipe = recipe;
         for (_, slot) in self.slots.iter_mut() {
-            if let SurfaceSlot::Window(window) = slot {
+            if let ContextSlot::Window(window) = slot {
                 window.release();
             }
         }
@@ -695,7 +596,7 @@ impl GpuContext {
         adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
-    ) -> Vec<(SlotId, EngineError)> {
+    ) -> Vec<(SlotId, Error)> {
         // The device counts as lost until every slot is on the new one, so a
         // rebuild that unwinds part way is asked for again from the start.
         self.rebuilding = true;
@@ -710,6 +611,7 @@ impl GpuContext {
         // The timers' queries and readbacks are the lost device's, and so are
         // the times they had not read back.
         self.gpu_timers.clear();
+        self.unread_counters.clear();
         for kept in self.textures.values_mut() {
             kept.leave_device();
         }
@@ -739,10 +641,10 @@ impl GpuContext {
             refusals,
             ..
         } = self;
-        let gpu = gpu_of(adapter, domain);
+        let gpu = slot_device(adapter, domain);
         for (id, slot) in slots.iter_mut() {
             let rebuilt = match slot {
-                SurfaceSlot::Offscreen(entry) => {
+                ContextSlot::Offscreen(entry) => {
                     // A target the new device cannot make at the slot's size
                     // is gone, not left on the old device: the slot renders
                     // nothing until a resize makes one.
@@ -750,7 +652,7 @@ impl GpuContext {
                     entry.texture = made.as_ref().ok().cloned();
                     made.map(|_| true)
                 }
-                SurfaceSlot::Window(window) => {
+                ContextSlot::Window(window) => {
                     window.rebuild(&gpu).map(|()| window.surface().is_some())
                 }
             };
@@ -783,33 +685,34 @@ impl GpuContext {
     }
 
     /// Attach an offscreen slot under `slot`, of `size` device pixels in
-    /// `format`, an encoded RGBA8 or BGRA8 colour format.
+    /// `format`, an RGBA8, BGRA8, or `Rgba16Float` colour format.
     ///
     /// # Errors
-    /// [`EngineError::InvalidTargetSize`] for a zero or over-limit side;
-    /// [`EngineError::InvalidRenderTarget`] for another format or an id
+    /// [`Error::InvalidTargetSize`] for a zero or over-limit side;
+    /// [`Error::InvalidRenderTarget`] for another format or an id
     /// whose index holds a slot.
     pub(crate) fn attach_offscreen(
         &mut self,
         slot: SlotId,
         size: (u32, u32),
         format: wgpu::TextureFormat,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         if !matches!(
             format,
             wgpu::TextureFormat::Rgba8Unorm
                 | wgpu::TextureFormat::Rgba8UnormSrgb
                 | wgpu::TextureFormat::Bgra8Unorm
                 | wgpu::TextureFormat::Bgra8UnormSrgb
+                | wgpu::TextureFormat::Rgba16Float
         ) {
-            return Err(EngineError::InvalidRenderTarget {
-                reason: "an offscreen slot is RGBA8 or BGRA8",
+            return Err(Error::InvalidRenderTarget {
+                reason: "an offscreen slot is RGBA8, BGRA8, or Rgba16Float",
             });
         }
         let texture = self.slot_texture(size, format)?;
         self.insert(
             slot,
-            SurfaceSlot::Offscreen(OffscreenSlot {
+            ContextSlot::Offscreen(OffscreenSlot {
                 texture: Some(texture),
                 format,
                 size,
@@ -822,35 +725,42 @@ impl GpuContext {
     /// Attach a window slot under `slot`, presenting to `surface`.
     ///
     /// # Errors
-    /// [`EngineError::IncompatibleSurface`] when the context's adapter cannot
-    /// present to `surface`; [`EngineError::InvalidRenderTarget`] for an id
+    /// [`Error::IncompatibleSurface`] when the context's adapter cannot
+    /// present to `surface`; [`Error::InvalidRenderTarget`] for an id
     /// whose index holds a slot.
     fn attach_window(
         &mut self,
         slot: SlotId,
-        surface: UnconfiguredSurface,
+        surface: PendingSurface,
         config: SlotConfig,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let window = WindowSlot::attach(
             &self.gpu(),
             surface,
-            config.color,
-            config.display,
-            config.latency,
+            config.surface_color,
+            config.display_color,
+            config.frame_latency,
         )?;
         let format = window.expected_format(&self.gpu());
-        self.insert(slot, SurfaceSlot::Window(Box::new(window)))?;
+        self.insert(slot, ContextSlot::Window(Box::new(window)))?;
         if let Some(format) = format {
             self.warm_pipelines(format);
+            if self.blit.is_none() {
+                let cache = self.driver_cache().cloned();
+                self.blit = Some(SurfaceBlitter::with_domain(Arc::clone(&self.domain), cache));
+            }
+            if let Some(blit) = self.blit.as_mut() {
+                blit.warm_format(format);
+            }
         }
         Ok(())
     }
 
-    fn insert(&mut self, slot: SlotId, surface: SurfaceSlot) -> EngineResult<()> {
+    fn insert(&mut self, slot: SlotId, surface: ContextSlot) -> Result<()> {
         if self.slots.insert(slot, surface) {
             Ok(())
         } else {
-            Err(EngineError::InvalidRenderTarget {
+            Err(Error::InvalidRenderTarget {
                 reason: "the slot's index holds another slot",
             })
         }
@@ -861,14 +771,14 @@ impl GpuContext {
     /// already has.
     ///
     /// # Errors
-    /// [`EngineError::InvalidTargetSize`] for a zero or over-limit side,
-    /// which leaves the slot as it was; [`EngineError::InvalidRenderTarget`]
+    /// [`Error::InvalidTargetSize`] for a zero or over-limit side,
+    /// which leaves the slot as it was; [`Error::InvalidRenderTarget`]
     /// for a slot that is not attached.
-    pub(crate) fn resize_slot(&mut self, slot: SlotId, size: (u32, u32)) -> EngineResult<()> {
+    pub(crate) fn resize_slot(&mut self, slot: SlotId, size: (u32, u32)) -> Result<()> {
         let max_dim = self.max_texture_dimension();
         let (adapter, domain) = (&self.adapter, &self.domain);
         match self.slots.get_mut(slot) {
-            Some(SurfaceSlot::Offscreen(entry)) => {
+            Some(ContextSlot::Offscreen(entry)) => {
                 if entry.size == size && entry.texture.is_some() {
                     return Ok(());
                 }
@@ -876,7 +786,7 @@ impl GpuContext {
                 entry.size = size;
                 Ok(())
             }
-            Some(SurfaceSlot::Window(window)) => window.resize(&gpu_of(adapter, domain), size),
+            Some(ContextSlot::Window(window)) => window.resize(&slot_device(adapter, domain), size),
             None => Err(not_attached()),
         }
     }
@@ -922,8 +832,8 @@ impl GpuContext {
     /// Whether wgpu created the pipeline cache from stored data; `None`
     /// without a cache.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn pipeline_cache_seeded(&self) -> Option<bool> {
-        self.pipeline_store.as_ref().map(PipelineStore::seeded)
+    pub(crate) fn is_pipeline_cache_seeded(&self) -> Option<bool> {
+        self.pipeline_store.as_ref().map(PipelineStore::is_seeded)
     }
 
     /// The device, and the pipeline cache its pipelines are created through.
@@ -951,6 +861,7 @@ impl GpuContext {
     pub(crate) fn detach(&mut self, slot: SlotId) -> bool {
         self.textures.remove(&slot);
         self.gpu_timers.remove(&slot);
+        self.unread_counters.remove(&slot);
         if let Some(dead) = self.lineages.draws(slot, None)
             && let Some(painter) = self.painter.as_mut()
         {
@@ -965,7 +876,7 @@ impl GpuContext {
         &mut self,
         slot: SlotId,
         scene: &flui_layer::SceneVersion,
-        painter: &mut WgpuPainter,
+        painter: &mut FramePainter,
     ) {
         if let Some(dead) = self.lineages.draws(slot, Some(scene)) {
             painter.drop_recordings_of(dead);
@@ -975,14 +886,14 @@ impl GpuContext {
     /// Apply `updates` to `slot`'s external textures.
     ///
     /// # Errors
-    /// [`EngineError::InvalidRenderTarget`] for a slot that is not attached;
+    /// [`Error::InvalidRenderTarget`] for a slot that is not attached;
     /// the first frame no texture of the device can hold, the others still
     /// applied.
     pub(crate) fn apply_slot_textures(
         &mut self,
         slot: SlotId,
         updates: TextureUpdates,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         if self.slots.get(slot).is_none() {
             return Err(not_attached());
         }
@@ -1066,7 +977,7 @@ impl GpuContext {
     fn lend_textures(
         &mut self,
         slot: SlotId,
-        painter: &mut WgpuPainter,
+        painter: &mut FramePainter,
     ) -> Option<ExternalTextureRegistry> {
         let mut lent = self.textures.get_mut(&slot)?.lend(&self.domain);
         painter.swap_external_textures(&mut lent);
@@ -1078,7 +989,7 @@ impl GpuContext {
     fn take_back_textures(
         &mut self,
         slot: SlotId,
-        painter: &mut WgpuPainter,
+        painter: &mut FramePainter,
         own: Option<ExternalTextureRegistry>,
     ) {
         let Some(mut registry) = own else {
@@ -1094,7 +1005,7 @@ impl GpuContext {
     /// replaying kept recordings as `reads` allows.
     ///
     /// # Errors
-    /// [`EngineError::InvalidRenderTarget`] for a slot that is not an
+    /// [`Error::InvalidRenderTarget`] for a slot that is not an
     /// attached offscreen slot, or the frame's own render and submission
     /// errors.
     ///
@@ -1105,9 +1016,9 @@ impl GpuContext {
         &mut self,
         slot: SlotId,
         scene: &flui_layer::SceneVersion,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
         epoch: Option<flui_foundation::FrameEpoch>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         let (texture, format, size) = {
             let entry = self.offscreen_slot(slot)?;
             (entry.target()?.clone(), entry.format, entry.size)
@@ -1142,12 +1053,14 @@ impl GpuContext {
                 let timed = timer
                     .as_mut()
                     .and_then(|(timer, epoch)| timer.begin(encoder.untallied(), *epoch));
-                // The clear goes in the frame's own encoder, so a frame that
+                // The clear folds into the frame's own encoder, so a frame that
                 // fails or unwinds before its submission leaves the slot's
                 // committed image in place (ADR-0100).
-                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-                crate::headless::record_background_clear(&mut encoder, &view);
-                painter.render_to_texture(&texture, &mut encoder)?;
+                painter.render_to_texture_with_load(
+                    &texture,
+                    wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
+                    &mut encoder,
+                )?;
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.end(encoder.untallied(), timed);
                 }
@@ -1161,7 +1074,18 @@ impl GpuContext {
                 if let (Some((timer, _)), Some(timed)) = (timer.as_mut(), timed) {
                     timer.submitted(timed);
                 }
-                Ok::<_, EngineError>(crate::frame::protocol::RasterCounters { gpu, ..counters })
+                let (evictions, bytes) = painter.take_recording_cache_counts();
+                let (glyph_occ, tex_occ) = painter.atlas_occupancies_permille();
+                let pipeline_builds = painter.take_pipeline_builds();
+                Ok::<_, Error>(crate::frame::protocol::RasterCounters {
+                    recording_cache_evictions: evictions,
+                    recording_cache_bytes: bytes,
+                    pipeline_builds,
+                    glyph_atlas_occupancy_permille: glyph_occ,
+                    texture_atlas_occupancy_permille: tex_occ,
+                    gpu,
+                    ..counters
+                })
             })();
             // Earlier frames the GPU has finished are read back once this
             // one is submitted, whose poll ran their readbacks' callbacks.
@@ -1189,28 +1113,22 @@ impl GpuContext {
         if wrote && drawn.is_err() {
             self.flush_texture_writes();
         }
-        // A slot's frame reports no counters; a test reads them here.
         let counters = drawn?;
-        #[cfg(test)]
-        {
-            self.slot_counters = counters;
-        }
-        #[cfg(not(test))]
-        let _ = counters;
+        self.unread_counters.insert(slot, counters);
         Ok(())
     }
 
-    /// What the last offscreen frame's walk and recording did.
+    /// What `slot`'s last offscreen frame walk and recording did.
     #[cfg(all(test, feature = "testing"))]
-    pub(crate) fn slot_counters(&self) -> crate::frame::protocol::RasterCounters {
-        self.slot_counters
+    pub(crate) fn slot_counters(&self, slot: SlotId) -> crate::frame::protocol::RasterCounters {
+        self.unread_counters.get(&slot).copied().unwrap_or_default()
     }
 
     /// Render `scene` into window `slot` and present it, repainting at least
     /// `damage`.
     ///
     /// # Errors
-    /// [`EngineError::DeviceLost`] once the device is lost; the frame's
+    /// [`Error::DeviceLost`] once the device is lost; the frame's
     /// acquire, render and submission errors.
     ///
     /// # Panics
@@ -1222,7 +1140,7 @@ impl GpuContext {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
-    ) -> EngineResult<PresentDisposition> {
+    ) -> Result<PresentOutcome> {
         self.draw_window(slot, scene, WindowDraw::Frame { damage, frame })
     }
 
@@ -1233,17 +1151,17 @@ impl GpuContext {
         slot: SlotId,
         scene: &Scene,
         draw: WindowDraw,
-    ) -> EngineResult<PresentDisposition> {
+    ) -> Result<PresentOutcome> {
         if self.domain.is_lost() {
-            return Err(EngineError::DeviceLost);
+            return Err(Error::DeviceLost);
         }
         let target = match self.slots.get(slot) {
-            Some(SurfaceSlot::Window(window)) => window.target_format(),
-            Some(SurfaceSlot::Offscreen(_)) | None => return Err(not_attached()),
+            Some(ContextSlot::Window(window)) => window.target_format(),
+            Some(ContextSlot::Offscreen(_)) | None => return Err(not_attached()),
         };
         let Some((format, size)) = target else {
             // Released, or not sized yet: nothing to present into.
-            return Ok(PresentDisposition::NotShown);
+            return Ok(PresentOutcome::NotShown);
         };
         // The frame's submission scope opens inside the window's frame
         // protocol, after the uploads below: a frame with images to upload
@@ -1256,7 +1174,7 @@ impl GpuContext {
         if self
             .textures
             .get(&slot)
-            .is_some_and(|kept| kept.would_write(&self.domain))
+            .is_some_and(|kept| kept.has_pending_writes(&self.domain))
         {
             self.domain.admits_frame()?;
         }
@@ -1270,7 +1188,7 @@ impl GpuContext {
             // once built, so an unwound frame leaves them whole.
             let blit = this.blit.take().unwrap_or_else(|| {
                 let cache = this.driver_cache().cloned();
-                OffscreenRenderer::with_domain(Arc::clone(&this.domain), cache)
+                SurfaceBlitter::with_domain(Arc::clone(&this.domain), cache)
             });
             (painter, blit)
         });
@@ -1283,13 +1201,13 @@ impl GpuContext {
             gpu_timers,
             ..
         } = self;
-        let Some(SurfaceSlot::Window(window)) = slots.get_mut(slot) else {
+        let Some(ContextSlot::Window(window)) = slots.get_mut(slot) else {
             unreachable!("BUG: the window slot was found above and nothing removed it");
         };
         let mut caught = FirstPanic::new();
         let rendered = caught.contain(|| {
             painter.resize(size.0, size.1);
-            let gpu = gpu_of(adapter, domain);
+            let gpu = slot_device(adapter, domain);
             match draw {
                 WindowDraw::Frame { damage, frame } => {
                     let mut timer = frame_timer(gpu_timers, slot, domain);
@@ -1306,11 +1224,11 @@ impl GpuContext {
                     if let Some(timer) = timer {
                         timer.collect();
                     }
-                    rendered
+                    rendered.map(|outcome| (outcome, Some(window.counters())))
                 }
-                WindowDraw::Lent { reset_fonts } => {
-                    window.render_lent(&gpu, &mut painter, &mut blit, scene, reset_fonts)
-                }
+                WindowDraw::Immediate { font_reset } => window
+                    .render_immediate(&gpu, &mut painter, &mut blit, scene, font_reset)
+                    .map(|outcome| (outcome, None)),
             }
         });
         self.blit = Some(blit);
@@ -1328,10 +1246,14 @@ impl GpuContext {
         // closed by the frame protocol's cleanup.
         self.painter = Some(painter);
         // A presented frame submitted the texture writes made before it.
-        if wrote && !matches!(rendered, Ok(PresentDisposition::Presented)) {
+        if wrote && !matches!(rendered, Ok((PresentOutcome::Presented, _))) {
             self.flush_texture_writes();
         }
-        rendered
+        let (outcome, counters) = rendered?;
+        if let Some(counters) = counters {
+            self.unread_counters.insert(slot, counters);
+        }
+        Ok(outcome)
     }
 
     /// Drop `painter`, whose frame unwound, and keep its pipelines for the
@@ -1341,7 +1263,7 @@ impl GpuContext {
     /// The drop runs under `caught`, which holds the frame's panic: a cached
     /// value's destructor is not ours, and one that panics costs the library
     /// too, while the frame's panic stays the one the slot's record gets.
-    fn keep_pipelines(&mut self, painter: WgpuPainter, caught: &mut FirstPanic) {
+    fn keep_pipelines(&mut self, painter: FramePainter, caught: &mut FirstPanic) {
         #[cfg(test)]
         let cleanup_panics = std::mem::take(&mut self.panic_in_next_cleanup);
         self.pipelines = caught.contain(|| {
@@ -1352,15 +1274,56 @@ impl GpuContext {
         });
     }
 
+    /// Validate and pre-compile `program` into this context's AOT pipeline
+    /// library ahead of frame execution.
+    ///
+    /// # Errors
+    /// [`Error::InvalidFragmentShader`] when `naga` validation rejects `program`.
+    pub fn precompile_fragment_program(
+        &mut self,
+        program: &flui_painting::paint::FragmentProgram,
+    ) -> Result<()> {
+        if self.painter.is_none() {
+            let painter = self.take_painter(wgpu::TextureFormat::Rgba8Unorm, (1, 1));
+            self.painter = Some(painter);
+        }
+        let Some(painter) = self.painter.as_mut() else {
+            unreachable!("BUG: painter installed immediately above");
+        };
+        painter.precompile_fragment_program(program)
+    }
+
+    /// Drains the latest resolved per-pass GPU [`PassTiming`](crate::device::PassTiming)
+    /// records from `RenderGraph` execution.
+    pub fn take_pass_timings(&mut self) -> Vec<crate::device::PassTiming> {
+        let _ = self.domain.poll();
+        let Some(painter) = self.painter.as_mut() else {
+            return Vec::new();
+        };
+        painter.take_pass_timings()
+    }
+
     /// The pixels offscreen `slot` holds, tightly packed, top row first,
     /// four bytes a pixel in the slot format's channel order.
     ///
     /// # Errors
-    /// [`EngineError::InvalidRenderTarget`] for a slot that is not an
+    /// [`Error::InvalidRenderTarget`] for a slot that is not an
     /// attached offscreen slot; a readback error.
-    pub(crate) fn read_slot(&self, slot: SlotId) -> EngineResult<Vec<u8>> {
+    pub(crate) fn read_slot(&self, slot: SlotId) -> Result<Vec<u8>> {
         let entry = self.offscreen_slot(slot)?;
         crate::headless::readback_rgba(&self.domain, entry.target()?, entry.size.0, entry.size.1)
+    }
+
+    /// Reads tightly-packed texels of `bytes_per_pixel` width from offscreen `slot`.
+    pub(crate) fn read_slot_bytes(&self, slot: SlotId, bytes_per_pixel: u64) -> Result<Vec<u8>> {
+        let entry = self.offscreen_slot(slot)?;
+        crate::headless::readback_texels(
+            &self.domain,
+            entry.target()?,
+            entry.size.0,
+            entry.size.1,
+            bytes_per_pixel,
+        )
     }
 
     /// What this context has built over its life.
@@ -1371,7 +1334,7 @@ impl GpuContext {
 
     /// Whether a pipeline warm-up is under way with its library not taken.
     #[cfg(all(test, not(target_arch = "wasm32")))]
-    pub(crate) fn warming_up(&self) -> bool {
+    pub(crate) fn is_warming_up(&self) -> bool {
         self.warmup
             .as_ref()
             .is_some_and(crate::pipelines::warmup::PipelineWarmup::is_pending)
@@ -1504,6 +1467,7 @@ impl GpuContext {
         target_arch = "wasm32",
         expect(
             clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
             reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
         )
     )]
@@ -1566,6 +1530,7 @@ impl GpuContext {
     #[cfg(target_arch = "wasm32")]
     #[expect(
         clippy::unused_self,
+        clippy::needless_pass_by_ref_mut,
         reason = "wasm32 has no thread to warm pipelines on; the frame builds them"
     )]
     fn take_warmed(&mut self) -> Option<PipelineLibrary> {
@@ -1580,7 +1545,7 @@ impl GpuContext {
     /// still fields, and the painter is taken last: a panic here (a tracing
     /// subscriber, wgpu's error handler) leaves both for the next frame, as
     /// [`Self::keep_pipelines`] does for a panic of the draw.
-    fn take_painter(&mut self, format: wgpu::TextureFormat, size: (u32, u32)) -> WgpuPainter {
+    fn take_painter(&mut self, format: wgpu::TextureFormat, size: (u32, u32)) -> FramePainter {
         if self.painter.is_none() {
             #[cfg(test)]
             {
@@ -1600,7 +1565,7 @@ impl GpuContext {
                 };
                 self.pipelines = Some(library);
             }
-            self.painter = Some(WgpuPainter::with_pipelines(
+            self.painter = Some(FramePainter::with_pipelines(
                 Arc::clone(&self.domain),
                 &mut self.pipelines,
                 size,
@@ -1627,21 +1592,21 @@ impl GpuContext {
             .expect("BUG: the painter was put in place above")
     }
 
-    fn gpu(&self) -> Gpu<'_> {
-        gpu_of(&self.adapter, &self.domain)
+    fn gpu(&self) -> SlotDevice<'_> {
+        slot_device(&self.adapter, &self.domain)
     }
 
-    fn offscreen_slot(&self, slot: SlotId) -> EngineResult<&OffscreenSlot> {
+    fn offscreen_slot(&self, slot: SlotId) -> Result<&OffscreenSlot> {
         match self.slots.get(slot) {
-            Some(SurfaceSlot::Offscreen(entry)) => Ok(entry),
-            Some(SurfaceSlot::Window(_)) => Err(EngineError::InvalidRenderTarget {
+            Some(ContextSlot::Offscreen(entry)) => Ok(entry),
+            Some(ContextSlot::Window(_)) => Err(Error::InvalidRenderTarget {
                 reason: "the slot is a window slot, which is not read back",
             }),
             None => Err(not_attached()),
         }
     }
 
-    fn window_slot(&mut self, slot: SlotId) -> Option<(&mut WindowSlot, Gpu<'_>)> {
+    fn window_slot(&mut self, slot: SlotId) -> Option<(&mut WindowSlot, SlotDevice<'_>)> {
         let Self {
             adapter,
             domain,
@@ -1649,23 +1614,19 @@ impl GpuContext {
             ..
         } = self;
         match slots.get_mut(slot) {
-            Some(SurfaceSlot::Window(window)) => Some((window, gpu_of(adapter, domain))),
-            Some(SurfaceSlot::Offscreen(_)) | None => None,
+            Some(ContextSlot::Window(window)) => Some((window, slot_device(adapter, domain))),
+            Some(ContextSlot::Offscreen(_)) | None => None,
         }
     }
 
     /// A slot target of `size` in `format`, bounded by the device's limit.
-    fn slot_texture(
-        &self,
-        size: (u32, u32),
-        format: wgpu::TextureFormat,
-    ) -> EngineResult<wgpu::Texture> {
+    fn slot_texture(&self, size: (u32, u32), format: wgpu::TextureFormat) -> Result<wgpu::Texture> {
         offscreen_texture(&self.domain, self.max_texture_dimension(), size, format)
     }
 }
 
-fn gpu_of<'a>(adapter: &'a wgpu::Adapter, domain: &'a DeviceDomain) -> Gpu<'a> {
-    Gpu {
+fn slot_device<'a>(adapter: &'a wgpu::Adapter, domain: &'a DeviceDomain) -> SlotDevice<'a> {
+    SlotDevice {
         adapter,
         device: domain.device(),
         queue: domain.queue(),
@@ -1687,8 +1648,8 @@ fn frame_timer<'t>(
     }
 }
 
-fn not_attached() -> EngineError {
-    EngineError::InvalidRenderTarget {
+fn not_attached() -> Error {
+    Error::InvalidRenderTarget {
         reason: "the slot is not attached to this context",
     }
 }
@@ -1702,10 +1663,10 @@ fn offscreen_texture(
     max_dim: u32,
     size: (u32, u32),
     format: wgpu::TextureFormat,
-) -> EngineResult<wgpu::Texture> {
+) -> Result<wgpu::Texture> {
     let (width, height) = size;
     if width == 0 || height == 0 || width > max_dim || height > max_dim {
-        return Err(EngineError::InvalidTargetSize { width, height });
+        return Err(Error::InvalidTargetSize { width, height });
     }
     Ok(domain.device().create_texture(&wgpu::TextureDescriptor {
         label: Some("FLUI Offscreen Slot Target"),
@@ -1728,7 +1689,7 @@ fn offscreen_texture(
 
 /// Route the device's faults through `tracing`, and mark the domain lost when
 /// the driver reports the device gone, so the next window frame answers
-/// [`EngineError::DeviceLost`] instead of failing blind.
+/// [`Error::DeviceLost`] instead of failing blind.
 ///
 /// wgpu's default turns an uncaptured error into a panic; the callbacks run on
 /// whichever thread wgpu reports from and reach the domain through a weak
@@ -1762,7 +1723,7 @@ fn install_device_diagnostics(
 /// full each frame and counts as presented once submitted; a window slot
 /// renders its damage and presents.
 impl RasterBackend for GpuContext {
-    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> EngineResult<()> {
+    fn attach(&mut self, slot: SlotId, target: SlotTarget, config: SlotConfig) -> Result<()> {
         match target {
             SlotTarget::Window(surface) => self.attach_window(slot, surface, config),
             SlotTarget::Offscreen { size, format } => {
@@ -1771,7 +1732,7 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> EngineResult<()> {
+    fn resize(&mut self, slot: SlotId, size: DeviceSize) -> Result<()> {
         self.resize_slot(slot, device_extent(size)?)
     }
 
@@ -1781,29 +1742,37 @@ impl RasterBackend for GpuContext {
         }
     }
 
-    fn restore(&mut self, slot: SlotId, surface: UnconfiguredSurface) -> EngineResult<()> {
+    fn restore(&mut self, slot: SlotId, surface: PendingSurface) -> Result<()> {
         let Some((window, gpu)) = self.window_slot(slot) else {
-            return Err(EngineError::InvalidRenderTarget {
+            return Err(Error::InvalidRenderTarget {
                 reason: "a surface is restored to an attached window slot",
             });
         };
         window.restore(&gpu, surface)
     }
 
-    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> EngineResult<()> {
+    fn set_display_color(&mut self, slot: SlotId, color: DisplayColor) -> Result<()> {
         match self.window_slot(slot) {
             Some((window, gpu)) => window.set_display_color(&gpu, color),
             None => Ok(()),
         }
     }
 
-    fn set_latency(&mut self, slot: SlotId, latency: FrameLatency) {
+    fn set_frame_latency(&mut self, slot: SlotId, latency: FrameLatency) {
         if let Some((window, gpu)) = self.window_slot(slot) {
-            window.set_latency(&gpu, latency);
+            window.set_frame_latency(&gpu, latency);
         }
     }
 
-    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> EngineResult<()> {
+    fn set_visibility(&mut self, slot: SlotId, visibility: crate::executor::SlotVisibility) {
+        if !visibility.is_shown()
+            && let Some((window, _)) = self.window_slot(slot)
+        {
+            window.release_retained_targets();
+        }
+    }
+
+    fn apply_textures(&mut self, slot: SlotId, updates: TextureUpdates) -> Result<()> {
         self.apply_slot_textures(slot, updates)
     }
 
@@ -1813,44 +1782,44 @@ impl RasterBackend for GpuContext {
         frame: FrameStamp,
         scene: &Scene,
         damage: DamageRegion,
-    ) -> EngineResult<PresentDisposition> {
+    ) -> Result<PresentOutcome> {
         // A rebuild that unwound part way left slots on the old device.
         if self.rebuilding {
-            return Err(EngineError::DeviceLost);
+            return Err(Error::DeviceLost);
         }
         match self.slots.get(slot) {
-            Some(SurfaceSlot::Window(_)) => self.render_window(slot, frame, scene, damage),
-            Some(SurfaceSlot::Offscreen(_)) | None => {
+            Some(ContextSlot::Window(_)) => self.render_window(slot, frame, scene, damage),
+            Some(ContextSlot::Offscreen(_)) | None => {
                 self.render_slot(
                     slot,
                     scene.version(),
-                    crate::record::cache::CacheReads::for_damage(&damage),
+                    crate::record::cache::CachePolicy::for_damage(&damage),
                     Some(frame.epoch),
                 )?;
-                Ok(PresentDisposition::Presented)
+                Ok(PresentOutcome::Presented)
             }
         }
     }
 
-    fn render_lent(
+    fn render_immediate(
         &mut self,
         slot: SlotId,
         scene: &Scene,
-        reset_fonts: bool,
-    ) -> EngineResult<PresentDisposition> {
+        font_reset: crate::executor::FontReset,
+    ) -> Result<PresentOutcome> {
         if self.rebuilding {
-            return Err(EngineError::DeviceLost);
+            return Err(Error::DeviceLost);
         }
         match self.slots.get(slot) {
-            Some(SurfaceSlot::Window(_)) => {
-                self.draw_window(slot, scene, WindowDraw::Lent { reset_fonts })
+            Some(ContextSlot::Window(_)) => {
+                self.draw_window(slot, scene, WindowDraw::Immediate { font_reset })
             }
-            Some(SurfaceSlot::Offscreen(_)) | None => Err(not_attached()),
+            Some(ContextSlot::Offscreen(_)) | None => Err(not_attached()),
         }
     }
 
     fn detach(&mut self, slot: SlotId) {
-        GpuContext::detach(self, slot);
+        Self::detach(self, slot);
     }
 
     fn kept_textures(&self, slot: SlotId) -> TextureUpdates {
@@ -1863,37 +1832,43 @@ impl RasterBackend for GpuContext {
         if let Some(painter) = self.painter.as_mut() {
             painter.reclaim(level);
         }
+        if let Some(blit) = self.blit.as_mut() {
+            blit.reclaim(level);
+        }
     }
 
-    fn device_lost(&self) -> bool {
+    fn is_device_lost(&self) -> bool {
         self.rebuilding || self.domain.is_lost()
     }
 
-    fn request_device(
-        &mut self,
-        ticket: DeviceTicket,
-        answered: DeviceAnswered,
-    ) -> EngineResult<()> {
-        self.request(ticket, answered)
+    fn request_device(&mut self, request_id: DeviceRequestId, waker: DeviceWaker) -> Result<()> {
+        self.request(request_id, waker)
     }
 
     fn install_requested_device(
         &mut self,
-        ticket: DeviceTicket,
-    ) -> Option<EngineResult<Vec<(SlotId, EngineError)>>> {
-        self.install_requested(ticket)
+        request_id: DeviceRequestId,
+    ) -> Option<Result<Vec<(SlotId, Error)>>> {
+        self.install_requested(request_id)
     }
 
-    fn adopt_device(&mut self, device: ProbedDevice) -> Vec<(SlotId, EngineError)> {
+    fn adopt_device(&mut self, device: GpuDevice) -> Vec<(SlotId, Error)> {
         self.adopt(device)
     }
 
-    fn requests_devices(&self) -> bool {
+    fn can_request_devices(&self) -> bool {
         cfg!(not(target_arch = "wasm32"))
     }
 
-    fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::raster_executor::GpuFrameTime> {
+    fn take_gpu_time(&mut self, slot: SlotId) -> Option<crate::executor::GpuFrameTime> {
         self.gpu_timers.get_mut(&slot)?.take()
+    }
+
+    fn take_last_counters(
+        &mut self,
+        slot: SlotId,
+    ) -> Option<crate::frame::protocol::RasterCounters> {
+        self.unread_counters.remove(&slot)
     }
 }
 
@@ -1907,14 +1882,16 @@ enum WindowDraw {
         frame: FrameStamp,
     },
     /// A lent scene, in full, with the fonts it carries.
-    Lent { reset_fonts: bool },
+    Immediate {
+        font_reset: crate::executor::FontReset,
+    },
 }
 
 /// `size` as a texture extent; a side of zero or less is refused.
-fn device_extent(size: DeviceSize) -> EngineResult<(u32, u32)> {
+fn device_extent(size: DeviceSize) -> Result<(u32, u32)> {
     match (u32::try_from(size.width), u32::try_from(size.height)) {
         (Ok(width), Ok(height)) if width > 0 && height > 0 => Ok((width, height)),
-        _ => Err(EngineError::InvalidTargetSize {
+        _ => Err(Error::InvalidTargetSize {
             width: u32::try_from(size.width).unwrap_or(0),
             height: u32::try_from(size.height).unwrap_or(0),
         }),
@@ -1922,2359 +1899,4 @@ fn device_extent(size: DeviceSize) -> EngineResult<(u32, u32)> {
 }
 
 #[cfg(test)]
-mod tests {
-    use flui_foundation::TextDirection;
-    use flui_foundation::{
-        FrameEpoch, FrameStamp, PresentationAddress, PresentationId, SurfaceGeneration,
-        UiRuntimeId,
-        geometry::{DeviceSize, Offset, Rect},
-    };
-    use flui_layer::{DamageRegion, Scene, SceneBuilder, SceneSnapshot};
-    use flui_painting::{
-        Canvas, TextPainter,
-        paint::Paint,
-        styling::Color,
-        typography::{TextSpan, TextStyle},
-    };
-
-    use super::{GpuContext, INSTANCES_CREATED};
-    use crate::error::EngineError;
-    use crate::raster_executor::{
-        RasterCommand, RasterExecutor, RasterVerdict, SendReceipt, SlotConfig, SlotId, SlotTarget,
-    };
-
-    /// A window an interrupted attempt released answers `Ok` to the next
-    /// attempt: its refusal survives to the rebuild that finishes, while a
-    /// slot the next attempt serves, or one detached meanwhile, drops its own.
-    #[test]
-    fn a_refusal_outlives_the_attempt_that_found_it() {
-        let [released, retried, detached] = [0, 1, 2]
-            .map(|index| SlotId::new_gen(index, flui_foundation::generation::Generation::FIRST));
-        let mut refusals = super::RebuildRefusals::default();
-        // The first attempt unwinds after these.
-        refusals.refuse(released, EngineError::IncompatibleSurface);
-        refusals.refuse(retried, EngineError::GpuUnavailable);
-        refusals.refuse(detached, EngineError::IncompatibleSurface);
-        // The next finishes: the released window is still without a surface.
-        refusals.served(released, false);
-        refusals.served(retried, true);
-        let refused = refusals.take(|slot| slot != detached);
-        assert_eq!(refused.len(), 1);
-        assert_eq!(refused[0].0, released);
-        assert!(matches!(refused[0].1, EngineError::IncompatibleSurface));
-        assert!(refusals.take(|_| true).is_empty(), "taken once");
-    }
-
-    /// A scene that draws `texture` over `side`×`side` logical pixels at the
-    /// origin, the way `RenderTexture` paints one.
-    fn texture_scene(texture: flui_painting::paint::TextureId, side: f64) -> Scene {
-        let mut canvas = Canvas::new();
-        canvas.draw_texture(
-            texture,
-            Rect::from_xywh(0.0, 0.0, side, side),
-            None,
-            flui_painting::paint::FilterQuality::Low,
-            1.0,
-        );
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        builder.build()
-    }
-
-    /// A red square beside a black glyph, so a frame samples both the shape
-    /// pipelines and the glyph atlas.
-    fn square_and_glyph() -> Scene {
-        let mut painter = TextPainter::new()
-            .with_text(
-                TextSpan::new("I").with_style(
-                    TextStyle::new()
-                        .with_font_size(14.0)
-                        .with_color(Color::rgb(0, 0, 0)),
-                ),
-            )
-            .with_text_direction(TextDirection::Ltr);
-        painter
-            .layout(
-                &mut flui_painting::TextContext::new(&flui_painting::FontCollection::new()),
-                0.0,
-                64.0,
-            )
-            .expect("the fixture's layout inputs are valid");
-        let mut canvas = Canvas::new();
-        canvas.draw_rect(
-            Rect::from_xywh(0.0, 0.0, 8.0, 8.0),
-            &Paint::fill(Color::rgb(255, 0, 0)).with_anti_alias(false),
-        );
-        painter.paint(&mut canvas, Offset::new(10.0, 0.0));
-        let mut builder = SceneBuilder::new();
-        builder.add_picture(canvas.finish());
-        builder.build()
-    }
-
-    fn context_or_skip() -> Option<GpuContext> {
-        match pollster::block_on(GpuContext::offscreen(wgpu::Features::DUAL_SOURCE_BLENDING)) {
-            Ok(context) => Some(context),
-            Err(error) => {
-                crate::test_support::resolve_unavailable_gpu(
-                    &error.to_string(),
-                    crate::test_support::require_gpu(),
-                );
-                None
-            }
-        }
-    }
-
-    /// The stamp of a frame a test draws straight into a window slot.
-    #[cfg(feature = "testing")]
-    fn drawn_frame() -> FrameStamp {
-        FrameStamp::new(
-            PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(1),
-            },
-            FrameEpoch::ZERO.next(),
-            SurfaceGeneration::ZERO.next(),
-        )
-    }
-
-    /// A 32×32 version of one chunk, a red square.
-    #[cfg(feature = "testing")]
-    fn one_chunk_scene() -> Scene {
-        use std::sync::Arc;
-
-        use flui_foundation::RenderId;
-        use flui_layer::{BoundaryContent, Chunk, SceneOp, SceneOwner};
-
-        let mut owner = SceneOwner::new();
-        {
-            let mut writer = owner.writer();
-            let mut canvas = Canvas::new();
-            canvas.draw_rect(
-                Rect::from_xywh(4.0, 4.0, 8.0, 8.0),
-                &Paint::fill(Color::RED),
-            );
-            let mut content = BoundaryContent::builder();
-            content.chunk(Arc::new(Chunk::new(
-                RenderId::new(2),
-                0,
-                writer.next_content_version().expect("a content version"),
-                canvas.finish(),
-            )));
-            writer.push(SceneOp::Publish {
-                node: writer.current().root(),
-                content: Arc::new(content.finish()),
-            });
-        }
-        owner
-            .apply(flui_layer::SurfaceKey {
-                size: (32, 32),
-                generation: SurfaceGeneration::ZERO,
-            })
-            .expect("the scene applies");
-        Scene::of_version(owner.current().clone())
-    }
-
-    /// An offscreen slot reads the recording cache as a window does: a
-    /// frame of damage `Full(DamageOff)` records every chunk, and the next
-    /// one replays them again.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn an_offscreen_frame_with_damage_off_records_every_chunk() {
-        use flui_layer::FullReason;
-
-        use crate::raster_executor::{RasterBackend, SlotMint};
-
-        let Some(mut context) = context_or_skip() else {
-            return;
-        };
-        let slot = SlotMint::default().mint().expect("a slot id");
-        context
-            .attach_offscreen(slot, (32, 32), wgpu::TextureFormat::Rgba8Unorm)
-            .expect("the slot attaches");
-        let scene = one_chunk_scene();
-        let mut draw = |reason: FullReason| {
-            context
-                .render(slot, drawn_frame(), &scene, DamageRegion::Full(reason))
-                .expect("the slot draws");
-            let counters = context.slot_counters();
-            (counters.chunks_recorded, counters.recording_cache_hits)
-        };
-        for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
-            assert_eq!(
-                draw(FullReason::FirstFrame),
-                (1, 0),
-                "the frames that admit the chunk record it"
-            );
-        }
-        assert_eq!(draw(FullReason::FirstFrame), (0, 1), "the next replays");
-        assert_eq!(draw(FullReason::DamageOff), (1, 0), "damage off records");
-        assert_eq!(draw(FullReason::FirstFrame), (0, 1), "and the next replays");
-        let gpu = context.slot_counters().gpu;
-        assert_eq!(
-            (gpu.render_passes, gpu.texture_copies),
-            (2, 0),
-            "a slot's frame is its clear and its content pass, and copies nothing: {gpu:?}"
-        );
-        assert!(gpu.draws > 0 && gpu.pipeline_binds > 0, "{gpu:?}");
-    }
-
-    /// No kept recording reads the target format, so a slot of another
-    /// format replays what one of the first format recorded, and draws what
-    /// a fresh context draws.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_slot_of_another_format_replays_the_recordings_of_the_first() {
-        use crate::raster_executor::{RasterBackend, SlotMint};
-
-        let Some(mut context) = context_or_skip() else {
-            return;
-        };
-        let Some(mut fresh) = context_or_skip() else {
-            return;
-        };
-        let scene = one_chunk_scene();
-        let mut mint = SlotMint::default();
-        let rgba = mint.mint().expect("a slot id");
-        let bgra = mint.mint().expect("a slot id");
-        let full = || DamageRegion::Full(flui_layer::FullReason::FirstFrame);
-        let attach = |context: &mut GpuContext, slot, format| {
-            context
-                .attach_offscreen(slot, (32, 32), format)
-                .expect("the slot attaches");
-        };
-        attach(&mut context, rgba, wgpu::TextureFormat::Rgba8Unorm);
-        attach(&mut context, bgra, wgpu::TextureFormat::Bgra8Unorm);
-        attach(&mut fresh, bgra, wgpu::TextureFormat::Bgra8Unorm);
-        // On the frames that admit its chunk.
-        for _ in 0..crate::record::cache::admission::DRAWS_TO_ADMIT {
-            context
-                .render(rgba, drawn_frame(), &scene, full())
-                .expect("the first slot draws");
-        }
-        context
-            .render(bgra, drawn_frame(), &scene, full())
-            .expect("the second slot draws");
-        let counters = context.slot_counters();
-        assert_eq!(
-            (counters.chunks_recorded, counters.recording_cache_hits),
-            (0, 1),
-            "the second format replays the first one's recording"
-        );
-        fresh
-            .render(bgra, drawn_frame(), &scene, full())
-            .expect("the fresh slot draws");
-        assert_eq!(
-            context.read_slot(bgra).expect("readback"),
-            fresh.read_slot(bgra).expect("readback"),
-            "the replay draws what a fresh context draws"
-        );
-    }
-
-    /// A frame of `scene` for the slot at `address`, stamped with `generation`.
-    fn frame(
-        slot: SlotId,
-        address: PresentationAddress,
-        generation: SurfaceGeneration,
-        scene: Scene,
-    ) -> RasterCommand {
-        RasterCommand::Frame {
-            slot,
-            snapshot: SceneSnapshot::new(
-                FrameStamp::new(address, FrameEpoch::ZERO, generation),
-                DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-                scene,
-            ),
-        }
-    }
-
-    /// Gate G5: slots of two formats and two sizes, driven through the raster
-    /// executor, share one instance, one device, one glyph atlas and one
-    /// pipeline set per format, and drawing every slot again builds nothing.
-    /// Before the context, each headless capture and each window built all of
-    /// them for itself.
-    ///
-    /// Red-check: build a painter per slot instead of sharing the context's
-    /// (or rebuild it when the format changes) and the counts grow.
-    #[test]
-    fn every_slot_shares_one_device_one_glyph_atlas_and_one_pipeline_per_format() {
-        let instances = || INSTANCES_CREATED.with(std::cell::Cell::get);
-        let before = instances();
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let targets = [
-            ((32, 16), wgpu::TextureFormat::Rgba8Unorm),
-            ((48, 16), wgpu::TextureFormat::Rgba8Unorm),
-            ((32, 16), wgpu::TextureFormat::Bgra8Unorm),
-        ];
-        let slots = targets.map(|((width, height), format)| {
-            let slot = sender.mint_slot().expect("a slot id is left");
-            let address = PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(slot.index() as usize + 1),
-            };
-            let receipt = sender
-                .send(RasterCommand::Attach {
-                    slot,
-                    address,
-                    target: SlotTarget::Offscreen {
-                        size: DeviceSize::new(width, height),
-                        format,
-                    },
-                    config: SlotConfig::new(),
-                })
-                .expect("the attach is accepted");
-            let SendReceipt::Configured(generation) = receipt else {
-                panic!("an attach of a positive size configures the slot: {receipt:?}");
-            };
-            (slot, address, generation)
-        });
-        let draw_all = |executor: &mut RasterExecutor<GpuContext>| {
-            for (slot, address, generation) in slots {
-                sender
-                    .send(frame(slot, address, generation, square_and_glyph()))
-                    .expect("the frame is accepted");
-            }
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            for (slot, ..) in slots {
-                sender.drain_settlements(slot, &mut settled);
-            }
-            assert!(
-                settled
-                    .iter()
-                    .all(|settlement| settlement.verdict == RasterVerdict::Presented),
-                "every slot presents: {settled:?}"
-            );
-            assert_eq!(settled.len(), slots.len());
-        };
-        draw_all(&mut executor);
-        let first = executor.backend().builds();
-        assert_eq!(instances() - before, 1, "one instance serves every slot");
-        assert_eq!(first.devices, 1, "one device serves every slot");
-        assert_eq!(first.glyph_atlases, 1, "one glyph atlas serves every slot");
-        assert_eq!(
-            first.pipeline_sets, 2,
-            "one pipeline set per target format, two formats"
-        );
-
-        draw_all(&mut executor);
-        draw_all(&mut executor);
-        assert_eq!(
-            executor.backend().builds(),
-            first,
-            "drawing every slot again builds no device, atlas or pipeline"
-        );
-
-        // The shared painter draws the same pixels into either format, and
-        // a slot's size is its own.
-        let [(rgba, ..), (wider, ..), (bgra, ..)] = slots;
-        let context = executor.backend();
-        let rgba_pixels = context.read_slot(rgba).expect("the RGBA slot reads back");
-        let bgra_pixels = context.read_slot(bgra).expect("the BGRA slot reads back");
-        let swizzled: Vec<u8> = bgra_pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|[b, g, r, a]| [*r, *g, *b, *a])
-            .collect();
-        assert_eq!(swizzled, rgba_pixels, "both formats draw the same frame");
-        assert_eq!(&rgba_pixels[..4], &[255, 0, 0, 255], "the square is red");
-        assert!(
-            rgba_pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|[r, g, b, _]| r == g && g == b && *r < 128),
-            "the glyph inks"
-        );
-        assert_eq!(
-            context
-                .read_slot(wider)
-                .expect("the wider slot reads back")
-                .len(),
-            48 * 16 * 4
-        );
-        assert!(matches!(
-            context.read_slot(sender.mint_slot().expect("a slot id is left")),
-            Err(EngineError::InvalidRenderTarget { .. })
-        ));
-    }
-
-    /// A slot's frames are timed on the GPU where the device writes
-    /// timestamps: a later frame of the slot reads an earlier one's two
-    /// timestamps back, and the owner drains a time that names that frame's
-    /// epoch. A device without timestamp queries times no frame, and that is
-    /// no error (ADR-0388).
-    ///
-    /// Red-check: skip `FrameGpuTimer::collect` in `render_slot` and no time
-    /// arrives; publish the time under the frame being drawn instead of the
-    /// entry's epoch and the epochs are off by one.
-    #[test]
-    fn a_slot_frame_is_timed_on_the_gpu_under_its_epoch() {
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let timed = context
-            .domain
-            .device()
-            .features()
-            .contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = sender.mint_slot().expect("a slot id is left");
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(1),
-        };
-        let receipt = sender
-            .send(RasterCommand::Attach {
-                slot,
-                address,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(32, 16),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
-            panic!("an attach of a positive size configures the slot: {receipt:?}");
-        };
-        let mut times = Vec::new();
-        for epoch in 1..=4 {
-            sender
-                .send(RasterCommand::Frame {
-                    slot,
-                    snapshot: SceneSnapshot::new(
-                        FrameStamp::new(address, FrameEpoch::from_raw(epoch), generation),
-                        DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-                        square_and_glyph(),
-                    ),
-                })
-                .expect("the frame is accepted");
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
-            assert_eq!(
-                settled.iter().map(|s| s.verdict).collect::<Vec<_>>(),
-                [RasterVerdict::Presented]
-            );
-            // The frame finishes on the GPU before the next one reads it.
-            executor
-                .backend()
-                .domain
-                .device()
-                .poll(wgpu::PollType::wait_indefinitely())
-                .expect("the frame completes");
-            sender.drain_gpu_times(slot, &mut times);
-        }
-        if timed {
-            assert_eq!(
-                times
-                    .iter()
-                    .map(|time| time.epoch.get())
-                    .collect::<Vec<_>>(),
-                [1, 2, 3],
-                "each frame is read back by the next, under its own epoch"
-            );
-            assert!(
-                times
-                    .iter()
-                    .all(|time| time.gpu > std::time::Duration::ZERO),
-                "a frame that drew takes GPU time: {times:?}"
-            );
-        } else {
-            assert!(
-                times.is_empty(),
-                "a device without timestamps times nothing"
-            );
-        }
-    }
-
-    /// A frame that panics costs the caches every slot shares, not the
-    /// pipelines: two slots whose frames both panic in one turn, after their
-    /// recording and before their submission, each settle `Retry` and each
-    /// keep their own payload, and the next turn draws every slot over a
-    /// fresh glyph atlas with no pipeline built again (ADR-0305 §7).
-    ///
-    /// The clear an offscreen frame starts with is recorded in that frame's
-    /// encoder, so a frame that panics before its submission leaves the
-    /// slot's committed image in place; its `Retry` makes the owner draw it
-    /// again.
-    ///
-    /// Red-check: drop the pipelines with the painter in
-    /// `GpuContext::keep_pipelines` and the next painter builds its pipeline
-    /// set again; submit the clear on its own before the frame records and
-    /// the panicking frame leaves its target cleared.
-    #[test]
-    fn a_panic_in_one_slot_rebuilds_the_shared_caches_and_keeps_the_pipelines() {
-        use crate::raster_executor::SlotFailure;
-
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slots = [(); 2].map(|()| {
-            let slot = sender.mint_slot().expect("a slot id is left");
-            let address = PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(slot.index() as usize + 1),
-            };
-            let receipt = sender
-                .send(RasterCommand::Attach {
-                    slot,
-                    address,
-                    target: SlotTarget::Offscreen {
-                        size: DeviceSize::new(32, 16),
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    config: SlotConfig::new(),
-                })
-                .expect("the attach is accepted");
-            let SendReceipt::Configured(generation) = receipt else {
-                panic!("an attach of a positive size configures the slot: {receipt:?}");
-            };
-            (slot, address, generation)
-        });
-        let draw = |executor: &mut RasterExecutor<GpuContext>, scene: fn() -> Scene| {
-            for (slot, address, generation) in slots {
-                sender
-                    .send(frame(slot, address, generation, scene()))
-                    .expect("the frame is accepted");
-            }
-            let _ = executor.turn();
-            slots.map(|(slot, ..)| {
-                let mut settled = Vec::new();
-                sender.drain_settlements(slot, &mut settled);
-                assert_eq!(settled.len(), 1, "each frame settles once");
-                settled[0].verdict
-            })
-        };
-        let [(first_slot, ..), (second_slot, ..)] = slots;
-
-        assert_eq!(
-            draw(&mut executor, square_and_glyph),
-            [RasterVerdict::Presented; 2]
-        );
-        let built = executor.backend().builds();
-        let committed = executor
-            .backend()
-            .read_slot(second_slot)
-            .expect("the slot reads back");
-
-        executor.backend_mut().panic_in_next_frames(2);
-        assert_eq!(
-            draw(&mut executor, square_and_glyph),
-            [RasterVerdict::Retry; 2],
-            "both panicking frames settle Retry"
-        );
-        for slot in [first_slot, second_slot] {
-            assert!(
-                matches!(sender.take_failure(slot), Some(SlotFailure::Panicked(_))),
-                "each slot's record holds its own panic"
-            );
-        }
-        assert_eq!(
-            executor
-                .backend()
-                .read_slot(second_slot)
-                .expect("the slot reads back"),
-            committed,
-            "the panicking frame left the slot's committed image"
-        );
-
-        assert_eq!(
-            draw(&mut executor, square_and_glyph),
-            [RasterVerdict::Presented; 2],
-            "the turn after the panics draws every slot"
-        );
-        let after = executor.backend().builds();
-        assert_eq!(
-            after.pipeline_sets, built.pipeline_sets,
-            "no pipeline is built again"
-        );
-        assert!(
-            after.glyph_atlases > built.glyph_atlases,
-            "the shared caches are rebuilt"
-        );
-        for slot in [first_slot, second_slot] {
-            assert_eq!(
-                executor
-                    .backend()
-                    .read_slot(slot)
-                    .expect("the slot reads back"),
-                committed,
-                "the rebuilt caches draw the same frame"
-            );
-        }
-    }
-
-    /// A slot whose frame was withheld, and whose sibling's frame then panicked and dropped the
-    /// painter both slots share, is retried in full over the new painter: the executor counts
-    /// the reset, which the host reads before the retry's frame and answers with a full repaint
-    /// instead of republishing the withheld version (ADR-0304 §7, ADR-0305 §7), and the retry
-    /// draws what a fresh renderer draws.
-    ///
-    /// Red-check: drop the count of the panicked render from the executor's `service` and the
-    /// reset goes unseen.
-    #[test]
-    fn a_withheld_slot_is_retried_in_full_after_its_siblings_panic() {
-        use crate::raster_executor::{SlotChange, SlotVisibility};
-
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slots = [(); 2].map(|()| {
-            let slot = sender.mint_slot().expect("a slot id is left");
-            let address = PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(slot.index() as usize + 1),
-            };
-            let receipt = sender
-                .send(RasterCommand::Attach {
-                    slot,
-                    address,
-                    target: SlotTarget::Offscreen {
-                        size: DeviceSize::new(32, 16),
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    config: SlotConfig::new(),
-                })
-                .expect("the attach is accepted");
-            let SendReceipt::Configured(generation) = receipt else {
-                panic!("an attach of a positive size configures the slot: {receipt:?}");
-            };
-            (slot, address, generation)
-        });
-        let draw = |executor: &mut RasterExecutor<GpuContext>, (slot, address, generation)| {
-            sender
-                .send(frame(slot, address, generation, square_and_glyph()))
-                .expect("the frame is accepted");
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
-            assert_eq!(settled.len(), 1, "the frame settles once");
-            settled[0].verdict
-        };
-        let show = |executor: &mut RasterExecutor<GpuContext>, slot, visibility| {
-            let _receipt = sender
-                .send(RasterCommand::Configure {
-                    slot,
-                    change: SlotChange::Shown(visibility),
-                })
-                .expect("the change is accepted");
-            let _ = executor.turn();
-        };
-        let [withheld, sibling] = slots;
-        for slot in slots {
-            assert_eq!(draw(&mut executor, slot), RasterVerdict::Presented);
-        }
-
-        show(&mut executor, withheld.0, SlotVisibility::Hidden);
-        assert_eq!(draw(&mut executor, withheld), RasterVerdict::NotShown);
-        let before = sender.painter_resets();
-        executor.backend_mut().panic_in_next_frame();
-        assert_eq!(draw(&mut executor, sibling), RasterVerdict::Retry);
-        drop(sender.take_failure(sibling.0));
-        assert_ne!(
-            sender.painter_resets(),
-            before,
-            "the sibling's panic is counted, so the host repaints the withheld window"
-        );
-
-        show(&mut executor, withheld.0, SlotVisibility::Shown);
-        assert_eq!(draw(&mut executor, withheld), RasterVerdict::Presented);
-        let retried = executor
-            .backend()
-            .read_slot(withheld.0)
-            .expect("the slot reads back");
-
-        // The same frame on an executor over a context of its own.
-        let (mut fresh, fresh_sender) = RasterExecutor::new(
-            context_or_skip().expect("a second context on the same adapter"),
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = fresh_sender.mint_slot().expect("a slot id is left");
-        let receipt = fresh_sender
-            .send(RasterCommand::Attach {
-                slot,
-                address: withheld.1,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(32, 16),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
-            panic!("an attach of a positive size configures the slot: {receipt:?}");
-        };
-        fresh_sender
-            .send(frame(slot, withheld.1, generation, square_and_glyph()))
-            .expect("the frame is accepted");
-        let _ = fresh.turn();
-        let oracle = fresh
-            .backend()
-            .read_slot(slot)
-            .expect("the slot reads back");
-        assert!(
-            oracle
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .any(|pixel| *pixel != [0, 0, 0, 0]),
-            "the frame draws something to compare"
-        );
-        assert_eq!(
-            retried, oracle,
-            "the retry draws what a fresh renderer draws"
-        );
-    }
-
-    /// A lost device is rebuilt on the context's own instance: no instance is
-    /// made, every slot keeps its target at its size, a frame stamped before
-    /// the rebuild is refused on its generation, and the next frame draws
-    /// every slot in full on the new device, with its pipelines and glyph
-    /// atlas built again (ADR-0305 §8). The first rebuild fails, so the
-    /// second runs only once the backoff on the executor's clock allows it.
-    ///
-    /// Red-check: keep the old painter across the rebuild and the frames on
-    /// the new device still settle `DeviceLost` through the old device's
-    /// painter; skip the restamp in the executor's rebuild and the frames
-    /// stamped before it render.
-    #[test]
-    fn a_device_rebuild_keeps_the_surfaces_and_redraws_every_slot_in_full() {
-        use flui_foundation::{ManualClock, MonotonicClock};
-
-        use crate::raster_executor::DeviceHealth;
-
-        let instances = || INSTANCES_CREATED.with(std::cell::Cell::get);
-        let before = instances();
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let clock = ManualClock::new();
-        let (mut executor, sender) =
-            RasterExecutor::new(context, std::rc::Rc::new(clock.clone()), || {}, || {});
-        let slots = [(32, 16), (48, 16)].map(|(width, height)| {
-            let slot = sender.mint_slot().expect("a slot id is left");
-            let address = PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(slot.index() as usize + 1),
-            };
-            let _receipt = sender
-                .send(RasterCommand::Attach {
-                    slot,
-                    address,
-                    target: SlotTarget::Offscreen {
-                        size: DeviceSize::new(width, height),
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    config: SlotConfig::new(),
-                })
-                .expect("the attach is accepted");
-            (slot, address)
-        });
-        let required = |slot: SlotId| {
-            sender
-                .record(slot)
-                .expect("the owner holds the slot")
-                .required_generation
-        };
-        let draw = |executor: &mut RasterExecutor<GpuContext>, stamped: [SurfaceGeneration; 2]| {
-            for ((slot, address), generation) in slots.into_iter().zip(stamped) {
-                sender
-                    .send(frame(slot, address, generation, square_and_glyph()))
-                    .expect("the frame is accepted");
-            }
-            let _ = executor.turn();
-            slots.map(|(slot, _)| {
-                let mut settled = Vec::new();
-                sender.drain_settlements(slot, &mut settled);
-                assert_eq!(settled.len(), 1, "each frame settles once");
-                settled[0].verdict
-            })
-        };
-        let current = || slots.map(|(slot, _)| required(slot));
-
-        assert_eq!(
-            draw(&mut executor, current()),
-            [RasterVerdict::Presented; 2]
-        );
-        let built = executor.backend().builds();
-        let committed = slots.map(|(slot, _)| {
-            executor
-                .backend()
-                .read_slot(slot)
-                .expect("the slot reads back")
-        });
-
-        executor.backend().lose_device();
-        executor.backend_mut().fail_next_rebuilds(1);
-        let stale = current();
-        assert_eq!(draw(&mut executor, stale), [RasterVerdict::DeviceLost; 2]);
-        assert_eq!(
-            sender.device_health(),
-            DeviceHealth::Rebuilding { attempts: 1 }
-        );
-        assert!(matches!(
-            sender.take_device_failure(),
-            Some(EngineError::GpuUnavailable)
-        ));
-        let retry_at = sender.device_retry_at().expect("the next rebuild is paced");
-        clock.advance(retry_at.duration_since(MonotonicClock::now(&clock)));
-
-        // The turn that starts the rebuild's request does not wait for it:
-        // the turn after its answer installs the device.
-        let _ = executor.turn();
-        executor.backend_mut().await_device_request();
-        assert_eq!(
-            draw(&mut executor, stale),
-            [RasterVerdict::SurfaceStale; 2],
-            "the frames stamped before the rebuild are refused"
-        );
-        assert_eq!(sender.device_health(), DeviceHealth::Healthy);
-        let rebuilt = executor.backend().builds();
-        assert_eq!(rebuilt.devices, 2, "one device more");
-        assert_eq!(instances() - before, 1, "the instance is the context's");
-
-        assert_eq!(
-            draw(&mut executor, current()),
-            [RasterVerdict::Presented; 2]
-        );
-        let drawn = executor.backend().builds();
-        assert_eq!(
-            drawn.pipeline_sets,
-            built.pipeline_sets + 1,
-            "the new device's pipelines are built once"
-        );
-        assert_eq!(drawn.glyph_atlases, built.glyph_atlases + 1);
-        for ((slot, _), committed) in slots.into_iter().zip(committed) {
-            assert_eq!(
-                executor
-                    .backend()
-                    .read_slot(slot)
-                    .expect("the slot reads back"),
-                committed,
-                "the slot keeps its size and draws the same frame"
-            );
-        }
-    }
-
-    /// Two presentations each mint texture id 1 and draw it through slots
-    /// that share the context's painter: each slot draws its own image, after
-    /// a device rebuild too, and a detach drops a slot's textures.
-    ///
-    /// Red-check: skip lending the slot's textures to the shared painter in
-    /// `lend_textures` and no frame can draw its texture; skip the
-    /// re-upload in `KeptTextures::prepare` and the frames after the rebuild fail.
-    #[test]
-    fn each_slot_draws_its_own_textures_under_the_same_id_across_a_rebuild() {
-        use flui_foundation::ManualClock;
-        use flui_layer::TextureRegistry;
-        use flui_painting::paint::Image;
-
-        const SIDE: u32 = 8;
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let clock = ManualClock::new();
-        let (mut executor, sender) =
-            RasterExecutor::new(context, std::rc::Rc::new(clock), || {}, || {});
-        let colors = [[255, 0, 0, 255], [0, 0, 255, 255]];
-        let presentations = colors.map(|rgba| {
-            let slot = sender.mint_slot().expect("a slot id is left");
-            let address = PresentationAddress {
-                ui_runtime_id: UiRuntimeId::new(1),
-                presentation_id: PresentationId::new(slot.index() as usize + 1),
-            };
-            let _receipt = sender
-                .send(RasterCommand::Attach {
-                    slot,
-                    address,
-                    target: SlotTarget::Offscreen {
-                        size: DeviceSize::new(8, 8),
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                    },
-                    config: SlotConfig::new(),
-                })
-                .expect("the attach is accepted");
-            let registry = TextureRegistry::new(std::sync::Arc::new(|| {}));
-            let texture = registry.register().expect("an id is left");
-            texture.submit_frame(Image::from_rgba8(2, 2, rgba.repeat(4)));
-            (slot, address, registry, texture)
-        });
-        assert_eq!(
-            presentations[0].3.id(),
-            presentations[1].3.id(),
-            "each presentation mints its own ids"
-        );
-        let draw = |executor: &mut RasterExecutor<GpuContext>| {
-            for (slot, address, registry, texture) in &presentations {
-                let generation = sender
-                    .record(*slot)
-                    .expect("the owner holds the slot")
-                    .required_generation;
-                let scene = texture_scene(texture.id(), f64::from(SIDE));
-                let RasterCommand::Frame { slot, snapshot } =
-                    frame(*slot, *address, generation, scene)
-                else {
-                    unreachable!("BUG: `frame` makes a frame command");
-                };
-                sender
-                    .send(RasterCommand::Frame {
-                        slot,
-                        snapshot: snapshot.textures(registry.take_updates()),
-                    })
-                    .expect("the frame is accepted");
-            }
-            let _ = executor.turn();
-            presentations.each_ref().map(|(slot, ..)| {
-                let mut settled = Vec::new();
-                sender.drain_settlements(*slot, &mut settled);
-                assert_eq!(settled.len(), 1, "each frame settles once");
-                let pixels = executor
-                    .backend()
-                    .read_slot(*slot)
-                    .expect("the slot reads back");
-                (
-                    settled[0].verdict,
-                    [pixels[0], pixels[1], pixels[2], pixels[3]],
-                )
-            })
-        };
-
-        let expected = colors.map(|rgba| (RasterVerdict::Presented, rgba));
-        assert_eq!(
-            draw(&mut executor),
-            expected,
-            "each slot draws its own image"
-        );
-
-        executor.backend().lose_device();
-        let _ = executor.turn();
-        // That turn started the rebuild's request; the turn after its answer
-        // installs the device, so frames stamped before it are stale.
-        executor.backend_mut().await_device_request();
-        let _ = draw(&mut executor);
-        assert_eq!(
-            executor.backend().builds().devices,
-            2,
-            "the device was rebuilt"
-        );
-        assert_eq!(
-            draw(&mut executor),
-            expected,
-            "the new device has each slot's image back"
-        );
-        // What an owner that replaces the context gives each slot's next one.
-        for (slot, _, _, texture) in &presentations {
-            let kept = crate::RasterBackend::kept_textures(executor.backend(), *slot);
-            let ids: Vec<flui_painting::paint::TextureId> =
-                kept.frames.iter().map(|(id, _)| *id).collect();
-            assert_eq!(ids, vec![texture.id()], "the slot keeps its drawn image");
-        }
-
-        let detached = presentations[0].0;
-        let _receipt = sender
-            .send(RasterCommand::Detach { slot: detached })
-            .expect("the detach is accepted");
-        let _ = executor.turn();
-        assert!(
-            !executor.backend().textures.contains_key(&detached),
-            "a detach drops the slot's textures"
-        );
-    }
-
-    /// A frame that unwinds while it holds a slot's lent textures, outside
-    /// the contained draw (building the window blit, say), drops them with
-    /// the painter: the slot's next frame uploads its kept images again
-    /// instead of drawing from the painter's empty registry.
-    ///
-    /// Red-check: lend by swapping the slot's registry with the painter's,
-    /// leaving the painter's empty one in the slot, and the next frame
-    /// cannot find the texture.
-    #[test]
-    fn a_frame_unwound_with_lent_textures_leaves_the_slot_its_images() {
-        use flui_foundation::ManualClock;
-        use flui_layer::TextureRegistry;
-        use flui_painting::paint::Image;
-
-        const RED: [u8; 4] = [255, 0, 0, 255];
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let clock = ManualClock::new();
-        let (mut executor, sender) =
-            RasterExecutor::new(context, std::rc::Rc::new(clock), || {}, || {});
-        let slot = sender.mint_slot().expect("a slot id is left");
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(1),
-        };
-        let _receipt = sender
-            .send(RasterCommand::Attach {
-                slot,
-                address,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(8, 8),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let registry = TextureRegistry::new(std::sync::Arc::new(|| {}));
-        let texture = registry.register().expect("an id is left");
-        texture.submit_frame(Image::from_rgba8(2, 2, RED.repeat(4)));
-        let draw = |executor: &mut RasterExecutor<GpuContext>| {
-            let generation = sender
-                .record(slot)
-                .expect("the owner holds the slot")
-                .required_generation;
-            let scene = texture_scene(texture.id(), 8.0);
-            let RasterCommand::Frame { slot, snapshot } = frame(slot, address, generation, scene)
-            else {
-                unreachable!("BUG: `frame` makes a frame command");
-            };
-            sender
-                .send(RasterCommand::Frame {
-                    slot,
-                    snapshot: snapshot.textures(registry.take_updates()),
-                })
-                .expect("the frame is accepted");
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
-            let pixels = executor
-                .backend()
-                .read_slot(slot)
-                .expect("the slot reads back");
-            (
-                settled[0].verdict,
-                [pixels[0], pixels[1], pixels[2], pixels[3]],
-            )
-        };
-        assert_eq!(draw(&mut executor), (RasterVerdict::Presented, RED));
-
-        // What an unwind between the lend and the take-back leaves.
-        let context = executor.backend_mut();
-        context.prepare_textures(slot);
-        let mut painter = context.take_painter(wgpu::TextureFormat::Rgba8Unorm, (8, 8));
-        let own = context.lend_textures(slot, &mut painter);
-        assert!(own.is_some(), "the slot has textures to lend");
-        drop(painter);
-        drop(own);
-
-        assert_eq!(
-            draw(&mut executor),
-            (RasterVerdict::Presented, RED),
-            "the slot draws its kept image after the unwound frame"
-        );
-    }
-
-    /// A hidden slot whose producer keeps sending frames writes none of them
-    /// to the queue, which holds staging memory until a submission and gets
-    /// none from a hidden slot: it keeps the newest image of each texture,
-    /// and shown again, it uploads and draws that one.
-    ///
-    /// Red-check: upload each frame as it is applied and the hidden slot's
-    /// frames reach the queue: nothing is left to upload while it is hidden.
-    #[test]
-    fn a_hidden_slot_keeps_its_newest_images_off_the_queue() {
-        use crate::raster_executor::{SlotChange, SlotVisibility};
-        use flui_foundation::ManualClock;
-        use flui_layer::TextureRegistry;
-        use flui_painting::paint::Image;
-
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let clock = ManualClock::new();
-        let (mut executor, sender) =
-            RasterExecutor::new(context, std::rc::Rc::new(clock), || {}, || {});
-        let slot = sender.mint_slot().expect("a slot id is left");
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(1),
-        };
-        let _receipt = sender
-            .send(RasterCommand::Attach {
-                slot,
-                address,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(8, 8),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let registry = TextureRegistry::new(std::sync::Arc::new(|| {}));
-        let texture = registry.register().expect("an id is left");
-        let draw = |executor: &mut RasterExecutor<GpuContext>, shade: u8| {
-            texture.submit_frame(Image::from_rgba8(2, 2, [shade, 0, 0, 255].repeat(4)));
-            let generation = sender
-                .record(slot)
-                .expect("the owner holds the slot")
-                .required_generation;
-            let scene = texture_scene(texture.id(), 8.0);
-            let RasterCommand::Frame { slot, snapshot } = frame(slot, address, generation, scene)
-            else {
-                unreachable!("BUG: `frame` makes a frame command");
-            };
-            sender
-                .send(RasterCommand::Frame {
-                    slot,
-                    snapshot: snapshot.textures(registry.take_updates()),
-                })
-                .expect("the frame is accepted");
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
-            settled[0].verdict
-        };
-        let show = |executor: &mut RasterExecutor<GpuContext>, visibility| {
-            let _receipt = sender
-                .send(RasterCommand::Configure {
-                    slot,
-                    change: SlotChange::Shown(visibility),
-                })
-                .expect("the change is accepted");
-            let _ = executor.turn();
-        };
-
-        assert_eq!(draw(&mut executor, 10), RasterVerdict::Presented);
-        show(&mut executor, SlotVisibility::Hidden);
-        for shade in 20..=23 {
-            assert_eq!(draw(&mut executor, shade), RasterVerdict::NotShown);
-            assert_eq!(
-                executor.backend().textures[&slot].waiting(),
-                1,
-                "the hidden slot keeps one image per texture off the queue"
-            );
-        }
-        show(&mut executor, SlotVisibility::Shown);
-        assert_eq!(draw(&mut executor, 30), RasterVerdict::Presented);
-        assert_eq!(executor.backend().textures[&slot].waiting(), 0);
-        let pixels = executor
-            .backend()
-            .read_slot(slot)
-            .expect("the slot reads back");
-        assert_eq!(
-            [pixels[0], pixels[1], pixels[2], pixels[3]],
-            [30, 0, 0, 255],
-            "shown again, the slot draws its newest image"
-        );
-    }
-
-    /// A frame that uploads a texture image and then ends without its own
-    /// submission (here it panics; on a window, no damage and a surface not
-    /// acquired end the same way) flushes the writes, since `write_texture`
-    /// holds staging memory until a submission; a frame that submits flushes
-    /// nothing more, and the next frame draws the newest image. The
-    /// offscreen frame cleared its target, a submission of its own, before
-    /// the injected panic, so the count pins the flush on the unwound exit,
-    /// not memory a missing flush would have held; the window exits run the
-    /// same call on wgpu's no-op backend only.
-    ///
-    /// Red-check: drop the flush from the unwound exit of `render_slot` and
-    /// no flush is counted.
-    #[test]
-    fn a_frame_that_submits_nothing_flushes_its_texture_writes() {
-        use flui_foundation::ManualClock;
-        use flui_layer::TextureRegistry;
-        use flui_painting::paint::Image;
-
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let clock = ManualClock::new();
-        let (mut executor, sender) =
-            RasterExecutor::new(context, std::rc::Rc::new(clock), || {}, || {});
-        let slot = sender.mint_slot().expect("a slot id is left");
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(1),
-        };
-        let _receipt = sender
-            .send(RasterCommand::Attach {
-                slot,
-                address,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(8, 8),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let registry = TextureRegistry::new(std::sync::Arc::new(|| {}));
-        let texture = registry.register().expect("an id is left");
-        let draw = |executor: &mut RasterExecutor<GpuContext>, shade: Option<u8>| {
-            if let Some(shade) = shade {
-                texture.submit_frame(Image::from_rgba8(2, 2, [shade, 0, 0, 255].repeat(4)));
-            }
-            let generation = sender
-                .record(slot)
-                .expect("the owner holds the slot")
-                .required_generation;
-            let scene = texture_scene(texture.id(), 8.0);
-            let RasterCommand::Frame { slot, snapshot } = frame(slot, address, generation, scene)
-            else {
-                unreachable!("BUG: `frame` makes a frame command");
-            };
-            sender
-                .send(RasterCommand::Frame {
-                    slot,
-                    snapshot: snapshot.textures(registry.take_updates()),
-                })
-                .expect("the frame is accepted");
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
-            settled[0].verdict
-        };
-        let flushes =
-            |executor: &RasterExecutor<GpuContext>| executor.backend().texture_flushes.get();
-
-        assert_eq!(draw(&mut executor, Some(10)), RasterVerdict::Presented);
-        assert_eq!(
-            flushes(&executor),
-            0,
-            "a submitted frame carries its writes"
-        );
-
-        executor.backend_mut().panic_in_next_frame();
-        let _ = draw(&mut executor, Some(20));
-        let _ = sender.take_failure(slot);
-        assert_eq!(
-            flushes(&executor),
-            1,
-            "the unwound frame flushed its writes"
-        );
-
-        assert_eq!(draw(&mut executor, None), RasterVerdict::Presented);
-        let pixels = executor
-            .backend()
-            .read_slot(slot)
-            .expect("the slot reads back");
-        assert_eq!(pixels[0], 20, "the next frame draws the newest image");
-        assert_eq!(flushes(&executor), 1);
-
-        // A panic after the uploads but before the draw (retargeting the
-        // painter) flushes too, and keeps the painter and its pipelines.
-        let builds = executor.backend().builds();
-        executor.backend_mut().panic_in_next_setup();
-        let _ = draw(&mut executor, Some(30));
-        let _ = sender.take_failure(slot);
-        assert_eq!(
-            flushes(&executor),
-            2,
-            "a frame unwound in its painter setup flushed its writes"
-        );
-        assert_eq!(draw(&mut executor, None), RasterVerdict::Presented);
-        let pixels = executor
-            .backend()
-            .read_slot(slot)
-            .expect("the slot reads back");
-        assert_eq!(
-            pixels[0], 30,
-            "the next frame draws the image the unwound one uploaded"
-        );
-        let after = executor.backend().builds();
-        assert_eq!(
-            (after.glyph_atlases, after.pipeline_sets),
-            (builds.glyph_atlases, builds.pipeline_sets),
-            "the unwound setup left the painter and its pipelines for the next frame"
-        );
-    }
-
-    /// Dropping the painter a frame unwound with runs destructors that are not
-    /// ours (a cached value's), so it runs contained: when one panics too, the
-    /// slot's record still holds the frame's panic, not the cleanup's, and the
-    /// next turn draws the slot (ADR-0305 §7, ADR-0281).
-    ///
-    /// Red-check: drop the torn painter outside `caught` in
-    /// `GpuContext::keep_pipelines` and the cleanup's panic unwinds out of
-    /// the frame, discarding the frame's: the record holds the cleanup's.
-    #[test]
-    fn a_torn_painter_whose_drop_panics_keeps_the_frames_panic() {
-        use crate::raster_executor::SlotFailure;
-
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = sender.mint_slot().expect("a slot id is left");
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(1),
-        };
-        let receipt = sender
-            .send(RasterCommand::Attach {
-                slot,
-                address,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(32, 16),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
-            panic!("an attach of a positive size configures the slot: {receipt:?}");
-        };
-        let draw = |executor: &mut RasterExecutor<GpuContext>| {
-            sender
-                .send(frame(slot, address, generation, square_and_glyph()))
-                .expect("the frame is accepted");
-            let _ = executor.turn();
-            let mut settled = Vec::new();
-            sender.drain_settlements(slot, &mut settled);
-            assert_eq!(settled.len(), 1, "the frame settles once");
-            settled[0].verdict
-        };
-        assert_eq!(draw(&mut executor), RasterVerdict::Presented);
-
-        executor.backend_mut().panic_in_next_frame();
-        executor.backend_mut().panic_in_next_cleanup();
-        assert_eq!(draw(&mut executor), RasterVerdict::Retry);
-        let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot) else {
-            panic!("the slot's record holds a panic");
-        };
-        assert_eq!(
-            payload.downcast_ref::<&str>().copied(),
-            Some("injected panic between a slot's encoding and its submission"),
-            "the record holds the frame's panic, not the cleanup's"
-        );
-        flui_foundation::panic::discard_payload(payload);
-
-        assert_eq!(
-            draw(&mut executor),
-            RasterVerdict::Presented,
-            "the turn after the panic draws the slot"
-        );
-    }
-
-    /// A window whose surface the context's adapter cannot present to is
-    /// refused at attach with `IncompatibleSurface`, before any configure: the
-    /// no-op adapter reports no surface capabilities, as an adapter of another
-    /// GPU than the window's would.
-    ///
-    /// Red-check: let `WindowSlot::attach` skip the support check and the
-    /// attach answers `Ok`.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_window_its_adapter_cannot_present_to_is_refused_at_attach() {
-        use std::sync::Arc;
-
-        use crate::raster_executor::RasterBackend;
-        use crate::testing::{FakeDisplay, FakeWindow};
-
-        let display: Arc<dyn flui_platform::DisplayConnection> = Arc::new(FakeDisplay);
-        let instance = crate::testing::noop_instance(&display);
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("the no-op backend has an adapter");
-        let mut context = pollster::block_on(GpuContext::on_adapter(
-            instance.clone(),
-            adapter,
-            wgpu::Features::empty(),
-        ))
-        .expect("the no-op adapter gives a device");
-        let factory = crate::SurfaceFactory::new(instance, display);
-        let surface = factory
-            .create(Arc::new(FakeWindow::new(7)))
-            .expect("the no-op backend makes a surface for any window");
-        let (_executor, sender) = RasterExecutor::new(
-            crate::testing::ScriptedSlots::new(),
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = sender.mint_slot().expect("a slot id is left");
-        assert!(matches!(
-            context.attach(slot, SlotTarget::Window(surface), SlotConfig::new()),
-            Err(EngineError::IncompatibleSurface)
-        ));
-        assert!(!context.detach(slot), "a refused window holds no slot");
-    }
-
-    /// A context and its factory on wgpu's no-op backend: no GPU, and
-    /// surfaces for any window, which no adapter presents to.
-    #[cfg(feature = "testing")]
-    fn noop_context() -> (GpuContext, crate::SurfaceFactory) {
-        use std::sync::Arc;
-
-        let display: Arc<dyn flui_platform::DisplayConnection> =
-            Arc::new(crate::testing::FakeDisplay);
-        let instance = crate::testing::noop_instance(&display);
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .expect("the no-op backend has an adapter");
-        let context = pollster::block_on(GpuContext::on_adapter(
-            instance.clone(),
-            adapter,
-            wgpu::Features::empty(),
-        ))
-        .expect("the no-op adapter gives a device");
-        (context, crate::SurfaceFactory::new(instance, display))
-    }
-
-    /// A window frame that fails before it records (the no-op surface never
-    /// hands out a texture) puts the shared painter back: the next frame, of
-    /// this window or any other slot, builds no glyph atlas and no pipelines.
-    ///
-    /// Red-check: keep the painter only after a frame that succeeded, and the
-    /// second frame builds a second atlas.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_failed_window_frame_keeps_the_shared_caches() {
-        use std::sync::Arc;
-
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        let (mut context, factory) = noop_context();
-        let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
-            .expect("the no-op backend makes a surface for any window");
-        let window = WindowSlot::configured_without_capabilities(
-            surface,
-            (32, 16),
-            ScriptedAcquire::Timeout,
-        );
-        let (_executor, sender) = RasterExecutor::new(
-            crate::testing::ScriptedSlots::new(),
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = sender.mint_slot().expect("a slot id is left");
-        context
-            .insert(slot, super::SurfaceSlot::Window(Box::new(window)))
-            .expect("the slot's index is free");
-        let scene = square_and_glyph();
-        for _ in 0..2 {
-            assert!(
-                context
-                    .render_window(
-                        slot,
-                        drawn_frame(),
-                        &scene,
-                        DamageRegion::Full(flui_layer::FullReason::FirstFrame)
-                    )
-                    .is_err(),
-                "the no-op surface hands out no texture"
-            );
-        }
-        assert_eq!(
-            context.builds().glyph_atlases,
-            1,
-            "the failed frame left the painter for the next one"
-        );
-        assert_eq!(context.builds().pipeline_sets, 1);
-    }
-
-    /// A frame the submission ledger refuses writes no texture image, on a
-    /// window slot as on an offscreen one: a flush of those writes would be
-    /// refused by the same ledger, so each refused frame of a streaming
-    /// texture would hold one more batch of staging memory.
-    ///
-    /// Red-check: drop the `admits_frame` check from
-    /// `GpuContext::draw_window` and the window row counts a write and a
-    /// refused flush on every frame.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_frame_the_ledger_refuses_writes_no_texture_image() {
-        use std::sync::Arc;
-
-        use flui_layer::TextureRegistry;
-        use flui_painting::paint::Image;
-
-        use crate::raster_executor::RasterBackend;
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        for window in [true, false] {
-            let (mut context, factory) = noop_context();
-            context.limit_submissions(0);
-            let (_executor, sender) = RasterExecutor::new(
-                crate::testing::ScriptedSlots::new(),
-                std::rc::Rc::new(flui_foundation::SystemClock),
-                || {},
-                || {},
-            );
-            let slot = sender.mint_slot().expect("a slot id is left");
-            if window {
-                let surface = factory
-                    .create(Arc::new(crate::testing::FakeWindow::new(7)))
-                    .expect("the no-op backend makes a surface for any window");
-                let window = WindowSlot::configured_without_capabilities(
-                    surface,
-                    (8, 8),
-                    ScriptedAcquire::Timeout,
-                );
-                context
-                    .insert(slot, super::SurfaceSlot::Window(Box::new(window)))
-                    .expect("the slot's index is free");
-            } else {
-                context
-                    .attach(
-                        slot,
-                        SlotTarget::Offscreen {
-                            size: DeviceSize::new(8, 8),
-                            format: wgpu::TextureFormat::Rgba8Unorm,
-                        },
-                        SlotConfig::new(),
-                    )
-                    .expect("an offscreen slot attaches");
-            }
-            let registry = TextureRegistry::new(Arc::new(|| {}));
-            let texture = registry.register().expect("an id is left");
-            let scene = texture_scene(texture.id(), 8.0);
-            for shade in [10, 20, 30] {
-                texture.submit_frame(Image::from_rgba8(2, 2, [shade, 0, 0, 255].repeat(4)));
-                context
-                    .apply_slot_textures(slot, registry.take_updates())
-                    .expect("the update applies");
-                let refused = if window {
-                    context
-                        .render_window(
-                            slot,
-                            drawn_frame(),
-                            &scene,
-                            DamageRegion::Full(flui_layer::FullReason::FirstFrame),
-                        )
-                        .map(|_| ())
-                } else {
-                    context.render_slot(
-                        slot,
-                        scene.version(),
-                        crate::record::cache::CacheReads::On,
-                        None,
-                    )
-                };
-                assert_eq!(
-                    (context.texture_writes, context.texture_flushes.get()),
-                    (0, 0),
-                    "window {window}: a refused frame writes nothing to flush"
-                );
-                assert!(
-                    refused.is_err(),
-                    "window {window}: the ledger refuses the frame"
-                );
-            }
-        }
-    }
-
-    /// A window frame with no image to upload keeps the verdict its frame
-    /// protocol gives while the ledger refuses frames: an idle window is not
-    /// turned into a failed frame that owes a full redraw.
-    ///
-    /// Red-check: ask `admits_frame` for every window frame in
-    /// `GpuContext::draw_window` and the frame answers the ledger's refusal
-    /// instead of `NotShown`.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_window_frame_with_nothing_to_upload_keeps_its_verdict_under_a_refusing_ledger() {
-        use std::sync::Arc;
-
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        let verdict = |refusing: bool| {
-            let (mut context, factory) = noop_context();
-            if refusing {
-                context.limit_submissions(0);
-            }
-            let surface = factory
-                .create(Arc::new(crate::testing::FakeWindow::new(7)))
-                .expect("the no-op backend makes a surface for any window");
-            let window = WindowSlot::configured_without_capabilities(
-                surface,
-                (8, 8),
-                ScriptedAcquire::Timeout,
-            );
-            let (_executor, sender) = RasterExecutor::new(
-                crate::testing::ScriptedSlots::new(),
-                std::rc::Rc::new(flui_foundation::SystemClock),
-                || {},
-                || {},
-            );
-            let slot = sender.mint_slot().expect("a slot id is left");
-            context
-                .insert(slot, super::SurfaceSlot::Window(Box::new(window)))
-                .expect("the slot's index is free");
-            let scene = square_and_glyph();
-            format!(
-                "{:?}",
-                context.render_window(
-                    slot,
-                    drawn_frame(),
-                    &scene,
-                    DamageRegion::Full(flui_layer::FullReason::FirstFrame)
-                )
-            )
-        };
-        assert_eq!(
-            verdict(true),
-            verdict(false),
-            "the refusing ledger leaves the frame's own answer (the acquire's timeout)"
-        );
-    }
-
-    /// A window surface still lost after a reconfigure is dropped, not made
-    /// again: the executor may not be on the thread the window system serves,
-    /// so the frame answers `SurfaceReplacementNeeded` for the owner to make a
-    /// new surface with its factory, and the slot's next frame finds it
-    /// released (ADR-0305 §2, §8).
-    ///
-    /// Red-check: drop the released-surface check from `WindowSlot::present`
-    /// and the frame answers `Ok(NotShown)`: the owner never hears that it
-    /// owes a surface.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_lost_window_surface_is_left_for_its_owner_to_replace() {
-        use std::sync::Arc;
-
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        let (mut context, factory) = noop_context();
-        let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
-            .expect("the no-op backend makes a surface for any window");
-        let window =
-            WindowSlot::configured_without_capabilities(surface, (32, 16), ScriptedAcquire::Lost);
-        let (_executor, sender) = RasterExecutor::new(
-            crate::testing::ScriptedSlots::new(),
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = sender.mint_slot().expect("a slot id is left");
-        context
-            .insert(slot, super::SurfaceSlot::Window(Box::new(window)))
-            .expect("the slot's index is free");
-        let scene = square_and_glyph();
-        let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
-        assert!(matches!(
-            context.render_window(slot, drawn_frame(), &scene, full),
-            Err(EngineError::SurfaceReplacementNeeded)
-        ));
-        assert!(
-            matches!(
-                context.render_window(slot, drawn_frame(), &scene, full),
-                Ok(crate::raster::PresentDisposition::NotShown)
-            ),
-            "the slot holds no surface until its owner restores one"
-        );
-    }
-
-    /// A device the owner probed for a retry is on another instance than
-    /// every window surface, so the context drops each window's surface when
-    /// it adopts the device, refusing none: the window's next frame finds it
-    /// released and draws nothing until its owner restores one made with the
-    /// probe's factory (ADR-0305 §8).
-    ///
-    /// Red-check: keep the window surfaces in `GpuContext::adopt` and the
-    /// frame acquires from the old instance's surface (here, a timeout).
-    #[cfg(feature = "testing")]
-    #[test]
-    fn adopting_a_probed_device_drops_every_window_surface() {
-        use std::sync::Arc;
-
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        let (mut context, factory) = noop_context();
-        let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
-            .expect("the no-op backend makes a surface for any window");
-        let window = WindowSlot::configured_without_capabilities(
-            surface,
-            (32, 16),
-            ScriptedAcquire::Timeout,
-        );
-        let (_executor, sender) = RasterExecutor::new(
-            crate::testing::ScriptedSlots::new(),
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = sender.mint_slot().expect("a slot id is left");
-        context
-            .insert(slot, super::SurfaceSlot::Window(Box::new(window)))
-            .expect("the slot's index is free");
-        let scene = square_and_glyph();
-        let full = DamageRegion::Full(flui_layer::FullReason::FirstFrame);
-        assert!(
-            context
-                .render_window(slot, drawn_frame(), &scene, full)
-                .is_err(),
-            "the held surface hands out no texture"
-        );
-
-        let probe = crate::testing::noop_probe(Arc::new(crate::testing::FakeDisplay));
-        let refused = context.adopt(probe.device);
-        assert!(refused.is_empty(), "a dropped surface is no refusal");
-        assert!(
-            !crate::RasterBackend::device_lost(&context),
-            "the adopted device renders"
-        );
-        assert!(
-            matches!(
-                context.render_window(slot, drawn_frame(), &scene, full),
-                Ok(crate::raster::PresentDisposition::NotShown)
-            ),
-            "the slot holds no surface until its owner restores one"
-        );
-    }
-
-    /// A resize whose surface configure unwinds leaves the window at the size
-    /// its surface last took, so the executor's retry of that size configures
-    /// again instead of finding it already applied.
-    ///
-    /// Red-check: write the new size into the slot before the configure, and
-    /// the slot reports the size the surface never took.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_resize_whose_configure_panics_leaves_the_old_size() {
-        use std::sync::Arc;
-
-        use flui_foundation::panic::FirstPanic;
-
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        let (context, factory) = noop_context();
-        let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
-            .expect("the no-op backend makes a surface for any window");
-        let mut window = WindowSlot::configured_without_capabilities(
-            surface,
-            (32, 16),
-            ScriptedAcquire::Timeout,
-        );
-        window.panic_in_next_configure = true;
-        let gpu = context.gpu();
-        let mut caught = FirstPanic::new();
-        assert!(
-            caught.contain(|| window.resize(&gpu, (64, 32))).is_none(),
-            "the injected configure panicked"
-        );
-        if let Some(payload) = caught.into_payload() {
-            flui_foundation::panic::discard_payload(payload);
-        }
-        let size = |window: &WindowSlot| window.target_format().map(|(_, size)| size);
-        assert_eq!(
-            size(&window),
-            Some((32, 16)),
-            "the surface never took 64×32"
-        );
-        window
-            .resize(&gpu, (64, 32))
-            .expect("the retry configures the surface");
-        assert_eq!(size(&window), Some((64, 32)));
-    }
-
-    /// A latency change reconfigures the swapchain, which may hold none of
-    /// the pixels shown, so the next frame of an unchanged scene repaints in
-    /// full instead of skipping.
-    ///
-    /// Red-check: drop the `surface_changed` from `WindowSlot::set_latency`
-    /// and the unchanged frame is skipped.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_latency_change_repaints_the_next_frame() {
-        use std::sync::Arc;
-
-        use crate::{surface::slot::WindowSlot, testing::ScriptedAcquire};
-
-        let (context, factory) = noop_context();
-        let surface = factory
-            .create(Arc::new(crate::testing::FakeWindow::new(7)))
-            .expect("the no-op backend makes a surface for any window");
-        let mut window = WindowSlot::configured_without_capabilities(
-            surface,
-            (32, 16),
-            ScriptedAcquire::Timeout,
-        );
-        window.settle_presented();
-        assert!(!window.owes_a_frame(), "a presented slot owes nothing");
-        window.set_latency(&context.gpu(), crate::FrameLatency::Low);
-        assert!(
-            window.owes_a_frame(),
-            "the reconfigured swapchain is repainted"
-        );
-    }
-
-    /// A window set up on an HDR display and moved to an SDR one resolves the
-    /// SDR display's colour at its next configuration, so its `Hdr` request
-    /// falls back; the same report again configures nothing; a released slot
-    /// takes the report without a surface to configure, and its restore
-    /// configures for the display reported by then.
-    ///
-    /// Red-check: let `WindowSlot::set_display_color` store the display
-    /// without configuring, and the slot keeps granting `Hdr`.
-    #[cfg(feature = "testing")]
-    #[test]
-    fn a_slot_moved_to_an_sdr_display_reconfigures_for_its_range() {
-        use std::sync::Arc;
-
-        use flui_platform::{ColorGamut, DisplayColor, Headroom};
-
-        use crate::{
-            SurfaceColor,
-            surface::slot::{Offer, WindowSlot},
-            testing::ScriptedAcquire,
-        };
-
-        let sdr_pair = (
-            wgpu::TextureFormat::Bgra8Unorm,
-            wgpu::SurfaceColorSpaces::SRGB,
-        );
-        let hdr_pair = (
-            wgpu::TextureFormat::Rgba16Float,
-            wgpu::SurfaceColorSpaces::EXTENDED_SRGB_LINEAR,
-        );
-        let offered = wgpu::SurfaceCapabilities {
-            formats: vec![sdr_pair.0, hdr_pair.0],
-            format_capabilities: [sdr_pair, hdr_pair]
-                .map(|(format, color_spaces)| wgpu::SurfaceFormatCapabilities {
-                    format,
-                    color_spaces,
-                })
-                .to_vec(),
-            present_modes: vec![wgpu::PresentMode::Fifo],
-            alpha_modes: vec![wgpu::CompositeAlphaMode::Opaque],
-            usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        };
-        let hdr_display = DisplayColor::High(
-            ColorGamut::Rec2020,
-            Ok(Headroom::from_luminance(1000.0, 200.0).expect("a positive headroom")),
-        );
-        let sdr_display = DisplayColor::Standard(ColorGamut::Srgb);
-
-        let (context, factory) = noop_context();
-        let new_surface = |id| {
-            factory
-                .create(Arc::new(crate::testing::FakeWindow::new(id)))
-                .expect("the no-op backend makes a surface for any window")
-        };
-        let mut window = WindowSlot::configured_without_capabilities(
-            new_surface(7),
-            (32, 16),
-            ScriptedAcquire::Timeout,
-        );
-        window.offered = Some(Arc::new(Offer {
-            capabilities: offered,
-            hdr: wgpu::DisplayHdrInfo::default(),
-            working_renderable: true,
-        }));
-        window.ask_for(SurfaceColor::Hdr);
-        let gpu = context.gpu();
-
-        window
-            .set_display_color(&gpu, hdr_display)
-            .expect("the surface offers an HDR pair");
-        assert_eq!(window.granted(), Some(SurfaceColor::Hdr));
-
-        window.settle_presented();
-        window
-            .set_display_color(&gpu, sdr_display)
-            .expect("the surface offers an SDR pair");
-        assert_ne!(
-            window.granted(),
-            Some(SurfaceColor::Hdr),
-            "the SDR display's range is resolved at the next configuration"
-        );
-        assert!(window.granted().is_some(), "the slot is configured");
-        assert!(window.owes_a_frame(), "the surface was configured again");
-
-        window.settle_presented();
-        window
-            .set_display_color(&gpu, sdr_display)
-            .expect("the same report configures nothing");
-        assert!(
-            !window.owes_a_frame(),
-            "a report that changes nothing leaves the surface as it was"
-        );
-
-        window.release();
-        window
-            .set_display_color(&gpu, hdr_display)
-            .expect("a released slot takes the report");
-        assert_eq!(window.granted(), None, "a released slot configures nothing");
-        window
-            .restore_unchecked(&gpu, new_surface(8))
-            .expect("the restored surface is configured");
-        assert_eq!(
-            window.granted(),
-            Some(SurfaceColor::Hdr),
-            "the restore configures for the display reported while released"
-        );
-    }
-
-    /// Attach one RGBA offscreen slot of 32×16 to `sender`'s executor.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn attach_rgba(
-        sender: &crate::raster_executor::RasterSender,
-    ) -> (SlotId, PresentationAddress, SurfaceGeneration) {
-        let slot = sender.mint_slot().expect("a slot id is left");
-        let address = PresentationAddress {
-            ui_runtime_id: UiRuntimeId::new(1),
-            presentation_id: PresentationId::new(slot.index() as usize + 1),
-        };
-        let receipt = sender
-            .send(RasterCommand::Attach {
-                slot,
-                address,
-                target: SlotTarget::Offscreen {
-                    size: DeviceSize::new(32, 16),
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                },
-                config: SlotConfig::new(),
-            })
-            .expect("the attach is accepted");
-        let SendReceipt::Configured(generation) = receipt else {
-            panic!("an attach of a positive size configures the slot: {receipt:?}");
-        };
-        (slot, address, generation)
-    }
-
-    /// Send `slot` one frame, turn the executor and answer its verdict.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn draw_once(
-        executor: &mut RasterExecutor<GpuContext>,
-        sender: &crate::raster_executor::RasterSender,
-        (slot, address, generation): (SlotId, PresentationAddress, SurfaceGeneration),
-    ) -> RasterVerdict {
-        sender
-            .send(frame(slot, address, generation, square_and_glyph()))
-            .expect("the frame is accepted");
-        let _ = executor.turn();
-        let mut settled = Vec::new();
-        sender.drain_settlements(slot, &mut settled);
-        assert_eq!(settled.len(), 1, "the frame settles once");
-        settled[0].verdict
-    }
-
-    /// The first slot's attach starts its format's pipeline library on a
-    /// worker, and the first frame takes that library instead of building
-    /// another (ADR-0305 §1).
-    ///
-    /// Red-check: drop the `warm_pipelines` call from `attach_offscreen` and
-    /// no warm-up is under way after the attach.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn the_first_slots_attach_builds_its_pipelines_on_a_worker_once() {
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = attach_rgba(&sender);
-        // The executor applies the attach on its turn.
-        let _ = executor.turn();
-        assert!(
-            executor.backend().warming_up(),
-            "the attach starts the warm-up"
-        );
-        assert_eq!(executor.backend().builds().pipeline_sets, 1);
-
-        assert_eq!(
-            draw_once(&mut executor, &sender, slot),
-            RasterVerdict::Presented
-        );
-        assert!(!executor.backend().warming_up(), "the frame took it");
-        assert_eq!(
-            executor.backend().builds().pipeline_sets,
-            1,
-            "the frame built no second library"
-        );
-        // A second slot of the same format starts nothing.
-        let _second = attach_rgba(&sender);
-        let _ = executor.turn();
-        assert!(!executor.backend().warming_up());
-    }
-
-    /// A warm-up whose worker panics resumes that panic on the frame that
-    /// joins it, so the slot settles `Retry` and keeps the panic; the next
-    /// frame builds the library itself and presents.
-    ///
-    /// Red-check: discard the worker's payload in `PipelineWarmup::finish`
-    /// instead of resuming it and the first frame has no library to draw with.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inline() {
-        use crate::raster_executor::SlotFailure;
-
-        let Some(mut context) = context_or_skip() else {
-            return;
-        };
-        context.panic_in_next_warmup();
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = attach_rgba(&sender);
-        assert_eq!(
-            draw_once(&mut executor, &sender, slot),
-            RasterVerdict::Retry
-        );
-        let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot.0) else {
-            panic!("the slot's record holds the worker's panic");
-        };
-        assert_eq!(
-            payload.downcast_ref::<&str>(),
-            Some(&"injected panic in a pipeline warm-up")
-        );
-        flui_foundation::panic::discard_payload(payload);
-        assert!(!executor.backend().warming_up(), "the join took it");
-
-        assert_eq!(
-            draw_once(&mut executor, &sender, slot),
-            RasterVerdict::Presented
-        );
-        assert_eq!(
-            executor.backend().builds().pipeline_sets,
-            2,
-            "the worker's attempt and the frame's own build"
-        );
-    }
-
-    /// A device rebuild drops a warm-up still under way: its library is the
-    /// lost device's, and the next frame builds one on the new device.
-    ///
-    /// Red-check: keep the warm-up across `GpuContext::rebuild` and it is still
-    /// under way after the rebuild, its library the lost device's.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_device_rebuild_drops_a_warm_up_under_way() {
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let (slot, address, _generation) = attach_rgba(&sender);
-        let _ = executor.turn();
-        assert!(executor.backend().warming_up());
-        executor.backend().lose_device();
-        let _ = executor.turn();
-        assert!(
-            !executor.backend().warming_up(),
-            "the warm-up is joined before the new device is asked for"
-        );
-        executor.backend_mut().await_device_request();
-        let _ = executor.turn();
-        assert!(!executor.backend().warming_up(), "the rebuild dropped it");
-        let generation = sender
-            .record(slot)
-            .expect("the owner holds the slot")
-            .required_generation;
-        assert_eq!(
-            draw_once(&mut executor, &sender, (slot, address, generation)),
-            RasterVerdict::Presented
-        );
-        assert_eq!(executor.backend().builds().pipeline_sets, 2);
-    }
-
-    /// A context whose pipeline cache `storage` keeps, with its adapter's
-    /// cache key; `None` off Vulkan, where no device has a pipeline cache.
-    #[cfg(not(target_arch = "wasm32"))]
-    fn cached_context_or_skip(
-        storage: &flui_testing::storage::MemoryStorage,
-    ) -> Option<(GpuContext, String)> {
-        let mut context = context_or_skip()?;
-        let Some(key) = wgpu::util::pipeline_cache_key(&context.adapter.get_info()) else {
-            eprintln!("skipping: the adapter is not Vulkan's, which alone has a pipeline cache");
-            return None;
-        };
-        if !context
-            .adapter
-            .features()
-            .contains(wgpu::Features::PIPELINE_CACHE)
-        {
-            eprintln!("skipping: the Vulkan adapter offers no pipeline cache");
-            return None;
-        }
-        pollster::block_on(context.load_pipeline_cache(std::sync::Arc::new(storage.clone())));
-        assert!(
-            context.pipeline_cache_seeded().is_some(),
-            "a device on an adapter that offers PIPELINE_CACHE asks for it and keeps a cache"
-        );
-        Some((context, key))
-    }
-
-    /// A stored value that is not this adapter's cache (a real envelope with
-    /// a payload byte flipped, which wgpu itself would take, since it checks
-    /// only its own header) is never handed to wgpu: the context starts
-    /// cold, the value is emptied at once so no later launch reads it, and
-    /// the context renders.
-    ///
-    /// Red-check: skip the envelope's digest check in `decode` and the cache
-    /// is created from the flipped bytes (seeded); drop `empty` from
-    /// `PipelineStore::load` and the corrupt value stays.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
-        use crate::pipelines::store::{PIPELINE_CACHE, encode};
-
-        let storage = flui_testing::storage::MemoryStorage::new();
-        // A payload wgpu's own header check accepts: data a cache returned.
-        let Some((probe, key)) =
-            cached_context_or_skip(&flui_testing::storage::MemoryStorage::new())
-        else {
-            return;
-        };
-        let payload = probe
-            .pipeline_store
-            .as_ref()
-            .and_then(|store| store.cache().get_data())
-            .expect("a Vulkan pipeline cache hands out its data");
-        drop(probe);
-        let mut corrupt = encode(&key, &payload).expect("a cache's data fits an envelope");
-        let last = corrupt.len() - 1;
-        corrupt[last] ^= 0x01;
-        storage.put(&PIPELINE_CACHE, corrupt);
-
-        let Some((context, _)) = cached_context_or_skip(&storage) else {
-            panic!("the context is on the probe's adapter");
-        };
-        assert_eq!(
-            context.pipeline_cache_seeded(),
-            Some(false),
-            "it starts cold"
-        );
-        assert_eq!(
-            storage.contents(&PIPELINE_CACHE),
-            Some(Vec::new()),
-            "the refused value is emptied before anything else is written"
-        );
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = attach_rgba(&sender);
-        assert_eq!(
-            draw_once(&mut executor, &sender, slot),
-            RasterVerdict::Presented
-        );
-    }
-
-    /// The warm-up saves the pipeline cache once its library is built, while
-    /// the context still runs, as an envelope for this adapter's key.
-    ///
-    /// Red-check: drop the save from the worker `warm_pipelines` starts and
-    /// nothing is stored.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_finished_warm_up_saves_the_pipeline_cache_for_this_adapter() {
-        use crate::pipelines::store::{PIPELINE_CACHE, decode};
-
-        let storage = flui_testing::storage::MemoryStorage::new();
-        let Some((context, key)) = cached_context_or_skip(&storage) else {
-            return;
-        };
-        assert_eq!(
-            storage.contents(&PIPELINE_CACHE),
-            None,
-            "nothing stored yet"
-        );
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = attach_rgba(&sender);
-        // The frame takes the warm-up's library; the worker saves after
-        // handing it over.
-        assert_eq!(
-            draw_once(&mut executor, &sender, slot),
-            RasterVerdict::Presented
-        );
-        executor.backend_mut().join_warmup();
-        let stored = storage
-            .contents(&PIPELINE_CACHE)
-            .expect("the warm-up saved the cache");
-        let payload = decode(&key, &stored)
-            .expect("the stored value is an envelope for this adapter")
-            .expect("the envelope holds the cache's data");
-        assert!(
-            !payload.is_empty(),
-            "wgpu's cache data has a header at least"
-        );
-        drop(executor);
-    }
-
-    /// The data one context saved seeds the next context's cache.
-    ///
-    /// Red-check: create the cache in `PipelineStore::load` without the
-    /// decoded payload and the next context starts cold.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_saved_pipeline_cache_seeds_the_next_context() {
-        let storage = flui_testing::storage::MemoryStorage::new();
-        let Some((first, _)) = cached_context_or_skip(&storage) else {
-            return;
-        };
-        assert_eq!(
-            first.pipeline_cache_seeded(),
-            Some(false),
-            "nothing stored yet"
-        );
-        let (mut executor, sender) = RasterExecutor::new(
-            first,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let slot = attach_rgba(&sender);
-        assert_eq!(
-            draw_once(&mut executor, &sender, slot),
-            RasterVerdict::Presented
-        );
-        drop(executor);
-
-        let Some((next, _)) = cached_context_or_skip(&storage) else {
-            panic!("the second context is on the same adapter as the first");
-        };
-        assert_eq!(next.pipeline_cache_seeded(), Some(true));
-    }
-
-    /// A device rebuild leaves the lost device's cache and starts a cold one
-    /// on the new device, which the context goes on creating its pipelines
-    /// through and saving.
-    ///
-    /// Red-check: drop the cache at the rebuild instead of restarting it and
-    /// the rebuilt context has none.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_device_rebuild_restarts_the_pipeline_cache_cold() {
-        let storage = flui_testing::storage::MemoryStorage::new();
-        let Some((mut first, _)) = cached_context_or_skip(&storage) else {
-            return;
-        };
-        // The first context's warm-up saves the cache the second is seeded from.
-        first.warm_pipelines(wgpu::TextureFormat::Rgba8Unorm);
-        first.join_warmup();
-        drop(first);
-        let Some((context, _)) = cached_context_or_skip(&storage) else {
-            panic!("the second context is on the same adapter as the first");
-        };
-        assert_eq!(context.pipeline_cache_seeded(), Some(true));
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let (slot, address, _generation) = attach_rgba(&sender);
-        let _ = executor.turn();
-        executor.backend().lose_device();
-        let _ = executor.turn();
-        executor.backend_mut().await_device_request();
-        let _ = executor.turn();
-        assert_eq!(
-            executor.backend().pipeline_cache_seeded(),
-            Some(false),
-            "the new device's cache starts cold"
-        );
-        let generation = sender
-            .record(slot)
-            .expect("the owner holds the slot")
-            .required_generation;
-        assert_eq!(
-            draw_once(&mut executor, &sender, (slot, address, generation)),
-            RasterVerdict::Presented
-        );
-    }
-
-    /// A window closed while its device is asked for is not served by the
-    /// new device: the install configures the slots left, and the one
-    /// detached meanwhile has no target on it.
-    ///
-    /// Red-check: skip `GpuContext::detach` in the backend's `detach`, so the
-    /// closed slot stays in the context's table, and the install serves it.
-    #[test]
-    #[cfg(not(target_arch = "wasm32"))]
-    fn a_slot_detached_while_its_device_is_requested_is_not_served_by_the_new_device() {
-        use crate::raster_executor::DeviceHealth;
-
-        let Some(context) = context_or_skip() else {
-            return;
-        };
-        let (mut executor, sender) = RasterExecutor::new(
-            context,
-            std::rc::Rc::new(flui_foundation::SystemClock),
-            || {},
-            || {},
-        );
-        let (closed, _, _) = attach_rgba(&sender);
-        let (kept, address, _) = attach_rgba(&sender);
-        let _ = executor.turn();
-        let release = executor.backend_mut().hold_next_device_request();
-        executor.backend().lose_device();
-        let _ = executor.turn();
-        let _ = sender
-            .send(RasterCommand::Detach { slot: closed })
-            .expect("the detach is accepted");
-        let _ = executor.turn();
-        assert!(
-            sender.device_health().is_lost(),
-            "the window closed while the device was asked for"
-        );
-        release.send(()).expect("the worker waits for its release");
-        executor.backend_mut().await_device_request();
-        let _ = executor.turn();
-        assert_eq!(sender.device_health(), DeviceHealth::Healthy);
-        assert!(
-            executor.backend().read_slot(closed).is_err(),
-            "the closed slot has no target on the new device"
-        );
-        let generation = sender
-            .record(kept)
-            .expect("the owner holds the slot")
-            .required_generation;
-        assert_eq!(
-            draw_once(&mut executor, &sender, (kept, address, generation)),
-            RasterVerdict::Presented
-        );
-    }
-}
+mod tests;

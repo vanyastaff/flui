@@ -65,19 +65,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 @fragment
 fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-    // Source dimensions in texels (the full bucket, not the content region).
-    let src_dim = vec2<f32>(textureDimensions(source_texture));
-
-    // Half a sub-texel offset in UV space: sub-texel = 1/src_dim texels,
-    // so the tap offset to the sub-texel centre = 0.5 * (1/src_dim) = 0.5/src_dim.
-    let half_texel = 0.5 / src_dim;
-
-    // Four-tap box filter: sample the four sub-texels covering this output pixel.
-    let tl = textureSample(source_texture, linear_sampler, in.uv + vec2<f32>(-half_texel.x, -half_texel.y));
-    let tr = textureSample(source_texture, linear_sampler, in.uv + vec2<f32>( half_texel.x, -half_texel.y));
-    let bl = textureSample(source_texture, linear_sampler, in.uv + vec2<f32>(-half_texel.x,  half_texel.y));
-    let br = textureSample(source_texture, linear_sampler, in.uv + vec2<f32>( half_texel.x,  half_texel.y));
-
-    // Uniform 4-tap average.  Premultiplied averaging is linear-correct.
-    return (tl + tr + bl + br) * 0.25;
+    // Hardware 2×2 box average: `in.uv` lies at the exact midpoint of the four
+    // covered 2× source texel centres, so a single bilinear fetch computes the
+    // exact 4-tap premultiplied average at 1/4 the texture bandwidth.
+    return textureSample(source_texture, linear_sampler, in.uv);
 }

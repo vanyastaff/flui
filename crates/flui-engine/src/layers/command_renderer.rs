@@ -1,7 +1,7 @@
 //! The command dispatch surface between the layer walk and the GPU backend.
 //!
 //! [`CommandRenderer`](self) mirrors the closed `DrawCommand` enum: one method per
-//! variant, and `dispatch_command` (in `crate::layers::dispatch`) is the match that
+//! variant, and `dispatch_command` (in `crate::layers::routing`) is the match that
 //! routes each variant to its method. The layer-tree state hand-off — clips,
 //! transforms, effects — is the sibling trait in `crate::layers::state_stack`.
 //!
@@ -36,6 +36,14 @@ pub(crate) trait CommandRenderer {
 
     /// Render a rounded rectangle
     fn render_rrect(&mut self, rrect: RRect, paint: &Paint, transform: &Matrix4);
+
+    /// Render a rounded superellipse (`n = 4` squircle)
+    fn render_rsuperellipse(
+        &mut self,
+        rsuperellipse: RSuperellipse,
+        paint: &Paint,
+        transform: &Matrix4,
+    );
 
     /// Render a circle
     fn render_circle(
@@ -195,6 +203,17 @@ pub(crate) trait CommandRenderer {
     /// Render a shadow for a path
     fn render_shadow(&mut self, path: &Path, color: Color, elevation: f32, transform: &Matrix4);
 
+    /// Render an inner shadow clipped to `silhouette`
+    fn render_inset_shadow(
+        &mut self,
+        silhouette: RRect,
+        offset: Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: Color,
+        transform: &Matrix4,
+    );
+
     // ===== Full-target fills =====
 
     /// Fill entire viewport with color
@@ -270,6 +289,14 @@ pub(crate) trait CommandRenderer {
         path: &Path,
         clip_op: flui_painting::paint::ClipOp,
         clip_behavior: flui_painting::paint::Clip,
+        transform: &Matrix4,
+    );
+
+    /// Render a `3D-in-2D` PBR viewport or `2D-in-3D` perspective card group.
+    fn render_spatial(
+        &mut self,
+        dst: Rect<f64>,
+        spatial: &flui_painting::SpatialPlacement,
         transform: &Matrix4,
     );
 

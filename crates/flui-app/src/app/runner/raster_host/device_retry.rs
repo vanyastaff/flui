@@ -11,7 +11,9 @@
 use std::sync::Arc;
 
 use flui_engine::{
-    DeviceHealth, EngineError, GpuProbe, RasterCommand, RasterSendError, SendReceipt,
+    Error as EngineError,
+    device::{DeviceHealth, DeviceProbe},
+    executor::{RasterCommand, RasterSendError, SendOutcome},
 };
 use flui_platform::SurfaceTarget;
 
@@ -43,12 +45,12 @@ pub(super) enum Retry {
 pub(super) fn retry_given_up(
     factory: &RasterFactory,
     placed: &mut Placed,
-    send: impl FnOnce(&mut Placed, RasterCommand) -> Result<SendReceipt, RasterSendError>,
+    send: impl FnOnce(&mut Placed, RasterCommand) -> Result<SendOutcome, RasterSendError>,
 ) -> Retry {
     // Read before the health: a retry counted as served has published the
     // health its adoption left, so a retry served after this read is waited
     // for, not probed for twice.
-    let retries = placed.sender.device_retries();
+    let retries = placed.sender.device_retry_stats();
     let unadopted = retries.unadopted > placed.retries_unadopted;
     placed.retries_unadopted = retries.unadopted;
     if !matches!(placed.sender.device_health(), DeviceHealth::GivenUp { .. }) {
@@ -68,10 +70,10 @@ pub(super) fn retry_given_up(
         .values()
         .find(|slot| slot.available)
         .map(|slot| Arc::clone(&slot.surface_target));
-    let GpuProbe {
+    let DeviceProbe {
         device,
         factory: surfaces,
-        first,
+        first_surface,
         ..
     } = match probe(factory, over) {
         Ok(probe) => probe,
@@ -82,7 +84,7 @@ pub(super) fn retry_given_up(
     };
     // The window's surface is made again by its restore, once the executor
     // adopted the device and dropped the old one.
-    drop(first);
+    drop(first_surface);
     match send(placed, RasterCommand::RetryDevice { device }) {
         Ok(_) => {
             placed.surfaces = surfaces;
@@ -101,7 +103,7 @@ pub(super) fn retry_given_up(
 fn probe(
     factory: &RasterFactory,
     first: Option<Arc<dyn SurfaceTarget>>,
-) -> Result<GpuProbe, EngineError> {
+) -> Result<DeviceProbe, EngineError> {
     match factory {
         RasterFactory::Gpu => probe_gpu(first),
         #[cfg(all(
@@ -121,7 +123,7 @@ fn probe(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn probe_gpu(first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineError> {
+fn probe_gpu(first: Option<Arc<dyn SurfaceTarget>>) -> Result<DeviceProbe, EngineError> {
     let display =
         super::super::host::with_owner_platform(flui_native::OwnerPlatform::display_connection)
             .ok_or_else(|| super::refused("no platform owns this thread"))?;
@@ -131,7 +133,7 @@ fn probe_gpu(first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineEr
 /// The web cannot wait on its owner thread: its owner retires the executor
 /// and awaits a new context instead.
 #[cfg(target_arch = "wasm32")]
-fn probe_gpu(_first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineError> {
+fn probe_gpu(_first: Option<Arc<dyn SurfaceTarget>>) -> Result<DeviceProbe, EngineError> {
     Err(super::refused(
         "the web replaces a lost context instead of probing on its owner thread",
     ))
@@ -146,6 +148,6 @@ fn probe_gpu(_first: Option<Arc<dyn SurfaceTarget>>) -> Result<GpuProbe, EngineE
         not(any(target_os = "android", target_os = "ios", target_arch = "wasm32"))
     )
 ))]
-fn noop_probe() -> GpuProbe {
+fn noop_probe() -> DeviceProbe {
     flui_engine::testing::noop_probe(Arc::new(flui_engine::testing::FakeDisplay))
 }

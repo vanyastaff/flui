@@ -1,0 +1,55 @@
+//! Unit and GPU readback test suites for `flui-engine`.
+
+pub(crate) mod blend_oracle;
+#[cfg(feature = "testing")]
+pub(crate) mod readback_dump;
+pub(crate) mod superellipse;
+pub(crate) mod support;
+
+mod clip_layer_readback;
+mod coverage_blend_readback;
+mod damage_readback;
+mod gradient_blend_readback;
+mod layer_blend;
+mod layer_effect;
+mod paragraph_readback;
+mod version_readback;
+
+#[cfg(feature = "testing")]
+mod aa_oracle;
+#[cfg(feature = "testing")]
+mod atlas_readback;
+#[cfg(feature = "testing")]
+mod blur_filter;
+#[cfg(feature = "testing")]
+mod card_scene_readback;
+#[cfg(feature = "testing")]
+mod color_lut_filter;
+#[cfg(feature = "testing")]
+mod color_matrix_filter;
+#[cfg(feature = "testing")]
+mod compositing_readback;
+#[cfg(feature = "testing")]
+mod cubic_resample_readback;
+#[cfg(feature = "testing")]
+mod fragment_program_readback;
+#[cfg(feature = "testing")]
+mod gradient_oklab_readback;
+#[cfg(feature = "testing")]
+mod hdr_readback;
+#[cfg(feature = "testing")]
+mod inset_shadow_readback;
+#[cfg(feature = "testing")]
+mod ktx2_readback;
+#[cfg(feature = "testing")]
+mod mipmap_readback;
+#[cfg(feature = "testing")]
+mod morphology_filter;
+#[cfg(feature = "testing")]
+mod pixel_diff;
+#[cfg(feature = "testing")]
+mod rsuperellipse_readback;
+#[cfg(feature = "testing")]
+mod scene3d_readback;
+#[cfg(feature = "testing")]
+mod sdf_line_readback;

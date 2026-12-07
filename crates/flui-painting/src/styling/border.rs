@@ -1,7 +1,7 @@
 //! Border types for styling
 
 use crate::styling::Color;
-use flui_foundation::geometry::traits::{NumericUnit, Unit};
+use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 
 /// Style of a border.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
@@ -51,7 +51,7 @@ impl BorderStyle {
 /// ```
 #[derive(Copy, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct BorderSide<T: Unit = f64> {
+pub struct BorderSide<T: CoordinateSpace = f64> {
     /// The color of this side of the border.
     pub color: Color,
 
@@ -68,7 +68,7 @@ pub struct BorderSide<T: Unit = f64> {
     pub stroke_align: f64,
 }
 
-impl<T: Unit> BorderSide<T> {
+impl<T: CoordinateSpace> BorderSide<T> {
     /// Creates a border side.
     ///
     /// # Arguments
@@ -227,7 +227,7 @@ where
     }
 }
 
-impl<T: Unit> Default for BorderSide<T> {
+impl<T: CoordinateSpace> Default for BorderSide<T> {
     #[inline]
     fn default() -> Self {
         Self {

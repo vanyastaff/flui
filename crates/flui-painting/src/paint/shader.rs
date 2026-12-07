@@ -1,7 +1,31 @@
 //! Shader types for painting.
 
-use crate::{paint::TileMode, styling::Color};
-use flui_foundation::geometry::Offset;
+use std::{num::NonZeroU64, sync::Arc};
+
+use crate::{
+    paint::{Image, TileMode},
+    styling::Color,
+};
+use flui_foundation::{AtomicIdMint, geometry::Offset};
+
+static FRAGMENT_PROGRAM_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+
+/// Interpolation color space for multi-stop gradients.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every shader backend encodes each gradient interpolation space"
+)]
+pub enum GradientColorSpace {
+    /// Gamma-encoded sRGB interpolation (legacy CSS / Skia default).
+    #[default]
+    Srgb,
+    /// Physically linear sRGB light interpolation (premultiplied alpha).
+    LinearSrgb,
+    /// Perceptually uniform Oklab interpolation (CSS Color 4, premultiplied alpha).
+    Oklab,
+}
 
 /// A shader (or gradient) to use when filling a shape.
 ///
@@ -78,6 +102,17 @@ pub enum Shader {
 
     /// An image shader.
     Image(ImageShader),
+
+    /// A gradient evaluated in an explicit perceptual or linear color space.
+    InColorSpace {
+        /// Underlying linear, radial, or sweep gradient.
+        shader: Box<Shader>,
+        /// Interpolation space for stop blending.
+        color_space: GradientColorSpace,
+    },
+
+    /// A validated user-supplied WGSL fragment shader with typed uniform data.
+    Fragment(FragmentShader),
 }
 
 impl Shader {
@@ -248,8 +283,49 @@ impl Shader {
             | Shader::RadialGradient { colors, .. }
             | Shader::SweepGradient { colors, .. } => colors.len(),
             Shader::Solid { .. } => 1,
-            Shader::Image(_) => 0,
+            Shader::Image(_) | Shader::Fragment(_) => 0,
+            Shader::InColorSpace { shader, .. } => shader.color_count(),
         }
+    }
+
+    /// Evaluate a gradient's color stops in `color_space` (`Srgb`, `LinearSrgb`, or `Oklab`).
+    #[must_use]
+    pub fn with_color_space(self, color_space: GradientColorSpace) -> Self {
+        let base = match self {
+            Shader::InColorSpace { shader, .. } => *shader,
+            other => other,
+        };
+        if color_space == GradientColorSpace::Srgb {
+            return base;
+        }
+        match base {
+            Shader::LinearGradient { .. }
+            | Shader::RadialGradient { .. }
+            | Shader::SweepGradient { .. } => Shader::InColorSpace {
+                shader: Box::new(base),
+                color_space,
+            },
+            other => other,
+        }
+    }
+
+    /// Unwrap an optional [`Shader::InColorSpace`] wrapper into `(inner_shader, color_space)`.
+    #[must_use]
+    pub fn unwrap_color_space(&self) -> (&Self, GradientColorSpace) {
+        match self {
+            Shader::InColorSpace {
+                shader,
+                color_space,
+            } => (shader.as_ref(), *color_space),
+            other => (other, GradientColorSpace::Srgb),
+        }
+    }
+
+    /// Creates a custom WGSL fragment shader.
+    #[inline]
+    #[must_use]
+    pub fn fragment(shader: FragmentShader) -> Self {
+        Shader::Fragment(shader)
     }
 }
 
@@ -265,6 +341,10 @@ impl Shader {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ImageShader {
+    /// Optional image tiled by this shader.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub image: Option<Image>,
+
     /// How to tile the image in the x direction.
     pub tile_mode_x: TileMode,
 
@@ -284,11 +364,33 @@ impl ImageShader {
     #[must_use]
     pub const fn new(tile_mode_x: TileMode, tile_mode_y: TileMode) -> Self {
         Self {
+            image: None,
             tile_mode_x,
             tile_mode_y,
             transform: None,
             filter_quality: None,
         }
+    }
+
+    /// Creates a new image shader bound to `image`.
+    #[inline]
+    #[must_use]
+    pub fn from_image(image: Image, tile_mode_x: TileMode, tile_mode_y: TileMode) -> Self {
+        Self {
+            image: Some(image),
+            tile_mode_x,
+            tile_mode_y,
+            transform: None,
+            filter_quality: None,
+        }
+    }
+
+    /// Binds `image` to this image shader.
+    #[inline]
+    #[must_use]
+    pub fn with_image(mut self, image: Image) -> Self {
+        self.image = Some(image);
+        self
     }
 
     /// Creates a new image shader with a transformation matrix.
@@ -312,5 +414,553 @@ impl ImageShader {
     #[must_use]
     pub const fn has_transform(&self) -> bool {
         self.transform.is_some()
+    }
+}
+
+/// Maximum uniform block size (in bytes) accepted by [`FragmentProgram`].
+pub const MAX_FRAGMENT_UNIFORM_BYTES: usize = 4096;
+
+/// Admission error returned when constructing a [`FragmentProgram`] or [`FragmentShader`].
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FragmentShaderError {
+    /// Source is empty or missing `fn flui_fragment(`.
+    #[error(
+        "fragment program must define `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`"
+    )]
+    MissingEntryFunction,
+    /// Source declares its own pipeline entry point (`@vertex`, `@fragment`, `@compute`).
+    #[error("fragment program must not declare `@vertex`, `@fragment`, or `@compute` entry points")]
+    ForbiddenStageAttribute,
+    /// Source contains an unbounded `loop` construct.
+    #[error("fragment program must not contain unbounded `loop` statements")]
+    UnboundedLoop,
+    /// Uniform byte size exceeds [`MAX_FRAGMENT_UNIFORM_BYTES`] or is not 16-byte aligned.
+    #[error(
+        "fragment uniform size ({requested} bytes) must be 16-byte aligned and at most {MAX_FRAGMENT_UNIFORM_BYTES}"
+    )]
+    InvalidUniformLayout {
+        /// Requested uniform block byte size.
+        requested: usize,
+    },
+    /// Supplied uniform slice length does not match the program's `uniform_bytes`.
+    #[error(
+        "fragment uniform byte slice ({provided} bytes) does not match program layout ({expected} bytes)"
+    )]
+    UniformSizeMismatch {
+        /// Expected byte count declared on the program.
+        expected: usize,
+        /// Provided byte count.
+        provided: usize,
+    },
+    /// Supplied uniform slice contains non-finite `f32` values.
+    #[error("fragment uniform buffer contains non-finite f32 values")]
+    NonFiniteUniform,
+    /// Source references a reserved engine host symbol or `@` attribute.
+    #[error("fragment program uses a reserved host identifier (`{ident}`)")]
+    ReservedHostIdentifier {
+        /// Offending identifier.
+        ident: String,
+    },
+    /// WGSL syntax or type validation failed in `naga`.
+    #[error("invalid WGSL fragment program: {reason}")]
+    InvalidWgsl {
+        /// Diagnostic reported by `naga`.
+        reason: String,
+    },
+    /// Program identity counter exhausted.
+    #[error("fragment program identity space exhausted")]
+    IdExhausted,
+}
+
+#[derive(Debug)]
+struct FragmentProgramInner {
+    id: NonZeroU64,
+    label: Arc<str>,
+    wgsl_source: Arc<str>,
+    uniform_bytes: usize,
+}
+
+/// Reusable custom WGSL fragment program definition.
+///
+/// User WGSL code defines `fn flui_fragment(frag_coord: vec2<f32>, uv: vec2<f32>) -> vec4<f32>`
+/// returning straight RGBA (`0.0..=1.0`), and reads custom uniforms from
+/// `flui_uniform(index: u32) -> vec4<f32>`. The engine wraps the function with
+/// rounded-box analytic coverage and `@group(2)` clip evaluation, validates it
+/// through `naga`, and caches compiled GPU pipelines by `id()`.
+#[derive(Clone)]
+pub struct FragmentProgram {
+    inner: Arc<FragmentProgramInner>,
+}
+
+impl std::fmt::Debug for FragmentProgram {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FragmentProgram")
+            .field("label", &self.inner.label)
+            .field("uniform_bytes", &self.inner.uniform_bytes)
+            .field("source_bytes", &self.inner.wgsl_source.len())
+            .finish()
+    }
+}
+
+impl PartialEq for FragmentProgram {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner.id == other.inner.id
+            || (self.inner.uniform_bytes == other.inner.uniform_bytes
+                && self.inner.wgsl_source == other.inner.wgsl_source)
+    }
+}
+
+impl Eq for FragmentProgram {}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for FragmentProgram {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut s = serializer.serialize_struct("FragmentProgram", 3)?;
+        s.serialize_field("label", &*self.inner.label)?;
+        s.serialize_field("wgsl_source", &*self.inner.wgsl_source)?;
+        s.serialize_field("uniform_bytes", &self.inner.uniform_bytes)?;
+        s.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for FragmentProgram {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            label: String,
+            wgsl_source: String,
+            uniform_bytes: usize,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        Self::try_new(repr.label, repr.wgsl_source, repr.uniform_bytes)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl FragmentProgram {
+    /// Validate and register a custom WGSL fragment program.
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError`] if the source omits `fn flui_fragment`,
+    /// declares stage attributes, contains an unbounded `loop`, or requests an
+    /// unaligned/oversized uniform buffer.
+    pub fn try_new(
+        label: impl Into<Arc<str>>,
+        wgsl_source: impl Into<Arc<str>>,
+        uniform_bytes: usize,
+    ) -> Result<Self, FragmentShaderError> {
+        if uniform_bytes > MAX_FRAGMENT_UNIFORM_BYTES || !uniform_bytes.is_multiple_of(16) {
+            return Err(FragmentShaderError::InvalidUniformLayout {
+                requested: uniform_bytes,
+            });
+        }
+        let wgsl_source: Arc<str> = wgsl_source.into();
+        let label: Arc<str> = label.into();
+        validate_user_wgsl(&wgsl_source)?;
+        let id = FRAGMENT_PROGRAM_MINT
+            .next()
+            .map_err(|_| FragmentShaderError::IdExhausted)?;
+        Ok(Self {
+            inner: Arc::new(FragmentProgramInner {
+                id,
+                label,
+                wgsl_source,
+                uniform_bytes,
+            }),
+        })
+    }
+
+    /// Unique process-wide identity for caching compiled GPU pipelines.
+    #[inline]
+    #[must_use]
+    pub fn id(&self) -> NonZeroU64 {
+        self.inner.id
+    }
+
+    /// Diagnostic label of this program.
+    #[inline]
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    /// Validated WGSL body defining `flui_fragment`.
+    #[inline]
+    #[must_use]
+    pub fn wgsl_source(&self) -> &str {
+        &self.inner.wgsl_source
+    }
+
+    /// Declared uniform byte size (multiple of 16, `0..=4096`).
+    #[inline]
+    #[must_use]
+    pub fn uniform_bytes(&self) -> usize {
+        self.inner.uniform_bytes
+    }
+
+    /// Instantiate a [`FragmentShader`] with zero-initialized uniforms.
+    #[must_use]
+    pub fn shader(&self) -> FragmentShader {
+        FragmentShader {
+            program: self.clone(),
+            uniforms: vec![0_u8; self.inner.uniform_bytes],
+        }
+    }
+}
+
+/// Validates untrusted user WGSL source against the host wrapper contract:
+/// parses and type-checks with `naga` (on native targets) and enforces an
+/// allow-list over module entry points, global variables, overrides, and
+/// statement kinds so user code supplies pure fragment shading (`flui_fragment`
+/// plus optional helper functions, structs, constants, and bounded `for` loops)
+/// without declaring bindings, extra entry points, host collisions, `discard`,
+/// or infinite `loop {}` blocks.
+fn validate_user_wgsl(source: &str) -> Result<(), FragmentShaderError> {
+    scan_wgsl_tokens(source)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    validate_user_wgsl_naga(source)?;
+    Ok(())
+}
+
+/// Comment-aware token check shared across native and `wasm32`: verifies balanced
+/// comments, absence of `@` attributes in user code, presence of `fn flui_fragment`,
+/// and absence of host-reserved top-level names before `naga` parses the wrapped module.
+fn scan_wgsl_tokens(source: &str) -> Result<(), FragmentShaderError> {
+    let bytes = source.as_bytes();
+    let mut i = 0usize;
+    let mut prev_ident_was_fn = false;
+    let mut saw_flui_fragment_fn = false;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return Err(FragmentShaderError::MissingEntryFunction);
+            }
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if b == b'@' {
+            return Err(FragmentShaderError::ForbiddenStageAttribute);
+        }
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let ident = &source[start..i];
+            if ident == "discard" {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: ident.to_owned(),
+                });
+            }
+            if is_host_reserved_ident(ident) {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: ident.to_owned(),
+                });
+            }
+            if prev_ident_was_fn && ident == "flui_fragment" {
+                saw_flui_fragment_fn = true;
+            }
+            prev_ident_was_fn = ident == "fn";
+            continue;
+        }
+        prev_ident_was_fn = false;
+        i += 1;
+    }
+
+    if !saw_flui_fragment_fn {
+        return Err(FragmentShaderError::MissingEntryFunction);
+    }
+    Ok(())
+}
+
+fn is_host_reserved_ident(ident: &str) -> bool {
+    matches!(
+        ident,
+        "ClipMaskConsumer"
+            | "final_clip_mask"
+            | "final_clip_consumer"
+            | "finalClipCoverage"
+            | "CLIP_KIND_MASK"
+            | "CLIP_HARD_BIT"
+            | "sdRoundedBox"
+            | "sdRoundedSuperellipse"
+            | "sdRoundedBoxNormal"
+            | "sdfToAlpha"
+            | "clipAlpha"
+            | "ClipTableEntry"
+            | "ClipTableUniform"
+            | "clip_table"
+            | "clipAlphaFromTable"
+            | "ShadedFragment"
+            | "premultipliedSource"
+            | "GRADIENT_MESH_BIT"
+            | "gradientStopCount"
+            | "gradientEdgeCoverage"
+            | "Viewport"
+            | "viewport"
+            | "CustomFragmentHost"
+            | "FragmentProgramHost"
+            | "flui_host"
+            | "VertexOutput"
+            | "buildHostVertexOutput"
+            | "vs_main"
+            | "vs_mesh"
+            | "shadeFragment"
+            | "fs_main"
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_user_wgsl_naga(source: &str) -> Result<(), FragmentShaderError> {
+    use naga::valid::{Capabilities, ValidationFlags, Validator};
+
+    const HOST_VALIDATION_PREFIX: &str = "\
+struct FragmentProgramHost { user_vec4s: array<vec4<f32>, 256>, }
+@group(1) @binding(0) var<uniform> flui_host: FragmentProgramHost;
+fn flui_uniform(index: u32) -> vec4<f32> {
+    return flui_host.user_vec4s[min(index, 255u)];
+}
+";
+    const HOST_VALIDATION_SUFFIX: &str = "
+@fragment
+fn fs_main(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    return flui_fragment(pos.xy, pos.xy);
+}
+";
+
+    let wrapped = format!("{HOST_VALIDATION_PREFIX}{source}{HOST_VALIDATION_SUFFIX}");
+    let module =
+        naga::front::wgsl::parse_str(&wrapped).map_err(|err| FragmentShaderError::InvalidWgsl {
+            reason: err.emit_to_string(&wrapped),
+        })?;
+
+    // Allow-list module-scope declarations: only the single host uniform and the
+    // single host fragment entry point may exist; no overrides or extra globals.
+    if module.entry_points.len() != 1 || module.entry_points[0].name != "fs_main" {
+        return Err(FragmentShaderError::ForbiddenStageAttribute);
+    }
+    if !module.overrides.is_empty() {
+        return Err(FragmentShaderError::ForbiddenStageAttribute);
+    }
+    for (_, global) in module.global_variables.iter() {
+        if global.name.as_deref() != Some("flui_host") {
+            return Err(FragmentShaderError::ReservedHostIdentifier {
+                ident: global.name.clone().unwrap_or_else(|| "var".to_owned()),
+            });
+        }
+    }
+
+    let mut found_entry = false;
+    for (_, func) in module.functions.iter() {
+        let name = func.name.as_deref().unwrap_or("");
+        if name == "flui_uniform" {
+            continue;
+        }
+        if name == "flui_fragment" {
+            found_entry = true;
+        }
+        validate_naga_block(&func.body)?;
+    }
+    if !found_entry {
+        return Err(FragmentShaderError::MissingEntryFunction);
+    }
+
+    let mut validator = Validator::new(ValidationFlags::all(), Capabilities::empty());
+    validator
+        .validate(&module)
+        .map_err(|err| FragmentShaderError::InvalidWgsl {
+            reason: err.to_string(),
+        })?;
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn validate_naga_block(block: &naga::Block) -> Result<(), FragmentShaderError> {
+    use naga::Statement;
+    for stmt in block {
+        match stmt {
+            Statement::Emit(_)
+            | Statement::Break
+            | Statement::Continue
+            | Statement::Return { .. }
+            | Statement::Store { .. }
+            | Statement::Call { .. } => {}
+            Statement::Block(inner) => validate_naga_block(inner)?,
+            Statement::If { accept, reject, .. } => {
+                validate_naga_block(accept)?;
+                validate_naga_block(reject)?;
+            }
+            Statement::Switch { cases, .. } => {
+                for case in cases {
+                    validate_naga_block(&case.body)?;
+                }
+            }
+            Statement::Loop {
+                body,
+                continuing,
+                break_if,
+            } => {
+                // Only `for (init; cond; step)` (non-empty `continuing` plus a loop exit)
+                // or `continuing { break if cond; }` is admitted; raw `loop {}` and `while`
+                // constructs have empty `continuing` with `break_if: None` and are refused.
+                let has_bounded_structure =
+                    break_if.is_some() || (!continuing.is_empty() && block_has_loop_exit(body));
+                if !has_bounded_structure {
+                    return Err(FragmentShaderError::UnboundedLoop);
+                }
+                validate_naga_block(body)?;
+                validate_naga_block(continuing)?;
+            }
+            Statement::Kill => {
+                return Err(FragmentShaderError::ReservedHostIdentifier {
+                    ident: "discard".to_owned(),
+                });
+            }
+            _ => {
+                return Err(FragmentShaderError::ForbiddenStageAttribute);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn block_has_loop_exit(block: &naga::Block) -> bool {
+    use naga::Statement;
+    block.iter().any(|stmt| match stmt {
+        Statement::Break | Statement::Return { .. } => true,
+        Statement::Block(inner) => block_has_loop_exit(inner),
+        Statement::If { accept, reject, .. } => {
+            block_has_loop_exit(accept) || block_has_loop_exit(reject)
+        }
+        Statement::Switch { cases, .. } => {
+            // A `break` inside `switch` exits the switch, only `return` exits the enclosing loop.
+            cases.iter().any(|c| block_has_return(&c.body))
+        }
+        _ => false,
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn block_has_return(block: &naga::Block) -> bool {
+    use naga::Statement;
+    block.iter().any(|stmt| match stmt {
+        Statement::Return { .. } => true,
+        Statement::Block(inner) => block_has_return(inner),
+        Statement::If { accept, reject, .. } => {
+            block_has_return(accept) || block_has_return(reject)
+        }
+        Statement::Switch { cases, .. } => cases.iter().any(|c| block_has_return(&c.body)),
+        Statement::Loop {
+            body, continuing, ..
+        } => block_has_return(body) || block_has_return(continuing),
+        _ => false,
+    })
+}
+
+/// Bound instance of a [`FragmentProgram`] with typed uniform payload bytes.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FragmentShader {
+    program: FragmentProgram,
+    uniforms: Vec<u8>,
+}
+
+impl FragmentShader {
+    /// Construct a shader instance from validated raw uniform bytes.
+    ///
+    /// # Errors
+    /// Returns [`FragmentShaderError`] if `uniforms.len()` differs from
+    /// `program.uniform_bytes()` or any 4-byte `f32` lane is non-finite.
+    pub fn try_new(
+        program: FragmentProgram,
+        uniforms: Vec<u8>,
+    ) -> Result<Self, FragmentShaderError> {
+        if uniforms.len() != program.uniform_bytes() {
+            return Err(FragmentShaderError::UniformSizeMismatch {
+                expected: program.uniform_bytes(),
+                provided: uniforms.len(),
+            });
+        }
+        if !uniforms
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|&b| f32::from_ne_bytes(b).is_finite())
+        {
+            return Err(FragmentShaderError::NonFiniteUniform);
+        }
+        Ok(Self { program, uniforms })
+    }
+
+    /// Write one finite `f32` scalar at 4-byte-aligned `byte_offset` (`byte_offset + 4 <= uniform_bytes`).
+    #[must_use]
+    pub fn with_f32(mut self, byte_offset: usize, value: f32) -> Self {
+        if value.is_finite()
+            && byte_offset.is_multiple_of(4)
+            && let Some(end) = byte_offset.checked_add(4)
+            && let Some(slot) = self.uniforms.get_mut(byte_offset..end)
+        {
+            slot.copy_from_slice(&value.to_ne_bytes());
+        }
+        self
+    }
+
+    /// Write a finite `vec4<f32>` at `vec4_index * 16` (`(vec4_index + 1) * 16 <= uniform_bytes`).
+    #[must_use]
+    pub fn with_vec4(mut self, vec4_index: usize, values: [f32; 4]) -> Self {
+        if values.iter().all(|v| v.is_finite())
+            && let Some(base) = vec4_index.checked_mul(16)
+            && let Some(end) = base.checked_add(16)
+            && let Some(slot) = self.uniforms.get_mut(base..end)
+        {
+            for (chunk, v) in slot.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                *chunk = v.to_ne_bytes();
+            }
+        }
+        self
+    }
+
+    /// Borrow the underlying [`FragmentProgram`].
+    #[inline]
+    #[must_use]
+    pub fn program(&self) -> &FragmentProgram {
+        &self.program
+    }
+
+    /// Borrow the packed uniform bytes (`len() == program.uniform_bytes()`).
+    #[inline]
+    #[must_use]
+    pub fn uniform_bytes(&self) -> &[u8] {
+        &self.uniforms
     }
 }

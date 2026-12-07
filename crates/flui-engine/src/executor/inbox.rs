@@ -1,0 +1,294 @@
+//! A slot's inbox and record: what the owner sends it and what the executor
+//! settles, behind the one lock the executor's protocol has (ADR-0305 §3–§6).
+//!
+//! The lock is held only to swap values. Nothing runs under it that the
+//! inbox does not own: a superseded or settled scene is dropped, a panic
+//! payload discarded, the host woken and every `tracing` event emitted after
+//! it is released, since each of those can run user code.
+
+use std::{any::Any, collections::VecDeque, fmt};
+
+use flui_foundation::{
+    PresentationAddress, SurfaceGeneration,
+    geometry::DeviceSize,
+    panic::{FirstPanic, discard_payload},
+};
+use flui_layer::SceneSnapshot;
+use parking_lot::{Mutex, MutexGuard};
+
+use flui_platform::DisplayColor;
+
+use super::command::{FrameOutcome, FrameStatus, GpuFrameTime, SlotVisibility};
+use super::surface::SlotSurface;
+use crate::{FrameLatency, error::Error};
+
+/// How many settlements an inline slot holds undrained: the executor starts
+/// no frame of a slot whose ring is full (ADR-0305 §4, §5).
+pub(crate) const INLINE_DEPTH: usize = 1;
+
+/// How many a slot on a raster thread holds: one frame presenting while the
+/// owner builds the next (ADR-0305 §5).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) const THREADED_DEPTH: usize = 2;
+
+/// How many GPU frame times a slot holds undrained: past it the oldest goes,
+/// so an owner that never reads them holds no more (ADR-0388).
+pub(crate) const UNDRAINED_GPU_TIMES: usize = 8;
+
+/// Where a slot is in its life, as its record reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum SlotPhase {
+    /// Sent to the executor and not attached by it yet.
+    Attaching,
+    /// Attached: its frames render.
+    Attached,
+    /// The executor could not attach it; [`RasterSender::take_failure`]
+    /// says why. Detach it to free its id.
+    ///
+    /// [`RasterSender::take_failure`]: super::RasterSender::take_failure
+    Refused,
+    /// Taken down, by a detach or by the executor stopping. Its id is free
+    /// once the owner mints again.
+    Detached,
+}
+
+impl SlotPhase {
+    /// Whether a slot in this phase takes commands: one attaching or
+    /// attached, not one refused or detached.
+    pub(crate) fn can_accept_commands(self) -> bool {
+        match self {
+            Self::Attaching | Self::Attached => true,
+            Self::Refused | Self::Detached => false,
+        }
+    }
+}
+
+/// Why a slot failed since the owner last took a failure: the first one, or
+/// the first panic in place of a refusal held before it.
+#[non_exhaustive]
+pub enum SlotFailure {
+    /// The backend refused a command on the slot: its attach, a restore, a
+    /// colour change, or a resize (which the executor retries on its next turn
+    /// only when the refusal is transient).
+    Refused(Error),
+    /// A command on the slot panicked. The owner reports the payload where
+    /// the slot's presentation is (ADR-0258 §1) and resumes or discards it.
+    Panicked(Box<dyn Any + Send>),
+}
+
+impl fmt::Debug for SlotFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Refused(error) => f.debug_tuple("Refused").field(error).finish(),
+            Self::Panicked(payload) => f
+                .debug_tuple("Panicked")
+                .field(&flui_foundation::panic::payload_text(payload.as_ref()))
+                .finish(),
+        }
+    }
+}
+
+/// A slot's record as the owner reads it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotStatus {
+    /// Where the slot is in its life.
+    pub phase: SlotPhase,
+    /// Frames accepted and not settled yet. The slot carries the count for the
+    /// owner's in-flight gate; no production gate reads it yet.
+    pub in_flight: u32,
+    /// Settlements written and not drained yet.
+    pub undrained: usize,
+    /// The generation the slot's next frame must be stamped with.
+    pub required_generation: SurfaceGeneration,
+    /// Whether the slot has a surface, and its newest size with the
+    /// backend's answer: what the owner does next (a new surface, another
+    /// size, nothing until the window changes) is read here, not from the
+    /// failures it takes.
+    pub surface: SlotSurface,
+}
+
+/// The values one slot's owner and executor exchange.
+pub(crate) struct InboxState {
+    /// The frame waiting for the executor; a later frame supersedes it.
+    pub(crate) frame: Option<SceneSnapshot>,
+    /// The slot's surface and size, changed only through
+    /// [`SlotSurface::on`]: a [`SlotSize::Pending`](super::SlotSize::Pending) size is the one the
+    /// executor applies next.
+    pub(crate) surface: SlotSurface,
+    /// The latest visibility asked for and not applied yet.
+    pub(crate) visibility: Option<SlotVisibility>,
+    /// The latest display colour reported and not applied yet.
+    pub(crate) color: Option<DisplayColor>,
+    /// The latest frame latency asked for and not applied yet.
+    pub(crate) latency: Option<FrameLatency>,
+    /// The slot's one surface-generation counter (ADR-0305 §6): a resize
+    /// mints here, and so does the executor when the surface is lost.
+    pub(crate) generation: SurfaceGeneration,
+    /// Frames accepted and not settled yet.
+    pub(crate) in_flight: u32,
+    /// Settlements not drained yet, oldest first.
+    pub(crate) settlements: VecDeque<FrameOutcome>,
+    /// GPU frame times not drained yet, oldest first, at most
+    /// [`UNDRAINED_GPU_TIMES`].
+    pub(crate) gpu_times: VecDeque<GpuFrameTime>,
+    /// Settlements written over the slot's life, and how many of them a wake
+    /// that returned has announced: those not announced yet are the newest
+    /// of `settlements`.
+    pub(crate) written: u64,
+    pub(crate) announced: u64,
+    pub(crate) phase: SlotPhase,
+    pub(crate) failure: Option<SlotFailure>,
+    /// Whether a panic of the slot was held since its last settlement and
+    /// the owner has not taken it.
+    pub(crate) panicked: bool,
+}
+
+/// A slot's inbox, shared by its owner and the executor.
+pub(crate) struct SlotInbox {
+    /// The presentation the slot is bound to.
+    pub(crate) address: PresentationAddress,
+    /// How many settlements it holds undrained before its next frame waits.
+    pub(crate) depth: usize,
+    state: Mutex<InboxState>,
+}
+
+impl SlotInbox {
+    pub(crate) fn new(
+        address: PresentationAddress,
+        generation: SurfaceGeneration,
+        size: Option<DeviceSize>,
+        depth: usize,
+    ) -> Self {
+        Self {
+            address,
+            depth,
+            state: Mutex::new(InboxState {
+                frame: None,
+                surface: SlotSurface::attached(size),
+                visibility: None,
+                color: None,
+                latency: None,
+                generation,
+                in_flight: 0,
+                settlements: VecDeque::with_capacity(depth),
+                gpu_times: VecDeque::with_capacity(UNDRAINED_GPU_TIMES),
+                written: 0,
+                announced: 0,
+                phase: SlotPhase::Attaching,
+                failure: None,
+                panicked: false,
+            }),
+        }
+    }
+
+    /// The state, locked. Callers swap values and release it before running
+    /// anything that can be user code.
+    pub(crate) fn lock(&self) -> MutexGuard<'_, InboxState> {
+        self.state.lock()
+    }
+
+    pub(crate) fn status(&self) -> SlotStatus {
+        let state = self.lock();
+        SlotStatus {
+            phase: state.phase,
+            in_flight: state.in_flight,
+            undrained: state.settlements.len(),
+            required_generation: state.generation,
+            surface: state.surface,
+        }
+    }
+}
+
+/// The last owner of an inbox drops what it still holds as a command would:
+/// a frame's scene, an error nobody took and a panic payload nobody took run
+/// their destructors contained, and a payload goes to `discard_payload`
+/// (ADR-0281).
+impl Drop for InboxState {
+    fn drop(&mut self) {
+        let frame = self.frame.take();
+        let failure = self.failure.take();
+        let mut caught = FirstPanic::new();
+        if let Some(frame) = frame {
+            let _dropped = caught.contain(move || drop(frame));
+        }
+        match failure {
+            Some(SlotFailure::Panicked(payload)) => discard_payload(payload),
+            Some(SlotFailure::Refused(error)) => {
+                let _dropped = caught.contain(move || drop(error));
+            }
+            None => {}
+        }
+        if let Some(payload) = caught.into_payload() {
+            discard_payload(payload);
+        }
+    }
+}
+
+impl InboxState {
+    /// Settle `frame` (the one the executor took): one fewer in flight. The
+    /// settlement is marked when a panic of the slot was held since its last
+    /// one: the owner tells the frame a slot's panic came with however late
+    /// it drains.
+    pub(crate) fn settle(
+        &mut self,
+        frame: &SceneSnapshot,
+        status: FrameStatus,
+        counters: Option<crate::frame::protocol::RasterCounters>,
+    ) {
+        debug_assert!(self.in_flight > 0, "BUG: a settled frame was in flight");
+        self.in_flight = self.in_flight.saturating_sub(1);
+        // A u64 count of frames does not wrap in any process lifetime.
+        self.written = self.written.saturating_add(1);
+        self.settlements.push_back(FrameOutcome {
+            address: frame.stamp.address,
+            epoch: frame.stamp.epoch,
+            status,
+            panicked: std::mem::take(&mut self.panicked),
+            counters,
+        });
+    }
+
+    /// Hold `time` for the owner's drain, dropping the oldest held time once
+    /// [`UNDRAINED_GPU_TIMES`] are.
+    pub(crate) fn hold_gpu_time(&mut self, time: GpuFrameTime) {
+        if self.gpu_times.len() >= UNDRAINED_GPU_TIMES {
+            let _oldest = self.gpu_times.pop_front();
+        }
+        self.gpu_times.push_back(time);
+    }
+
+    /// Mark every settlement written so far as announced: the wake that
+    /// followed them returned, so each window was asked for the frame that
+    /// drains its slot.
+    pub(crate) fn announce(&mut self) {
+        self.announced = self.written;
+    }
+
+    /// How many undrained settlements a returned wake has announced. A
+    /// settlement whose wake has not run yet, or panicked, is not counted.
+    pub(crate) fn announced_waiting(&self) -> usize {
+        let unannounced =
+            usize::try_from(self.written.saturating_sub(self.announced)).unwrap_or(usize::MAX);
+        self.settlements.len().saturating_sub(unannounced)
+    }
+
+    /// Keep `failure` if none is held, or in place of a held refusal when it
+    /// is a panic, whose payload the owner reports; hand back the one not
+    /// kept, for the caller to discard once the lock is released. A panic
+    /// marks the slot's next settlement, kept or not.
+    #[must_use]
+    pub(crate) fn hold_failure(&mut self, failure: SlotFailure) -> Option<SlotFailure> {
+        let panic = matches!(failure, SlotFailure::Panicked(_));
+        self.panicked |= panic;
+        match &self.failure {
+            None => {
+                self.failure = Some(failure);
+                None
+            }
+            Some(SlotFailure::Refused(_)) if panic => self.failure.replace(failure),
+            Some(_) => Some(failure),
+        }
+    }
+}

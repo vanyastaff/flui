@@ -373,6 +373,183 @@ impl Matrix4 {
         Self::skew_2d(skew_x, skew_y)
     }
 
+    /// Creates a right-handed perspective projection matrix with `[0.0, 1.0]`
+    /// clip-space depth (WebGPU / Metal / Direct3D / Vulkan convention).
+    ///
+    /// Returns [`Self::IDENTITY`] if any parameter is non-finite or forms a
+    /// degenerate frustum (`fov_y_radians <= 0`, `fov_y_radians >= PI`,
+    /// `aspect_ratio <= 0`, `z_near <= 0`, or `z_far <= z_near`).
+    #[inline]
+    #[must_use]
+    pub fn perspective_rh(fov_y_radians: f64, aspect_ratio: f64, z_near: f64, z_far: f64) -> Self {
+        if !fov_y_radians.is_finite()
+            || !aspect_ratio.is_finite()
+            || !z_near.is_finite()
+            || !z_far.is_finite()
+            || fov_y_radians <= 1e-6
+            || fov_y_radians >= (std::f64::consts::PI - 1e-6)
+            || aspect_ratio <= 1e-6
+            || z_near <= 1e-6
+            || z_far <= z_near
+        {
+            return Self::IDENTITY;
+        }
+        let tan_half = (0.5 * fov_y_radians).tan();
+        if !tan_half.is_finite() || tan_half <= 1e-12 {
+            return Self::IDENTITY;
+        }
+        let focal = 1.0 / tan_half;
+        let inv_range = 1.0 / (z_near - z_far);
+        let out = Self {
+            m: [
+                focal / aspect_ratio,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                focal,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                z_far * inv_range,
+                -1.0,
+                0.0,
+                0.0,
+                z_near * z_far * inv_range,
+                0.0,
+            ],
+        };
+        if out.m.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            Self::IDENTITY
+        }
+    }
+
+    /// Creates a right-handed orthographic projection matrix with `[0.0, 1.0]`
+    /// clip-space depth (WebGPU / Metal / Direct3D / Vulkan convention).
+    ///
+    /// Returns [`Self::IDENTITY`] if any parameter is non-finite or any axis span
+    /// (`right - left`, `top - bottom`, `z_far - z_near`) collapses to zero.
+    #[inline]
+    #[must_use]
+    pub fn orthographic_rh(
+        left: f64,
+        right: f64,
+        bottom: f64,
+        top: f64,
+        z_near: f64,
+        z_far: f64,
+    ) -> Self {
+        let w = right - left;
+        let h = top - bottom;
+        let d = z_near - z_far;
+        if !left.is_finite()
+            || !right.is_finite()
+            || !bottom.is_finite()
+            || !top.is_finite()
+            || !z_near.is_finite()
+            || !z_far.is_finite()
+            || w.abs() <= 1e-12
+            || h.abs() <= 1e-12
+            || d.abs() <= 1e-12
+        {
+            return Self::IDENTITY;
+        }
+        let inv_w = 1.0 / w;
+        let inv_h = 1.0 / h;
+        let inv_d = 1.0 / d;
+        let out = Self {
+            m: [
+                2.0 * inv_w,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                2.0 * inv_h,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                inv_d,
+                0.0,
+                -(right + left) * inv_w,
+                -(top + bottom) * inv_h,
+                z_near * inv_d,
+                1.0,
+            ],
+        };
+        if out.m.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            Self::IDENTITY
+        }
+    }
+
+    /// Creates a right-handed camera view matrix looking from `eye` toward `target`.
+    ///
+    /// Returns [`Self::IDENTITY`] when any input is non-finite, `eye == target`,
+    /// or `up` is zero / collinear with the view direction.
+    #[inline]
+    #[must_use]
+    pub fn look_at_rh(eye: [f64; 3], target: [f64; 3], up: [f64; 3]) -> Self {
+        if !eye.iter().all(|v| v.is_finite())
+            || !target.iter().all(|v| v.is_finite())
+            || !up.iter().all(|v| v.is_finite())
+        {
+            return Self::IDENTITY;
+        }
+        let eye_v = glam::DVec3::from_array(eye);
+        let delta = glam::DVec3::from_array(target) - eye_v;
+        let Some(fwd) = delta.try_normalize() else {
+            return Self::IDENTITY;
+        };
+        let Some(right) = fwd.cross(glam::DVec3::from_array(up)).try_normalize() else {
+            return Self::IDENTITY;
+        };
+        let true_up = right.cross(fwd);
+        let out = Self {
+            m: [
+                right.x,
+                true_up.x,
+                -fwd.x,
+                0.0,
+                right.y,
+                true_up.y,
+                -fwd.y,
+                0.0,
+                right.z,
+                true_up.z,
+                -fwd.z,
+                0.0,
+                -right.dot(eye_v),
+                -true_up.dot(eye_v),
+                fwd.dot(eye_v),
+                1.0,
+            ],
+        };
+        if out.m.iter().all(|v| v.is_finite()) {
+            out
+        } else {
+            Self::IDENTITY
+        }
+    }
+
+    /// Transforms a 3D point `(x, y, z, 1)` by this matrix, performing homogeneous
+    /// perspective division when `|w| > f64::EPSILON`.
+    #[inline]
+    #[must_use]
+    pub fn transform_point3(&self, point: [f64; 3]) -> [f64; 3] {
+        let v = self.to_glam() * glam::dvec4(point[0], point[1], point[2], 1.0);
+        if v.w.abs() > f64::EPSILON {
+            let inv_w = 1.0 / v.w;
+            [v.x * inv_w, v.y * inv_w, v.z * inv_w]
+        } else {
+            [v.x, v.y, v.z]
+        }
+    }
+
     /// Returns whether this is an identity matrix, using a default epsilon of
     /// `1e-5`.
     #[inline]
@@ -1035,5 +1212,30 @@ mod glam_backend_tests {
         assert_eq!(&cols[12..15], &[3.0_f32, 4.0, 5.0]);
         assert_eq!(cols[0], 1.0_f32);
         assert_eq!(std::mem::size_of_val(&cols), 64);
+    }
+
+    #[test]
+    fn perspective_and_orthographic_rh_map_near_and_far_to_webgpu_unit_depth() {
+        let persp = Matrix4::perspective_rh(core::f64::consts::FRAC_PI_3, 16.0 / 9.0, 0.5, 50.0);
+        let near_ndc = persp.transform_point3([0.0, 0.0, -0.5]);
+        let far_ndc = persp.transform_point3([0.0, 0.0, -50.0]);
+        assert!((near_ndc[2] - 0.0).abs() < 1e-12, "near_ndc={near_ndc:?}");
+        assert!((far_ndc[2] - 1.0).abs() < 1e-12, "far_ndc={far_ndc:?}");
+
+        let ortho = Matrix4::orthographic_rh(-10.0, 10.0, -5.0, 5.0, 1.0, 21.0);
+        let ortho_near = ortho.transform_point3([10.0, 5.0, -1.0]);
+        let ortho_far = ortho.transform_point3([-10.0, -5.0, -21.0]);
+        assert!((ortho_near[0] - 1.0).abs() < 1e-12);
+        assert!((ortho_near[1] - 1.0).abs() < 1e-12);
+        assert!((ortho_near[2] - 0.0).abs() < 1e-12);
+        assert!((ortho_far[0] - -1.0).abs() < 1e-12);
+        assert!((ortho_far[1] - -1.0).abs() < 1e-12);
+        assert!((ortho_far[2] - 1.0).abs() < 1e-12);
+
+        let view = Matrix4::look_at_rh([0.0, 0.0, 5.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let view_origin = view.transform_point3([0.0, 0.0, 0.0]);
+        assert!((view_origin[0] - 0.0).abs() < 1e-12);
+        assert!((view_origin[1] - 0.0).abs() < 1e-12);
+        assert!((view_origin[2] - -5.0).abs() < 1e-12);
     }
 }

@@ -893,20 +893,19 @@ fn warn_glyph_id(id: u32) {
 /// The face's `head` bounds in em units: `[x_min, y_min, x_max, y_max]`,
 /// y up. `None` when the face has no `head` table or no units per em.
 fn head_bounds(font: &FontData) -> Option<[f32; 4]> {
-    let index = usize::try_from(font.index).ok()?;
-    let face = swash::FontRef::from_index(font.data.data(), index)?;
-    let head = face.table(swash::tag_from_bytes(b"head"))?;
-    let read_u16 = |at: usize| Some(u16::from_be_bytes([*head.get(at)?, *head.get(at + 1)?]));
-    let read_i16 = |at: usize| read_u16(at).map(|v| f32::from(v.cast_signed()));
-    let units = f32::from(read_u16(18)?);
+    use skrifa::raw::TableProvider;
+
+    let face = skrifa::FontRef::from_index(font.data.data(), font.index).ok()?;
+    let head = face.head().ok()?;
+    let units = f32::from(head.units_per_em());
     if units <= 0.0 {
         return None;
     }
     Some([
-        read_i16(36)? / units,
-        read_i16(38)? / units,
-        read_i16(40)? / units,
-        read_i16(42)? / units,
+        f32::from(head.x_min()) / units,
+        f32::from(head.y_min()) / units,
+        f32::from(head.x_max()) / units,
+        f32::from(head.y_max()) / units,
     ])
 }
 

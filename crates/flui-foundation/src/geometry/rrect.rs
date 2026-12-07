@@ -4,14 +4,14 @@
 
 use super::{
     Point, Rect, Size,
-    traits::{NumericUnit, Unit},
+    traits::{CoordinateSpace, NumericUnit},
 };
 
 /// A radius value with separate horizontal and vertical components.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[repr(C)]
-pub struct Radius<T: Unit = f64> {
+pub struct Radius<T: CoordinateSpace = f64> {
     /// Horizontal radius.
     pub x: T,
     /// Vertical radius.
@@ -22,7 +22,7 @@ pub struct Radius<T: Unit = f64> {
 // Constants (generic over Unit)
 // ============================================================================
 
-impl<T: Unit> Radius<T> {
+impl<T: CoordinateSpace> Radius<T> {
     /// Creates a zero radius.
     #[inline]
     pub fn zero() -> Self {
@@ -46,7 +46,7 @@ impl Radius<f64> {
 // Basic Constructors (generic over Unit)
 // ============================================================================
 
-impl<T: Unit> Radius<T> {
+impl<T: CoordinateSpace> Radius<T> {
     /// Creates a radius with separate horizontal and vertical values.
     #[inline]
     #[must_use]
@@ -123,7 +123,7 @@ impl<T: NumericUnit + PartialOrd> Radius<T> {
 // Default Implementation
 // ============================================================================
 
-impl<T: Unit> Default for Radius<T> {
+impl<T: CoordinateSpace> Default for Radius<T> {
     fn default() -> Self {
         Self::new(T::zero(), T::zero())
     }

@@ -41,7 +41,7 @@ use crate::record::instancing::{
 use crate::record::vertex::Vertex;
 
 /// The whole device pixels of a chunk's translation, `floor(t)` on each axis.
-/// [`crate::record::cache::RasterKey::of`] admits translations below 2^23,
+/// [`crate::record::cache::RasterKey::from_transform`] admits translations below 2^23,
 /// so each axis fits an `f32` exactly and two of them differ by less than
 /// 2^24.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -52,7 +52,7 @@ pub(crate) struct PixelOrigin {
 
 impl PixelOrigin {
     /// The origin of a translation already bounded below 2^23 pixels.
-    pub(crate) fn of_bounded(tx: f64, ty: f64) -> Self {
+    pub(crate) fn from_bounded(tx: f64, ty: f64) -> Self {
         debug_assert!(tx.abs() < 8_388_608.0 && ty.abs() < 8_388_608.0);
         Self {
             x: split_translation(tx).0 as i64,
@@ -131,7 +131,7 @@ const IDENTITY: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 /// Moves the placement of an instance in one of the two layouts: `bounds`
 /// when `transform` is the identity and `translate` is zero, `translate`
 /// otherwise.
-fn place(bounds: &mut [f32; 4], transform: [f32; 4], translate: &mut [f32; 4], by: PixelShift) {
+fn place(bounds: &mut [f32; 4], transform: [f32; 4], translate: &mut [f32], by: PixelShift) {
     if transform == IDENTITY && translate[0] == 0.0 && translate[1] == 0.0 {
         by.apply(bounds);
     } else {
@@ -146,11 +146,9 @@ impl Shift for RectInstance {
             color: _,
             corner_radii: _,
             transform,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
             transform_translate,
+            clip_id: _,
+            shape_flags: _,
         } = &mut self;
         place(bounds, *transform, transform_translate, by);
         self
@@ -165,10 +163,8 @@ impl Shift for CircleInstance {
             color: _,
             transform: _,
             transform_translate,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            _pad: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -192,42 +188,39 @@ impl Shift for ArcInstance {
 
 impl Shift for ShadowInstance {
     fn shifted(mut self, by: PixelShift) -> Self {
-        // Recorded with the transform baked in: bounds and rectangle are
-        // device pixels, the offset relative to them.
+        // `bounds` and `outer_center` are device-pixel coordinates; `inv_linear`,
+        // `local_size`, `inner_size`, and `shadow_offset` are translation-invariant.
         let Self {
             bounds,
-            rect_pos,
-            rect_size: _,
-            corner_radius: _,
-            padding1: _,
+            outer_center,
+            local_size: _,
+            inv_linear: _,
+            outer_radii_x: _,
+            outer_radii_y: _,
+            inner_size: _,
             shadow_offset: _,
-            blur_sigma: _,
-            padding2: _,
+            blur_and_spread: _,
+            flags_and_pad: _,
             shadow_color: _,
         } = &mut self;
         by.apply(bounds);
-        by.apply(rect_pos);
+        by.apply(outer_center);
         self
     }
 }
 
 impl Shift for LinearGradientInstance {
     fn shifted(mut self, by: PixelShift) -> Self {
-        // `with_transform` keeps bounds and the gradient line local and puts
-        // the device placement in the translation.
         let Self {
             bounds: _,
             linear_parameter: _,
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            flags: _,
             transform: _,
             transform_translate,
-            padding: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -244,14 +237,11 @@ impl Shift for RadialGradientInstance {
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            flags: _,
             transform: _,
             transform_translate,
             focal: _,
-            padding2: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -267,13 +257,10 @@ impl Shift for SweepGradientInstance {
             corner_radii: _,
             stop_count: _,
             stop_offset: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
+            flags: _,
             transform: _,
             transform_translate,
-            padding: _,
         } = &mut self;
         by.apply(transform_translate);
         self
@@ -290,10 +277,7 @@ impl Shift for GlyphInstance {
             color: _,
             transform,
             origin,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_id: _,
         } = &mut self;
         place(dst_rect, *transform, origin, by);
         self
@@ -302,17 +286,12 @@ impl Shift for GlyphInstance {
 
 impl Shift for TextureInstance {
     fn shifted(mut self, by: PixelShift) -> Self {
-        // The origin is a device position; the axes and texel coordinates
-        // are not.
         let Self {
             origin_and_x,
             src_uv: _,
             tint: _,
             axis_y: _,
-            clip_rrect: _,
-            clip_kind: _,
-            clip_device_to_local: _,
-            clip_local_origin: _,
+            clip_and_mode: _,
             original_image_uv: _,
         } = &mut self;
         by.apply(origin_and_x);
@@ -390,12 +369,12 @@ mod tests {
     fn a_shift_moves_exactly_the_device_positions() {
         let baked_rect = RectInstance {
             transform: IDENTITY,
-            transform_translate: [0.0; 4],
+            transform_translate: [0.0; 2],
             ..patterned()
         };
         let uniform_glyph = GlyphInstance {
             transform: IDENTITY,
-            origin: [0.0; 4],
+            origin: [0.0; 3],
             ..patterned()
         };
         type Row = (&'static str, Vec<(usize, f32)>, Vec<usize>);
@@ -425,7 +404,7 @@ mod tests {
                 moved(patterned::<ShadowInstance>()),
                 vec![
                     offset_of!(ShadowInstance, bounds),
-                    offset_of!(ShadowInstance, rect_pos),
+                    offset_of!(ShadowInstance, outer_center),
                 ],
             ),
             (

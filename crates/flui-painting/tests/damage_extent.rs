@@ -60,12 +60,12 @@ pub(crate) fn a_color_fill_makes_the_extent_unbounded() {
 ///
 /// The oracle is the rasterizer itself: each glyph's bitmap placed as the
 /// engine places it (`ShapedRun::placed_glyphs` plus the bitmap's bearings,
-/// drawn by a `SwashRasterizer`), not a restatement of how the extent is
+/// drawn by a `FontRasterizer`), not a restatement of how the extent is
 /// computed.
 pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
     use flui_foundation::TextDirection;
     use flui_foundation::geometry::Offset;
-    use flui_painting::glyphs::SwashRasterizer;
+    use flui_painting::glyphs::FontRasterizer;
     use flui_painting::typography::{FontStyle, FontWeight, TextSpan, TextStyle};
     use flui_painting::{FontCollection, TextPainter, glyphs::GlyphRasterizer};
 
@@ -133,7 +133,7 @@ pub(crate) fn paragraph_extent_covers_every_rasterized_glyph() {
                 _ => None,
             })
             .expect("the painter records a paragraph");
-        let mut rasterizer = SwashRasterizer::new();
+        let mut rasterizer = FontRasterizer::new();
         let mut glyphs = 0;
         let mut past_box = false;
         let layout_box = list.bounds().expect("a painted span has bounds");

@@ -173,7 +173,7 @@ pub(crate) fn plan_frame(
 /// scissor on every side, so every scissored pixel is fully covered.
 #[must_use = "a walk of the frame culls by the pixels it redraws"]
 pub(crate) fn begin_partial(
-    painter: &mut crate::painter::WgpuPainter,
+    painter: &mut crate::painter::FramePainter,
     rect: DamageRect,
 ) -> Rect<f64> {
     let redrawn = rect.to_rect();

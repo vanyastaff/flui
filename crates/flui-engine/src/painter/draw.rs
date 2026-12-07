@@ -1,4 +1,4 @@
-//! The drawing API of `WgpuPainter`: one `draw_*` method per primitive (rect,
+//! The drawing API of `FramePainter`: one `draw_*` method per primitive (rect,
 //! rrect, circle, oval, arc, line, path, paragraph, image, shadow, vertices,
 //! texture), each recording into the current segment through `DrawBatcher`.
 //!
@@ -10,16 +10,14 @@
 //! coordinates, color channels, and buffer indices. These truncations are
 //! intentional.
 
-use std::sync::Arc;
-
 #[cfg_attr(
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `WgpuPainter` only under `testing`, for the benches"
+        reason = "the crate root re-exports `FramePainter` only under `testing`, for the benches"
     )
 )]
-impl super::WgpuPainter {
+impl super::FramePainter {
     /// Draw a filled or stroked rectangle.
     ///
     /// The rectangle is batched into the current draw segment as a
@@ -35,7 +33,11 @@ impl super::WgpuPainter {
         paint: &flui_painting::paint::Paint,
     ) {
         #[cfg(debug_assertions)]
-        tracing::trace!("WgpuPainter::draw_rect: rect={:?}, paint={:?}", rect, paint);
+        tracing::trace!(
+            "FramePainter::draw_rect: rect={:?}, paint={:?}",
+            rect,
+            paint
+        );
 
         let opacity = self.compositor.current_opacity();
         self.batcher.draw_rect(
@@ -71,6 +73,23 @@ impl super::WgpuPainter {
         );
     }
 
+    /// Draw a filled or stroked rounded superellipse (`n = 4` squircle).
+    pub(crate) fn draw_rsuperellipse(
+        &mut self,
+        rsuperellipse: flui_foundation::geometry::RSuperellipse,
+        paint: &flui_painting::paint::Paint,
+    ) {
+        let opacity = self.compositor.current_opacity();
+        self.batcher.draw_rsuperellipse(
+            &mut self.current_segment,
+            &mut self.draw_order,
+            &self.state,
+            opacity,
+            rsuperellipse,
+            paint,
+        );
+    }
+
     /// Draw a filled or stroked circle.
     ///
     /// The circle is batched as a `CircleInstance` via the SDF pipeline —
@@ -86,7 +105,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_circle: center={:?}, radius={}, paint={:?}",
+            "FramePainter::draw_circle: center={:?}, radius={}, paint={:?}",
             center,
             radius,
             paint
@@ -116,7 +135,11 @@ impl super::WgpuPainter {
         paint: &flui_painting::paint::Paint,
     ) {
         #[cfg(debug_assertions)]
-        tracing::trace!("WgpuPainter::draw_oval: rect={:?}, paint={:?}", rect, paint);
+        tracing::trace!(
+            "FramePainter::draw_oval: rect={:?}, paint={:?}",
+            rect,
+            paint
+        );
 
         let opacity = self.compositor.current_opacity();
         self.batcher.draw_oval(
@@ -147,7 +170,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_arc: rect={:?}, start={}, sweep={}, use_center={}, paint={:?}",
+            "FramePainter::draw_arc: rect={:?}, start={}, sweep={}, use_center={}, paint={:?}",
             rect,
             start_angle,
             sweep_angle,
@@ -183,7 +206,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_drrect: outer={:?}, inner={:?}, paint={:?}",
+            "FramePainter::draw_drrect: outer={:?}, inner={:?}, paint={:?}",
             outer,
             inner,
             paint
@@ -201,8 +224,9 @@ impl super::WgpuPainter {
 
     /// Draw a line segment from `p1` to `p2`.
     ///
-    /// The line is tessellated into a quad with half-width `paint.stroke_width / 2.0`
-    /// (minimum 0.5 px) and submitted via the tessellated-path pipeline.
+    /// Undashed `SrcOver` solid lines (`Butt`, `Square`, `Round` caps and `0.0`
+    /// hairlines) batch into `rect_batch` (`rect_instanced.wgsl`); dashed,
+    /// shader-filled, or non-`SrcOver` lines route through `Tessellator`.
     /// `paint.color` sets the stroke color; `paint.style` is ignored (lines are
     /// always stroked).
     pub(crate) fn draw_line(
@@ -213,7 +237,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_line: p1={:?}, p2={:?}, paint={:?}",
+            "FramePainter::draw_line: p1={:?}, p2={:?}, paint={:?}",
             p1,
             p2,
             paint
@@ -237,7 +261,7 @@ impl super::WgpuPainter {
     /// not yet in the atlas are rasterised now.
     pub fn draw_paragraph(
         &mut self,
-        paragraph: Arc<flui_painting::ShapedParagraph>,
+        paragraph: &flui_painting::ShapedParagraph,
         position: flui_foundation::geometry::Point<f64>,
         color: flui_painting::styling::Color,
     ) {
@@ -245,7 +269,7 @@ impl super::WgpuPainter {
             lines = paragraph.line_count(),
             ?position,
             ?color,
-            "WgpuPainter::draw_paragraph"
+            "FramePainter::draw_paragraph"
         );
         let opacity = self.compositor.current_opacity();
         let cull = self.glyph_cull();
@@ -255,7 +279,7 @@ impl super::WgpuPainter {
             &self.state,
             &mut self.glyph_atlas,
             opacity,
-            &paragraph,
+            paragraph,
             position,
             color,
             crate::record::batches::GlyphInk::Text,
@@ -285,7 +309,7 @@ impl super::WgpuPainter {
             ?position,
             ?color,
             sigma = sigma.get(),
-            "WgpuPainter::draw_paragraph_shadow"
+            "FramePainter::draw_paragraph_shadow"
         );
         let blur = text_shadow_blur(sigma, self.state.max_scale());
         if let Some(spec) = blur.clone() {
@@ -312,9 +336,9 @@ impl super::WgpuPainter {
 
     /// Draw an arbitrary path.
     ///
-    /// Known rounded rectangles with circular corners use the direct shape
-    /// route for antialiased SrcOver fills without shaders. Other geometry
-    /// and paint semantics retain the path route below.
+    /// Known rounded rectangles and rounded superellipses with circular corners
+    /// use the direct SDF shape route for antialiased `SrcOver` fills without
+    /// shaders. Other geometry and paint semantics retain the path route below.
     ///
     /// The path is tessellated by lyon into a triangle mesh for filled paths or
     /// a stroke quad-mesh for stroked paths.  For `SrcOver` blend mode the mesh
@@ -342,31 +366,35 @@ impl super::WgpuPainter {
             && paint.blend_mode == flui_painting::paint::BlendMode::SrcOver
             && paint.anti_alias
             && !paint.has_shader()
-            && let Some(rrect) = path.rrect_hint()
-            && rrect.bounding_rect().is_finite()
-            && rrect.bounding_rect().width() > 0.0
-            && rrect.bounding_rect().height() > 0.0
-            && [
-                rrect.top_left,
-                rrect.top_right,
-                rrect.bottom_right,
-                rrect.bottom_left,
-            ]
-            .into_iter()
-            .all(|radius| {
-                radius.x == radius.y
-                    && radius.x.is_finite()
-                    && radius.x >= 0.0
-                    && radius.x
-                        <= rrect
-                            .bounding_rect()
-                            .width()
-                            .min(rrect.bounding_rect().height())
-                            * 0.5
-            })
         {
-            self.draw_rrect(rrect, paint);
-            return;
+            if let Some(rrect) = path.rrect_hint()
+                && crate::record::instancing::is_direct_circular_box(
+                    rrect.bounding_rect(),
+                    [
+                        rrect.top_left,
+                        rrect.top_right,
+                        rrect.bottom_right,
+                        rrect.bottom_left,
+                    ],
+                )
+            {
+                self.draw_rrect(rrect, paint);
+                return;
+            }
+            if let Some(rse) = path.rsuperellipse_hint()
+                && crate::record::instancing::is_direct_circular_box(
+                    rse.outer_rect(),
+                    [
+                        rse.tl_radius(),
+                        rse.tr_radius(),
+                        rse.br_radius(),
+                        rse.bl_radius(),
+                    ],
+                )
+            {
+                self.draw_rsuperellipse(rse, paint);
+                return;
+            }
         }
         self.batcher.draw_path(
             &mut self.current_segment,
@@ -543,7 +571,7 @@ impl super::WgpuPainter {
     ) {
         #[cfg(debug_assertions)]
         tracing::trace!(
-            "WgpuPainter::draw_shadow: elevation={}, color={:?}",
+            "FramePainter::draw_shadow: elevation={}, color={:?}",
             elevation,
             color
         );
@@ -558,6 +586,28 @@ impl super::WgpuPainter {
         );
     }
 
+    /// Draw an analytical single-pass inner shadow clipped to `silhouette`.
+    pub(crate) fn draw_inset_shadow(
+        &mut self,
+        silhouette: flui_foundation::geometry::RRect,
+        offset: flui_foundation::geometry::Offset<f64>,
+        sigma: flui_painting::BlurSigma,
+        spread: f64,
+        color: flui_painting::styling::Color,
+    ) {
+        let opacity = self.compositor.current_opacity();
+        crate::record::batches::DrawBatcher::draw_inset_shadow(
+            &mut self.current_segment,
+            &self.state,
+            opacity,
+            silhouette,
+            offset,
+            sigma,
+            spread,
+            color,
+        );
+    }
+
     /// Draw indexed triangle geometry with per-vertex color + uv.
     ///
     /// # `tex_coords` parameter
@@ -566,7 +616,7 @@ impl super::WgpuPainter {
     /// `tex_coords` slice is consumed at the per-vertex loop, copied into
     /// `Vertex::tex_coord`, and baked into the GPU vertex buffer).  What is
     /// NOT yet wired is the **texture-binding pipeline path**:
-    /// `pipeline_key_from_paint(paint)` returns a solid-color pipeline today,
+    /// `PipelineKey::from_paint(paint)` returns a solid-color pipeline today,
     /// so the uv values reach the vertex shader but the fragment shader has no
     /// texture to sample.  A textured pipeline-key variant is tracked as
     /// follow-up work; until then `tex_coords` callers pre-populate the vertex
@@ -580,7 +630,7 @@ impl super::WgpuPainter {
         indices: &[u16],
         paint: &flui_painting::paint::Paint,
     ) {
-        crate::record::batches::DrawBatcher::draw_vertices(
+        self.batcher.draw_vertices(
             &mut self.current_segment,
             &mut self.draw_order,
             &self.state,
@@ -663,7 +713,7 @@ impl super::WgpuPainter {
                 .unwrap_or_else(|| self.resources.external_texture_registry())
                 .get(texture_id)
                 .map(|entry| entry.lease().clone())
-                .ok_or(ExternalTextureError::UnknownTexture {
+                .ok_or_else(|| ExternalTextureError::Unknown {
                     id: texture_id.get(),
                 })?;
             if !lease.is_for_domain(&self.domain) {
@@ -695,18 +745,17 @@ impl super::WgpuPainter {
                     return Err(ExternalTextureError::InvalidSourceRect);
                 }
             }
-            let effective = sampling.unwrap_or(lease.descriptor().sampling);
+            let effective = sampling.unwrap_or_else(|| lease.descriptor().sampling);
             Ok((lease, effective))
         })();
         match result {
             Ok((lease, effective)) => crate::record::batches::DrawBatcher::draw_texture(
                 &mut self.current_segment,
+                &mut self.draw_order,
                 &self.state,
                 lease,
                 effective,
-                dst,
-                src,
-                opacity,
+                crate::record::batches::ExternalTexturePlacement { dst, src, opacity },
             ),
             Err(error) => self.current_segment.record_external_error(error),
         }
@@ -737,6 +786,7 @@ fn text_shadow_blur(
     let spec = crate::record::command_ir::ImageFilterSpec::Blur {
         sigma_x: device,
         sigma_y: device,
+        tile_mode: flui_painting::paint::TileMode::Decal,
     };
     match spec.validate() {
         Ok(()) => Some(spec),

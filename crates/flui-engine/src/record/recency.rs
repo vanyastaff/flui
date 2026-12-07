@@ -8,7 +8,7 @@
 /// Where a value sits in a [`RecencyList`], from the push that placed it
 /// until it is taken out; the place is then given to a later push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Place(usize);
+pub(crate) struct EntryId(usize);
 
 #[derive(Debug)]
 enum Node<T> {
@@ -60,7 +60,11 @@ impl<T> RecencyList<T> {
 
     #[cfg_attr(
         not(test),
-        expect(clippy::unused_self, reason = "only a test build counts the visit")
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "only a test build counts the visit"
+        )
     )]
     fn visit(&mut self) {
         #[cfg(test)]
@@ -70,7 +74,7 @@ impl<T> RecencyList<T> {
     }
 
     /// Places `value` as the most recently used.
-    pub(crate) fn push_newest(&mut self, value: T) -> Place {
+    pub(crate) fn push_newest(&mut self, value: T) -> EntryId {
         let node = Node::Held {
             value,
             older: self.newest,
@@ -89,11 +93,11 @@ impl<T> RecencyList<T> {
         };
         self.link_newest(index);
         self.len += 1;
-        Place(index)
+        EntryId(index)
     }
 
     /// The value at `place`.
-    pub(crate) fn get(&mut self, place: Place) -> &mut T {
+    pub(crate) fn get(&mut self, place: EntryId) -> &mut T {
         self.visit();
         match &mut self.nodes[place.0] {
             Node::Held { value, .. } => value,
@@ -102,7 +106,7 @@ impl<T> RecencyList<T> {
     }
 
     /// The value at `place`, made the most recently used.
-    pub(crate) fn touch(&mut self, place: Place) -> &mut T {
+    pub(crate) fn touch(&mut self, place: EntryId) -> &mut T {
         if self.newest != Some(place.0) {
             self.unlink(place.0);
             self.link_newest(place.0);
@@ -111,7 +115,7 @@ impl<T> RecencyList<T> {
     }
 
     /// Takes the value at `place` out.
-    pub(crate) fn remove(&mut self, place: Place) -> T {
+    pub(crate) fn remove(&mut self, place: EntryId) -> T {
         self.unlink(place.0);
         self.visit();
         let node = std::mem::replace(&mut self.nodes[place.0], Node::Vacant(self.vacant));
@@ -124,8 +128,8 @@ impl<T> RecencyList<T> {
     }
 
     /// The least recently used value's place.
-    pub(crate) fn oldest(&self) -> Option<Place> {
-        self.oldest.map(Place)
+    pub(crate) fn oldest(&self) -> Option<EntryId> {
+        self.oldest.map(EntryId)
     }
 
     /// Lets every value go, and the room of every node with them.
@@ -150,7 +154,7 @@ impl<T> RecencyList<T> {
 
     /// The room the list holds, in nodes, held or free.
     #[cfg(test)]
-    pub(crate) fn room(&self) -> usize {
+    pub(crate) const fn capacity(&self) -> usize {
         self.nodes.capacity()
     }
 
@@ -225,9 +229,9 @@ mod tests {
         assert_eq!(drain_oldest(&mut list), "dbae");
         assert_eq!(list.len(), 0);
         list.push_newest('f');
-        assert!(list.room() > 0);
+        assert!(list.capacity() > 0);
         list.release();
-        assert_eq!((list.oldest(), list.room()), (None, 0));
+        assert_eq!((list.oldest(), list.capacity()), (None, 0));
         assert_eq!(drain_oldest(&mut list), "");
     }
 }

@@ -24,7 +24,7 @@ use std::{
 use super::{
     Point,
     axis::Axis,
-    traits::{Along, FloatUnit, NumericUnit, Unit},
+    traits::{Along, CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// A 2D vector representing direction and magnitude.
@@ -45,7 +45,7 @@ use super::{
 /// let normalized = Vec2::<f64>::new(0.6, 0.8);
 /// ```
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub struct Vec2<T: Unit = f64> {
+pub struct Vec2<T: CoordinateSpace = f64> {
     /// X component.
     pub x: T,
     /// Y component.
@@ -117,7 +117,7 @@ impl Vec2<f64> {
 // Basic Constructors (generic over Unit)
 // ============================================================================
 
-impl<T: Unit> Vec2<T> {
+impl<T: CoordinateSpace> Vec2<T> {
     /// Creates a vector from x and y components.
     #[inline]
     #[must_use]
@@ -175,7 +175,7 @@ impl Vec2<f64> {
 // Accessors & Conversion (generic)
 // ============================================================================
 
-impl<T: Unit> Vec2<T> {
+impl<T: CoordinateSpace> Vec2<T> {
     /// Returns a vector with a new x component.
     #[inline]
     #[must_use]
@@ -200,7 +200,7 @@ impl<T: Unit> Vec2<T> {
     /// Maps a function over both components to create a new vector.
     #[inline]
     #[must_use]
-    pub fn map<U: Unit>(self, f: impl Fn(T) -> U) -> Vec2<U> {
+    pub fn map<U: CoordinateSpace>(self, f: impl Fn(T) -> U) -> Vec2<U> {
         Vec2 {
             x: f(self.x),
             y: f(self.y),
@@ -238,7 +238,7 @@ where
 // Type Conversions
 // ============================================================================
 
-impl<T: Unit> Vec2<T> {
+impl<T: CoordinateSpace> Vec2<T> {
     /// Cast vector to different unit type.
     ///
     /// Requires `T: Into<U>` for the conversion to be valid.
@@ -255,7 +255,7 @@ impl<T: Unit> Vec2<T> {
     /// ```
     #[inline]
     #[must_use]
-    pub fn cast<U: Unit>(self) -> Vec2<U>
+    pub fn cast<U: CoordinateSpace>(self) -> Vec2<U>
     where
         T: Into<U>,
     {
@@ -890,7 +890,7 @@ where
     }
 }
 
-impl<T: Unit> From<Point<T>> for Vec2<T> {
+impl<T: CoordinateSpace> From<Point<T>> for Vec2<T> {
     #[inline]
     fn from(p: Point<T>) -> Self {
         Self::new(p.x, p.y)
@@ -917,7 +917,7 @@ where
 // Default
 // ============================================================================
 
-impl<T: Unit> Default for Vec2<T> {
+impl<T: CoordinateSpace> Default for Vec2<T> {
     #[inline]
     fn default() -> Self {
         Self::new(T::zero(), T::zero())
@@ -963,7 +963,7 @@ impl<T: NumericUnit> Along for Vec2<T> {
 // Half trait - Compute half value
 // ============================================================================
 
-impl<T: Unit> super::traits::Half for Vec2<T>
+impl<T: CoordinateSpace> super::traits::Half for Vec2<T>
 where
     T: super::traits::Half,
 {
@@ -982,7 +982,7 @@ where
 // IsZero trait - Zero check
 // ============================================================================
 
-impl<T: Unit> super::traits::IsZero for Vec2<T>
+impl<T: CoordinateSpace> super::traits::IsZero for Vec2<T>
 where
     T: super::traits::IsZero,
 {
@@ -996,7 +996,7 @@ where
 // Double trait - Double the value
 // ============================================================================
 
-impl<T: Unit> super::traits::Double for Vec2<T>
+impl<T: CoordinateSpace> super::traits::Double for Vec2<T>
 where
     T: super::traits::Double,
 {
@@ -1013,7 +1013,7 @@ where
 // ApproxEq trait - Approximate equality
 // ============================================================================
 
-impl<T: Unit> super::traits::ApproxEq for Vec2<T>
+impl<T: CoordinateSpace> super::traits::ApproxEq for Vec2<T>
 where
     T: super::traits::ApproxEq,
 {

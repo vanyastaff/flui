@@ -301,6 +301,18 @@ impl<'a> ShapedRun<'a> {
         self.data.font_size
     }
 
+    /// The line baseline offset from the paragraph's top-left, in logical pixels.
+    #[must_use]
+    pub fn baseline(&self) -> f32 {
+        self.data.baseline
+    }
+
+    /// Synthetic styling (embolden and oblique skew) applied to this run.
+    #[must_use]
+    pub fn synthesis(&self) -> crate::glyphs::Synthesis {
+        self.data.synthesis
+    }
+
     /// The run's colour where it is not the paragraph command's: a span
     /// coloured apart from the paragraph's root colour. `None` paints in the
     /// command's colour.

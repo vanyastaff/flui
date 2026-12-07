@@ -1,0 +1,290 @@
+//! `RenderGraph`-scheduled execution for `3D-in-2D` PBR scenes ([`Scene3d`])
+//! and `2D-in-3D` perspective `Mat4` card groups ([`CardScene3d`]).
+//!
+//! Shader modules are compiled upfront and 3D render pipelines are built lazily
+//! on first 3D draw and cached for the lifetime of [`PipelineSet`].
+
+mod cards;
+mod pbr;
+mod pipelines;
+mod record;
+mod resources;
+mod uniforms;
+
+pub(crate) use pipelines::Scene3dPipelines;
+pub(crate) use record::record_spatial_draw;
+pub(crate) use resources::Scene3dResources;
+
+use std::sync::Arc;
+
+use flui_foundation::geometry::Rect;
+use flui_painting::{
+    paint::{BlendMode, Image},
+    scene3d::{CardScene3d, Scene3d},
+};
+
+use crate::{
+    error::Result,
+    frame::RenderTarget,
+    pipelines::set::PipelineSet,
+    record::{
+        command_ir::{
+            DrawItem, GroupClip, LayerFilterChain, PendingOpacityLayer, ScissorRect, SealedSegment,
+        },
+        instancing::TextureInstance,
+    },
+    replay::GpuReplay,
+    resources::{GpuResources, texture_pool::PooledTexture},
+};
+
+const SHADOW_MAP_SIZE: u32 = 1024;
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+const WBOIT_ACCUM_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const WBOIT_REVEAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// Self-contained 2D offscreen recording produced at record time for a live 2D
+/// `DisplayList` texture on a 3D PBR mesh or a `Card3d`.
+pub(crate) struct IsolatedSurface {
+    pub(crate) items: Vec<DrawItem>,
+    pub(crate) final_segment: SealedSegment,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Prepared `3D-in-2D` or `2D-in-3D` operation stored in `DrawItem::Spatial`.
+pub(crate) enum SpatialPayload {
+    Scene3d {
+        scene: Arc<Scene3d>,
+        /// Deduplicated live 2D surfaces referenced by `instance_surfaces`.
+        live_surfaces: Vec<Option<IsolatedSurface>>,
+        /// Per-instance index into `live_surfaces` (`None` when using an `Image` or solid color).
+        instance_surfaces: Vec<Option<usize>>,
+    },
+    CardScene3d {
+        group: Arc<CardScene3d>,
+        /// Deduplicated live 2D card surfaces referenced by `card_surface_indices`.
+        card_surfaces: Vec<Option<IsolatedSurface>>,
+        /// Per-card index into `card_surfaces` (`None` when sampling a plain `Image`).
+        card_surface_indices: Vec<Option<usize>>,
+    },
+}
+
+/// Ordered `DrawItem::Spatial` command recorded into `FramePainter::draw_order`.
+pub(crate) struct SpatialOp {
+    pub(crate) payload: SpatialPayload,
+    /// Destination quad origin + X axis `[ox, oy, ax_x, ax_y]` in device pixels.
+    pub(crate) origin_and_x: [f32; 4],
+    /// Destination quad Y axis `[ay_x, ay_y]` in device pixels.
+    pub(crate) axis_y: [f32; 2],
+    /// Pixel dimensions `(width, height)` of the offscreen 3D viewport.
+    pub(crate) viewport_px: (u32, u32),
+    /// Logical `(width, height)` of `dst` for camera aspect/perspective calibration.
+    pub(crate) logical_size: (f64, f64),
+    pub(crate) opacity: f32,
+    pub(crate) scissor: ScissorRect,
+    pub(crate) clip: Option<GroupClip>,
+    pub(crate) attachment_to_root: [f64; 6],
+}
+
+impl GpuReplay {
+    pub(crate) fn replay_spatial(
+        &mut self,
+        op: &mut SpatialOp,
+        ctx: &mut crate::replay::ReplayContext<'_>,
+        target: RenderTarget<'_>,
+    ) -> Result<()> {
+        let (vp_w, vp_h) = op.viewport_px;
+        if vp_w == 0 || vp_h == 0 || op.opacity <= 0.0 {
+            return Ok(());
+        }
+
+        let resolved_1x = match &mut op.payload {
+            SpatialPayload::Scene3d {
+                scene,
+                live_surfaces,
+                instance_surfaces,
+            } => self.render_scene3d_to_transient(
+                scene,
+                live_surfaces,
+                instance_surfaces,
+                (vp_w, vp_h),
+                op.logical_size,
+                ctx,
+            )?,
+            SpatialPayload::CardScene3d {
+                group,
+                card_surfaces,
+                card_surface_indices,
+            } => self.render_card_scene3d_to_transient(
+                group,
+                card_surfaces,
+                card_surface_indices,
+                (vp_w, vp_h),
+                op.logical_size,
+                ctx,
+            )?,
+        };
+
+        let viewport_size = ctx.viewport_size;
+        let surface_format = ctx.surface_format;
+        let crate::replay::ReplayContext {
+            device,
+            queue,
+            pipelines,
+            resources,
+            encoder,
+            ..
+        } = ctx;
+        let device = *device;
+        let queue = *queue;
+        let pipelines: &mut PipelineSet = pipelines;
+        let resources: &mut GpuResources = resources;
+        let encoder: &mut crate::frame::encoder::FrameEncoder = encoder;
+
+        let is_axis_aligned = op.origin_and_x[3].abs() <= 1e-4
+            && op.axis_y[0].abs() <= 1e-4
+            && op.origin_and_x[2] > 0.0
+            && op.axis_y[1] > 0.0;
+
+        if is_axis_aligned {
+            let bounds = Rect::from_xywh(
+                f64::from(op.origin_and_x[0]),
+                f64::from(op.origin_and_x[1]),
+                f64::from(op.origin_and_x[2]),
+                f64::from(op.axis_y[1]),
+            );
+            return self.composite_group_texture_mapped(
+                resolved_1x,
+                crate::replay::GroupCompositeSpec {
+                    bounds,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                    foreground_sampling: wgpu::FilterMode::Linear,
+                    opacity: op.opacity,
+                    tint: [1.0, 1.0, 1.0],
+                    mode: BlendMode::SrcOver,
+                    clip: op.clip.as_ref(),
+                    attachment_to_root: op.attachment_to_root,
+                    scissor: op.scissor,
+                },
+                &mut crate::replay::ReplayContext {
+                    viewport_size,
+                    surface_format,
+                    device,
+                    queue,
+                    pipelines,
+                    resources,
+                    encoder,
+                },
+                target,
+            );
+        }
+
+        let unclipped = crate::record::clip_chain::ClipChain::default();
+        let chain = op.clip.as_ref().map_or(&unclipped, |c| &c.chain);
+        let prev_size = std::mem::replace(&mut self.uniform_size, viewport_size);
+        let binding = self.prepare_clip_binding_with_mapping(
+            op.attachment_to_root,
+            None,
+            chain,
+            false,
+            crate::replay::clip::MaskFootprint::from_scissor(
+                op.scissor,
+                viewport_size,
+                self.attachment_origin,
+            ),
+            viewport_size,
+            device,
+            pipelines,
+            resources,
+            encoder,
+        );
+        self.uniform_size = prev_size;
+        self.viewport_bind_group = binding?;
+
+        let o = op.opacity.clamp(0.0, 1.0);
+        self.texture_batch.clear();
+        let quad_inst = TextureInstance::with_uv_tint_f32(
+            Rect::from_xywh(0.0, 0.0, 1.0, 1.0),
+            [0.0, 0.0, 1.0, 1.0],
+            [o, o, o, o],
+        )
+        .with_quad(
+            [op.origin_and_x[0], op.origin_and_x[1]],
+            [op.origin_and_x[2], op.origin_and_x[3]],
+            op.axis_y,
+        );
+        let _ = self.texture_batch.add(quad_inst);
+        self.flush_texture_batch_premultiplied_with_mode_and_clip(
+            crate::replay::TextureBatchDraw {
+                mode: BlendMode::SrcOver,
+                view: target.view,
+                texture_view: resolved_1x.view(),
+                sampling: wgpu::FilterMode::Linear,
+                scissor: op.scissor,
+            },
+            None,
+            &mut crate::replay::ReplayContext {
+                viewport_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
+        );
+        if !chain.is_unclipped()
+            && let Ok(unclipped_bg) = self.prepare_unclipped_binding(device, pipelines, resources)
+        {
+            self.viewport_bind_group = unclipped_bg;
+        }
+        Ok(())
+    }
+
+    pub(super) fn rasterize_isolated_surface(
+        &mut self,
+        sub: IsolatedSurface,
+        ctx: &mut crate::replay::ReplayContext<'_>,
+    ) -> Result<PooledTexture> {
+        let dim = (sub.width.max(1), sub.height.max(1));
+        let prev_origin = std::mem::take(&mut self.attachment_origin);
+        let prev_size = std::mem::replace(&mut self.uniform_size, dim);
+        let prev_bg = self.viewport_bind_group.clone();
+
+        let mut layer = PendingOpacityLayer {
+            items: sub.items,
+            final_segment: sub.final_segment,
+            opacity: 1.0,
+            tint_rgb: [1.0; 3],
+            bounds: Rect::from_xywh(0.0, 0.0, f64::from(dim.0), f64::from(dim.1)),
+            blend: BlendMode::SrcOver,
+            filters: LayerFilterChain::default(),
+            composite_clip: None,
+        };
+        let out = self.render_layer_to_offscreen(
+            &mut layer,
+            dim,
+            ctx.surface_format,
+            ctx.device,
+            ctx.queue,
+            ctx.pipelines,
+            ctx.resources,
+            ctx.encoder,
+        );
+        self.attachment_origin = prev_origin;
+        self.uniform_size = prev_size;
+        self.viewport_bind_group = prev_bg;
+        out
+    }
+}
+
+pub(super) fn load_material_image(
+    resources: &mut GpuResources,
+    image: &Image,
+) -> Option<wgpu::TextureView> {
+    resources
+        .texture_cache_mut()
+        .load_image_with_options(image, true)
+        .ok()
+        .map(|cached| cached.view.clone())
+}

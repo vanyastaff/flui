@@ -104,7 +104,7 @@ impl SsaaDownsamplePipeline {
     /// `surface_format` so the tile is compatible with the premultiplied
     /// texture compositor.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         output_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -294,7 +294,7 @@ impl GpuReplay {
     /// dropped before the composite step; the 1× tile drops after the composite.
     pub(crate) fn render_ssaa_path(
         &mut self,
-        op: &mut SsaaPathOp,
+        op: &SsaaPathOp,
         viewport_size: (u32, u32),
         surface_format: wgpu::TextureFormat,
         device: &Arc<wgpu::Device>,
@@ -306,7 +306,7 @@ impl GpuReplay {
         // Surface texture for advanced (dst-read) blend composite.
         // Pass `None` for view-only targets (advanced falls back to SrcOver).
         surface_texture: Option<&wgpu::Texture>,
-    ) -> crate::error::EngineResult<()> {
+    ) -> crate::error::Result<()> {
         let (vp_w, vp_h) = viewport_size;
 
         // ── Step 1: integer tile rect, covering ceil(right)−floor(left) ──────
@@ -351,10 +351,7 @@ impl GpuReplay {
         // admission/allocation: invisible paths must not allocate SSAA tiles,
         // masks and downsample passes. A union retains every batch's output;
         // one unscissored batch requires the full geometric tile.
-        let scissors = op
-            .segment
-            .tess_batches
-            .iter()
+        let scissors = std::iter::once(&op.batch)
             .try_fold(None::<[i64; 4]>, |bounds, batch| {
                 let (x, y, w, h) = batch.scissor?;
                 let next = [
@@ -400,15 +397,16 @@ impl GpuReplay {
                 "SSAA path exceeds max tile size; rendering aliased (complete, no AA) \
                  to avoid silent truncation"
             );
+            let fallback_segment = op.try_to_segment()?;
             self.flush_segment(
-                &op.segment,
+                &fallback_segment,
                 viewport_size,
                 device,
                 queue,
                 pipelines,
                 resources,
                 encoder,
-                crate::frame::render_target::RenderTarget {
+                crate::frame::RenderTarget {
                     view: target_view,
                     texture: surface_texture,
                 },
@@ -444,8 +442,8 @@ impl GpuReplay {
             let work = (tile_w as usize)
                 .checked_mul(tile_h as usize)
                 .and_then(|pixels| pixels.checked_mul(4 * downsample_count))
-                .ok_or(crate::error::EngineError::PreparedResourceOverflow)?;
-            op.segment.budget.admit_effect_work(work)?;
+                .ok_or(crate::error::Error::PreparedResourceOverflow)?;
+            op.budget.admit_effect_work(work)?;
             resources.reserve_prepared(crate::device::domain::PreparedCost {
                 gpu_bytes: 80 * downsample_count,
                 cpu_bytes: 80 * downsample_count,
@@ -455,7 +453,7 @@ impl GpuReplay {
 
         let coverage_backdrop = if isolates_coverage {
             if surface_texture.is_none() {
-                return Err(crate::error::EngineError::CompositeBackdropUnavailable);
+                return Err(crate::error::Error::CompositeBackdropUnavailable);
             }
             crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
                 device,
@@ -477,7 +475,7 @@ impl GpuReplay {
                 crate::replay::portable_coverage::PreparedCoverageBackdrop::prepare(
                     device,
                     resources,
-                    crate::frame::render_target::RenderTarget {
+                    crate::frame::RenderTarget {
                         view: target_view,
                         texture: surface_texture,
                     },
@@ -530,7 +528,7 @@ impl GpuReplay {
         let scale_x = vp_w as f32 / tile_w as f32;
         let scale_y = vp_h as f32 / tile_h as f32;
 
-        let mut remapped_segment = op.segment.try_clone_for_remap()?;
+        let mut remapped_segment = op.try_to_segment()?;
         remapped_segment.rebase_attachment(
             f64::from(tile_origin_x),
             f64::from(tile_origin_y),
@@ -621,11 +619,56 @@ impl GpuReplay {
             pipelines,
             resources,
             encoder,
-            crate::frame::render_target::RenderTarget::sampleable(super_view, super_tex.texture()),
+            crate::frame::RenderTarget::sampleable(super_view, super_tex.texture()),
             wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
         );
         self.attachment_origin = parent_origin;
         tile_result?;
+
+        let composite_bounds = Rect::from_xywh(
+            f64::from(tile_x as f32),
+            f64::from(tile_y as f32),
+            f64::from(tile_w as f32),
+            f64::from(tile_h as f32),
+        );
+
+        // Fast path for tile-safe modes without isolated coverage:
+        // Hardware bilinear sampling of the 2x tile at `composite_bounds`
+        // lands on `(2x + 1, 2y + 1)` in texel space, the exact center of
+        // each 2x2 sub-texel block. This performs the 4-tap box average in the
+        // composite pass itself and eliminates the intermediate 1x texture
+        // and downsample render pass.
+        if coverage_backdrop.is_none() && !op.blend.is_advanced() {
+            debug_assert!(
+                is_tile_safe_for_ssaa(op.blend),
+                "non-advanced, non-tile-safe mode {:?} reached SSAA tile composite — \
+                 coverage-destructive modes must stay on the tessellated path",
+                op.blend
+            );
+            let crop_u = supersample_w as f32 / bucket_w as f32;
+            let crop_v = supersample_h as f32 / bucket_h as f32;
+            let instance = crate::record::instancing::TextureInstance::with_uv(
+                composite_bounds,
+                [0.0, 0.0, crop_u, crop_v],
+                flui_painting::styling::Color::WHITE,
+            );
+            let _ = self.texture_batch.add(instance);
+            self.prepare_viewport_binding(device, pipelines, resources)?;
+            self.flush_texture_batch_premultiplied_with_mode(
+                op.blend,
+                device,
+                queue,
+                pipelines,
+                resources,
+                viewport_size,
+                encoder,
+                target_view,
+                super_tex.view(),
+                wgpu::FilterMode::Linear,
+                None, // no scissor — tile exactly covers composite_bounds
+            );
+            return Ok(());
+        }
 
         // ── Step 4: box-downsample 2× → 1× premultiplied tile ────────────────
         //
@@ -666,7 +709,7 @@ impl GpuReplay {
                     pipelines,
                     resources,
                     encoder,
-                    crate::frame::render_target::RenderTarget::sampleable(
+                    crate::frame::RenderTarget::sampleable(
                         supersampled.view(),
                         supersampled.texture(),
                     ),
@@ -697,21 +740,14 @@ impl GpuReplay {
         // Blend routing (see function doc):
         //   - coverage kept apart → portable compositor over the backdrop
         //   - advanced            → flush_advanced_layer (dst-read W3C composite)
-        //   - tile-safe           → fixed-function premul blend with the mode's factors
-
-        let composite_bounds = Rect::from_xywh(
-            f64::from(tile_x as f32),
-            f64::from(tile_y as f32),
-            f64::from(tile_w as f32),
-            f64::from(tile_h as f32),
-        );
 
         if let Some((backdrop, coverage)) = isolated {
             backdrop.composite(
                 pipelines.portable_coverage(device),
                 device,
+                resources,
                 encoder,
-                crate::frame::render_target::RenderTarget {
+                crate::frame::RenderTarget {
                     view: target_view,
                     texture: surface_texture,
                 },
@@ -720,7 +756,8 @@ impl GpuReplay {
                 op.blend,
                 None,
             )?;
-        } else if op.blend.is_advanced() {
+        } else {
+            debug_assert!(op.blend.is_advanced());
             // Advanced (dst-read) composite: route through flush_advanced_layer,
             // same as AdvancedShape. The 1× SSAA tile is the AA'd foreground.
             if let Some(surf_tex) = surface_texture {
@@ -767,6 +804,7 @@ impl GpuReplay {
                     "SSAA path advanced blend reached a view_only target; \
                      falling back to SrcOver (caller must pass sampleable target)"
                 );
+                self.prepare_viewport_binding(device, pipelines, resources)?;
                 let instance = crate::record::instancing::TextureInstance::new(
                     composite_bounds,
                     flui_painting::styling::Color::WHITE,
@@ -785,42 +823,6 @@ impl GpuReplay {
                 );
                 // one_x_tile drops here → returns to pool.
             }
-        } else {
-            // Tile-safe: fixed-function premul composite with the exact blend mode.
-            //
-            // All tile-safe modes satisfy: blend(transparent_src, dst) == dst,
-            // so the SSAA tile's transparent border pixels do not corrupt dst.
-            //
-            // `flush_texture_batch_premultiplied_with_mode` selects (or lazily
-            // creates) a pipeline whose `wgpu::BlendState` matches `op.blend`
-            // exactly, so DstOut, DstOver, Xor, SrcATop, Dst, and SrcOver
-            // all composite the 1× tile with their correct factors.
-            debug_assert!(
-                is_tile_safe_for_ssaa(op.blend),
-                "non-advanced, non-tile-safe mode {:?} reached SSAA tile composite — \
-                 coverage-destructive modes must stay on the tessellated path",
-                op.blend
-            );
-            let instance = crate::record::instancing::TextureInstance::new(
-                composite_bounds,
-                flui_painting::styling::Color::WHITE,
-            );
-            let _ = self.texture_batch.add(instance);
-            self.prepare_viewport_binding(device, pipelines, resources)?;
-            self.flush_texture_batch_premultiplied_with_mode(
-                op.blend,
-                device,
-                queue,
-                pipelines,
-                resources,
-                viewport_size,
-                encoder,
-                target_view,
-                one_x_tile.view(),
-                wgpu::FilterMode::Linear,
-                None, // no scissor — tile exactly covers composite_bounds
-            );
-            // one_x_tile drops here → returns to pool (RAII).
         }
         Ok(())
     }
@@ -842,7 +844,7 @@ impl GpuReplay {
     ///
     /// Returns the 1× [`PooledTexture`]; the caller composites then drops it.
     fn downsample_ssaa_tile(
-        &mut self,
+        &self,
         source_tex: &PooledTexture,
         supersample_w: u32,
         supersample_h: u32,
@@ -878,19 +880,12 @@ impl GpuReplay {
         let crop_uv_x = supersample_w as f32 / bucket_w as f32;
         let crop_uv_y = supersample_h as f32 / bucket_h as f32;
 
-        // crop_uv uniform: [x, y, pad, pad] — matches the WGSL struct layout.
         let crop_uv_data: [f32; 4] = [crop_uv_x, crop_uv_y, 0.0, 0.0];
+        let crop_uv_slice = resources
+            .uniform_pool_mut()
+            .alloc(bytemuck::cast_slice(&crop_uv_data));
 
-        let crop_uv_buffer = {
-            use wgpu::util::DeviceExt as _;
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("SSAA Crop UV Uniform"),
-                contents: bytemuck::cast_slice(&crop_uv_data),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        };
-
-        // Build the bind group: source 2× texture + linear sampler + crop_uv.
+        // Build the bind group: source 2x texture + linear sampler + crop_uv.
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("SSAA Downsample Bind Group"),
             layout: &pipelines.ssaa_downsample.bind_group_layout,
@@ -901,12 +896,11 @@ impl GpuReplay {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    // `default_sampler` uses Linear filtering — correct for the 4-tap box average.
                     resource: wgpu::BindingResource::Sampler(&self.default_sampler),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: crop_uv_buffer.as_entire_binding(),
+                    resource: crop_uv_slice.as_binding_resource(),
                 },
             ],
         });

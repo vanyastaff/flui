@@ -29,8 +29,12 @@ use std::sync::Arc;
 use web_time::Instant;
 
 use flui_engine::{
-    EngineError, PainterResets, RasterBackend, RasterExecutor, RasterPlacement, RasterSendError,
-    RasterSender, SlotId, SlotSettlement, SlotSize, SlotVisibility, SurfaceFactory, SurfaceHold,
+    Error as EngineError, RasterExecutor, RasterPlacement, RasterSender, SurfaceFactory,
+    executor::{
+        FrameOutcome, PainterEpoch, RasterBackend, RasterSendError, SlotId, SlotSize,
+        SlotVisibility,
+    },
+    surface::SurfaceState,
 };
 use flui_foundation::geometry::DeviceSize;
 use flui_foundation::panic::FirstPanic;
@@ -120,7 +124,7 @@ struct Placed {
     surfaces: SurfaceFactory,
     slots: rustc_hash::FxHashMap<PresentationAddress, HostSlot>,
     /// Scratch for a slot's settlements, kept between frames.
-    settlements: Vec<SlotSettlement>,
+    settlements: Vec<FrameOutcome>,
     /// The windows a raster thread's settlement wakes: every attached
     /// window's redraw requester, read by the thread's wake.
     redraws: Redraws,
@@ -153,7 +157,7 @@ impl Executor {
     fn turn(&mut self) {
         match self {
             Self::Inline(executor) => {
-                let _outcome = executor.turn();
+                let _outcome = executor.step();
             }
             #[cfg(not(target_arch = "wasm32"))]
             Self::Threaded(_) => {}
@@ -278,7 +282,7 @@ struct HostSlot {
     /// The executor's painter resets as the window's last frame found them:
     /// a frame that finds another count repaints in full
     /// ([`RasterHost::before_frame`]).
-    painters: PainterResets,
+    painters: PainterEpoch,
 }
 
 /// What the owner keeps of a frame a raster thread holds, to settle it.
@@ -300,11 +304,11 @@ impl HostSlot {
     /// Whether the window is owed a surface it can be given now: one the
     /// executor dropped or refused, or one the platform released and gave
     /// back.
-    fn needs_surface(&self, hold: SurfaceHold) -> bool {
+    fn needs_surface(&self, state: SurfaceState) -> bool {
         self.available
             && matches!(
-                hold,
-                SurfaceHold::Wanted | SurfaceHold::Refused | SurfaceHold::Released
+                state,
+                SurfaceState::NeedsRestore | SurfaceState::Rejected | SurfaceState::Released
             )
     }
 
@@ -317,10 +321,10 @@ impl HostSlot {
     /// every attempt. A hidden window runs no frame whose wake would make
     /// the attempt, so a deadline for it would be reported and never
     /// served; it is asked for when the window is shown again.
-    fn surface_on_pace(&self, surface: &flui_engine::SlotSurface) -> bool {
+    fn surface_on_pace(&self, surface: &flui_engine::executor::SlotSurface) -> bool {
         let at_refused_size =
             matches!(surface.size, SlotSize::Refused(refused) if Some(refused) == self.wanted);
-        self.needs_surface(surface.hold)
+        self.needs_surface(surface.state)
             && self.visibility == SlotVisibility::Shown
             && !at_refused_size
     }

@@ -82,8 +82,11 @@ mod grid {
     use std::time::{Duration, Instant};
 
     use flui_engine::{
-        EngineError, GpuContext, RasterCommand, RasterExecutor, RasterSender, RasterVerdict,
-        SendReceipt, SlotChange, SlotConfig, SlotId, SlotSettlement, SlotTarget,
+        Error as EngineError, GpuContext, RasterExecutor, RasterSender,
+        executor::{
+            FrameOutcome, FrameStatus, RasterCommand, SendOutcome, SlotChange, SlotConfig, SlotId,
+            SlotTarget,
+        },
     };
     use flui_foundation::geometry::{DeviceSize, Size};
     use flui_foundation::{FrameEpoch, FrameStamp, PresentationAddress, SurfaceGeneration};
@@ -165,7 +168,7 @@ mod grid {
             last: Arc::clone(&counts),
         })
         .expect("BUG: the bench installs the only subscriber");
-        let mut sink = GpuSink::attach(bootstrap, target, counts);
+        let mut sink = GpuFrameSink::attach(bootstrap, target, counts);
         let fonts = FontCollection::new();
 
         // The first mount builds the pipelines and fills the glyph atlas.
@@ -264,7 +267,7 @@ mod grid {
         Partial,
     }
 
-    fn first_frame(sink: &mut GpuSink, fonts: &FontCollection, n: usize) -> Split {
+    fn first_frame(sink: &mut GpuFrameSink, fonts: &FontCollection, n: usize) -> Split {
         let grid = Grid::new(n, Isolation::None, Cells::Middle);
         let mut ui_runtime = mount(&grid, fonts);
         let split = frame(&mut ui_runtime, sink);
@@ -273,7 +276,7 @@ mod grid {
         split
     }
 
-    fn update_frames(sink: &mut GpuSink, fonts: &FontCollection, grid: Grid) -> Vec<Split> {
+    fn update_frames(sink: &mut GpuFrameSink, fonts: &FontCollection, grid: Grid) -> Vec<Split> {
         let mut ui_runtime = mount(&grid, fonts);
         frame(&mut ui_runtime, sink);
         std::thread::sleep(SETTLE);
@@ -290,7 +293,7 @@ mod grid {
             .collect()
     }
 
-    fn frame(ui_runtime: &mut UiRuntime, sink: &mut GpuSink) -> Split {
+    fn frame(ui_runtime: &mut UiRuntime, sink: &mut GpuFrameSink) -> Split {
         let started = Instant::now();
         let outcome = ui_runtime.pump(&mut SampledClock(web_time::Instant::now()), sink);
         let total = started.elapsed();
@@ -698,7 +701,7 @@ mod grid {
 
     /// A frame sink over an inline executor with one window slot, as
     /// flui-app's raster host submits on its owner thread.
-    struct GpuSink {
+    struct GpuFrameSink {
         executor: RasterExecutor,
         sender: RasterSender,
         slot: SlotId,
@@ -706,7 +709,7 @@ mod grid {
         base: RasterBase,
         target: Arc<TimedTarget>,
         counts: Arc<Mutex<Option<FrameCounts>>>,
-        settlements: Vec<SlotSettlement>,
+        settlements: Vec<FrameOutcome>,
         /// The slot's own sequence: each mount's UI runtime numbers its frames
         /// from the start, and a slot's stamps only grow.
         epoch: FrameEpoch,
@@ -714,13 +717,15 @@ mod grid {
         last: Option<Split>,
     }
 
-    impl GpuSink {
+    impl GpuFrameSink {
         fn attach(
-            bootstrap: flui_engine::GpuBootstrap,
+            bootstrap: flui_engine::GpuInit,
             target: Arc<TimedTarget>,
             counts: Arc<Mutex<Option<FrameCounts>>>,
         ) -> Self {
-            let first = bootstrap.first.expect("the window's surface was made");
+            let first = bootstrap
+                .first_surface
+                .expect("the window's surface was made");
             let (mut executor, sender) = RasterExecutor::new(
                 bootstrap.context,
                 Rc::new(flui_foundation::SystemClock),
@@ -743,12 +748,12 @@ mod grid {
                     change: SlotChange::Size(DeviceSize::new(side, side)),
                 })
                 .expect("the size is accepted");
-            executor.turn();
+            executor.step();
             let generation = sender
-                .record(slot)
+                .slot_status(slot)
                 .map_or(SurfaceGeneration::ZERO, |record| record.required_generation);
             assert!(
-                matches!(receipt, SendReceipt::Configured(_))
+                matches!(receipt, SendOutcome::Configured(_))
                     && generation != SurfaceGeneration::ZERO,
                 "the window slot is configured: {receipt:?}"
             );
@@ -767,7 +772,7 @@ mod grid {
         }
     }
 
-    impl FrameSink for GpuSink {
+    impl FrameSink for GpuFrameSink {
         fn surface_size(&mut self) -> (u32, u32) {
             (SIDE, SIDE)
         }
@@ -809,10 +814,9 @@ mod grid {
                     snapshot,
                 })
                 .expect("the frame is accepted");
-            self.executor.turn();
+            self.executor.step();
             self.settlements.clear();
-            self.sender
-                .drain_settlements(self.slot, &mut self.settlements);
+            self.sender.drain_outcomes(self.slot, &mut self.settlements);
             let raster = started.elapsed();
             let pre_presents = self.target.take_pre_presents();
             let counts = self
@@ -820,16 +824,12 @@ mod grid {
                 .lock()
                 .take()
                 .expect("the window slot reports what it counted for the frame");
-            let verdict = self
+            let status = self
                 .settlements
                 .iter()
                 .find(|settlement| settlement.epoch == epoch)
-                .map(|settlement| settlement.verdict);
-            assert_eq!(
-                verdict,
-                Some(RasterVerdict::Presented),
-                "the frame presents"
-            );
+                .map(|settlement| settlement.status);
+            assert_eq!(status, Some(FrameStatus::Presented), "the frame presents");
             let [presented_at] = pre_presents[..] else {
                 panic!("a frame presents once, not {} times", pre_presents.len());
             };

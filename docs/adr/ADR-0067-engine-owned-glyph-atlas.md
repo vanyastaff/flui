@@ -10,7 +10,7 @@ wire are gone.*
 - **Superseded-by:** [ADR-0122](ADR-0122-validated-glyph-image.md), only the
   producer/atlas byte-layout validation boundary; other decisions remain in force.
 - **Amended by:** [ADR-0092](ADR-0092-per-realm-text-over-parley.md) (`GlyphKey` names a font
-  blob and face, and the atlas rasterizes through `SwashRasterizer` behind `GlyphRasterizer`)
+  blob and face, and the atlas rasterizes through `FontRasterizer` behind `GlyphRasterizer`)
 - **Date:** 2026-09-18
 - **Amended:** 2026-10-11 — original cosmic-text surfaces are identified as historical; ADR-0092 owns current neutral runs and font identity.
 - **Amended:** 2026-11-03 — by
@@ -84,7 +84,7 @@ carries `Arc<Buffer>` for the same reason FLUI did: glyphon.
 **Amended by ADR-0092 §10 step 4.** The door is `flui_painting::glyphs`
 now: runs of a `ShapedParagraph` place their glyphs
 (`ShapedRun::placed_glyphs`), `GlyphKey` names a face by font blob id and face
-index, and the engine's atlas is `GlyphAtlas<SwashRasterizer>`, whose registry
+index, and the engine's atlas is `GlyphAtlas<FontRasterizer>`, whose registry
 holds the faces the runs carry. `TextLayout::placed_glyphs`,
 `SharedFontSystem::rasterize` and the cosmic-text `GlyphKey` are gone, and
 rasterization takes no font lock. The atlas, its pages and the upload guard
@@ -112,8 +112,8 @@ outside shaping and without that font lock; it does not restore the old ambient 
   counter once per presented frame.
 - `DrawBatcher::draw_paragraph` records a `GlyphInstance` per inked glyph
   into `DrawSegment::glyph_batch` under the active scissor run, the SDF clip
-  (`apply_active_clip`), and the layer opacity — what every other instance
-  gets. Glyphs fully outside the scissor are left out: at recording, or, for a
+  (`active_clip` interned into `ClipTable`), and the layer opacity, matching
+  every other instanced family. Glyphs fully outside the scissor are left out: at recording, or, for a
   chunk captured for the recording cache, where its recording is spliced, under
   the scissor it is entered with there (ADR-0306 §2).
 - `Phase::Glyph` is the last phase, so a label on its background never
@@ -169,7 +169,7 @@ outside shaping and without that font lock; it does not restore the old ambient 
 
 ## Replacement tests
 
-`swash_glyphs_land_and_equal_keys_share_a_slot`
+`rasterized_glyphs_land_and_equal_keys_share_a_slot`
 (`crates/flui-engine/src/resources/glyph_atlas.rs`); `glyph_colour_lands_as_recorded`
 and the strengthened `the_engine_does_not_shape`
 (`crates/flui-engine/src/paragraph_readback_tests.rs`). The

@@ -1,22 +1,21 @@
-//! Opacity/layer save-state machine: the book-keeping half of `WgpuPainter`.
+//! Opacity/layer save-state machine: the book-keeping half of `FramePainter`.
 //!
-//! `LayerCompositor` owns the three parallel stacks that track group-opacity
-//! layer state between `save_layer` and `restore_layer`:
+//! `LayerCompositor` owns the group-opacity layer state between `save_layer`
+//! and `restore_layer`:
 //!
 //! | Field             | Purpose                                         |
 //! |-------------------|-------------------------------------------------|
-//! | `opacity_stack`   | Vestigial legacy stack (underflow fallback)     |
-//! | `current_opacity` | Accumulated opacity for the current subtree    |
+//! | `current_opacity` | Accumulated opacity for the current subtree     |
 //! | `layer_stack`     | Save-state for each open opacity layer          |
 //!
 //! All GPU emission stays in `GpuReplay::submit` / `GpuReplay::flush_opacity_layer`;
-//! draw-record mutation (`draw_order`, `current_segment`) stays on `WgpuPainter`.
+//! draw-record mutation (`draw_order`, `current_segment`) stays on `FramePainter`.
 //! The compositor only performs the book-keeping half: snapshot on push,
 //! restore + branch decision on pop.
 //!
 //! # Balance assertion
 //!
-//! `WgpuPainter::reset_frame_state` calls `debug_assert_balanced()` BEFORE
+//! `FramePainter::reset_frame_state` calls `debug_assert_balanced()` BEFORE
 //! `reset()`, mirroring `GpuStateStack`'s frame-boundary pattern exactly.
 //! No `Drop` impl: a `Drop`-based assertion would false-positive-panic during
 //! unwind and abort the process.
@@ -48,7 +47,7 @@ pub(crate) enum RestoreOutcome {
         /// Offscreen draw items accumulated inside the layer.
         offscreen_items: Vec<DrawItem>,
         /// Final offscreen segment accumulated after the last draw item.
-        offscreen_final_segment: DrawSegment,
+        offscreen_final_segment: Box<DrawSegment>,
         /// Effective layer opacity in `[0, 1]`.
         layer_opacity: f32,
         /// Per-channel RGB tint (`[1, 1, 1]` = no-op chroma).
@@ -79,7 +78,7 @@ pub(crate) enum RestoreOutcome {
         /// why explicit composite isolation is meaningful.
         composite_clip: Option<crate::record::command_ir::GroupClip>,
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
@@ -89,9 +88,9 @@ pub(crate) enum RestoreOutcome {
         /// Offscreen draw items to merge back into the parent draw order.
         offscreen_items: Vec<DrawItem>,
         /// Final offscreen segment to merge back into the parent draw order.
-        offscreen_final_segment: DrawSegment,
+        offscreen_final_segment: Box<DrawSegment>,
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
@@ -100,21 +99,18 @@ pub(crate) enum RestoreOutcome {
     /// source.  The painter restores draw-record state but emits nothing.
     Empty {
         /// Parent segment saved before `save_layer` — splice back into `current_segment`.
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         /// Parent draw order saved before `save_layer` — splice back into `draw_order`.
         saved_draw_order: Vec<DrawItem>,
     },
-    /// `layer_stack` was empty when `pop_layer` was called — compositor fell back
-    /// to the legacy `opacity_stack` underflow path (or did nothing).
+    /// `layer_stack` was empty when `pop_layer` was called.
     ///
     /// The draw records passed to `pop_layer` are returned unchanged so the
     /// painter can restore `current_segment`/`draw_order` to their pre-call
-    /// state.  This makes the underflow path byte-identical to the original
-    /// painter code, which only performed the `mem::take`s inside the
-    /// `if let Some(saved)` block.
+    /// state.
     Underflow {
         /// `offscreen_final_segment` parameter handed back unchanged.
-        current_segment: DrawSegment,
+        current_segment: Box<DrawSegment>,
         /// `offscreen_items` parameter handed back unchanged.
         draw_order: Vec<DrawItem>,
     },
@@ -122,19 +118,10 @@ pub(crate) enum RestoreOutcome {
 
 /// Opacity/layer save-state machine.
 ///
-/// Owns `opacity_stack`, `current_opacity`, and `layer_stack`.  Performs pure
+/// Owns `current_opacity` and `layer_stack`. Performs pure
 /// book-keeping: snapshot into `SavedLayer` on push, restore + branch decision
-/// on pop.  Never touches GPU, `draw_order`, or `current_segment` directly.
-// `Vec<SavedLayer>` contains `DrawSegment` → `wgpu::TextureView` which is not `Debug`.
+/// on pop. Never touches GPU, `draw_order`, or `current_segment` directly.
 pub(crate) struct LayerCompositor {
-    /// Vestigial legacy opacity stack.
-    ///
-    /// Never pushed in the current save-layer code path — only
-    /// `mem::take`-saved and restored around each layer.  The underflow branch
-    /// of `pop_layer` pops from it as a last-resort fallback.  Retained as-is
-    /// for byte-identical behavior with pre-extraction code.
-    opacity_stack: Vec<f32>,
-
     /// Current accumulated opacity for the active subtree (`1.0` = fully opaque).
     ///
     /// Draw methods read this via `current_opacity()` to modulate per-primitive
@@ -150,10 +137,9 @@ pub(crate) struct LayerCompositor {
 }
 
 impl LayerCompositor {
-    /// Create a compositor at identity state: `current_opacity = 1.0`, empty stacks.
+    /// Create a compositor at identity state: `current_opacity = 1.0`, empty stack.
     pub(crate) fn new() -> Self {
         Self {
-            opacity_stack: Vec::new(),
             current_opacity: 1.0,
             layer_stack: Vec::new(),
         }
@@ -161,11 +147,10 @@ impl LayerCompositor {
 
     /// Reset to identity state.
     ///
-    /// Called by `WgpuPainter::reset_frame_state` AFTER `debug_assert_balanced`.
-    /// Clears both stacks and restores `current_opacity` to `1.0`.
+    /// Called by `FramePainter::reset_frame_state` AFTER `debug_assert_balanced`.
+    /// Clears `layer_stack` and restores `current_opacity` to `1.0`.
     pub(crate) fn reset(&mut self) {
         self.layer_stack.clear();
-        self.opacity_stack.clear();
         self.current_opacity = 1.0;
     }
 
@@ -224,7 +209,7 @@ impl LayerCompositor {
     pub(crate) fn push_layer(
         &mut self,
         saved_draw_order: Vec<DrawItem>,
-        saved_segment: DrawSegment,
+        saved_segment: Box<DrawSegment>,
         layer_opacity: f32,
         layer_tint_rgb: [f32; 3],
         layer_blend: BlendMode,
@@ -236,7 +221,6 @@ impl LayerCompositor {
             force_isolation: false,
             saved_draw_order,
             saved_segment,
-            saved_opacity_stack: std::mem::take(&mut self.opacity_stack),
             saved_opacity: self.current_opacity,
             layer_opacity,
             layer_tint_rgb,
@@ -275,7 +259,7 @@ impl LayerCompositor {
     /// out before the next meets it: two layers whose exact clips do not meet
     /// can both show, in part, the pixel their edges share. `None` when no such clip
     /// encloses the scope.
-    pub(crate) fn composite_clip_bounds(&self) -> crate::EngineResult<Option<Rect<f64>>> {
+    pub(crate) fn composite_clip_bounds(&self) -> crate::Result<Option<Rect<f64>>> {
         let mut bounds: Option<Rect<f64>> = None;
         for layer in &self.layer_stack {
             if let Some(rect) = match &layer.composite_clip {
@@ -318,7 +302,7 @@ impl LayerCompositor {
 
     /// Mark the top-of-stack `SavedLayer` with an image filter spec.
     ///
-    /// Called by `WgpuPainter::save_layer_impl` immediately after it
+    /// Called by `FramePainter::save_layer_impl` immediately after it
     /// pushes the new entry.  Panics in debug mode if the stack
     /// is empty (which would indicate a caller ordering bug — `push_layer` must
     /// precede this call).
@@ -348,17 +332,12 @@ impl LayerCompositor {
     /// before calling this.
     pub(crate) fn pop_layer(
         &mut self,
-        offscreen_final_segment: DrawSegment,
+        offscreen_final_segment: Box<DrawSegment>,
         offscreen_items: Vec<DrawItem>,
         composite_bounds: Rect<f64>,
     ) -> RestoreOutcome {
         let Some(saved) = self.layer_stack.pop() else {
             tracing::warn!("LayerCompositor::pop_layer: layer_stack underflow");
-
-            // Legacy opacity_stack fallback for callers that bypassed push_layer.
-            if let Some(prev_opacity) = self.opacity_stack.pop() {
-                self.current_opacity = prev_opacity;
-            }
             // Hand the captured records straight back so the painter can restore
             // current_segment/draw_order to their pre-call state unchanged.
             return RestoreOutcome::Underflow {
@@ -368,7 +347,6 @@ impl LayerCompositor {
         };
 
         // Restore parent opacity state.
-        self.opacity_stack = saved.saved_opacity_stack;
         self.current_opacity = saved.saved_opacity;
 
         // Glyphs are a batch of the segment like any other, so a text-only

@@ -9,7 +9,7 @@ use crate::{
     paint::Image,
     styling::{Border, BorderRadius, BorderRadiusExt, BoxShadow, Color, Gradient},
 };
-use flui_foundation::geometry::traits::{NumericUnit, Unit};
+use flui_foundation::geometry::traits::{CoordinateSpace, NumericUnit};
 
 /// An image to paint as part of a decoration.
 ///
@@ -147,7 +147,7 @@ pub trait Decoration: std::fmt::Debug {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
-pub struct BoxDecoration<T: Unit = f64> {
+pub struct BoxDecoration<T: CoordinateSpace = f64> {
     /// The color to fill the box with.
     pub color: Option<Color>,
 
@@ -202,7 +202,7 @@ pub struct BoxDecoration<T: Unit = f64> {
     pub shape: BoxShape,
 }
 
-impl<T: Unit> BoxDecoration<T> {
+impl<T: CoordinateSpace> BoxDecoration<T> {
     /// Creates a new box decoration.
     #[inline]
     pub const fn new() -> Self {
@@ -530,7 +530,7 @@ fn scale_gradient(gradient: &Gradient, factor: f64) -> Gradient {
     scaled
 }
 
-impl<T: Unit> Default for BoxDecoration<T> {
+impl<T: CoordinateSpace> Default for BoxDecoration<T> {
     #[inline]
     fn default() -> Self {
         Self::new()

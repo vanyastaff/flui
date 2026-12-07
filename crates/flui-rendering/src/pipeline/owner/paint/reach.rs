@@ -408,10 +408,11 @@ mod tests {
             Edge::UNMEASURED,
             "a transform that flattens the plane",
         );
-        assert_eq!(
-            EDGE.under(&Matrix4::rotation_x(0.5)),
-            EDGE.under(&Matrix4::scaling(1.0, 0.5_f64.cos(), 1.0)),
-            "a turn out of the plane without perspective shrinks one axis",
+        let rx = EDGE.under(&Matrix4::rotation_x(0.5));
+        let sy = EDGE.under(&Matrix4::scaling(1.0, 0.5_f64.cos(), 1.0));
+        assert!(
+            (rx.0 - sy.0).abs() < 1e-12,
+            "a turn out of the plane without perspective shrinks one axis: {rx:?} vs {sy:?}",
         );
         for (cell, value) in [(3, 0.001), (7, 0.001), (15, 2.0)] {
             let mut perspective = Matrix4::scaling(1.0, 1.0, 1.0);

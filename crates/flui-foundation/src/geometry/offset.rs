@@ -8,7 +8,7 @@ use std::{
 
 use super::{
     Point, Size, Vec2,
-    traits::{NumericUnit, Unit},
+    traits::{CoordinateSpace, NumericUnit},
 };
 
 /// An immutable 2D offset in Cartesian coordinates.
@@ -40,7 +40,7 @@ use super::{
 /// assert_eq!(scaled.dx, 20.0);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Offset<T: Unit = f64> {
+pub struct Offset<T: CoordinateSpace = f64> {
     /// The horizontal component.
     pub dx: T,
 
@@ -64,7 +64,7 @@ impl Offset<f64> {
 // Basic Constructors (generic over Unit)
 // ============================================================================
 
-impl<T: Unit> Offset<T> {
+impl<T: CoordinateSpace> Offset<T> {
     /// Creates a new offset (fast, no validation).
     ///
     /// # Examples
@@ -114,7 +114,7 @@ impl<T: Unit> Offset<T> {
     /// assert_eq!(doubled.dy, 40.0);
     #[inline]
     #[must_use]
-    pub fn map<U: Unit>(self, f: impl Fn(T) -> U) -> Offset<U> {
+    pub fn map<U: CoordinateSpace>(self, f: impl Fn(T) -> U) -> Offset<U> {
         Offset {
             dx: f(self.dx),
             dy: f(self.dy),
@@ -126,21 +126,21 @@ impl<T: Unit> Offset<T> {
 // Conversions between Vec2 and Offset
 // ============================================================================
 
-impl<T: Unit> From<Vec2<T>> for Offset<T> {
+impl<T: CoordinateSpace> From<Vec2<T>> for Offset<T> {
     #[inline]
     fn from(v: Vec2<T>) -> Self {
         Offset { dx: v.x, dy: v.y }
     }
 }
 
-impl<T: Unit> From<Offset<T>> for Vec2<T> {
+impl<T: CoordinateSpace> From<Offset<T>> for Vec2<T> {
     #[inline]
     fn from(o: Offset<T>) -> Self {
         Vec2 { x: o.dx, y: o.dy }
     }
 }
 
-impl<T: Unit> Offset<T> {
+impl<T: CoordinateSpace> Offset<T> {
     /// Convert to Vec2 with same coordinates.
     ///
     /// # Examples
@@ -166,7 +166,7 @@ impl<T: Unit> Offset<T> {
 // Type Conversions
 // ============================================================================
 
-impl<T: Unit> Offset<T> {
+impl<T: CoordinateSpace> Offset<T> {
     /// Cast offset to different unit type.
     ///
     /// # Examples
@@ -179,7 +179,7 @@ impl<T: Unit> Offset<T> {
     /// assert_eq!(f32_offset.dx, 10.0);
     #[inline]
     #[must_use]
-    pub fn cast<U: Unit>(self) -> Offset<U>
+    pub fn cast<U: CoordinateSpace>(self) -> Offset<U>
     where
         T: Into<U>,
     {
@@ -735,7 +735,7 @@ where
 // Default
 // ============================================================================
 
-impl<T: Unit> Default for Offset<T> {
+impl<T: CoordinateSpace> Default for Offset<T> {
     #[inline]
     fn default() -> Self {
         Self::new(T::zero(), T::zero())
@@ -746,7 +746,7 @@ impl<T: Unit> Default for Offset<T> {
 // Along trait - Axis-based access
 // ============================================================================
 
-impl<T: Unit> super::traits::Along for Offset<T> {
+impl<T: CoordinateSpace> super::traits::Along for Offset<T> {
     type Unit = T;
 
     #[inline]
@@ -774,7 +774,7 @@ impl<T: Unit> super::traits::Along for Offset<T> {
 // Half trait - Compute half value
 // ============================================================================
 
-impl<T: Unit> super::traits::Half for Offset<T>
+impl<T: CoordinateSpace> super::traits::Half for Offset<T>
 where
     T: super::traits::Half,
 {
@@ -793,7 +793,7 @@ where
 // IsZero trait - Zero check
 // ============================================================================
 
-impl<T: Unit> super::traits::IsZero for Offset<T>
+impl<T: CoordinateSpace> super::traits::IsZero for Offset<T>
 where
     T: super::traits::IsZero,
 {
@@ -807,7 +807,7 @@ where
 // Double trait - Compute double value
 // ============================================================================
 
-impl<T: Unit> super::traits::Double for Offset<T>
+impl<T: CoordinateSpace> super::traits::Double for Offset<T>
 where
     T: super::traits::Double,
 {
@@ -824,7 +824,7 @@ where
 // ApproxEq trait - Approximate equality for floating-point
 // ============================================================================
 
-impl<T: Unit> super::traits::ApproxEq for Offset<T>
+impl<T: CoordinateSpace> super::traits::ApproxEq for Offset<T>
 where
     T: super::traits::ApproxEq,
 {

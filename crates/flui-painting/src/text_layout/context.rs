@@ -252,7 +252,7 @@ impl FontCollection {
         let font_bytes: Cow<'static, [u8]> = font_bytes.into();
         let blob = parley::fontique::Blob::new(Arc::new(font_bytes));
         let font_bytes = blob.data();
-        if ::swash::FontRef::from_index(font_bytes, 0).is_none() || !measures_a_family(&blob) {
+        if ::skrifa::FontRef::from_index(font_bytes, 0).is_err() || !measures_a_family(&blob) {
             return Err(RegisterFontError);
         }
         let mut collection = self.0.collection.clone();
@@ -284,7 +284,7 @@ impl FontCollection {
     ///
     /// [`RegisterFontError`] if the collection finds no face in the bytes.
     pub fn check_font(font_bytes: &[u8]) -> Result<(), RegisterFontError> {
-        if ::swash::FontRef::from_index(font_bytes, 0).is_none()
+        if ::skrifa::FontRef::from_index(font_bytes, 0).is_err()
             || !measures_a_family(&parley::fontique::Blob::new(Arc::new(font_bytes.to_vec())))
         {
             return Err(RegisterFontError);
@@ -298,15 +298,16 @@ impl FontCollection {
 /// first (Material Icons maps lowercase letters for its ligatures, but no
 /// space), so it never becomes a generic family.
 fn sets_latin_text(font_bytes: &[u8], index: u32) -> bool {
-    let Ok(index) = usize::try_from(index) else {
-        return false;
-    };
-    ::swash::FontRef::from_index(font_bytes, index).is_some_and(|font| {
+    use skrifa::MetadataProvider;
+
+    ::skrifa::FontRef::from_index(font_bytes, index).is_ok_and(|font| {
         let charmap = font.charmap();
-        charmap.map(' ') != 0
-            && ('A'..='Z')
-                .chain('a'..='z')
-                .any(|letter| charmap.map(letter) != 0)
+        let maps = |ch: char| {
+            charmap
+                .map(ch)
+                .is_some_and(|gid| gid != skrifa::GlyphId::NOTDEF)
+        };
+        maps(' ') && ('A'..='Z').chain('a'..='z').any(maps)
     })
 }
 
@@ -1284,7 +1285,7 @@ mod tests {
 
     /// A font's bytes with the family names (name IDs 1 and 16) rewritten to
     /// `family` and, when given, the `OS/2` weight class set to `weight`.
-    /// Checksums are left stale, which neither fontique nor swash checks.
+    /// Checksums are left stale, which neither fontique nor skrifa checks.
     fn renamed(bytes: &[u8], family: &str, weight: Option<u16>) -> Vec<u8> {
         let mut out = bytes.to_vec();
         let be16 =

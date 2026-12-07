@@ -28,7 +28,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
     .expect("custom image device");
     let device = Arc::new(device);
     let queue = Arc::new(queue);
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "Filtered image limit recovery",
         32,
@@ -36,8 +36,8 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    crate::test_support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
-    let mut painter = WgpuPainter::with_shared_device(
+    crate::tests::support::clear_target(&device, &queue, &view, wgpu::Color::BLACK);
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -62,7 +62,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
     assert!(
         matches!(
             painter.render_to_texture(&target, &mut rejected),
-            Err(crate::EngineError::PreparedResourceLimit {
+            Err(crate::Error::PreparedResourceLimit {
                 resource: "image filter bind groups",
                 requested: 4,
                 limit: 3
@@ -95,7 +95,7 @@ pub(super) fn filtered_image_device_limits_refuse_and_recover() {
         .submit_encoder(encoder)
         .expect("valid frame submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     assert_eq!(pixel_at(&pixels, 32, 4, 4), [0, 0, 0, 255]);
     assert_eq!(pixel_at(&pixels, 32, 20, 20), [0, 255, 0, 255]);
 }
@@ -163,8 +163,8 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
             ..Default::default()
         },
     );
-    let mut painter = WgpuPainter::with_domain(domain, READBACK_FORMAT, (32, 32));
-    let (target, view) = crate::test_support::create_target(
+    let mut painter = FramePainter::with_domain(domain, READBACK_FORMAT, (32, 32));
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "Filter preparation recovery",
         32,
@@ -189,7 +189,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
     assert!(
         matches!(
             painter.render_to_texture(&target, &mut rejected),
-            Err(crate::EngineError::PreparedResourceLimit {
+            Err(crate::Error::PreparedResourceLimit {
                 resource: "GPU payload bytes",
                 ..
             })
@@ -234,7 +234,7 @@ pub(super) fn filtered_image_preparation_failure_recovers() {
         .submit_encoder(encoder)
         .expect("recovery frame submits");
     painter.finish_frame();
-    let pixels = crate::test_support::readback_bytes(&device, &queue, &target, 32, 32);
+    let pixels = crate::tests::support::readback_bytes(&device, &queue, &target, 32, 32);
     assert_eq!(
         pixel_at(&pixels, 32, 4, 4),
         [0, 0, 0, 255],
@@ -247,7 +247,7 @@ pub(super) fn filtered_image_independent_clip_coverage() {
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::{Clip, ColorFilter};
     let source = Image::from_rgba8(4, 4, [255, 0, 0, 0].repeat(16));
-    let filtered = |p: &mut WgpuPainter, mode, color| {
+    let filtered = |p: &mut FramePainter, mode, color| {
         p.save();
         p.clip_rrect(
             RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0),
@@ -287,12 +287,12 @@ pub(super) fn filtered_image_independent_clip_coverage() {
     assert!(partial > 0, "the oracle must exercise fractional coverage");
 }
 
-fn draw(size: u32, draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
+fn draw(size: u32, draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
     draw_clear(size, wgpu::Color::BLUE, draw)
 }
-fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
+fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "Image contract",
         size,
@@ -300,9 +300,9 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut WgpuPainter)
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut painter = WgpuPainter::with_shared_device(
-        Arc::clone(&device),
-        Arc::clone(&queue),
+    let mut painter = FramePainter::with_shared_device(
+        std::sync::Arc::clone(&device),
+        std::sync::Arc::clone(&queue),
         READBACK_FORMAT,
         (size, size),
     );
@@ -334,7 +334,7 @@ fn draw_clear(size: u32, clear: wgpu::Color, draw: impl FnOnce(&mut WgpuPainter)
         .submit_encoder(encoder)
         .expect("image submission completes");
     painter.finish_frame();
-    crate::test_support::readback_bytes(&device, &queue, &target, size, size)
+    crate::tests::support::readback_bytes(&device, &queue, &target, size, size)
 }
 fn image() -> Image {
     Image::from_rgba8(4, 4, [255, 255, 255, 255].repeat(16))
@@ -434,7 +434,7 @@ pub(super) fn src_transparency() {
 pub(super) fn feathered_src_transparency() {
     use flui_foundation::geometry::RRect;
     use flui_painting::paint::Clip;
-    let clipped = |p: &mut WgpuPainter, source: &Image, mode: BlendMode| {
+    let clipped = |p: &mut FramePainter, source: &Image, mode: BlendMode| {
         p.save();
         p.clip_rrect(
             RRect::from_rect_circular(Rect::from_xywh(6.25, 6.25, 12.0, 12.0), 3.0),
@@ -481,10 +481,10 @@ pub(super) fn feathered_src_transparency() {
     near(pixel_at(&actual, 32, 25, 25), [0, 255, 0, 255]);
 }
 
-fn replay_canvas(painter: &mut WgpuPainter, canvas: flui_painting::Canvas) {
+fn replay_canvas(painter: &mut FramePainter, canvas: flui_painting::Canvas) {
     let list = canvas.finish();
     let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(painter);
-    crate::layers::dispatch::dispatch_commands(&list, &mut dispatcher);
+    crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
 }
 fn striped() -> Image {
     Image::from_rgba8(

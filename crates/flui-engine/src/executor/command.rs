@@ -1,0 +1,556 @@
+//! The closed set of commands the owner feeds the raster executor, and the
+//! answers it gets back (ADR-0305 §3, §4).
+//!
+//! Every enum here is exhaustive (ADR-0068 §2): a new command, change, refusal
+//! or verdict breaks every match that has to classify it.
+
+use std::fmt;
+
+use flui_foundation::{
+    FrameEpoch, PresentationAddress, SurfaceGeneration, geometry::DeviceSize,
+    memory::MemoryPressureLevel,
+};
+use flui_layer::SceneSnapshot;
+use flui_platform::DisplayColor;
+
+use super::SlotId;
+use crate::{FrameLatency, PendingSurface, SurfaceColor};
+
+/// How many lifecycle commands wait for the executor before a send answers
+/// [`RasterSendError::Full`].
+pub const LIFECYCLE_CAPACITY: usize = 64;
+
+/// One command for the raster executor.
+///
+/// `Attach`, `Release`, `Restore`, `Detach` and `RetryDevice` travel in order
+/// on the bounded lifecycle queue; `Frame` and `Configure` coalesce in the
+/// slot's inbox; `Trim` coalesces to the strongest level. A turn drains the lifecycle queue
+/// before any inbox, so a frame never reaches a slot that is not attached yet.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RasterCommand {
+    /// Give `slot`, a freshly minted id, a target and bind it to `address`.
+    Attach {
+        /// The slot's id, from [`mint_slot`](super::RasterSender::mint_slot).
+        slot: SlotId,
+        /// The presentation whose frames the slot renders.
+        address: PresentationAddress,
+        /// What the slot renders into.
+        target: SlotTarget,
+        /// The slot's starting configuration.
+        config: SlotConfig,
+    },
+    /// The window's surface goes away (a suspend, a window whose handle is
+    /// about to die): the slot drops it, keeps everything else, and settles
+    /// its frames [`FrameStatus::NotShown`] until a `Restore`.
+    Release {
+        /// The window slot whose surface goes.
+        slot: SlotId,
+    },
+    /// Present to `surface` from now on, configured at the slot's size. A
+    /// frame stamped before it is refused on its surface generation.
+    Restore {
+        /// The window slot the surface comes back to.
+        slot: SlotId,
+        /// The new surface, from the owner's
+        /// [`SurfaceFactory`](crate::SurfaceFactory).
+        surface: PendingSurface,
+    },
+    /// Take `slot` down; its pending frame leaves with it, unsettled.
+    Detach {
+        /// The slot to take down.
+        slot: SlotId,
+    },
+    /// Render `snapshot` into `slot`, superseding a frame still pending there.
+    Frame {
+        /// The slot to render into.
+        slot: SlotId,
+        /// The frame, stamped with the slot's address and surface generation.
+        snapshot: SceneSnapshot,
+    },
+    /// Change one thing about `slot`; each kind of change keeps its latest
+    /// value until the next turn applies it.
+    Configure {
+        /// The slot to change.
+        slot: SlotId,
+        /// What changes.
+        change: SlotChange,
+    },
+    /// Give back GPU memory the next frames can rebuild, before the next frame.
+    Trim(MemoryPressureLevel),
+    /// Adopt `device` in place of the context's device. The owner sends it
+    /// after the rebuild was given up
+    /// ([`DeviceHealth::GivenUp`](super::DeviceHealth::GivenUp)), having run
+    /// ADR-0244's probe again in fresh instances
+    /// ([`GpuContext::probe`](crate::GpuContext::probe)), since the backend
+    /// whose rebuilds exhausted the backoff may be the cause (ADR-0305 §8).
+    /// The executor adopts every device sent, in order, so its instance is
+    /// the one the owner's newest factory makes surfaces on. Every window's
+    /// surface is dropped, and the owner makes each another with the
+    /// probe's factory.
+    RetryDevice {
+        /// The device the probe answered.
+        device: crate::device::GpuDevice,
+    },
+}
+
+impl RasterCommand {
+    /// The slot the command names; `None` for one addressed to the executor.
+    #[must_use]
+    pub const fn slot(&self) -> Option<SlotId> {
+        match self {
+            Self::Attach { slot, .. }
+            | Self::Release { slot }
+            | Self::Restore { slot, .. }
+            | Self::Detach { slot }
+            | Self::Frame { slot, .. }
+            | Self::Configure { slot, .. } => Some(*slot),
+            Self::Trim(_) | Self::RetryDevice { .. } => None,
+        }
+    }
+}
+
+/// What a slot renders into.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SlotTarget {
+    /// A window's surface. It attaches without a size: the slot's first
+    /// [`SlotChange::Size`] configures it.
+    Window(PendingSurface),
+    /// A texture the executor reads back: headless rendering and tests.
+    Offscreen {
+        /// The target's size in device pixels.
+        size: DeviceSize,
+        /// An encoded RGBA8 or BGRA8 colour format.
+        format: wgpu::TextureFormat,
+    },
+}
+
+impl SlotTarget {
+    /// The size the target is attached at; `None` for a window, which gets
+    /// its size from the slot's first [`SlotChange::Size`].
+    #[must_use]
+    pub const fn size(&self) -> Option<DeviceSize> {
+        match *self {
+            Self::Window(_) => None,
+            Self::Offscreen { size, .. } => Some(size),
+        }
+    }
+}
+
+/// A slot's starting configuration, given at [`RasterCommand::Attach`].
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::executor::{SlotConfig, SlotVisibility};
+/// use flui_engine::{FrameLatency, SurfaceColor};
+///
+/// let config = SlotConfig::new()
+///     .with_visibility(SlotVisibility::Shown)
+///     .with_surface_color(SurfaceColor::Srgb8)
+///     .with_display_color(None)
+///     .with_frame_latency(FrameLatency::Low);
+/// assert_eq!(config.frame_latency, FrameLatency::Low);
+/// ```
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SlotConfig {
+    /// Whether the slot's presentation reaches the screen.
+    pub visibility: SlotVisibility,
+    /// The colour capability a window slot's surface asks for (ADR-0256).
+    pub surface_color: SurfaceColor,
+    /// The colour the platform reports for the window's display, `None`
+    /// where it reports none.
+    pub display_color: Option<DisplayColor>,
+    /// How many frames a window slot's swapchain holds ahead of the display
+    /// (ADR-0347).
+    pub frame_latency: FrameLatency,
+}
+
+impl SlotConfig {
+    /// A slot that starts shown, in sRGB, at balanced latency.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            visibility: SlotVisibility::Shown,
+            surface_color: SurfaceColor::Srgb8,
+            display_color: None,
+            frame_latency: FrameLatency::Balanced,
+        }
+    }
+
+    /// The configuration with `visibility`.
+    #[must_use]
+    pub const fn with_visibility(mut self, visibility: SlotVisibility) -> Self {
+        self.visibility = visibility;
+        self
+    }
+
+    /// The configuration asking for `surface_color`.
+    #[must_use]
+    pub const fn with_surface_color(mut self, surface_color: SurfaceColor) -> Self {
+        self.surface_color = surface_color;
+        self
+    }
+
+    /// The configuration on a display reporting `display_color`.
+    #[must_use]
+    pub const fn with_display_color(mut self, display_color: Option<DisplayColor>) -> Self {
+        self.display_color = display_color;
+        self
+    }
+
+    /// The configuration with `frame_latency`.
+    #[must_use]
+    pub const fn with_frame_latency(mut self, frame_latency: FrameLatency) -> Self {
+        self.frame_latency = frame_latency;
+        self
+    }
+}
+
+/// One change to a slot, sent in [`RasterCommand::Configure`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SlotChange {
+    /// A new target size in device pixels. A side of zero or less leaves the
+    /// slot's configuration as it is and mints no generation.
+    Size(DeviceSize),
+    /// Whether the presentation reaches the screen.
+    Visibility(SlotVisibility),
+    /// The window's display now reports this colour: its profile changed, or
+    /// the window moved to another display (ADR-0256 §6). An offscreen slot
+    /// ignores it.
+    DisplayColor(DisplayColor),
+    /// How many frames the window's swapchain holds ahead of the display. An
+    /// offscreen slot ignores it.
+    FrameLatency(FrameLatency),
+}
+
+/// Whether a slot's presentation reaches the screen: the window's visible,
+/// minimised and occluded state.
+///
+/// A frame for a slot that is not shown is not rendered and settles
+/// [`FrameStatus::NotShown`]; the slot redraws in full once it is shown
+/// again (ADR-0305 §5).
+/// # Examples
+///
+/// ```
+/// use flui_engine::executor::SlotVisibility;
+///
+/// assert!(SlotVisibility::Shown.is_shown());
+/// assert!(!SlotVisibility::Hidden.is_shown());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum SlotVisibility {
+    /// Shown and not covered.
+    #[default]
+    Shown,
+    /// Hidden by its application.
+    Hidden,
+    /// Minimised.
+    Minimized,
+    /// Shown and unminimised, and none of it reaches the screen.
+    Occluded,
+}
+
+impl SlotVisibility {
+    /// Whether frames of the slot are rendered.
+    #[must_use]
+    pub const fn is_shown(self) -> bool {
+        match self {
+            Self::Shown => true,
+            Self::Hidden | Self::Minimized | Self::Occluded => false,
+        }
+    }
+}
+
+/// What an accepted [`RasterCommand`] answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the owner stamps the next frame from a changed configuration and folds a replaced frame's record, and a `_` arm would drop the generation or the fold"
+)]
+pub enum SendOutcome {
+    /// Queued, or a change coalesced with one queued before it; nothing for
+    /// the owner to stamp.
+    Accepted,
+    /// A frame accepted in place of the slot's unrendered frame stamped with
+    /// this epoch, which never renders and gets no settlement: the owner folds
+    /// its record by that stamp (ADR-0305 §4).
+    Replaced(FrameEpoch),
+    /// The slot's configuration changed: its next frame is stamped with this
+    /// generation.
+    Configured(SurfaceGeneration),
+    /// Accepted with a size of zero or less, which mints no generation; the
+    /// slot keeps its configuration (an attach with one is refused by the
+    /// executor and reported in the slot's record).
+    Unconfigured,
+}
+
+/// A command the executor did not accept, handed back.
+///
+/// No send drops a command: every answer accepts it or returns it, boxed, so
+/// a refusal costs one allocation and an accepted send moves no more than it
+/// sent.
+#[non_exhaustive]
+pub enum RasterSendError {
+    /// The lifecycle queue holds [`LIFECYCLE_CAPACITY`] commands; send it
+    /// again after the executor's next turn.
+    Full(Box<RasterCommand>),
+    /// The command names a slot that is not attached under that id, one
+    /// detaching, or (a frame) one bound to another presentation.
+    StaleSlot(Box<RasterCommand>),
+    /// The executor has stopped.
+    Gone(Box<RasterCommand>),
+}
+
+impl RasterSendError {
+    /// The command, back.
+    #[must_use]
+    pub fn into_command(self) -> RasterCommand {
+        match self {
+            Self::Full(command) | Self::StaleSlot(command) | Self::Gone(command) => *command,
+        }
+    }
+
+    pub(crate) fn full(command: RasterCommand) -> Self {
+        Self::Full(Box::new(command))
+    }
+
+    pub(crate) fn stale_slot(command: RasterCommand) -> Self {
+        Self::StaleSlot(Box::new(command))
+    }
+
+    pub(crate) fn gone(command: RasterCommand) -> Self {
+        Self::Gone(Box::new(command))
+    }
+
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::Full(_) => "the lifecycle queue is full",
+            Self::StaleSlot(_) => "the command names a stale slot",
+            Self::Gone(_) => "the raster executor has stopped",
+        }
+    }
+}
+
+impl fmt::Debug for RasterSendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let command = match self {
+            Self::Full(command) | Self::StaleSlot(command) | Self::Gone(command) => command,
+        };
+        f.debug_struct("RasterSendError")
+            .field("reason", &self.reason())
+            .field("slot", &command.slot())
+            .finish_non_exhaustive()
+    }
+}
+
+impl fmt::Display for RasterSendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.reason())
+    }
+}
+
+impl std::error::Error for RasterSendError {}
+
+static_assertions::assert_impl_all!(RasterSendError: std::error::Error, Send, Sync, std::any::Any);
+
+/// What became of a frame, as the executor settles it.
+///
+/// The UI runtime's submit verdict without its `Queued` answer, which only a
+/// send gives: the host maps one to the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "the host maps each verdict to the one its submit gives, and a `_` arm would misreport a frame"
+)]
+pub enum FrameStatus {
+    /// The frame rendered and reached its target.
+    Presented,
+    /// The frame rendered and had nothing to present.
+    NoPresent,
+    /// The frame owed content and was not shown: its slot is hidden, or its
+    /// surface was unavailable.
+    NotShown,
+    /// Rendering failed for now (a transient error, or a contained panic);
+    /// a paced retry can succeed.
+    Retry,
+    /// The frame was stamped against a surface generation the slot no longer
+    /// has, or the surface went away while it rendered.
+    SurfaceStale,
+    /// The device was lost.
+    DeviceLost,
+    /// The frame failed in a way no retry of it fixes, or the executor
+    /// stopped before rendering it.
+    Failed,
+}
+
+/// The settlement of one frame, written into its slot's record.
+///
+/// A frame superseded in the inbox gets none of its own: the settlement of
+/// the frame that superseded it settles it too.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FrameOutcome {
+    /// The presentation the frame was stamped for.
+    pub address: PresentationAddress,
+    /// The frame's epoch.
+    pub epoch: FrameEpoch,
+    /// What became of it.
+    pub status: FrameStatus,
+    /// Whether a call on the slot panicked since its previous settlement and
+    /// the owner has not taken the panic yet (a resize, a texture upload or
+    /// the render of this frame's turn, or a configuration or surface
+    /// command before it): the frame the panic came with, which an owner
+    /// that drains later than the turn cannot tell otherwise. The payload is
+    /// the slot's held failure
+    /// ([`RasterSender::take_failure`](super::RasterSender::take_failure)),
+    /// unless an earlier panic the owner has not taken yet holds its place.
+    pub panicked: bool,
+    /// Raster and GPU work counters when the frame rendered on a GPU backend.
+    pub counters: Option<crate::frame::protocol::RasterCounters>,
+}
+
+pub(crate) use flui_foundation::GpuFrameTime;
+
+/// Whether the executor still takes commands (ADR-0305 §9).
+///
+/// An inline executor stops only by shutting down; a raster thread also
+/// dies, when it does not answer within [`DETACH_DEADLINE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ExecutorHealth {
+    /// It takes commands.
+    Running,
+    /// It was shut down or dropped; every frame still pending settled
+    /// [`FrameStatus::Failed`], and every send answers
+    /// [`RasterSendError::Gone`].
+    ShutDown,
+    /// Its raster thread did not answer within [`DETACH_DEADLINE`], or ended
+    /// without an executor: every send answers [`RasterSendError::Gone`], and
+    /// the owner's sender settles every frame still pending in an inbox
+    /// [`FrameStatus::Failed`] at its next drain, since the thread no longer
+    /// can; a frame queued behind a render the wedged thread holds settles
+    /// after that render, and only if it returns, so a slot settles in order.
+    /// Once the call it died during returns, it makes no backend call but its
+    /// stop's, which takes each slot down.
+    /// Terminal for the application's rendering: the wedged thread
+    /// still holds the context (ADR-0305 §9).
+    Died,
+}
+
+/// How long an owner waits for a raster thread to answer an attach, a detach
+/// or a stop before it marks the executor [`ExecutorHealth::Died`]: above
+/// wgpu's one-second acquire timeout, so one slow acquire is not a wedge
+/// (ADR-0305 §9).
+pub const DETACH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// What went wrong on a raster thread, for its owner to report as it reports
+/// a device's failure ([`RasterSender::take_executor_failure`]).
+///
+/// [`RasterSender::take_executor_failure`]: super::RasterSender::take_executor_failure
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ExecutorFailure {
+    /// The thread did not answer within the deadline: the executor died.
+    #[error("the raster thread did not answer within {waited:?}; rendering stopped")]
+    Wedged {
+        /// How long the owner waited.
+        waited: std::time::Duration,
+    },
+    /// Code the executor does not own panicked outside a slot's own command
+    /// (the host's wake, the clock, a trim, a destructor, or a log subscriber
+    /// on the executor's death). The executor contained it and kept serving; the
+    /// payload is discarded once its text is read, since it cannot be
+    /// resumed on the owner's thread.
+    #[error("a raster turn panicked: {message}")]
+    TurnPanicked {
+        /// The panic's text, or a placeholder for a payload that has none.
+        message: String,
+    },
+}
+
+static_assertions::assert_impl_all!(ExecutorFailure: std::error::Error, Send, Sync, std::any::Any);
+
+/// What a backend did with the frame it was handed.
+///
+/// A three-state answer rather than a `bool`, because the two ways a frame
+/// fails to reach `present()` are not the same event and have opposite
+/// consequences for the caller's pacing:
+///
+/// - [`NoDamage`](Self::NoDamage): nothing was owed, so the loop may park.
+/// - [`NotShown`](Self::NotShown): content was owed and could not be put on
+///   screen, so the caller retries rather than counting the frame done.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::executor::PresentOutcome;
+///
+/// assert!(PresentOutcome::Presented.is_presented());
+/// assert!(!PresentOutcome::NoDamage.is_withheld());
+/// assert!(PresentOutcome::NotShown.is_withheld());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "every site that classifies a frame names each disposition, and a new one must not compile until each does"
+)]
+pub enum PresentOutcome {
+    /// The frame reached `present()`.
+    Presented,
+    /// Nothing was owed: the backend had no damage to paint.
+    NoDamage,
+    /// Content was owed and could not be shown (occluded, released, or unwound).
+    NotShown,
+}
+
+impl PresentOutcome {
+    /// Whether the frame reached the screen.
+    #[must_use]
+    pub const fn is_presented(self) -> bool {
+        matches!(self, Self::Presented)
+    }
+
+    /// Whether the frame owed content it never managed to show, and so
+    /// needs a retry rather than being counted as finished.
+    #[must_use]
+    pub const fn is_withheld(self) -> bool {
+        matches!(self, Self::NotShown)
+    }
+}
+
+/// Whether a lent render keeps or clears fonts registered by earlier lent scenes.
+///
+/// # Examples
+///
+/// ```
+/// use flui_engine::executor::FontReset;
+///
+/// assert_eq!(FontReset::default(), FontReset::Keep);
+/// assert!(!FontReset::Keep.should_reset());
+/// assert!(FontReset::Reset.should_reset());
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "font state on a lent render is either kept or reset"
+)]
+pub enum FontReset {
+    /// Retain fonts registered by earlier lent scenes.
+    #[default]
+    Keep,
+    /// Clear fonts registered by earlier lent scenes before rendering.
+    Reset,
+}
+
+impl FontReset {
+    /// Whether fonts from earlier lent scenes should be cleared.
+    #[must_use]
+    pub const fn should_reset(self) -> bool {
+        matches!(self, Self::Reset)
+    }
+}

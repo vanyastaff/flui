@@ -63,8 +63,8 @@ wgpu = { workspace = true, default-features = false }
 # `#[source] Box<dyn Error + Send + Sync + 'static>` ctor instead of stringifying.
 raw-window-handle = { version = "0.6", features = ["std"] }
 # Glyph atlas packer (`crate::resources::glyph_atlas`): the bucketed shelf allocator
-# glyphon used, now driven directly — the engine rasterises through
-# `flui_painting::glyphs::SwashRasterizer` and owns the atlas (ADR-0067).
+# glyphon used, now driven directly. The engine rasterises through
+# `flui_painting::glyphs::FontRasterizer` and owns the atlas (ADR-0067).
 etagere = "0.3"
 # Glyph-key hashing in the atlas: a `GlyphKey` is five small integers, where
 # SipHash costs more than the lookup it guards (measured: ~20% of a
@@ -169,7 +169,7 @@ trybuild = { workspace = true }
 flui-testing = { path = "../flui-testing" }
 
 # Executes the device-rebuild backoff test in the wasm VM, where its clock is
-# `performance.now()` (`raster_executor::device_health`). Pinned
+# `performance.now()` (`executor::device_health`). Pinned
 # exactly like flui-foundation / flui-app: 0.3.77 pairs with the locked
 # wasm-bindgen 0.2.127; an unpinned `"0.3"` would bump the workspace lock.
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
@@ -182,6 +182,11 @@ path = "tests/compile_fail.rs"
 [[test]]
 name = "painter_warm_path_allocation"
 path = "tests/painter_warm_path_allocation.rs"
+
+[[test]]
+name = "warm_frame_allocations"
+path = "tests/warm_frame_allocations.rs"
+required-features = ["testing"]
 
 [[test]]
 name = "engine_it"

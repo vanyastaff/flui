@@ -3,6 +3,198 @@
 //! This module provides types for blur effects and color filters,
 //! similar to CSS filter and backdrop-filter properties.
 
+use std::{num::NonZeroU64, sync::Arc};
+
+use flui_foundation::AtomicIdMint;
+
+static COLOR_LUT_MINT: AtomicIdMint<NonZeroU64> = AtomicIdMint::new();
+
+/// Error returned when constructing an invalid [`ColorLut`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidColorLut {
+    /// 3D LUT cube dimension must lie within `2..=64`.
+    #[error("3D color LUT dimension ({dimension}) must be in 2..=64")]
+    DimensionOutOfRange {
+        /// Supplied cube edge length.
+        dimension: u8,
+    },
+    /// Supplied RGBA8 byte length does not match `dimension^3 * 4`.
+    #[error("3D color LUT byte length ({provided}) does not match expected {expected} bytes")]
+    ByteLengthMismatch {
+        /// Expected `dimension^3 * 4` byte count.
+        expected: usize,
+        /// Supplied byte count.
+        provided: usize,
+    },
+    /// LUT identity space exhausted.
+    #[error("color LUT identity space exhausted")]
+    IdExhausted,
+}
+
+/// Backing storage of a [`ColorLut`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(
+    clippy::exhaustive_enums,
+    reason = "closed 1D/3D LUT representation matched exhaustively by flui-engine"
+)]
+pub enum ColorLutKind {
+    /// 1D per-channel RGBA8 transfer curve (`256` entries x 4 bytes = `1024` bytes).
+    Lut1d(Arc<[u8; 1024]>),
+    /// 3D trilinear RGBA8 color cube (`dimension^3 * 4` bytes, R fastest, then G, then B).
+    Lut3d {
+        /// Cube edge size (`2..=64`, typically `16`, `32`, or `64`).
+        dimension: u8,
+        /// Tightly packed RGBA8 texels (`dimension^3 * 4` bytes).
+        texels: Arc<[u8]>,
+    },
+}
+
+/// Immutable 1D or 3D RGBA8 color lookup table for [`ImageFilter::ColorLut`].
+#[derive(Clone)]
+pub struct ColorLut {
+    id: NonZeroU64,
+    kind: ColorLutKind,
+    modifies_transparent: bool,
+}
+
+impl std::fmt::Debug for ColorLut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.kind {
+            ColorLutKind::Lut1d(_) => f
+                .debug_struct("ColorLut")
+                .field("dimension", &0_u8)
+                .field("modifies_transparent", &self.modifies_transparent)
+                .finish_non_exhaustive(),
+            ColorLutKind::Lut3d { dimension, texels } => f
+                .debug_struct("ColorLut")
+                .field("dimension", dimension)
+                .field("bytes", &texels.len())
+                .field("modifies_transparent", &self.modifies_transparent)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+impl PartialEq for ColorLut {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id || self.kind == other.kind
+    }
+}
+
+impl Eq for ColorLut {}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for ColorLut {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("ColorLut", 2)?;
+        match &self.kind {
+            ColorLutKind::Lut1d(bytes) => {
+                state.serialize_field("dimension", &0_u8)?;
+                state.serialize_field("texels", bytes.as_slice())?;
+            }
+            ColorLutKind::Lut3d { dimension, texels } => {
+                state.serialize_field("dimension", dimension)?;
+                state.serialize_field("texels", texels.as_ref())?;
+            }
+        }
+        state.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for ColorLut {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        struct Repr {
+            dimension: u8,
+            texels: Vec<u8>,
+        }
+        let repr = Repr::deserialize(deserializer)?;
+        if repr.dimension == 0 {
+            let array: [u8; 1024] = repr.texels.try_into().map_err(|v: Vec<u8>| {
+                serde::de::Error::custom(format!("1D LUT requires 1024 bytes, got {}", v.len()))
+            })?;
+            Self::try_from_1d_rgba8(array).map_err(serde::de::Error::custom)
+        } else {
+            Self::try_from_3d_rgba8(repr.dimension, repr.texels).map_err(serde::de::Error::custom)
+        }
+    }
+}
+
+impl ColorLut {
+    /// Construct a 1D 256-entry per-channel RGBA8 lookup table.
+    ///
+    /// # Errors
+    /// Returns [`InvalidColorLut::IdExhausted`] only if the 64-bit mint is exhausted.
+    pub fn try_from_1d_rgba8(rgba: [u8; 1024]) -> Result<Self, InvalidColorLut> {
+        let id = COLOR_LUT_MINT
+            .next()
+            .map_err(|_| InvalidColorLut::IdExhausted)?;
+        let modifies_transparent = rgba[3] > 0;
+        Ok(Self {
+            id,
+            kind: ColorLutKind::Lut1d(Arc::new(rgba)),
+            modifies_transparent,
+        })
+    }
+
+    /// Construct a 3D `dimension x dimension x dimension` RGBA8 lookup cube (`2..=64`).
+    ///
+    /// Texel `(r, g, b)` sits at byte offset `((b * dim + g) * dim + r) * 4`.
+    /// Alpha of input pixels is preserved; the cube's RGB maps unpremultiplied `(R, G, B)`.
+    ///
+    /// # Errors
+    /// Returns [`InvalidColorLut`] when `dimension` is outside `2..=64` or `rgba.len()`
+    /// differs from `dimension^3 * 4`.
+    pub fn try_from_3d_rgba8(dimension: u8, rgba: Vec<u8>) -> Result<Self, InvalidColorLut> {
+        if !(2..=64).contains(&dimension) {
+            return Err(InvalidColorLut::DimensionOutOfRange { dimension });
+        }
+        let dim = dimension as usize;
+        let expected = dim * dim * dim * 4;
+        if rgba.len() != expected {
+            return Err(InvalidColorLut::ByteLengthMismatch {
+                expected,
+                provided: rgba.len(),
+            });
+        }
+        let id = COLOR_LUT_MINT
+            .next()
+            .map_err(|_| InvalidColorLut::IdExhausted)?;
+        Ok(Self {
+            id,
+            kind: ColorLutKind::Lut3d {
+                dimension,
+                texels: Arc::from(rgba),
+            },
+            modifies_transparent: false,
+        })
+    }
+
+    /// Unique process-wide identity for GPU texture caching.
+    #[inline]
+    #[must_use]
+    pub fn id(&self) -> NonZeroU64 {
+        self.id
+    }
+
+    /// Borrow the LUT payload.
+    #[inline]
+    #[must_use]
+    pub fn kind(&self) -> &ColorLutKind {
+        &self.kind
+    }
+
+    /// Whether transparent black (`rgba = 0`) maps to non-zero alpha.
+    #[inline]
+    #[must_use]
+    pub fn modifies_transparent_black(&self) -> bool {
+        self.modifies_transparent
+    }
+}
+
 /// Color adjustment types for image and content manipulation.
 ///
 /// Similar to CSS filter functions and SVG color matrix filters.
@@ -385,6 +577,11 @@ impl ColorAdjustment {
     }
 }
 
+#[cfg(feature = "serde")]
+const fn default_blur_tile_mode() -> super::TileMode {
+    super::TileMode::Decal
+}
+
 /// Image filter for backdrop and content effects.
 ///
 /// Combines blur and color filters into a single enum for use with
@@ -393,12 +590,13 @@ impl ColorAdjustment {
 /// # Examples
 ///
 /// ```rust,ignore
-/// use flui_painting::paint::{ImageFilter, ColorAdjustment};
+/// use flui_painting::paint::{ColorAdjustment, ImageFilter, TileMode};
 ///
 /// // Blur filter
 /// let blur = ImageFilter::Blur {
 ///     sigma_x: 5.0,
 ///     sigma_y: 5.0,
+///     tile_mode: TileMode::Decal,
 /// };
 ///
 /// // Color adjustment
@@ -406,7 +604,11 @@ impl ColorAdjustment {
 ///
 /// // Combined filters
 /// let filters = vec![
-///     ImageFilter::Blur { sigma_x: 3.0, sigma_y: 3.0 },
+///     ImageFilter::Blur {
+///         sigma_x: 3.0,
+///         sigma_y: 3.0,
+///         tile_mode: TileMode::Decal,
+///     },
 ///     ImageFilter::ColorAdjust(ColorAdjustment::Brightness(0.1)),
 /// ];
 /// ```
@@ -417,7 +619,7 @@ impl ColorAdjustment {
     reason = "every backend lowers each filter, and a `_` arm would draw a new one unfiltered"
 )]
 pub enum ImageFilter {
-    /// Gaussian blur with horizontal and vertical sigma.
+    /// Gaussian blur with horizontal and vertical sigma and boundary tile mode.
     ///
     /// Similar to CSS `blur()` function.
     Blur {
@@ -425,6 +627,9 @@ pub enum ImageFilter {
         sigma_x: f64,
         /// Vertical blur radius (sigma)
         sigma_y: f64,
+        /// How samples past the source bounds are addressed.
+        #[cfg_attr(feature = "serde", serde(default = "default_blur_tile_mode"))]
+        tile_mode: super::TileMode,
     },
 
     /// Dilate (expand bright areas) with specified radius.
@@ -452,6 +657,9 @@ pub enum ImageFilter {
     ///
     /// Applies brightness, contrast, saturation, or other color adjustments.
     ColorAdjust(ColorAdjustment),
+
+    /// 1D per-channel curve or 3D trilinear cube color lookup table.
+    ColorLut(ColorLut),
 
     /// Combined filters (applied in order).
     ///
@@ -542,21 +750,37 @@ impl ImageFilter {
         })
     }
 
-    /// Create a blur filter with the same sigma for both axes.
+    /// Create a blur filter with the same sigma for both axes and decal edges.
     #[inline]
     #[must_use]
     pub fn blur(sigma: f64) -> Self {
         Self::Blur {
             sigma_x: sigma,
             sigma_y: sigma,
+            tile_mode: super::TileMode::Decal,
         }
     }
 
-    /// Create a blur filter with different horizontal and vertical sigma.
+    /// Create a blur filter with different horizontal and vertical sigma and decal edges.
     #[inline]
     #[must_use]
     pub fn blur_directional(sigma_x: f64, sigma_y: f64) -> Self {
-        Self::Blur { sigma_x, sigma_y }
+        Self::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode: super::TileMode::Decal,
+        }
+    }
+
+    /// Create a blur filter with per-axis sigma and an explicit boundary [`super::TileMode`].
+    #[inline]
+    #[must_use]
+    pub fn blur_with_tile_mode(sigma_x: f64, sigma_y: f64, tile_mode: super::TileMode) -> Self {
+        Self::Blur {
+            sigma_x,
+            sigma_y,
+            tile_mode,
+        }
     }
 
     /// Create a dilate filter with specified radius.
@@ -587,6 +811,7 @@ impl ImageFilter {
             Self::ColorAdjust(adjustment) => {
                 adjustment.to_color_matrix().modifies_transparent_black()
             }
+            Self::ColorLut(lut) => lut.modifies_transparent_black(),
             Self::Compose(filters) => filters.iter().any(Self::modifies_transparent_black),
             Self::Blur { .. }
             | Self::Dilate { .. }
@@ -609,6 +834,101 @@ impl ImageFilter {
     #[must_use]
     pub fn color_adjust(adjustment: ColorAdjustment) -> Self {
         Self::ColorAdjust(adjustment)
+    }
+
+    /// Create a 1D or 3D color lookup table filter.
+    #[inline]
+    #[must_use]
+    pub fn color_lut(lut: ColorLut) -> Self {
+        Self::ColorLut(lut)
+    }
+
+    /// Desired Dual Kawase pyramid depth (`3..=5`) for `(sigma_x, sigma_y, tile_mode)`,
+    /// or `None` when the renderer executes two-pass separable Gaussian convolution.
+    ///
+    /// Shared by `flui-layer`'s damage closure and `flui-engine`'s blur planner so
+    /// kernel support and damage growth cannot drift.
+    #[must_use]
+    pub fn desired_kawase_levels(
+        sigma_x: f32,
+        sigma_y: f32,
+        tile_mode: super::TileMode,
+    ) -> Option<u32> {
+        const DUAL_KAWASE_MIN_SIGMA: f32 = 12.0;
+        if !sigma_x.is_finite()
+            || !sigma_y.is_finite()
+            || sigma_x <= DUAL_KAWASE_MIN_SIGMA
+            || sigma_y <= DUAL_KAWASE_MIN_SIGMA
+            || sigma_x.max(sigma_y) > 1.5 * sigma_x.min(sigma_y)
+            || !matches!(tile_mode, super::TileMode::Decal | super::TileMode::Clamp)
+        {
+            return None;
+        }
+        let max_sigma = sigma_x.max(sigma_y);
+        let levels = if max_sigma <= 17.0 {
+            3
+        } else if max_sigma <= 35.0 {
+            4
+        } else {
+            5
+        };
+        let variance_scale = ((1_u32 << (2 * levels)) - 1) as f32 / 3.0;
+        let solve_offset =
+            |s: f32| -> f32 { (((s * s / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0)).sqrt() };
+        if solve_offset(sigma_x) > 2.6 || solve_offset(sigma_y) > 2.6 {
+            return None;
+        }
+        Some(levels)
+    }
+
+    /// Conservative per-axis GPU blur halo reach `(reach_x, reach_y)` in device pixels
+    /// for `(sigma_x, sigma_y, tile_mode)`, covering both the separable Gaussian
+    /// (`ceil(sqrt(3) * sigma)`) and every valid Dual Kawase pyramid depth (`1..=L`)
+    /// plus its mip-grid alignment.
+    #[must_use]
+    pub fn blur_renderer_reach(
+        sigma_x: f64,
+        sigma_y: f64,
+        tile_mode: super::TileMode,
+    ) -> (f64, f64) {
+        const KERNEL_RADIUS_PER_SIGMA: f64 = 1.732_050_807_568_877_2;
+        let sx = sigma_x.abs();
+        let sy = sigma_y.abs();
+        if !sx.is_finite() || !sy.is_finite() {
+            return (f64::INFINITY, f64::INFINITY);
+        }
+        let mut rx = if sx > 0.0 {
+            (sx * KERNEL_RADIUS_PER_SIGMA).ceil()
+        } else {
+            0.0
+        };
+        let mut ry = if sy > 0.0 {
+            (sy * KERNEL_RADIUS_PER_SIGMA).ceil()
+        } else {
+            0.0
+        };
+
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "Kawase eligibility only triggers in finite f32 range"
+        )]
+        if let Some(desired) = Self::desired_kawase_levels(sx as f32, sy as f32, tile_mode) {
+            let align = f64::from(1_u32 << desired);
+            for levels in 1..=desired {
+                let variance_scale = f64::from((1_u32 << (2 * levels)) - 1) / 3.0;
+                let solve_offset = |s: f64| -> f64 {
+                    (((s * s / variance_scale) - 1.0).max(0.0) / (25.0 / 12.0)).sqrt()
+                };
+                let ox = solve_offset(sx);
+                let oy = solve_offset(sy);
+                if ox <= 2.6 && oy <= 2.6 {
+                    let span = f64::from((1_u32 << levels) - 1);
+                    rx = rx.max((span * (5.0 + 2.5 * ox.max(0.35)) + align).ceil());
+                    ry = ry.max((span * (5.0 + 2.5 * oy.max(0.35)) + align).ceil());
+                }
+            }
+        }
+        (rx, ry)
     }
 }
 
@@ -778,6 +1098,111 @@ impl ImageTransform {
     }
 }
 
+/// Parameters `(b, c)` of a two-parameter Mitchell-Netravali bicubic reconstruction
+/// filter (`0.0 <= b <= 1.0`, `0.0 <= c <= 1.0`).
+#[derive(Debug, Clone, Copy)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+pub struct CubicResampler {
+    b: f32,
+    c: f32,
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for CubicResampler {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename = "CubicResampler")]
+        struct CubicResamplerRepr {
+            b: f32,
+            c: f32,
+        }
+
+        let repr = <CubicResamplerRepr as serde::Deserialize>::deserialize(deserializer)?;
+        Self::try_new(repr.b, repr.c).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Why a [`CubicResampler`] could not be built.
+#[derive(Debug, Clone, Copy, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidCubicResampler {
+    /// First Mitchell-Netravali parameter `b` is non-finite or outside `0.0..=1.0`.
+    #[error("cubic resampler parameter `b` ({value}) must be finite and in 0.0..=1.0")]
+    OutOfRangeB {
+        /// Supplied `b` value.
+        value: f32,
+    },
+    /// Second Mitchell-Netravali parameter `c` is non-finite or outside `0.0..=1.0`.
+    #[error("cubic resampler parameter `c` ({value}) must be finite and in 0.0..=1.0")]
+    OutOfRangeC {
+        /// Supplied `c` value.
+        value: f32,
+    },
+}
+
+impl CubicResampler {
+    /// Mitchell-Netravali (`b = 1/3, c = 1/3`), balanced between blurring and ringing.
+    pub const MITCHELL: Self = Self {
+        b: 1.0 / 3.0,
+        c: 1.0 / 3.0,
+    };
+
+    /// Catmull-Rom (`b = 0, c = 0.5`), interpolating spline that preserves sharp edges.
+    pub const CATMULL_ROM: Self = Self { b: 0.0, c: 0.5 };
+
+    /// B-spline (`b = 1, c = 0`), non-negative smoothing spline with zero ringing.
+    pub const B_SPLINE: Self = Self { b: 1.0, c: 0.0 };
+
+    /// Constructs a bicubic filter when `b` and `c` are finite and in `0.0..=1.0`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`InvalidCubicResampler::OutOfRangeB`] when `b` is non-finite or outside
+    /// `0.0..=1.0`, and [`InvalidCubicResampler::OutOfRangeC`] when `c` is non-finite or
+    /// outside `0.0..=1.0`.
+    pub const fn try_new(b: f32, c: f32) -> Result<Self, InvalidCubicResampler> {
+        if !(b.is_finite() && b >= 0.0 && b <= 1.0) {
+            return Err(InvalidCubicResampler::OutOfRangeB { value: b });
+        }
+        if !(c.is_finite() && c >= 0.0 && c <= 1.0) {
+            return Err(InvalidCubicResampler::OutOfRangeC { value: c });
+        }
+        let norm_b = if b == 0.0 { 0.0 } else { b };
+        let norm_c = if c == 0.0 { 0.0 } else { c };
+        Ok(Self {
+            b: norm_b,
+            c: norm_c,
+        })
+    }
+
+    /// First Mitchell-Netravali parameter `B` in `0.0..=1.0`.
+    #[must_use]
+    pub const fn b(self) -> f32 {
+        self.b
+    }
+
+    /// Second Mitchell-Netravali parameter `C` in `0.0..=1.0`.
+    #[must_use]
+    pub const fn c(self) -> f32 {
+        self.c
+    }
+}
+
+impl PartialEq for CubicResampler {
+    fn eq(&self, other: &Self) -> bool {
+        self.b.to_bits() == other.b.to_bits() && self.c.to_bits() == other.c.to_bits()
+    }
+}
+
+impl Eq for CubicResampler {}
+
+impl std::hash::Hash for CubicResampler {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.b.to_bits().hash(state);
+        self.c.to_bits().hash(state);
+    }
+}
+
 /// How [`ImageFilter::Transform`] reads its source between pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -788,17 +1213,30 @@ pub enum ImageSampling {
     /// Bilinear interpolation between the four nearest pixels.
     #[default]
     Linear,
+    /// Separable 4x4 Mitchell-Netravali bicubic interpolation.
+    Cubic(CubicResampler),
 }
 
 impl ImageSampling {
+    /// Bicubic Mitchell-Netravali (`b = 1/3, c = 1/3`) sampling.
+    pub const MITCHELL: Self = Self::Cubic(CubicResampler::MITCHELL);
+
+    /// Bicubic Catmull-Rom (`b = 0, c = 0.5`) sampling.
+    pub const CATMULL_ROM: Self = Self::Cubic(CubicResampler::CATMULL_ROM);
+
+    /// Bicubic B-spline (`b = 1, c = 0`) sampling.
+    pub const B_SPLINE: Self = Self::Cubic(CubicResampler::B_SPLINE);
+
     /// How far past a sample point, in source pixels, the pixels one read
-    /// takes reach: half a pixel for a bilinear read, none for a nearest one.
+    /// takes reach: two pixels for a 4x4 bicubic read, half a pixel for a
+    /// bilinear read, none for a nearest one.
     /// A renderer's sampling and a damage footprint both read it here.
     #[must_use]
     pub const fn reach(self) -> f64 {
         match self {
             Self::Nearest => 0.0,
             Self::Linear => 0.5,
+            Self::Cubic(_) => 2.0,
         }
     }
 }

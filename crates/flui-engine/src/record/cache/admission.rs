@@ -23,7 +23,7 @@
 
 use std::hash::Hash;
 
-use crate::record::recency::{Place, RecencyList};
+use crate::record::recency::{EntryId, RecencyList};
 use crate::record::tallied_map::TalliedMap;
 
 /// The frames a chunk is drawn on under one key before its recording is
@@ -57,7 +57,7 @@ struct Candidate<K> {
 /// drawn first.
 #[derive(Debug)]
 pub(crate) struct Candidates<K> {
-    places: TalliedMap<K, Place>,
+    places: TalliedMap<K, EntryId>,
     recency: RecencyList<Candidate<K>>,
 }
 
@@ -150,8 +150,8 @@ impl<K: Hash + Eq + Copy> Candidates<K> {
 
     /// The room of the recency list and of the map, in nodes and entries.
     #[cfg(test)]
-    pub(crate) fn room(&self) -> [usize; 2] {
-        [self.recency.room(), self.places.room()]
+    pub(crate) fn capacity(&self) -> [usize; 2] {
+        [self.recency.capacity(), self.places.capacity()]
     }
 
     /// The entries every step touched since this was last asked.
@@ -238,7 +238,11 @@ mod tests {
             );
             frame += 1;
         }
-        assert_eq!(candidates.room(), [0, 0], "an empty table lets its room go");
+        assert_eq!(
+            candidates.capacity(),
+            [0, 0],
+            "an empty table lets its capacity go"
+        );
     }
 
     /// Keys that change every frame do not keep a stable key out: drawn

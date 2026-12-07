@@ -22,7 +22,7 @@ use std::fmt;
 
 use super::{
     Offset, Point, Rect, Size, Vec2,
-    traits::{FloatUnit, NumericUnit, Unit},
+    traits::{CoordinateSpace, FloatUnit, NumericUnit},
 };
 
 /// A circle defined by a center point and radius.
@@ -30,7 +30,7 @@ use super::{
 /// Generic over unit type `T` for type-safe coordinate system handling.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Circle<T: Unit = f64> {
+pub struct Circle<T: CoordinateSpace = f64> {
     /// Center point.
     pub center: Point<T>,
     /// Radius (must be non-negative).
@@ -41,7 +41,7 @@ pub struct Circle<T: Unit = f64> {
 // Generic Constructors
 // ============================================================================
 
-impl<T: Unit> Circle<T> {
+impl<T: CoordinateSpace> Circle<T> {
     /// Creates a new circle with the given center and radius.
     #[inline]
     #[must_use]
@@ -72,7 +72,7 @@ impl<T: Unit> Circle<T> {
     /// Maps the circle's unit type using the provided function.
     #[inline]
     #[must_use]
-    pub fn map<U: Unit>(&self, f: impl Fn(T) -> U + Copy) -> Circle<U>
+    pub fn map<U: CoordinateSpace>(&self, f: impl Fn(T) -> U + Copy) -> Circle<U>
     where
         T: fmt::Debug + Default + PartialEq,
     {
@@ -372,7 +372,7 @@ where
 // Conversions
 // ============================================================================
 
-impl<T: Unit> Circle<T>
+impl<T: CoordinateSpace> Circle<T>
 where
     T: Into<f64>,
 {
@@ -394,7 +394,7 @@ where
 
 impl<T> fmt::Display for Circle<T>
 where
-    T: Unit + fmt::Display + Clone + fmt::Debug + Default + PartialEq,
+    T: CoordinateSpace + fmt::Display + Clone + fmt::Debug + Default + PartialEq,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Circle({}, r={})", self.center, self.radius)
@@ -405,7 +405,7 @@ where
 // Default
 // ============================================================================
 
-impl<T: Unit> Default for Circle<T> {
+impl<T: CoordinateSpace> Default for Circle<T> {
     fn default() -> Self {
         Self {
             center: Point::new(T::zero(), T::zero()),

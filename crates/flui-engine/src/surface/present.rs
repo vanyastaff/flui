@@ -3,11 +3,11 @@
 //! obligations it leaves between frames, and the classification of what a
 //! frame became.
 
-use crate::error::EngineError;
+use crate::error::Error;
 use std::sync::Arc;
 
-use crate::error::EngineResult;
-use crate::raster::PresentDisposition;
+use crate::error::Result;
+use crate::executor::PresentOutcome;
 use crate::surface::color::OutputEncoding;
 
 /// `DXGI_ERROR_FRAME_STATISTICS_DISJOINT`: the statistics broke off (a mode
@@ -108,19 +108,19 @@ pub(crate) fn dxgi_frame_statistics(
 /// establishes before it paints anything.
 ///
 /// Split out and named because the third cell of this table is the whole
-/// reason [`PresentDisposition`] exists, and at the acquire site it is
+/// reason [`PresentOutcome`] exists, and at the acquire site it is
 /// invisible: "the surface handed us no texture" and "we had nothing to
 /// draw" both look like `Ok(None)`/no-error, and a caller that merges them
 /// ends its frame loop on a frame the screen never saw. A naked
-/// `return Ok(PresentDisposition::NotShown)` would say the right thing to a
+/// `return Ok(PresentOutcome::NotShown)` would say the right thing to a
 /// reader and be untestable — the arm needs a windowed surface with an
 /// occluded drawable, which no test in this crate can construct — so the
 /// decision lives here where a test can cover every cell.
-pub(crate) fn classify_frame(had_damage: bool, acquired_surface: bool) -> PresentDisposition {
+pub(crate) fn classify_frame(had_damage: bool, acquired_surface: bool) -> PresentOutcome {
     match (had_damage, acquired_surface) {
-        (false, _) => PresentDisposition::NoDamage,
-        (true, true) => PresentDisposition::Presented,
-        (true, false) => PresentDisposition::NotShown,
+        (false, _) => PresentOutcome::NoDamage,
+        (true, true) => PresentOutcome::Presented,
+        (true, false) => PresentOutcome::NotShown,
     }
 }
 
@@ -214,13 +214,13 @@ impl SurfaceRecovery {
 pub(crate) trait SurfaceAcquireBackend {
     type Frame;
 
-    fn acquire(&mut self) -> Result<SurfaceAcquireOutcome<Self::Frame>, EngineError>;
+    fn acquire(&mut self) -> Result<SurfaceAcquireOutcome<Self::Frame>, Error>;
 
-    fn reconfigure(&mut self) -> Result<(), EngineError>;
+    fn reconfigure(&mut self) -> Result<(), Error>;
 
     /// Replace a surface still lost after a reconfigure: a window slot drops
     /// it, and its owner restores a new one (ADR-0305 §2, §8).
-    fn recreate(&mut self) -> Result<(), EngineError>;
+    fn recreate(&mut self) -> Result<(), Error>;
 
     fn recovery(&mut self) -> &mut SurfaceRecovery;
 }
@@ -229,14 +229,14 @@ pub(crate) trait SurfaceAcquireBackend {
 /// when the recreation fails so the next acquire retries it.
 ///
 /// A transient failure (the window has no handle right now) reports
-/// [`EngineError::SurfaceLost`], which the caller retries. A fatal one
-/// ([`EngineError::SurfaceCreation`], a handle kind the owner never
+/// [`Error::SurfaceLost`], which the caller retries. A fatal one
+/// ([`Error::SurfaceCreation`], a handle kind the owner never
 /// supports) is returned as it is, so the caller stops retrying instead of
 /// arming a retry loop. The obligation is kept either way: the surface may
 /// already be dropped, and without it the next frame the caller does ask for
 /// would read the surface as released on purpose and skip in silence rather
 /// than report the failure again.
-fn recreate_lost_surface<B>(backend: &mut B) -> Result<(), EngineError>
+fn recreate_lost_surface<B>(backend: &mut B) -> Result<(), Error>
 where
     B: SurfaceAcquireBackend,
 {
@@ -254,7 +254,7 @@ where
                     %error,
                     "lost surface could not be recreated; retrying on the next frame"
                 );
-                Err(EngineError::SurfaceLost)
+                Err(Error::SurfaceLost)
             } else {
                 tracing::error!(
                     target: "flui.gpu",
@@ -277,9 +277,7 @@ where
 /// than acquiring from the new surface: the frame was planned against the old
 /// one, and the new one may differ in format or `COPY_SRC` support, which
 /// decide where the frame renders.
-pub(crate) fn acquire_surface_texture_with<B>(
-    backend: &mut B,
-) -> Result<Option<B::Frame>, EngineError>
+pub(crate) fn acquire_surface_texture_with<B>(backend: &mut B) -> Result<Option<B::Frame>, Error>
 where
     B: SurfaceAcquireBackend,
 {
@@ -302,7 +300,7 @@ where
                 }
                 return Ok(Some(frame));
             }
-            SurfaceAcquireOutcome::Timeout => return Err(EngineError::Timeout),
+            SurfaceAcquireOutcome::Timeout => return Err(Error::Timeout),
             SurfaceAcquireOutcome::Occluded => {
                 tracing::trace!("Surface occluded; skipping frame");
                 return Ok(None);
@@ -336,10 +334,10 @@ where
                 recreate_lost_surface(backend)?;
                 return Ok(None);
             }
-            SurfaceAcquireOutcome::Outdated => return Err(EngineError::SurfaceLost),
+            SurfaceAcquireOutcome::Outdated => return Err(Error::SurfaceLost),
             SurfaceAcquireOutcome::Validation => {
                 tracing::error!("Surface texture validation error after reconfigure");
-                return Err(EngineError::SurfaceValidation);
+                return Err(Error::SurfaceValidation);
             }
         }
     }
@@ -353,7 +351,7 @@ where
 /// caller knows about (the frame reported itself presented), so the caller
 /// repaints the same scene at once rather than leave the configured surface
 /// waiting for unrelated damage.
-pub(crate) fn reconfigure_after_suboptimal_present<B>(backend: &mut B) -> Result<bool, EngineError>
+pub(crate) fn reconfigure_after_suboptimal_present<B>(backend: &mut B) -> Result<bool, Error>
 where
     B: SurfaceAcquireBackend,
 {
@@ -400,43 +398,14 @@ pub(crate) fn dx12_options() -> wgpu::Dx12BackendOptions {
 ///
 /// [`FrameProtocol::run`]: crate::frame::protocol::FrameProtocol::run
 pub(crate) struct SwapchainFrame<'a> {
-    pub(crate) painter: &'a mut crate::painter::WgpuPainter,
-    pub(crate) offscreen: &'a mut crate::offscreen::OffscreenRenderer,
+    pub(crate) painter: &'a mut crate::painter::FramePainter,
+    pub(crate) offscreen: &'a mut crate::blit::SurfaceBlitter,
     /// How the retained target reaches the swapchain.
     pub(crate) output: OutputEncoding,
     pub(crate) scene: &'a flui_layer::Scene,
 }
 
 impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
-    /// Encode before content so ordered backdrop copies see a cleared target.
-    fn clear(
-        &mut self,
-        render_view: &wgpu::TextureView,
-        encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<()> {
-        let clear_color_attachments = [Some(wgpu::RenderPassColorAttachment {
-            view: render_view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value()),
-                store: wgpu::StoreOp::Store,
-            },
-        })];
-        let clear_pass_desc = wgpu::RenderPassDescriptor {
-            label: Some("FLUI Clear Pass"),
-            color_attachments: &clear_color_attachments,
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        };
-        {
-            let _pass = encoder.begin_render_pass(&clear_pass_desc);
-        }
-        Ok(())
-    }
-
     /// Walks the scene's version, once per pass of a partial frame,
     /// and flushes all painter batches to the GPU, reporting what the walk
     /// and recording did.
@@ -446,10 +415,10 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         render_texture: &wgpu::Texture,
         _intermediate_active: bool,
         partial: Option<&flui_layer::Region>,
-        reads: crate::record::cache::CacheReads,
+        reads: crate::record::cache::CachePolicy,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<crate::frame::protocol::RasterCounters> {
-        let recorded =
+    ) -> Result<crate::frame::protocol::RasterCounters> {
+        let mut recorded =
             crate::frame::protocol::record_frame_content(self.painter, self.scene, partial, reads)?;
         let painter = &mut *self.painter;
 
@@ -462,9 +431,16 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         // and backdrop-filter.  The `view_only` fallback in `flush_opacity_layer`
         // is only reached from benches/tests that construct a bare TextureView
         // without a backing texture — see the reshaped fallback comments there.
-        let frame_target =
-            crate::frame::render_target::RenderTarget::sampleable(render_view, render_texture);
-        painter.render(frame_target, encoder)?;
+        let frame_target = crate::frame::RenderTarget::sampleable(render_view, render_texture);
+        let initial_load = if partial.is_none() {
+            wgpu::LoadOp::Clear(crate::frame::protocol::background_clear_value())
+        } else {
+            wgpu::LoadOp::Load
+        };
+        painter.render_with_load(frame_target, initial_load, encoder)?;
+        recorded.pipeline_builds = recorded
+            .pipeline_builds
+            .saturating_add(painter.take_pipeline_builds());
         Ok(recorded)
     }
 
@@ -474,7 +450,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         surface: &wgpu::Texture,
         view: &wgpu::TextureView,
         encoder: &mut crate::frame::encoder::FrameEncoder,
-    ) -> EngineResult<Arc<crate::device::domain::PreparedPermit>> {
+    ) -> Result<Arc<crate::device::domain::PreparedPermit>> {
         self.offscreen
             .encode_presentation(retained, surface, view, self.output, encoder)
     }
@@ -483,7 +459,7 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
         &mut self,
         encoder: crate::frame::encoder::FrameEncoder,
         permits: Vec<Arc<crate::device::domain::PreparedPermit>>,
-    ) -> EngineResult<()> {
+    ) -> Result<()> {
         self.painter
             .submit_frame_encoder(encoder, permits)
             .map(|_| ())
@@ -491,6 +467,10 @@ impl crate::frame::protocol::FrameSteps for SwapchainFrame<'_> {
 
     fn recording_cache_counts(&mut self) -> (u64, u64) {
         self.painter.take_recording_cache_counts()
+    }
+
+    fn atlas_occupancies_permille(&self) -> (u16, u16) {
+        self.painter.atlas_occupancies_permille()
     }
 
     fn unwound(&mut self) {
@@ -508,7 +488,7 @@ mod surface_acquisition_tests {
         SurfaceAcquireBackend, SurfaceAcquireOutcome, SurfaceRecovery,
         acquire_surface_texture_with, reconfigure_after_suboptimal_present,
     };
-    use crate::error::EngineError;
+    use crate::error::Error;
 
     use SurfaceAcquireOutcome::{Lost, Outdated, Suboptimal, Success, Validation};
 
@@ -516,7 +496,7 @@ mod surface_acquisition_tests {
     /// and logs each call the acquire path makes on it.
     struct FakeSurface {
         outcomes: std::vec::IntoIter<SurfaceAcquireOutcome<u8>>,
-        recreations: std::vec::IntoIter<Result<(), EngineError>>,
+        recreations: std::vec::IntoIter<Result<(), Error>>,
         calls: Vec<&'static str>,
         recovery: SurfaceRecovery,
     }
@@ -524,7 +504,7 @@ mod surface_acquisition_tests {
     impl SurfaceAcquireBackend for FakeSurface {
         type Frame = u8;
 
-        fn acquire(&mut self) -> Result<SurfaceAcquireOutcome<Self::Frame>, EngineError> {
+        fn acquire(&mut self) -> Result<SurfaceAcquireOutcome<Self::Frame>, Error> {
             self.calls.push("acquire");
             Ok(self
                 .outcomes
@@ -532,12 +512,12 @@ mod surface_acquisition_tests {
                 .expect("BUG: the case scripts every acquisition it makes"))
         }
 
-        fn reconfigure(&mut self) -> Result<(), EngineError> {
+        fn reconfigure(&mut self) -> Result<(), Error> {
             self.calls.push("reconfigure");
             Ok(())
         }
 
-        fn recreate(&mut self) -> Result<(), EngineError> {
+        fn recreate(&mut self) -> Result<(), Error> {
             self.calls.push("recreate");
             self.recreations.next().unwrap_or(Ok(()))
         }
@@ -559,7 +539,7 @@ mod surface_acquisition_tests {
     struct Case {
         name: &'static str,
         outcomes: Vec<SurfaceAcquireOutcome<u8>>,
-        recreations: Vec<Result<(), EngineError>>,
+        recreations: Vec<Result<(), Error>>,
         /// Per frame: what the acquisition returns and the calls it made.
         frames: Vec<(Acquired, &'static [&'static str])>,
     }
@@ -626,7 +606,7 @@ mod surface_acquisition_tests {
             Case {
                 name: "a failed recreation is retried before the next acquire",
                 outcomes: vec![Lost, Lost, Success(2)],
-                recreations: vec![Err(EngineError::SurfaceTargetUnavailable {
+                recreations: vec![Err(Error::SurfaceTargetUnavailable {
                     source: raw_window_handle::HandleError::Unavailable,
                 })],
                 frames: vec![
@@ -642,10 +622,10 @@ mod surface_acquisition_tests {
                 name: "a fatal recreation failure is reported as it is",
                 outcomes: vec![Lost, Lost],
                 recreations: vec![
-                    Err(EngineError::SurfaceTargetUnavailable {
+                    Err(Error::SurfaceTargetUnavailable {
                         source: raw_window_handle::HandleError::NotSupported,
                     }),
-                    Err(EngineError::SurfaceTargetUnavailable {
+                    Err(Error::SurfaceTargetUnavailable {
                         source: raw_window_handle::HandleError::NotSupported,
                     }),
                 ],
@@ -703,9 +683,9 @@ mod surface_acquisition_tests {
                         Acquired::Frame(frame)
                     }
                     Ok(None) => Acquired::Skipped,
-                    Err(EngineError::SurfaceLost) => Acquired::SurfaceLost,
-                    Err(EngineError::SurfaceValidation) => Acquired::SurfaceValidation,
-                    Err(EngineError::SurfaceTargetUnavailable {
+                    Err(Error::SurfaceLost) => Acquired::SurfaceLost,
+                    Err(Error::SurfaceValidation) => Acquired::SurfaceValidation,
+                    Err(Error::SurfaceTargetUnavailable {
                         source: raw_window_handle::HandleError::NotSupported,
                     }) => Acquired::Fatal,
                     Err(other) => panic!("{}: frame {frame} failed with {other:?}", case.name),

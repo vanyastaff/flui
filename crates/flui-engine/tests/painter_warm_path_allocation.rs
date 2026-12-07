@@ -22,7 +22,10 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 fn warm_path_recording_has_no_per_draw_vertex_allocation() {
     use std::sync::Arc;
 
-    use flui_engine::{WgpuPainter, wgpu};
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter},
+        wgpu,
+    };
     use flui_foundation::geometry::Point;
     use flui_painting::{paint::Paint, paint::Path, styling::Color};
 
@@ -66,7 +69,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
     let mut painter =
-        WgpuPainter::with_shared_device(Arc::clone(&device), queue, format, (128, 128));
+        FramePainter::with_shared_device(Arc::clone(&device), queue, format, (128, 128));
     let mut path = Path::new();
     for i in 0..128 {
         let angle = f64::from(i) * std::f64::consts::TAU / 128.0;
@@ -97,7 +100,7 @@ fn warm_path_recording_has_no_per_draw_vertex_allocation() {
         calls <= 8,
         "warm draws allocated {calls} times for {DRAWS} paths"
     );
-    let mut encoder = flui_engine::FrameEncoder::new(&device, None);
+    let mut encoder = FrameEncoder::new(&device, None);
     painter
         .render_to_view(&view, &mut encoder)
         .expect("all measured path draws must encode, without a latched budget refusal");

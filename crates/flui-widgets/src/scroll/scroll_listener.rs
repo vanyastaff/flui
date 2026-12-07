@@ -1,38 +1,5 @@
 //! [`ScrollListener`]: hears the scroll views below it start, move, end and
 //! change extents.
-//!
-//! The counterpart of Flutter's `NotificationListener<ScrollNotification>`
-//! and its `ScrollMetricsNotification`. Nothing bubbles: the listener
-//! installs a scroll observer scope, each scroll view at depth zero under it
-//! attaches its position, and the listener subscribes to that position. A
-//! scroll step then costs one listener call and a [`ScrollNotification`]
-//! passed by value, and allocates nothing
-//! (`a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap`).
-//!
-//! # Depth
-//!
-//! A listener hears the scroll views no other scroll view separates it from.
-//! A list nested inside one of them is heard by a listener placed inside
-//! that outer list, not by this one, so no callback filters by a depth.
-//!
-//! # Stacked listeners
-//!
-//! Listeners over one scroll view all hear it, as does a
-//! [`Scrollbar`](super::Scrollbar) among them.
-//! [`absorb`](ScrollListener::absorb) keeps the scroll views a listener
-//! hears from every listener and bar above it.
-//!
-//! # When the callback runs
-//!
-//! In the dispatch that changed the position: the input event of a drag or a
-//! wheel step, the tick of a fling or an animation, the call of a jump, the
-//! end of the frame whose layout changed the extents. The callback receives
-//! an [`EventContext`] and may write signals. A scroll view joins and leaves
-//! its listeners as its view is applied, before its own build begins, and
-//! when it is disposed, so the start or end a listener hears there is
-//! delivered with no element building and its writes are accepted. A
-//! callback that moves the position it hears of is heard at once, inside
-//! the call, before whatever the change under way still has to deliver.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -90,6 +57,14 @@ pub struct ScrollNotification {
 
 /// Hears the scroll views at depth zero below it.
 ///
+/// The counterpart of Flutter's `NotificationListener<ScrollNotification>`
+/// and its `ScrollMetricsNotification`. Nothing bubbles: the listener
+/// installs a scroll observer scope, each scroll view at depth zero under it
+/// attaches its position, and the listener subscribes to that position. A
+/// scroll step then costs one listener call and a [`ScrollNotification`]
+/// passed by value, and allocates nothing
+/// (`a_scroll_listener_adds_nothing_to_what_a_scroll_asks_of_the_heap`).
+///
 /// ```rust,ignore
 /// ScrollListener::new(ListView::builder(rows, |_, index| row(index)))
 ///     .on_scroll(move |ctx, notification| {
@@ -101,8 +76,30 @@ pub struct ScrollNotification {
 ///     })
 /// ```
 ///
-/// See the [module docs](self) for which scroll views it hears and when the
-/// callback runs.
+/// # Depth
+///
+/// A listener hears the scroll views no other scroll view separates it from.
+/// A list nested inside one of them is heard by a listener placed inside
+/// that outer list, not by this one, so no callback filters by a depth.
+///
+/// # Stacked listeners
+///
+/// Listeners over one scroll view all hear it, as does a
+/// [`Scrollbar`](super::Scrollbar) among them.
+/// [`absorb`](Self::absorb) keeps the scroll views a listener
+/// hears from every listener and bar above it.
+///
+/// # When the callback runs
+///
+/// In the dispatch that changed the position: the input event of a drag or a
+/// wheel step, the tick of a fling or an animation, the call of a jump, the
+/// end of the frame whose layout changed the extents. The callback receives
+/// an [`EventContext`] and may write signals. A scroll view joins and leaves
+/// its listeners as its view is applied, before its own build begins, and
+/// when it is disposed, so the start or end a listener hears there is
+/// delivered with no element building and its writes are accepted. A
+/// callback that moves the position it hears of is heard at once, inside
+/// the call, before whatever the change under way still has to deliver.
 #[derive(Clone, StatefulView)]
 pub struct ScrollListener {
     child: BoxedView,

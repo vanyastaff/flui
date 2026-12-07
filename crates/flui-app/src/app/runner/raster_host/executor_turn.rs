@@ -5,8 +5,11 @@ use super::shared_host::resume_unless_unwinding;
 use super::{HostSlot, Placed, RasterHost, SlotTurn, device_retry};
 
 use flui_engine::{
-    DeviceHealth, PainterResets, RasterBackend, RasterCommand, RasterExecutor, RasterSendError,
-    SendReceipt, SlotFailure,
+    RasterExecutor,
+    device::DeviceHealth,
+    executor::{
+        PainterEpoch, RasterBackend, RasterCommand, RasterSendError, SendOutcome, SlotFailure,
+    },
 };
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
@@ -34,7 +37,7 @@ impl RasterHost {
         address: PresentationAddress,
         command: RasterCommand,
         caught: &mut FirstPanic,
-    ) -> Result<SendReceipt, RasterSendError> {
+    ) -> Result<SendOutcome, RasterSendError> {
         match placed.sender.send(command) {
             Err(RasterSendError::Full(command)) => {
                 let _turned = caught.contain(|| Self::turn_for(placed, address));
@@ -70,7 +73,7 @@ impl RasterHost {
         // took a thread's failures with their settlements: it is this
         // window's, while the turn's may be another window's work, and the
         // executor records no order between the two.
-        Self::hold_slot_failure(slot, failure, caught, placed.sender.painter_resets())
+        Self::hold_slot_failure(slot, failure, caught, placed.sender.painter_epoch())
     }
 
     /// Settle `failure`, taken from `slot`'s executor slot, with `turned`,
@@ -85,7 +88,7 @@ impl RasterHost {
         slot: &mut HostSlot,
         failure: Option<SlotFailure>,
         turned: FirstPanic,
-        painters: PainterResets,
+        painters: PainterEpoch,
     ) -> SlotTurn {
         let refusal = match failure {
             Some(SlotFailure::Panicked(payload)) => {
@@ -161,7 +164,7 @@ impl RasterHost {
         let Some(backend) = placed.executor.inline().map(RasterExecutor::backend) else {
             return health;
         };
-        if backend.requests_devices() || !(health.is_lost() || backend.device_lost()) {
+        if backend.can_request_devices() || !(health.is_lost() || backend.is_device_lost()) {
             return health;
         }
         DeviceHealth::Rebuilding { attempts: 0 }
@@ -191,8 +194,8 @@ impl RasterHost {
         expect(dead_code, reason = "the web has no raster thread to die")
     )]
     pub(super) fn executor_died(&self) -> bool {
-        self.placed
-            .as_ref()
-            .is_some_and(|placed| placed.sender.health() == flui_engine::ExecutorHealth::Died)
+        self.placed.as_ref().is_some_and(|placed| {
+            placed.sender.health() == flui_engine::executor::ExecutorHealth::Died
+        })
     }
 }

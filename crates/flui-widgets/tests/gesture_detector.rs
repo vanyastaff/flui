@@ -7,16 +7,37 @@ use flui_view::LifecycleContext;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::common::{LaidOut, lay_out, tight};
+use crate::common::{lay_out, tight};
+use flui_foundation::geometry::Size;
 use flui_painting::styling::Color;
+use flui_protocol::geometry::LogicalPoint;
+use flui_protocol::input::PointerButton;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_testing::widgets::SharedSignal;
+use flui_view::IntoView;
 use flui_widgets::{ColoredBox, DragSlot, GestureDetector, TransformSlot};
+
+/// `view` in a window of exactly `size`.
+fn mount(view: impl IntoView, size: Size) -> Tester {
+    Tester::mount(Constrain::tight(size).child(view))
+}
+
+/// The touch contact a row holds between its steps.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
+}
+
+/// The mouse a row presses its secondary button with.
+fn mouse() -> HeldPointer {
+    HeldPointer::mouse()
+}
 
 pub(crate) fn drag_motion_retains_root_units_under_scale_and_rotation() {
     use flui_foundation::geometry::{Matrix4, Offset};
     use flui_painting::Alignment;
     use flui_widgets::{SizedBox, Transform};
-    use std::{cell::RefCell, rc::Rc, time::Duration};
+    use std::{cell::RefCell, rc::Rc};
 
     for (matrix, expected_local) in [
         (Matrix4::scaling(2.0, 2.0, 1.0), Offset::new(10.0, 0.0)),
@@ -29,7 +50,7 @@ pub(crate) fn drag_motion_retains_root_units_under_scale_and_rotation() {
         let ends = Rc::new(RefCell::new(Vec::new()));
         let update_log = updates.clone();
         let end_log = ends.clone();
-        let laid = lay_out(
+        let mut t = mount(
             Transform::new(matrix).alignment(Alignment::CENTER).child(
                 GestureDetector::new()
                     .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
@@ -40,13 +61,12 @@ pub(crate) fn drag_motion_retains_root_units_under_scale_and_rotation() {
                     )
                     .child(SizedBox::new(100.0, 100.0)),
             ),
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
-        laid.dispatch_pointer_down(20.0, 20.0);
-        for x in [50.0, 70.0, 90.0] {
-            laid.dispatch_pointer_move_after(x, 20.0, Duration::from_millis(20));
-        }
-        laid.dispatch_pointer_up(90.0, 20.0);
+        finger().press(&mut t, LogicalPoint::new(20.0, 20.0));
+        // The release reads the stroke's speed, so its moves are a frame apart in one step.
+        let stroke = [50.0, 70.0, 90.0].map(|x| LogicalPoint::new(x, 20.0));
+        finger().flick(&mut t, &stroke);
         let updates = updates.borrow();
         assert_eq!(
             updates.len(),
@@ -274,16 +294,16 @@ pub(crate) fn pan_claim_region_keeps_the_pan_from_an_enclosing_drag() {
             Some(claim) => BoxedView::new(PanClaimRegion::new(claim, map).into_view()),
             None => BoxedView::new(map.into_view()),
         };
-        let scoped = lay_out(
+        let mut t = mount(
             GestureDetector::new()
                 .drag(DragSlot::horizontal().on_start(move |_, _| pager.borrow_mut().push("pager")))
                 .child(inner),
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
-        scoped.dispatch_pointer_down(10.0, 50.0);
-        scoped.dispatch_pointer_move(50.0, 50.0);
-        scoped.dispatch_pointer_move(60.0, 50.0);
-        scoped.dispatch_pointer_up(60.0, 50.0);
+        finger().press(&mut t, LogicalPoint::new(10.0, 50.0));
+        finger().move_to(&mut t, LogicalPoint::new(50.0, 50.0));
+        finger().move_to(&mut t, LogicalPoint::new(60.0, 50.0));
+        finger().release(&mut t);
         let expected = if claim.is_some() { "pan" } else { "pager" };
         assert_eq!(calls.borrow().as_slice(), [expected], "{claim:?}");
     }
@@ -539,25 +559,25 @@ pub(crate) fn recognizers_follow_a_changed_arena_scope() {
     let map = GestureDetector::new()
         .drag(DragSlot::pan().on_start(move |_, _| pan.borrow_mut().push("pan")))
         .child(ColoredBox::new(Color::rgb(10, 20, 30)));
-    let mut laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .drag(DragSlot::horizontal().on_start(move |_, _| pager.borrow_mut().push("pager")))
             .child(SwitchingScope {
                 claimed: claimed.clone(),
                 child: flui_view::BoxedView::new(map.into_view()),
             }),
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
-    let swipe = |laid: &LaidOut| {
-        laid.dispatch_pointer_down(10.0, 50.0);
-        laid.dispatch_pointer_move(50.0, 50.0);
-        laid.dispatch_pointer_move(60.0, 50.0);
-        laid.dispatch_pointer_up(60.0, 50.0);
+    let swipe = |t: &mut Tester| {
+        finger().press(t, LogicalPoint::new(10.0, 50.0));
+        finger().move_to(t, LogicalPoint::new(50.0, 50.0));
+        finger().move_to(t, LogicalPoint::new(60.0, 50.0));
+        finger().release(t);
     };
-    swipe(&laid);
+    swipe(&mut t);
     claimed.update(|claimed| *claimed = true);
-    laid.pump();
-    swipe(&laid);
+    t.pump();
+    swipe(&mut t);
     assert_eq!(
         calls.borrow().as_slice(),
         ["pager", "pan"],
@@ -569,7 +589,7 @@ pub(crate) fn recognizers_follow_a_changed_arena_scope() {
         SharedSignal::new(0_u32),
     );
     let factory = CountingPan(Rc::clone(&created));
-    let mut laid = lay_out(
+    let mut t = mount(
         Rebuilding {
             revision: rebuilt.clone(),
             child: Rc::new(move || {
@@ -579,10 +599,10 @@ pub(crate) fn recognizers_follow_a_changed_arena_scope() {
                 flui_view::BoxedView::new(PanClaimRegion::new(PanClaim::None, detector).into_view())
             }),
         },
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
     rebuilt.update(|revision| *revision += 1);
-    laid.pump();
+    t.pump();
     assert_eq!(
         created.get(),
         1,
@@ -620,7 +640,7 @@ pub(crate) fn a_retired_recognizer_panicking_on_cancel_leaves_the_kept_ones_upda
     let configured = Rc::new(Cell::new(0_u32));
     let retiring = Rc::new(Cell::new(false));
     let revision = SharedSignal::new(0_u32);
-    let mut laid = lay_out(
+    let mut t = mount(
         Rebuilding {
             revision: revision.clone(),
             child: {
@@ -640,17 +660,17 @@ pub(crate) fn a_retired_recognizer_panicking_on_cancel_leaves_the_kept_ones_upda
                 })
             },
         },
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
     assert_eq!(configured.get(), 1);
     // The pan takes the contact, so retiring it cancels a live drag.
-    laid.dispatch_pointer_down(10.0, 50.0);
-    laid.dispatch_pointer_move(60.0, 50.0);
+    finger().press(&mut t, LogicalPoint::new(10.0, 50.0));
+    finger().move_to(&mut t, LogicalPoint::new(60.0, 50.0));
     retiring.set(true);
     revision.update(|revision| *revision += 1);
     // The pan's end panics while the rebuild retires it.
-    laid.pump();
-    laid.dispatch_pointer_up(60.0, 50.0);
+    t.pump();
+    finger().release(&mut t);
     assert_eq!(
         configured.get(),
         2,
@@ -861,7 +881,7 @@ pub(crate) fn a_detector_in_a_composed_scope_preserves_double_tap_timing() {
         let taps = Arc::new(AtomicUsize::new(0));
         let doubles = Arc::new(AtomicUsize::new(0));
         let (tap, double_tap) = (Arc::clone(&taps), Arc::clone(&doubles));
-        let mut scoped = lay_out(
+        let mut t = mount(
             ComposedDetector {
                 detector: GestureDetector::new()
                     .on_tap(move |_| {
@@ -872,17 +892,17 @@ pub(crate) fn a_detector_in_a_composed_scope_preserves_double_tap_timing() {
                     })
                     .child(ColoredBox::new(Color::rgb(10, 20, 30))),
             },
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
-        scoped.dispatch_pointer_down(50.0, 50.0);
-        scoped.dispatch_pointer_up(50.0, 50.0);
-        scoped.pump_for(Duration::from_millis(50));
+        finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+        finger().release(&mut t);
+        t.pump_for(Duration::from_millis(50));
         assert_eq!(taps.load(Ordering::SeqCst), 0);
         if double {
-            scoped.dispatch_pointer_down(50.0, 50.0);
-            scoped.dispatch_pointer_up(50.0, 50.0);
+            finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+            finger().release(&mut t);
         }
-        scoped.pump_for(Duration::from_millis(400));
+        t.pump_for(Duration::from_millis(400));
         assert_eq!(taps.load(Ordering::SeqCst), usize::from(!double));
         assert_eq!(doubles.load(Ordering::SeqCst), usize::from(double));
     }
@@ -1020,11 +1040,7 @@ pub(crate) fn scoped_estimator_controls_delivered_drag_velocity() {
 pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
     use std::{cell::Cell, rc::Rc};
 
-    use flui_foundation::geometry::Offset;
-    use flui_interaction::events::{
-        PointerKind, make_down_event_for_id, make_move_event_for_id, make_up_event_for_id,
-    };
-    use flui_interaction::{gesture::GestureSettings, ids::PointerId};
+    use flui_interaction::gesture::GestureSettings;
 
     for family in ["tap", "pan", "horizontal drag"] {
         for configured in [false, true] {
@@ -1060,20 +1076,14 @@ pub(crate) fn scoped_settings_control_touch_recognition_thresholds() {
             } else {
                 GestureSettings::default()
             };
-            let laid = lay_out(
+            let mut t = mount(
                 ConfiguredGesture { settings, detector },
-                tight(150.0, 100.0),
+                Size::new(150.0, 100.0),
             );
-            let pointer = PointerId::try_from(1_u64).expect("authored touch contact");
-            let start = Offset::new(40.0, 40.0);
-            let end = Offset::new(if family == "tap" { 70.0 } else { 52.0 }, 40.0);
-            for event in [
-                make_down_event_for_id(pointer, start, PointerKind::Touch).expect("finite Down"),
-                make_move_event_for_id(pointer, end, PointerKind::Touch).expect("finite Move"),
-                make_up_event_for_id(pointer, end, PointerKind::Touch).expect("finite Up"),
-            ] {
-                laid.dispatch_pointer_event(&event);
-            }
+            let end_x = if family == "tap" { 70.0 } else { 52.0 };
+            finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+            finger().move_to(&mut t, LogicalPoint::new(end_x, 40.0));
+            finger().release(&mut t);
             assert_eq!(
                 callbacks.get(),
                 usize::from(configured),
@@ -1965,7 +1975,7 @@ pub(crate) fn unmount_mid_drag_cancels_once_and_hands_the_arena_to_the_rival() {
         }
     });
     let (started, ended) = (Rc::clone(&rival_starts), Rc::clone(&rival_ends));
-    let mut laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .drag(
                 DragSlot::pan()
@@ -1973,21 +1983,21 @@ pub(crate) fn unmount_mid_drag_cancels_once_and_hands_the_arena_to_the_rival() {
                     .on_end(move |_, _| ended.set(ended.get() + 1)),
             )
             .child(probe.view()),
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
-    laid.dispatch_pointer_down(10.0, 50.0);
+    finger().press(&mut t, LogicalPoint::new(10.0, 50.0));
     mounted.set(false);
     probe
         .write(|ctx| signal.get().expect("mounted probe").set(ctx, 1))
         .expect("write");
-    laid.pump();
+    t.pump();
     assert_eq!(
         cancelled.get(),
         1,
         "unmount explicitly cancels the admitted contender"
     );
-    laid.dispatch_pointer_move(60.0, 50.0);
-    laid.dispatch_pointer_up(60.0, 50.0);
+    finger().move_to(&mut t, LogicalPoint::new(60.0, 50.0));
+    finger().release(&mut t);
     assert_eq!(
         rival_starts.get(),
         1,
@@ -2005,21 +2015,21 @@ pub(crate) fn gesture_detector_fires_on_tap_for_a_down_up_on_the_child() {
     let taps = Arc::new(AtomicUsize::new(0));
     let in_cb = Arc::clone(&taps);
 
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .on_tap(move |_ctx| {
                 in_cb.fetch_add(1, Ordering::SeqCst);
             })
             // A hit-testable child so the DeferToChild Listener registers.
             .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
 
     assert_eq!(taps.load(Ordering::SeqCst), 0, "no tap before any pointer");
 
     // A tap = down then up at the same place.
-    laid.dispatch_pointer_down(50.0, 50.0);
-    laid.dispatch_pointer_up(50.0, 50.0);
+    finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+    finger().release(&mut t);
 
     assert_eq!(
         taps.load(Ordering::SeqCst),
@@ -2064,17 +2074,17 @@ pub(crate) fn toggling_on_tap_keeps_the_child_state() {
         }
         detector
     };
-    let mut laid = lay_out(detector(true), tight(100.0, 100.0));
+    let mut t = mount(detector(true), Size::new(100.0, 100.0));
     for tappable in [false, true, false, true] {
-        laid.pump_widget(detector(tappable));
+        t.replace_root(Constrain::tight(Size::new(100.0, 100.0)).child(detector(tappable)));
     }
     assert_eq!(
         mounts.load(Ordering::SeqCst),
         1,
         "the child keeps its state through every toggle"
     );
-    laid.dispatch_pointer_down(50.0, 50.0);
-    laid.dispatch_pointer_up(50.0, 50.0);
+    finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+    finger().release(&mut t);
     assert_eq!(taps.load(Ordering::SeqCst), 1);
 }
 
@@ -2096,7 +2106,7 @@ pub(crate) fn gesture_detector_recognizes_a_pan_and_suppresses_the_tap() {
 
     // The detector wants BOTH a tap and a pan; the arena must hand a real drag
     // to the pan recognizer and cancel the tap.
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .on_tap(move |_ctx| {
                 tap_cb.fetch_add(1, Ordering::SeqCst);
@@ -2114,17 +2124,17 @@ pub(crate) fn gesture_detector_recognizes_a_pan_and_suppresses_the_tap() {
                     }),
             )
             .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
 
     // Down, then a move well past the pan slop (60px > 18px) that crosses into a
     // drag, a second move, then up. Every position stays inside the 100×100
     // child so the headless harness (which re-hit-tests each event — no pointer
     // capture) keeps routing to the detector.
-    laid.dispatch_pointer_down(50.0, 20.0);
-    laid.dispatch_pointer_move(50.0, 80.0);
-    laid.dispatch_pointer_move(50.0, 90.0);
-    laid.dispatch_pointer_up(50.0, 90.0);
+    finger().press(&mut t, LogicalPoint::new(50.0, 20.0));
+    finger().move_to(&mut t, LogicalPoint::new(50.0, 80.0));
+    finger().move_to(&mut t, LogicalPoint::new(50.0, 90.0));
+    finger().release(&mut t);
 
     assert_eq!(
         starts.load(Ordering::SeqCst),
@@ -2159,7 +2169,7 @@ pub(crate) fn horizontal_drag_pointer_cancel_after_acceptance_ends_and_does_not_
     let (cancel_cb, end_cb, start_cb) =
         (Arc::clone(&cancels), Arc::clone(&ends), Arc::clone(&starts));
 
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .drag(
                 DragSlot::horizontal()
@@ -2175,14 +2185,14 @@ pub(crate) fn horizontal_drag_pointer_cancel_after_acceptance_ends_and_does_not_
                     }),
             )
             .child(ColoredBox::new(Color::rgb(10, 20, 30))),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
 
-    laid.dispatch_pointer_down(20.0, 100.0);
-    laid.dispatch_pointer_move(80.0, 100.0);
+    finger().press(&mut t, LogicalPoint::new(20.0, 100.0));
+    finger().move_to(&mut t, LogicalPoint::new(80.0, 100.0));
     assert_eq!(starts.load(Ordering::SeqCst), 1, "the drag started");
 
-    laid.dispatch_pointer_cancel();
+    finger().cancel(&mut t);
     assert_eq!(
         ends.load(Ordering::SeqCst),
         1,
@@ -2195,9 +2205,9 @@ pub(crate) fn horizontal_drag_pointer_cancel_after_acceptance_ends_and_does_not_
     );
 
     // A fresh contact afterward still completes normally.
-    laid.dispatch_pointer_down(20.0, 100.0);
-    laid.dispatch_pointer_move(80.0, 100.0);
-    laid.dispatch_pointer_up(80.0, 100.0);
+    finger().press(&mut t, LogicalPoint::new(20.0, 100.0));
+    finger().move_to(&mut t, LogicalPoint::new(80.0, 100.0));
+    finger().release(&mut t);
     assert_eq!(
         starts.load(Ordering::SeqCst),
         2,
@@ -2379,17 +2389,17 @@ pub(crate) fn viewer_reports_cancelled_then_completed_interactions() {
     use std::rc::Rc;
     let reasons = Rc::new(RefCell::new(Vec::new()));
     let recorded = Rc::clone(&reasons);
-    let laid = lay_out(
+    let mut t = mount(
         InteractiveViewer::new(crate::common::viewer_alternatives(), target_for_viewer())
             .on_interaction_end(move |_ctx, details| recorded.borrow_mut().push(details.reason)),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
-    laid.dispatch_pointer_down(30.0, 80.0);
-    laid.dispatch_pointer_move(100.0, 80.0);
-    laid.dispatch_pointer_cancel();
-    laid.dispatch_pointer_down(30.0, 80.0);
-    laid.dispatch_pointer_move(100.0, 80.0);
-    laid.dispatch_pointer_up(100.0, 80.0);
+    finger().press(&mut t, LogicalPoint::new(30.0, 80.0));
+    finger().move_to(&mut t, LogicalPoint::new(100.0, 80.0));
+    finger().cancel(&mut t);
+    finger().press(&mut t, LogicalPoint::new(30.0, 80.0));
+    finger().move_to(&mut t, LogicalPoint::new(100.0, 80.0));
+    finger().release(&mut t);
     assert_eq!(
         *reasons.borrow(),
         [GestureEndReason::Cancelled, GestureEndReason::Completed]
@@ -2641,7 +2651,7 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
             move || log.borrow_mut().push(name)
         };
         let (down, up, tap, cancel) = (entry("down"), entry("up"), entry("tap"), entry("cancel"));
-        let mut laid = lay_out(
+        let mut t = mount(
             GestureDetector::new()
                 .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
                 .on_long_press(|_| {})
@@ -2654,26 +2664,27 @@ pub(crate) fn a_tap_cancel_only_follows_a_tap_down() {
                         .on_tap_cancel(move |_, _| cancel())
                         .child(SizedBox::new(100.0, 100.0)),
                 ),
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
-        laid.dispatch_pointer_down(50.0, 50.0);
+        finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
         match row {
             Row::Tap => {
-                laid.pump_for(Duration::from_millis(30));
-                laid.dispatch_pointer_up(50.0, 50.0);
+                t.pump_for(Duration::from_millis(30));
+                finger().release(&mut t);
             }
             Row::LostEarly => {
-                laid.pump_for(Duration::from_millis(30));
-                laid.dispatch_pointer_move_after(50.0, 95.0, Duration::from_millis(10));
-                laid.dispatch_pointer_up(50.0, 95.0);
+                t.pump_for(Duration::from_millis(30));
+                t.pump_for(Duration::from_millis(10));
+                finger().move_to(&mut t, LogicalPoint::new(50.0, 95.0));
+                finger().release(&mut t);
             }
             Row::LostLate => {
                 // The long press takes the contact after its deadline.
-                laid.pump_for(Duration::from_millis(700));
-                laid.dispatch_pointer_up(50.0, 50.0);
+                t.pump_for(Duration::from_millis(700));
+                finger().release(&mut t);
             }
         }
-        laid.pump_for(Duration::from_millis(16));
+        t.pump_for(Duration::from_millis(16));
         assert_eq!(*log.borrow(), expected);
     }
 }
@@ -2725,20 +2736,24 @@ pub(crate) fn a_detector_joins_the_arena_only_for_buttons_its_slots_act_on() {
                 false,
             ),
         };
-        let mut laid = lay_out(
+        let mut t = mount(
             outer.child(inner.child(SizedBox::new(100.0, 100.0))),
-            tight(100.0, 100.0),
+            Size::new(100.0, 100.0),
         );
         if secondary {
-            laid.dispatch_secondary_down(50.0, 50.0);
-            laid.pump_for(Duration::from_millis(30));
-            laid.dispatch_secondary_up(50.0, 50.0);
+            mouse().press_button(
+                &mut t,
+                LogicalPoint::new(50.0, 50.0),
+                PointerButton::Secondary,
+            );
+            t.pump_for(Duration::from_millis(30));
+            mouse().release_button(&mut t, PointerButton::Secondary);
         } else {
-            laid.dispatch_pointer_down(50.0, 50.0);
-            laid.pump_for(Duration::from_millis(30));
-            laid.dispatch_pointer_up(50.0, 50.0);
+            finger().press(&mut t, LogicalPoint::new(50.0, 50.0));
+            t.pump_for(Duration::from_millis(30));
+            finger().release(&mut t);
         }
-        laid.pump_for(Duration::from_millis(500));
+        t.pump_for(Duration::from_millis(500));
         assert_eq!(
             outer_fired.get(),
             1,
@@ -2760,7 +2775,7 @@ pub(crate) fn a_rotated_axial_drag_claims_motion_along_its_own_axis() {
     let inner_updates = Rc::new(Cell::new(0_u32));
     let outer_updates = Rc::new(Cell::new(0_u32));
     let (inner, outer) = (inner_updates.clone(), outer_updates.clone());
-    let laid = lay_out(
+    let mut t = mount(
         GestureDetector::new()
             .behavior(flui_interaction::pointer::HitTestBehavior::Opaque)
             .drag(DragSlot::vertical().on_update(move |_, _| outer.set(outer.get() + 1)))
@@ -2777,13 +2792,14 @@ pub(crate) fn a_rotated_axial_drag_claims_motion_along_its_own_axis() {
                             .child(SizedBox::new(100.0, 100.0)),
                     ),
             ),
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
-    laid.dispatch_pointer_down(50.0, 20.0);
+    finger().press(&mut t, LogicalPoint::new(50.0, 20.0));
     for y in [40.0, 60.0, 80.0] {
-        laid.dispatch_pointer_move_after(50.0, y, Duration::from_millis(20));
+        t.pump_for(Duration::from_millis(20));
+        finger().move_to(&mut t, LogicalPoint::new(50.0, y));
     }
-    laid.dispatch_pointer_up(50.0, 80.0);
+    finger().release(&mut t);
     assert_eq!(
         (inner_updates.get() > 0, outer_updates.get()),
         (true, 0),
