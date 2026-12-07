@@ -192,9 +192,11 @@ second later and stops it, so the running state is mounted, runs frames and is d
 test. A one-shot effect, a transition or an animated change would play once when the page
 opens. Its story is built with `motion::on_press`: still when the page opens, under a `Play`
 button whose presses it is built from. The test presses each `Play` in turn and requires the
-page animating 100 ms later and settled five seconds later; the button has no ink of its own,
-so what animates is the story. `the_page_checks_refuse_each_broken_story` runs the same checks
-over stories made to break each one.
+page animating 100 ms later and no longer animating five seconds after the press; the button
+has no ink of its own, so what animates is the story. A press that adds or removes a `Play` or
+`Stop` button fails the check, since each story's button is found by its index among them.
+`the_page_checks_refuse_each_broken_story` runs the same checks over stories made to break
+each one.
 
 A page is mounted under the gallery's shell in a window 800 wide and tall enough to hold every
 story at once: a scroll view leaves what is far outside its viewport out of the semantics tree,

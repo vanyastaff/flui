@@ -3,8 +3,8 @@
 //!
 //! Such a story starts still, so its page settles when it opens, and a button above it plays
 //! it. The page test presses each `Run` and each `Play` button, sees the page animate, and
-//! requires the page settled again: once `Stop` is pressed for a story that runs without end,
-//! and once a pressed story has played to its end.
+//! requires the page no longer animating: once `Stop` is pressed for a story that runs without
+//! end, and 5 s after the press for a story played once.
 
 use flui::prelude::*;
 

@@ -38,6 +38,22 @@ fn nothing_animates(t: &mut Tester, when: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a press that changed how many `label` buttons the page has: the loops address each
+/// story's button by its index among them, so one more or one fewer would press a story twice
+/// and skip another.
+fn same_buttons(t: &mut Tester, label: &str, before: u32, index: u32) -> Result<(), String> {
+    let now = t
+        .try_find_all(&find::button(label).all())
+        .map_err(text)?
+        .len();
+    if u32::try_from(now).ok() != Some(before) {
+        return Err(format!(
+            "story {index} under `{label}` changes the number of `{label}` buttons from {before} to {now}"
+        ));
+    }
+    Ok(())
+}
+
 /// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, nothing
 /// animates until a story is started, each story `Run` starts animates once started and stops
 /// again, each story `Play` plays animates at the press and has stopped 5 s later, and no view
@@ -55,6 +71,7 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         let run = find::button(RUN).all().nth(index);
         t.try_scroll_into_view(&run).map_err(text)?;
         t.try_tap(&run).map_err(text)?;
+        same_buttons(t, STOP, 1, index)?;
         let animates = t.freeze_at(Duration::from_millis(500)).ticking();
         no_view_panicked(t, "once started")?;
         if !animates {
@@ -76,6 +93,7 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         let play = find::button(PLAY).all().nth(index);
         t.try_scroll_into_view(&play).map_err(text)?;
         t.try_tap(&play).map_err(text)?;
+        same_buttons(t, PLAY, pressed, index)?;
         let plays = t.freeze_at(Duration::from_millis(100)).ticking();
         no_view_panicked(t, "once played")?;
         if !plays {
@@ -276,6 +294,18 @@ fn plays_forever() -> BoxedView {
     })
 }
 
+/// Fades at its press, and shows a second story under `Play` once pressed.
+fn adds_a_play_story() -> BoxedView {
+    motion::on_press(|presses| {
+        let fades = AnimatedOpacity::new(if presses % 2 == 1 { 0.2 } else { 1.0 })
+            .child(Text::new("Adds a story"));
+        if presses > 0 {
+            Column::new((fades, plays_briefly())).boxed()
+        } else {
+            fades.boxed()
+        }
+    })
+}
 fn plays_nothing() -> BoxedView {
     motion::on_press(|_presses| Text::new("Plays nothing").boxed())
 }
@@ -307,7 +337,11 @@ type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
 /// started as the first is, and a panic the tree kept to its view is a failure at every point.
 #[test]
 fn the_page_checks_refuse_each_broken_story() {
-    let cases: [BrokenStories; 14] = [
+    let cases: [BrokenStories; 15] = [
+        (
+            &[adds_a_play_story, plays_briefly],
+            Some("story 0 under `Play` changes the number of `Play` buttons from 2 to 3"),
+        ),
         (&[plays_briefly], None),
         (
             &[still, plays_nothing],
