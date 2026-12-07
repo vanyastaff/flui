@@ -708,7 +708,7 @@ a frame whose numbers hold still damages nothing.
 | `seq` exhausted | `IdMint` refuses with `IdExhausted` (it never wraps), `apply` returns `VersionsExhausted`, and the refused-patch path renews the lineage, so `seq` starts over where no old version can equal a new one; a renewal with sequence left runs it on. |
 | Owner retirement | Published versions stay valid on the raster side until the presentation's slot detaches; a new owner has a new lineage, so its first publication is `Full(FirstFrame)` and no recording of the old lineage is replayed for it. |
 | A hot reload (`DevReloadHook`) | Code changed under the recordings and content versions, so the reload calls `renew(Rebuilt)` on every presentation's scene owner: the next frame is `Full(Resync(Rebuilt))` and no recording made by the old code is replayed. |
-| A raster-side panic or device loss | The raster side holds no version for that presentation and drops its recordings; the next frame is `Full(Resync(RasterReset))`. The owner's `acked` does not move, so nothing it owes is dropped. ADR-0305 says where the panic is contained. |
+| A raster-side panic, a device loss or window pixels the system discarded | The raster side holds no version for that presentation and drops its recordings; the next frame is `Full(Resync(RasterReset))`. The owner's `acked` does not move, so nothing it owes is dropped. ADR-0305 says where the panic is contained. |
 | A base mismatch | `Full(Resync(BaseMismatch))`. |
 | A lost or coalesced completion | `acked` lags; the log folds and the damage over-reports; nothing is lost, and a completion older than `acked` is ignored. |
 | Arithmetic | Depth is checked (`DepthOverflow`); a region's area is bounded by the surface; a generation that would overflow retires its slot. |
@@ -773,9 +773,9 @@ consecutive versions. The patch damage must cover the diff damage.
   `a_boundary_holding_a_leader_is_retained`,
   `a_boundary_painted_alone_reads_the_anchor_its_parent_gave_it`. The existing
   `retained_frames_match_a_full_repaint_over_random_trees_and_marks`
-  (`crates/flui-rendering/tests/nested_boundary_capture.rs:549`) compares flattened versions, and
+  (`crates/flui-rendering/tests/nested_boundary_capture.rs`) compares flattened versions, and
   `pipeline_frames_diff_to_the_changed_boundary_rect`
-  (`crates/flui-rendering/tests/boundary_contents.rs:251`) asserts the patch damage. The kept
+  (`crates/flui-rendering/tests/boundary_contents.rs`) asserts the patch damage. The kept
   chunks of §2: `a_repaint_keeps_the_chunks_of_the_render_objects_that_owe_no_paint`,
   `a_render_object_above_a_change_keeps_the_chunk_it_records_again` and
   `a_render_object_no_mark_walked_through_keeps_its_chunk_unread` (`boundary_contents.rs`), and

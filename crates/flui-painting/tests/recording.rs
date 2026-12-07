@@ -1462,6 +1462,29 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         !same(&carded(&pixel), &carded(&decoded_again)),
         "a card whose surface draws another allocation reads apart"
     );
+    let meshed = |image: &Image| {
+        use flui_painting::scene3d::{Camera3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d};
+        let surface = Arc::new(drawing(&card, Color::BLUE, 5.0, image));
+        let material = PbrMaterial::default()
+            .try_live_2d_surface(surface, 64, 64, Color::WHITE)
+            .expect("a surface one level deep is admitted");
+        let scene = Scene3d::new(Camera3d::default()).with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.0, 1.0),
+            material,
+            Matrix4::IDENTITY,
+        ));
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_scene3d(Rect::from_xywh(0.0, 0.0, 200.0, 200.0), scene);
+        })
+    };
+    assert!(
+        same(&meshed(&pixel), &meshed(&pixel)),
+        "the same textured mesh"
+    );
+    assert!(
+        !same(&meshed(&pixel), &meshed(&decoded_again)),
+        "a mesh whose picture texture draws another allocation reads apart"
+    );
 
     // A list that only begins as the other does, and the same two commands
     // in the other order.
@@ -1495,6 +1518,16 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         &shape(Path::rectangle(square)),
         &shape(Path::oval(square))
     ));
+    let superellipse = |radius: f64| {
+        shape(Path::from_rsuperellipse(
+            flui_foundation::geometry::RSuperellipse::from_rect_circular(square, radius),
+        ))
+    };
+    assert!(same(&superellipse(2.0), &superellipse(2.0)));
+    assert!(
+        !same(&superellipse(2.0), &superellipse(3.0)),
+        "a superellipse constructed with another radius reads apart"
+    );
     let empty = flui_painting::testing::record(|_| {});
     assert!(same(&empty, &flui_painting::testing::record(|_| {})));
     assert!(!same(&empty, &fill(Color::RED)));

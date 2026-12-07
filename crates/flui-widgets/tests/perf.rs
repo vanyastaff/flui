@@ -1119,6 +1119,14 @@ fn perf_a_not_shown_retry_republishes_the_held_version() {
     for _ in 0..3 {
         laid.pump_for(FRAME);
     }
+    // A shown change first: the scene owner reclaims the chunk it replaced
+    // only when the version that held it retires, two frames on, and its first
+    // reclaim grows the buffer it collects chunks in, which the retry would
+    // otherwise count.
+    label.set(String::from("shown"));
+    for _ in 0..3 {
+        laid.pump_for(FRAME);
+    }
     label.set(String::from("withheld"));
     laid.leave_unshown(1, flui_testing::host::UnshownFrame::Withdrawn);
     let withheld = laid.pump_report(FRAME);

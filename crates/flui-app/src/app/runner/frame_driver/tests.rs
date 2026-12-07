@@ -1473,8 +1473,10 @@ fn the_loop_wakes_for_no_floor_of_a_window_the_raster_thread_settled() {
 /// A desktop window whose pixels the window system discarded draws its next
 /// frame in full, though its tree changed nothing: the driver reads the
 /// window's report at its turn, forgets the version the raster host showed
-/// and repaints. Fails if `DesktopFrameDriver::turn` does not read
-/// `take_lost_contents`, or reads it and does not repaint.
+/// and repaints, once for each report, and keeps a report a busy host could
+/// not serve for the next turn. Fails if `DesktopFrameDriver::turn` does not read
+/// `take_lost_contents`, reads it and does not repaint, keeps repainting after
+/// it served the report, or drops the report while the host is busy.
 #[cfg(all(
     feature = "testing",
     not(any(target_os = "android", target_os = "ios"))
@@ -1500,6 +1502,7 @@ fn a_desktop_window_that_lost_its_pixels_draws_in_full() {
         flui_engine::RasterPlacement::Inline,
     );
     let _previous = LoopRasterHost::swap_in(&shared);
+    let held = shared.clone();
     let runtime = UiRuntime::for_test();
     runtime
         .attach_root_widget(&flui_widgets::SizedBox::new(20.0, 30.0))
@@ -1557,6 +1560,16 @@ fn a_desktop_window_that_lost_its_pixels_draws_in_full() {
     mock.lose_contents();
     wake();
     let after = renders();
+    wake();
+    let served = renders();
+    // A report read while the raster host is turning stays owed until a turn
+    // finds the host free.
+    mock.lose_contents();
+    held.try_with(|_| wake())
+        .expect("the host is free between turns");
+    let busy = renders();
+    wake();
+    let repaired = renders();
 
     close_this_window(dispatcher);
     teardown_platform_ui_runtime();
@@ -1565,6 +1578,11 @@ fn a_desktop_window_that_lost_its_pixels_draws_in_full() {
     assert_eq!(idle, first, "an idle wake renders nothing");
     assert_eq!(after.len(), 2, "the lost pixels are drawn again: {after:?}");
     assert!(matches!(after[1], DamageRegion::Full(_)), "{after:?}");
+    assert_eq!(served, after, "a report is served once: {served:?}");
+    assert!(
+        repaired.len() > busy.len() && matches!(repaired.last(), Some(DamageRegion::Full(_))),
+        "a report the busy host could not serve is served at the next turn: {busy:?} {repaired:?}"
+    );
 }
 
 /// A desktop window whose development reload hook draws a scene shows that

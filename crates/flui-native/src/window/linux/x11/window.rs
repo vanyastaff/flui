@@ -56,7 +56,9 @@
 //! A frame request from the owner thread or from any other through the
 //! window's redraw requester marks the window and rings the loop's doorbell;
 //! the loop delivers the frame on its next turn. An `Expose` asks for one, as
-//! does a change of the content size.
+//! does a change of the content size. Every `Expose` also marks the window's
+//! pixels lost, since the server keeps no copy of them, so the runner draws
+//! the next frame in full (`PlatformWindow::take_lost_contents`).
 //!
 //! # What the window manager asks
 //!

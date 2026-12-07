@@ -7,6 +7,12 @@
 //! path, image and paragraph behind them. A paragraph's font is read by its
 //! face key, as the glyph caches read it, not by its bytes. Equal within one
 //! build of the program, not across builds.
+//!
+//! The same walk feeds [`DisplayList::draws_as`], which compares two lists
+//! value by value instead of hashing them: under [`Sink::COMPARES`] an image is
+//! read by the allocation of its pixels, and a path still in its constructed
+//! shape by that shape and its offset, so the comparison never hashes pixels
+//! or builds curves.
 
 use std::hash::{Hash, Hasher};
 use std::mem;
@@ -45,13 +51,16 @@ impl DisplayList {
     /// its payloads.
     ///
     /// It compares what [`Self::fingerprint`] hashes, value by value, so it
-    /// answers for certain where a hash answers almost surely. An image is
-    /// compared by the allocation that holds its pixels: two decodings of one
-    /// file read apart. A path that is still the shape it was constructed as
-    /// (a rectangle, an oval, a rounded rectangle) is compared by that shape
-    /// and builds no curves, so it reads apart from the same curves drawn
-    /// element by element. It costs the values of the commands up to the first that
-    /// differs, and allocates only when one command's values outgrow
+    /// answers for certain where a hash answers almost surely, but for a 3D
+    /// mesh, which it reads by its content hash. An image is compared by the
+    /// allocation that holds its pixels: two decodings of one file read apart.
+    /// A path that is still the shape it was constructed as (a rectangle, an
+    /// oval, a rounded rectangle) is compared by that shape and the offset it
+    /// was moved by, and builds no curves: an oval built in place and one built
+    /// elsewhere and moved there read as the same, though their curves may
+    /// differ in the last bits. It reads apart from the same curves drawn
+    /// element by element. It costs the values of the commands up to the first
+    /// that differs, and allocates only when one command's values outgrow
     /// `values`.
     #[must_use]
     pub fn draws_as(&self, other: &Self, values: &mut CommandValues) -> bool {

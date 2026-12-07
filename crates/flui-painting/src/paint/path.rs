@@ -484,8 +484,10 @@ impl Path {
     ///
     /// A comparison ([`Sink::COMPARES`]) reads a path that is still the shape
     /// it was constructed as by that shape and the offset it was moved by,
-    /// which are all its curves are built from, and builds none. Such a path
-    /// reads apart from one that holds the same curves element by element.
+    /// which are all its curves are built from where it was built in place,
+    /// and builds none: one built elsewhere and moved reads as the same shape
+    /// at its new place. Such a path reads apart from one that holds the same
+    /// curves element by element.
     pub(crate) fn fingerprint<S: Sink>(&self, fp: &mut Fingerprint<S>) {
         if S::COMPARES {
             let constructed = self.hint != ShapeHint::None;

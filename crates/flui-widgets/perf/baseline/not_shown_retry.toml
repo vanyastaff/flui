@@ -3,8 +3,8 @@
 # counts, not timings.
 
 [not_shown_retry]
-allocated_bytes = 32
-allocations = 1
+allocated_bytes = 0
+allocations = 0
 builds_run = 0
 damage_full = 0
 damage_rects = 0
