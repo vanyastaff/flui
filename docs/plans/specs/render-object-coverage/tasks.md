@@ -2728,15 +2728,16 @@ release over, with a simulation whose `Drop` panics) and its row
 floating persistent headers); the unit test
 `exhausted_snap_epochs_never_reissue_a_command` moved to `snap_trigger.rs`.
 
-Checks, plain cargo with `--locked`, one at a time, after `origin/main` at `6d5ace96` was merged:
-`cargo fmt --all`; `cargo clippy --locked --all-targets -- -D warnings` for `-p flui-objects`,
-`-p flui-widgets` and `-p flui-gallery`, and `cargo clippy --locked -p flui --no-default-features
---test facade_it -- -D warnings`, all clean; `cargo test --locked --no-fail-fast -p
-flui-objects`: lib 16, `render_object_harness` 62 (1 ignored, as on `main`), doc 20 and 2
-compile-fail, all passed; `cargo test --locked --no-fail-fast -p flui-widgets`: lib 35, `image`
-2, `nested_scroll_ui` 1, `perf` 30, `routable_ui` 1, `widgets_it` 306, doc 74 (27 ignored) and 3
+Checks, plain cargo with `--locked` and `CARGO_PROFILE_DEV_DEBUG=0`, one at a time, after
+`origin/main` at `0d92b797` was merged: `cargo fmt --all`; `cargo clippy --locked --all-targets
+-- -D warnings` for `-p flui-objects`, `-p flui-widgets` and `-p flui-gallery`, and `cargo
+clippy --locked -p flui --no-default-features --test facade_it -- -D warnings`, all clean;
+`cargo test --locked --no-fail-fast -p flui-objects`: lib 16, `render_object_harness` 63 (1
+ignored, as on `main`), doc 20 and 2 compile-fail, all passed; `cargo test --locked
+--no-fail-fast -p flui-widgets`: lib 35, `image` 3, `image_async` 3, `image_network` 4,
+`nested_scroll_ui` 1, `perf` 30, `routable_ui` 1, `widgets_it` 309, doc 74 (27 ignored) and 3
 compile-fail (1 ignored), all passed; `cargo test --locked --no-fail-fast -p flui-gallery`:
-`gallery_it` 22 passed; `CARGO_PROFILE_DEV_DEBUG=0 cargo test --locked -p flui --no-default-features --test facade_it`: 13
+`gallery_it` 22 passed; `cargo test --locked -p flui --no-default-features --test facade_it`: 13
 passed (4 ignored, needing a GPU adapter); `bash tools/prose-check.sh origin/main` prints nothing.
 
 Mutation, by hand (cargo-gamma is not installed here), each mutant built and run alone. In
