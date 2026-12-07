@@ -230,6 +230,27 @@ fn an_unchanged_scene_reaches_the_backend_unchanged() {
     assert_eq!(renders(&slots)[1], DamageRegion::Unchanged);
 }
 
+/// A window whose pixels the window system discarded draws its next version
+/// in full, though nothing changed since the one it showed. Fails if the
+/// host keeps the version's empty damage over pixels the window lost.
+fn a_window_that_lost_its_pixels_draws_in_full() {
+    let (mut host, slots) = host();
+    let mut scene = TestScene::new(AT);
+    assert_eq!(scene.submit(&mut host), SubmitVerdict::Presented);
+    host.forget_shown(address());
+    scene.apply_empty_patch();
+    assert!(matches!(
+        scene.publication().damage,
+        DamageRegion::Unchanged
+    ));
+    let _ = scene.submit(&mut host);
+    assert!(
+        matches!(renders(&slots)[1], DamageRegion::Full(_)),
+        "{:?}",
+        renders(&slots)
+    );
+}
+
 /// `FLUI_DAMAGE` turns damage off with `off`, in any case and with spaces
 /// around it, and nothing else does, a typo included.
 fn the_damage_variable_selects_the_mode() {
@@ -657,6 +678,10 @@ fn raster_host_damage_matrix() {
             (
                 "an_unchanged_scene_reaches_the_backend_unchanged",
                 an_unchanged_scene_reaches_the_backend_unchanged as fn(),
+            ),
+            (
+                "a_window_that_lost_its_pixels_draws_in_full",
+                a_window_that_lost_its_pixels_draws_in_full as fn(),
             ),
             (
                 "the_damage_variable_selects_the_mode",

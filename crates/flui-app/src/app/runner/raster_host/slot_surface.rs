@@ -55,6 +55,23 @@ impl RasterHost {
         }
     }
 
+    /// The window system discarded `address`'s pixels: what the window shows
+    /// is no version's, so its next frame draws in full, whatever damage its
+    /// publication carries ([`RasterBase::forget`](flui_layer::RasterBase::forget)).
+    #[cfg_attr(
+        any(target_arch = "wasm32", target_os = "android", target_os = "ios"),
+        expect(dead_code, reason = "only a desktop window reports pixels it lost")
+    )]
+    pub(crate) fn forget_shown(&mut self, address: PresentationAddress) {
+        if let Some(slot) = self
+            .placed
+            .as_mut()
+            .and_then(|placed| placed.slots.get_mut(&address))
+        {
+            slot.base.forget();
+        }
+    }
+
     /// Tell the executor whether `address`'s window can be seen: a slot
     /// that cannot is not drawn, and draws in full when it shows again.
     #[cfg_attr(

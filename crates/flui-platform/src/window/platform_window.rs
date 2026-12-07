@@ -696,4 +696,16 @@ pub trait PlatformWindow {
         // The owner retiring first leaves nothing waiting for the answer.
         let _ = answer.resolve(crate::capability::PortalParent::none());
     }
+
+    /// Whether the window system discarded pixels of this window since the
+    /// last call, so the next frame draws the whole window, not only what
+    /// changed: an X11 server keeps no backing store for a window and sends an
+    /// `Expose` for each region it no longer holds. Called on the owner thread
+    /// before each frame.
+    ///
+    /// The default answers `false`: a compositor that keeps the window's
+    /// image (DWM, Quartz, a Wayland compositor, a browser) discards none of it.
+    fn take_lost_contents(&self) -> bool {
+        false
+    }
 }

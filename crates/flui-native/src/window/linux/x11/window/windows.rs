@@ -461,6 +461,7 @@ impl X11Windows {
             facets,
             cell: Arc::new(WindowStateCell::new(initial)),
             redraw: Arc::new(AtomicBool::new(false)),
+            lost_contents: Cell::new(false),
             doorbell: owner.doorbell().clone(),
             displays: Arc::clone(owner.displays()),
             input,

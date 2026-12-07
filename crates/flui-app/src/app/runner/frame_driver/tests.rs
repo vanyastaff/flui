@@ -1712,6 +1712,7 @@ fn a_desktop_window_draws_its_scene_plugins_frame_in_place_of_the_widget_frame()
                 code_reload: reload,
                 reveal_window: Rc::downgrade(&window),
                 device_retry: None,
+                lost_contents: false,
             }))
             .expect("the desktop driver");
         installation

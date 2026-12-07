@@ -484,6 +484,9 @@ pub struct X11Window {
     cell: Arc<WindowStateCell>,
     /// A frame was asked for and not delivered yet.
     redraw: Arc<AtomicBool>,
+    /// The server discarded pixels of the window (an `Expose`) since the
+    /// renderer last asked: its next frame draws the whole window.
+    lost_contents: Cell<bool>,
     doorbell: Doorbell,
     displays: Arc<dyn HostDisplays>,
     /// The windows' input, which delivers this window's pointers and keys
@@ -1678,7 +1681,14 @@ impl X11Window {
     /// An event the server sent about this window.
     fn handle(self: &Rc<Self>, event: &Event) {
         match event {
-            Event::Expose(expose) if expose.count == 0 => self.mark_redraw(),
+            Event::Expose(expose) => {
+                // The server keeps no backing store for the window: an exposed region shows
+                // the background until the window draws it again.
+                self.lost_contents.set(true);
+                if expose.count == 0 {
+                    self.mark_redraw();
+                }
+            }
             Event::MapNotify(_) => {
                 let minimize = std::mem::take(&mut self.record.borrow_mut().minimize_on_map);
                 if minimize {

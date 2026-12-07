@@ -24,6 +24,10 @@ use crate::window::linux::x11::support::capabilities;
 use crate::window::state::not_carried_out;
 
 impl PlatformWindow for X11Window {
+    fn take_lost_contents(&self) -> bool {
+        self.lost_contents.replace(false)
+    }
+
     fn id(&self) -> WindowId {
         self.id
     }

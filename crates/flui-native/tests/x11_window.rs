@@ -108,6 +108,10 @@ mod cases {
             a_covered_window_reads_occluded_and_shown,
         ),
         (
+            "an_exposed_window_reports_its_pixels_lost",
+            an_exposed_window_reports_its_pixels_lost,
+        ),
+        (
             "a_frame_asked_for_on_another_thread_wakes_the_loop",
             a_frame_asked_for_on_another_thread_wakes_the_loop,
         ),
@@ -1290,6 +1294,62 @@ mod cases {
         server.destroy_window(cover).expect("request");
         server.flush().expect("flush");
         settle("the window uncovered", &|| !window.state().occluded);
+        window.close_for_cleanup();
+        run_for(&platform, Duration::from_millis(100)).expect("the loop turns");
+    }
+
+    /// The server keeps no pixels of a window: its first map and a cover
+    /// taken off it each expose it, and the window reports the pixels lost
+    /// once, so the renderer's next frame draws the whole window. Fails if an
+    /// `Expose` is not reported or a report is read twice.
+    fn an_exposed_window_reports_its_pixels_lost() {
+        let platform = X11Platform::try_new().expect("the X11 platform");
+        let server = RustConnection::connect(None)
+            .expect("the X server answers")
+            .0;
+        let handler = RecordingWindowHandler::new();
+        let window = platform
+            .open_window(WindowOptions::default(), Rc::clone(&handler) as _)
+            .expect("an X11 window opens");
+        let settle = |what: &str, done: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "timed out waiting for {what}");
+                run_for(&platform, Duration::from_millis(20)).expect("the loop turns");
+            }
+        };
+        settle("the first map's exposure", &|| window.take_lost_contents());
+        assert!(!window.take_lost_contents(), "a report is read once");
+
+        let screen = &server.setup().roots[0];
+        let cover = server.generate_id().expect("an id");
+        server
+            .create_window(
+                screen.root_depth,
+                cover,
+                screen.root,
+                0,
+                0,
+                screen.width_in_pixels,
+                screen.height_in_pixels,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new()
+                    .override_redirect(1)
+                    .background_pixel(screen.black_pixel),
+            )
+            .expect("request");
+        server.map_window(cover).expect("request");
+        server.flush().expect("flush");
+        settle("the window covered", &|| window.state().occluded);
+        // What the cover's map exposed of the window was read with it.
+        let _ = window.take_lost_contents();
+        server.destroy_window(cover).expect("request");
+        server.flush().expect("flush");
+        settle("the uncovered window's exposure", &|| {
+            window.take_lost_contents()
+        });
         window.close_for_cleanup();
         run_for(&platform, Duration::from_millis(100)).expect("the loop turns");
     }
