@@ -673,7 +673,7 @@ impl<Arg> Notifier<Arg> {
     /// a snapshot of `(id, callback)` pairs is taken under a borrow, which is
     /// released before any callback fires (re-entrancy safe), each listener's
     /// live registration is re-checked so one removed mid-notify is skipped, and
-    /// each callback runs contained (`FirstPanic`) so a panicking listener does not
+    /// each callback runs contained (`panic::catch`) so a panicking listener does not
     /// abort the rest. Listeners fire in ascending [`ListenerId`] order (the
     /// list keeps them in that order). Listeners
     /// *added* during a notify round are NOT fired in that round — only in the
