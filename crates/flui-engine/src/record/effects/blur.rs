@@ -27,7 +27,7 @@ const KERNEL_RADIUS_PER_SIGMA: f32 = 1.732_050_8;
 /// Returns `0` for non-positive sigma (degenerate / no blur).
 ///
 /// Single authoritative home for the blur-pass driver (`apply_blur`) and the
-/// CPU oracle in `blur_filter_tests` — do NOT compute `ceil(sigma * N)` inline
+/// CPU oracle in `tests::blur_filter`: do NOT compute `ceil(sigma * N)` inline
 /// at other call sites.
 #[expect(
     clippy::cast_possible_truncation,

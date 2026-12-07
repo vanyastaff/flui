@@ -28,6 +28,7 @@ use zbus::{OwnedObjectPath, Variant as Value};
 
 use super::Fence;
 use super::xim::{self, XimReach};
+use crate::owner::linux::x11::ForwardedKey;
 use crate::text::linux::input_context::{
     ANSWER_TIMEOUT, Daemon, Endpoint, IBUS_CAPABILITIES, IBUS_RELEASE, Ticket, X_KEYCODE_OFFSET,
     endpoints, fcitx_capability, ibus_address, ibus_address_file, ibus_content,
@@ -145,6 +146,8 @@ pub(crate) enum Heard {
     Preedit(ContextId, String, i32),
     /// Delete `chars` characters from `offset` characters past the cursor.
     Delete(ContextId, i32, u32),
+    /// The input method sends the window a key of its own.
+    Forward(ContextId, ForwardedKey),
     /// The engine asks for the field's state: one attached after the field
     /// last told it heard nothing of it.
     StateAsked(ContextId),
@@ -169,6 +172,7 @@ impl Heard {
             | Self::Commit(context, _)
             | Self::Preedit(context, ..)
             | Self::Delete(context, ..)
+            | Self::Forward(context, _)
             | Self::StateAsked(context)
             | Self::Spilled(context)
             | Self::Fenced(context, _)
@@ -1132,11 +1136,19 @@ impl Session {
                 let (offset, chars): (i32, u32) = body.deserialize().ok()?;
                 Some(Heard::Delete(context, offset, chars))
             }
-            (_, "ForwardKeyEvent" | "ForwardKey") => {
-                tracing::debug!(
-                    "the input method forwarded a key, which X11 windows do not take yet (docs/gaps.md#native-linux-host-wayland-and-x11)"
-                );
-                None
+            (Daemon::IBus, "ForwardKeyEvent") => {
+                let (keysym, keycode, state): (u32, u32, u32) = body.deserialize().ok()?;
+                Some(Heard::Forward(
+                    context,
+                    ibus_forwarded(keysym, keycode, state),
+                ))
+            }
+            (Daemon::Fcitx5, "ForwardKey") => {
+                let (keysym, state, release): (u32, u32, bool) = body.deserialize().ok()?;
+                Some(Heard::Forward(
+                    context,
+                    fcitx_forwarded(keysym, state, release),
+                ))
             }
             _ => None,
         }
@@ -1228,6 +1240,53 @@ fn ibus_text(text: &str) -> Value<'static> {
         text.to_owned(),
         attributes,
     ))
+}
+
+/// IBus's `IBUS_SUPER_MASK` and Fcitx5's `Super2`: Super held where the
+/// keymap names it no core modifier.
+const SUPER_BIT: u32 = 1 << 26;
+/// IBus's `IBUS_META_MASK` and Fcitx5's `Meta`.
+const META_BIT: u32 = 1 << 28;
+/// The core mask's `Mod4`, which FLUI reads as Super.
+const MOD4: u16 = 1 << 6;
+
+/// The core modifier mask of a forwarded key's state. IBus and Fcitx5 both
+/// number its low eight bits as the core protocol does (`Shift` to `Mod5`)
+/// and state Super and Meta again above them when the keymap holds them as
+/// virtual modifiers; either is read as `Mod4`. The other marks above (a
+/// release, a key handled or ignored, a repeat) are the daemon's own.
+pub(crate) fn x_modifier_mask(state: u32) -> u16 {
+    let core = u16::from(state.to_le_bytes()[0]);
+    if state & (SUPER_BIT | META_BIT) != 0 {
+        core | MOD4
+    } else {
+        core
+    }
+}
+
+/// The key IBus forwards (`ForwardKeyEvent`): its key code is the
+/// kernel's, as the key was asked with, and 0 for a key the engine made
+/// with no physical key; its state carries the release above the mask.
+pub(crate) fn ibus_forwarded(keysym: u32, keycode: u32, state: u32) -> ForwardedKey {
+    ForwardedKey {
+        keysym,
+        keycode: (keycode != 0)
+            .then(|| keycode.checked_add(X_KEYCODE_OFFSET))
+            .flatten()
+            .and_then(|keycode| u8::try_from(keycode).ok()),
+        state: x_modifier_mask(state),
+        release: state & IBUS_RELEASE != 0,
+    }
+}
+
+/// The key Fcitx5 forwards (`ForwardKey`): it names no key code.
+pub(crate) fn fcitx_forwarded(keysym: u32, state: u32, release: bool) -> ForwardedKey {
+    ForwardedKey {
+        keysym,
+        keycode: None,
+        state: x_modifier_mask(state),
+        release,
+    }
 }
 
 /// The text of an `IBusText` (its third field).

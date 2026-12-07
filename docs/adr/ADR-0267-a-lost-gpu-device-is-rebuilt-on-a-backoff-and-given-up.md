@@ -189,6 +189,6 @@ request.
 
 ## More information
 
-The give-up count lives in `crates/flui-engine/src/raster_executor/device_health.rs`
+The give-up count lives in `crates/flui-engine/src/executor/device_health.rs`
 (`REBUILD_ATTEMPTS_AT_CAP`). Web's recovery (`bootstrap_web`) is async and is not covered by
 this decision.

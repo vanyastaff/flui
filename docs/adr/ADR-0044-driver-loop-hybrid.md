@@ -202,7 +202,7 @@ The clock-level half is simple: an empty mask, no gating, and `poll` returns `Sk
 ### 9. Raster backpressure: a reliable in-flight counter with a retire→wake edge
 
 The third owner's accounting: each slot of the raster executor
-(`crates/flui-engine/src/raster_executor/`) carries an in-flight count in its
+(`crates/flui-engine/src/executor/`) carries an in-flight count in its
 record, incremented on an accepted frame and decremented when the frame settles,
 including a contained panic in `render`. Its settlement is independent of any lossy
 channel. Supersede, frame completion and shutdown/device-loss all settle their frames.

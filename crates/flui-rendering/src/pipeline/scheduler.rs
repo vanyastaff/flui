@@ -4,7 +4,8 @@
 //! This module owns:
 //!
 //! - The two [`DirtySets`] pairs (`dirty` and `mid_layout_marks`).
-//! - The three `debug_doing_*` phase-guard flags.
+//! - The three phase flags (`is_laying_out`, `is_painting`,
+//!   `is_assembling_semantics`).
 //! - A clone of the pipeline's [`SharedNotifier`] (the wake sink — the owner
 //!   holds its own clone for the callback setters; both share one notifier).
 //!
@@ -14,7 +15,7 @@
 //! admission first; mark wrappers or the scoped owner then deliver an owned
 //! snapshot outside the notifier lock. A duplicate mark
 //! (the frame is already scheduled) fires *no* second wake. Mid-phase marks
-//! (when a `debug_doing_*` flag is true) route into the matching
+//! (while a phase flag is set) route into the matching
 //! `mid_layout_marks` side queue and are drained back into `dirty` at phase
 //! exit via [`DirtyTracker::drain_mid_marks`].
 //!
@@ -64,7 +65,7 @@ impl LayoutStamp {
     }
 }
 
-/// Identifies one of the three pipeline phases that set a `debug_doing_*`
+/// Identifies one of the three pipeline phases that set a phase
 /// flag.
 ///
 /// Compositing does NOT have its own flag — mid-compositing marks route via
@@ -73,12 +74,12 @@ impl LayoutStamp {
 /// without hiding it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PhaseKind {
-    /// The layout phase — sets `debug_doing_layout`.
+    /// The layout phase, sets `is_laying_out`.
     /// Also governs mid-compositing mark routing.
     Layout,
-    /// The paint phase — sets `debug_doing_paint`.
+    /// The paint phase, sets `is_painting`.
     Paint,
-    /// The semantics phase — sets `debug_doing_semantics`.
+    /// The semantics phase, sets `is_assembling_semantics`.
     Semantics,
 }
 
@@ -98,7 +99,7 @@ pub(super) struct DirtyTracker {
 
     /// Side queue for marks made WHILE a phase is running.
     ///
-    /// When a `debug_doing_*` flag is true the outer phase loop is iterating
+    /// While a phase flag is set the outer phase loop is iterating
     /// its dirty snapshot — pushing into `dirty` mid-iteration would either be
     /// silently ignored (the loop already snapshot via `std::mem::take`) or
     /// processed in the wrong order. Marks made in that window route here;
@@ -111,13 +112,13 @@ pub(super) struct DirtyTracker {
     /// Also gates mid-compositing mark routing (compositing runs inside the
     /// layout pipeline; compositing roots selected by the canonical ancestor
     /// walk are routed here while layout is active.
-    debug_doing_layout: bool,
+    is_laying_out: bool,
 
     /// True while `run_paint` is iterating `dirty.needs_paint`.
-    debug_doing_paint: bool,
+    is_painting: bool,
 
     /// True while `run_semantics` is iterating `dirty.needs_semantics`.
-    debug_doing_semantics: bool,
+    is_assembling_semantics: bool,
     /// Dirty layout entries drained by every `run_layout` so far — monotonic,
     /// so a caller measures a frame as the difference across it (`run_layout`
     /// can run several times per frame, so a per-run reset would report only
@@ -153,9 +154,9 @@ impl DirtyTracker {
         Self {
             dirty: DirtySets::new(),
             mid_layout_marks: DirtySets::new(),
-            debug_doing_layout: false,
-            debug_doing_paint: false,
-            debug_doing_semantics: false,
+            is_laying_out: false,
+            is_painting: false,
+            is_assembling_semantics: false,
             layout_drained_total: 0,
             layout_mark_steps: 0,
             layout_stamp: LayoutStamp::Tracked(0),
@@ -170,7 +171,7 @@ impl DirtyTracker {
     // Phase entry / exit
     // =========================================================================
 
-    /// Sets the `debug_doing_*` flag for `phase`.
+    /// Sets the flag of `phase`.
     ///
     /// Call at the top of a `run_*` method, before the phase loop starts.
     /// Pair with [`Self::exit_phase`] to clear the flag and drain mid-phase
@@ -178,15 +179,15 @@ impl DirtyTracker {
     pub(super) fn enter_phase(&mut self, phase: PhaseKind) {
         match phase {
             PhaseKind::Layout => {
-                self.debug_doing_layout = true;
+                self.is_laying_out = true;
                 self.forget_layout_walks();
             }
-            PhaseKind::Paint => self.debug_doing_paint = true,
-            PhaseKind::Semantics => self.debug_doing_semantics = true,
+            PhaseKind::Paint => self.is_painting = true,
+            PhaseKind::Semantics => self.is_assembling_semantics = true,
         }
     }
 
-    /// Clears the `debug_doing_*` flag for `phase` and drains mid-phase marks
+    /// Clears the flag of `phase` and drains mid-phase marks
     /// back into `dirty`.
     ///
     /// Returns the number of mid-phase entries moved (informational). All
@@ -201,9 +202,9 @@ impl DirtyTracker {
     #[must_use]
     pub(super) fn exit_phase(&mut self, phase: PhaseKind) -> usize {
         match phase {
-            PhaseKind::Layout => self.debug_doing_layout = false,
-            PhaseKind::Paint => self.debug_doing_paint = false,
-            PhaseKind::Semantics => self.debug_doing_semantics = false,
+            PhaseKind::Layout => self.is_laying_out = false,
+            PhaseKind::Paint => self.is_painting = false,
+            PhaseKind::Semantics => self.is_assembling_semantics = false,
         }
         self.drain_mid_marks()
     }
@@ -263,7 +264,7 @@ impl DirtyTracker {
         id: RenderId,
         on_invalidated: &mut dyn FnMut(RenderId),
     ) -> bool {
-        let epoch = if self.debug_doing_layout {
+        let epoch = if self.is_laying_out {
             0
         } else {
             self.layout_walk_epoch
@@ -431,13 +432,13 @@ impl DirtyTracker {
 
     /// Adds a node to the layout dirty list.
     ///
-    /// Routes into `mid_layout_marks.needs_layout` when `debug_doing_layout`
+    /// Routes into `mid_layout_marks.needs_layout` when `is_laying_out`
     /// is true (mid-phase routing); otherwise into `dirty.needs_layout`.
     /// Fires the wake only on a new entry.
     pub(super) fn add_node_needing_layout(&mut self, node_id: RenderId, depth: usize) {
         self.invalidate_layout_premise();
         let resumed = self.blocked_layout.take().is_some();
-        let target = if self.debug_doing_layout {
+        let target = if self.is_laying_out {
             &mut self.mid_layout_marks.needs_layout
         } else {
             &mut self.dirty.needs_layout
@@ -451,7 +452,7 @@ impl DirtyTracker {
     /// Schedules a render object that is already known to own the paint output
     /// being invalidated.
     ///
-    /// Routes into `mid_layout_marks.needs_paint` when `debug_doing_paint`
+    /// Routes into `mid_layout_marks.needs_paint` when `is_painting`
     /// is true; otherwise into `dirty.needs_paint`.
     /// Fires the wake only on a new entry.
     ///
@@ -484,7 +485,7 @@ impl DirtyTracker {
     /// in, which is what makes the whole ordering family a non-issue rather
     /// than a set of guards.
     fn enqueue_paint(&mut self, node_id: RenderId, depth: usize, kind: PaintKind) -> bool {
-        if self.debug_doing_paint {
+        if self.is_painting {
             // ALWAYS the side queue while a pass is running, even when the id
             // is already in the main one. The running pass snapshotted its
             // dispositions before the walk, so an upgrade written to the main
@@ -655,7 +656,7 @@ impl DirtyTracker {
     }
 
     fn schedule_compositing_root(&mut self, node_id: RenderId, depth: usize) -> bool {
-        let target = if self.debug_doing_layout {
+        let target = if self.is_laying_out {
             &mut self.mid_layout_marks.needs_compositing
         } else {
             &mut self.dirty.needs_compositing
@@ -665,7 +666,7 @@ impl DirtyTracker {
 
     /// Adds a node to the semantics dirty list.
     ///
-    /// Routes via `debug_doing_semantics`. Fires the wake on a new entry only.
+    /// Routes via `is_assembling_semantics`. Fires the wake on a new entry only.
     pub(super) fn add_node_needing_semantics(&mut self, node_id: RenderId, depth: usize) {
         if self.commit_node_needing_semantics(node_id, depth) {
             self.notify_visual_update();
@@ -678,7 +679,7 @@ impl DirtyTracker {
         node_id: RenderId,
         depth: usize,
     ) -> bool {
-        let target = if self.debug_doing_semantics {
+        let target = if self.is_assembling_semantics {
             &mut self.mid_layout_marks.needs_semantics
         } else {
             &mut self.dirty.needs_semantics
@@ -694,7 +695,7 @@ impl DirtyTracker {
         node_id: RenderId,
         depth: usize,
     ) -> bool {
-        let target = if self.debug_doing_semantics {
+        let target = if self.is_assembling_semantics {
             &mut self.mid_layout_marks.needs_semantics_geometry
         } else {
             &mut self.dirty.needs_semantics_geometry
@@ -836,26 +837,26 @@ impl DirtyTracker {
 
     /// Returns whether the layout phase is currently active.
     #[inline]
-    pub(super) fn debug_doing_layout(&self) -> bool {
-        self.debug_doing_layout
+    pub(super) fn is_laying_out(&self) -> bool {
+        self.is_laying_out
     }
 
     /// Returns whether the paint phase is currently active.
     #[inline]
-    pub(super) fn debug_doing_paint(&self) -> bool {
-        self.debug_doing_paint
+    pub(super) fn is_painting(&self) -> bool {
+        self.is_painting
     }
 
     /// Returns whether the semantics phase is currently active.
     #[inline]
-    pub(super) fn debug_doing_semantics(&self) -> bool {
-        self.debug_doing_semantics
+    pub(super) fn is_assembling_semantics(&self) -> bool {
+        self.is_assembling_semantics
     }
 
     /// Returns whether any pipeline phase is currently active.
     #[inline]
-    pub(super) fn debug_doing_any_phase(&self) -> bool {
-        self.debug_doing_layout || self.debug_doing_paint || self.debug_doing_semantics
+    pub(super) fn is_in_any_phase(&self) -> bool {
+        self.is_laying_out || self.is_painting || self.is_assembling_semantics
     }
 
     // =========================================================================
@@ -893,7 +894,7 @@ impl DirtyTracker {
     ///
     /// After this call the layout queue is empty; new marks made during
     /// the iteration (routed to `mid_layout_marks` while
-    /// `debug_doing_layout` is true) are drained back by
+    /// `is_laying_out` is true) are drained back by
     /// [`Self::exit_phase`] so the outer `while has_layout_work()`
     /// loop picks them up in the next iteration.
     pub(super) fn take_layout_batch_shallow_first(&mut self, tree: &RenderTree) -> Vec<DirtyNode> {
@@ -1316,9 +1317,9 @@ mod tests {
         tracker.clear_all();
 
         // Simulate mid-phase by flipping the flag directly.
-        tracker.debug_doing_layout = true;
+        tracker.is_laying_out = true;
         tracker.add_node_needing_layout(RenderId::new(1), 0);
-        tracker.debug_doing_layout = false;
+        tracker.is_laying_out = false;
 
         assert_eq!(
             tracker.nodes_needing_layout().len(),

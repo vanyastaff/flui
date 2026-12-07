@@ -585,7 +585,7 @@ impl TextSizing {
                 if missing.is_empty() {
                     Ok(resolved)
                 } else {
-                    Err(TextPreparationPending {
+                    Err(TextPreparationPendingError {
                         policy_source: source.clone(),
                         requests: missing,
                     }
@@ -629,7 +629,7 @@ impl PartialEq for TextSizing {
 /// An owned frontier whose answers are absent from the retained capture.
 #[derive(Clone, Debug, thiserror::Error)]
 #[error("text preparation awaits {} exact sizing answers", requests.len())]
-pub struct TextPreparationPending {
+pub struct TextPreparationPendingError {
     /// The capture to evaluate after all measurement loans have been released.
     pub policy_source: TextSizingSource,
     /// Every missing authored size/profile pair in this paragraph, once each.
@@ -648,5 +648,5 @@ pub enum TextMeasurementError {
     Layout(#[from] crate::TextLayoutError),
     /// Native answers must be collected outside the borrowed text context.
     #[error(transparent)]
-    Pending(#[from] TextPreparationPending),
+    Pending(#[from] TextPreparationPendingError),
 }

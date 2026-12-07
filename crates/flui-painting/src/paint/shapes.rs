@@ -177,7 +177,7 @@ impl Feature {
 /// A closed outline of cubic Béziers: a polygon with rounded corners.
 ///
 /// Built by [`try_new`](Self::try_new) from vertices and one rounding, by
-/// [`with_roundings`](Self::with_roundings) with a rounding per vertex, or by the
+/// [`try_with_roundings`](Self::try_with_roundings) with a rounding per vertex, or by the
 /// [`star`](Self::star), [`circle`](Self::circle) and [`rectangle`](Self::rectangle) factories.
 /// Every coordinate of the outline, and its extent, is finite. Draw it with
 /// [`path`](Self::path); morph it into another with [`Morph`].
@@ -207,7 +207,7 @@ impl RoundedPolygon {
     ///
     /// [`ShapeError::RoundingCountMismatch`] unless there is one rounding per vertex, and the
     /// errors of [`try_new`](Self::try_new).
-    pub fn with_roundings(
+    pub fn try_with_roundings(
         vertices: &[Point<f64>],
         roundings: &[CornerRounding],
     ) -> Result<Self, ShapeError> {
@@ -1228,7 +1228,7 @@ pub mod material_shapes {
                 }
             }
         }
-        RoundedPolygon::with_roundings(&vertices, &roundings)
+        RoundedPolygon::try_with_roundings(&vertices, &roundings)
             .expect("BUG: Material's design points form a valid polygon")
             .normalized()
     }

@@ -208,8 +208,8 @@ impl SelectionModel {
             } else {
                 TextPosition::downstream(byte)
             };
-            let caret = painter.get_offset_for_caret(position);
-            let height = line_of(&painter.get_line_metrics(), byte, upstream)?.height;
+            let caret = painter.offset_for_caret(position);
+            let height = line_of(&painter.line_metrics(), byte, upstream)?.height;
             let (x, y) = to_root.transform_point(caret.dx, caret.dy + height / 2.0);
             Some((Offset::new(x, y), height))
         })
@@ -359,9 +359,7 @@ impl SelectionModel {
                         gap(global.dy, bounds.top(), bounds.bottom()),
                         gap(global.dx, bounds.left(), bounds.right()),
                     );
-                    let hit = paragraph
-                        .painter()
-                        .get_position_for_offset(Offset::new(x, y));
+                    let hit = paragraph.painter().position_for_offset(Offset::new(x, y));
                     Some((
                         distance,
                         Hit {
@@ -394,7 +392,7 @@ impl SelectionModel {
                     Some(
                         paragraph
                             .painter()
-                            .get_word_boundary(TextPosition::downstream(at.byte())),
+                            .word_boundary(TextPosition::downstream(at.byte())),
                     )
                 })
                 .map_or_else(
@@ -759,7 +757,7 @@ impl SelectionModel {
         upstream: bool,
     ) -> Option<usize> {
         self.with_paragraph(entry, |paragraph, _| {
-            let lines = paragraph.painter().get_line_metrics();
+            let lines = paragraph.painter().line_metrics();
             let line = line_of(&lines, byte, upstream)?;
             Some(if end {
                 line.end_index
@@ -786,7 +784,7 @@ impl SelectionModel {
         // within this text, if any.
         let (column, within) = self.with_paragraph(entry, |paragraph, to_root| {
             let painter = paragraph.painter();
-            let caret = painter.get_offset_for_caret(if memory.upstream {
+            let caret = painter.offset_for_caret(if memory.upstream {
                 TextPosition::upstream(byte)
             } else {
                 TextPosition::downstream(byte)
@@ -794,7 +792,7 @@ impl SelectionModel {
             let (caret_x, caret_y) = to_root.transform_point(caret.dx, caret.dy);
             let column = memory.column.unwrap_or(caret_x);
             let (local_x, _) = to_root.try_inverse()?.transform_point(column, caret_y);
-            let lines = painter.get_line_metrics();
+            let lines = painter.line_metrics();
             let line = line_of(&lines, byte, memory.upstream)?;
             let next = if down {
                 lines.get(line.line_number + 1)
@@ -803,8 +801,8 @@ impl SelectionModel {
                     .checked_sub(1)
                     .and_then(|number| lines.get(number))
             };
-            let within = next
-                .map(|next| painter.get_position_for_offset(Offset::new(local_x, next.baseline)));
+            let within =
+                next.map(|next| painter.position_for_offset(Offset::new(local_x, next.baseline)));
             Some((column, within))
         })?;
         if let Some(within) = within {
@@ -820,11 +818,11 @@ impl SelectionModel {
         };
         self.with_paragraph(&neighbour.entry, |paragraph, to_root| {
             let painter = paragraph.painter();
-            let lines = painter.get_line_metrics();
+            let lines = painter.line_metrics();
             let line = if down { lines.first()? } else { lines.last()? };
             let (_, baseline) = to_root.transform_point(0.0, line.baseline);
             let (x, y) = to_root.try_inverse()?.transform_point(column, baseline);
-            let at = painter.get_position_for_offset(Offset::new(x, y));
+            let at = painter.position_for_offset(Offset::new(x, y));
             Some((
                 DocumentPosition::new(neighbour.entry.anchor.clone(), at.offset),
                 CaretMemory::after_step(column, at),

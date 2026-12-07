@@ -134,7 +134,7 @@ fn both(
 ) -> Option<FramePlan> {
     apply(walked, damage);
     walked
-        .render_scene(&Scene::of_version(version.clone()))
+        .render_scene(&Scene::from_version(version.clone()))
         .expect("the walked frame renders");
     apply(flattened, damage);
     flattened
@@ -214,18 +214,18 @@ fn a_raster_panic_renders_the_next_frame_in_full() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the warm-up renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
 
     let damage = row.recolor(1, Color::BLUE);
     apply(&mut capture, damage);
     capture.panic_after_next_record();
-    let scene = Scene::of_version(row.version());
+    let scene = Scene::from_version(row.version());
     #[expect(
         clippy::disallowed_methods,
         reason = "ADR-0287: the test holds the raster frame's own panic"
@@ -239,7 +239,7 @@ fn a_raster_panic_renders_the_next_frame_in_full() {
     let damage = row.recolor(3, Color::BLUE);
     apply(&mut capture, damage);
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the frame after the panic renders");
     let plan = capture.last_plan();
     assert!(
@@ -294,7 +294,7 @@ fn a_boundary_in_the_last_partly_damaged_pixel_draws_its_share() {
     let damage = Rect::from_ltrb(20.0, 10.0, 35.5, 20.0);
     walked.mark_dirty(damage);
     walked
-        .render_scene(&Scene::of_version(version.clone()))
+        .render_scene(&Scene::from_version(version.clone()))
         .expect("the walked frame renders");
     flattened.mark_dirty(damage);
     flattened
@@ -398,7 +398,7 @@ fn a_clipped_destination_reading_chunk_redraws_inside_its_clip() {
     // full.
     walked.mark_dirty(warm);
     walked
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the next frame renders");
     assert!(
         matches!(walked.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -496,12 +496,12 @@ fn region_frames_match_a_full_frame() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     partial
-        .render_scene(&Scene::of_version(corners.version()))
+        .render_scene(&Scene::from_version(corners.version()))
         .expect("the first frame renders");
     // A one-pixel damage moves the capture onto the retained target.
     partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     partial
-        .render_scene(&Scene::of_version(corners.version()))
+        .render_scene(&Scene::from_version(corners.version()))
         .expect("the warm-up renders");
     assert_eq!(partial.last_plan(), Some(FramePlan::RetainedFull));
     let before = partial.read_rgba().expect("readback");
@@ -513,7 +513,7 @@ fn region_frames_match_a_full_frame() {
     assert_eq!(region.rects().len(), 2, "one rect per corner: {region:?}");
     apply(&mut partial, damage);
     partial
-        .render_scene(&Scene::of_version(corners.version()))
+        .render_scene(&Scene::from_version(corners.version()))
         .expect("the region frame renders");
     assert_eq!(
         partial.last_plan(),
@@ -527,7 +527,7 @@ fn region_frames_match_a_full_frame() {
         &mut full,
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
-    full.render_scene(&Scene::of_version(corners.version()))
+    full.render_scene(&Scene::from_version(corners.version()))
         .expect("the full frame renders");
     assert_eq!(
         full.counters().region_passes,
@@ -672,11 +672,11 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     partial
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the first frame renders");
     partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     partial
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the warm-up renders");
     let retained = partial.read_retained_rgba().expect("readback");
 
@@ -689,7 +689,7 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
     assert_eq!(region.rects().len(), 2, "one rect per box: {region:?}");
     apply(&mut partial, damage);
     partial
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the region frame renders");
     assert_eq!(
         partial.last_plan(),
@@ -716,7 +716,7 @@ fn a_backdrop_effect_in_the_gap_between_a_regions_rects_is_left_alone() {
         &mut full,
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
-    full.render_scene(&Scene::of_version(owner.current().clone()))
+    full.render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the full frame renders");
     let (pixels, oracle) = (
         partial.read_rgba().expect("readback"),
@@ -917,11 +917,11 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the first frame renders");
         partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the warm-up renders");
 
         grouped_readers(
@@ -939,7 +939,7 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
             partial.mark_dirty(Rect::from_xywh(50.0, 100.0, 10.0, 10.0));
         }
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the partial frame renders");
         assert!(
             matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -955,7 +955,7 @@ fn a_backdrop_group_outside_the_damage_still_captures_at_its_first_member() {
             &mut full,
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
-        full.render_scene(&Scene::of_version(owner.current().clone()))
+        full.render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the full frame renders");
         let (pixels, oracle) = (
             partial.read_rgba().expect("readback"),
@@ -1150,18 +1150,18 @@ fn a_backdrop_filter_in_a_clipped_layer_reads_only_inside_the_clip() {
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the first frame renders");
         partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the warm-up renders");
 
         clipped_reader(&mut owner.writer(), nodes, Color::BLUE, clip, edges, false);
         owner.apply(SURFACE).expect("a recolour applies");
         apply(&mut partial, owner.patch_damage());
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the partial frame renders");
         assert!(
             matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -1173,7 +1173,7 @@ fn a_backdrop_filter_in_a_clipped_layer_reads_only_inside_the_clip() {
             &mut full,
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
-        full.render_scene(&Scene::of_version(owner.current().clone()))
+        full.render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the full frame renders");
         let (pixels, oracle) = (
             partial.read_rgba().expect("readback"),
@@ -1269,18 +1269,18 @@ fn a_box_a_content_clip_shows_in_one_pixel_repaints_in_a_partial_frame() {
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the first frame renders");
         partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the warm-up renders");
 
         content_clipped_box(&mut owner.writer(), holder, Color::BLUE, right, false);
         owner.apply(SURFACE).expect("a recolour applies");
         apply(&mut partial, owner.patch_damage());
         partial
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the partial frame renders");
         assert!(
             matches!(partial.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -1292,7 +1292,7 @@ fn a_box_a_content_clip_shows_in_one_pixel_repaints_in_a_partial_frame() {
             &mut full,
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
-        full.render_scene(&Scene::of_version(owner.current().clone()))
+        full.render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the full frame renders");
         let (pixels, oracle) = (
             partial.read_rgba().expect("readback"),
@@ -1408,7 +1408,7 @@ fn clipped_stripes(
         &mut full,
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
-    full.render_scene(&Scene::of_version(owner.current().clone()))
+    full.render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the frame renders");
     full.read_rgba().expect("readback")
 }
@@ -1501,7 +1501,7 @@ fn a_frame_counts_the_chunks_it_records() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     let counters = capture.counters();
     assert_eq!(
@@ -1523,14 +1523,14 @@ fn a_frame_counts_the_chunks_it_records() {
     );
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the warm-up renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
 
     let damage = row.recolor(1, Color::BLUE);
     apply(&mut capture, damage);
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the partial frame renders");
     assert!(
         matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -1557,7 +1557,7 @@ fn a_frame_counts_the_chunks_it_records() {
     );
 
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the frame with no damage renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Skip));
     assert_eq!(
@@ -1595,14 +1595,14 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the first frame renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
     assert_eq!(capture.counters().gpu, one_run, "a direct frame");
 
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the warm-up renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::RetainedFull));
     assert_eq!(
@@ -1617,7 +1617,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     let damage = row.recolor(1, Color::BLUE);
     apply(&mut capture, damage);
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the partial frame renders");
     assert!(
         matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -1635,7 +1635,7 @@ fn a_frame_counts_the_gpu_work_it_encodes() {
     );
 
     capture
-        .render_scene(&Scene::of_version(row.version()))
+        .render_scene(&Scene::from_version(row.version()))
         .expect("the frame with no damage renders");
     assert_eq!(capture.last_plan(), Some(FramePlan::Skip));
     assert_eq!(
@@ -1699,7 +1699,7 @@ fn a_backdrop_filter_counts_its_snapshot_and_a_draw_per_pass() {
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
         capture
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the frame renders");
         assert_eq!(capture.last_plan(), Some(FramePlan::Direct));
         capture.counters().gpu
@@ -1769,7 +1769,7 @@ fn a_clip_that_contains_its_draws_resolves_no_mask() {
             DamageRegion::Full(flui_layer::FullReason::FirstFrame),
         );
         capture
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the frame renders");
         (
             capture.counters().gpu,
@@ -1926,18 +1926,18 @@ fn caret_blink_counters(
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     capture
-        .render_scene(&Scene::of_version(list.version()))
+        .render_scene(&Scene::from_version(list.version()))
         .expect("the first frame renders");
     capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     capture
-        .render_scene(&Scene::of_version(list.version()))
+        .render_scene(&Scene::from_version(list.version()))
         .expect("the warm-up renders");
     let mut total = crate::frame::protocol::RasterCounters::default();
     for _ in 0..blinks {
         let damage = list.blink();
         apply(&mut capture, damage);
         capture
-            .render_scene(&Scene::of_version(list.version()))
+            .render_scene(&Scene::from_version(list.version()))
             .expect("a blink renders");
         assert!(
             matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -2004,7 +2004,7 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
             }
         })
     };
-    let scene = Scene::of_version(publish_root(&mut owner, &[rows], None));
+    let scene = Scene::from_version(publish_root(&mut owner, &[rows], None));
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     apply(
         &mut capture,
@@ -2212,7 +2212,7 @@ fn full_frame(
 ) -> Drawn {
     apply(capture, DamageRegion::Full(reason));
     capture
-        .render_scene(&Scene::of_version(version.clone()))
+        .render_scene(&Scene::from_version(version.clone()))
         .expect("a full frame renders");
     assert!(
         matches!(
@@ -2466,7 +2466,7 @@ fn a_frame_beside_the_chunks(capture: &mut RetainedCapture, version: &SceneVersi
         )),
     );
     capture
-        .render_scene(&Scene::of_version(version.clone()))
+        .render_scene(&Scene::from_version(version.clone()))
         .expect("the frame beside the chunks renders");
     assert!(
         matches!(capture.last_plan(), Some(FramePlan::RetainedPartial(_))),
@@ -2518,7 +2518,7 @@ fn an_atlas_reset_misses_every_cached_recording() {
     let version = mixed_scene();
     let second_frame = |capture: &mut RetainedCapture, plugin: bool| {
         apply(capture, DamageRegion::Full(FullReason::FirstFrame));
-        let scene = Scene::of_version(version.clone());
+        let scene = Scene::from_version(version.clone());
         if plugin {
             capture.render_plugin_frame(&scene, false)
         } else {
@@ -2580,7 +2580,7 @@ fn a_frame_not_shown_is_retried_without_recording() {
         return;
     };
     let version = mixed_scene();
-    let scene = Scene::of_version(version.clone());
+    let scene = Scene::from_version(version.clone());
     let mut fresh = renderer.retained_capture((SIDE, SIDE)).expect("capture");
     fresh.keep_recorded_ir();
     let oracle = full_frame(&mut fresh, &version, FullReason::FirstFrame);
@@ -3324,7 +3324,7 @@ fn a_target_fill_drawn_at_a_new_size_fills_the_new_size() {
     let fill = chunk_of(&mut owner.writer(), 2, |canvas| {
         canvas.draw_color(Color::RED, BlendMode::SrcOver);
     });
-    let scene = Scene::of_version(publish_root(&mut owner, &[fill], None));
+    let scene = Scene::from_version(publish_root(&mut owner, &[fill], None));
     renderer
         .render_scene(&scene, (32, 32))
         .expect("the small frame renders");
@@ -3429,7 +3429,7 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         for _ in 0..8 {
             apply(&mut capture, DamageRegion::Full(FullReason::FirstFrame));
             capture
-                .render_scene(&Scene::of_version(owner.current().clone()))
+                .render_scene(&Scene::from_version(owner.current().clone()))
                 .expect("the first frames render");
             if capture.recording_cache_work().0 == kept + 1 {
                 first = Some(capture.counters());
@@ -3443,7 +3443,7 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
         );
         capture.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
         capture
-            .render_scene(&Scene::of_version(owner.current().clone()))
+            .render_scene(&Scene::from_version(owner.current().clone()))
             .expect("the warm-up renders");
         let _ = capture.recording_cache_work();
 
@@ -3461,7 +3461,7 @@ fn a_cache_over_its_budget_looks_only_at_what_each_frame_evicts() {
                 for _ in 0..DRAWS_TO_ADMIT {
                     apply(&mut capture, damage);
                     capture
-                        .render_scene(&Scene::of_version(owner.current().clone()))
+                        .render_scene(&Scene::from_version(owner.current().clone()))
                         .expect("the update renders");
                     let counters = capture.counters();
                     assert_eq!(counters.chunks_recorded, 1, "only the cell records");
@@ -3496,7 +3496,7 @@ fn a_slot_that_draws_another_owners_version_drops_the_first_owners_recordings() 
     let draw = |version: SceneVersion| {
         for _ in 0..DRAWS_TO_ADMIT {
             renderer
-                .render_scene(&Scene::of_version(version.clone()), (SIDE, SIDE))
+                .render_scene(&Scene::from_version(version.clone()), (SIDE, SIDE))
                 .expect("the frame renders");
         }
         renderer.context().kept_recordings()
@@ -3539,7 +3539,7 @@ fn a_renderer_frame_of_another_owners_version_drops_the_first_owners_recordings(
         for _ in 0..DRAWS_TO_ADMIT {
             apply(&mut capture, DamageRegion::Full(FullReason::FirstFrame));
             capture
-                .render_scene(&Scene::of_version(owner.version()))
+                .render_scene(&Scene::from_version(owner.version()))
                 .expect("the frame renders");
         }
         assert_eq!(capture.recording_cache_work().0, 4, "{row}'s boxes alone");
@@ -3685,7 +3685,7 @@ fn scroll_one_row_under_fixed_clip() {
                 DamageRegion::Full(flui_layer::FullReason::FirstFrame),
             );
             capture
-                .render_scene(&Scene::of_version(first.clone()))
+                .render_scene(&Scene::from_version(first.clone()))
                 .expect("the first frame renders");
         }
         for frame in 1..=FRAMES {
@@ -3693,7 +3693,7 @@ fn scroll_one_row_under_fixed_clip() {
             let version = list.version();
             apply(&mut cached, damage);
             cached
-                .render_scene(&Scene::of_version(version.clone()))
+                .render_scene(&Scene::from_version(version.clone()))
                 .expect("a scrolled frame renders");
             full_frame(&mut recorded, &version, flui_layer::FullReason::DamageOff);
             // The full frame after the first draws, and so captures, every
@@ -3850,11 +3850,11 @@ fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     partial
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the first frame renders");
     partial.mark_dirty(Rect::from_ltrb(0.0, 0.0, 1.0, 1.0));
     partial
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the warm-up renders");
     let before = partial.read_rgba().expect("readback");
 
@@ -3867,7 +3867,7 @@ fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
     assert_eq!(region.rects().len(), 2, "one rect per box: {region:?}");
     apply(&mut partial, damage);
     partial
-        .render_scene(&Scene::of_version(owner.current().clone()))
+        .render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the region frame renders");
     let Some(FramePlan::RetainedPartial(planned)) = partial.last_plan() else {
         panic!("a region frame: {:?}", partial.last_plan());
@@ -3891,7 +3891,7 @@ fn a_heavy_chunk_redraws_a_region_under_its_bounding_box() {
         &mut full,
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
-    full.render_scene(&Scene::of_version(owner.current().clone()))
+    full.render_scene(&Scene::from_version(owner.current().clone()))
         .expect("the full frame renders");
     let (pixels, oracle) = (
         partial.read_rgba().expect("readback"),

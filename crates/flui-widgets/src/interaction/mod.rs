@@ -18,7 +18,7 @@ mod gesture_alternatives;
 mod gesture_detector;
 mod hit_slop;
 mod listener;
-mod meta_data;
+mod metadata;
 mod mouse_region;
 #[doc(hidden)]
 pub mod node;
@@ -62,7 +62,7 @@ pub use gesture_detector::{
 };
 pub use hit_slop::{ContentShape, HitSlop};
 pub use listener::Listener;
-pub use meta_data::MetaData;
+pub use metadata::Metadata;
 pub use mouse_region::MouseRegion;
 pub use offstage::Offstage;
 pub use pan_claim_region::PanClaimRegion;

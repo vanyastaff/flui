@@ -197,7 +197,7 @@ pub struct SceneSnapshot {           // Send + Sync; moves by value; never Arc<S
 - A slot is bound to one presentation and is the `SurfaceGeneration` authority: a
   reconfigure/resize bumps the generation before the next frame is accepted, and a frame whose
   generation mismatches is refused before rendering with the verdict `SurfaceStale`.
-- The slot answers each frame with a `RasterVerdict` (`Presented`, `NoPresent`, `NotShown`,
+- The slot answers each frame with a `FrameStatus` (`Presented`, `NoPresent`, `NotShown`,
   `Retry`, `SurfaceStale`, `DeviceLost`, `Failed`).
 - The executor runs on a raster thread on the Wayland host and inline on the owner thread
   elsewhere (ADR-0305 §10); both placements keep this protocol.

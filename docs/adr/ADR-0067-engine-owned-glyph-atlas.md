@@ -124,7 +124,7 @@ outside shaping and without that font lock; it does not restore the old ambient 
 - Deleted: `text.rs` (`TextRenderer`, `TextPlacement`), the glyph ranges on
   `DrawSegment`, `seal_text_tail`/`claim_text_entry`, the claimed-text
   bookkeeping and gap passes in `replay` and `layer_offscreen`,
-  `EngineError::{TextPrepare, TextRender}`, the glyphon dependency, and the
+  `flui_engine::Error::{TextPrepare, TextRender}`, the glyphon dependency, and the
   `RUSTSEC-2026-0253` (`lru` via glyphon) ignore in `deny.toml`.
 
 ## Consequences
@@ -172,5 +172,5 @@ outside shaping and without that font lock; it does not restore the old ambient 
 `rasterized_glyphs_land_and_equal_keys_share_a_slot`
 (`crates/flui-engine/src/resources/glyph_atlas.rs`); `glyph_colour_lands_as_recorded`
 and the strengthened `the_engine_does_not_shape`
-(`crates/flui-engine/src/paragraph_readback_tests.rs`). The
+(`crates/flui-engine/src/tests/paragraph_readback.rs`). The
 benchmark is `crates/flui-engine/benches/text_throughput.rs`.

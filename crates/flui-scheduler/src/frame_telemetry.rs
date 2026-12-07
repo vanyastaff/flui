@@ -571,7 +571,7 @@ impl PendingInputEpochs {
 
     /// Read every pending epoch `cut` covers WITHOUT draining it — for a submit
     /// attempt that failed on a path its own caller has already armed a retry for (e.g.
-    /// `EngineError::SurfaceLost`). Draining here would leave the eventual retry's own real
+    /// `flui_engine::Error::SurfaceLost`). Draining here would leave the eventual retry's own real
     /// [`Self::drain`] with nothing to attribute to the inputs that arrived before the
     /// failed attempt, so the frame that eventually reaches the screen would carry no
     /// attribution for them at all.

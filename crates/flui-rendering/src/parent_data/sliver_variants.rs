@@ -3,7 +3,7 @@
 
 use std::hash::{Hash, Hasher};
 
-use super::base::ParentData;
+use super::ParentData;
 use flui_foundation::geometry::{Offset, canonical_bits_f64};
 
 // ============================================================================
@@ -148,7 +148,7 @@ impl Hash for SliverMultiBoxAdaptorParentData {
 /// Describes nothing: the index and the semantic position are the child's slot in its list,
 /// which the element side stamps and the list's layout rewrites, and the layout offset is the
 /// layout's output. No view sets any of them.
-impl crate::parent_data::base::ParentData for SliverMultiBoxAdaptorParentData {}
+impl crate::parent_data::ParentData for SliverMultiBoxAdaptorParentData {}
 
 // ============================================================================
 // SLIVER PHYSICAL PARENT DATA

@@ -228,6 +228,7 @@ fn the_client_knows_while_the_keyboard_composes() {
 fn an_edit_replaces_the_range_appkit_names() {
     struct Case {
         name: &'static str,
+        field: &'static str,
         text: &'static str,
         replacement: Option<Utf16Range>,
         expected: &'static str,
@@ -236,29 +237,74 @@ fn an_edit_replaces_the_range_appkit_names() {
         Case {
             // Press-and-hold `e`, then pick `é`: AppKit replaces the `e`.
             name: "an accent replaces the letter it was held on",
+            field: "cafe",
             text: "é",
             replacement: Some(span(3, 4)),
             expected: "café",
         },
         Case {
             name: "no range inserts at the caret",
+            field: "cafe",
             text: "!",
             replacement: None,
             expected: "cafe!",
         },
         Case {
             name: "a range past the end is clamped to the document",
+            field: "cafe",
             text: "s",
             replacement: Some(span(9, 12)),
             expected: "cafes",
         },
+        // "a😀b" is units [a, D83D, DE00, b].
+        Case {
+            name: "a range ending inside a pair deletes the whole pair",
+            field: "a😀b",
+            text: "",
+            replacement: Some(span(1, 2)),
+            expected: "ab",
+        },
+        Case {
+            name: "a range starting inside a pair deletes the whole pair",
+            field: "a😀b",
+            text: "",
+            replacement: Some(span(2, 3)),
+            expected: "ab",
+        },
+        Case {
+            name: "a collapsed range inside a pair inserts before the pair",
+            field: "a😀b",
+            text: "x",
+            replacement: Some(span(2, 2)),
+            expected: "ax😀b",
+        },
     ];
     for case in cases {
-        let store = InMemoryTextStore::new("cafe");
+        let store = InMemoryTextStore::new(case.field);
         let (client, _) = serving(&store);
         client.insert_text(case.text.into(), case.replacement);
         assert_eq!(store.text(), case.expected, "{}", case.name);
     }
+}
+
+/// A composition whose replacement range splits a surrogate pair replaces the
+/// whole pair and is marked over what it inserted; a protected field widens
+/// the same way, though its text is never read.
+#[test]
+fn a_split_pair_is_replaced_whole_by_a_composition_and_in_a_protected_field() {
+    // "a😀b" is units [a, D83D, DE00, b].
+    let store = InMemoryTextStore::new("a😀b");
+    let (client, _) = serving(&store);
+    client.set_marked_text("か".into(), span(1, 1), Some(span(2, 3)));
+    assert_eq!(store.text(), "aかb");
+    assert_eq!(store.composition(), Some(composing(span(1, 2))));
+    assert_eq!(store.selection(), caret(2));
+
+    let protected = InMemoryTextStore::new("a😀b");
+    protected.set_protected(true);
+    let (client, _) = serving(&protected);
+    client.insert_text(String::new(), Some(span(1, 2)));
+    assert_eq!(protected.text(), "ab");
 }
 
 #[test]

@@ -49,7 +49,7 @@ own it.
   2. *A name* counts only as a whole identifier (`names_whole_identifier`) in the code of a
      row's lines: not preceded or followed by a letter, a digit or an underscore, and not in a
      comment (a row's lines below a block comment left open are not read). A row that names
-     `RenderSliverFloatingHeaderBase` then does not cover `RenderSliverFloatingHeader`, and
+     `RenderSliverFloatingExtentHeader` then does not cover `RenderSliverFloatingHeader`, and
      `// RenderX is covered elsewhere` covers nothing. A name inside a string literal counts:
      by convention a row that names a type in a string, such as an assertion message,
      exercises it.
@@ -603,7 +603,7 @@ gets wrong.
 
 The four persistent headers of `sliver_persistent_header.rs` take explicit minimum and maximum
 extents and share `PersistentHeaderCore`; the floating ones are
-`RenderSliverFloatingHeaderBase<M: FloatingHeaderMode>`. Flutter's three newer headers are the
+`RenderSliverFloatingExtentHeader<M: FloatingHeaderMode>`. Flutter's three newer headers are the
 same three behaviours with extents measured from children.
 
 - **Shape.** Three objects in a new module `sliver/child_sized_header.rs` *(proposed)*, reusing
@@ -616,7 +616,7 @@ same three behaviours with extents measured from children.
     prototypes its configuration says are present. The child is laid out between the minimum
     and `max(minimum, maximum - shrink)`; the scroll obstruction is the minimum (#162661).
   - `RenderSliverFloatingHeader` *(proposed)*: `Single`, the floating state of
-    `RenderSliverFloatingHeaderBase` (effective scroll offset, snap through
+    `RenderSliverFloatingExtentHeader` (effective scroll offset, snap through
     `FloatingHeaderSnapConfiguration` and `SnapCommand`) with the child's extent as the maximum
     and zero as the minimum.
 - **The resizing header's maximum.** With a maximum prototype it is the prototype's extent.
@@ -693,7 +693,7 @@ same three behaviours with extents measured from children.
   a sibling before or after it. R7's test asserts the order a screen reader meets; if it fails,
   the header's node takes its place through ADR-0226's reading order, with no new mechanism.
 - **What moves.** The floating state machine is lifted out of
-  `RenderSliverFloatingHeaderBase` into a private type both families own, in its own file;
+  `RenderSliverFloatingExtentHeader` into a private type both families own, in its own file;
   `sliver_persistent_header.rs` shrinks, and its public names do not change.
 - **Widgets.** `PinnedHeaderSliver::new(child)`, `SliverResizingHeader::new(child)` with
   `.min_extent_prototype(..)` and `.max_extent_prototype(..)`, `SliverFloatingHeader::new(child)`

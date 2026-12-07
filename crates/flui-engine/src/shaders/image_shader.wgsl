@@ -1,5 +1,5 @@
 // Tiled and affine-transformed `Shader::Image` rounded-quad shader.
-// Prepended with `common/clip.wgsl`, `common/clip_table.wgsl`, `common/coverage.wgsl`.
+// Prepended with `include/clip.wgsl`, `include/clip_table.wgsl`, `include/coverage.wgsl`.
 
 struct Viewport {
     size: vec2<f32>,

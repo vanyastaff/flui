@@ -16,7 +16,7 @@ last update of a static scene until unrelated input arrives.
 ## Decision
 
 After surface and device recovery are classified, other recoverable engine errors
-settle the frame as `RasterVerdict::Retry`. The slot's record carries that verdict
+settle the frame as `FrameStatus::Retry`. The slot's record carries that verdict
 before the executor wakes the owner, so a frame's retry cannot be lost to a full
 channel.
 
@@ -33,7 +33,7 @@ callbacks a nonblocking progress opportunity before admission can refuse another
 frame; otherwise repeated refusal can prevent the very retirement it awaits.
 Browser completion progresses through the event loop instead of blocking paint.
 
-`PresentDisposition` keeps its existing meaning. The bounded `NotShown` retry
+`PresentOutcome` keeps its existing meaning. The bounded `NotShown` retry
 policy remains distinct from resource backpressure. Transient retries use the
 runner's existing no-present pacing, not an immediate inner retry loop. Repeated
 recoverable failures can therefore keep requesting paced frames; this decision
@@ -44,7 +44,7 @@ does not introduce a timeout that silently drops owed content.
 - `every_failure_boundary_retires_its_ticket` fills the lossy ack channel, fails
   with backpressure or a missing retained source, observes reliable retry debt and
   wake delivery, then successfully renders the next frame.
-- flui-engine's `window_slots` and `raster_executor` tests check transient,
+- flui-engine's `window_slots` and `executor` tests check transient,
   terminal and device failures of a window slot, followed by successful
   submissions; the web draws through the same slots.
 - `surface_lost_retry_preserves_the_original_input_epoch_for_the_presented_frame`

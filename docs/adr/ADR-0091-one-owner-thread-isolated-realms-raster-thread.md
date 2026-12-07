@@ -60,7 +60,7 @@ and production ran inline:
   has been awaited (`crates/flui-app/src/app/runner/web.rs`).
 - Every renderer creates its own `wgpu::Instance`, surface and adapter,
   and every painter builds its own glyph atlas
-  over the process-wide font system (`crates/flui-engine/src/painter/mod.rs:73`, `:163-167`).
+  over the process-wide font system (`crates/flui-engine/src/painter.rs`).
 
 ADR-0045 decision 2 scoped GPU services to one owner thread, shared only the `ShaderCache`, kept
 the glyph atlas per surface, and rejected process-wide sharing because it "reintroduces a
@@ -147,7 +147,7 @@ inter-present interval against the display period) holds on that platform. The W
 ### 6. The raster owner stays in `flui-engine`
 
 The raster owner moves into the runtime only after [ADR-0087](ADR-0087-raster-contract-and-cpu-backend.md)
-has moved `RasterBackend`, `PresentDisposition` and a wgpu-free `RasterError` into `flui-layer`,
+has moved `RasterBackend`, `PresentOutcome` and a wgpu-free `RasterError` into `flui-layer`,
 so the runtime can hold it without reaching wgpu. The move is optional and not part of H0.
 
 ### 7. External content

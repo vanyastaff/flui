@@ -48,7 +48,7 @@ Crop origins align with the attachment's 2×2 derivative grid; the original
 scissor bounds both isolation and composite writes despite this alignment.
 An SSAA tile with no attachment intersection is skipped before admission.
 
-`WgpuPainter::render_to_texture` accepts the backing texture and creates its view
+`FramePainter::render_to_texture` accepts the backing texture and creates its view
 itself. It validates format, extent, dimension, layers, sample count and usages.
 This avoids an unverifiable public texture/view pair. The view-only entry point
 remains usable for operations whose accepted result does not require reading the

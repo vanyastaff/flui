@@ -83,7 +83,7 @@ the adapter cannot render to and blend `Rgba16Float`; the display reports no hea
 the engine reads the same from a figure it cannot believe: a headroom multiplier that is not
 finite, or a peak or SDR white luminance that is not finite and positive);
 the surface lists no such pair. A surface with none of those sRGB pairs is refused with
-`EngineError::UnsupportedSurfaceColorConfiguration` whatever was requested, as before. A colour
+`flui_engine::Error::UnsupportedSurfaceColorConfiguration` whatever was requested, as before. A colour
 space is never chosen by `Auto`: an FP16 surface would otherwise brighten encoded values.
 
 ### §3. One working space: extended-range sRGB-encoded, premultiplied, blended encoded

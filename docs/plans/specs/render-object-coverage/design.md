@@ -462,7 +462,7 @@ two things the new users need are not there.
   freeze admits.
 
   *Decision.* `Virtualizer::splice(at, removed, inserted, anchor) -> Result<SplicedAnchor,
-  SpliceOutOfRange>`: `removed` items leave at `at` and `inserted` unmeasured ones take their
+  SpliceOutOfRangeError>`: `removed` items leave at `at` and `inserted` unmeasured ones take their
   place, in O(log n) plus the runs it removes (the tree is cut at `at` and at the end of the
   run after the edit, and the pieces are joined). Items on either side keep their state, and
   what the run after the edit keeps is rebuilt with the inserted run, so no two equal runs are
@@ -482,7 +482,7 @@ two things the new users need are not there.
   the sliver sums the corrections of the splices it applied and returns that sum as the
   scroll offset correction of a pass that does nothing else, before its walk queries, and the
   viewport lays out again at the corrected offset. An `at` past the end is
-  `SpliceOutOfRange` in every build and changes nothing. The module documentation states the
+  `SpliceOutOfRangeError` in every build and changes nothing. The module documentation states the
   splice. Acceptance, in `flui-rendering`'s tests: through the public API in `tests/`,
   `a_splice_keeps_the_extents_on_both_sides`, `a_splice_moves_the_anchor_with_its_item`,
   `a_splice_above_the_anchor_returns_its_correction`,
@@ -814,7 +814,7 @@ so a different answer can be given per item.
     sliver's shown answer, which item effects join.
 11. **Names.** Recommended: Flutter's public names where the object is the same, FLUI's where it
     departs. Two near-collisions: `RenderSliverFloatingHeader` beside the existing generic root
-    `RenderSliverFloatingHeaderBase` (if that reads badly the root is renamed in W10), and
+    `RenderSliverFloatingExtentHeader` (if that reads badly the root is renamed in W10), and
     `AnchoredPlacement` beside the lazy family's `Placement`, which is the slide of a list item
     and a different concept (if that reads badly the new one is `PopupPlacement`).
 12. **Is `Virtualizer::splice` a defect fix the freeze admits?** Recommended: yes. ADR-0003

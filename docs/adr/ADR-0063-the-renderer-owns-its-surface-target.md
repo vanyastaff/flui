@@ -85,7 +85,7 @@ borrowed-safe `create_surface(&W)` that #1043 names, sound only by GPUI's owners
    `Renderer: Send` is derived with no manual impl; `Renderer: !Sync` is stated by its own
    `PhantomData<Cell<()>>` field rather than by accident of another field's type.
 3. **Probe before creating, and type the answer.**
-   `EngineError::SurfaceTargetUnavailable { source: HandleError }` — recoverable for `Unavailable`
+   `flui_engine::Error::SurfaceTargetUnavailable { source: HandleError }`, recoverable for `Unavailable`
    (owner suspended or closing; the runners' backoff retries), fatal otherwise. The probe duplicates
    wgpu's own call because `wgpu::CreateSurfaceError` exposes the `HandleError` only as text;
    without it "the window is gone" and "the driver refused" are one undifferentiated error.
@@ -131,14 +131,14 @@ borrowed-safe `create_surface(&W)` that #1043 names, sound only by GPUI's owners
    - Win32, AppKit and Android changes are type-checked by `cross-typecheck`, not executed on the
      development host.
 6. **The renderer releases its surface on a signal and rebuilds unconditionally when a window
-   returns.** `Renderer::release_surface()` and `Renderer::recreate_surface() -> EngineResult<()>`;
+   returns.** `Renderer::release_surface()` and `Renderer::recreate_surface() -> flui_engine::Result<()>`;
    a frame acquired while released sees `SurfaceAcquireOutcome::Released` (a skip, distinct from
    `Lost`, which would churn generations through a deliberately absent surface). `flui-native`
    carries the signal as the per-window `on_surface_status_change(Box<dyn FnMut(bool) + Send>)`:
    `false` before the handle dies, `true` when one is available again. It defaults to a no-op, so a
    backend that never emits it conforms by absence (the surface is never released). `flui-app`
    answers in `runner/surface_lifecycle.rs`'s `ensure_surface`, returning
-   `SurfaceLifecycleOutcome::{Released, Recreated, Failed(EngineError)}`; `Recreated` obliges the
+   `SurfaceLifecycleOutcome::{Released, Recreated, Failed(flui_engine::Error)}`; `Recreated` obliges the
    caller to mint a surface generation and mark a full repaint (`#[must_use]` catches a dropped
    value, not an ignored variant).
    - **Only the surface is rebuilt, never the GPU stack.** Width/height are kept (a resize can

@@ -43,7 +43,7 @@ pub use box_protocol::{
     ActualBaselineChildCallback, BoxChildIntrinsicCallback, BoxConstraintsCacheKey,
     BoxHitTestEntry, BoxHitTestResult, BoxProtocol, ChildState, DegradationProbe,
     DriverBoxLayoutContext, ErasedBoxLayoutContext, ErasedChildState, HitTestChildCallback,
-    LayoutChildCallback, RawBoxHitTestContext, RawBoxLayoutContext, SliverLayoutChildCallback,
+    RawBoxHitTestContext, RawBoxLayoutContext,
 };
 pub use context_api::{HitTestContextApi, LayoutContextApi};
 pub use into_render_object::IntoRenderObject;

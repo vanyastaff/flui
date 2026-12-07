@@ -25,7 +25,7 @@ use flui_interaction::drag::{
 };
 use flui_interaction::pointer::HitTestBehavior;
 use flui_interaction::pointer::LocalPayloadTarget;
-use flui_objects::RenderMetaData;
+use flui_objects::RenderMetadata;
 use flui_platform::transfer::data::{DropFeedback, TransferActions};
 use flui_rendering::protocol::BoxProtocol;
 use flui_view::element::ElementKind;
@@ -488,7 +488,7 @@ struct ReceiverAnchor {
 }
 
 impl ReceiverAnchor {
-    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetaData) {
+    fn publish(&self, ctx: &RenderObjectContext<'_>, render_object: &mut RenderMetadata) {
         let slot = DropReceiverSlot(Rc::clone(&self.receiver) as Rc<dyn DropReceiver>);
         let payload: Rc<dyn Any> = Rc::new(slot);
         match ctx.register_local_payload(payload) {
@@ -506,10 +506,10 @@ impl ReceiverAnchor {
 
 impl RenderView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetaData;
+    type RenderObject = RenderMetadata;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetaData::new();
+        let mut render_object = RenderMetadata::new();
         render_object.set_behavior(HitTestBehavior::Translucent);
         self.publish(ctx, &mut render_object);
         render_object

@@ -904,8 +904,8 @@ fn huge_count_saturates() {
     assert_eq!(stagger.delay(usize::MAX, usize::MAX), Duration::MAX);
     let exact = Stagger::new(Duration::from_secs(1), StaggerOrigin::First);
     assert_eq!(
-        exact.delay(1 << 40, usize::MAX),
-        Duration::from_secs(1 << 40)
+        exact.delay(usize::MAX / 2, usize::MAX),
+        Duration::from_secs(u64::try_from(usize::MAX / 2).expect("usize fits u64"))
     );
 }
 

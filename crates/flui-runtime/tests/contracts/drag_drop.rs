@@ -19,7 +19,7 @@ use flui_interaction::drag::{
 use flui_interaction::pointer::LocalPayloadTarget;
 use flui_native::testing::{HeadlessDragAndDrop, HeadlessHostWindow, HeadlessPlatform};
 use flui_native::{HostWindow, Platform};
-use flui_objects::RenderMetaData;
+use flui_objects::RenderMetadata;
 use flui_platform::WindowOptions;
 use flui_platform::transfer::data::{
     DropFeedback, TransferActions, TransferFormat, TransferLimits, TransferPayload,
@@ -112,10 +112,10 @@ struct ReceiverAnchor {
 
 impl RenderView for ReceiverAnchor {
     type Protocol = BoxProtocol;
-    type RenderObject = RenderMetaData;
+    type RenderObject = RenderMetadata;
 
     fn create_render_object(&self, ctx: &RenderObjectContext<'_>) -> Self::RenderObject {
-        let mut render_object = RenderMetaData::new();
+        let mut render_object = RenderMetadata::new();
         render_object.set_behavior(HitTestBehavior::Translucent);
         let target = ctx
             .register_local_payload(Rc::clone(&self.slot) as Rc<dyn std::any::Any>)
