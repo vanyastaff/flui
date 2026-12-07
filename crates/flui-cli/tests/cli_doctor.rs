@@ -523,3 +523,51 @@ fn doctor_checks_the_associated_domains_only_when_asked() {
         "{domains}"
     );
 }
+
+/// A project that targets Windows without naming its MSIX publisher is
+/// warned that `flui build windows --msix` makes a test package; naming one
+/// passes, and a project that does not target Windows gets no such check.
+#[test]
+fn doctor_warns_when_a_windows_project_names_no_publisher() {
+    const CARGO: &[u8] =
+        b"[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
+    const APP: &str = "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n";
+    let windows_identity = |flui_toml: &str| {
+        let dir = project(&[
+            ("Cargo.toml", CARGO),
+            ("src/lib.rs", b""),
+            ("flui.toml", flui_toml.as_bytes()),
+        ]);
+        let output = flui()
+            .current_dir(dir.path())
+            .args(["--json", "doctor", "--web"])
+            .output()
+            .expect("flui doctor");
+        checks(&output.stdout)
+            .into_iter()
+            .filter(|check| check["id"] == "project.windows-identity")
+            .collect::<Vec<_>>()
+    };
+
+    let unnamed = windows_identity(&format!("{APP}[build]\ntarget_platforms = [\"windows\"]\n"));
+    assert!(
+        unnamed.len() == 1
+            && unnamed[0]["status"] == "warn"
+            && unnamed[0]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("test package"))
+            && unnamed[0]["fix"]
+                .as_str()
+                .is_some_and(|fix| fix.contains("[signing.windows]")),
+        "{unnamed:#?}"
+    );
+
+    let named = windows_identity(&format!(
+        "{APP}[build]\ntarget_platforms = [\"windows\"]\n\
+         [signing.windows]\npublisher = \"CN=Example Corp\"\n"
+    ));
+    assert!(named.len() == 1 && named[0]["status"] == "ok", "{named:#?}");
+
+    let linux = windows_identity(&format!("{APP}[build]\ntarget_platforms = [\"linux\"]\n"));
+    assert!(linux.is_empty(), "{linux:#?}");
+}

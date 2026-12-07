@@ -143,6 +143,14 @@ impl AppVersion {
         })
     }
 
+    /// The version's `major`, `minor` and `patch` components, without its
+    /// pre-release or build metadata: the first three parts of an MSIX
+    /// package's `major.minor.build.revision`.
+    #[must_use]
+    pub(crate) fn release_components(&self) -> [u64; 3] {
+        [self.version.major, self.version.minor, self.version.patch]
+    }
+
     /// The numbers a package built with `profile` states, `build` being the
     /// project's `[app] build`.
     ///

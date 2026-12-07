@@ -330,6 +330,10 @@ enum Commands {
         /// Build a named workspace package's binary.
         #[arg(long)]
         package: Option<String>,
+
+        /// Windows: package the application as MSIX, its identity from flui.toml
+        #[arg(long)]
+        msix: bool,
     },
 
     /// Run tests
@@ -922,8 +926,19 @@ fn main() {
             package,
             library,
             simulator,
+            msix,
         } => commands::build::execute(
-            platform, release, output, universal, example, package, library, simulator,
+            platform,
+            commands::build::BuildOptions {
+                release,
+                universal,
+                library,
+                simulator,
+                example,
+                package,
+                msix,
+            },
+            output,
         ),
 
         Commands::Test {

@@ -180,7 +180,7 @@ impl DesktopBuilder {
 impl DesktopBuilder {
     /// What the crates `artifacts` link for `triple` declare: those of the
     /// member the build compiled, not of its siblings in the workspace.
-    fn declarations(
+    pub(crate) fn declarations(
         ctx: &BuilderContext,
         artifacts: &BuildArtifacts,
         triple: &str,

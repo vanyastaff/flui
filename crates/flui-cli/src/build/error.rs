@@ -107,6 +107,10 @@ pub(crate) enum BuildError {
     #[error("signing the APK: {0}")]
     AndroidSigning(#[from] crate::build::android_signing::AndroidSigningError),
 
+    /// An MSIX package cannot be made
+    #[error("MSIX: {0}")]
+    Msix(#[from] crate::build::msix::MsixError),
+
     /// The application's version has no form a package can state
     #[error("flui.toml: [app] {0}")]
     AppVersion(#[from] crate::build::app_version::AppVersionError),

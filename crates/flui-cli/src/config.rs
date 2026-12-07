@@ -24,6 +24,14 @@
 //! keystore = "keys/upload.jks"
 //! alias = "upload"
 //!
+//! # Optional: who publishes the MSIX package (`flui build windows --msix`),
+//! # the subject of the certificate that signs it; without it the package is
+//! # an unsigned test package. The certificate's password comes from
+//! # FLUI_WINDOWS_CERTIFICATE_PASSWORD.
+//! [signing.windows]
+//! publisher = "CN=Example Corp, O=Example Corp, C=US"
+//! certificate = "keys/example.pfx"
+//!
 //! # Optional: the path a web build is served from, its page's `<base href>`.
 //! [web]
 //! base_href = "/apps/demo/"
@@ -40,6 +48,7 @@ use crate::app_id::AppId;
 use crate::build::android_signing::AndroidReleaseKey;
 use crate::build::app_floor::{AppFloors, PlatformsConfig};
 use crate::build::app_version::{AppVersion, BuildNumber};
+use crate::build::msix::WindowsSigning;
 use crate::build::web_page::{BaseHref, ThemeColor, WebPage};
 use crate::error::{CliError, CliResult, ResultExt};
 use crate::types::{DisplayName, ProjectName};
@@ -94,11 +103,15 @@ pub(crate) struct SigningConfig {
     /// `[signing.android]`: the release key of the APK.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) android: Option<AndroidReleaseKey>,
+    /// `[signing.windows]`: the MSIX package's publisher and the certificate
+    /// that signs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) windows: Option<WindowsSigning>,
 }
 
 impl SigningConfig {
     fn is_empty(&self) -> bool {
-        self.android.is_none()
+        self.android.is_none() && self.windows.is_none()
     }
 }
 

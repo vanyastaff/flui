@@ -5,7 +5,9 @@
 //! Check ids are stable, for agents and CI reading `--json`:
 //! `project.declarations` (the graph's declarations read), `project.android-manifest`
 //! (the project's own Android manifest), `project.single-instance` (a Linux or
-//! Windows build that opens links or files keeps one instance) and
+//! Windows build that opens links or files keeps one instance),
+//! `project.windows-identity` (a project targeting Windows names the publisher
+//! of its MSIX package) and
 //! `project.manifest` (one per `--manifest` path, the path in the event's
 //! `path`).
 
@@ -37,6 +39,7 @@ pub(super) fn project_checks(dir: &Path, manifests: &[PathBuf], domains: bool) -
     if project {
         checks.push(declarations_check(dir, domains));
         checks.push(one_instance_check(dir));
+        checks.extend(windows_identity_check(dir));
         if dir.join("platforms").join("android").is_dir() {
             checks.push(android_manifest_check(dir));
         }
@@ -162,6 +165,51 @@ fn one_instance_check(dir: &Path) -> Check {
             )),
         )
     }
+}
+
+/// What `flui build windows --msix` publishes the package as, for a project
+/// whose `[build] target_platforms` name Windows: a warning when
+/// `[signing.windows] publisher` is absent, since the package is then an
+/// unsigned test package. `None` for a project that does not target Windows
+/// or whose `flui.toml` does not load (every build reports that itself).
+fn windows_identity_check(dir: &Path) -> Option<Check> {
+    const ID: &str = "project.windows-identity";
+    const TITLE: &str = "Windows package identity";
+    let config = crate::config::FluiConfig::load_from(&dir.join("flui.toml")).ok()?;
+    if !config
+        .build
+        .target_platforms
+        .iter()
+        .any(|platform| platform.eq_ignore_ascii_case("windows"))
+    {
+        return None;
+    }
+    let publisher = config
+        .signing
+        .windows
+        .as_ref()
+        .and_then(|signing| signing.publisher.as_ref());
+    Some(match publisher {
+        Some(publisher) => Check::ok(
+            ID,
+            SECTION,
+            TITLE,
+            format!("an MSIX package is published as {}", publisher.as_str()),
+        ),
+        None => Check::failing(
+            ID,
+            SECTION,
+            TITLE,
+            Status::Warn,
+            "flui.toml names no [signing.windows] publisher, so `flui build windows --msix` \
+             makes a test package, installed only with `Add-AppxPackage -AllowUnsigned`"
+                .to_owned(),
+            Some(Fix::manual(
+                "add `publisher = \"CN=…\"` under [signing.windows] in flui.toml: the subject of \
+                 the certificate that signs the package",
+            )),
+        ),
+    })
 }
 
 fn android_manifest_check(dir: &Path) -> Check {

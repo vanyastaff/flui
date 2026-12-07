@@ -489,3 +489,31 @@ fn a_desktop_release_build_compiles_the_facade_with_its_ceiling() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("Finished `release` profile"), "{stderr}");
 }
+
+/// `--msix` is refused, naming the flag, for a platform other than Windows,
+/// and a Windows package outside a FLUI project is refused before anything
+/// compiles: its identity comes from flui.toml.
+#[test]
+fn msix_is_refused_where_no_package_can_be_made() {
+    flui()
+        .args(["build", "linux", "--msix"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicates::str::contains("--msix is a Windows-only option"));
+
+    let tmp = TempDir::new().expect("empty temp dir");
+    std::fs::write(
+        tmp.path().join("Cargo.toml"),
+        "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .expect("a manifest");
+    flui()
+        .current_dir(tmp.path())
+        .args(["build", "windows", "--msix"])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "--msix packages the application flui.toml describes",
+        ));
+}

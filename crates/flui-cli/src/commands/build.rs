@@ -25,6 +25,8 @@ pub(crate) struct BuildOptions {
     pub(crate) example: Option<String>,
     /// Build a named workspace package's binary.
     pub(crate) package: Option<String>,
+    /// Windows: package the application as MSIX.
+    pub(crate) msix: bool,
 }
 
 impl BuildOptions {
@@ -166,31 +168,17 @@ fn ensure_flui_project(root: &Path) -> CliResult<()> {
     }
 }
 
-/// Execute the build command.
+/// Execute the build command with the selectors and switches `options`
+/// collects from the command line.
 ///
 /// # Errors
 ///
 /// Returns an error if the build fails for the target platform.
-#[expect(clippy::too_many_arguments, reason = "mirrors clap argument structure")]
 pub(crate) fn execute(
     target: BuildTarget,
-    release: bool,
+    options: BuildOptions,
     output: Option<PathBuf>,
-    universal: bool,
-    example: Option<String>,
-    package: Option<String>,
-    library: bool,
-    simulator: Option<String>,
 ) -> CliResult<()> {
-    let options = BuildOptions {
-        release,
-        universal,
-        library,
-        simulator,
-        example,
-        package,
-    };
-
     validate_options(target, &options)?;
     run(target, options, output)
 }
@@ -217,6 +205,11 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
         return Err(CliError::Usage(
             "--simulator is an iOS-only option; pass it with `flui build ios --simulator <UDID>`"
                 .into(),
+        ));
+    }
+    if options.msix && target != BuildTarget::Windows {
+        return Err(CliError::Usage(
+            "--msix is a Windows-only option; pass it with `flui build windows --msix`".into(),
         ));
     }
     if options.example.is_some() && options.package.is_some() {
@@ -679,6 +672,13 @@ fn build_specific_platform(
     // errors must still take priority over a missing `Cargo.toml`.
     ensure_flui_project(&workspace_root)?;
 
+    // Every refusal of the package is made before the application compiles.
+    let msix = if options.msix {
+        Some(msix_plan(&workspace_root, target_triple)?)
+    } else {
+        None
+    };
+
     if let Some(out) = output {
         builder = builder.output_dir(out.clone());
     }
@@ -717,11 +717,71 @@ fn build_specific_platform(
     } else {
         "binary"
     };
-    Ok(vec![Artifact::new(
-        kind,
-        final_artifacts.app_binary,
-        final_artifacts.size_bytes,
-    )])
+    let mut built = Vec::new();
+    if let Some(plan) = msix {
+        ui::emit("build.phase", &serde_json::json!({ "name": "package" }));
+        spinner.start("Packaging MSIX...");
+        let declarations = DesktopBuilder::declarations(&ctx, &artifacts, target_triple)?;
+        let package = plan.package(
+            &final_artifacts.app_binary,
+            &declarations,
+            &ctx.output_dir,
+            &crate::build::msix::ToolSearch::of_this_host(),
+        )?;
+        spinner.stop(format!("{} MSIX package built", style("✓").green()));
+        ui::info(logo_sources(&package.logos))?;
+        let label = if package.signed {
+            "MSIX package (signed)"
+        } else if plan.identity().is_test_package() {
+            "MSIX test package (unsigned)"
+        } else {
+            "MSIX package (unsigned)"
+        };
+        built.push(Artifact::new("msix", package.path, package.size_bytes).with_label(label));
+    }
+    built.insert(
+        0,
+        Artifact::new(kind, final_artifacts.app_binary, final_artifacts.size_bytes),
+    );
+    Ok(built)
+}
+
+/// The MSIX package of the project at or above `root` for `triple`, refused
+/// before anything compiles; says so when it will be a test package.
+fn msix_plan(root: &Path, triple: &str) -> CliResult<crate::build::msix::MsixPlan> {
+    use crate::build::msix::{MsixError, MsixPlan};
+
+    let project = crate::config::nearest_project(root)?.ok_or_else(|| {
+        crate::build::error::BuildError::from(MsixError::NoProject {
+            dir: root.to_path_buf(),
+        })
+    })?;
+    let plan = MsixPlan::try_new(&project, triple, cfg!(windows), &|name| {
+        std::env::var_os(name)
+    })
+    .map_err(crate::build::error::BuildError::from)?;
+    if plan.identity().is_test_package() {
+        ui::remark(
+            "No [signing.windows] publisher in flui.toml: the MSIX package is a test package, \
+             installed with `Add-AppxPackage -AllowUnsigned`",
+        )?;
+    }
+    Ok(plan)
+}
+
+/// Which logos an MSIX package carries: the project's own or FLUI's.
+fn logo_sources(logos: &[(crate::build::msix::Logo, crate::build::msix::LogoSource)]) -> String {
+    let named: Vec<String> = logos
+        .iter()
+        .map(|(logo, source)| {
+            let from = match source {
+                crate::build::msix::LogoSource::Project => "platforms/windows/Assets",
+                crate::build::msix::LogoSource::Default => "FLUI's default",
+            };
+            format!("{} ({from})", logo.file_name())
+        })
+        .collect();
+    format!("MSIX logos: {}", named.join(", "))
 }
 
 /// Build one macOS executable carrying both `arm64` and `x86_64` slices.
@@ -852,8 +912,35 @@ fn build_macos_universal(
 
 #[cfg(test)]
 mod tests {
-    use super::Artifact;
+    use super::{Artifact, BuildOptions, validate_options};
+    use crate::BuildTarget;
     use crate::build::android_signing::PackageSigning;
+    use crate::error::CliError;
+
+    /// `--msix` is refused, naming the flag, for every platform but Windows,
+    /// before any build work.
+    #[test]
+    fn msix_is_refused_for_any_platform_but_windows() {
+        let msix = BuildOptions {
+            msix: true,
+            ..BuildOptions::default()
+        };
+        assert!(validate_options(BuildTarget::Windows, &msix).is_ok());
+        for target in [
+            BuildTarget::Linux,
+            BuildTarget::Macos,
+            BuildTarget::Desktop,
+            BuildTarget::Android,
+            BuildTarget::Ios,
+            BuildTarget::Web,
+        ] {
+            let refused = validate_options(target, &msix);
+            assert!(
+                matches!(&refused, Err(CliError::Usage(message)) if message.contains("--msix")),
+                "{target}: {refused:?}"
+            );
+        }
+    }
 
     /// A `--json` result says how an APK was signed, so a CI job sees a
     /// release signed with the debug key; an artifact that is not signed
