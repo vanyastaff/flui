@@ -51,6 +51,18 @@ docs_rev="$tmp/docs-rev.md"; printf '## Summary\n\n## Preflight\n\nNone.\n\n## R
 unavail_rev="$tmp/unavail-rev.md"; printf '## Summary\n\n## Preflight\n\nNone.\n\n## Review\n\nIndependent read unavailable: subagent limit.\n' > "$unavail_rev"
 self_rev="$tmp/self-rev.md"; printf '## Summary\n\n## Preflight\n\nNone.\n\n## Review\n\n- Verified appending to DrawSegment; easy to follow.\n\n## Notes\n\nDocumentation only\n' > "$self_rev"
 code_span_fake="$tmp/code-span-fake.md"; printf 'Update `## Preflight` and `## Review` sections.\n' > "$code_span_fake"
+nested_fence_fake="$tmp/nested-fence-fake.md"
+cat <<'EOF' > "$nested_fence_fake"
+## Summary
+
+````markdown
+```rust
+## Preflight
+## Review
+To follow.
+```
+````
+EOF
 spaced="$tmp/with space/good.md"; cp "$good" "$spaced"
 bad="$tmp/bad.md"; printf '## Summary\n\nNo sections.\n' > "$bad"
 near="$tmp/near.md"; printf '### Preflight\n\n## Reviewers\n' > "$near"
@@ -58,6 +70,9 @@ json="$tmp/pr.json"; jq -n --rawfile b "$bad" '{title: "t", head: "h", base: "ma
 good_json="$tmp/good-pr.json"; jq -n --rawfile b "$workflow_rev" '{title: "t", body: $b}' > "$good_json"
 draft_json="$tmp/draft.json"; jq -n --rawfile b "$bad" '{title: "t", body: $b, draft: true}' > "$draft_json"
 prose_draft="$tmp/prose-draft.md"; printf 'Set draft=true later.\n' > "$prose_draft"
+mkdir -p "$tmp/sub"
+cp "$reviewed" "$tmp/sub/pr.md"
+cp "$json" "$tmp/sub/bad.json"
 
 # A PATH with every tool the hook uses but jq.
 nojq="$tmp/nojq"
@@ -103,6 +118,8 @@ run_table() {
   expect 0 'create, quoted body file with a space' Bash "$(bash_call "$pulls -f title=t -F body=@\"$spaced\"")"
   expect 2 'create, near-miss headings' Bash "$(bash_call "$pulls -f title=t -F body=@$near")"
   expect 2 'create, headings only inside code spans' Bash "$(bash_call "$pulls -f title=t -F body=@$code_span_fake")"
+  expect 2 'create, headings inside 4-backtick outer fence' Bash "$(bash_call "$pulls -f title=t -F body=@$nested_fence_fake")"
+  expect 2 'create, -f draft=true only inside title value' Bash "$(bash_call "$pulls -f title='mention -f draft=true' -f body='bad'")"
   expect 2 'create, inline body without sections' Bash "$(bash_call "$pulls -f title=t -f body='just text'")"
   expect 0 'create, inline body with sections' Bash "$(bash_call "$pulls -f title=t -f body='## Preflight x ## Review to follow'")"
   expect 0 'create, reviewed-at sha with backticked ## Review in summary' Bash "$(bash_call "$pulls -f title=t -F body=@$reviewed")"
@@ -131,20 +148,32 @@ run_table() {
   expect 0 'review of one pull' Bash "$(bash_call "gh api repos/o/r/pulls/12/reviews -f event=COMMENT")"
   expect 2 'gh pr create without sections' Bash "$(bash_call "gh pr create --title t --body x")"
   expect 0 'gh pr create, body file with sections' Bash "$(bash_call "gh pr create --title t --body-file $good")"
+  expect 0 'gh pr create after cd to subdirectory with relative --body-file' Bash "$(bash_call "cd $tmp/sub && gh pr create --title t --body-file pr.md")" "$tmp/away"
+  expect 0 'gh pr create with branch ending in -F and $quoted --body' Bash "$(bash_call "gh pr create --head topic-F --title t --body \$'## Preflight\n\nNone.\n\n## Review\n\nTo follow.'")"
+  expect 0 'gh pr create with Claude Code heredoc containing quotes and pipes' Bash "$(bash_call $'gh pr create --title "t" --body "$(cat <<\'EOF\'\n## Summary\n\nFixes "foo | bar" and don\'t.\n\n## Preflight\n\nNone.\n\n## Review\n\nRead (change) at 496dd9b8331e.\nEOF\n)"')"
+  expect 0 'gh pr create with stdin heredoc -F -' Bash "$(bash_call $'gh pr create --title "t" -F - <<\'EOF\'\n## Preflight\n\nNone.\n\n## Review\n\nTo follow.\nEOF')"
   expect 0 'gh pr create --draft' Bash "$(bash_call "gh pr create --title t --body x --draft")"
   expect 0 'gh pr edit title mentioning -b and ## Review' Bash "$(bash_call "gh pr edit 12 --title 'hooks: gate -b and ## Review'")"
+  expect 0 'gh pr edit title mentioning -b with valid --body' Bash "$(bash_call "gh pr edit 12 --title 'hooks: gate -b and ## Review' --body \$'## Preflight\n\nNone.\n\n## Review\n\nReviewed at 2b470998f6.'")"
+  expect 2 'gh pr edit title with fake sections and bad -b' Bash "$(bash_call "gh pr edit 12 --title '## Preflight x ## Review to follow' -b 'wip'")"
   expect 2 'gh pr edit with bad body' Bash "$(bash_call "gh pr edit 12 --body-file $bad")"
   expect 2 'gh pr edit with short -b bad body' Bash "$(bash_call "gh pr edit 12 -b 'wip'")"
   expect 2 'gh pr edit with self-authored review' Bash "$(bash_call "gh pr edit 12 --body-file $self_rev")"
   expect 0 'gh pr edit with spaced --body-file' Bash "$(bash_call "gh pr edit 12 --body-file \"$spaced\"")"
   expect 0 'gh pr edit reading stdin via -F -' Bash "$(bash_call "cat $reviewed | gh pr edit 12 -F -")"
   expect 0 'gh pr edit with multiline --body and table pipe' Bash "$(bash_call $'gh pr edit 12 --body "## Targets\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n## Preflight\n\nNone.\n\n## Review\n\nReviewed at `2b470998f6`."')"
+  expect 2 'edit one pull after cd with relative --input bad.json' Bash "$(bash_call "cd $tmp/sub && gh api -X PATCH repos/o/r/pulls/12 --input bad.json")" "$tmp/away"
   expect 2 'graphql createPullRequest without sections' Bash "$(bash_call "gh api graphql -f query='mutation { createPullRequest(input: {body: \"x\"}) { pullRequest { id } } }'")"
+  expect 0 'graphql createPullRequest with valid body' Bash "$(bash_call "gh api graphql -f query='mutation { createPullRequest(input: {body: \"## Preflight\\n\\nNone.\\n\\n## Review\\n\\nReviewed at 2b470998f6.\"}) { pullRequest { id } } }'")"
   expect 2 'graphql updatePullRequest with bad body' Bash "$(bash_call "gh api graphql -f query='mutation { updatePullRequest(input: {pullRequestId: \"1\", body: \"x\"}) { pullRequest { id } } }'")"
+  expect 0 'graphql updatePullRequest with valid body' Bash "$(bash_call "gh api graphql -f query='mutation { updatePullRequest(input: {pullRequestId: \"1\", body: \"## Preflight\\n\\nNone.\\n\\n## Review\\n\\nRead (change) at 496dd9b8331e.\"}) { pullRequest { id } } }'")"
+  expect 0 'graphql updatePullRequest title containing body: colon' Bash "$(bash_call "gh api graphql -f query='mutation { updatePullRequest(input: {pullRequestId: \"1\", title: \"fix body: layout\"}) { pullRequest { id } } }'")"
   expect 0 'graphql updatePullRequest title only' Bash "$(bash_call "gh api graphql -f query='mutation { updatePullRequest(input: {pullRequestId: \"1\", title: \"t\"}) { pullRequest { id } } }'")"
   expect 2 'MCP create without sections' mcp__github__create_pull_request '{"title":"t","body":"text"}'
+  expect 2 'MCP create with escaped draft:true inside body string' mcp__github__create_pull_request '{"title":"t","body":"Fixes \"draft\": true handling"}'
   expect 2 'MCP create with empty review' mcp__github__create_pull_request '{"title":"t","body":"## Preflight\n## Review\n"}'
-  expect 0 'MCP create with reviewed-at sha' mcp__github__create_pull_request '{"title":"t","body":"## Preflight\nNone.\n## Review\nReviewed at `1234567`.\n"}'
+  expect 0 'MCP create with escaped body:false in title and valid body' mcp__github__create_pull_request '{"title":"Fix \"body\": false","body":"## Preflight\nNone.\n## Review\nReviewed at `1234567`.\n"}'
+  expect 0 'MCP update title mentioning escaped body key' mcp__github__update_pull_request '{"pullNumber":12,"title":"docs: clarify \"body\": \"...\" field"}'
   expect 2 'MCP update with bad body' mcp__github__update_pull_request '{"pullNumber":12,"body":"## Summary\nNo sections.\n"}'
   expect 2 'MCP update wiping body empty' mcp__github__update_pull_request '{"pullNumber":12,"body":""}'
   expect 0 'MCP update with valid Read (change) body' mcp__github__update_pull_request '{"pullNumber":12,"body":"## Preflight\nNone.\n## Review\nRead (change) at 1234567.\n"}'
