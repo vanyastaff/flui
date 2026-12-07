@@ -187,7 +187,7 @@ fn a_client_line_round_trips() {
         br#"{"hello": {}}"#.as_slice(),
         br#"{"id": 1}"#,
         twice.as_bytes(),
-        br#"{"hel"#,
+        br#"{"he"#,
         br#"{"x": [1"#,
     ] {
         assert!(
