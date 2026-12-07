@@ -29,8 +29,8 @@ use flui_view::BoxedView;
 use flui_view::prelude::*;
 use flui_widgets::{
     BoxedWidgetsLocalizations, Center, DefaultWidgetsLocalizations, LocalizationsDelegate,
-    PageHandle, PageRoute, PopupRoute, Routable, RouteResult, Router, Semantics, SizedBox, Text,
-    WidgetsLocalizations,
+    PageHandle, PageRoute, PopupRoute, Routable, RouteAnimation, RouteResult, Router, Semantics,
+    SizedBox, Text, WidgetsLocalizations,
 };
 
 /// The one screen the app shows.
@@ -564,5 +564,109 @@ fn a_covered_barrier_pops_nothing() {
     t.expect(&find::text("Next page"), matcher::exists());
     assert!(!page_result.is_completed(), "the page stays");
     assert!(!popup_result.is_completed(), "the covered popup stays");
+    t.finish();
+}
+
+/// A barrier builder wraps the barrier the popup built: the wrapper is shown,
+/// the animation it is given is the route's (at its end once the entrance
+/// settles), and the barrier inside keeps its "Dismiss" button and its tap,
+/// which pops the popup with no value.
+#[test]
+fn a_barrier_builder_wraps_the_barrier_and_keeps_its_dismissal() {
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let given: Rc<RefCell<Option<RouteAnimation>>> = Rc::default();
+    let record = Rc::clone(&given);
+    let route =
+        popup()
+            .barrier_dismissible(true)
+            .barrier_builder(move |_ctx, animation, barrier| {
+                *record.borrow_mut() = Some(Rc::clone(animation));
+                Semantics::new()
+                    .container(true)
+                    .label("Frosted")
+                    .child(barrier)
+                    .into_view()
+                    .boxed()
+            });
+    let result = show(&mut t, &page, route);
+    t.expect(&find::text("Frosted"), matcher::count(1));
+    t.expect(&find::button("Dismiss"), matcher::count(1));
+    let animation = given
+        .borrow()
+        .clone()
+        .expect("the builder ran when the barrier was built");
+    assert_eq!(animation.value(), 1.0, "the route's settled entrance");
+
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::gone());
+    t.expect(&find::text("Frosted"), matcher::gone());
+    assert_eq!(animation.value(), 0.0, "the route's finished exit");
+    assert!(
+        matches!(result.try_take(), Some(Ok(None))),
+        "the wrapped barrier's tap popped the popup with no value"
+    );
+    t.finish();
+}
+
+/// A barrier builder that drops the barrier it is given drops its dismissal:
+/// a tap where the barrier was leaves the popup up.
+#[test]
+fn a_barrier_builder_that_replaces_the_barrier_replaces_its_dismissal() {
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let route = popup()
+        .barrier_dismissible(true)
+        .barrier_builder(|_ctx, _animation, _barrier| SizedBox::expand().into_view().boxed());
+    let result = show(&mut t, &page, route);
+    t.expect(&find::button("Dismiss"), matcher::gone());
+
+    tap_the_corner(&mut t);
+    t.wait_settled();
+    t.expect(&find::text("Popup body"), matcher::exists());
+    assert!(result.try_take().is_none(), "the popup is still up");
+    t.finish();
+}
+
+/// The builder stays with the route across rebuilds of its barrier: an
+/// offstage popup's barrier lets pointers through without calling it, and
+/// back onstage the barrier is built through it again.
+#[test]
+fn a_barrier_builder_is_kept_across_rebuilds_and_skipped_offstage() {
+    use flui_widgets::__test_access::PageRouteProbe;
+    use std::cell::Cell;
+
+    let (mut t, page) = mounted(TargetPlatform::Android);
+    let calls = Rc::new(Cell::new(0_u32));
+    let count = Rc::clone(&calls);
+    let route =
+        popup()
+            .barrier_dismissible(true)
+            .barrier_builder(move |_ctx, _animation, barrier| {
+                count.set(count.get() + 1);
+                Semantics::new()
+                    .container(true)
+                    .label("Frosted")
+                    .child(barrier)
+                    .into_view()
+                    .boxed()
+            });
+    let modal = route.modal_handle();
+    let _result = show(&mut t, &page, route);
+    t.expect(&find::text("Frosted"), matcher::count(1));
+    let built = calls.get();
+    assert!(built >= 1, "the barrier was built through the builder");
+
+    modal.set_offstage(true);
+    t.wait_settled();
+    t.expect(&find::text("Frosted"), matcher::gone());
+    assert_eq!(calls.get(), built, "an offstage barrier skips the builder");
+
+    modal.set_offstage(false);
+    t.wait_settled();
+    t.expect(&find::text("Frosted"), matcher::count(1));
+    assert!(
+        calls.get() > built,
+        "the rebuilt barrier went through the builder"
+    );
     t.finish();
 }

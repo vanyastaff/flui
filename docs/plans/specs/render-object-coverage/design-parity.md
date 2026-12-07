@@ -254,18 +254,24 @@ rounding, so moving it would change where its child is hit. W4, W5 and W11 add f
 
 ## W5. Decorated sliver
 
-- **Shape.** `RenderDecoratedSliver` *(proposed, `sliver/sliver_decorated.rs`)* with a
-  `BoxDecoration`, a `DecorationPosition` (the enum of `proxy/decorated_box.rs`) and
-  `anti_alias`, pass-through layout, and a paint that calls `decoration.paint(ctx.canvas(),
-  rect, DecorationPaintOptions::with_anti_alias(..))` over `MaxPaintRect`, before or after the
-  child. Hit testing and semantics are the child's.
+- **Shape.** `RenderDecoratedSliver` (`sliver/sliver_decorated.rs`) with a `BoxDecoration` and a
+  `DecorationPosition`, which moves from `proxy/decorated_box.rs` to a module of its own
+  (`decoration_position.rs`) since `proxy` imports `sliver` (ADR-0081 §5). Pass-through layout
+  keeps the `MaxPaintRect` of the pass, and paint calls `decoration.paint(ctx.canvas(), rect,
+  DecorationPaintOptions::default())` over it, before or after the child. Hit testing and
+  semantics are the child's. No `anti_alias`: `RenderDecoratedBox` keeps it for `ColoredBox`,
+  which has no sliver form, so no widget would set it.
 - **Why `MaxPaintRect` and not the paint extent.** The rectangle starts at minus the scroll
   offset and has the whole scroll extent, so a rounded corner is at the sliver's real end
   (#107498), and the overlap and both axes are in its rule. A pinned child changes the
   geometry's obstruction, which the clamp of the leading edge reads (#179801).
-- **Shadows.** The decoration paints inside the viewport's clip. The scroll view's
-  `clip_behavior` is the caller's switch (R4, #156819); the object adds none.
-- **Widget.** `DecoratedSliver::new(decoration, sliver).position(..)`.
+- **Shadows.** The decoration paints inside the viewport's clip, which the viewport pushes while
+  its content overflows. The scroll view's `clip_behavior` is the caller's switch (R4,
+  #156819); the object adds none.
+- **Widget.** `DecoratedSliver::new(decoration).child(sliver).foreground()`, the form
+  `DecoratedBox` has, since the child is optional (the render object paints nothing without
+  one); `DecorationPosition` is not in
+  `flui-widgets`' API.
 - **No alternative considered:** the object is `RenderDecoratedBox` with a different rectangle.
 
 ## W6. Composition widgets and the overflow bar

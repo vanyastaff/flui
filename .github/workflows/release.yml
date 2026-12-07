@@ -8,6 +8,8 @@ name: Release
 #              these archives are the smaller build), packed as
 #              `flui-<target>.tar.gz` (`.zip` on Windows) with `flui`,
 #              `cargo-flui`, the CLI README and both licenses.
+#   contract-semver — a report of the platform contract against the previous
+#              published train (ADR-0153 item 3); it fails no release.
 #   release  — a DRAFT GitHub release for the tag with every archive and a
 #              `SHA256SUMS` file. Publishing the draft is a human step; a tag
 #              that contains `-` (beta, rc) is marked as a pre-release.
@@ -108,6 +110,88 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 7
+
+  # The platform contract moves to its own version once two trains in a row
+  # report no incompatible change against the train published before them
+  # (ADR-0153 item 3): flui-platform whole, and the five flui-foundation items
+  # its signatures name. flui-foundation is checked whole, and the step names
+  # which of its findings touch those five. A report, not a gate: before 1.0
+  # a train may break the contract, and the report is what decides when it
+  # stops. Crates are published by hand after the tag, so the registry's
+  # newest release below this one is the previous train.
+  contract-semver:
+    name: contract semver report
+    env:
+      # .github/actions/rust-toolchain installs the pin into a rustup home of
+      # its own, outside the checkout, as in ci.yml.
+      RUSTUP_HOME: ${{ github.workspace }}/../flui-rustup
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust
+        uses: ./.github/actions/rust-toolchain
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-semver-checks@0.51
+
+      - name: cargo semver-checks against the previous published train
+        run: |
+          set -uo pipefail
+          summary=$GITHUB_STEP_SUMMARY
+          echo "## Contract semver report against the previous published train" >> "$summary"
+          for crate in flui-platform flui-foundation; do
+            current=$(cargo metadata --locked --no-deps --format-version 1 \
+              | jq -r --arg crate "$crate" '.packages[] | select(.name == $crate) | .version')
+            if ! versions=$(curl --fail --silent --show-error --retry 3 \
+              --user-agent "flui-release-ci (github.com/vanyastaff/flui)" \
+              "https://crates.io/api/v1/crates/$crate/versions"); then
+              echo "::error::crates.io did not list the releases of $crate"
+              echo "- \`$crate\` $current: not compared, crates.io did not answer" >> "$summary"
+              continue
+            fi
+            # The newest stable release below this one. 0.0.0 holds the name
+            # on crates.io and a pre-release is no train.
+            published=$(echo "$versions" \
+              | jq -r '.versions[] | select(.yanked | not) | .num | select(test("-") | not)' \
+              | { cat; echo "$current"; } | sort -uV | sed -n "/^$current\$/q;p" \
+              | { grep -vx '0\.0\.0' || true; } | tail -n 1)
+            if [ -z "$published" ]; then
+              echo "::notice::$crate has no published release below $current: no train to compare with"
+              echo "- \`$crate\` $current: no published train yet" >> "$summary"
+              continue
+            fi
+            log=$RUNNER_TEMP/semver-$crate.log
+            if cargo semver-checks check-release -p "$crate" --baseline-version "$published" > "$log" 2>&1; then
+              echo "- \`$crate\`: no incompatible change against $published" >> "$summary"
+            elif grep -q -- '--- failure ' "$log"; then
+              echo "::warning::$crate has incompatible changes against $published"
+              echo "- \`$crate\`: incompatible changes against $published" >> "$summary"
+            else
+              echo "::error::cargo semver-checks did not compare $crate with $published"
+              echo "- \`$crate\`: not compared with $published, the check failed (see the log)" >> "$summary"
+              cat "$log"
+              continue
+            fi
+            cat "$log"
+            if [ "$crate" = flui-foundation ]; then
+              # A finding names an item by its definition path or file
+              # (`geometry::point::Point`, `geometry/edges.rs`); EdgeInsets is
+              # `Edges<f64>` and DataTransferId is `Id<DataTransfer>`.
+              items=$(grep -oE 'geometry::([a-z_]+::)?(Point|Size|Bounds|Edges|EdgeInsets)\b|geometry/(point|size|bounds|edges)\.rs|\bDataTransfer(Id)?\b' "$log" | sort -u)
+              if [ -n "$items" ]; then
+                echo "::warning::a contract item changed incompatibly: $(echo "$items" | tr '\n' ' ')"
+                echo "  - contract items it names: $(echo "$items" | tr '\n' ' ')" >> "$summary"
+              else
+                echo "  - none of the five contract items (Point, Size, Bounds, EdgeInsets, DataTransferId)" >> "$summary"
+              fi
+            fi
+          done
 
   release:
     name: draft release
