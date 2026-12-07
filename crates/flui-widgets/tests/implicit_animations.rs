@@ -2413,53 +2413,49 @@ pub(crate) fn cross_fade_fades_resizes_and_routes_pointers_to_the_shown_child() 
     );
 }
 
+/// Text under an animated default style of `style`, centred under `loose(400)` and named
+/// [`VIEW`].
+fn styled_text(style: flui_painting::typography::TextStyle) -> Constrain {
+    framed(
+        Center::new().child(probe(
+            VIEW,
+            AnimatedDefaultTextStyle::new(style, Text::new("Inbox")).motion(linear_run()),
+        )),
+        loose(400.0),
+    )
+}
+
 /// Text under an animated default style grows between the two font sizes,
 /// and a change mid-flight starts from the size shown instead of jumping.
 pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown_one() {
     use flui_painting::typography::TextStyle;
-    let registry = Vsync::new();
     let tree = |size: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedDefaultTextStyle::new(
-                    TextStyle {
-                        font_size: Some(size),
-                        ..TextStyle::default()
-                    },
-                    Text::new("Inbox"),
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
-        )
+        styled_text(TextStyle {
+            font_size: Some(size),
+            ..TextStyle::default()
+        })
     };
-    let height = |laid: &LaidOut| laid.size(laid.child(laid.current_root(), 0)).height;
-    let mut laid = lay_out_animated(tree(10.0), loose(400.0), registry.clone());
-    let small = height(&laid);
-    laid.pump_widget(tree(40.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN);
-    laid.pump_for(RUN);
-    let large = height(&laid);
+    let height = |t: &mut Tester| size_of(t, VIEW).height;
+    let mut t = Tester::mount(tree(10.0));
+    let small = height(&mut t);
+    t.replace_root(tree(40.0));
+    t.pump_for(RUN * 2);
+    let large = height(&mut t);
     assert!(
         large > small,
         "the larger size lays out taller: {small} to {large}"
     );
 
-    laid.pump_widget(tree(10.0));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let shrinking = height(&laid);
+    t.replace_root(tree(10.0));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let shrinking = height(&mut t);
     assert!(
         shrinking > small && shrinking < large,
         "half way the text is between the sizes: {small} < {shrinking} < {large}"
     );
-    laid.pump_widget(tree(40.0));
-    laid.pump_for(Duration::ZERO);
-    let restarted = height(&laid);
+    t.replace_root(tree(40.0));
+    let restarted = height(&mut t);
     assert!(
         (restarted - shrinking).abs() < 1e-6,
         "a change mid-flight starts from the size shown: {shrinking} then {restarted}"
@@ -2469,36 +2465,31 @@ pub(crate) fn default_text_style_grows_between_sizes_and_restarts_from_the_shown
 /// Interrupting a spring mid-flight keeps the velocity shown: the value's
 /// rate of change just after the retarget matches the rate just before.
 fn assert_spring_retarget_keeps_velocity<V: flui_view::View>(
-    tree: impl Fn(Vsync, f64) -> V,
-    sample: impl Fn(&mut LaidOut) -> f64,
+    tree: impl Fn(f64) -> V,
+    sample: impl Fn(&mut Tester) -> f64,
     [initial, target, replacement]: [f64; 3],
     name: &str,
 ) {
-    let registry = Vsync::new();
-    let mut laid = lay_out_animated(
-        tree(registry.clone(), initial),
-        tight(200.0, 200.0),
-        registry.clone(),
-    );
-    laid.pump_widget(tree(registry.clone(), target));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(Duration::from_millis(60));
+    let mut t = mount(tree(initial), tight(200.0, 200.0));
+    t.replace_root(framed(tree(target), tight(200.0, 200.0)));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(Duration::from_millis(60));
     let h = Duration::from_micros(100);
-    let previous = sample(&mut laid);
-    laid.pump_for(h);
-    let seam = sample(&mut laid);
+    let previous = sample(&mut t);
+    t.pump_for(h);
+    let seam = sample(&mut t);
     let arriving = (seam - previous) / h.as_secs_f64();
     assert!(
         arriving.abs() > 1e-3,
         "{name} was moving before the retarget"
     );
-    laid.pump_widget(tree(registry, replacement));
+    t.replace_root(framed(tree(replacement), tight(200.0, 200.0)));
     assert!(
-        (sample(&mut laid) - seam).abs() < 1e-9,
+        (sample(&mut t) - seam).abs() < 1e-9,
         "{name}: a retarget advances no time"
     );
-    laid.pump_for(h);
-    let departing = (sample(&mut laid) - seam) / h.as_secs_f64();
+    t.pump_for(h);
+    let departing = (sample(&mut t) - seam) / h.as_secs_f64();
     assert!(
         (departing - arriving).abs() <= 0.01 * arriving.abs().max(1.0),
         "{name} keeps its velocity across the retarget: before {arriving}, after {departing}"
@@ -2513,95 +2504,83 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
             .expect("a critically damped spring")
     };
     assert_spring_retarget_keeps_velocity(
-        |registry, scale| {
-            VsyncScope::new(
-                registry,
-                AnimatedScale::new(scale)
-                    .child(SizedBox::new(20.0, 20.0))
-                    .spring(spring()),
-            )
+        |scale| {
+            AnimatedScale::new(scale)
+                .child(SizedBox::new(20.0, 20.0))
+                .spring(spring())
         },
-        layer_scale,
+        scale,
         [1.0, 2.0, 1.5],
         "scale",
     );
     assert_spring_retarget_keeps_velocity(
-        |registry, dx| {
-            VsyncScope::new(
-                registry,
-                AnimatedSlide::new(TranslationFraction::new(dx, 0.0))
-                    .child(SizedBox::new(20.0, 20.0))
-                    .spring(spring()),
-            )
+        |dx| {
+            AnimatedSlide::new(TranslationFraction::new(dx, 0.0))
+                .child(SizedBox::new(20.0, 20.0))
+                .spring(spring())
         },
-        |laid| {
-            let matrices = laid.transform_layer_matrices();
-            matrices.first().map_or(0.0, |matrix| matrix[(0, 3)])
+        |t| {
+            t.frame()
+                .transforms()
+                .first()
+                .map_or(0.0, |matrix| matrix[(0, 3)])
         },
         [0.0, 1.0, 0.5],
         "slide",
     );
     assert_spring_retarget_keeps_velocity(
-        |registry, left| {
-            VsyncScope::new(
-                registry,
-                Stack::new(vec![
-                    AnimatedPositioned::new(SizedBox::shrink())
-                        .left(left)
-                        .top(0.0)
-                        .width(20.0)
-                        .height(20.0)
-                        .spring(spring())
-                        .into_view()
-                        .boxed(),
-                ]),
-            )
+        |left| {
+            Stack::new(vec![
+                AnimatedPositioned::new(probe(CHILD, SizedBox::shrink()))
+                    .left(left)
+                    .top(0.0)
+                    .width(20.0)
+                    .height(20.0)
+                    .spring(spring())
+                    .into_view()
+                    .boxed(),
+            ])
         },
-        |laid| laid.offset(laid.child(laid.current_root(), 0)).dx,
+        |t| origin_of(t, CHILD).dx,
         [0.0, 100.0, 50.0],
         "positioned",
     );
     assert_spring_retarget_keeps_velocity(
         // Read through an opacity, which publishes the value unrounded; a laid
         // out width snaps to the pixel grid and hides a 100 µs step.
-        |registry, alpha| {
-            VsyncScope::new(
-                registry,
-                Animated::new(alpha, |alpha: &f64| {
-                    Opacity::new(*alpha).child(SizedBox::new(20.0, 20.0))
-                })
-                .spring(spring()),
-            )
+        |alpha| {
+            Animated::new(alpha, |alpha: &f64| {
+                Opacity::new(*alpha).child(SizedBox::new(20.0, 20.0))
+            })
+            .spring(spring())
         },
-        |laid| laid.opacity(laid.current_root()),
+        |t| {
+            let [(_, opacity)] = <[_; 1]>::try_from(
+                t.frame()
+                    .read_all::<RenderOpacity, f64>(RenderOpacity::opacity),
+            )
+            .expect("one opacity");
+            opacity
+        },
         [0.0, 1.0, 0.5],
         "Animated",
     );
     assert_spring_retarget_keeps_velocity(
-        |registry, progress| {
-            VsyncScope::new(
-                registry,
-                Center::new().child(
-                    AnimatedCrossFade::new(
-                        SizedBox::new(100.0, 20.0),
-                        SizedBox::new(100.0, 20.0),
-                        if progress > 0.5 {
-                            CrossFadeState::ShowSecond
-                        } else {
-                            CrossFadeState::ShowFirst
-                        },
-                    )
-                    .spring(spring()),
-                ),
+        |progress| {
+            Center::new().child(
+                AnimatedCrossFade::new(
+                    SizedBox::new(100.0, 20.0),
+                    SizedBox::new(100.0, 20.0),
+                    if progress > 0.5 {
+                        CrossFadeState::ShowSecond
+                    } else {
+                        CrossFadeState::ShowFirst
+                    },
+                )
+                .spring(spring()),
             )
         },
-        |laid| {
-            let second = *laid
-                .find_all_by_render_type("RenderOpacity")
-                .last()
-                .expect("the second child's layer");
-            laid.opacity(second)
-        },
+        |t| *faded(t).last().expect("the second child's layer"),
         [0.0, 1.0, 0.0],
         "cross-fade",
     );
@@ -2610,23 +2589,18 @@ pub(crate) fn new_implicit_widgets_keep_velocity_across_a_spring_retarget() {
 /// A first placement with a non-finite value is refused as a whole, like a
 /// later one: no valid field from it is applied on its own.
 pub(crate) fn an_invalid_first_placement_is_refused_as_a_whole() {
-    let registry = Vsync::new();
-    let mut laid = lay_out_animated(
-        VsyncScope::new(
-            registry.clone(),
-            Stack::new(vec![
-                AnimatedPositioned::new(SizedBox::new(20.0, 20.0))
-                    .left(f64::NAN)
-                    .top(10.0)
-                    .into_view()
-                    .boxed(),
-            ]),
-        ),
+    let mut t = mount(
+        Stack::new(vec![
+            AnimatedPositioned::new(probe(CHILD, SizedBox::new(20.0, 20.0)))
+                .left(f64::NAN)
+                .top(10.0)
+                .into_view()
+                .boxed(),
+        ]),
         tight(200.0, 200.0),
-        registry,
     );
-    laid.pump_for(Duration::ZERO);
-    let offset = laid.offset(laid.child(laid.current_root(), 0));
+    t.pump();
+    let offset = origin_of(&mut t, CHILD);
     assert!(
         offset.dy.abs() < 1e-9,
         "the valid top is not applied on its own, got {offset:?}"
@@ -2735,34 +2709,21 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
 /// height still lay out half way between them.
 pub(crate) fn default_text_style_keeps_a_traded_line_height_shapeable() {
     use flui_painting::typography::TextStyle;
-    let registry = Vsync::new();
     let tree = |font_size: f64, height: f64| {
-        VsyncScope::new(
-            registry.clone(),
-            Center::new().child(
-                AnimatedDefaultTextStyle::new(
-                    TextStyle {
-                        font_size: Some(font_size),
-                        height: Some(height),
-                        ..TextStyle::default()
-                    },
-                    Text::new("Inbox"),
-                )
-                .motion(MotionSpec::Curve {
-                    duration: RUN,
-                    curve: SharedCurve::new(curves::LINEAR),
-                }),
-            ),
-        )
+        styled_text(TextStyle {
+            font_size: Some(font_size),
+            height: Some(height),
+            ..TextStyle::default()
+        })
     };
     // Each end shapes on its own; half way, the size and the relative
     // height are each about 5e29, whose product overflows f32.
     let huge = 1e30;
-    let mut laid = lay_out_animated(tree(huge, 1.0), loose(400.0), registry.clone());
-    laid.pump_widget(tree(1.0, huge));
-    laid.pump_for(Duration::ZERO);
-    laid.pump_for(RUN / 2);
-    let height = laid.size(laid.child(laid.current_root(), 0)).height;
+    let mut t = Tester::mount(tree(huge, 1.0));
+    t.replace_root(tree(1.0, huge));
+    t.pump(); // the first tick anchors the run
+    t.pump_for(RUN / 2);
+    let height = size_of(&mut t, VIEW).height;
     assert!(
         height.is_finite() && height > 0.0,
         "half way the text lays out, got a height of {height}"
