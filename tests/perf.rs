@@ -58,10 +58,10 @@ use crate::app::{AcceptanceApp, Faults};
 
 #[path = "perf/dashboard.rs"]
 mod dashboard;
-#[path = "perf/dashboard_startup.rs"]
-mod dashboard_startup;
 #[path = "perf/dashboard_linear.rs"]
 mod dashboard_linear;
+#[path = "perf/dashboard_startup.rs"]
+mod dashboard_startup;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
