@@ -29,8 +29,8 @@
 //! a parent of several children also cuts its run before each child
 //! (ADR-0411 §3), so the cut depends on whether a cull is open there. A
 //! composited-layer update can open or close it by bringing or taking a
-//! node's own transform, and the paint that serves such an update keeps no
-//! chunk below that node: the walk passes that down as `placed_as_before`
+//! node's own transform, and the paint that serves such an update is not
+//! clean below that node: the walk passes that down as `placed_as_before`
 //! too. Effects are entries of their own, so a composited-layer update
 //! changes no other chunk.
 //!
@@ -38,7 +38,7 @@
 //! name the same run of the same paint because a run of another paint seals
 //! the open chunk, so no chunk holds two paints, and a render object painted
 //! a second time in a content is not placed as before: only its first paint
-//! keeps chunks, whose ordinals count from zero. The device pixel ratio is
+//! is clean, and its ordinals count from zero. The device pixel ratio is
 //! the last input, and a change of it drops every record before the pass, so
 //! no previous content is there to keep from.
 

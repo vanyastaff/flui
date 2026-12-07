@@ -110,6 +110,10 @@ mod base {
         fn set_cursor(&self, cursor: &Cursor) -> Result<(), CursorError>;
         fn set_frame_rate_hint(&self, hint: FrameRateHint) -> Result<(), Unsupported>;
         fn portal_parent(&self, answer: Resolver<PortalParent>);
+        /// Whether the window it stands on lost its pixels since the last call.
+        fn take_lost_contents(&self) -> bool {
+            false
+        }
     }
 }
 
@@ -328,6 +332,10 @@ impl Base for Over {
     fn portal_parent(&self, answer: Resolver<PortalParent>) {
         self.0.portal_parent(answer);
     }
+
+    fn take_lost_contents(&self) -> bool {
+        self.0.take_lost_contents()
+    }
 }
 
 /// A [`PlatformWindow`] with no window system behind it: the one window
@@ -370,6 +378,9 @@ pub struct MockWindow<B = Standalone> {
     redraw_requests: Arc<AtomicUsize>,
     applied: RefCell<Vec<WindowCommand>>,
     input_regions: Option<RefCell<Vec<Vec<InputRegion>>>>,
+    /// The test [discarded](MockWindow::lose_contents) the window's pixels and no
+    /// frame has asked since.
+    lost_contents: Cell<bool>,
     /// Dropped with the window, after everything above.
     kept: Vec<Box<dyn Any>>,
 }
@@ -495,6 +506,7 @@ impl<B: Base> MockWindow<B> {
             redraw_requests: Arc::new(AtomicUsize::new(0)),
             applied: RefCell::new(Vec::new()),
             input_regions: None,
+            lost_contents: Cell::new(false),
             kept: Vec::new(),
         }
     }
@@ -607,6 +619,13 @@ impl<B: Base> MockWindow<B> {
     /// Report the window on `display` from now on.
     pub fn set_display(&self, display: Option<DisplayId>) {
         self.display.set(DisplayReport::On(display));
+    }
+
+    /// Discard the window's pixels, as an X11 server does for an exposed
+    /// region: the next [`take_lost_contents`](PlatformWindow::take_lost_contents)
+    /// answers `true`, once.
+    pub fn lose_contents(&self) {
+        self.lost_contents.set(true);
     }
 
     /// How many redraws the window was asked for, through either path.
@@ -778,6 +797,11 @@ impl<B: Base> PlatformWindow for MockWindow<B> {
             }
             None => self.base.portal_parent(answer),
         }
+    }
+
+    fn take_lost_contents(&self) -> bool {
+        let own = self.lost_contents.replace(false);
+        self.base.take_lost_contents() | own
     }
 }
 

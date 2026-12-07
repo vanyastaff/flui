@@ -7,7 +7,9 @@
   `bounds`).
 - **`flui-view`**: `#[view(always_rebuild)]` on a derived view declines the comparison below.
 - **`flui-painting`**: `DisplayList::draws_as` answers whether two lists draw the same, command by
-  command.
+  command, with the scratch `CommandValues` it compares through.
+- **`flui-platform`**: `PlatformWindow::take_lost_contents` reports once that the system discarded
+  the window's pixels; its default answers `false`.
 
 ### Changed
 

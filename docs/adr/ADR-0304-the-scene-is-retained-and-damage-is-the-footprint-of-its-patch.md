@@ -42,6 +42,10 @@
   is released after the owner's state commits); [ADR-0098](ADR-0098-owned-f64-geometry-values.md)
   §4 and §6 (float cache keys by canonical bits; covering bounds round outward);
   [ADR-0097](ADR-0097-no-process-global-state-gate.md) (the lineage mint is a granted `counter`)
+- **Revised:** 2026-12-07: §2 keeps the chunk of a paint that is not clean when its run draws as
+  the previous chunk (`DisplayList::draws_as`), since by flags alone every ancestor a mark walked
+  through recorded its background again; a window whose pixels the system discarded forgets the
+  raster base.
 
 ## Context and problem statement
 
@@ -194,7 +198,12 @@ value). That is every ancestor a descendant's mark walked through: `NEEDS_PAINT`
 them up to the boundary, and by the flags alone a change at any depth would record every
 background above it again and damage their union, in a window without boundaries the whole
 surface. The comparison costs the values of the runs that are not clean, up to the first that
-differs. A run of another paint seals the open
+differs. A hash of each chunk stored beside it would answer the same question for eight bytes a chunk,
+but a hash that matches is not proof the commands match, and a draw that differs only in a value
+the hash folds away would keep a stale picture; a flag the render object sets when it paints the
+same would make every paint report on itself, and a missed report is the same stale picture. The
+comparison stores nothing and reads only the published content. A run of
+another paint seals the open
 chunk, so a chunk is matched to the previous one by owner and ordinal. A change of the device
 pixel ratio drops every record first, and no chunk keeps its version in the pass after one that
 failed or unwound, which cleared marks without committing what it painted. A render object that
@@ -458,7 +467,8 @@ survivor (`raster_executor/sender.rs`). The executor reads no `base`: the owner 
 
 The raster side holds, per presentation, the version whose image it last committed and the
 `SurfaceKey` that image is on (`RasterBase`). A publication for another key, a surface recreated at
-the same size included, is `Full(SurfaceChanged)`, and a lost device or lost GPU resources forget
+the same size included, is `Full(SurfaceChanged)`, and a lost device, lost GPU resources or window
+pixels the system discarded (an X11 exposure, `PlatformWindow::take_lost_contents`) forget
 both, since the image went with them. It accepts a
 publication's damage when that version and the base share a lineage and `base.seq <= held.seq`,
 because damage from an older base covers every change since a newer one; otherwise the frame is
@@ -765,7 +775,14 @@ consecutive versions. The patch damage must cover the diff damage.
   `retained_frames_match_a_full_repaint_over_random_trees_and_marks`
   (`crates/flui-rendering/tests/nested_boundary_capture.rs:549`) compares flattened versions, and
   `pipeline_frames_diff_to_the_changed_boundary_rect`
-  (`crates/flui-rendering/tests/boundary_contents.rs:251`) asserts the patch damage.
+  (`crates/flui-rendering/tests/boundary_contents.rs:251`) asserts the patch damage. The kept
+  chunks of §2: `a_repaint_keeps_the_chunks_of_the_render_objects_that_owe_no_paint`,
+  `a_render_object_above_a_change_keeps_the_chunk_it_records_again` and
+  `a_render_object_no_mark_walked_through_keeps_its_chunk_unread` (`boundary_contents.rs`), and
+  `flui-painting`'s `a_list_draws_as_another_that_holds_the_same_values` (`recording.rs`); a
+  window whose pixels were discarded: `flui-native`'s `an_exposed_window_reports_its_pixels_lost`
+  and `flui-app`'s `a_window_that_lost_its_pixels_draws_in_full` and
+  `a_desktop_window_that_lost_its_pixels_draws_in_full`.
 - Texture damage: `flui-layer`'s `a_texture_frame_damages_the_footprint_of_its_users` (the
   `scene_patch_damage` table: a texture draw and a texture layer under a backdrop, closed over
   what the backdrop reads, a sibling and an unattached user left out), and `flui-app`'s

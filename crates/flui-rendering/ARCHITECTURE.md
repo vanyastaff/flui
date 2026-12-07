@@ -931,7 +931,7 @@ on that cost, not on geometry.
 `RotatedBox(1)` / `RotatedBox(3)` at the cross start, and asserts the dry
 answer by value at all four quadrants.
 
-### A repainted boundary keeps the chunks of the render objects that owe no paint
+### A repainted boundary keeps the chunks that owe no paint or draw the same
 
 **Rule (ADR-0304 §2):** a repaint reruns every `paint` in the boundary, but a
 chunk keeps the `Arc<Chunk>`, and so the `ContentVersion`, that the boundary
@@ -987,8 +987,10 @@ under the same owner, ordinal and version, so the scene's damage pairs it with
 itself and the engine's recording cache replays it.
 
 **A missing mark is visible.** A render object that changes what it paints
-without marking itself keeps its old recording even when its boundary
-repaints for another reason.
+without marking itself owes no paint, so its paint is clean and keeps its old
+recording unread even when its boundary repaints for another reason: the
+comparison runs only for a paint that is not clean
+(`a_render_object_no_mark_walked_through_keeps_its_chunk_unread`).
 
 **Nothing is stored for it.** The lookup reads the previous content's entries:
 a forward scan from a cursor and, after the first miss, an index of that
@@ -999,6 +1001,8 @@ costs one pass over it.
 `a_chunk_that_moved_in_its_boundary_is_a_new_recording`,
 `a_chunk_its_parent_paints_elsewhere_is_a_new_recording`,
 `a_chunk_that_read_its_paint_anchor_is_a_new_recording`,
+`a_render_object_above_a_change_keeps_the_chunk_it_records_again`,
+`a_render_object_no_mark_walked_through_keeps_its_chunk_unread`,
 `the_pass_after_a_failed_one_keeps_no_chunk`,
 `a_chunk_holds_one_paint_of_its_render_object` and
 `a_render_object_painted_twice_owes_paint_on_both_paints`
@@ -1878,7 +1882,7 @@ control, checking published extents and the cached items' committed geometry.
 | `semantics_nodes_updated` | `run_semantics`, from `SemanticsOwner::flush`'s return | nodes in the delivered accessibility update; 0 when the diff is empty |
 | `frames_produced` | `run_frame` | frames that committed a layer tree |
 
-The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but `layers_reused` moves on a full frame (not that each of a counter's
+The composer's counts are folded into the owner only on `run_paint`'s commit path, so a paint pass that fails partway adds nothing. Every field is a plain integer (a `Cell` on the `!Send` layout arena): no atomics, no locks. `perf_counters_are_live_on_a_full_reassemble` (`crates/flui-widgets/tests/perf.rs`) pins that every counter but `damage_rects`, `damage_full` and `scene_depth_updates` moves on a full frame, `layers_reused` included, since the repaint records the same commands (not that each of a counter's
 increment sites does), and `perf_scrolling_a_10k_list_one_screen_lays_out_only_the_band` bounds `nodes_laid_out` by the band; the exact per-counter rules above are unasserted.
 
 ## Thread safety

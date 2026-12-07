@@ -1442,6 +1442,27 @@ pub(crate) fn a_list_draws_as_another_that_holds_the_same_values() {
         assert!(!same(&list, &base), "a change of {what} reads apart");
     }
 
+    // A 2D surface a 3D card samples is read value by value, as the outer
+    // list is: the image it draws by its allocation, not by a hash of its
+    // pixels.
+    let carded = |image: &Image| {
+        use flui_painting::scene3d::{Card3d, CardScene3d};
+        let surface = Arc::new(drawing(&card, Color::BLUE, 5.0, image));
+        let card = Card3d::try_from_picture(surface, 80.0, 60.0, Matrix4::IDENTITY)
+            .expect("a surface one level deep is admitted");
+        flui_painting::testing::record(|canvas| {
+            canvas.draw_card_scene3d(
+                Rect::from_xywh(0.0, 0.0, 200.0, 200.0),
+                CardScene3d::new().with_card(card),
+            );
+        })
+    };
+    assert!(same(&carded(&pixel), &carded(&pixel)), "the same card");
+    assert!(
+        !same(&carded(&pixel), &carded(&decoded_again)),
+        "a card whose surface draws another allocation reads apart"
+    );
+
     // A list that only begins as the other does, and the same two commands
     // in the other order.
     let fill = |color| {

@@ -328,10 +328,11 @@ impl UiRuntime {
 
     /// `Self::mark_needs_full_repaint_for`, addressed to
     /// `self.presentations.primary()`. Its callers are `flui-app`'s raster host
-    /// (every native window) and the web runner's device recovery. They run
-    /// BEFORE `render_frame`, driven by the raster executor's device health,
-    /// with no per-pump `producer` of their own to resolve which presentation
-    /// owns the lost device.
+    /// (every native window), its desktop frame driver when the system discarded
+    /// a window's pixels (an X11 exposure) and the web runner's device
+    /// recovery. They run BEFORE `render_frame`, driven by the raster side's
+    /// state, with no per-pump `producer` of their own to resolve which
+    /// presentation owns the lost device or pixels.
     ///
     /// The primary is the right address because a UI runtime has content in its
     /// primary presentation only: `flui-app` admits content in a secondary

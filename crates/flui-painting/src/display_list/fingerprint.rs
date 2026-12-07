@@ -654,7 +654,7 @@ impl<S: Sink> Fingerprint<S> {
             match &mat.base_color_texture {
                 Some(crate::scene3d::SurfaceContent::Image(img)) => self.image(img),
                 Some(crate::scene3d::SurfaceContent::Picture { list, background }) => {
-                    self.0.write_u64(list.fingerprint());
+                    self.picture(list);
                     self.color(*background);
                 }
                 None => {}
@@ -667,6 +667,16 @@ impl<S: Sink> Fingerprint<S> {
             if let Some(img) = &mat.normal_texture {
                 self.image(img);
             }
+        }
+    }
+
+    /// A 2D surface a 3D op samples: its commands through this sink, so a
+    /// comparison reads their values as it reads the outer list's
+    /// (`SurfacePicture` bounds the nesting at `MAX_SURFACE_DEPTH`).
+    fn picture(&mut self, list: &DisplayList) {
+        self.len(list.len());
+        for command in list {
+            self.command(command);
         }
     }
 
@@ -687,7 +697,7 @@ impl<S: Sink> Fingerprint<S> {
             self.tag(&card.content);
             match &card.content {
                 crate::scene3d::SurfaceContent::Picture { list, background } => {
-                    self.0.write_u64(list.fingerprint());
+                    self.picture(list);
                     self.color(*background);
                 }
                 crate::scene3d::SurfaceContent::Image(img) => self.image(img),

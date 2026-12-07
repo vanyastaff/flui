@@ -59,7 +59,10 @@ impl RasterHost {
     /// is no version's, so its next frame draws in full, whatever damage its
     /// publication carries ([`RasterBase::forget`](flui_layer::RasterBase::forget)).
     #[cfg_attr(
-        any(target_arch = "wasm32", target_os = "android", target_os = "ios"),
+        all(
+            any(target_os = "android", target_os = "ios", target_arch = "wasm32"),
+            not(all(test, feature = "testing"))
+        ),
         expect(dead_code, reason = "only a desktop window reports pixels it lost")
     )]
     pub(crate) fn forget_shown(&mut self, address: PresentationAddress) {

@@ -132,8 +132,8 @@ pub(super) struct FragmentComposer<'w, 'o, 's> {
     /// Nodes painted and layers created or kept this pass, folded into the
     /// owner's `PipelineCounters` by `run_paint` on the commit path only.
     pub(super) counts: PaintCounts,
-    /// Whether a chunk whose render object owes no paint work may keep its
-    /// recording: false on a pass after one that did not commit.
+    /// Whether the previous content may lend a chunk to this pass, by flags or
+    /// by comparison: false on a pass after one that did not commit.
     keep_chunks: bool,
     /// The id the next paint of a render object takes.
     next_visit: u64,
@@ -170,7 +170,8 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
     }
 
     /// Starts `owner`'s paint into the innermost content, `clean` when its
-    /// chunks may keep their recordings.
+    /// chunks keep their recordings by its flags alone; any other paint keeps a
+    /// chunk only when its run draws as the previous one.
     pub(super) fn begin_visit(&mut self, owner: RenderId, clean: bool) -> PaintVisit {
         let id = self.next_visit;
         self.next_visit = id
