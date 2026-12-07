@@ -5,5 +5,5 @@
 [rebuild_one_small]
 allocated_bytes = 128
 allocations = 8
-instructions = 245652
+instructions = 249685
 reallocations = 0

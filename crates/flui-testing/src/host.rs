@@ -82,6 +82,9 @@ mod turn;
 mod window;
 mod window_control;
 mod window_lifecycle;
+mod work_totals;
+
+pub(crate) use work_totals::WorkTotals;
 
 use accessibility::HeadlessAccessibility;
 pub use clock::HostClock;

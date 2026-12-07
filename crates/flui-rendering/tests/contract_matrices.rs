@@ -240,6 +240,10 @@ fn hit_test_matrix() {
             crate::hit_test_pipeline::flex_lays_out_and_hits_children_at_layout_offsets,
         ),
         (
+            "hit_test_pipeline::a_hit_test_counts_the_nodes_it_enters",
+            crate::hit_test_pipeline::a_hit_test_counts_the_nodes_it_enters,
+        ),
+        (
             "hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset",
             crate::hit_test_pipeline::padding_child_hits_leaf_first_at_laid_out_offset,
         ),
