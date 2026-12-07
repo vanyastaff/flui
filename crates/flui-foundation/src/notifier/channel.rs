@@ -12,12 +12,11 @@ use std::{
     any::Any,
     cell::{Cell, OnceCell, RefCell},
     fmt,
-    panic::{AssertUnwindSafe, catch_unwind},
     rc::Rc,
 };
 
 use crate::notifier::ListenerCallback;
-use crate::panic::PanicRecovery;
+use crate::panic::{FirstPanic, PanicRecovery};
 use crate::sequence::IdMint;
 use crate::sequence::ListenerId;
 use smallvec::SmallVec;
@@ -674,7 +673,7 @@ impl<Arg> Notifier<Arg> {
     /// a snapshot of `(id, callback)` pairs is taken under a borrow, which is
     /// released before any callback fires (re-entrancy safe), each listener's
     /// live registration is re-checked so one removed mid-notify is skipped, and
-    /// each callback is `catch_unwind`-isolated so a panicking listener does not
+    /// each callback runs contained (`FirstPanic`) so a panicking listener does not
     /// abort the rest. Listeners fire in ascending [`ListenerId`] order (the
     /// list keeps them in that order). Listeners
     /// *added* during a notify round are NOT fired in that round — only in the
@@ -795,13 +794,9 @@ impl<Arg> Notifier<Arg> {
                 if storage.is_disposed.get() || !storage.entries.borrow().contains(*id) {
                     continue;
                 }
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "ADR-0287: a listener's panic must not stop the remaining listeners"
-                )]
-                if let Err(payload) =
-                    catch_unwind(AssertUnwindSafe(|| callback.invoke(arg, recovery)))
-                {
+                let mut escaped = FirstPanic::new();
+                escaped.contain(|| callback.invoke(arg, recovery));
+                if let Some(payload) = escaped.into_payload() {
                     let failure_text = crate::panic::payload_text(payload.as_ref())
                         .unwrap_or("<non-string panic payload>")
                         .to_owned();
@@ -846,6 +841,7 @@ impl<Arg> Notifier<Arg> {
 
 #[cfg(test)]
 mod tests {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;

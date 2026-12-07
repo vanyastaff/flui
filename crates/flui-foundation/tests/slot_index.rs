@@ -4,6 +4,7 @@
 use std::num::NonZeroU32;
 
 use flui_foundation::generation::Generation;
+use flui_foundation::panic::FirstPanic;
 use flui_foundation::{ElementId, RenderId, SlotIndex, SlotSet};
 
 fn gen_of(raw: u32) -> Generation {
@@ -91,11 +92,7 @@ fn a_panicking_retain_predicate_leaves_every_entry_findable() {
     let mut entries: Vec<RenderId> = (1..=6).map(RenderId::new).collect();
     let mut index = SlotIndex::<RenderId>::default();
     index.reindex(entries.iter().copied());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test contains the predicate's panic to read the list after it"
-    )]
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = FirstPanic::new().contain(|| {
         index.retain(
             &mut entries,
             |e| *e,
@@ -104,8 +101,8 @@ fn a_panicking_retain_predicate_leaves_every_entry_findable() {
                 [2, 4, 6].map(RenderId::new).contains(e)
             },
         );
-    }));
-    assert!(caught.is_err());
+    });
+    assert!(caught.is_none(), "the panic is contained");
     let mut held = entries.clone();
     held.sort();
     assert_eq!(
@@ -133,18 +130,14 @@ fn a_panicking_key_read_during_retain_moves_nothing() {
     let mut entries: Vec<RenderId> = [1, 2].map(RenderId::new).to_vec();
     let mut index = SlotIndex::<RenderId>::default();
     index.reindex(entries.iter().copied());
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the test contains the key reader's panic to read the list after it"
-    )]
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let caught = FirstPanic::new().contain(|| {
         index.retain(
             &mut entries,
             |_| panic!("the key reader panics"),
             |e| *e == RenderId::new(2),
         );
-    }));
-    assert!(caught.is_err());
+    });
+    assert!(caught.is_none(), "the panic is contained");
     assert_eq!(entries, [1, 2].map(RenderId::new));
     for (position, &id) in entries.iter().enumerate() {
         assert_eq!(index.find(&entries, id, |e| *e), Some(position), "{id:?}");
