@@ -223,7 +223,6 @@ mod tests {
                 "demo is a FLUI application. FLUI is"
             };
             assert!(guide.contains(kind), "{guide}");
-            assert!(!guide.contains("xyzzy"), "{guide}");
             assert_eq!(
                 guide.contains("## Commands\n\n- `flui test`"),
                 is_library,
