@@ -37,9 +37,10 @@ use flui_rendering::view::{OffsetWriteCause, ScrollPosition};
 use flui_rendering::{RenderResult, RenderUpdateImpact};
 
 use super::sliver_clip::{
-    AXES, CROSS, EndlessSliver, FailingBox, Failure, MAIN, SERVED_EXTENT, SERVED_FROM,
-    UnboundedCrossAxisSliver, at, filler, fixed, frame, hits, physical, served_from_another_offset,
-    sized, viewport,
+    AXES, CROSS, Degraded, EndlessSliver, FailingBox, Failure, Flip, MAIN, SERVED_EXTENT,
+    SERVED_FROM, UnboundedCrossAxisSliver, at, degraded_child_run, filler, fixed,
+    flipped_child_runs, frame, hits, layout_line, physical, served_from_another_offset, sized,
+    viewport,
 };
 
 /// The decoration's colour; the content paints in red.
@@ -838,6 +839,40 @@ pub(super) fn harness_decorated_sliver_covers_what_a_failing_child_paints() {
                 list.rects(),
                 vec![(painted, BLUE), (painted, Color::RED)],
                 "{case}: the decoration covers the content where the child paints it"
+            );
+        }
+    }
+}
+
+/// A decorated sliver around a child whose pass a stand-in reached, and whose geometry equals
+/// the one the sliver kept, covers where the child lays out in that pass: at the cross extent it
+/// is widened to, and at the scroll offset the viewport is scrolled to.
+pub(super) fn harness_decorated_sliver_follows_the_constraints_over_a_degraded_child() {
+    for axis in AXES {
+        for degraded in Degraded::ALL {
+            let (run, expected) = degraded_child_run(
+                axis,
+                |child| sliver_node(RenderDecoratedSliver::new(blue())).child(child),
+                "decorated",
+                degraded,
+            );
+            assert_eq!(
+                blue_rects(&drawn(&run)),
+                vec![expected],
+                "{axis:?} {degraded:?}: the decoration"
+            );
+        }
+        for flip in [Flip::Axis, Flip::Growth] {
+            let (run, control) = flipped_child_runs(
+                axis,
+                |child| sliver_node(RenderDecoratedSliver::new(blue())).child(child),
+                "decorated",
+                flip,
+            );
+            assert_eq!(
+                layout_line(&run, "RenderDecoratedSliver"),
+                layout_line(&control, "RenderDecoratedSliver"),
+                "{axis:?} {flip:?}: the rectangle over the flipped child"
             );
         }
     }

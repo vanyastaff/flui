@@ -16472,6 +16472,10 @@ fn family_sliver_clip() {
                 sliver_clip::harness_sliver_clip_rejects_a_hit_outside_the_clip,
             ),
             (
+                "sliver_clip_follows_the_constraints_over_a_degraded_child",
+                sliver_clip::harness_sliver_clip_follows_the_constraints_over_a_degraded_child,
+            ),
+            (
                 "sliver_clip_of_an_unbounded_child_is_finite",
                 sliver_clip::harness_sliver_clip_of_an_unbounded_child_is_finite,
             ),
@@ -16515,6 +16519,10 @@ fn family_sliver_decorated() {
             (
                 "decorated_sliver_covers_what_a_failing_child_paints",
                 sliver_decorated::harness_decorated_sliver_covers_what_a_failing_child_paints,
+            ),
+            (
+                "decorated_sliver_follows_the_constraints_over_a_degraded_child",
+                sliver_decorated::harness_decorated_sliver_follows_the_constraints_over_a_degraded_child,
             ),
         ],
     );

@@ -22,7 +22,8 @@
 //!   poisoned child, which the clip shows as the pipeline serves it, as every pass-through sliver
 //!   does. That shape is the one the constraints the geometry was computed under build
 //!   (`ComputedUnder`, `max_paint_rect.rs`), so it holds what the child paints, at whatever
-//!   scroll offset the later pass runs. The layout context answers only
+//!   scroll offset the later pass runs, and a child laid out again while a descendant of it
+//!   still fails is clipped where it lays out, at a new width too. The layout context answers only
 //!   `descendant_layout_degraded`, which such a later pass sets too, so the clip cannot refuse
 //!   the failing pass alone; at `Clip::None` the semantics walk publishes the failed child in
 //!   that pass (`docs/gaps.md`, "A lazy sliver whose child's layout fails is hit and published

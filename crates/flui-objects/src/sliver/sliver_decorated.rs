@@ -16,13 +16,18 @@
 //!
 //! - **One writer, on every exit.** A layout empties the rectangle before it lays the child out.
 //!   An error the walk hands back from the child returns before the rectangle is written, and
-//!   the node keeps needing layout, so no paint runs until a layout writes it again. A child the
-//!   walk replaces with its stand-in reports zero geometry in the pass that fails, which the
-//!   pipeline does not paint. A later pass that serves the poisoned child the geometry it last
-//!   committed places the rectangle by the constraints that geometry was computed under
+//!   the node keeps needing layout, so no paint runs until a layout writes it again: the paint
+//!   half of this rule rests on the pipeline, which paints no node that still needs layout
+//!   (`FramePass::run_paint` refuses while layout work is queued), and what the emptied
+//!   rectangle changes until then is the layout line, which reads `decoration_rect=none`. A
+//!   child the walk replaces with its stand-in reports zero geometry in the pass that fails,
+//!   which the pipeline does not paint. A later pass that serves the poisoned child the geometry
+//!   it last committed places the rectangle by the constraints that geometry was computed under
 //!   (`ComputedUnder`, `max_paint_rect.rs`), so it covers what the child paints, at whatever
-//!   scroll offset the pass runs. A rectangle that is not finite (a cross axis a parent hands on
-//!   unbounded) is not kept: the child is painted without its decoration.
+//!   scroll offset the pass runs; a child that is laid out again, its own descendant still
+//!   failing, is placed where it lays out, at a new width too. A rectangle that is not finite (a
+//!   cross axis a parent hands on unbounded) is not kept: the child is painted without its
+//!   decoration.
 //! - **Paint follows the child's visibility.** The geometry is the child's, and the pipeline
 //!   paints no sliver whose geometry is not visible (`pipeline/owner/paint.rs`), so a child
 //!   scrolled out of the viewport, an empty child and no child paint no decoration.

@@ -30,19 +30,25 @@
 //! geometry from an earlier pass in one case: a layout-poisoned child is not laid out again under
 //! the constraints it failed under, and the walk serves its parent the geometry the child last
 //! committed, computed under other constraints (another scroll offset, say). The layout context
-//! tells the parent only that its pass was degraded (`descendant_layout_degraded`), which the
-//! child's failure in the pass, a descendant's failure and a served geometry all set, so
-//! [`ComputedUnder`] keeps the constraints and the geometry of the pass that computed the
-//! geometry last:
+//! has no typed answer for a served sliver geometry: it tells the parent only that its pass was
+//! degraded (`descendant_layout_degraded`), which the child's failure in the pass, a deeper
+//! descendant's failure and a served geometry all set, and a degraded child that is laid out
+//! again can hand back a geometry equal to the one it committed before. [`ComputedUnder`] keeps
+//! the constraints and the geometry of the last pass that computed one, and reads a pass as served
+//! only after the order of events the walk produces for a poisoned child:
 //!
-//! - a pass that is not degraded computed its geometry: its constraints place it, and it is kept;
-//! - a degraded pass that hands back the kept geometry is placed by the kept constraints, which
-//!   is what the walk serves a poisoned child;
 //! - a degraded pass that hands back zero geometry (the stand-in of a child that fails in the
-//!   pass, which the pipeline does not paint) is placed by its own constraints and keeps the
-//!   record, so a later pass that serves the child's committed geometry still finds it;
-//! - any other degraded pass computed its geometry over a stand-in further down: its constraints
-//!   place it, and it is kept.
+//!   pass, which the pipeline does not paint) is placed by its own constraints, keeps the record
+//!   and arms it: the child failed, and a later pass under the constraints it failed under is
+//!   served its committed geometry;
+//! - a degraded pass of an armed record that hands back the kept geometry, under constraints that
+//!   agree with the kept ones on the axis direction, the growth direction and the cross-axis
+//!   extent, is placed by the kept constraints. A pass that changes any of those gives the
+//!   poisoned child a fresh layout under the new constraints, so its geometry is the child's own;
+//! - every other pass computed its geometry (over stand-ins further down, when it is degraded):
+//!   its constraints place it, it is kept, and the record is disarmed. A child whose descendant
+//!   stays poisoned hands back equal geometry at a new scroll offset or a new width without ever
+//!   handing back zero, and is placed where it lays out.
 
 use flui_foundation::geometry::{Axis, Rect};
 use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};
@@ -108,7 +114,16 @@ impl MaxPaintRect {
 /// kept by a pass-through sliver that places a rectangle over the geometry the walk hands it: see
 /// the module documentation.
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct ComputedUnder(Option<(SliverConstraints, SliverGeometry)>);
+pub(crate) struct ComputedUnder(Option<Computed>);
+
+/// One kept layout: its constraints, the geometry it computed, and whether a degraded pass has
+/// since handed back zero geometry, after which the walk may serve that geometry again.
+#[derive(Debug, Clone, Copy)]
+struct Computed {
+    constraints: SliverConstraints,
+    geometry: SliverGeometry,
+    armed: bool,
+}
 
 impl ComputedUnder {
     /// The constraints `geometry` was computed under, handed back by a pass under `constraints`
@@ -119,17 +134,25 @@ impl ComputedUnder {
         geometry: SliverGeometry,
         degraded: bool,
     ) -> SliverConstraints {
-        if degraded {
-            if let Some((kept, kept_geometry)) = self.0
-                && kept_geometry == geometry
-            {
-                return kept;
-            }
+        if degraded && let Some(kept) = &mut self.0 {
             if geometry == SliverGeometry::ZERO {
+                kept.armed = true;
                 return constraints;
             }
+            if kept.armed
+                && kept.geometry == geometry
+                && kept.constraints.axis_direction == constraints.axis_direction
+                && kept.constraints.growth_direction == constraints.growth_direction
+                && kept.constraints.cross_axis_extent == constraints.cross_axis_extent
+            {
+                return kept.constraints;
+            }
         }
-        self.0 = Some((constraints, geometry));
+        self.0 = Some(Computed {
+            constraints,
+            geometry,
+            armed: false,
+        });
         constraints
     }
 }
