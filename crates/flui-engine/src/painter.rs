@@ -156,7 +156,6 @@ pub(crate) enum ChunkStart {
 /// began.
 pub(crate) struct ChunkEntry {
     key: crate::record::cache::RecordingKey,
-    chunk_origin: Option<crate::record::cache::ChunkOrigin>,
     mark: crate::record::cache::SegmentMark,
     items: usize,
     layer_depth: usize,
@@ -1086,7 +1085,6 @@ impl FramePainter {
     pub(crate) fn begin_chunk(
         &mut self,
         chunk: &flui_layer::Chunk,
-        chunk_origin: Option<crate::record::cache::ChunkOrigin>,
         policy: crate::record::cache::CachePolicy,
     ) -> ChunkStart {
         use crate::record::cache::{Admission, AmbientKey, CachePolicy, RasterKey, RecordingKey};
@@ -1144,7 +1142,6 @@ impl FramePainter {
         self.capturing = true;
         ChunkStart::Record(Some(ChunkEntry {
             key,
-            chunk_origin,
             mark: self.current_segment.mark(),
             items: self.draw_order.len(),
             layer_depth: self.compositor.depth(),
@@ -1157,8 +1154,13 @@ impl FramePainter {
     /// keeps the recording when it completed and stayed one fragment of the
     /// segment: no clip of its own, no draw item or layer, no refusal, every
     /// glyph it asked for placed, and the resources it names unchanged since
-    /// it began.
-    pub(crate) fn end_chunk(&mut self, entry: &ChunkEntry) {
+    /// it began. `origin` is where the chunk was drawn, which files the
+    /// recording under its slot and node.
+    pub(crate) fn end_chunk(
+        &mut self,
+        entry: &ChunkEntry,
+        origin: Option<crate::record::cache::ChunkOrigin<'_>>,
+    ) {
         self.capturing = false;
         let glyph_keys = self.glyph_atlas.take_slot_log();
         let clip_opened = self.state.take_clip_opened();
@@ -1180,8 +1182,7 @@ impl FramePainter {
             self.current_segment
                 .capture_since(&entry.mark, entry.clip, entry.origin, glyph_keys)
         {
-            self.recording_cache
-                .insert_at(entry.key, entry.chunk_origin, recording);
+            self.recording_cache.insert_at(entry.key, origin, recording);
         }
     }
 

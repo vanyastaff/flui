@@ -1,10 +1,11 @@
 //! Keys and chunk slot origins for the recording cache (ADR-0304 §9).
 
 use std::num::NonZeroU64;
+use std::sync::Arc;
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::{Matrix4, canonical_bits, canonical_bits_f64};
-use flui_layer::{ContentVersion, SceneNodeId};
+use flui_layer::{BoundaryContent, ContentVersion, SceneNodeId};
 
 use crate::record::pixel_shift::{PixelOrigin, split_translation};
 
@@ -133,10 +134,10 @@ pub(crate) struct ChunkSlot {
     pub(crate) ordinal: u32,
 }
 
-/// Scene-node provenance of a recorded chunk, pairing its logical slot with
-/// the `Arc<BoundaryContent>` pointer identity that published it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ChunkOrigin {
+/// Where a recorded chunk was drawn: its logical slot and the content of the
+/// slot's node, which holds it. Built only for a recording the cache keeps.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChunkOrigin<'a> {
     pub(crate) slot: ChunkSlot,
-    pub(crate) content_ptr: usize,
+    pub(crate) content: &'a Arc<BoundaryContent>,
 }

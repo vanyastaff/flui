@@ -641,27 +641,22 @@ impl SceneOwner {
         let retired = self.scratch.retired.as_slice();
         if !retired.is_empty() {
             next.retired_total = next.retired_total.saturating_add(retired.len() as u64);
+            let lineage = self.lineage;
             let prior = next.retired_nodes.as_deref().unwrap_or(&[]);
             let added = retired.len();
-            let mut log = if added >= MAX_RETIRED_LOG {
-                let tail = &retired[added - MAX_RETIRED_LOG..];
-                let mut buf = Vec::with_capacity(MAX_RETIRED_LOG);
-                for &key in tail {
-                    buf.push(SceneNodeId::new(self.lineage, key));
-                }
-                buf
-            } else {
-                let keep = MAX_RETIRED_LOG - added;
-                let kept_prior = &prior[prior.len().saturating_sub(keep)..];
-                let mut buf = Vec::with_capacity(kept_prior.len() + added);
-                buf.extend_from_slice(kept_prior);
-                for &key in retired {
-                    buf.push(SceneNodeId::new(self.lineage, key));
-                }
-                buf
-            };
-            log.shrink_to_fit();
-            next.retired_nodes = Some(log.into());
+            // The newest `MAX_RETIRED_LOG` ids: the prior log's tail, then
+            // this patch's. Both parts are exact-size, so the log is one
+            // allocation of its final length.
+            let kept_prior = &prior[prior
+                .len()
+                .saturating_sub(MAX_RETIRED_LOG.saturating_sub(added))..];
+            let newest = &retired[added.saturating_sub(MAX_RETIRED_LOG)..];
+            let log: Arc<[SceneNodeId]> = kept_prior
+                .iter()
+                .copied()
+                .chain(newest.iter().map(|&key| SceneNodeId::new(lineage, key)))
+                .collect();
+            next.retired_nodes = Some(log);
             for key in retired {
                 self.slots.state[key.slot() as usize] = SlotState::Free;
                 self.slots.free.push(key.slot());

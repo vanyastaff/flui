@@ -38,7 +38,7 @@ pub(crate) use self::key::{
 pub(crate) use self::splice::SpliceAmbient;
 
 use std::num::NonZeroU64;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use flui_foundation::IdMint;
 use flui_layer::{BoundaryContent, ContentVersion, Lineage, SceneNodeId, SceneVersion};
@@ -90,12 +90,34 @@ impl<T: std::hash::Hash + Eq> DrawnLineages<T> {
     }
 }
 
-/// Cached content-version list and last-checked `Arc<BoundaryContent>` pointer
-/// for one [`SceneNodeId`].
+/// The recordings kept under one content version, and the chunk slot
+/// `by_slot` and `by_node` file the version under.
 #[derive(Debug, Default)]
+struct ContentRecordings {
+    places: SmallVec<[EntryId; PER_CONTENT]>,
+    /// `None` while every recording of the version was kept with no
+    /// scene-node origin.
+    slot: Option<ChunkSlot>,
+}
+
+/// The content versions kept for one scene node, and the node's content
+/// they were last checked against.
+#[derive(Debug)]
 struct NodeRecordings {
-    content_ptr: usize,
+    /// The content [`RecordingCache::sync_node`] last checked the versions
+    /// against, or the one the first of them was drawn from. A `Weak` keeps
+    /// the content's allocation, so no later content takes its address while
+    /// the cache compares against it.
+    content: Weak<BoundaryContent>,
     versions: SmallVec<[ContentVersion; 4]>,
+}
+
+impl NodeRecordings {
+    /// Whether the versions were last checked against `content`: an address
+    /// comparison, with no reference count touched.
+    fn checked_against(&self, content: &Arc<BoundaryContent>) -> bool {
+        std::ptr::eq(self.content.as_ptr(), Arc::as_ptr(content))
+    }
 }
 
 /// One kept recording, the frame it was last rastered in, and where its
@@ -103,7 +125,6 @@ struct NodeRecordings {
 #[derive(Debug)]
 struct Entry {
     key: RecordingKey,
-    slot: Option<ChunkSlot>,
     recording: ChunkRecording,
     last_rastered: u64,
     lineage_at: usize,
@@ -131,14 +152,16 @@ const PER_CONTENT: usize = 2;
 /// its place: by content version, by lineage, by logical chunk slot (so a
 /// repainted chunk evicts its replaced content version on admission), and by
 /// scene node (so an unmounted node or removed chunk slot evicts its stale
-/// recordings without waiting for the 64 MiB byte budget). Every step through
-/// the list and the maps counts what it touches in a test build
-/// (`take_visits`). Once the cache is empty it lets the room of all maps go.
+/// recordings without waiting for the 64 MiB byte budget). Every recording
+/// leaves through [`Self::evict`], which keeps the four, the bytes and the
+/// eviction count together. Every step through the list and the maps counts
+/// what it touches in a test build (`take_visits`). Once the cache is empty
+/// it lets the room of all maps go.
 #[derive(Debug)]
 pub(crate) struct RecordingCache {
-    by_content: TalliedMap<ContentVersion, SmallVec<[EntryId; PER_CONTENT]>>,
+    by_content: TalliedMap<ContentVersion, ContentRecordings>,
     by_lineage: TalliedMap<Lineage, Vec<EntryId>>,
-    by_slot: TalliedMap<ChunkSlot, (ContentVersion, usize)>,
+    by_slot: TalliedMap<ChunkSlot, ContentVersion>,
     by_node: TalliedMap<SceneNodeId, NodeRecordings>,
     retired_seen: FxHashMap<Lineage, u64>,
     recency: RecencyList<Box<Entry>>,
@@ -193,14 +216,16 @@ impl RecordingCache {
     /// dropped, with the candidates keyed by the same epoch and the room
     /// that held them, and later ones are keyed by a new epoch.
     pub(crate) fn advance_epoch(&mut self) {
-        let dropped = self.recency.len() as u64;
-        self.evictions = self.evictions.saturating_add(dropped);
+        while let Some(oldest) = self.recency.oldest() {
+            self.evict(oldest);
+        }
         self.release();
         self.candidates.release();
         self.epoch = self.mint.next().ok().map(ResourceEpoch);
     }
 
-    /// Lets every recording go, and the room of the list and the maps.
+    /// Lets the room of the list and the maps go, and what the retired-node
+    /// check has seen. Called only once every recording has been evicted.
     fn release(&mut self) {
         self.by_content.release();
         self.by_lineage.release();
@@ -208,7 +233,12 @@ impl RecordingCache {
         self.by_node.release();
         self.retired_seen = FxHashMap::default();
         self.recency.release();
-        self.bytes = 0;
+    }
+
+    fn release_if_empty(&mut self) {
+        if self.recency.len() == 0 {
+            self.release();
+        }
     }
 
     /// The place of the recording `key` names.
@@ -220,6 +250,7 @@ impl RecordingCache {
         } = self;
         by_content
             .get(&key.content)?
+            .places
             .iter()
             .copied()
             .find(|&place| recency.get(place).key == *key)
@@ -233,32 +264,15 @@ impl RecordingCache {
         Some(&entry.recording)
     }
 
-    /// Unlinks `content` from `by_slot` and `by_node` once its last entry has
-    /// left `by_content`.
-    fn unlink_content(&mut self, content: ContentVersion, slot: Option<ChunkSlot>) {
-        let Some(slot) = slot else {
-            return;
-        };
-        if self
-            .by_slot
-            .get(&slot)
-            .is_some_and(|&(cv, _)| cv == content)
-        {
-            self.by_slot.remove(&slot);
-        }
-        if let Some(node_rec) = self.by_node.get_mut(&slot.node) {
-            node_rec.versions.retain(|cv| *cv != content);
-            if node_rec.versions.is_empty() {
-                self.by_node.remove(&slot.node);
-            }
-        }
-    }
-
-    /// Takes the recording at `place` out of the list and its lineage's
-    /// list, and counts it evicted; its content's places are the caller's.
-    fn take_out(&mut self, place: EntryId) -> Box<Entry> {
+    /// Takes the recording at `place` out of the list and every index, and
+    /// counts it evicted: the only way a recording leaves the cache. Its
+    /// content version leaves `by_content`, and its slot in `by_slot` and
+    /// `by_node`, with its last recording. Touches only the entries that
+    /// name the recording.
+    fn evict(&mut self, place: EntryId) {
         let entry = self.recency.remove(place);
-        let lineage = entry.key.content.lineage();
+        let content = entry.key.content;
+        let lineage = content.lineage();
         if let Some(places) = self.by_lineage.get_mut(&lineage) {
             places.swap_remove(entry.lineage_at);
             let moved = places.get(entry.lineage_at).copied();
@@ -270,26 +284,74 @@ impl RecordingCache {
                 self.by_lineage.remove(&lineage);
             }
         }
+        // `Some` once the version's last recording left, with its slot.
+        let mut emptied_version = None;
+        if let Some(kept) = self.by_content.get_mut(&content) {
+            kept.places.retain(|listed| *listed != place);
+            if kept.places.is_empty() {
+                emptied_version = Some(kept.slot);
+            }
+        }
+        if let Some(slot) = emptied_version {
+            self.by_content.remove(&content);
+            if let Some(slot) = slot {
+                self.unlink_slot(content, slot);
+            }
+        }
         self.bytes = self
             .bytes
             .saturating_sub(entry.recording.bytes + ENTRY_OVERHEAD);
         self.evictions = self.evictions.saturating_add(1);
-        entry
     }
 
-    /// Takes the recording at `place`, which `key` names, out of the cache.
-    fn take(&mut self, key: &RecordingKey, place: EntryId) {
-        let mut emptied = false;
-        if let Some(places) = self.by_content.get_mut(&key.content) {
-            places.retain(|kept| *kept != place);
-            if places.is_empty() {
-                self.by_content.remove(&key.content);
-                emptied = true;
+    /// Takes `content` out of `slot`'s place in `by_slot`, when it still
+    /// holds it, and out of its node's versions, the node with its last.
+    fn unlink_slot(&mut self, content: ContentVersion, slot: ChunkSlot) {
+        if self.by_slot.get(&slot) == Some(&content) {
+            self.by_slot.remove(&slot);
+        }
+        if let Some(node) = self.by_node.get_mut(&slot.node) {
+            node.versions.retain(|version| *version != content);
+            if node.versions.is_empty() {
+                self.by_node.remove(&slot.node);
             }
         }
-        let entry = self.take_out(place);
-        if emptied {
-            self.unlink_content(key.content, entry.slot);
+    }
+
+    /// Files `content`, which holds a kept recording, under `origin`'s slot
+    /// and node, and out of another slot it was filed under before. A node
+    /// filed for the first time is checked against the content `origin`
+    /// names, which drew it.
+    fn link_slot(&mut self, content: ContentVersion, origin: ChunkOrigin<'_>) {
+        let Some(kept) = self.by_content.get_mut(&content) else {
+            return;
+        };
+        let previous = kept.slot.replace(origin.slot);
+        if let Some(previous) = previous
+            && previous != origin.slot
+        {
+            self.unlink_slot(content, previous);
+        }
+        self.by_slot.insert(origin.slot, content);
+        let node = self
+            .by_node
+            .get_or_insert_with(origin.slot.node, || NodeRecordings {
+                content: Arc::downgrade(origin.content),
+                versions: SmallVec::new(),
+            });
+        if !node.versions.contains(&content) {
+            node.versions.push(content);
+        }
+    }
+
+    /// Evicts every recording kept under `content`.
+    fn evict_content(&mut self, content: ContentVersion) {
+        let Some(kept) = self.by_content.get(&content) else {
+            return;
+        };
+        let places = kept.places.clone();
+        for place in places {
+            self.evict(place);
         }
     }
 
@@ -304,52 +366,20 @@ impl RecordingCache {
     /// Drops the recording `key` names.
     pub(crate) fn remove(&mut self, key: &RecordingKey) {
         if let Some(place) = self.place(key) {
-            self.take(key, place);
-        }
-    }
-
-    /// Drops every recording kept under `content`.
-    pub(crate) fn drop_content(&mut self, content: ContentVersion) {
-        let Some(places) = self.by_content.remove(&content) else {
-            return;
-        };
-        let mut slot = None;
-        for place in places {
-            let entry = self.take_out(place);
-            slot = slot.or(entry.slot);
-        }
-        self.unlink_content(content, slot);
-        if self.recency.len() == 0 {
-            self.release();
+            self.evict(place);
         }
     }
 
     /// Drops every recording kept under `node`.
     pub(crate) fn drop_node(&mut self, node: SceneNodeId) {
-        let Some(node_rec) = self.by_node.remove(&node) else {
+        let Some(kept) = self.by_node.get(&node) else {
             return;
         };
-        for content in node_rec.versions {
-            let Some(places) = self.by_content.remove(&content) else {
-                continue;
-            };
-            let mut slot = None;
-            for place in places {
-                let entry = self.take_out(place);
-                slot = slot.or(entry.slot);
-            }
-            if let Some(slot) = slot
-                && self
-                    .by_slot
-                    .get(&slot)
-                    .is_some_and(|&(cv, _)| cv == content)
-            {
-                self.by_slot.remove(&slot);
-            }
+        let versions = kept.versions.clone();
+        for content in versions {
+            self.evict_content(content);
         }
-        if self.recency.len() == 0 {
-            self.release();
-        }
+        self.release_if_empty();
     }
 
     /// Evicts cached recordings of scene nodes retired on `scene`'s lineage
@@ -388,27 +418,19 @@ impl RecordingCache {
 
     /// Synchronises `node`'s cached chunk slots with a republished `content`,
     /// evicting slots that disappeared or became uncacheable. Costs one hash
-    /// lookup when `content`'s `Arc` pointer is unchanged.
+    /// lookup when `node`'s versions were last checked against `content`.
     pub(crate) fn sync_node(&mut self, node: SceneNodeId, content: &Arc<BoundaryContent>) {
-        let ptr = Arc::as_ptr(content) as usize;
-        let Some(existing) = self.by_node.get(&node) else {
+        let Some(kept) = self.by_node.get_mut(&node) else {
             return;
         };
-        if existing.content_ptr == ptr {
+        if kept.checked_against(content) {
             return;
         }
-        let versions = existing.versions.clone();
-        if let Some(mut_rec) = self.by_node.get_mut(&node) {
-            mut_rec.content_ptr = ptr;
-        }
+        kept.content = Arc::downgrade(content);
+        let versions = kept.versions.clone();
         let entries = content.entries();
-        for cv in versions {
-            let slot = self
-                .by_content
-                .get(&cv)
-                .and_then(|places| places.first().copied())
-                .and_then(|place| self.recency.get(place).slot);
-            let Some(slot) = slot else {
+        for version in versions {
+            let Some(slot) = self.by_content.get(&version).and_then(|kept| kept.slot) else {
                 continue;
             };
             let still_cacheable_slot = entries.iter().any(|entry| {
@@ -421,9 +443,10 @@ impl RecordingCache {
                 )
             });
             if !still_cacheable_slot {
-                self.drop_content(cv);
+                self.evict_content(version);
             }
         }
+        self.release_if_empty();
     }
 
     /// Keeps `recording` under `key` with no scene-node slot provenance.
@@ -433,30 +456,30 @@ impl RecordingCache {
     }
 
     /// Keeps `recording` under `key` and optional scene-node `origin`; one
-    /// keyed by an epoch that has passed is dropped. When `origin` names a
-    /// slot previously occupied by an older content version of an earlier
-    /// `BoundaryContent`, that replaced content version is evicted first.
+    /// keyed by an epoch that has passed is dropped.
+    ///
+    /// A slot names one chunk of its node's content (a chunk's ordinal counts
+    /// its owner's runs in its boundary), so another content version filed
+    /// under `origin`'s slot is one this chunk replaced: it is evicted first.
     pub(crate) fn insert_at(
         &mut self,
         key: RecordingKey,
-        origin: Option<ChunkOrigin>,
+        origin: Option<ChunkOrigin<'_>>,
         recording: ChunkRecording,
     ) {
         if self.epoch != Some(key.epoch) {
             return;
         }
         if let Some(origin) = origin
-            && let Some(&(prev_cv, prev_ptr)) = self.by_slot.get(&origin.slot)
-            && prev_cv != key.content
-            && prev_ptr != origin.content_ptr
+            && let Some(&replaced) = self.by_slot.get(&origin.slot)
+            && replaced != key.content
         {
-            self.drop_content(prev_cv);
+            self.evict_content(replaced);
         }
         let siblings: SmallVec<[EntryId; PER_CONTENT]> = self
             .by_content
             .get(&key.content)
-            .cloned()
-            .unwrap_or_default();
+            .map_or_default(|kept| kept.places.clone());
         // The recording it replaces, or else the sibling it pushes out.
         let replaced = siblings
             .iter()
@@ -473,28 +496,24 @@ impl RecordingCache {
                     .flatten()
             });
         if let Some(replaced) = replaced {
-            self.take(&key, replaced);
+            self.evict(replaced);
         }
         self.bytes = self.bytes.saturating_add(recording.bytes + ENTRY_OVERHEAD);
         let lineage = key.content.lineage();
         let lineage_at = self.by_lineage.get(&lineage).map_or(0, Vec::len);
         let place = self.recency.push_newest(Box::new(Entry {
             key,
-            slot: origin.map(|o| o.slot),
             recording,
             last_rastered: self.frame,
             lineage_at,
         }));
         self.by_lineage.get_or_default(lineage).push(place);
-        self.by_content.get_or_default(key.content).push(place);
+        self.by_content
+            .get_or_default(key.content)
+            .places
+            .push(place);
         if let Some(origin) = origin {
-            self.by_slot
-                .insert(origin.slot, (key.content, origin.content_ptr));
-            let node_rec = self.by_node.get_or_default(origin.slot.node);
-            node_rec.content_ptr = origin.content_ptr;
-            if !node_rec.versions.contains(&key.content) {
-                node_rec.versions.push(key.content);
-            }
+            self.link_slot(key.content, origin);
         }
     }
 
@@ -503,30 +522,14 @@ impl RecordingCache {
     /// lineage's content compares equal to one of them.
     pub(crate) fn drop_lineage(&mut self, lineage: Lineage) {
         self.retired_seen.remove(&lineage);
-        let Some(places) = self.by_lineage.remove(&lineage) else {
-            return;
-        };
-        for place in places {
-            let entry = self.recency.remove(place);
-            let mut emptied = false;
-            if let Some(siblings) = self.by_content.get_mut(&entry.key.content) {
-                siblings.retain(|kept| *kept != place);
-                if siblings.is_empty() {
-                    self.by_content.remove(&entry.key.content);
-                    emptied = true;
-                }
-            }
-            if emptied {
-                self.unlink_content(entry.key.content, entry.slot);
-            }
-            self.bytes = self
-                .bytes
-                .saturating_sub(entry.recording.bytes + ENTRY_OVERHEAD);
-            self.evictions = self.evictions.saturating_add(1);
+        while let Some(place) = self
+            .by_lineage
+            .get(&lineage)
+            .and_then(|places| places.last().copied())
+        {
+            self.evict(place);
         }
-        if self.recency.len() == 0 {
-            self.release();
-        }
+        self.release_if_empty();
     }
 
     /// Evicts the least recently rastered recordings until the cache is
@@ -558,12 +561,9 @@ impl RecordingCache {
             let Some(oldest) = self.recency.oldest() else {
                 break;
             };
-            let key = self.recency.get(oldest).key;
-            self.take(&key, oldest);
+            self.evict(oldest);
         }
-        if self.recency.len() == 0 {
-            self.release();
-        }
+        self.release_if_empty();
     }
 
     #[cfg(test)]
@@ -604,41 +604,86 @@ impl RecordingCache {
             + self.candidates.take_visits()
     }
 
-    /// Every index holds every kept recording's place consistently, and each
-    /// recording knows where it sits in its lineage's list.
+    /// Every index holds every kept recording's place consistently: each
+    /// recording is listed once under its content version and once in its
+    /// lineage's list at the position it knows, no list is empty, and the
+    /// versions filed under a slot are exactly the ones `by_slot` and
+    /// `by_node` name, each under that slot and its node.
     #[cfg(test)]
     pub(crate) fn check_indexes(&mut self) {
         let held = self.recency.len();
-        let by_content: usize = self.by_content.values().map(SmallVec::len).sum();
+        let contents: Vec<(ContentVersion, Vec<EntryId>, Option<ChunkSlot>)> = self
+            .by_content
+            .iter()
+            .map(|(&version, kept)| (version, kept.places.to_vec(), kept.slot))
+            .collect();
         let lists: Vec<Vec<EntryId>> = self.by_lineage.values().cloned().collect();
-        assert_eq!(by_content, held, "places by content");
+        assert_eq!(
+            contents
+                .iter()
+                .map(|(_, places, _)| places.len())
+                .sum::<usize>(),
+            held,
+            "places by content"
+        );
+        for (version, places, _) in &contents {
+            assert!(!places.is_empty(), "{version:?} lists no recording");
+            for &place in places {
+                assert_eq!(self.recency.get(place).key.content, *version);
+            }
+        }
         assert_eq!(
             lists.iter().map(Vec::len).sum::<usize>(),
             held,
             "places by lineage"
         );
         for list in lists {
+            assert!(!list.is_empty(), "an empty lineage list");
             for (at, place) in list.into_iter().enumerate() {
                 assert_eq!(self.recency.get(place).lineage_at, at);
             }
         }
-        let slot_cvs: Vec<ContentVersion> = self.by_slot.values().map(|&(cv, _)| cv).collect();
-        for cv in slot_cvs {
-            assert!(
-                self.by_content.get(&cv).is_some(),
-                "by_slot names live content"
-            );
-        }
-        let node_cvs: Vec<ContentVersion> = self
-            .by_node
-            .values()
-            .flat_map(|rec| rec.versions.iter().copied())
+        let slot_of = |version: ContentVersion| {
+            contents
+                .iter()
+                .find(|(listed, _, _)| *listed == version)
+                .and_then(|(_, _, slot)| *slot)
+        };
+        let filed = contents
+            .iter()
+            .filter(|(_, _, slot)| slot.is_some())
+            .count();
+        let slots: Vec<(ChunkSlot, ContentVersion)> = self
+            .by_slot
+            .iter()
+            .map(|(&slot, &version)| (slot, version))
             .collect();
-        for cv in node_cvs {
-            assert!(
-                self.by_content.get(&cv).is_some(),
-                "by_node names live content"
-            );
+        assert_eq!(slots.len(), filed, "by_slot names every filed version once");
+        for (slot, version) in slots {
+            assert_eq!(slot_of(version), Some(slot), "by_slot names {version:?}");
+        }
+        let nodes: Vec<(SceneNodeId, Vec<ContentVersion>)> = self
+            .by_node
+            .iter()
+            .map(|(&node, kept)| (node, kept.versions.to_vec()))
+            .collect();
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|(_, versions)| versions.len())
+                .sum::<usize>(),
+            filed,
+            "by_node names every filed version once"
+        );
+        for (node, versions) in nodes {
+            assert!(!versions.is_empty(), "{node:?} lists no version");
+            for version in versions {
+                assert_eq!(
+                    slot_of(version).map(|slot| slot.node),
+                    Some(node),
+                    "by_node names {version:?}"
+                );
+            }
         }
     }
 }
@@ -1113,7 +1158,7 @@ mod tests {
         let mut owner = SceneOwner::new();
         let root = owner.current().root();
         let (kept_node, gone_node): (SceneNodeId, SceneNodeId);
-        let (cv_kept, cv_gone_a0, cv_gone_b0, ptr_kept, ptr_gone_0);
+        let (cv_kept, cv_gone_a0, cv_gone_b0, kept_content, gone_content);
         {
             let mut writer = owner.writer();
             kept_node = writer.mint_node();
@@ -1129,8 +1174,7 @@ mod tests {
                 cv_kept,
                 DisplayList::new(),
             )));
-            let kept_content = Arc::new(kept_builder.finish());
-            ptr_kept = Arc::as_ptr(&kept_content) as usize;
+            kept_content = Arc::new(kept_builder.finish());
 
             let mut gone_builder = BoundaryContent::builder();
             gone_builder.chunk(Arc::new(Chunk::new(
@@ -1145,19 +1189,18 @@ mod tests {
                 cv_gone_b0,
                 DisplayList::new(),
             )));
-            let gone_content = Arc::new(gone_builder.finish());
-            ptr_gone_0 = Arc::as_ptr(&gone_content) as usize;
+            gone_content = Arc::new(gone_builder.finish());
 
             let mut root_builder = BoundaryContent::builder();
             root_builder.slot(kept_node);
             root_builder.slot(gone_node);
             writer.push(SceneOp::Publish {
                 node: kept_node,
-                content: kept_content,
+                content: Arc::clone(&kept_content),
             });
             writer.push(SceneOp::Publish {
                 node: gone_node,
-                content: gone_content,
+                content: Arc::clone(&gone_content),
             });
             writer.push(SceneOp::Publish {
                 node: root,
@@ -1178,7 +1221,7 @@ mod tests {
                     owner: RenderId::new(10),
                     ordinal: 0,
                 },
-                content_ptr: ptr_kept,
+                content: &kept_content,
             }),
             recording(UNIT),
         );
@@ -1190,7 +1233,7 @@ mod tests {
                     owner: RenderId::new(20),
                     ordinal: 0,
                 },
-                content_ptr: ptr_gone_0,
+                content: &gone_content,
             }),
             recording(UNIT),
         );
@@ -1202,7 +1245,7 @@ mod tests {
                     owner: RenderId::new(21),
                     ordinal: 0,
                 },
-                content_ptr: ptr_gone_0,
+                content: &gone_content,
             }),
             recording(UNIT),
         );
@@ -1247,7 +1290,7 @@ mod tests {
                     owner: RenderId::new(20),
                     ordinal: 0,
                 },
-                content_ptr: Arc::as_ptr(&gone_content_1) as usize,
+                content: &gone_content_1,
             }),
             recording(UNIT),
         );
@@ -1273,6 +1316,93 @@ mod tests {
         cache.evict_retired_nodes(owner.current());
         assert!(cache.get(&k_a1).is_none(), "retired node evicted");
         assert!(cache.get(&k_kept).is_some(), "live sibling node preserved");
+        assert_eq!(cache.len(), 1);
+        cache.check_indexes();
+    }
+
+    /// A node republished with a new content after its old content was
+    /// freed is checked against the new one, which evicts the slot it lacks,
+    /// and the next insert at a repainted slot evicts the version it
+    /// replaced. The new content is placed at the freed content's address
+    /// when the allocator hands that block out again, so the cache cannot
+    /// tell the two apart by address alone.
+    #[test]
+    fn a_node_republished_after_its_old_content_was_freed_evicts_what_it_replaced() {
+        let mut owner = SceneOwner::new();
+        let mut writer = owner.writer();
+        let node = writer.mint_node();
+        let [a0, b0, a1] =
+            [(); 3].map(|()| writer.next_content_version().expect("a content version"));
+        let content = |chunks: &[(usize, ContentVersion)]| {
+            let mut builder = BoundaryContent::builder();
+            for &(owner, version) in chunks {
+                builder.chunk(Arc::new(Chunk::new(
+                    RenderId::new(owner),
+                    0,
+                    version,
+                    DisplayList::new(),
+                )));
+            }
+            builder.finish()
+        };
+        let slot = |owner| ChunkSlot {
+            node,
+            owner: RenderId::new(owner),
+            ordinal: 0,
+        };
+
+        let mut cache = RecordingCache::new();
+        let [k_a0, k_b0, k_a1] = [a0, b0, a1].map(|version| key(&cache, version, 0.0));
+        let old = Arc::new(content(&[(20, a0), (21, b0)]));
+        for (key, owner) in [(k_a0, 20), (k_b0, 21)] {
+            cache.insert_at(
+                key,
+                Some(ChunkOrigin {
+                    slot: slot(owner),
+                    content: &old,
+                }),
+                recording(UNIT),
+            );
+        }
+        cache.sync_node(node, &old);
+
+        // Built while the old content lives, so that each allocation after
+        // it is freed is a content's own block.
+        let mut unplaced: Vec<BoundaryContent> = (0..1_024).map(|_| content(&[(20, a1)])).collect();
+        let freed = Arc::as_ptr(&old);
+        drop(old);
+        #[expect(
+            clippy::collection_is_never_read,
+            reason = "a candidate held here keeps its block, so the next one takes another"
+        )]
+        let mut placed = Vec::with_capacity(unplaced.len());
+        let republished = loop {
+            let candidate = Arc::new(unplaced.pop().expect("BUG: a candidate is left"));
+            if std::ptr::eq(Arc::as_ptr(&candidate), freed) || unplaced.is_empty() {
+                break candidate;
+            }
+            placed.push(candidate);
+        };
+
+        cache.sync_node(node, &republished);
+        assert!(cache.get(&k_b0).is_none(), "a removed slot is evicted");
+        assert!(
+            cache.get(&k_a0).is_some(),
+            "a repainted slot waits for admission"
+        );
+        cache.insert_at(
+            k_a1,
+            Some(ChunkOrigin {
+                slot: slot(20),
+                content: &republished,
+            }),
+            recording(UNIT),
+        );
+        assert!(
+            cache.get(&k_a0).is_none(),
+            "the replaced version is evicted"
+        );
+        assert!(cache.get(&k_a1).is_some());
         assert_eq!(cache.len(), 1);
         cache.check_indexes();
     }

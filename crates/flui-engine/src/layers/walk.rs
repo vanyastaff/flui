@@ -382,25 +382,7 @@ pub(crate) fn record_scene(
                 }
                 Item::Chunk(chunk) => {
                     use crate::painter::ChunkStart;
-                    let chunk_origin =
-                        match site {
-                            Site::Entry(version, at) => version.node(at.node).map(|node| {
-                                crate::record::cache::ChunkOrigin {
-                                    slot: crate::record::cache::ChunkSlot {
-                                        node: at.node,
-                                        owner: chunk.owner(),
-                                        ordinal: chunk.ordinal(),
-                                    },
-                                    content_ptr: std::sync::Arc::as_ptr(node.content()) as usize,
-                                }
-                            }),
-                            Site::Node(..) => None,
-                        };
-                    match self
-                        .backend
-                        .painter_mut()
-                        .begin_chunk(chunk, chunk_origin, self.reads)
-                    {
+                    match self.backend.painter_mut().begin_chunk(chunk, self.reads) {
                         ChunkStart::Replayed => {
                             self.counters.recording_cache_hits =
                                 self.counters.recording_cache_hits.saturating_add(1);
@@ -413,7 +395,20 @@ pub(crate) fn record_scene(
                                 self.backend,
                             );
                             if let Some(entry) = entry {
-                                self.backend.painter_mut().end_chunk(&entry);
+                                let origin = match site {
+                                    Site::Entry(version, at) => version.node(at.node).map(|node| {
+                                        crate::record::cache::ChunkOrigin {
+                                            slot: crate::record::cache::ChunkSlot {
+                                                node: at.node,
+                                                owner: chunk.owner(),
+                                                ordinal: chunk.ordinal(),
+                                            },
+                                            content: node.content(),
+                                        }
+                                    }),
+                                    Site::Node(..) => None,
+                                };
+                                self.backend.painter_mut().end_chunk(&entry, origin);
                             }
                         }
                     }
