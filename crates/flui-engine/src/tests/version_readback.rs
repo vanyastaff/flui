@@ -3957,7 +3957,7 @@ fn retained_capture_reports_mid_frame_pipeline_builds_and_glyph_occupancy() {
             });
         }
         owner.apply(SURFACE).expect("scene applies");
-        Scene::of_version(owner.current().clone())
+        Scene::from_version(owner.current().clone())
     };
 
     let mut capture = renderer.retained_capture((SIDE, SIDE)).expect("capture");

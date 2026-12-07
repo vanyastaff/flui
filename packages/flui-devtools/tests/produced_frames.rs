@@ -281,7 +281,7 @@ fn raster_executor_gpu_telemetry_flows_into_runtime_frame_report_and_devtools() 
             self.sender
                 .send(RasterCommand::Frame {
                     slot: self.slot,
-                    snapshot: flui_layer::SceneSnapshot::of_version(
+                    snapshot: flui_layer::SceneSnapshot::from_version(
                         FrameStamp::new(self.address, epoch, generation),
                         publication.base,
                         flui_layer::DamageRegion::Full(flui_layer::FullReason::FirstFrame),
