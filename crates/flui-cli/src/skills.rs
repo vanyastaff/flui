@@ -8,8 +8,8 @@
 //! map of strings) and `allowed-tools` (a string). A skill under `.claude/skills` is Claude
 //! Code's, whose front matter adds its own keys (`argument-hint`, `model`, a list of
 //! `allowed-tools`, …): there the keys outside the format are accepted and only `name` and
-//! `description` are held to it. Anywhere else any other key is refused, so a misspelt
-//! `descripton` does not leave a skill nobody can find.
+//! `description` are held to it. Anywhere else any other key is refused, so a key spelt wrong
+//! (`desc` for `description`) does not leave a skill nobody can find.
 //!
 //! A relative link in the body names a file that exists; in a skill of the format it stays
 //! inside the skill's directory, its links followed, since a skill is copied as one directory.
@@ -698,8 +698,8 @@ mod tests {
             ),
             (
                 "l",
-                "---\nname: l\ndescription: d\ndescripton: d\n---\n",
-                "front matter key `descripton` is not in the format",
+                "---\nname: l\ndescription: d\ndesc: d\n---\n",
+                "front matter key `desc` is not in the format",
             ),
             ("n", "---\nname: [n\n---\n", "front matter: "),
             (

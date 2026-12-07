@@ -44,7 +44,7 @@ The `flui` dev-dependency needs the `testing` feature. Run the tests with `flui 
 
 ## Finding
 
-- `find::text("Save")`, `find::text_containing("Sav")`, `find::button("Save")`,
+- `find::text("Save")`, `find::text_containing("draft")`, `find::button("Save")`,
   `find::id("cart")`, `find::role(..)`, `find::with_state(..)`.
 - `.within(find::…)` and `.has(find::…)` narrow by an ancestor or a descendant.
 - A `Find` names exactly one element; a second match fails the step. `.all()` names many,
