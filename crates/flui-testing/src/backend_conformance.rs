@@ -72,7 +72,7 @@ mod key_rows;
 mod recording_rows;
 mod rows;
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use flui_foundation::panic::catch;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -630,24 +630,15 @@ pub fn run_backend_conformance<B: BackendUnderTest>(backend: &mut B) -> Conforma
         .into_iter()
         .map(|row| {
             backend.restart();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the kit reports a row's panic as that row's failure"
-            )]
-            let outcome = match catch_unwind(AssertUnwindSafe(|| (row.check)(backend))) {
+            let outcome = match catch(|| (row.check)(backend)) {
                 Ok(Ok(outcome)) => outcome,
                 Ok(Err(failure)) => RowOutcome::Failed(failure),
-                Err(payload) => {
-                    let text = payload
-                        .downcast_ref::<&str>()
-                        .map(|text| (*text).to_owned())
-                        .or_else(|| payload.downcast_ref::<String>().cloned())
-                        .unwrap_or_else(|| "a non-string panic payload".to_owned());
-                    // The table owns the caught opaque payload; an aggregate's
-                    // Drop may panic before any catch regains control.
-                    flui_foundation::panic::discard_payload(payload);
-                    RowOutcome::Failed(RowFailure::panicked(format!("panicked: {text}")))
-                }
+                // The table owns the caught payload: its destructor runs
+                // contained when `caught` drops.
+                Err(caught) => RowOutcome::Failed(RowFailure::panicked(format!(
+                    "panicked: {}",
+                    caught.text().unwrap_or("a non-string panic payload")
+                ))),
             };
             (row.name, row.group, outcome)
         })
