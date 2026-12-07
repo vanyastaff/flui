@@ -8,8 +8,10 @@ lines.
 ## Name
 
 `changelog.d/<branch-slug>.md`: the branch name with `/` replaced by `-`, so the branch
-`tools/changelog-fragments` writes `changelog.d/tools-changelog-fragments.md`. The name is
-lowercase letters, digits and single dashes, then `.md`. This README is the only other file the
+`tools/changelog-fragments` writes `changelog.d/tools-changelog-fragments.md` (when the branch
+carries a step or stage label such as `stage1` or `step6`, drop the marker and name the domain
+topic instead, since `tools/prose-check.sh` refuses process markers in added file names). The name
+is lowercase letters, digits and single dashes, then `.md`. This README is the only other file the
 directory holds.
 
 ## Body
