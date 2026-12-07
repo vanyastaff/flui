@@ -26,6 +26,7 @@ const INSET: f64 = 50.0;
 struct SceneLog {
     window_downs: Cell<usize>,
     subtree_downs: Cell<usize>,
+    subtree_cancels: Cell<usize>,
     hover: RefCell<Vec<&'static str>>,
 }
 
@@ -48,6 +49,7 @@ impl StatelessView for Scene {
     fn build(&self, ctx: &dyn BuildContext) -> impl IntoView {
         let shift = f64::from(self.shift.get(ctx));
         let (window, subtree) = (Rc::clone(&self.log), Rc::clone(&self.log));
+        let cancelled = Rc::clone(&self.log);
         let (enter, exit) = (Rc::clone(&self.log), Rc::clone(&self.log));
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
@@ -59,6 +61,11 @@ impl StatelessView for Scene {
                             .behavior(HitTestBehavior::Opaque)
                             .on_pointer_down(move |_, _| {
                                 subtree.subtree_downs.set(subtree.subtree_downs.get() + 1);
+                            })
+                            .on_pointer_cancel(move |_, _| {
+                                cancelled
+                                    .subtree_cancels
+                                    .set(cancelled.subtree_cancels.get() + 1);
                             })
                             .child(
                                 SizedBox::new(80.0, 80.0).child(
@@ -85,6 +92,12 @@ impl StatelessView for Scene {
 /// The scene mounted on a shown, running, focused primary window and
 /// committed, with its signal and its graph.
 fn scene_runtime() -> (UiRuntime, PresentationId, Signal<u32>, Rc<SceneLog>) {
+    scene_runtime_holding(false)
+}
+
+/// [`scene_runtime`], its first frame withheld when `hold` is set, so the
+/// tree is laid out but not committed and pointer input is held.
+fn scene_runtime_holding(hold: bool) -> (UiRuntime, PresentationId, Signal<u32>, Rc<SceneLog>) {
     let ui_runtime = UiRuntime::for_test();
     let id = ui_runtime.presentation_id();
     let shift = ui_runtime
@@ -104,6 +117,9 @@ fn scene_runtime() -> (UiRuntime, PresentationId, Signal<u32>, Rc<SceneLog>) {
         true,
         true,
     );
+    if hold {
+        ui_runtime.defer_first_frame();
+    }
     ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
     (ui_runtime, id, shift, log)
 }
@@ -180,19 +196,19 @@ pub(crate) fn a_press_on_an_embedded_surface_hits_the_subtree_it_shows() {
         &ui_runtime,
         id,
         surface,
-        Offset::new(INSET + 10.0, INSET + 10.0),
+        Offset::new(INSET + 100.0, INSET + 100.0),
     );
     assert_eq!(
         downs(&log),
-        (2, 2),
-        "a surface rebound to the window's root walks the whole tree"
+        (2, 1),
+        "past the inset listener, only the window's root has a listener: the rebound surface walks it"
     );
 
     ui_runtime
         .release_surface(id, embedded)
         .expect("the surface is bound");
     tap(&ui_runtime, id, surface, at);
-    assert_eq!(downs(&log), (2, 2), "a released surface hits nothing");
+    assert_eq!(downs(&log), (2, 1), "a released surface hits nothing");
     assert_eq!(
         ui_runtime.rebind_surface(id, embedded, subtree_root),
         Err(EmbedSurfaceError::UnboundSurface(embedded)),
@@ -207,7 +223,7 @@ pub(crate) fn a_press_on_an_embedded_surface_hits_the_subtree_it_shows() {
         .embed_surface()
         .expect("the binding mints an identity");
     tap(&ui_runtime, id, unbound, at);
-    assert_eq!(downs(&log), (2, 2), "a surface with no root hits nothing");
+    assert_eq!(downs(&log), (2, 1), "a surface with no root hits nothing");
 }
 
 /// A still mouse over a region on an embedded surface exits it once a frame
@@ -258,4 +274,204 @@ pub(crate) fn a_still_mouse_on_an_embedded_surface_exits_a_region_a_frame_moves_
         ["enter", "exit"],
         "the frame's hover refresh probes the surface's tree and exits the region"
     );
+}
+
+/// A buttonless mouse move at `at` on `surface` of `id`'s window, its moves
+/// flushed as a frame would.
+fn hover_on(ui_runtime: &UiRuntime, id: PresentationId, surface: InputSurface, at: Offset) {
+    let mut hover = flui_interaction::events::make_move_event_for_id(
+        flui_interaction::ids::PointerId::try_from(3_u64).expect("nonzero"),
+        at,
+        PointerKind::Mouse,
+    )
+    .expect("finite test position");
+    let PointerEvent::Move(update) = &mut hover else {
+        unreachable!("the move helper builds a move")
+    };
+    update.buttons = flui_interaction::events::pointer::PointerButtons::NONE;
+    ui_runtime.enter(|ui_runtime| {
+        ui_runtime.handle_input_on(id, surface, PlatformInput::Pointer(hover));
+    });
+    ui_runtime
+        .presentations
+        .get(id)
+        .expect("installed")
+        .gestures()
+        .flush_pending_moves();
+}
+
+fn frame(ui_runtime: &UiRuntime) {
+    ui_runtime.enter(|ui_runtime| ui_runtime.render_frame(&mut ScriptedSink::always_presents()));
+}
+
+/// A surface binds only a box node of its presentation's live tree, checked
+/// when it is embedded and when it is rebound; a refusal changes nothing.
+pub(crate) fn a_surface_binds_only_a_live_box_of_its_presentations_tree() {
+    let (ui_runtime, id, _shift, log) = scene_runtime();
+    let (_, subtree_root) = listener_roots(&ui_runtime, id);
+    let gone = RenderId::new(1_000_000);
+    assert_eq!(
+        ui_runtime.embed_surface(id, gone),
+        Err(EmbedSurfaceError::UnknownRoot(gone))
+    );
+    let surface = ui_runtime
+        .embed_surface(id, subtree_root)
+        .expect("the inset listener is a box of the tree");
+    let InputSurface::Embedded(embedded) = surface else {
+        panic!("embed_surface mints an embedded surface");
+    };
+    assert_eq!(
+        ui_runtime.rebind_surface(id, embedded, gone),
+        Err(EmbedSurfaceError::UnknownRoot(gone))
+    );
+    let busy = ui_runtime
+        .presentations
+        .get(id)
+        .expect("installed")
+        .renderer()
+        .root_pipeline_owner()
+        .with_mut(|_| ui_runtime.rebind_surface(id, embedded, subtree_root));
+    assert_eq!(busy, Err(EmbedSurfaceError::RenderTreeBusy));
+    tap(&ui_runtime, id, surface, Offset::new(10.0, 10.0));
+    assert_eq!(
+        downs(&log),
+        (0, 1),
+        "the refused rebinds left the surface on its subtree"
+    );
+
+    // A sliver under a scroll view.
+    let ui_runtime = UiRuntime::for_test();
+    ui_runtime
+        .attach_root_widget(&flui_widgets::CustomScrollView::new((
+            flui_widgets::SliverToBoxAdapter::new().child(SizedBox::new(10.0, 10.0)),
+        )))
+        .expect("root attaches");
+    frame(&ui_runtime);
+    let sliver = ui_runtime
+        .widgets()
+        .pipeline_owner()
+        .and_then(|owner| {
+            owner.with(|owner| {
+                owner
+                    .render_tree()
+                    .iter()
+                    .find_map(|(id, node)| node.as_sliver().is_some().then_some(id))
+            })
+        })
+        .expect("the scroll view holds a sliver");
+    assert_eq!(
+        ui_runtime.embed_surface(ui_runtime.presentation_id(), sliver),
+        Err(EmbedSurfaceError::SliverRoot(sliver))
+    );
+}
+
+/// Rebinding or releasing a surface ends what it had open: the region a still
+/// mouse hovered exits, and no frame enters it again; a contact hears its
+/// Cancel; held input never replays; and a released surface's input is
+/// refused.
+pub(crate) fn rebinding_or_releasing_a_surface_ends_what_it_had_open() {
+    for release in [false, true] {
+        let (ui_runtime, id, _shift, log) = scene_runtime();
+        let (_, subtree_root) = listener_roots(&ui_runtime, id);
+        let surface = ui_runtime
+            .embed_surface(id, subtree_root)
+            .expect("the presentation mints a surface");
+        let InputSurface::Embedded(embedded) = surface else {
+            panic!("embed_surface mints an embedded surface");
+        };
+        hover_on(&ui_runtime, id, surface, Offset::new(10.0, 10.0));
+        assert_eq!(*log.hover.borrow(), ["enter"]);
+        // Rebound to the same root, the region is still under the mouse's
+        // last position: only the end of the surface's hover exits it.
+        if release {
+            ui_runtime.release_surface(id, embedded)
+        } else {
+            ui_runtime.rebind_surface(id, embedded, subtree_root)
+        }
+        .expect("the surface is bound");
+        assert_eq!(
+            *log.hover.borrow(),
+            ["enter", "exit"],
+            "release {release}: the surface's hover exits before any frame"
+        );
+        frame(&ui_runtime);
+        assert_eq!(
+            *log.hover.borrow(),
+            ["enter", "exit"],
+            "release {release}: the frame's refresh enters nothing"
+        );
+        if release {
+            hover_on(&ui_runtime, id, surface, Offset::new(10.0, 10.0));
+            tap(&ui_runtime, id, surface, Offset::new(10.0, 10.0));
+            frame(&ui_runtime);
+            assert_eq!(*log.hover.borrow(), ["enter", "exit"]);
+            assert_eq!(downs(&log), (0, 0), "a released surface's input is refused");
+        }
+
+        // A contact open on the surface.
+        let (ui_runtime, id, _shift, log) = scene_runtime();
+        let (window_root, subtree_root) = listener_roots(&ui_runtime, id);
+        let surface = ui_runtime
+            .embed_surface(id, subtree_root)
+            .expect("the presentation mints a surface");
+        let InputSurface::Embedded(embedded) = surface else {
+            panic!("embed_surface mints an embedded surface");
+        };
+        let at = Offset::new(10.0, 10.0);
+        ui_runtime.enter(|ui_runtime| {
+            ui_runtime.handle_input_on(
+                id,
+                surface,
+                PlatformInput::Pointer(
+                    make_down_event(at, PointerKind::Touch).expect("finite test position"),
+                ),
+            );
+        });
+        if release {
+            ui_runtime.release_surface(id, embedded)
+        } else {
+            ui_runtime.rebind_surface(id, embedded, window_root)
+        }
+        .expect("the surface is bound");
+        assert_eq!(
+            log.subtree_cancels.get(),
+            1,
+            "release {release}: the contact hears its Cancel"
+        );
+        let presentation = ui_runtime.presentations.get(id).expect("installed");
+        assert_eq!(presentation.gestures().active_pointer_count(), 0);
+
+        // A Down held before the first commit.
+        let (ui_runtime, id, _shift, log) = scene_runtime_holding(true);
+        let (window_root, subtree_root) = listener_roots(&ui_runtime, id);
+        let surface = ui_runtime
+            .embed_surface(id, subtree_root)
+            .expect("the presentation mints a surface");
+        let InputSurface::Embedded(embedded) = surface else {
+            panic!("embed_surface mints an embedded surface");
+        };
+        tap(&ui_runtime, id, surface, at);
+        let presentation = ui_runtime.presentations.get(id).expect("installed");
+        assert!(!presentation.held_pointer_input().borrow().is_empty());
+        if release {
+            ui_runtime.release_surface(id, embedded)
+        } else {
+            ui_runtime.rebind_surface(id, embedded, window_root)
+        }
+        .expect("the surface is bound");
+        if release {
+            tap(&ui_runtime, id, surface, at);
+            assert!(
+                presentation.held_pointer_input().borrow().is_empty(),
+                "a released surface's input is refused, not held"
+            );
+        }
+        ui_runtime.allow_first_frame();
+        frame(&ui_runtime);
+        assert_eq!(
+            downs(&log),
+            (0, 0),
+            "release {release}: the held tap never replays, to either root"
+        );
+    }
 }

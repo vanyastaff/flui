@@ -447,7 +447,7 @@ impl UiRuntime {
             );
             return Applied::default();
         };
-        if self.input_dropped_for(presentation, &input) {
+        if self.input_dropped_for(presentation, target.surface, &input) {
             return Applied::default();
         }
         let pointer = matches!(
@@ -487,7 +487,7 @@ impl UiRuntime {
         // Input routing runs contained so the press commit is released.
         let mut routing_failure = FirstPanic::new();
         let routed = routing_failure.contain(|| {
-            if self.input_dropped_for(presentation, &input) {
+            if self.input_dropped_for(presentation, target.surface, &input) {
                 Applied::default()
             } else {
                 self.journal_and_route(target, presentation, input, recording, origin)
@@ -511,9 +511,17 @@ impl UiRuntime {
         }
     }
 
-    /// Whether `input` for `presentation` is dropped: the presentation is
-    /// closing, the host detached, or its lifecycle refuses this kind.
-    fn input_dropped_for(&self, presentation: &PresentationState, input: &PlatformInput) -> bool {
+    /// Whether `input` for `presentation`, reported by `surface` of its window,
+    /// is dropped: the presentation is closing, the host detached, its
+    /// lifecycle refuses this kind, or it is pointer input on an embedded
+    /// surface that shows no subtree (released, or never bound by
+    /// [`Self::embed_surface`]), whose coordinates name nothing.
+    fn input_dropped_for(
+        &self,
+        presentation: &PresentationState,
+        surface: InputSurface,
+        input: &PlatformInput,
+    ) -> bool {
         let dropped = presentation.closing_requested.get()
             || self.host_lifecycle.get() == HostLifecycle::Observed(AppLifecycleState::Detached)
             || input_dropped_by_lifecycle(presentation.lifecycle(), input);
@@ -524,8 +532,25 @@ impl UiRuntime {
                 input_kind = input_kind(input),
                 "dropping input due to presentation lifecycle"
             );
+            return true;
         }
-        dropped
+        let pointer = matches!(
+            input,
+            PlatformInput::Pointer(_) | PlatformInput::PointerFrame(_)
+        );
+        if pointer
+            && let InputSurface::Embedded(embedded) = surface
+            && !presentation.shows_surface(embedded)
+        {
+            tracing::debug!(
+                { flui_foundation::diagnostics::PRESENTATION_ID } = presentation.id().as_u64(),
+                surface = ?embedded,
+                input_kind = input_kind(input),
+                "dropping pointer input on an embedded surface that shows no subtree"
+            );
+            return true;
+        }
+        false
     }
 
     /// Journal `input` from `origin` for an agent, then route it at `target`.

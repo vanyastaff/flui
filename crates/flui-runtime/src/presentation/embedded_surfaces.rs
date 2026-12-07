@@ -3,53 +3,97 @@
 //!
 //! An embedded surface reports positions in the local coordinates of the
 //! root of the subtree it shows, so a hit test on it walks from that root.
-//! The window walks from the tree's own root. A surface with no bound root
-//! shows nothing and hits nothing.
+//! The window walks from the tree's own root. A surface is bound only to a
+//! box node of this presentation's tree; one with no bound root (released,
+//! or minted by the gesture binding alone) shows nothing, hits nothing and
+//! takes no pointer input.
 
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_interaction::events::PointerKind;
-use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface, SurfaceIdsExhausted};
+use flui_interaction::ids::{EmbeddedSurfaceId, InputSurface};
 use flui_interaction::pointer::HitTestResult;
 
 use super::PresentationState;
 use crate::renderer_binding::ViewHitTest;
+use crate::ui_runtime::EmbedSurfaceError;
 
 impl PresentationState {
     /// Mint a surface embedded in this presentation's window that shows the
     /// subtree under `root`. Its identity comes from the presentation's
     /// gesture binding, which keeps its contacts, hover and latches apart
-    /// from the window's.
-    pub(crate) fn embed_surface(
-        &self,
-        root: RenderId,
-    ) -> Result<InputSurface, SurfaceIdsExhausted> {
+    /// from the window's. `root` is checked first, so a refused root mints
+    /// nothing.
+    pub(crate) fn embed_surface(&self, root: RenderId) -> Result<InputSurface, EmbedSurfaceError> {
+        self.check_surface_root(root)?;
         let surface = self.gestures.embed_surface()?;
-        if let InputSurface::Embedded(id) = surface {
-            self.embedded_roots.borrow_mut().insert(id, root);
-        }
+        let InputSurface::Embedded(id) = surface else {
+            unreachable!("BUG: the gesture binding mints only embedded surfaces")
+        };
+        self.embedded_roots.borrow_mut().insert(id, root);
         Ok(surface)
     }
 
     /// Show the subtree under `root` on `surface`, bound before by
-    /// [`Self::embed_surface`]. Returns `false`, binding nothing, for a
-    /// surface this presentation has not bound or has released: an identity
-    /// its gesture binding has yet to mint must not find a root waiting.
-    pub(crate) fn rebind_surface(&self, surface: EmbeddedSurfaceId, root: RenderId) -> bool {
-        match self.embedded_roots.borrow_mut().get_mut(&surface) {
-            Some(bound) => {
-                *bound = root;
-                true
-            }
-            None => false,
+    /// [`Self::embed_surface`]. Refused, binding nothing, for a surface this
+    /// presentation has not bound or has released (an identity its gesture
+    /// binding has yet to mint must not find a root waiting) and for a root
+    /// [`Self::embed_surface`] refuses. The caller then ends what the surface
+    /// had open ([`Self::end_surface_input`]).
+    pub(crate) fn rebind_surface(
+        &self,
+        surface: EmbeddedSurfaceId,
+        root: RenderId,
+    ) -> Result<(), EmbedSurfaceError> {
+        if !self.shows_surface(surface) {
+            return Err(EmbedSurfaceError::UnboundSurface(surface));
         }
+        self.check_surface_root(root)?;
+        if let Some(bound) = self.embedded_roots.borrow_mut().get_mut(&surface) {
+            *bound = root;
+        }
+        Ok(())
     }
 
-    /// Stop showing a subtree on `surface`: its hit tests find nothing from
-    /// now on, so the next hover refresh exits the regions its devices hover.
-    /// Returns whether it was bound.
+    /// Stop showing a subtree on `surface`: its input is refused from now on,
+    /// and its hit tests find nothing. Returns whether it was bound; the
+    /// caller then ends what the surface had open
+    /// ([`Self::end_surface_input`]).
     pub(crate) fn release_surface(&self, surface: EmbeddedSurfaceId) -> bool {
         self.embedded_roots.borrow_mut().remove(&surface).is_some()
+    }
+
+    /// Whether `surface` shows a subtree of this presentation's tree.
+    pub(crate) fn shows_surface(&self, surface: EmbeddedSurfaceId) -> bool {
+        self.embedded_roots.borrow().contains_key(&surface)
+    }
+
+    /// End what `surface` had open once it stops showing the subtree its input
+    /// went to: its held pointer input is dropped, then its gesture binding
+    /// cancels its contacts and ends its latches and its hover
+    /// ([`GestureBinding::withdraw_surface`](flui_interaction::binding::GestureBinding::withdraw_surface)),
+    /// which runs handlers.
+    pub(crate) fn end_surface_input(&self, surface: EmbeddedSurfaceId) {
+        // No user code runs while the queue is borrowed; the dropped rows are
+        // admitted as never delivered.
+        self.held_pointer_input()
+            .borrow_mut()
+            .drop_surface(InputSurface::Embedded(surface));
+        self.gestures.withdraw_surface(surface);
+    }
+
+    /// Whether `root` may be the root of a surface's subtree: a live box node
+    /// of this presentation's render tree. A sliver is refused, since a
+    /// surface's positions are a box's local coordinates.
+    fn check_surface_root(&self, root: RenderId) -> Result<(), EmbedSurfaceError> {
+        self.renderer()
+            .root_pipeline_owner()
+            .try_with(|owner| match owner.render_tree().get(root) {
+                None => Err(EmbedSurfaceError::UnknownRoot(root)),
+                Some(node) if node.as_box().is_none() => Err(EmbedSurfaceError::SliverRoot(root)),
+                Some(_) => Ok(()),
+            })
+            .unwrap_or(Err(EmbedSurfaceError::RenderTreeBusy))
     }
 
     /// Hit-test the tree `surface` shows at `position`, in that surface's

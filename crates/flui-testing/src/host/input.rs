@@ -233,8 +233,10 @@ impl HeadlessHost {
     ///
     /// # Errors
     ///
-    /// [`EmbedSurfaceError::SurfaceIdsExhausted`](flui_runtime::ui_runtime::EmbedSurfaceError::SurfaceIdsExhausted)
-    /// once the primary presentation's binding minted every identity.
+    /// The refusals of
+    /// [`UiRuntime::embed_surface`](flui_runtime::ui_runtime::UiRuntime::embed_surface):
+    /// a `root` not in the primary window's render tree or a sliver, a tree a
+    /// frame holds, and an exhausted identity mint.
     pub fn embed_surface(
         &mut self,
         root: flui_foundation::RenderId,
