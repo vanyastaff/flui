@@ -59,7 +59,7 @@ impl GpuCapabilities {
     ///
     /// The fast path serves the `Replacing` and `Masking` classes of
     /// `BlendMode::coverage_class` (`Clear`, `Src`, `SrcIn`, `SrcOut`,
-    /// `Modulate`, whose destination factor is `Zero`, and `DstIn`, `DstATop`,
+    /// `Modulate`, whose destination factor is `Zero`, and `DstIn`, `DstAtop`,
     /// whose destination factor is `SrcAlpha`): their partial coverage cannot
     /// be folded into source alpha, so the second source carries it. Without
     /// it, those modes use independent source/coverage isolation and

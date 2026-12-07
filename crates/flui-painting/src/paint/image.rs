@@ -465,13 +465,13 @@ const fn source_reaches_a_transparent_destination(mode: BlendMode) -> bool {
         | BlendMode::SrcIn
         | BlendMode::DstIn
         | BlendMode::DstOut
-        | BlendMode::SrcATop
+        | BlendMode::SrcAtop
         | BlendMode::Modulate => false,
         BlendMode::Src
         | BlendMode::SrcOver
         | BlendMode::DstOver
         | BlendMode::SrcOut
-        | BlendMode::DstATop
+        | BlendMode::DstAtop
         | BlendMode::Xor
         | BlendMode::Plus
         | BlendMode::Screen
@@ -499,7 +499,7 @@ impl ColorFilter {
     /// A `Mode` filter blends its colour (the source) over the pixel (the
     /// destination): over a transparent destination only the source factor
     /// counts, which is zero for `Clear`, `Dst`, `SrcIn`, `DstIn`, `DstOut`,
-    /// `SrcATop` and `Modulate`, and one or more for every other mode. A
+    /// `SrcAtop` and `Modulate`, and one or more for every other mode. A
     /// `Matrix` maps transparent black to its offset column, visible when
     /// the alpha offset is positive. The gamma transfers pass alpha through.
     #[must_use]

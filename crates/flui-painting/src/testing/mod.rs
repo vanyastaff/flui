@@ -34,7 +34,7 @@ macro_rules! every_blend_mode {
 }
 
 every_blend_mode![
-    Clear, Src, Dst, SrcOver, DstOver, SrcIn, DstIn, SrcOut, DstOut, SrcATop, DstATop, Xor, Plus,
+    Clear, Src, Dst, SrcOver, DstOver, SrcIn, DstIn, SrcOut, DstOut, SrcAtop, DstAtop, Xor, Plus,
     Modulate, Screen, Overlay, Darken, Lighten, ColorDodge, ColorBurn, HardLight, SoftLight,
     Difference, Exclusion, Multiply, Hue, Saturation, Color, Luminosity,
 ];

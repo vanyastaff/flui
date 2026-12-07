@@ -42,7 +42,7 @@ covers.
 2. **Mode over the whole region.** On restore the layer composites its whole region with the
    blend mode it records, the pixels its content left transparent included. A mode whose
    `BlendMode::keeps_destination_under_transparent_source()` is false (`Clear`, `Src`, `SrcIn`,
-   `DstIn`, `SrcOut`, `DstATop`, `Modulate`) changes every pixel of the region, and an empty
+   `DstIn`, `SrcOut`, `DstAtop`, `Modulate`) changes every pixel of the region, and an empty
    layer in such a mode still composites. A layer never changes a pixel its clip excludes,
    and the region bounds its content for every mode, not only the destination-replacing
    ones: nothing the layer holds shows outside its region, under a rotation or skew the

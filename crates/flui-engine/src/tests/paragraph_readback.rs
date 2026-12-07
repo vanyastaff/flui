@@ -556,7 +556,7 @@ fn a_2x_baseline_row(renderer: &crate::headless::HeadlessRenderer) {
 }
 
 /// A selection of the second line's `cd` in `"ab\ncd"`, filled from
-/// `get_boxes_for_selection` under the text as a field paints its highlight,
+/// `boxes_for_selection` under the text as a field paints its highlight,
 /// colours line 2 over `cd` and leaves line 1 alone. The cosmic-text caret
 /// layout matched its per-line glyph offsets against whole-text offsets and
 /// gave this range no box at all.
@@ -569,7 +569,7 @@ fn selection_highlights_the_second_line(renderer: &crate::headless::HeadlessRend
         TextDirection::Ltr,
         f64::from(WIDE.0) - 16.0,
     );
-    let boxes = painter.get_boxes_for_selection(3, 5);
+    let boxes = painter.boxes_for_selection(3, 5);
     assert_eq!(boxes.len(), 1, "one box for `cd`: {boxes:?}");
     let highlight = boxes[0].rect;
     let mut canvas = Canvas::new();

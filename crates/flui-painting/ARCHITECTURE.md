@@ -765,19 +765,19 @@ against a clone):
 
 - **A caret is per scalar.** Parley splits a cluster of several scalars (a
   combining mark, a ZWJ sequence, a ligature) into one cluster per scalar,
-  sharing the advance evenly, and `get_offset_for_caret` answers each scalar
+  sharing the advance evenly, and `offset_for_caret` answers each scalar
   offset with its own edge: a proportional slice of the grapheme. Flutter
   snaps a caret to grapheme edges. FLUI does not, because a text store answers
   an input method's rect queries per scalar and platform selection is exact
   ([ADR-0090](../../docs/adr/ADR-0090-ime-pull-text-store-contract.md);
   [flui-widgets](../flui-widgets/ARCHITECTURE.md#platform-selection-is-exact-user-selection-snaps)).
-- **A hit snaps to a grapheme.** `get_position_for_offset` takes the cluster
+- **A hit snaps to a grapheme.** `position_for_offset` takes the cluster
   under the point, the edge the point is nearer, and then the nearer of the
   enclosing ICU4X grapheme's two edges on the hit line, so a tap never lands
   between `e` and its accent or between CR and LF, as in Flutter. A hit past
   a hard break's cluster answers its start, since the position after it is on
   the next line.
-- **Selection boxes follow bidi runs.** `get_boxes_for_selection` gives one
+- **Selection boxes follow bidi runs.** `boxes_for_selection` gives one
   box per stretch of adjacent clusters of one direction on one line, in visual
   order, each carrying its run's direction, as Flutter does; a hard break gets
   no box. A box is as tall as the line box, where Flutter's default
@@ -798,7 +798,7 @@ against a clone):
   break or at the end of the paragraph, as Flutter's `LineMetrics.hardBreak`
   documents, and false on the last kept line of truncated text. Flutter's
   `TextPainter.computeLineMetrics` also shifts them by the painter's paint
-  offset; FLUI's `get_line_metrics` does not, where its carets and boxes do.
+  offset; FLUI's `line_metrics` does not, where its carets and boxes do.
   (These two checked against `dart:ui`'s `text.dart` and the framework's
   `text_painter.dart` on flutter/flutter `master`.)
 - **Word boundaries** come from ICU4X's word segmenter for non-complex

@@ -2714,7 +2714,7 @@ fn harness_editable_composing_underline_is_the_span_underline_of_its_bytes() {
         .expect("root is a RenderEditable");
     let boxes = editable
         .painter()
-        .get_boxes_for_selection(composing_start, composing_end);
+        .boxes_for_selection(composing_start, composing_end);
     assert_eq!(
         boxes.len(),
         1,

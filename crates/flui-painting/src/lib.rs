@@ -125,6 +125,6 @@ pub use text_layout::{
 };
 pub use text_painter::{
     Invalidation, RetiredTextSizingCohort, TextMeasurement, TextMeasurementError, TextPainter,
-    TextPreparationPending, TextResolvedSize, TextSizing, TextSizingAdmission,
+    TextPreparationPendingError, TextResolvedSize, TextSizing, TextSizingAdmission,
     TextSizingAdmissionError, TextSizingCohort, TextSizingConflict, TextSizingSource,
 };

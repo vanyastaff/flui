@@ -59,7 +59,7 @@ struct VertexOutput {
 override premultiplied_source: bool = false;
 
 // Whether the pipeline's blend replaces the destination under a transparent
-// source (`Clear`, `Src`, `SrcIn`, `DstIn`, `SrcOut`, `DstATop`, `Modulate`).
+// source (`Clear`, `Src`, `SrcIn`, `DstIn`, `SrcOut`, `DstAtop`, `Modulate`).
 //
 // A layer composited with such a mode changes every pixel of its region, the
 // ones its content left transparent included, so a transparent texel is a

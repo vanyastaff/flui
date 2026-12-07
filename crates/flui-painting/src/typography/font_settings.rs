@@ -20,7 +20,7 @@ pub struct OpenTypeTag([u8; 4]);
 /// A tag that is not four printable ASCII bytes.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("an OpenType tag is four printable ASCII bytes, not {0:?}")]
-pub struct InvalidOpenTypeTag(String);
+pub struct OpenTypeTagError(String);
 
 impl OpenTypeTag {
     /// The weight axis of a variable font.
@@ -56,12 +56,12 @@ impl OpenTypeTag {
     ///
     /// # Errors
     ///
-    /// [`InvalidOpenTypeTag`] when `tag` is not four printable ASCII bytes.
-    pub fn try_new(tag: &str) -> Result<Self, InvalidOpenTypeTag> {
+    /// [`OpenTypeTagError`] when `tag` is not four printable ASCII bytes.
+    pub fn try_new(tag: &str) -> Result<Self, OpenTypeTagError> {
         <[u8; 4]>::try_from(tag.as_bytes())
             .ok()
             .and_then(Self::try_from_bytes)
-            .ok_or_else(|| InvalidOpenTypeTag(tag.to_owned()))
+            .ok_or_else(|| OpenTypeTagError(tag.to_owned()))
     }
 
     /// The tag's four bytes.
@@ -99,7 +99,7 @@ impl fmt::Display for OpenTypeTag {
 }
 
 impl FromStr for OpenTypeTag {
-    type Err = InvalidOpenTypeTag;
+    type Err = OpenTypeTagError;
 
     fn from_str(tag: &str) -> Result<Self, Self::Err> {
         Self::try_new(tag)
@@ -107,7 +107,7 @@ impl FromStr for OpenTypeTag {
 }
 
 impl TryFrom<String> for OpenTypeTag {
-    type Error = InvalidOpenTypeTag;
+    type Error = OpenTypeTagError;
 
     fn try_from(tag: String) -> Result<Self, Self::Error> {
         Self::try_new(&tag)

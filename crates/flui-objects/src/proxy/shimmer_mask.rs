@@ -2,7 +2,7 @@
 //! through a shader mask.
 //!
 //! The band is a gradient from transparent through the highlight and back,
-//! composited [`SrcATop`](BlendMode::SrcATop) over the child: it tints only
+//! composited [`SrcAtop`](BlendMode::SrcAtop) over the child: it tints only
 //! what the child painted, and leaves its transparent pixels and its shape
 //! alone. At rest (no sweep, or one at either end) the child paints without
 //! a mask.
@@ -107,7 +107,7 @@ impl RenderBox for RenderShimmerMask {
             });
         match shader {
             Some(shader) => {
-                ctx.with_shader_mask(shader, BlendMode::SrcATop, |ctx| ctx.paint_child());
+                ctx.with_shader_mask(shader, BlendMode::SrcAtop, |ctx| ctx.paint_child());
             }
             None => ctx.paint_child(),
         }

@@ -8,7 +8,8 @@ use super::color::Color;
 /// A color in the HSL (hue, saturation, lightness) color space.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct HSLColor {
+#[doc(alias = "HSLColor")]
+pub struct HslColor {
     /// Hue in degrees (0.0-360.0).
     pub hue: f32,
     /// Saturation (0.0-1.0).
@@ -19,7 +20,7 @@ pub struct HSLColor {
     pub alpha: f32,
 }
 
-impl HSLColor {
+impl HslColor {
     /// Creates a new HSL color.
     ///
     /// Values are clamped/wrapped to valid ranges:
@@ -60,7 +61,7 @@ impl HSLColor {
     }
 }
 
-impl From<Color> for HSLColor {
+impl From<Color> for HslColor {
     #[inline]
     #[expect(
         clippy::manual_midpoint,
@@ -96,9 +97,9 @@ impl From<Color> for HSLColor {
     }
 }
 
-impl From<HSLColor> for Color {
+impl From<HslColor> for Color {
     #[inline]
-    fn from(hsl: HSLColor) -> Self {
+    fn from(hsl: HslColor) -> Self {
         let c = (1.0 - (2.0 * hsl.lightness - 1.0).abs()) * hsl.saturation;
         let x = c * (1.0 - ((hsl.hue / 60.0) % 2.0 - 1.0).abs());
         let m = hsl.lightness - c / 2.0;
@@ -125,7 +126,8 @@ impl From<HSLColor> for Color {
 /// A color in the HSV (hue, saturation, value) color space.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct HSVColor {
+#[doc(alias = "HSVColor")]
+pub struct HsvColor {
     /// Hue in degrees (0.0-360.0).
     pub hue: f32,
     /// Saturation (0.0-1.0).
@@ -136,7 +138,7 @@ pub struct HSVColor {
     pub alpha: f32,
 }
 
-impl HSVColor {
+impl HsvColor {
     /// Creates a new HSV color.
     ///
     /// Values are clamped/wrapped to valid ranges:
@@ -177,7 +179,7 @@ impl HSVColor {
     }
 }
 
-impl From<Color> for HSVColor {
+impl From<Color> for HsvColor {
     #[inline]
     fn from(color: Color) -> Self {
         let [r, g, b, a] = color.to_rgba_f32_array();
@@ -204,9 +206,9 @@ impl From<Color> for HSVColor {
     }
 }
 
-impl From<HSVColor> for Color {
+impl From<HsvColor> for Color {
     #[inline]
-    fn from(hsv: HSVColor) -> Self {
+    fn from(hsv: HsvColor) -> Self {
         let c = hsv.value * hsv.saturation;
         let x = c * (1.0 - ((hsv.hue / 60.0) % 2.0 - 1.0).abs());
         let m = hsv.value - c;

@@ -44,22 +44,22 @@ fn ltr(text: &str) -> TextPainter {
 }
 
 fn caret(painter: &TextPainter, offset: usize) -> Offset<f64> {
-    painter.get_offset_for_caret(TextPosition::downstream(offset))
+    painter.offset_for_caret(TextPosition::downstream(offset))
 }
 
 fn hit(painter: &TextPainter, x: f64, y: f64) -> usize {
-    painter.get_position_for_offset(Offset::new(x, y)).offset
+    painter.position_for_offset(Offset::new(x, y)).offset
 }
 
 /// The top of line `line`, from the line metrics.
 fn line_top(painter: &TextPainter, line: usize) -> f64 {
-    let metrics = &painter.get_line_metrics()[line];
+    let metrics = &painter.line_metrics()[line];
     metrics.baseline - metrics.ascent
 }
 
 /// The middle of line `line`.
 fn line_middle(painter: &TextPainter, line: usize) -> f64 {
-    let metrics = &painter.get_line_metrics()[line];
+    let metrics = &painter.line_metrics()[line];
     metrics.baseline - metrics.ascent + metrics.height / 2.0
 }
 
@@ -112,7 +112,7 @@ pub(crate) fn caret_position() {
 pub(crate) fn two_space_run_word_boundary() {
     let painter = ltr("foo  bar");
     let word_at = |offset: usize| {
-        let range = painter.get_word_boundary(TextPosition::new(offset, TextAffinity::Downstream));
+        let range = painter.word_boundary(TextPosition::new(offset, TextAffinity::Downstream));
         (range.start, range.end)
     };
     assert_eq!(word_at(3), (0, 3), "\"foo\"");
@@ -134,7 +134,7 @@ pub(crate) fn byte_offsets_snap_backward_and_clamp_at_the_text_end() {
                 caret(&painter, 0),
                 "{text:?} {offset}"
             );
-            let word = painter.get_word_boundary(TextPosition::downstream(offset));
+            let word = painter.word_boundary(TextPosition::downstream(offset));
             assert_eq!((word.start, word.end), (0, scalar_end), "{text:?} {offset}");
         }
         for offset in [text.len() + 1, usize::MAX] {
@@ -144,8 +144,8 @@ pub(crate) fn byte_offsets_snap_backward_and_clamp_at_the_text_end() {
                 "{text:?} {offset}"
             );
             assert_eq!(
-                painter.get_word_boundary(TextPosition::downstream(offset)),
-                painter.get_word_boundary(TextPosition::downstream(text.len())),
+                painter.word_boundary(TextPosition::downstream(offset)),
+                painter.word_boundary(TextPosition::downstream(text.len())),
                 "{text:?} {offset}"
             );
         }
@@ -231,7 +231,7 @@ pub(crate) fn mixed_bidi_boxes_carry_their_run_direction() {
     let painter = ltr(text);
     let directions = |start: usize, end: usize| -> Vec<TextDirection> {
         painter
-            .get_boxes_for_selection(start, end)
+            .boxes_for_selection(start, end)
             .iter()
             .map(|text_box| text_box.direction)
             .collect()
@@ -249,7 +249,7 @@ pub(crate) fn mixed_bidi_boxes_carry_their_run_direction() {
         );
     }
     let mut boxes: Vec<_> = painter
-        .get_boxes_for_selection(0, text.len())
+        .boxes_for_selection(0, text.len())
         .into_iter()
         .map(|text_box| text_box.rect)
         .collect();
@@ -316,7 +316,7 @@ pub(crate) fn line_layouts_split_lines_by_direction_in_logical_order() {
 /// After a trailing newline the caret is on the empty line it starts.
 pub(crate) fn a_trailing_newline_puts_the_caret_on_the_empty_line() {
     let painter = ltr("A\n");
-    assert_eq!(painter.get_line_metrics().len(), 2);
+    assert_eq!(painter.line_metrics().len(), 2);
     let after = caret(&painter, 2);
     assert!(after.dx.abs() < EPS, "at the line start: {after:?}");
     assert!(
@@ -331,7 +331,7 @@ pub(crate) fn a_trailing_newline_puts_the_caret_on_the_empty_line() {
 /// a box on each.
 pub(crate) fn crlf_is_one_break_for_carets() {
     let painter = ltr("A\r\nB");
-    assert_eq!(painter.get_line_metrics().len(), 2);
+    assert_eq!(painter.line_metrics().len(), 2);
     let after = caret(&painter, 3);
     assert!(after.dx.abs() < EPS, "at the line start: {after:?}");
     assert!((after.dy - line_top(&painter, 1)).abs() < EPS, "{after:?}");
@@ -345,7 +345,7 @@ pub(crate) fn crlf_is_one_break_for_carets() {
         assert!(!hits.contains(&2), "line {line}: {hits:?}");
     }
     let mut tops: Vec<f64> = painter
-        .get_boxes_for_selection(0, 4)
+        .boxes_for_selection(0, 4)
         .iter()
         .map(|text_box| text_box.rect.top())
         .collect();
@@ -356,7 +356,7 @@ pub(crate) fn crlf_is_one_break_for_carets() {
 /// A selection on the second line of `"ab\ncd"` is one box on that line.
 pub(crate) fn multi_line_selection_boxes_follow_their_line() {
     let painter = ltr("ab\ncd");
-    let boxes = painter.get_boxes_for_selection(3, 5);
+    let boxes = painter.boxes_for_selection(3, 5);
     assert_eq!(boxes.len(), 1, "{boxes:?}");
     let rect = boxes[0].rect;
     assert!((rect.top() - line_top(&painter, 1)).abs() < EPS, "{rect:?}");
@@ -403,9 +403,9 @@ pub(crate) fn a_soft_wrap_caret_follows_its_affinity() {
     let text = "aaaa bbbb";
     let one_line = ltr(text).width();
     let painter = laid_out(painter(text, TextDirection::Ltr), one_line * 0.7);
-    assert_eq!(painter.get_line_metrics().len(), 2, "the probe wraps");
-    let downstream = painter.get_offset_for_caret(TextPosition::downstream(5));
-    let upstream = painter.get_offset_for_caret(TextPosition::upstream(5));
+    assert_eq!(painter.line_metrics().len(), 2, "the probe wraps");
+    let downstream = painter.offset_for_caret(TextPosition::downstream(5));
+    let upstream = painter.offset_for_caret(TextPosition::upstream(5));
     assert!(downstream.dx.abs() < EPS, "{downstream:?}");
     assert!(
         (downstream.dy - line_top(&painter, 1)).abs() < EPS,
@@ -465,7 +465,7 @@ pub(crate) fn truncated_text_without_an_ellipsis_stays_in_its_kept_line() {
             "{offset}: {got:?}, the kept end is {kept_end:?}"
         );
     }
-    let word = painter.get_word_boundary(TextPosition::downstream(10));
+    let word = painter.word_boundary(TextPosition::downstream(10));
     assert!(word.end <= 7, "a dropped word was selected: {word:?}");
 }
 
@@ -478,7 +478,7 @@ pub(crate) fn truncated_text_without_an_ellipsis_stays_in_its_kept_line() {
 pub(crate) fn line_metrics_index_each_line() {
     let ltr_lines = ltr("ab \ncd");
     let got: Vec<_> = ltr_lines
-        .get_line_metrics()
+        .line_metrics()
         .iter()
         .map(|line| {
             (
@@ -491,12 +491,12 @@ pub(crate) fn line_metrics_index_each_line() {
         })
         .collect();
     assert_eq!(got, vec![(true, 0, 3, 2, 4), (true, 4, 6, 6, 6)]);
-    for line in ltr_lines.get_line_metrics() {
+    for line in ltr_lines.line_metrics() {
         assert!(line.left.abs() < EPS, "{line:?}");
     }
 
     let rtl = laid_out(painter("abcd\nx", TextDirection::Rtl), 300.0);
-    let lines = rtl.get_line_metrics();
+    let lines = rtl.line_metrics();
     let short = &lines[1];
     assert!(short.left > 1.0, "{short:?}");
     assert!(
@@ -603,7 +603,7 @@ fn aligned_painter(
 }
 
 fn compare_aligned_lines(left: &TextPainter, aligned: &TextPainter, factor: f64) {
-    let lines = left.get_line_metrics();
+    let lines = left.line_metrics();
     let (left_paragraph, left_offset) = painted(left);
     let (paragraph, offset) = painted(aligned);
     assert_eq!(paragraph.line_count(), lines.len());
@@ -622,8 +622,7 @@ fn compare_aligned_lines(left: &TextPainter, aligned: &TextPainter, factor: f64)
             hit(aligned, actual.dx, line_middle(aligned, index)),
             line.start_index
         );
-        let boxes =
-            aligned.get_boxes_for_selection(line.start_index, line.end_excluding_whitespace);
+        let boxes = aligned.boxes_for_selection(line.start_index, line.end_excluding_whitespace);
         assert!(!boxes.is_empty());
         assert!((boxes[0].rect.left() - actual.dx).abs() < EPS);
         for (glyph, old) in runs[index].glyphs().iter().zip(left_runs[index].glyphs()) {
@@ -640,7 +639,7 @@ fn unequal_lines(align: TextAlign, direction: TextDirection, min: f64, max: f64,
     let text = "WWWW\ni";
     let left = aligned_painter(text, TextAlign::Left, direction, min, max);
     let aligned = aligned_painter(text, align, direction, min, max);
-    assert_eq!(aligned.get_line_metrics().len(), 2);
+    assert_eq!(aligned.line_metrics().len(), 2);
     assert!((aligned.width() - left.width()).abs() < EPS);
     compare_aligned_lines(&left, &aligned, factor);
 }
@@ -674,7 +673,7 @@ pub(crate) fn rtl_start_aligns_each_line_right() {
 pub(crate) fn rtl_end_aligns_each_line_left() {
     unequal_lines(TextAlign::End, TextDirection::Rtl, 200.0, 200.0, 0.0);
     let aligned = aligned_painter("WWWW\ni", TextAlign::End, TextDirection::Rtl, 200.0, 200.0);
-    for line in aligned.get_line_metrics() {
+    for line in aligned.line_metrics() {
         assert!(caret(&aligned, line.start_index).dx.abs() < EPS);
     }
 }
@@ -683,7 +682,7 @@ fn native_rtl_alignment(align: TextAlign, factor: f64) {
     let text = "אבגד\nא";
     let left = aligned_painter(text, TextAlign::Left, TextDirection::Ltr, 200.0, 200.0);
     let aligned = aligned_painter(text, align, TextDirection::Rtl, 200.0, 200.0);
-    let lines = left.get_line_metrics();
+    let lines = left.line_metrics();
     assert_eq!(lines.len(), 2);
     assert!(lines[1].width < lines[0].width);
     let (old, old_offset) = painted(&left);
@@ -697,10 +696,8 @@ fn native_rtl_alignment(align: TextAlign, factor: f64) {
         for position in [line.start_index, line.end_excluding_whitespace] {
             assert!((caret(&aligned, position).dx - caret(&left, position).dx - shift).abs() < EPS);
         }
-        let original =
-            left.get_boxes_for_selection(line.start_index, line.end_excluding_whitespace);
-        let placed =
-            aligned.get_boxes_for_selection(line.start_index, line.end_excluding_whitespace);
+        let original = left.boxes_for_selection(line.start_index, line.end_excluding_whitespace);
+        let placed = aligned.boxes_for_selection(line.start_index, line.end_excluding_whitespace);
         assert!(!original.is_empty());
         assert_eq!(placed.len(), original.len());
         for (a, b) in placed.iter().zip(&original) {
@@ -737,19 +734,18 @@ pub(crate) fn a_last_kept_soft_line_retains_native_justification() {
     justified
         .layout(&mut TextContext::new(&FontCollection::new()), 200.0, 200.0)
         .expect("valid fixture lays out");
-    let original = left.get_line_metrics();
+    let original = left.line_metrics();
     assert!(original.len() > 1);
     assert!(!original[0].hard_break);
     assert!(justified.did_exceed_max_lines());
-    let kept = justified.get_line_metrics();
+    let kept = justified.line_metrics();
     assert_eq!(kept.len(), 1);
     assert!((kept[0].width - 200.0).abs() < EPS);
     assert!(kept[0].width > original[0].width + 1.0);
-    let edge =
-        justified.get_offset_for_caret(TextPosition::upstream(kept[0].end_excluding_whitespace));
+    let edge = justified.offset_for_caret(TextPosition::upstream(kept[0].end_excluding_whitespace));
     assert!((edge.dx - 200.0).abs() < EPS);
     let boxes =
-        justified.get_boxes_for_selection(kept[0].start_index, kept[0].end_excluding_whitespace);
+        justified.boxes_for_selection(kept[0].start_index, kept[0].end_excluding_whitespace);
     assert!((boxes.last().expect("kept selection").rect.right() - edge.dx).abs() < EPS);
     let (paragraph, _) = painted(&justified);
     let (old, _) = painted(&left);
@@ -800,8 +796,8 @@ pub(crate) fn justification_expands_soft_lines_but_not_the_final_line() {
     justified
         .layout(&mut context, 200.0, 200.0)
         .expect("valid fixture lays out");
-    let lines = justified.get_line_metrics();
-    let original = left.get_line_metrics();
+    let lines = justified.line_metrics();
+    let original = left.line_metrics();
     assert!(lines.len() > 1);
     assert!(!lines[0].hard_break);
     assert!(
@@ -813,13 +809,13 @@ pub(crate) fn justification_expands_soft_lines_but_not_the_final_line() {
     let last = lines.last().expect("final line");
     assert!((last.width - original.last().expect("original final line").width).abs() < EPS);
     let edge =
-        justified.get_offset_for_caret(TextPosition::upstream(lines[0].end_excluding_whitespace));
+        justified.offset_for_caret(TextPosition::upstream(lines[0].end_excluding_whitespace));
     assert!(
         (edge.dx - 200.0).abs() < EPS,
         "justified caret edge {edge:?}"
     );
     let boxes =
-        justified.get_boxes_for_selection(lines[0].start_index, lines[0].end_excluding_whitespace);
+        justified.boxes_for_selection(lines[0].start_index, lines[0].end_excluding_whitespace);
     assert!((boxes.last().expect("first line selection").rect.right() - edge.dx).abs() < EPS);
     let (paragraph, offset) = painted(&justified);
     let (old, old_offset) = painted(&left);
@@ -857,11 +853,7 @@ pub(crate) fn justification_leaves_hard_break_lines_unstretched() {
     let left = aligned_painter(text, TextAlign::Left, TextDirection::Ltr, 200.0, 200.0);
     let justified = aligned_painter(text, TextAlign::Justify, TextDirection::Ltr, 200.0, 200.0);
     compare_aligned_lines(&left, &justified, 0.0);
-    for (a, b) in left
-        .get_line_metrics()
-        .iter()
-        .zip(justified.get_line_metrics())
-    {
+    for (a, b) in left.line_metrics().iter().zip(justified.line_metrics()) {
         assert!((a.width - b.width).abs() < EPS);
     }
 }
@@ -914,7 +906,7 @@ pub(crate) fn ellipsized_lines_align_only_the_kept_text() {
     assert_eq!(painted(&centered).0.line_count(), 2);
     assert!(painted(&centered).0.text().ends_with('…'));
     compare_aligned_lines(&left, &centered, 0.5);
-    let end = centered.get_offset_for_caret(TextPosition::upstream(text.len()));
+    let end = centered.offset_for_caret(TextPosition::upstream(text.len()));
     assert!(end.dy < centered.height());
 }
 

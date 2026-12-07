@@ -1515,7 +1515,7 @@ of `"a😀e\u{301}…"` is between the `e` and its combining mark), because TSF 
 AppKit address scalars and a snapped answer would disagree with what they set.
 A tap, a drag and the arrow keys keep snapping to extended grapheme clusters
 through the controller (its "Character unit"); a tap and a drag land where
-`TextPainter::get_position_for_offset` answers, which snaps to an ICU4X
+`TextPainter::position_for_offset` answers, which snaps to an ICU4X
 grapheme boundary while a caret query stays per scalar (flui-painting's
 `ARCHITECTURE.md`, "Carets, selection and hit-testing read the layout that
 measured"). The arrow keys step the same ICU4X graphemes a hit snaps to
@@ -1571,7 +1571,7 @@ the selection setters' snap) and keyboard word jumps walk the boundaries in
 segmenter for non-complex scripts, the data Parley already brings and clusters
 the painted text by (ADR-0092 §6). The obscuring mask and the text store's
 obscured ranges count the same clusters. Double-tap word selection
-(`TextPainter::get_word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
+(`TextPainter::word_boundary`; flui-painting's `ARCHITECTURE.md`, "Carets,
 selection and hit-testing read the layout that measured") picks
 from the same word segments with its own tie-break. So a caret an arrow key
 places is one a tap can place, and a Backspace removes what was drawn as one
@@ -1647,7 +1647,7 @@ returns.
 whole run. The controller's word-jump stops (skipping trailing whitespace, a
 whitespace run as one stop, an apostrophe inside a word, the CJK per-character
 split), the word-jump modifier's platform table, and the rest of the
-`get_word_boundary` tie-break matrices (`"foo bar"` at 0/3/4/7; `"(foo"` at 1;
+`word_boundary` tie-break matrices (`"foo bar"` at 0/3/4/7; `"(foo"` at 1;
 `"日本語"` at 3; `"foo, bar"` at 3/4; leading/trailing whitespace at a buffer's
 own edges; ZWJ emoji clusters): **Unasserted:** no test pins this. For Arabic
 the claim is only that a word jump never lands inside a char and always makes
@@ -1672,13 +1672,13 @@ recognizer's presence next to them. `GestureDetector`'s
 contact) and its `on_double_tap_down` callback widens the caret `Listener`
 just placed into the enclosing word through
 `RenderEditable::word_range_at_local_offset`, which asks
-`TextPainter::get_word_boundary` (see "Word and grapheme movement use ICU4X (UAX
+`TextPainter::word_boundary` (see "Word and grapheme movement use ICU4X (UAX
 #29), not dictionary segmentation"). That is ICU4X word segmentation over the
 same segments Ctrl/Alt+Arrow word-jump walks, and NOT the same function: the
 keyboard path's `next_word_start`/`previous_word_start`
 (`flui_painting::text_boundaries`, the stops a field also publishes) answer a directional
 "next/previous stop" query with their own asymmetric tie-break, while
-`get_word_boundary` answers "which segment is under this exact
+`word_boundary` answers "which segment is under this exact
 position" with a different one. A double-tap and a keyboard word-jump can
 therefore disagree at the exact boundary between two segments; they are not
 unified behind one primitive.

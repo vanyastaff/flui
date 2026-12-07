@@ -13,7 +13,7 @@
 ///
 /// `0.0` for the modes whose destination factor is `Zero` (`Clear`, `Src`,
 /// `SrcIn`, `SrcOut`, `Modulate`); `1.0` for those whose factor is `SrcAlpha`
-/// (`DstIn`, `DstATop`). Supplied per pipeline by
+/// (`DstIn`, `DstAtop`). Supplied per pipeline by
 /// `pipeline_cache::destination_alpha_scale_for` — it is uniform across a pipeline
 /// by construction (one pipeline per blend mode), so it is an overridable
 /// constant rather than instance data that could disagree with the blend

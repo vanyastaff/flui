@@ -1,12 +1,12 @@
 ### Changed
 
 - `TextPainter`'s caret, selection, hit-test, line-metric and word-boundary queries
-  (`get_offset_for_caret`, `get_boxes_for_selection`, `get_position_for_offset`,
-  `get_line_metrics`, `get_word_boundary`) read the Parley layout that measured and painted,
+  (`offset_for_caret`, `boxes_for_selection`, `position_for_offset`,
+  `line_metrics`, `word_boundary`) read the Parley layout that measured and painted,
   in the painted box's coordinates, and never build the process font system
   ([ADR-0092](/docs/adr/ADR-0092-per-realm-text-over-parley.md) §10 step 5). Signatures are
   unchanged.
-- `get_position_for_offset` answers a grapheme boundary: a tap over `e` and its combining mark,
+- `position_for_offset` answers a grapheme boundary: a tap over `e` and its combining mark,
   a ZWJ emoji sequence or a CR LF lands before or after it, never inside. A caret query stays per
   scalar, a proportional slice inside a multi-scalar cluster.
 - A selection box carries its bidi run's direction (`TextBox::direction`), not the paragraph's,
@@ -16,7 +16,7 @@
   next line.
 - Caret and hit queries on truncated text stay in the kept text: an offset in dropped lines or
   in the ellipsis answers the kept text's end.
-- `get_line_metrics`: `LineMetrics::left` is the line's first painted x in the paragraph's box
+- `line_metrics`: `LineMetrics::left` is the line's first painted x in the paragraph's box
   (it was always 0), so a short line aligned right reports where it starts; `hard_break` is true
   on a line ending at an explicit break or at the end of the paragraph (it was true on every
   line), and false on the last kept line of truncated text.

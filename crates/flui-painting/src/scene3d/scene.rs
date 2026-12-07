@@ -40,7 +40,7 @@ pub const MAX_SURFACE_DEPTH: u8 = 8;
 /// surface depth would exceed [`MAX_SURFACE_DEPTH`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("nested 2D surface depth {depth} exceeds MAX_SURFACE_DEPTH ({MAX_SURFACE_DEPTH})")]
-pub struct SurfaceDepthExceeded {
+pub struct SurfaceDepthError {
     /// Resulting nesting depth (`> MAX_SURFACE_DEPTH`).
     pub depth: u8,
 }
@@ -57,11 +57,11 @@ impl SurfacePicture {
     /// Wraps `list` if `list.surface_depth() + 1 <= MAX_SURFACE_DEPTH`.
     ///
     /// # Errors
-    /// Returns [`SurfaceDepthExceeded`] when nesting would exceed [`MAX_SURFACE_DEPTH`].
-    pub fn try_new(list: Arc<DisplayList>) -> Result<Self, SurfaceDepthExceeded> {
+    /// Returns [`SurfaceDepthError`] when nesting would exceed [`MAX_SURFACE_DEPTH`].
+    pub fn try_new(list: Arc<DisplayList>) -> Result<Self, SurfaceDepthError> {
         let depth = list.surface_depth().saturating_add(1);
         if depth > MAX_SURFACE_DEPTH {
-            return Err(SurfaceDepthExceeded { depth });
+            return Err(SurfaceDepthError { depth });
         }
         Ok(Self(list))
     }
@@ -116,11 +116,11 @@ impl SurfaceContent {
     /// Validates `list` against [`MAX_SURFACE_DEPTH`] and wraps it with `background`.
     ///
     /// # Errors
-    /// Returns [`SurfaceDepthExceeded`] when nesting exceeds [`MAX_SURFACE_DEPTH`].
+    /// Returns [`SurfaceDepthError`] when nesting exceeds [`MAX_SURFACE_DEPTH`].
     pub fn try_picture(
         list: Arc<DisplayList>,
         background: Color,
-    ) -> Result<Self, SurfaceDepthExceeded> {
+    ) -> Result<Self, SurfaceDepthError> {
         Ok(Self::Picture {
             list: SurfacePicture::try_new(list)?,
             background,
@@ -214,14 +214,14 @@ impl PbrMaterial {
     /// Attaches a live 2D [`DisplayList`] rendered each frame at `(width, height)` texels.
     ///
     /// # Errors
-    /// Returns [`SurfaceDepthExceeded`] if `list` exceeds [`MAX_SURFACE_DEPTH`].
+    /// Returns [`SurfaceDepthError`] if `list` exceeds [`MAX_SURFACE_DEPTH`].
     pub fn try_live_2d_surface(
         mut self,
         list: Arc<DisplayList>,
         width: u32,
         height: u32,
         background: Color,
-    ) -> Result<Self, SurfaceDepthExceeded> {
+    ) -> Result<Self, SurfaceDepthError> {
         self.surface_size = (width.max(1), height.max(1));
         self.base_color_texture = Some(SurfaceContent::try_picture(list, background)?);
         Ok(self)
@@ -694,13 +694,13 @@ impl Card3d {
     /// Creates a 3D-projected 2D [`DisplayList`] card of `(width, height)` logical pixels.
     ///
     /// # Errors
-    /// Returns [`SurfaceDepthExceeded`] if `list` exceeds [`MAX_SURFACE_DEPTH`].
+    /// Returns [`SurfaceDepthError`] if `list` exceeds [`MAX_SURFACE_DEPTH`].
     pub fn try_from_picture(
         list: Arc<DisplayList>,
         width: f64,
         height: f64,
         transform: Matrix4,
-    ) -> Result<Self, SurfaceDepthExceeded> {
+    ) -> Result<Self, SurfaceDepthError> {
         Ok(Self {
             content: SurfaceContent::try_picture(list, Color::TRANSPARENT)?,
             width,

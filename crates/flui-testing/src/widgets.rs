@@ -1481,9 +1481,9 @@ impl LaidOut {
     /// the node's own box (which stays whatever size layout constrained it
     /// to, regardless of alignment).
     ///
-    /// Backed by `flui_painting::TextPainter::get_boxes_for_selection`, which
+    /// Backed by `flui_painting::TextPainter::boxes_for_selection`, which
     /// folds in
-    /// the alignment-driven paint offset (unlike `get_line_metrics`, whose
+    /// the alignment-driven paint offset (unlike `line_metrics`, whose
     /// `left` is the pre-alignment layout-local value). Panics if `id` is
     /// not a `RenderParagraph`, carries no text, or has no laid-out line —
     /// all of which indicate the paragraph was queried before layout ran.
@@ -1504,7 +1504,7 @@ impl LaidOut {
                 .len();
             paragraph
                 .painter()
-                .get_boxes_for_selection(0, text_len)
+                .boxes_for_selection(0, text_len)
                 .first()
                 .map(|text_box| text_box.rect.left())
                 .expect("a laid-out non-empty paragraph has at least one selection box")

@@ -270,7 +270,7 @@ impl TextBox {
 /// Unicode code point, bounding box, and advance width.
 #[derive(Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct GlyphInfo {
+pub struct GlyphMetrics {
     /// Glyph ID in the font.
     pub glyph_id: u32,
     /// Unicode code point.
@@ -281,7 +281,7 @@ pub struct GlyphInfo {
     pub advance: f64,
 }
 
-impl GlyphInfo {
+impl GlyphMetrics {
     /// Creates new glyph info.
     #[must_use]
     #[inline]

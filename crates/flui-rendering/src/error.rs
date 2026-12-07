@@ -121,7 +121,7 @@ pub enum RenderError {
     TextLayout(#[from] flui_painting::TextLayoutError),
     /// Numeric sizing answers are unavailable for this captured preference.
     #[error(transparent)]
-    TextPreparationPending(#[from] flui_painting::TextPreparationPending),
+    TextPreparationPending(#[from] flui_painting::TextPreparationPendingError),
 
     /// A scroll input changed while its layout proposal was being measured.
     /// Retry against the accepted input; the proposal has not been published.

@@ -10,7 +10,7 @@ use flui_painting::{
     paint::Paint,
     scene3d::{
         Camera3d, Card3d, CardScene3d, GlbError, MAX_SURFACE_DEPTH, Mesh3d, MeshInstance3d,
-        PbrMaterial, Ray3d, Scene3d, SurfaceDepthExceeded, SurfacePicture, Vertex3d,
+        PbrMaterial, Ray3d, Scene3d, SurfaceDepthError, SurfacePicture, Vertex3d,
     },
     styling::Color,
 };
@@ -237,7 +237,7 @@ pub fn scene3d_draw_ops_bounds_finiteness_and_fingerprint() {
     }
     assert_eq!(
         SurfacePicture::try_new(nested),
-        Err(SurfaceDepthExceeded {
+        Err(SurfaceDepthError {
             depth: MAX_SURFACE_DEPTH + 1,
         })
     );
