@@ -226,10 +226,11 @@ fn a_client_line_round_trips() {
     // A line is an object: the fields in order as an array read as nothing, and a line that is
     // no request carries the id only an object names.
     let array = json!([7, "windows.list", {}]);
-    assert!(serde_json::from_value::<Request<Value>>(array.clone()).is_err());
-    assert_eq!(serde_json::from_value::<Unread>(array).ok(), None);
-    assert!(serde_json::from_value::<Greeting>(json!([{"token": "t"}])).is_err());
+    assert!(serde_json::from_value::<Request<Value>>(array).is_err());
+    assert!(serde_json::from_value::<Unread>(json!([7])).is_err());
+    assert!(serde_json::from_value::<Greeting>(json!([hello])).is_err());
     for (line, id) in [
+        (json!({"id": null}), None),
         (json!({"id": 6, "method": 1}), Some(RequestId::Number(6))),
         (
             json!({"id": "x", "unknown": [1]}),

@@ -95,7 +95,8 @@ pub struct Request<P> {
     pub id: RequestId,
     /// The method's wire name.
     pub method: String,
-    /// The method's parameters.
+    /// The method's parameters. The `default` below is for the schema; the reader in
+    /// `read_client` defaults absent params itself.
     #[cfg_attr(feature = "serde", serde(default))]
     pub params: P,
 }
@@ -452,6 +453,7 @@ mod read_client {
     //! that is neither, from a JSON object alone. serde's derive also reads a struct from an
     //! array of its fields in order, so `[6, "m"]` would read as request 6; no line of the
     //! protocol is an array, and a reader that takes one answers an id the client never named.
+    //! What a line holds (a `Hello`, a request's params) is read by its own type's reader.
 
     use std::fmt;
     use std::marker::PhantomData;
@@ -493,7 +495,7 @@ mod read_client {
             let mut hello: Option<Hello> = None;
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
-                    Key::Hello => once(&mut hello, "hello", map.next_value()?)?,
+                    Key::Hello => once(&mut hello, "hello", map.next_value::<Hello>()?)?,
                     Key::Id | Key::Method | Key::Params | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
@@ -526,9 +528,9 @@ mod read_client {
             let mut params: Option<P> = None;
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
-                    Key::Id => once(&mut id, "id", map.next_value()?)?,
-                    Key::Method => once(&mut method, "method", map.next_value()?)?,
-                    Key::Params => once(&mut params, "params", map.next_value()?)?,
+                    Key::Id => once(&mut id, "id", map.next_value::<RequestId>()?)?,
+                    Key::Method => once(&mut method, "method", map.next_value::<String>()?)?,
+                    Key::Params => once(&mut params, "params", map.next_value::<P>()?)?,
                     Key::Hello | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
@@ -558,16 +560,17 @@ mod read_client {
         }
 
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unread, A::Error> {
-            let mut id: Option<RequestId> = None;
+            // A `null` id names no request, as an absent one does.
+            let mut id: Option<Option<RequestId>> = None;
             while let Some(key) = map.next_key::<Key>()? {
                 match key {
-                    Key::Id => once(&mut id, "id", map.next_value()?)?,
+                    Key::Id => once(&mut id, "id", map.next_value::<Option<RequestId>>()?)?,
                     Key::Hello | Key::Method | Key::Params | Key::Other => {
                         map.next_value::<IgnoredAny>()?;
                     }
                 }
             }
-            Ok(Unread { id })
+            Ok(Unread { id: id.flatten() })
         }
     }
 }
