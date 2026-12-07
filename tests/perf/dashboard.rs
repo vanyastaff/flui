@@ -9,7 +9,7 @@
     dead_code,
     reason = "the launcher's argument parsing uses the rest of the page's surface"
 )]
-mod page;
+pub(super) mod page;
 
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::RenderParagraph;
@@ -19,7 +19,7 @@ use self::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
 use super::{UnobservedTester, baselines, tree};
 
 /// The settled dashboard over `rows` orders, in its 1280×800 window.
-fn settled(rows: u32) -> UnobservedTester {
+pub(super) fn settled(rows: u32) -> UnobservedTester {
     let rows = Rows::try_new(rows).expect("the scenario's row count is in range");
     let mut t = Tester::mount_unobserved(
         DashboardApp::new(rows),

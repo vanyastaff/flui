@@ -16,7 +16,8 @@
 //! ADR-0400 §4): the paragraph that shows a label, the one text field.
 //!
 //! The module `dashboard` holds the scenarios of the fixture's dashboard, a
-//! screen that grows with its rows, in its own 1280×800 window.
+//! screen that grows with its rows, in its own 1280×800 window, and
+//! `dashboard_flat` the dashboard's steps whose work should not grow with them.
 //!
 //! The counts are held to one file per scenario in `perf/baseline/` as
 //! `FLUI_PERF_BASELINE` says; `flui_testing::perf::BLESS_COMMAND` and
@@ -55,6 +56,8 @@ use crate::app::{AcceptanceApp, Faults};
 
 #[path = "perf/dashboard.rs"]
 mod dashboard;
+#[path = "perf/dashboard_flat.rs"]
+mod dashboard_flat;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -69,9 +72,33 @@ const SCENARIOS: &[&str] = &[
     "app_start",
     "app_toggle_compact",
     "app_type_title",
+    "dashboard_click_compare_1000",
+    "dashboard_click_compare_300",
+    "dashboard_click_compare_3000",
+    "dashboard_click_menu_1000",
+    "dashboard_click_menu_300",
+    "dashboard_click_menu_3000",
+    "dashboard_hover_nav_1000",
+    "dashboard_hover_nav_300",
+    "dashboard_hover_nav_3000",
+    "dashboard_hover_row_1000",
+    "dashboard_hover_row_300",
+    "dashboard_hover_row_3000",
+    "dashboard_key_type_1000",
+    "dashboard_key_type_300",
+    "dashboard_key_type_3000",
+    "dashboard_live_tick_1000",
+    "dashboard_live_tick_300",
+    "dashboard_live_tick_3000",
     "dashboard_mounted_1000",
     "dashboard_mounted_300",
     "dashboard_mounted_3000",
+    "dashboard_scroll_screen_1000",
+    "dashboard_scroll_screen_300",
+    "dashboard_scroll_screen_3000",
+    "dashboard_scroll_wheel_1000",
+    "dashboard_scroll_wheel_300",
+    "dashboard_scroll_wheel_3000",
 ];
 
 /// The window the application's own rows run it in (the fixture's `testing.rs`,
