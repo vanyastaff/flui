@@ -280,6 +280,10 @@ fn scene_apply_contract() {
                 s::the_indexes_follow_publish_and_retire,
             ),
             (
+                "a_content_truncated_to_a_mark_drops_what_followed_it",
+                s::a_content_truncated_to_a_mark_drops_what_followed_it,
+            ),
+            (
                 "a_version_flattens_to_the_tree_it_paints",
                 s::a_version_flattens_to_the_tree_it_paints,
             ),
@@ -608,4 +612,20 @@ fn a_cull_asked_in_walk_order_answers_as_one_asked_alone() {
 #[test]
 fn a_cull_skips_a_run_of_chunks_only_where_it_skips_each() {
     scene_damage::a_cull_skips_a_run_of_chunks_only_where_it_skips_each();
+}
+
+/// `ContentBuilder::truncate` refuses a mark while an effect opened after it is open
+/// (ADR-0411 §3).
+#[test]
+#[should_panic(expected = "BUG: a content is truncated to a mark with an effect opened after it")]
+fn a_content_is_not_truncated_under_an_effect_opened_after_the_mark() {
+    scene::a_content_is_not_truncated_under_an_effect_opened_after_the_mark();
+}
+
+/// `ContentBuilder::truncate` refuses a mark that is not a place of its content
+/// (ADR-0411 §3).
+#[test]
+#[should_panic(expected = "BUG: a content is truncated to a mark that is not a place of it")]
+fn a_content_is_not_truncated_to_a_mark_of_another_content() {
+    scene::a_content_is_not_truncated_to_a_mark_of_another_content();
 }

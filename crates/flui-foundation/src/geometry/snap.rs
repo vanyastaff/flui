@@ -17,7 +17,7 @@
 //! The functions work in whatever space their input is in; the caller converts to
 //! raster-target coordinates first (ADR-0098 §6 "Where to snap").
 
-use crate::geometry::{DevicePoint, DeviceRect, DeviceSize, Point, Rect, Size};
+use crate::geometry::{DeviceCoord, DevicePoint, DeviceRect, DeviceSize, Point, Rect, Size};
 
 /// The ratio between device pixels and logical pixels.
 ///
@@ -63,16 +63,30 @@ impl DevicePixelRatio {
         self.0
     }
 
+    /// `logical` in continuous device pixels, typed as [`DeviceCoord`].
+    #[inline]
+    #[must_use]
+    pub fn to_device_px(self, logical: f64) -> DeviceCoord {
+        DeviceCoord::from_raw(logical * self.0)
+    }
+
+    /// `device` in logical pixels from typed [`DeviceCoord`].
+    #[inline]
+    #[must_use]
+    pub fn from_device_px(self, device: DeviceCoord) -> f64 {
+        device.get() / self.0
+    }
+
     /// `logical` in device pixels, unrounded.
     #[must_use]
     pub fn to_device(self, logical: f64) -> f64 {
-        logical * self.0
+        self.to_device_px(logical).get()
     }
 
     /// `device` in logical pixels.
     #[must_use]
     pub fn to_logical(self, device: f64) -> f64 {
-        device / self.0
+        self.from_device_px(DeviceCoord::from_raw(device))
     }
 }
 
@@ -121,6 +135,40 @@ pub fn cover(rect: Rect) -> Rect {
     )
 }
 
+/// `x` on the continuous device lattice rounded to the nearest integer, ties toward +∞.
+#[inline]
+#[must_use]
+pub fn snap_device(x: DeviceCoord) -> DeviceCoord {
+    DeviceCoord::from_raw(snap(x.get()))
+}
+
+/// `point` in continuous device space with each coordinate snapped.
+#[inline]
+#[must_use]
+pub fn snap_device_point(point: Point<DeviceCoord>) -> Point<DeviceCoord> {
+    Point::new(snap_device(point.x), snap_device(point.y))
+}
+
+/// `rect` in continuous device space with each edge snapped independently.
+#[inline]
+#[must_use]
+pub fn snap_device_edges(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord> {
+    Rect::from_min_max(
+        Point::new(snap_device(rect.left()), snap_device(rect.top())),
+        Point::new(snap_device(rect.right()), snap_device(rect.bottom())),
+    )
+}
+
+/// Smallest pixel-aligned device rectangle containing `rect` (floor min, ceil max).
+#[inline]
+#[must_use]
+pub fn cover_device(rect: Rect<DeviceCoord>) -> Rect<DeviceCoord> {
+    Rect::from_min_max(
+        Point::new(rect.left().floor(), rect.top().floor()),
+        Point::new(rect.right().ceil(), rect.bottom().ceil()),
+    )
+}
+
 /// `value`, already whole, as an `i32`, saturating at the `i32` range (NaN becomes 0).
 #[must_use]
 #[expect(
@@ -134,15 +182,19 @@ fn to_i32(value: f64) -> i32 {
 /// The device-pixel rectangle covering the logical `rect` at `ratio`.
 #[must_use]
 pub fn device_rect_covering(rect: Rect, ratio: DevicePixelRatio) -> DeviceRect {
-    let device = cover(Rect::from_ltrb(
-        ratio.to_device(rect.left()),
-        ratio.to_device(rect.top()),
-        ratio.to_device(rect.right()),
-        ratio.to_device(rect.bottom()),
+    let device = cover_device(Rect::from_min_max(
+        Point::new(
+            ratio.to_device_px(rect.left()),
+            ratio.to_device_px(rect.top()),
+        ),
+        Point::new(
+            ratio.to_device_px(rect.right()),
+            ratio.to_device_px(rect.bottom()),
+        ),
     ));
     DeviceRect::from_min_max(
-        DevicePoint::new(to_i32(device.left()), to_i32(device.top())),
-        DevicePoint::new(to_i32(device.right()), to_i32(device.bottom())),
+        DevicePoint::new(to_i32(device.left().get()), to_i32(device.top().get())),
+        DevicePoint::new(to_i32(device.right().get()), to_i32(device.bottom().get())),
     )
 }
 
@@ -157,7 +209,7 @@ pub fn device_extent(logical: f64, ratio: DevicePixelRatio) -> Option<u32> {
     }
     // `max` holds a sliver at a pixel. A logical side near `f64::MAX` at a large ratio is
     // infinite here, and the cast below saturates it at `u32::MAX`, the intent.
-    let pixels = snap(ratio.to_device(logical)).max(1.0);
+    let pixels = snap_device(ratio.to_device_px(logical)).get().max(1.0);
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -171,7 +223,7 @@ pub fn device_extent(logical: f64, ratio: DevicePixelRatio) -> Option<u32> {
 /// negative.
 #[must_use]
 pub fn device_size(size: Size, ratio: DevicePixelRatio) -> DeviceSize {
-    let extent = |logical: f64| to_i32(snap(ratio.to_device(logical)).max(0.0));
+    let extent = |logical: f64| to_i32(snap_device(ratio.to_device_px(logical)).get().max(0.0));
     DeviceSize::new(extent(size.width), extent(size.height))
 }
 
@@ -183,13 +235,13 @@ pub fn device_size(size: Size, ratio: DevicePixelRatio) -> DeviceSize {
 /// treated as zero.
 #[must_use]
 pub fn resolve_stroke_width(width: f64, ratio: DevicePixelRatio) -> f64 {
-    let device = ratio.to_device(width);
-    let whole = if !device.is_finite() || device <= 1.0 {
-        1.0
+    let device = ratio.to_device_px(width);
+    let whole = if !device.is_finite() || device.get() <= 1.0 {
+        DeviceCoord::from_raw(1.0)
     } else {
         device.floor()
     };
-    ratio.to_logical(whole)
+    ratio.from_device_px(whole)
 }
 
 #[cfg(test)]

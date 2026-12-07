@@ -1,7 +1,7 @@
 //! Public-API tests for [`FutureBuilder`].
 //!
 //! These drive the widget through the real `flui_widgets::prelude` surface and a
-//! frame of a UI runtime (`lay_out`).
+//! frame of a UI runtime (`Tester::pump`).
 //! The `flui-view` unit tests cover the seam's internals; this file covers what an
 //! app author can observe.
 //!
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::{rc::Rc, sync::Arc};
 
-use crate::common::{lay_out, loose};
+use flui_testing::scenario::Tester;
 use flui_widgets::ConnectionState;
 use parking_lot::Mutex;
 
@@ -130,19 +130,18 @@ pub(crate) fn future_builder_pending_then_error() {
     let log = Arc::new(Mutex::new(Vec::new()));
     let completer = Completer::new();
 
-    let mut laid = lay_out(
+    let mut t = Tester::mount(
         FutureBuilder::keyed(
             Some(1_u32),
             completer.factory(),
             recording_builder(Arc::clone(&log)),
         )
         .initial_data(Rc::new(|| Payload(1))),
-        loose(400.0),
     );
     assert_eq!(last(&log).data, Some(1), "initial data survives Waiting");
 
     completer.complete(Err(Boom("bad")));
-    laid.tick();
+    t.pump();
 
     assert_eq!(last(&log), done(None, Some("bad")));
 }
@@ -181,10 +180,11 @@ pub(crate) fn future_builder_accepts_an_owner_local_future() {
         })
     };
 
-    let mut laid = lay_out(
-        FutureBuilder::keyed(Some(Rc::<str>::from("owner-local")), factory, builder),
-        loose(400.0),
-    );
+    let mut t = Tester::mount(FutureBuilder::keyed(
+        Some(Rc::<str>::from("owner-local")),
+        factory,
+        builder,
+    ));
     assert_eq!(
         seen.borrow().last(),
         Some(&(ConnectionState::Waiting, None))
@@ -196,7 +196,7 @@ pub(crate) fn future_builder_accepts_an_owner_local_future() {
         .take()
         .expect("the first poll stored its waker");
     wake.wake();
-    laid.tick();
+    t.pump();
 
     assert_eq!(
         seen.borrow().last(),

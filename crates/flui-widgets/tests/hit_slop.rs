@@ -9,15 +9,19 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::common::{LaidOut, lay_out, tight};
 use crate::gesture_settings::SettingsScope;
 use flui_foundation::geometry::EdgeInsets;
+use flui_foundation::geometry::Size;
 use flui_interaction::events::PointerKind;
 use flui_interaction::gesture::{GestureSettings, GestureSettingsSource};
 use flui_objects::HitShape;
 use flui_painting::paint::TextureId;
 use flui_painting::styling::Color;
 use flui_platform::TargetPlatform;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::Tester;
+use flui_testing::scenario::gesture::tap_at;
 use flui_view::{IntoView, ViewExt};
 use flui_widgets::{
     AbsorbPointer, Center, ColoredBox, ContentShape, GestureDetector, HitSlop, InsertPosition,
@@ -34,9 +38,14 @@ fn target(side: f64, taps: &Arc<AtomicUsize>) -> GestureDetector {
         .child(SizedBox::new(side, side).child(ColoredBox::new(Color::rgb(10, 20, 30))))
 }
 
-fn tap(laid: &LaidOut, x: f64, y: f64) {
-    laid.dispatch_pointer_down(x, y);
-    laid.dispatch_pointer_up(x, y);
+/// `view` in a window of exactly `size`.
+fn mount(view: impl IntoView, size: Size) -> Tester {
+    Tester::mount(Constrain::tight(size).child(view))
+}
+
+/// A touch tap at a point of the window.
+fn tap(t: &mut Tester, x: f64, y: f64) {
+    t.perform(&tap_at(LogicalPoint::new(x, y)));
 }
 
 fn counts(taps: &[&Arc<AtomicUsize>]) -> Vec<usize> {
@@ -52,7 +61,7 @@ fn page() -> ColoredBox {
 pub(crate) fn overlapping_slops_go_to_the_nearest_edge_then_the_topmost() {
     let left = Arc::new(AtomicUsize::new(0));
     let right = Arc::new(AtomicUsize::new(0));
-    let laid = lay_out(
+    let mut t = mount(
         Stack::new((
             SizedBox::new(200.0, 200.0).child(page()),
             Positioned::new(
@@ -70,18 +79,18 @@ pub(crate) fn overlapping_slops_go_to_the_nearest_edge_then_the_topmost() {
             .left(100.0)
             .top(90.0),
         )),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
 
     // 5 px from the left target, 25 px from the right one: nearest wins even
     // though the right one is on top.
-    tap(&laid, 75.0, 100.0);
+    tap(&mut t, 75.0, 100.0);
     assert_eq!(counts(&[&left, &right]), [1, 0], "nearest edge");
     // Equidistant (15 px each): the topmost wins.
-    tap(&laid, 85.0, 100.0);
+    tap(&mut t, 85.0, 100.0);
     assert_eq!(counts(&[&left, &right]), [1, 1], "topmost on a tie");
     // Beyond both areas: nobody.
-    tap(&laid, 10.0, 10.0);
+    tap(&mut t, 10.0, 10.0);
     assert_eq!(counts(&[&left, &right]), [1, 1], "outside every area");
 }
 
@@ -90,7 +99,7 @@ pub(crate) fn overlapping_slops_go_to_the_nearest_edge_then_the_topmost() {
 pub(crate) fn a_visual_hit_beats_a_neighbours_slop() {
     let plain = Arc::new(AtomicUsize::new(0));
     let slopped = Arc::new(AtomicUsize::new(0));
-    let laid = lay_out(
+    let mut t = mount(
         Stack::new((
             SizedBox::new(200.0, 200.0).child(page()),
             Positioned::new(target(20.0, &plain)).left(50.0).top(90.0),
@@ -102,13 +111,13 @@ pub(crate) fn a_visual_hit_beats_a_neighbours_slop() {
             .left(72.0)
             .top(90.0),
         )),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
 
-    tap(&laid, 65.0, 100.0);
+    tap(&mut t, 65.0, 100.0);
     assert_eq!(counts(&[&plain, &slopped]), [1, 0], "visual hit wins");
     // Just right of the plain target, inside only the neighbour's slop.
-    tap(&laid, 71.0, 100.0);
+    tap(&mut t, 71.0, 100.0);
     assert_eq!(counts(&[&plain, &slopped]), [1, 1], "slop takes the gap");
 }
 
@@ -122,7 +131,7 @@ pub(crate) fn slop_does_not_leave_its_composited_layer() {
         Texture,
     }
 
-    fn overlay(kind: Page, isolated: bool, taps: &Arc<AtomicUsize>) -> LaidOut {
+    fn overlay(kind: Page, isolated: bool, taps: &Arc<AtomicUsize>) -> Tester {
         let content = Stack::new((Positioned::new(
             HitSlop::new()
                 .slop(EdgeInsets::all(30.0))
@@ -139,9 +148,9 @@ pub(crate) fn slop_does_not_leave_its_composited_layer() {
             Page::Plain => page().into_view().boxed(),
             Page::Texture => Texture::new(TextureId::new(1)).into_view().boxed(),
         };
-        lay_out(
+        mount(
             Stack::new((SizedBox::new(200.0, 200.0).child(page), layer)),
-            tight(200.0, 200.0),
+            Size::new(200.0, 200.0),
         )
     }
 
@@ -158,14 +167,14 @@ pub(crate) fn slop_does_not_leave_its_composited_layer() {
         ),
     ] {
         let taps = Arc::new(AtomicUsize::new(0));
-        let laid = overlay(kind, isolated, &taps);
-        tap(&laid, 80.0, 100.0);
+        let mut t = overlay(kind, isolated, &taps);
+        tap(&mut t, 80.0, 100.0);
         assert_eq!(
             counts(&[&taps]),
             [slop_taps],
             "{kind:?} page, target isolated {isolated}: {why}"
         );
-        tap(&laid, 100.0, 100.0);
+        tap(&mut t, 100.0, 100.0);
         assert_eq!(
             counts(&[&taps]),
             [slop_taps + 1],
@@ -207,11 +216,11 @@ pub(crate) fn slop_does_not_cross_an_overlay_entry() {
     let handle = OverlayHandle::new();
     handle.insert(&page_entry, &InsertPosition::Top);
     handle.insert(&toast, &InsertPosition::Top);
-    let laid = lay_out(Overlay::new(handle), tight(200.0, 200.0));
+    let mut t = mount(Overlay::new(handle), Size::new(200.0, 200.0));
 
-    tap(&laid, 80.0, 100.0);
+    tap(&mut t, 80.0, 100.0);
     assert_eq!(counts(&[&taps]), [0], "the toast keeps the tap");
-    tap(&laid, 80.0, 80.0);
+    tap(&mut t, 80.0, 80.0);
     assert_eq!(counts(&[&taps]), [1], "uncovered slop reaches the button");
 }
 
@@ -220,17 +229,17 @@ pub(crate) fn slop_does_not_cross_an_overlay_entry() {
 pub(crate) fn content_shape_rejects_the_corners_of_a_circle() {
     let circle = Arc::new(AtomicUsize::new(0));
     let below = Arc::new(AtomicUsize::new(0));
-    let laid = lay_out(
+    let mut t = mount(
         Stack::new((
             target(100.0, &below),
             ContentShape::new(HitShape::Oval).child(target(100.0, &circle)),
         )),
-        tight(100.0, 100.0),
+        Size::new(100.0, 100.0),
     );
 
-    tap(&laid, 8.0, 8.0);
+    tap(&mut t, 8.0, 8.0);
     assert_eq!(counts(&[&circle, &below]), [0, 1], "corner falls through");
-    tap(&laid, 50.0, 50.0);
+    tap(&mut t, 50.0, 50.0);
     assert_eq!(counts(&[&circle, &below]), [1, 1], "centre hits the circle");
 }
 
@@ -239,7 +248,7 @@ pub(crate) fn content_shape_rejects_the_corners_of_a_circle() {
 pub(crate) fn min_target_defaults_to_the_settings_preset() {
     fn tap_beside(platform: TargetPlatform, kind: PointerKind) -> usize {
         let taps = Arc::new(AtomicUsize::new(0));
-        let laid = lay_out(
+        let mut t = mount(
             SettingsScope::new(
                 GestureSettings::preset(platform, kind),
                 Stack::new((
@@ -249,11 +258,11 @@ pub(crate) fn min_target_defaults_to_the_settings_preset() {
                         .top(90.0),
                 )),
             ),
-            tight(200.0, 200.0),
+            Size::new(200.0, 200.0),
         );
         // 10 px left of a 20 px target: inside a 44 px minimum (12 px per
         // side), outside a 24 px one (2 px per side).
-        tap(&laid, 80.0, 100.0);
+        tap(&mut t, 80.0, 100.0);
         taps.load(Ordering::SeqCst)
     }
 
@@ -269,7 +278,7 @@ pub(crate) fn min_target_follows_a_live_settings_update() {
         PointerKind::Touch,
     ));
     let taps = Arc::new(AtomicUsize::new(0));
-    let laid = lay_out(
+    let mut t = mount(
         SettingsScope::new(
             source.provider(),
             Stack::new((
@@ -279,16 +288,16 @@ pub(crate) fn min_target_follows_a_live_settings_update() {
                     .top(90.0),
             )),
         ),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
 
-    tap(&laid, 80.0, 100.0);
+    tap(&mut t, 80.0, 100.0);
     assert_eq!(counts(&[&taps]), [1], "44 px target");
     assert!(source.replace(GestureSettings::preset(
         TargetPlatform::Windows,
         PointerKind::Mouse
     )));
-    tap(&laid, 80.0, 100.0);
+    tap(&mut t, 80.0, 100.0);
     assert_eq!(counts(&[&taps]), [1], "24 px target after the update");
 }
 
@@ -309,18 +318,18 @@ pub(crate) fn slop_takes_the_gap_between_items_in_their_own_layers() {
             ),
         )
     };
-    let laid = lay_out(
+    let mut t = mount(
         ColoredBox::new(Color::rgb(250, 250, 250)).child(Stack::new((
             // Buttons at x 60..80 and 120..140; the cells meet at x 100.
             Positioned::new(item(&first)).left(40.0).top(80.0),
             Positioned::new(item(&second)).left(100.0).top(80.0),
         ))),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
 
-    tap(&laid, 90.0, 100.0);
+    tap(&mut t, 90.0, 100.0);
     assert_eq!(counts(&[&first, &second]), [1, 0], "nearer the first");
-    tap(&laid, 110.0, 100.0);
+    tap(&mut t, 110.0, 100.0);
     assert_eq!(counts(&[&first, &second]), [1, 1], "nearer the second");
 }
 
@@ -334,22 +343,22 @@ pub(crate) fn a_modal_barrier_blocks_slop_on_both_sides() {
             .slop(EdgeInsets::all(30.0))
             .child(target(20.0, taps))
     };
-    let laid = lay_out(
+    let mut t = mount(
         Stack::new((
             SizedBox::new(200.0, 200.0).child(page()),
             Positioned::new(slop(&page_target)).left(20.0).top(90.0),
             AbsorbPointer::new().child(SizedBox::new(200.0, 200.0)),
             Positioned::new(slop(&dialog_target)).left(120.0).top(90.0),
         )),
-        tight(200.0, 200.0),
+        Size::new(200.0, 200.0),
     );
 
-    tap(&laid, 15.0, 100.0);
-    tap(&laid, 30.0, 100.0);
+    tap(&mut t, 15.0, 100.0);
+    tap(&mut t, 30.0, 100.0);
     assert_eq!(counts(&[&page_target, &dialog_target]), [0, 0], "beneath");
-    tap(&laid, 110.0, 100.0);
+    tap(&mut t, 110.0, 100.0);
     assert_eq!(counts(&[&page_target, &dialog_target]), [0, 0], "above");
-    tap(&laid, 130.0, 100.0);
+    tap(&mut t, 130.0, 100.0);
     assert_eq!(
         counts(&[&page_target, &dialog_target]),
         [0, 1],

@@ -6,21 +6,20 @@
 //!
 //! # Ownership shape
 //!
-//! The pool's inventory is a plain, directly-owned value — no lock. What made
-//! the previous `Arc<Mutex<TexturePoolInner>>` shape necessary was
-//! return-on-drop: every [`PooledTexture`] held a back-reference into the
-//! pool. That back-reference is now a lightweight mpsc [`Sender`]: dropping a
-//! `PooledTexture` sends its texture down the channel, and the pool drains
-//! the channel back into its inventory at the top of every `&mut self`
-//! operation. A texture outliving its pool degrades gracefully — the failed
-//! send just drops the GPU resource. The pool is therefore `Send` but not
-//! `Sync` (single-mutator by construction, matching its actual use: one
-//! renderer thread).
+//! The pool's inventory is a plain, directly-owned value with no lock on
+//! lookup. Return-on-drop uses a shared `Arc<parking_lot::Mutex<Vec<GpuTexture>>>`
+//! return queue: dropping a `PooledTexture` pushes its texture into the
+//! pre-allocated vector with zero heap allocation, and the pool drains the
+//! queue back into its inventory at the top of every `&mut self` operation.
 
-use std::sync::{
-    Arc,
-    mpsc::{Receiver, Sender, channel},
-};
+use std::sync::{Arc, Weak};
+
+use flui_foundation::memory::MemoryPressureLevel;
+use parking_lot::Mutex;
+
+/// Maximum idle GPU memory retained by [`TexturePool`] before older attachments
+/// are evicted (64 MiB).
+pub(crate) const DEFAULT_IDLE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
 
 /// Texture descriptor key for matching pooled textures
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -70,13 +69,13 @@ impl std::fmt::Debug for GpuTexture {
 pub(crate) struct PooledTexture {
     /// Inner GPU texture — `Option` so we can `take()` in Drop
     gpu_texture: Option<GpuTexture>,
-    /// Return channel back to the pool for return-on-drop. Not a reference
-    /// into the pool's inventory — the pool drains this channel under its own
-    /// exclusive borrow.
-    return_tx: Sender<GpuTexture>,
+    /// Weak handle to the pool's return queue for return-on-drop. If the pool
+    /// has already dropped, `upgrade()` returns `None` and the GPU texture is
+    /// released immediately instead of being queued.
+    return_queue: Weak<Mutex<Vec<GpuTexture>>>,
 }
 
-// Manual Debug because GpuTexture uses manual Debug; the return channel
+// Manual Debug because GpuTexture uses manual Debug; the return queue
 // carries no printable state.
 impl std::fmt::Debug for PooledTexture {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -93,7 +92,7 @@ impl PooledTexture {
         &self
             .gpu_texture
             .as_ref()
-            .expect("PooledTexture: gpu_texture taken before access")
+            .expect("BUG: PooledTexture gpu_texture is Some until Drop")
             .desc
     }
 
@@ -112,7 +111,7 @@ impl PooledTexture {
         &self
             .gpu_texture
             .as_ref()
-            .expect("PooledTexture: gpu_texture taken before access")
+            .expect("BUG: PooledTexture gpu_texture is Some until Drop")
             .texture
     }
 
@@ -121,18 +120,18 @@ impl PooledTexture {
         &self
             .gpu_texture
             .as_ref()
-            .expect("PooledTexture: gpu_texture taken before access")
+            .expect("BUG: PooledTexture gpu_texture is Some until Drop")
             .view
     }
 }
 
 impl Drop for PooledTexture {
     fn drop(&mut self) {
-        if let Some(gpu_tex) = self.gpu_texture.take() {
+        if let Some(gpu_tex) = self.gpu_texture.take()
+            && let Some(queue) = self.return_queue.upgrade()
+        {
             tracing::trace!("Returning texture to pool: {:?}", gpu_tex.desc);
-            // A send failure means the pool itself is gone; the texture is
-            // dropped right here, releasing the GPU resource.
-            let _ = self.return_tx.send(gpu_tex);
+            queue.lock().push(gpu_tex);
         }
     }
 }
@@ -145,6 +144,10 @@ struct TexturePoolInner {
     total_allocated: usize,
     /// Maximum number of idle textures to keep in the pool
     max_pool_size: usize,
+    /// Maximum byte footprint of idle textures kept in `available`
+    max_idle_bytes: usize,
+    /// Total memory used by idle textures currently in `available` (bytes)
+    idle_memory_bytes: usize,
     /// Total memory used by all allocated textures (bytes)
     total_memory_bytes: usize,
 }
@@ -156,6 +159,8 @@ impl std::fmt::Debug for TexturePoolInner {
             .field("available_count", &self.available.len())
             .field("total_allocated", &self.total_allocated)
             .field("max_pool_size", &self.max_pool_size)
+            .field("max_idle_bytes", &self.max_idle_bytes)
+            .field("idle_memory_bytes", &self.idle_memory_bytes)
             .field("total_memory_bytes", &self.total_memory_bytes)
             .finish()
     }
@@ -167,6 +172,8 @@ impl TexturePoolInner {
             available: Vec::new(),
             total_allocated: 0,
             max_pool_size,
+            max_idle_bytes: DEFAULT_IDLE_BUDGET_BYTES,
+            idle_memory_bytes: 0,
             total_memory_bytes: 0,
         }
     }
@@ -175,35 +182,54 @@ impl TexturePoolInner {
     fn take_matching(&mut self, desc: &TextureDesc) -> Option<GpuTexture> {
         if let Some(idx) = self.available.iter().position(|t| t.desc == *desc) {
             tracing::trace!("Texture pool hit: {:?}", desc);
-            Some(self.available.remove(idx))
+            let tex = self.available.remove(idx);
+            self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(tex.desc.size_bytes());
+            Some(tex)
         } else {
             None
         }
     }
 
+    fn drop_retired(&mut self, retired: GpuTexture) {
+        let bytes = retired.desc.size_bytes();
+        drop(retired);
+        self.idle_memory_bytes = self.idle_memory_bytes.saturating_sub(bytes);
+        self.total_allocated = self.total_allocated.saturating_sub(1);
+        self.total_memory_bytes = self.total_memory_bytes.saturating_sub(bytes);
+    }
+
     /// Return a texture to the pool for future reuse
     fn return_texture(&mut self, gpu_tex: GpuTexture) {
-        if self.max_pool_size > 0 {
-            if self.available.len() == self.max_pool_size {
+        let incoming_bytes = gpu_tex.desc.size_bytes();
+        if self.max_pool_size > 0 && incoming_bytes <= self.max_idle_bytes {
+            while (!self.available.is_empty())
+                && (self.available.len() >= self.max_pool_size
+                    || self.idle_memory_bytes.saturating_add(incoming_bytes) > self.max_idle_bytes)
+            {
                 // The front is the least recently returned idle allocation.
                 // Admit the new descriptor so a resized working set can warm
                 // up instead of allocating forever behind obsolete textures.
                 let retired = self.available.remove(0);
-                self.total_allocated = self.total_allocated.saturating_sub(1);
-                self.total_memory_bytes = self
-                    .total_memory_bytes
-                    .saturating_sub(retired.desc.size_bytes());
+                self.drop_retired(retired);
             }
             tracing::trace!("Texture returned to pool: {:?}", gpu_tex.desc);
+            self.idle_memory_bytes = self.idle_memory_bytes.saturating_add(incoming_bytes);
             self.available.push(gpu_tex);
         } else {
-            // Pool full — discard the texture (GPU resource dropped)
+            // Pool full or texture exceeds idle byte cap: discard GPU resource.
             self.total_allocated = self.total_allocated.saturating_sub(1);
-            self.total_memory_bytes = self
-                .total_memory_bytes
-                .saturating_sub(gpu_tex.desc.size_bytes());
-            tracing::trace!("Texture pool full, discarding: {:?}", gpu_tex.desc);
-            // gpu_tex is dropped here, releasing the GPU resource
+            self.total_memory_bytes = self.total_memory_bytes.saturating_sub(incoming_bytes);
+            tracing::trace!("Texture pool discarding: {:?}", gpu_tex.desc);
+        }
+    }
+
+    fn trim_to_bytes(&mut self, target_bytes: usize) {
+        while !self.available.is_empty() && self.idle_memory_bytes > target_bytes {
+            let retired = self.available.remove(0);
+            self.drop_retired(retired);
+        }
+        if target_bytes == 0 {
+            self.available.shrink_to_fit();
         }
     }
 }
@@ -213,8 +239,8 @@ impl TexturePoolInner {
 /// Manages allocation and reuse of GPU textures to minimize overhead.
 /// Textures are created via `wgpu::Device::create_texture()` with
 /// `RENDER_ATTACHMENT | TEXTURE_BINDING | COPY_SRC` usage flags. The
-/// inventory is directly owned (no lock — see the module doc); dropped
-/// [`PooledTexture`]s come home through the return channel, drained at the
+/// inventory is directly owned (no lock on lookup, see the module doc); dropped
+/// [`PooledTexture`]s come home through the return queue, drained at the
 /// top of every `&mut self` operation.
 ///
 /// # Example
@@ -234,28 +260,26 @@ impl TexturePoolInner {
 // hold `wgpu` handles, whose lack of `Debug` is the whole reason it exists.
 pub(crate) struct TexturePool {
     inventory: TexturePoolInner,
-    return_tx: Sender<GpuTexture>,
-    return_rx: Receiver<GpuTexture>,
+    return_queue: Arc<Mutex<Vec<GpuTexture>>>,
     device: Arc<wgpu::Device>,
 }
 
 impl TexturePool {
     /// Create texture pool with specific max pool size for idle textures
     pub(crate) fn with_capacity(device: Arc<wgpu::Device>, max_pool_size: usize) -> Self {
-        let (return_tx, return_rx) = channel();
         Self {
             inventory: TexturePoolInner::new(max_pool_size),
-            return_tx,
-            return_rx,
+            return_queue: Arc::new(Mutex::new(Vec::with_capacity(max_pool_size))),
             device,
         }
     }
 
-    /// Move every texture waiting in the return channel back into the
+    /// Move every texture waiting in the return queue back into the
     /// inventory. Called at the top of every `&mut self` operation so the
     /// inventory is current before it is read or taken from.
     fn drain_returns(&mut self) {
-        while let Ok(gpu_tex) = self.return_rx.try_recv() {
+        let mut returned = self.return_queue.lock();
+        for gpu_tex in returned.drain(..) {
             self.inventory.return_texture(gpu_tex);
         }
     }
@@ -297,7 +321,7 @@ impl TexturePool {
 
         PooledTexture {
             gpu_texture: Some(gpu_texture),
-            return_tx: self.return_tx.clone(),
+            return_queue: Arc::downgrade(&self.return_queue),
         }
     }
 
@@ -329,5 +353,72 @@ impl TexturePool {
             view,
             desc: *desc,
         }
+    }
+
+    /// Evict idle offscreen textures according to `level`.
+    pub(crate) fn reclaim(&mut self, level: MemoryPressureLevel) {
+        self.drain_returns();
+        if level == MemoryPressureLevel::Moderate {
+            self.inventory
+                .trim_to_bytes(self.inventory.max_idle_bytes / 4);
+        } else {
+            self.inventory.trim_to_bytes(0);
+            self.return_queue.lock().shrink_to_fit();
+        }
+    }
+
+    /// Idle GPU bytes currently retained by the pool.
+    #[cfg(all(test, feature = "testing"))]
+    pub(crate) fn idle_bytes(&mut self) -> usize {
+        self.drain_returns();
+        self.inventory.idle_memory_bytes
+    }
+}
+
+#[cfg(all(test, feature = "testing"))]
+mod tests {
+    use super::*;
+
+    fn noop_device() -> Arc<wgpu::Device> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::NOOP,
+            backend_options: wgpu::BackendOptions {
+                noop: wgpu::NoopBackendOptions::enabled(),
+                ..Default::default()
+            },
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter =
+            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+                .expect("noop adapter");
+        let (device, _queue) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+                .expect("noop device");
+        Arc::new(device)
+    }
+
+    #[test]
+    fn idle_budget_caps_retained_bytes_and_reclaim_releases_memory() {
+        let device = noop_device();
+        let mut pool = TexturePool::with_capacity(device, 32);
+        // Each 2048x2048 RGBA8 texture is 16 MiB; 5 textures = 80 MiB > 64 MiB idle cap.
+        let mut held = Vec::new();
+        for _ in 0..5 {
+            held.push(pool.acquire(2048, 2048, wgpu::TextureFormat::Rgba8Unorm));
+        }
+        drop(held);
+        assert!(
+            pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES,
+            "idle bytes {} exceeded budget {}",
+            pool.idle_bytes(),
+            DEFAULT_IDLE_BUDGET_BYTES
+        );
+        assert_eq!(pool.idle_bytes(), 4 * 2048 * 2048 * 4);
+
+        pool.reclaim(MemoryPressureLevel::Moderate);
+        assert!(pool.idle_bytes() <= DEFAULT_IDLE_BUDGET_BYTES / 4);
+
+        pool.reclaim(MemoryPressureLevel::Critical);
+        assert_eq!(pool.idle_bytes(), 0);
     }
 }

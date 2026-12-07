@@ -184,7 +184,7 @@ bitflags! {
         /// Distinct from [`Self::NEEDS_PAINT`] and deliberately weaker: a node
         /// carrying this flag is NOT dirty for paint, and the enclosing
         /// boundary it enqueues is not either. Paint always wins — see
-        /// `Scheduler::mark_needs_composited_layer_update`, which refuses to
+        /// `Scheduler::commit_needs_composited_layer_update`, which refuses to
         /// set this on a node already needing paint.
         const NEEDS_COMPOSITED_LAYER_UPDATE = 1 << 13;
 
@@ -597,7 +597,7 @@ impl RenderFlagsCell {
     /// Marks the render object as needing a composited-layer update.
     ///
     /// Only sets the flag. The eligibility decision and the
-    /// enqueue live in `Scheduler::mark_needs_composited_layer_update`.
+    /// enqueue live in `Scheduler::commit_needs_composited_layer_update`.
     #[inline]
     pub fn mark_needs_composited_layer_update(&self) {
         self.set(RenderFlags::NEEDS_COMPOSITED_LAYER_UPDATE);

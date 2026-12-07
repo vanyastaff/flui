@@ -28,7 +28,11 @@ impl<K: Hash + Eq, V> TalliedMap<K, V> {
 
     #[cfg_attr(
         not(test),
-        expect(clippy::unused_self, reason = "only a test build counts the visit")
+        expect(
+            clippy::unused_self,
+            clippy::needless_pass_by_ref_mut,
+            reason = "only a test build counts the visit"
+        )
     )]
     fn visit(&mut self, entries: usize) {
         #[cfg(test)]
@@ -85,7 +89,7 @@ impl<K: Hash + Eq, V> TalliedMap<K, V> {
 
     /// The entries the table has room for.
     #[cfg(test)]
-    pub(crate) fn room(&self) -> usize {
+    pub(crate) fn capacity(&self) -> usize {
         self.map.capacity()
     }
 

@@ -16,6 +16,8 @@ use crate::display_list::{DrawOp, Paint};
 pub(crate) struct CanvasState {
     /// Saved transform matrix.
     pub(crate) transform: Matrix4,
+    /// Saved finiteness of `transform`.
+    pub(crate) ctm_finite: bool,
     /// Whether this save created a layer (for save_layer).
     pub(crate) is_layer: bool,
 }
@@ -32,6 +34,7 @@ impl Canvas {
     pub fn save(&mut self) {
         self.save_stack.push(CanvasState {
             transform: self.transform,
+            ctm_finite: self.ctm_finite,
             is_layer: false,
         });
         // The backend needs the scope marker too, not just this stack: a clip
@@ -61,6 +64,7 @@ impl Canvas {
             }
 
             self.transform = state.transform;
+            self.ctm_finite = state.ctm_finite;
         }
     }
 
@@ -128,6 +132,7 @@ impl Canvas {
     pub fn save_layer(&mut self, bounds: Option<Rect<f64>>, paint: &Paint) {
         self.save_stack.push(CanvasState {
             transform: self.transform,
+            ctm_finite: self.ctm_finite,
             is_layer: true,
         });
 

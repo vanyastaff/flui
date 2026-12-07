@@ -173,7 +173,7 @@ where
             host: super::host::APP_RUNTIME.with(|slot| slot.borrow().raster_host.clone()),
             address: installation.dispatcher().address,
             size: (size.width as u32, size.height as u32),
-            device: flui_engine::DeviceHealth::Healthy,
+            device: flui_engine::device::DeviceHealth::Healthy,
             renderer_dead: false,
         };
         installation.submit_web(super::frame_driver::FrameDriver::Web(WebFrameDriver {
@@ -363,7 +363,7 @@ impl WebFrameDriver {
             self.built = true;
             // A context bootstrapped again starts healthy, and its canvas
             // empty: whatever the last one reported of its device is over.
-            self.raster.device = flui_engine::DeviceHealth::Healthy;
+            self.raster.device = flui_engine::device::DeviceHealth::Healthy;
             ui_runtime.note_primary_device_recovery(None);
             ui_runtime.mark_primary_needs_full_repaint();
         }
@@ -484,9 +484,10 @@ impl WebFrameDriver {
             // Read now: the page's screen may have changed while the device
             // was asked for.
             let display = super::host::display_color_of(window.as_ref());
-            let config = flui_engine::SlotConfig::new()
-                .color(surface_color, display)
-                .latency(frame_latency);
+            let config = flui_engine::executor::SlotConfig::new()
+                .with_surface_color(surface_color)
+                .with_display_color(display)
+                .with_frame_latency(frame_latency);
             let attached = host
                 .try_with(|host| {
                     host.attach_bootstrapped(
@@ -518,11 +519,8 @@ impl WebFrameDriver {
 }
 
 /// Log a GPU context build that failed and is retried at the next frame.
-fn log_failed_build(error: &flui_engine::EngineError) {
-    if matches!(
-        error,
-        flui_engine::EngineError::SurfaceTargetUnavailable { .. }
-    ) {
+fn log_failed_build(error: &flui_engine::Error) {
+    if matches!(error, flui_engine::Error::SurfaceTargetUnavailable { .. }) {
         // A backgrounded tab's canvas can report its target gone
         // transiently, so the log is a warning.
         tracing::warn!(%error, "GPU build failed — canvas unavailable; retried at the next frame");

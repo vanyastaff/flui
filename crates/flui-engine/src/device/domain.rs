@@ -171,6 +171,7 @@ impl Ledger {
         if frame.is_some() {
             state.frame_held = frame_next;
         }
+        drop(state);
         Ok(PreparedPermit {
             ledger: Arc::clone(self),
             cost,
@@ -200,6 +201,7 @@ impl Ledger {
             *count += 1;
             *live += 1;
         }
+        drop(state);
         Ok(SubmissionPermit(Arc::clone(self), frame))
     }
 
@@ -209,6 +211,7 @@ impl Ledger {
             .retirements
             .checked_add(1)
             .ok_or(DomainError::Overflow)?;
+        drop(state);
         Ok(RetirementPermit(Arc::clone(self)))
     }
 
@@ -238,6 +241,7 @@ impl Ledger {
             .ok_or(DomainError::Overflow)?;
         state.next_frame = id;
         state.frame = Some((id, 0, 0));
+        drop(state);
         Ok(FrameSubmissionScope {
             ledger: Arc::clone(self),
             id,
@@ -1055,7 +1059,7 @@ mod tests {
     #[cfg(all(feature = "testing", not(target_arch = "wasm32")))]
     fn real_gpu_completion_releases_charge() {
         let (device, queue) =
-            crate::test_support::test_device_and_queue("Prepared quota retirement");
+            crate::tests::support::test_device_and_queue("Prepared quota retirement");
         let cost = PreparedCost {
             gpu_bytes: 8,
             cpu_bytes: 0,

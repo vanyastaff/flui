@@ -2,7 +2,7 @@
 use std::sync::Arc;
 
 use crate::{
-    error::{EngineError, EngineResult, GeometryError},
+    error::{Error, GeometryError, Result},
     record::budget::RecordingBudget,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
     record::command_ir::RecordError,
@@ -38,12 +38,56 @@ struct ClipLink {
 
 #[derive(Debug)]
 struct ClipCharge {
-    budget: Arc<RecordingBudget>,
+    budget: Option<Arc<RecordingBudget>>,
     bytes: usize,
 }
+
+impl ClipCharge {
+    fn release_now(&mut self) {
+        if let Some(budget) = self.budget.take() {
+            budget.release(self.bytes, 1);
+        }
+    }
+}
+
 impl Drop for ClipCharge {
     fn drop(&mut self) {
-        self.budget.release(self.bytes, 1);
+        self.release_now();
+    }
+}
+
+const MAX_POOLED_CLIP_LINKS: usize = 256;
+
+/// Per-painter pool of single-owner `Arc<ClipLink>` allocations recycled via
+/// `Arc::get_mut` at frame end so steady-state clips allocate zero heap memory.
+#[derive(Debug, Default)]
+pub(crate) struct ClipLinkPool {
+    frame_links: Vec<Arc<ClipLink>>,
+    free_links: Vec<Arc<ClipLink>>,
+}
+
+impl ClipLinkPool {
+    /// Reclaims any frame-local `ClipLink`s whose `Arc` refcount returned to 1
+    /// after segment replay finished, walking children before parents.
+    pub(crate) fn recycle_frame(&mut self) {
+        while let Some(mut arc) = self.frame_links.pop() {
+            if let Some(link) = Arc::get_mut(&mut arc) {
+                link.parent = ClipChain::default();
+                link.shape = ValidatedClip::Rect(Rect::ZERO);
+                link.charge.release_now();
+                if self.free_links.len() < MAX_POOLED_CLIP_LINKS {
+                    self.free_links.push(arc);
+                }
+            }
+        }
+    }
+
+    /// Releases all pooled `ClipLink` allocations under critical memory pressure.
+    pub(crate) fn clear(&mut self) {
+        self.recycle_frame();
+        self.free_links.clear();
+        self.free_links.shrink_to_fit();
+        self.frame_links.shrink_to_fit();
     }
 }
 
@@ -65,12 +109,18 @@ impl std::hash::Hash for ClipChain {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct ClipTape {
     pub(crate) nodes: Vec<MaskNode>,
     pub(crate) edges: Vec<MaskEdge>,
+    events: Vec<PathEvent>,
 }
 
 impl ClipChain {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
     /// The chain's links by value, innermost first: what two chains built
     /// apart (two frames, two painters) compare by where identity cannot.
     #[cfg(test)]
@@ -137,7 +187,7 @@ impl ClipChain {
 
     /// Conservative root-space output bound; Difference never shrinks it.
     /// None is unbounded. A disjoint or singular intersection is empty.
-    pub(crate) fn root_bounds(&self) -> EngineResult<Option<Rect<f64>>> {
+    pub(crate) fn root_bounds(&self) -> Result<Option<Rect<f64>>> {
         let mut result: Option<Rect<f64>> = None;
         let mut cursor = self.0.as_deref();
         while let Some(link) = cursor {
@@ -182,6 +232,30 @@ impl ClipChain {
         hard: bool,
         budget: &Arc<RecordingBudget>,
     ) -> Result<Self, RecordError> {
+        self.append_inner(shape, affine, op, hard, budget, None)
+    }
+
+    pub(crate) fn append_pooled(
+        &self,
+        shape: ValidatedClip,
+        affine: ValidatedAffine,
+        op: ClipOp,
+        hard: bool,
+        budget: &Arc<RecordingBudget>,
+        pool: &mut ClipLinkPool,
+    ) -> Result<Self, RecordError> {
+        self.append_inner(shape, affine, op, hard, budget, Some(pool))
+    }
+
+    fn append_inner(
+        &self,
+        shape: ValidatedClip,
+        affine: ValidatedAffine,
+        op: ClipOp,
+        hard: bool,
+        budget: &Arc<RecordingBudget>,
+        pool: Option<&mut ClipLinkPool>,
+    ) -> Result<Self, RecordError> {
         if let Some(error) = budget.error() {
             return Err(error);
         }
@@ -217,36 +291,70 @@ impl ClipChain {
                 .error()
                 .expect("BUG: failed clip admission records its error"));
         }
-        Ok(Self(Some(Arc::new(ClipLink {
-            parent: self.clone(),
-            shape,
-            affine,
-            op,
-            hard,
-            depth,
-            charge: ClipCharge {
-                budget: Arc::clone(budget),
-                bytes,
-            },
-        }))))
+        let charge = ClipCharge {
+            budget: Some(Arc::clone(budget)),
+            bytes,
+        };
+        let arc = if let Some(pool) = pool {
+            let arc = if let Some(mut recycled) = pool.free_links.pop() {
+                let link = Arc::get_mut(&mut recycled)
+                    .expect("BUG: free_links only stores single-owner Arc<ClipLink>");
+                link.parent = self.clone();
+                link.shape = shape;
+                link.affine = affine;
+                link.op = op;
+                link.hard = hard;
+                link.depth = depth;
+                link.charge = charge;
+                recycled
+            } else {
+                Arc::new(ClipLink {
+                    parent: self.clone(),
+                    shape,
+                    affine,
+                    op,
+                    hard,
+                    depth,
+                    charge,
+                })
+            };
+            pool.frame_links.push(Arc::clone(&arc));
+            arc
+        } else {
+            Arc::new(ClipLink {
+                parent: self.clone(),
+                shape,
+                affine,
+                op,
+                hard,
+                depth,
+                charge,
+            })
+        };
+        Ok(Self(Some(arc)))
     }
 
-    /// Caller admits CPU peak before lowering and cumulative mask work before GPU allocation.
-    pub(crate) fn lower(&self) -> EngineResult<ClipTape> {
-        let mut nodes = Vec::new();
-        let mut edges = Vec::new();
-        nodes.try_reserve_exact(MAX_CLIP_DEPTH).map_err(|source| {
-            EngineError::PreparedResourceAllocation {
-                resource: "clip nodes",
-                source,
-            }
-        })?;
-        edges.try_reserve_exact(MAX_CLIP_EDGES).map_err(|source| {
-            EngineError::PreparedResourceAllocation {
-                resource: "clip edges",
-                source,
-            }
-        })?;
+    /// Lowers `self` into reusable `tape` buffers without allocating on warm frames.
+    pub(crate) fn lower_into(&self, tape: &mut ClipTape) -> Result<()> {
+        tape.nodes.clear();
+        tape.edges.clear();
+        tape.events.clear();
+        if tape.nodes.capacity() < MAX_CLIP_DEPTH {
+            tape.nodes
+                .try_reserve_exact(MAX_CLIP_DEPTH - tape.nodes.len())
+                .map_err(|source| Error::PreparedResourceAllocation {
+                    resource: "clip nodes",
+                    source,
+                })?;
+        }
+        if tape.edges.capacity() < MAX_CLIP_EDGES {
+            tape.edges
+                .try_reserve_exact(MAX_CLIP_EDGES - tape.edges.len())
+                .map_err(|source| Error::PreparedResourceAllocation {
+                    resource: "clip edges",
+                    source,
+                })?;
+        }
         let mut ordered = [None; MAX_CLIP_DEPTH];
         let mut cursor = self.0.as_deref();
         let mut count = 0;
@@ -308,17 +416,15 @@ impl ClipChain {
                     ValidatedClip::Path(path) => {
                         node.meta[0] = 3;
                         node.meta[3] = u32::from(matches!(path.fill_type(), PathFillType::EvenOdd));
-                        node.path_range[0] = edges.len() as u32;
-                        flatten_path(path, link.affine, &mut edges)?;
-                        node.path_range[1] = edges.len() as u32 - node.path_range[0];
+                        node.path_range[0] = tape.edges.len() as u32;
+                        flatten_path(path, link.affine, &mut tape.events, &mut tape.edges)?;
+                        node.path_range[1] = tape.edges.len() as u32 - node.path_range[0];
                     }
                 }
             }
-            // Singular intersection remains an empty rectangular node, so it
-            // cannot erase earlier clip history or open any subsequent draw.
-            nodes.push(node);
+            tape.nodes.push(node);
         }
-        Ok(ClipTape { nodes, edges })
+        Ok(())
     }
 }
 
@@ -374,17 +480,20 @@ fn point(p: Point<f64>) -> Result<lyon::math::Point, GeometryError> {
 fn flatten_path(
     path: &flui_painting::paint::Path,
     affine: ValidatedAffine,
+    events: &mut Vec<PathEvent>,
     edges: &mut Vec<MaskEdge>,
-) -> EngineResult<()> {
+) -> Result<()> {
     // Conversion emits at most Begin+End per command, then one final End.
     let capacity = path.commands().len() * 2 + 1;
-    let mut events = Vec::new();
-    events.try_reserve_exact(capacity).map_err(|source| {
-        EngineError::PreparedResourceAllocation {
-            resource: "clip path events",
-            source,
-        }
-    })?;
+    events.clear();
+    if events.capacity() < capacity {
+        events
+            .try_reserve_exact(capacity - events.len())
+            .map_err(|source| Error::PreparedResourceAllocation {
+                resource: "clip path events",
+                source,
+            })?;
+    }
     let mut contour = None;
     for command in path.commands() {
         match command {
@@ -467,7 +576,7 @@ fn flatten_path(
         }
         .into());
     }
-    for event in Flattened::new(tolerance, events.into_iter()) {
+    for event in Flattened::new(tolerance, events.iter().copied()) {
         let edge = match event {
             PathEvent::Line { from, to } => Some((from, to)),
             PathEvent::End { last, first, .. } if last != first => Some((last, first)),
@@ -475,7 +584,7 @@ fn flatten_path(
         };
         if let Some((from, to)) = edge {
             if edges.len() == MAX_CLIP_EDGES {
-                return Err(EngineError::PreparedResourceLimit {
+                return Err(Error::PreparedResourceLimit {
                     resource: "clip flattened edges",
                     requested: MAX_CLIP_EDGES + 1,
                     limit: MAX_CLIP_EDGES,

@@ -112,6 +112,8 @@ mod editable_text_handles;
 )]
 #[path = "editable_text_platform_selection.rs"]
 mod editable_text_platform_selection;
+#[path = "equal_views.rs"]
+mod equal_views;
 #[path = "first_click.rs"]
 mod first_click;
 #[path = "first_that_fits.rs"]
@@ -324,6 +326,8 @@ mod transitions;
 mod unchanged_child;
 #[path = "url_owner.rs"]
 mod url_owner;
+#[path = "varied_extent_list.rs"]
+mod varied_extent_list;
 #[path = "visibility.rs"]
 mod visibility;
 #[path = "widgets_app.rs"]

@@ -3,10 +3,9 @@
 
 use crate::{
     device::domain::PreparedCost,
-    error::{EngineError, EngineResult, GeometryError},
-    resources::GpuResources,
+    error::{Error, GeometryError, Result},
+    resources::{GpuResources, texture_pool::PooledTexture},
 };
-use wgpu::util::DeviceExt;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -340,9 +339,9 @@ pub(crate) fn uniform_interior(nodes: &[MaskNode], mapping: &MaskMapping) -> Opt
 }
 
 pub(crate) struct PreparedClipMask {
-    // Not pooled: encoded wgpu commands retain the immutable allocation.
-    _texture: wgpu::Texture,
-    pub(crate) view: wgpu::TextureView,
+    /// Held by `GpuReplay::frame_clip_masks` until `finish_external_frame`,
+    /// so encoded wgpu commands never alias a recycled mask within a frame.
+    pub(crate) texture: PooledTexture,
     pub(crate) origin: (i32, i32),
 }
 
@@ -360,13 +359,13 @@ pub(crate) struct ClipMaskPipeline {
     shader: wgpu::ShaderModule,
     // Rect-only, curves (with rectangles), general (including paths).
     // Bounded by geometry kind, never by tape contents or sample count.
-    pipelines: [Option<wgpu::RenderPipeline>; 3],
+    pipelines: [std::cell::OnceCell<wgpu::RenderPipeline>; 3],
     /// The driver's pipeline cache the three pipelines are created through.
     driver_cache: Option<wgpu::PipelineCache>,
 }
 
-fn limit(resource: &'static str, requested: usize, cap: usize) -> EngineError {
-    EngineError::PreparedResourceLimit {
+fn limit(resource: &'static str, requested: usize, cap: usize) -> Error {
+    Error::PreparedResourceLimit {
         resource,
         requested,
         limit: cap,
@@ -374,7 +373,7 @@ fn limit(resource: &'static str, requested: usize, cap: usize) -> EngineError {
 }
 
 /// Reject insufficient capabilities before creating the clip pipeline or buffers.
-pub(crate) fn validate_device_limits(device: &wgpu::Device) -> EngineResult<()> {
+pub(crate) fn validate_device_limits(device: &wgpu::Device) -> Result<()> {
     let limits = device.limits();
     if limits.max_uniform_buffers_per_shader_stage < 3 {
         return Err(limit(
@@ -411,7 +410,7 @@ pub(crate) fn work_units(
     nodes: usize,
     edges: usize,
     all_hard: bool,
-) -> EngineResult<usize> {
+) -> Result<usize> {
     (extent.0 as usize)
         .checked_mul(extent.1 as usize)
         .and_then(|area| area.checked_sub(interior))
@@ -432,7 +431,7 @@ pub(crate) fn work_units(
 pub(crate) fn membership_work(
     nodes: &[MaskNode],
     mapping: &MaskMapping,
-) -> EngineResult<(usize, Option<MaskInterior>)> {
+) -> Result<(usize, Option<MaskInterior>)> {
     // Ranges may share edges. Charge traversal, not just distinct storage.
     let edge_visits = nodes
         .iter()
@@ -454,7 +453,7 @@ pub(crate) fn membership_work(
 }
 
 impl ClipMaskPipeline {
-    pub(crate) fn new(gpu: crate::pipelines::device::PipelineDevice<'_>) -> Self {
+    pub(crate) fn new(gpu: crate::pipelines::PipelineDevice<'_>) -> Self {
         let device = gpu.device();
         let uniform_entry = |binding| wgpu::BindGroupLayoutEntry {
             binding,
@@ -496,7 +495,7 @@ impl ClipMaskPipeline {
             layout,
             pipeline_layout,
             shader,
-            pipelines: [None, None, None],
+            pipelines: std::array::from_fn(|_| std::cell::OnceCell::new()),
             driver_cache: gpu.owned_cache(),
         }
     }
@@ -554,7 +553,7 @@ impl ClipMaskPipeline {
         reason = "the device, resources and encoder are independent borrows of the frame's GPU state; the mask graph arrives as separate slices"
     )]
     pub(crate) fn prepare(
-        &mut self,
+        &self,
         device: &wgpu::Device,
         resources: &mut GpuResources,
         encoder: &mut crate::frame::encoder::FrameEncoder,
@@ -562,7 +561,7 @@ impl ClipMaskPipeline {
         edges: &[MaskEdge],
         mut mapping: MaskMapping,
         admitted_work: usize,
-    ) -> EngineResult<PreparedClipMask> {
+    ) -> Result<PreparedClipMask> {
         validate_device_limits(device)?;
         if nodes.len() > 64 {
             return Err(limit("clip mask nodes", nodes.len(), 64));
@@ -572,7 +571,7 @@ impl ClipMaskPipeline {
         }
         let extent = (mapping.extent_counts[0], mapping.extent_counts[1]);
         if extent.0 == 0 || extent.1 == 0 {
-            return Err(EngineError::InvalidTargetSize {
+            return Err(Error::InvalidTargetSize {
                 width: extent.0,
                 height: extent.1,
             });
@@ -727,81 +726,51 @@ impl ClipMaskPipeline {
         } else {
             MembershipKind::Rect
         };
-        if self.pipelines[kind as usize].is_none() {
+        if self.pipelines[kind as usize].get().is_none() {
             resources.reserve_prepared(PreparedCost {
                 gpu_bytes: 0,
                 cpu_bytes: 0,
                 objects: 1,
             })?;
-            self.pipelines[kind as usize] = Some(self.create_pipeline(device, kind));
+            let _ = self.pipelines[kind as usize].set(self.create_pipeline(device, kind));
         }
-        let mut padded_nodes = [0_u8; 7168];
-        let mut padded_edges = [0_u8; 8192];
         let node_bytes = bytemuck::cast_slice(nodes);
         let edge_bytes = bytemuck::cast_slice(edges);
-        padded_nodes[..node_bytes.len()].copy_from_slice(node_bytes);
-        padded_edges[..edge_bytes.len()].copy_from_slice(edge_bytes);
-        // Every allocation below follows admission; no pooled mask can be overwritten.
-        let buffer = |label, contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some(label),
-                contents,
-                usage,
-            })
-        };
-        let nodes_buffer = buffer(
-            "Immutable Clip Nodes",
-            &padded_nodes,
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let edges_buffer = buffer(
-            "Immutable Clip Edges",
-            &padded_edges,
-            wgpu::BufferUsages::UNIFORM,
-        );
-        let uniform = buffer(
-            "Clip Mask Mapping",
-            bytemuck::bytes_of(&mapping),
-            wgpu::BufferUsages::UNIFORM,
-        );
+        // Every allocation below follows admission; pooled uniform buffers are
+        // never recycled until `UniformPool::reset_frame` after submit.
+        let nodes_slice = resources.uniform_pool_mut().alloc_padded(node_bytes, 7168);
+        let edges_slice = resources.uniform_pool_mut().alloc_padded(edge_bytes, 8192);
+        let uniform_slice = resources
+            .uniform_pool_mut()
+            .alloc(bytemuck::bytes_of(&mapping));
         let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Clip Mask Tape"),
             layout: &self.layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: nodes_buffer.as_entire_binding(),
+                    resource: nodes_slice.as_binding_resource(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: edges_buffer.as_entire_binding(),
+                    resource: edges_slice.as_binding_resource(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: uniform.as_entire_binding(),
+                    resource: uniform_slice.as_binding_resource(),
                 },
             ],
         });
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Immutable Clip Coverage"),
-            size: wgpu::Extent3d {
-                width: extent.0,
-                height: extent.1,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let texture = resources.layer_texture_pool_mut().acquire(
+            extent.0,
+            extent.1,
+            wgpu::TextureFormat::R8Unorm,
+        );
         {
             let mut pass = encoder.begin_clip_mask_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Clip Boolean Membership Resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
+                    view: texture.view(),
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -816,16 +785,15 @@ impl ClipMaskPipeline {
             });
             pass.set_pipeline(
                 self.pipelines[kind as usize]
-                    .as_ref()
+                    .get()
                     .expect("BUG: clip pipeline admitted"),
             );
             pass.set_bind_group(0, &binding, &[]);
             pass.draw(0..3, 0..1);
         }
         Ok(PreparedClipMask {
-            _texture: texture,
-            view,
-            origin: (origin[0], origin[1]),
+            texture,
+            origin: origin.into(),
         })
     }
 }

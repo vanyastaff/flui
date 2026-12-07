@@ -136,14 +136,11 @@ impl Chunk {
             },
         };
         self.textures.clear();
+        let mut visited_lists = rustc_hash::FxHashSet::default();
         let mut destination = false;
-        for command in commands {
-            if let DrawOp::Texture { texture_id, .. } = command.op
-                && !self.textures.contains(texture_id)
-            {
-                self.textures.push(*texture_id);
-            }
-            destination |= reads_destination(command.op);
+        for command in &self.commands {
+            collect_command_textures(&command, &mut self.textures, &mut visited_lists);
+            destination |= reads_destination(command);
         }
         self.reads_destination = destination;
     }
@@ -189,6 +186,47 @@ impl Chunk {
     #[must_use]
     pub fn textures(&self) -> &[TextureId] {
         &self.textures
+    }
+}
+
+fn collect_command_textures(
+    command: &flui_painting::DrawCommand<'_>,
+    textures: &mut SmallVec<[TextureId; 1]>,
+    visited_lists: &mut rustc_hash::FxHashSet<usize>,
+) {
+    match command.op {
+        DrawOp::Texture { texture_id, .. } => {
+            if !textures.contains(texture_id) {
+                textures.push(*texture_id);
+            }
+        }
+        DrawOp::Spatial { spatial, .. } => match command.payload(*spatial) {
+            flui_painting::SpatialPlacement::Scene3d(scene) => {
+                for inst in scene.instances() {
+                    if let Some(flui_painting::scene3d::SurfaceContent::Picture { list, .. }) =
+                        &inst.material.base_color_texture
+                        && visited_lists.insert(Arc::as_ptr(list.as_arc()) as usize)
+                    {
+                        for sub_cmd in &**list {
+                            collect_command_textures(&sub_cmd, textures, visited_lists);
+                        }
+                    }
+                }
+            }
+            flui_painting::SpatialPlacement::CardScene3d(group) => {
+                for card in group.cards() {
+                    if let flui_painting::scene3d::SurfaceContent::Picture { list, .. } =
+                        &card.content
+                        && visited_lists.insert(Arc::as_ptr(list.as_arc()) as usize)
+                    {
+                        for sub_cmd in &**list {
+                            collect_command_textures(&sub_cmd, textures, visited_lists);
+                        }
+                    }
+                }
+            }
+        },
+        _ => {}
     }
 }
 
@@ -1012,6 +1050,16 @@ impl Default for BoundaryContent {
     }
 }
 
+/// A place in a content being built, taken by [`ContentBuilder::mark`] and spent by
+/// [`ContentBuilder::truncate`]: it is not `Copy`, so a content is not returned twice to one
+/// place.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ContentMark {
+    entries: usize,
+    layers: usize,
+    open: usize,
+}
+
 /// Builds a [`BoundaryContent`] in paint order: an effect opens a scope the
 /// entries after it sit in until it is closed.
 #[derive(Debug, Default)]
@@ -1074,6 +1122,50 @@ impl ContentBuilder {
         self.push(|parent| Entry::Slot { node, parent })
     }
 
+    /// Where the content stands, for [`Self::truncate`] to return to.
+    #[must_use]
+    pub fn mark(&self) -> ContentMark {
+        ContentMark {
+            entries: self.entries.len(),
+            layers: self.layers.len(),
+            open: self.open.len(),
+        }
+    }
+
+    /// Drops every entry added since `mark` was taken, which leaves the content as it stood
+    /// there: what a paint added before it learned that a clip hides all of it (ADR-0411).
+    ///
+    /// # Panics
+    ///
+    /// When the effects open differ from those open at the mark: the entries after it would
+    /// name a parent that is no longer theirs. And when the mark is not a place of this
+    /// content, as one taken from another builder is not: every effect kept holds its layer,
+    /// so a mark whose layers are not those of the entries before it is refused.
+    pub fn truncate(&mut self, mark: ContentMark) {
+        assert!(
+            self.open.len() == mark.open
+                && self
+                    .open
+                    .last()
+                    .is_none_or(|open| open.get() < mark.entries),
+            "BUG: a content is truncated to a mark with an effect opened after it still open"
+        );
+        // Counted over the entries that go, so the check costs what dropping them does.
+        let dropped_effects = self.entries.get(mark.entries..).map(|dropped| {
+            dropped
+                .iter()
+                .filter(|entry| matches!(entry, Entry::Effect { .. }))
+                .count()
+        });
+        assert!(
+            dropped_effects.and_then(|dropped| self.layers.len().checked_sub(dropped))
+                == Some(mark.layers),
+            "BUG: a content is truncated to a mark that is not a place of it"
+        );
+        self.entries.truncate(mark.entries);
+        self.layers.truncate(mark.layers);
+    }
+
     /// The content, with every open effect closed.
     #[must_use]
     pub fn finish(self) -> BoundaryContent {
@@ -1121,12 +1213,13 @@ impl ContentBuilder {
 
 /// Whether `op` blends with what is under it by a mode that reads the
 /// destination beyond the source's own coverage (ADR-0304 §6).
-fn reads_destination(op: &DrawOp) -> bool {
+fn reads_destination(command: flui_painting::DrawCommand<'_>) -> bool {
     let paint = |paint: &Paint| paint.blend_mode.is_advanced();
-    match op {
+    match command.op {
         DrawOp::Line { paint: p, .. }
         | DrawOp::Rect { paint: p, .. }
         | DrawOp::RRect { paint: p, .. }
+        | DrawOp::RSuperellipse { paint: p, .. }
         | DrawOp::Circle { paint: p, .. }
         | DrawOp::Oval { paint: p, .. }
         | DrawOp::Path { paint: p, .. }
@@ -1143,10 +1236,8 @@ fn reads_destination(op: &DrawOp) -> bool {
         | DrawOp::ImageFiltered { paint: p, .. } => p.as_deref().is_some_and(paint),
         DrawOp::Color { blend_mode, .. } => blend_mode.is_advanced(),
         DrawOp::Atlas {
-            blend_mode,
-            paint: p,
-            ..
-        } => blend_mode.is_advanced() || p.as_deref().is_some_and(paint),
+            atlas, paint: p, ..
+        } => command.payload(*atlas).blend_mode.is_advanced() || p.as_deref().is_some_and(paint),
         DrawOp::ClipRect { .. }
         | DrawOp::ClipRRect { .. }
         | DrawOp::ClipRSuperellipse { .. }
@@ -1154,7 +1245,9 @@ fn reads_destination(op: &DrawOp) -> bool {
         | DrawOp::Paragraph { .. }
         | DrawOp::ParagraphShadow { .. }
         | DrawOp::Texture { .. }
+        | DrawOp::Spatial { .. }
         | DrawOp::Shadow { .. }
+        | DrawOp::InsetShadow { .. }
         | DrawOp::RestoreLayer
         | DrawOp::Save
         | DrawOp::Restore => false,

@@ -7,14 +7,28 @@ use flui_widgets::ScrollView;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use crate::common::{lay_out, tight};
+use flui_foundation::geometry::Size;
 use flui_interaction::pointer::PointerDispatch;
+use flui_protocol::geometry::LogicalPoint;
+use flui_testing::fixture::Constrain;
+use flui_testing::scenario::{HeldPointer, Tester};
 use flui_view::EventContext;
+use flui_view::IntoView;
 use flui_widgets::prelude::HitTestBehavior;
 use flui_widgets::{Listener, SizedBox};
 
 /// The hosted frame's manual time, not wall time, selects the measured
 /// intermediate point; the default policy retains its immediate harness path.
+/// `view` in a window of exactly `size`.
+fn mount(view: impl IntoView, size: Size) -> Tester {
+    Tester::mount(Constrain::tight(size).child(view))
+}
+
+/// The one touch contact a test of this file holds between its steps.
+fn finger() -> HeldPointer {
+    HeldPointer::touch()
+}
+
 pub(crate) fn presentation_resampling_uses_the_owner_frame_clock() {
     use flui_platform::input::pointer::{
         PointerButton, PointerButtons, PointerEvent, PointerId, PointerKind, PointerMove,
@@ -165,20 +179,20 @@ pub(crate) fn a_press_on_a_list_row_reaches_the_listeners_above_the_list() {
             })
         };
         let (outer, on_outer) = counter();
-        let laid = lay_out(
+        let mut t = mount(
             Listener::new()
                 .on_pointer_down(on_outer)
                 .child(list.controller(
                     flui_widgets::ScrollController::with_initial_scroll_offset(60.0),
                 )),
-            tight(200.0, 200.0),
+            Size::new(200.0, 200.0),
         );
         // 125 below the top of a list scrolled by 60 is 185 into the
         // content: the fourth row.
-        laid.dispatch_pointer_down(40.0, 125.0);
+        finger().press(&mut t, LogicalPoint::new(40.0, 125.0));
         assert_eq!(*pressed.borrow(), [3], "{name}: the row under the press");
         assert_eq!(outer.get(), 1, "{name}: the listener above the list");
-        laid.dispatch_pointer_up(40.0, 125.0);
+        finger().release(&mut t);
     }
 }
 
@@ -201,20 +215,20 @@ pub(crate) fn listener_routes_down_and_up_to_their_own_callbacks() {
     let (downs, on_down) = counter();
     let (ups, on_up) = counter();
 
-    let laid = lay_out(
+    let mut t = mount(
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_down(on_down)
             .on_pointer_up(on_up)
             .child(SizedBox::new(80.0, 80.0)),
-        tight(80.0, 80.0),
+        Size::new(80.0, 80.0),
     );
 
-    laid.dispatch_pointer_down(40.0, 40.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
     assert_eq!(downs.get(), 1, "down routes to on_pointer_down");
     assert_eq!(ups.get(), 0, "down does not invoke on_pointer_up");
 
-    laid.dispatch_pointer_up(40.0, 40.0);
+    finger().release(&mut t);
     assert_eq!(ups.get(), 1, "up routes to on_pointer_up");
     assert_eq!(downs.get(), 1, "up does not re-invoke on_pointer_down");
 }
@@ -233,7 +247,7 @@ pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
     let parent_down = log.clone();
     let parent_move = log.clone();
     let parent_cancel = log.clone();
-    let laid = lay_out(
+    let mut t = mount(
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_down(move |_, dispatch| {
@@ -260,10 +274,10 @@ pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
                     })
                     .child(SizedBox::new(80.0, 80.0)),
             ),
-        tight(80.0, 80.0),
+        Size::new(80.0, 80.0),
     );
-    laid.dispatch_pointer_down(40.0, 40.0);
-    laid.dispatch_pointer_move(200.0, 200.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+    finger().move_to(&mut t, LogicalPoint::new(200.0, 200.0));
     assert_eq!(&*log.borrow(), &["child down", "parent down", "child move"]);
     let released = token.borrow_mut().take().expect("retained token");
     drop(released);
@@ -272,13 +286,13 @@ pub(crate) fn listener_capture_retains_one_target_and_drop_delivers_loss() {
         Some(&"child move"),
         "Drop invokes no event callback"
     );
-    laid.dispatch_pointer_up(200.0, 200.0);
+    finger().release(&mut t);
     assert_eq!(
         &*log.borrow(),
         &["child down", "parent down", "child move", "child cancel"]
     );
-    laid.dispatch_pointer_down(40.0, 40.0);
-    laid.dispatch_pointer_up(40.0, 40.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+    finger().release(&mut t);
     let terminal_token = token.borrow_mut().take().expect("next contact token");
     drop(terminal_token);
     assert_eq!(
@@ -306,7 +320,7 @@ pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
     let cancel_stage = stage.clone();
     let down_time = Rc::new(Cell::new(None));
     let captured_time = down_time.clone();
-    let mut laid = lay_out(
+    let mut t = mount(
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_down(move |_, dispatch| {
@@ -327,11 +341,11 @@ pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
                     .push((cancel_stage.get(), dispatch.global.clone()));
             })
             .child(SizedBox::new(80.0, 80.0)),
-        tight(80.0, 80.0),
+        Size::new(80.0, 80.0),
     );
-    laid.dispatch_pointer_down(40.0, 40.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
     stage.set("unmount");
-    laid.pump_widget(SizedBox::new(80.0, 80.0));
+    t.replace_root(Constrain::tight(Size::new(80.0, 80.0)).child(SizedBox::new(80.0, 80.0)));
     assert!(
         callbacks.borrow().is_empty(),
         "unmount withdraws future admission; observed {:?}",
@@ -349,9 +363,9 @@ pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
         callbacks.borrow()
     );
     stage.set("next motion");
-    laid.dispatch_pointer_move(200.0, 200.0);
+    finger().move_to(&mut t, LogicalPoint::new(200.0, 200.0));
     stage.set("native terminal");
-    laid.dispatch_pointer_up(200.0, 200.0);
+    finger().release(&mut t);
     {
         let observed = callbacks.borrow();
         assert_eq!(
@@ -373,20 +387,22 @@ pub(crate) fn listener_unmount_preserves_one_captured_contact_terminal() {
 
     let new_contacts = Rc::new(Cell::new(0));
     let new_down = new_contacts.clone();
-    laid.pump_widget(
-        Listener::new()
-            .behavior(HitTestBehavior::Opaque)
-            .on_pointer_down(move |_, dispatch| {
-                let capture = dispatch
-                    .capture()
-                    .expect("replacement Listener captures fresh contact");
-                new_down.set(new_down.get() + 1);
-                drop(capture);
-            })
-            .child(SizedBox::new(80.0, 80.0)),
+    t.replace_root(
+        Constrain::tight(Size::new(80.0, 80.0)).child(
+            Listener::new()
+                .behavior(HitTestBehavior::Opaque)
+                .on_pointer_down(move |_, dispatch| {
+                    let capture = dispatch
+                        .capture()
+                        .expect("replacement Listener captures fresh contact");
+                    new_down.set(new_down.get() + 1);
+                    drop(capture);
+                })
+                .child(SizedBox::new(80.0, 80.0)),
+        ),
     );
-    laid.dispatch_pointer_down(40.0, 40.0);
-    laid.dispatch_pointer_up(40.0, 40.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+    finger().release(&mut t);
     assert_eq!(
         new_contacts.get(),
         1,
@@ -438,23 +454,23 @@ pub(crate) fn listener_admission_keeps_terminal_delivery_and_weak_ownership() {
     let admitted = Rc::new(Cell::new(true));
     let predicate = Rc::clone(&admitted);
     let raw = Rc::clone(&events);
-    let laid = lay_out(
+    let mut t = mount(
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_down(move |_, _| raw.borrow_mut().push("raw"))
             .recognizer_when(&recognizer, move |_| predicate.get())
             .child(SizedBox::new(80.0, 80.0)),
-        tight(80.0, 80.0),
+        Size::new(80.0, 80.0),
     );
-    laid.dispatch_pointer_down(40.0, 40.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
     admitted.set(false);
-    laid.dispatch_pointer_move(41.0, 40.0);
-    laid.dispatch_pointer_up(41.0, 40.0);
+    finger().move_to(&mut t, LogicalPoint::new(41.0, 40.0));
+    finger().release(&mut t);
     assert_eq!(&*events.borrow(), &["raw", "down", "move", "up"]);
     events.borrow_mut().clear();
     drop(recognizer);
-    laid.dispatch_pointer_down(40.0, 40.0);
-    laid.dispatch_pointer_up(40.0, 40.0);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+    finger().release(&mut t);
     assert_eq!(
         &*events.borrow(),
         &["raw"],
@@ -490,7 +506,7 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
     let recognizer = Rc::new(Observer(Rc::clone(&delivered)));
     let first = Rc::new(Cell::new(true));
     let raw = Rc::clone(&first);
-    let laid = lay_out(
+    let mut t = mount(
         Listener::new()
             .behavior(HitTestBehavior::Opaque)
             .on_pointer_down(move |_, _| {
@@ -498,10 +514,10 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
             })
             .recognizer(&recognizer)
             .child(SizedBox::new(80.0, 80.0)),
-        tight(80.0, 80.0),
+        Size::new(80.0, 80.0),
     );
     let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        laid.dispatch_pointer_down(40.0, 40.0);
+        finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
     }))
     .expect_err("the raw callback's first panic leaves dispatch");
     assert_eq!(
@@ -513,9 +529,9 @@ pub(crate) fn listener_raw_observer_panic_still_delivers_the_recognizer_event() 
         1,
         "accepted dispatch reaches attachments despite the observer failure"
     );
-    laid.dispatch_pointer_up(40.0, 40.0);
-    laid.dispatch_pointer_down(40.0, 40.0);
-    laid.dispatch_pointer_up(40.0, 40.0);
+    finger().release(&mut t);
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+    finger().release(&mut t);
     assert_eq!(delivered.get(), 2, "the next contact remains deliverable");
 }
 
@@ -618,10 +634,10 @@ pub(crate) fn custom_recognizer_competes_through_a_listener() {
         }
     }
     let events = Rc::new(RefCell::new(Vec::new()));
-    let laid = lay_out(Attached(Rc::clone(&events)), tight(80.0, 80.0));
-    laid.dispatch_pointer_down(40.0, 40.0);
-    laid.dispatch_pointer_move(45.0, 40.0);
-    laid.dispatch_pointer_up(45.0, 40.0);
+    let mut t = mount(Attached(Rc::clone(&events)), Size::new(80.0, 80.0));
+    finger().press(&mut t, LogicalPoint::new(40.0, 40.0));
+    finger().move_to(&mut t, LogicalPoint::new(45.0, 40.0));
+    finger().release(&mut t);
     assert_eq!(
         &*events.borrow(),
         &["custom won"],

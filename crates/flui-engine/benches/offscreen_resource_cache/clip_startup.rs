@@ -1,7 +1,10 @@
 //! First-use clip preparation plus submission completion, including deferred driver work.
 //! Set FLUI_BENCH_FALLBACK=1 to require a software adapter; prints the actual adapter.
 use criterion::{BatchSize, Criterion};
-use flui_engine::{WgpuPainter, wgpu};
+use flui_engine::{
+    testing::{FrameEncoder, FramePainter},
+    wgpu,
+};
 use flui_foundation::geometry::{RRect, Rect};
 use flui_painting::{
     paint::Paint,
@@ -52,7 +55,7 @@ pub(super) fn bench(c: &mut Criterion) {
         group.bench_function(kind, |b| {
             b.iter_batched(
                 || {
-                    let mut painter = WgpuPainter::with_shared_device(
+                    let mut painter = FramePainter::with_shared_device(
                         Arc::clone(&device),
                         Arc::clone(&queue),
                         format,
@@ -84,7 +87,7 @@ pub(super) fn bench(c: &mut Criterion) {
                     painter
                 },
                 |mut painter| {
-                    let mut encoder = flui_engine::FrameEncoder::new(&device, None);
+                    let mut encoder = FrameEncoder::new(&device, None);
                     painter
                         .render_to_texture(&texture, &mut encoder)
                         .expect("clip frame");

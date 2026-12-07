@@ -112,7 +112,16 @@ where
     // borrow before the element takes anything, so a skip costs no clone.
     if new_ref.should_skip_rebuild(core.view()) {
         trace_skipped(TypeId::of::<V>());
-        return ViewUpdate::Equal;
+        // An equal view offered in a shared allocation is taken in place of
+        // the one held: the same value offered again is then answered by
+        // identity, and what its comparison does not see (a callback, a
+        // field a hand-written `PartialEq` leaves out) is the latest one
+        // when the element next builds for a reason of its own (ADR-0412
+        // §2). One of the two views is dropped either way.
+        let previous = shared
+            .and_then(|shared| (Rc::clone(shared) as Rc<dyn Any>).downcast::<V>().ok())
+            .map(|next| core.replace_view_for_dispatch(next));
+        return ViewUpdate::Equal { previous };
     }
 
     // The element takes the offered view's shared allocation when it came in
@@ -170,10 +179,14 @@ pub(crate) enum ViewUpdate<V> {
     /// The element already holds this very view: nothing was touched.
     Unchanged,
     /// The view compares equal to the one held, under
-    /// [`View::should_skip_rebuild`]: the element keeps the view it has and is
-    /// not marked dirty, and its behavior still hears of the update, with the
-    /// held view as the previous one.
-    Equal,
+    /// [`View::should_skip_rebuild`]: the element is not marked dirty, and its
+    /// behavior still hears of the update.
+    Equal {
+        /// The view the element held before it took the equal one, when that
+        /// came in a shared allocation; `None` when it was offered by
+        /// reference and the element keeps the view it has.
+        previous: Option<Rc<V>>,
+    },
     /// The element took the view and its behavior reacts to the update, given
     /// the view it held before.
     Replaced {

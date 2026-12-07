@@ -35,6 +35,8 @@ mod dense_reconcile_containment;
 mod dense_update_containment;
 #[path = "derive_hygiene.rs"]
 mod derive_hygiene;
+#[path = "derived_equality.rs"]
+mod derived_equality;
 #[path = "derived_key.rs"]
 mod derived_key;
 #[path = "flush_registry.rs"]

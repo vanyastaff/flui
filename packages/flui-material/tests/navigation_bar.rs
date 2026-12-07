@@ -168,6 +168,7 @@ fn painted_indicators(t: &mut Tester) -> Vec<(f64, f64)> {
         .iter()
         .filter_map(|command| match &command.op {
             DrawOp::RRect { rrect, paint } if paint.color == indicator => {
+                let rrect = command.payload(*rrect);
                 let centre = rrect.center();
                 Some((
                     command.transform.transform_point(centre.x, centre.y).0,

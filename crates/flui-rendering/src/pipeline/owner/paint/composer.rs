@@ -6,8 +6,8 @@ use std::sync::Arc;
 use flui_foundation::RenderId;
 use flui_foundation::geometry::Offset;
 use flui_layer::{
-    BoundaryContent, ContentBuilder, Effect, EntryIndex, Lineage, Placement, SceneNodeId, SceneOp,
-    SceneWriter,
+    BoundaryContent, ContentBuilder, ContentMark, Effect, EntryIndex, Lineage, Placement,
+    SceneNodeId, SceneOp, SceneWriter,
 };
 use flui_painting::DisplayList;
 use smallvec::SmallVec;
@@ -86,6 +86,17 @@ pub(super) struct PaintVisit {
     /// render object owes no paint work, is painted where it was, and read
     /// no paint anchor.
     clean: bool,
+}
+
+/// Where the innermost content stood before a subtree was replayed into it, spent by
+/// `Composer::leave_out`.
+#[derive(Debug)]
+pub(super) struct ComposerMark {
+    content: ContentMark,
+    effect_slots: usize,
+    regrown: usize,
+    followers: usize,
+    children: usize,
 }
 
 /// What a paint pass leaves for `run_paint` to commit.
@@ -277,6 +288,52 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
         self.work.slotted.insert(node);
     }
 
+    /// Seals the open run and answers where the innermost content stands, for
+    /// [`Self::leave_out`] to return to.
+    pub(super) fn mark(&mut self) -> ComposerMark {
+        self.seal_picture();
+        let regrown = self.work.regrown.len();
+        let build = self.build();
+        ComposerMark {
+            content: build.builder.mark(),
+            effect_slots: build.effect_slots.len(),
+            regrown,
+            followers: build.followers.len(),
+            children: build.children.len(),
+        }
+    }
+
+    /// Drops what was replayed into the innermost content since `mark`: the
+    /// paint of a subtree that a clip hides all of (ADR-0411). The subtree
+    /// slotted no boundary and pushed no follower, which pin it in the
+    /// content.
+    pub(super) fn leave_out(&mut self, mark: ComposerMark) {
+        let build = self
+            .work
+            .builds
+            .last_mut()
+            .expect("BUG: paint replays only inside a boundary's content");
+        debug_assert!(
+            build.followers.len() == mark.followers && build.children.len() == mark.children,
+            "BUG: a subtree left out pinned nothing in its content"
+        );
+        // Its open run draws nothing that stays: the run is emptied unsealed
+        // and its buffer serves the next one.
+        build.open_run = None;
+        build.open.clear();
+        build.builder.truncate(mark.content);
+        // An index a record made before the mark took since names an entry
+        // the truncation dropped; a record made since goes whole below.
+        for at in self.work.regrown.drain(mark.regrown..) {
+            if at < mark.effect_slots {
+                build.effect_slots[at].1.indices.pop();
+            }
+        }
+        for (owner, _) in build.effect_slots.drain(mark.effect_slots..) {
+            self.work.effect_owner.remove(&(build.serial, owner));
+        }
+    }
+
     /// Merges a sealed run of `visit`'s paint while keeping its canvas clips
     /// local to that run; a run of another paint seals the open chunk first,
     /// so a chunk's ordinal names its place in one paint of its owner.
@@ -392,6 +449,7 @@ impl<'w, 'o, 's> FragmentComposer<'w, 'o, 's> {
             .expect("BUG: paint replays only inside a boundary's content");
         if let Some(&at) = self.work.effect_owner.get(&(build.serial, render_id)) {
             build.effect_slots[at].1.indices.push(index);
+            self.work.regrown.push(at);
         } else {
             self.work
                 .effect_owner

@@ -18,10 +18,13 @@ use super::generated::resample;
 /// The generated `ResampleUniforms` is the 64 bytes `resample.wgsl` declares.
 const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
     assert!(std::mem::size_of::<resample::ResampleUniforms>() == 64);
-    assert!(std::mem::offset_of!(resample::ResampleUniforms, map_x) == 0);
-    assert!(std::mem::offset_of!(resample::ResampleUniforms, map_y) == 16);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, linear) == 0);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, translate) == 16);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 24);
     assert!(std::mem::offset_of!(resample::ResampleUniforms, decal) == 32);
-    assert!(std::mem::offset_of!(resample::ResampleUniforms, source_size) == 48);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, cubic_bc) == 48);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, mode) == 56);
+    assert!(std::mem::offset_of!(resample::ResampleUniforms, pad) == 60);
 };
 
 /// Render pipeline for the resample pass.
@@ -30,12 +33,15 @@ const _RESAMPLE_UNIFORMS_LAYOUT_CHECK: () = {
 /// state is `REPLACE`.
 pub(crate) struct ResamplePipeline {
     pub(crate) pipeline: wgpu::RenderPipeline,
+    pub(crate) bind_group_layout: wgpu::BindGroupLayout,
+    pub(crate) nearest_sampler: wgpu::Sampler,
+    pub(crate) linear_sampler: wgpu::Sampler,
 }
 
 impl ResamplePipeline {
     /// Build the pipeline for `surface_format`.
     pub(crate) fn new(
-        gpu: crate::pipelines::device::PipelineDevice<'_>,
+        gpu: crate::pipelines::PipelineDevice<'_>,
         surface_format: wgpu::TextureFormat,
     ) -> Self {
         let device = gpu.device();
@@ -87,6 +93,31 @@ impl ResamplePipeline {
             multiview_mask: None,
             cache: gpu.cache(),
         });
-        Self { pipeline }
+        let nearest_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Resample Nearest Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Nearest,
+            min_filter: wgpu::FilterMode::Nearest,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        let linear_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("Resample Linear Sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+        Self {
+            pipeline,
+            bind_group_layout,
+            nearest_sampler,
+            linear_sampler,
+        }
     }
 }

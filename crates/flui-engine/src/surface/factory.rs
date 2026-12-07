@@ -19,7 +19,7 @@ use flui_platform::{DisplayConnection, SurfaceTarget};
 use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle};
 
 use crate::{
-    error::{EngineError, EngineResult},
+    error::{Error, Result},
     surface::lease::{SurfaceLease, probe_target},
     surface::target::WindowTarget,
 };
@@ -67,24 +67,24 @@ pub(crate) fn instance_descriptor(
 /// display is `display`.
 ///
 /// # Errors
-/// [`EngineError::SurfaceTargetUnavailable`] for a target whose handles do
-/// not answer; [`EngineError::SurfaceOnForeignDisplay`] for one on another
+/// [`Error::SurfaceTargetUnavailable`] for a target whose handles do
+/// not answer; [`Error::SurfaceOnForeignDisplay`] for one on another
 /// display, or any target when `display` answers none.
 pub(crate) fn checked_target(
     display: &dyn DisplayConnection,
     target: &Arc<dyn SurfaceTarget>,
-) -> EngineResult<Arc<dyn WindowTarget>> {
+) -> Result<Arc<dyn WindowTarget>> {
     // `Arc<dyn SurfaceTarget>` cannot upcast to `Arc<dyn WindowTarget>`: the
     // platform's trait cannot name this crate's as a supertrait.
     let leased: Arc<dyn WindowTarget> = Arc::new(Arc::clone(target));
     probe_target(&leased)?;
     let theirs = target
         .display_handle()
-        .map_err(EngineError::surface_target_unavailable)?
+        .map_err(Error::surface_target_unavailable)?
         .as_raw();
     match display.display_handle() {
         Ok(ours) if ours.as_raw() == theirs => Ok(leased),
-        Ok(_) | Err(_) => Err(EngineError::SurfaceOnForeignDisplay),
+        Ok(_) | Err(_) => Err(Error::SurfaceOnForeignDisplay),
     }
 }
 
@@ -134,44 +134,44 @@ impl SurfaceFactory {
     /// slot it is attached to.
     ///
     /// # Errors
-    /// - [`EngineError::SurfaceTargetUnavailable`]: the target's handles do
+    /// - [`Error::SurfaceTargetUnavailable`]: the target's handles do
     ///   not answer (a closed window, a suspended Android surface).
-    /// - [`EngineError::SurfaceOnForeignDisplay`]: the target is on another
+    /// - [`Error::SurfaceOnForeignDisplay`]: the target is on another
     ///   display than the context's, or the context has no display.
-    /// - [`EngineError::SurfaceCreation`]: wgpu refused the surface.
-    pub fn create(&self, target: Arc<dyn SurfaceTarget>) -> EngineResult<UnconfiguredSurface> {
+    /// - [`Error::SurfaceCreation`]: wgpu refused the surface.
+    pub fn create(&self, target: Arc<dyn SurfaceTarget>) -> Result<PendingSurface> {
         let leased = checked_target(&*self.parts.display, &target)?;
         let surface = self
             .parts
             .instance
             .create_surface(Arc::clone(&leased))
-            .map_err(EngineError::surface_creation)?;
-        Ok(UnconfiguredSurface::new(leased, target, surface))
+            .map_err(Error::surface_creation)?;
+        Ok(PendingSurface::new(leased, target, surface))
     }
 }
 
 /// A window's surface, made by the [`SurfaceFactory`] and not configured yet:
 /// it travels to the raster executor in a slot's
-/// [`RasterCommand::Attach`](crate::RasterCommand::Attach) or
-/// [`RasterCommand::Restore`](crate::RasterCommand::Restore).
-pub struct UnconfiguredSurface {
+/// [`RasterCommand::Attach`](crate::executor::RasterCommand::Attach) or
+/// [`RasterCommand::Restore`](crate::executor::RasterCommand::Restore).
+pub struct PendingSurface {
     /// The surface and the target it needs (ADR-0063): the surface drops first.
     pub(crate) lease: SurfaceLease<wgpu::Surface<'static>>,
     /// The same target, which the slot tells before each present.
     pub(crate) target: Arc<dyn SurfaceTarget>,
 }
 
-static_assertions::assert_impl_all!(UnconfiguredSurface: Send);
+static_assertions::assert_impl_all!(PendingSurface: Send);
 
-impl fmt::Debug for UnconfiguredSurface {
+impl fmt::Debug for PendingSurface {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("UnconfiguredSurface")
+            .debug_struct("PendingSurface")
             .finish_non_exhaustive()
     }
 }
 
-impl UnconfiguredSurface {
+impl PendingSurface {
     pub(crate) fn new(
         leased: Arc<dyn WindowTarget>,
         target: Arc<dyn SurfaceTarget>,
@@ -195,7 +195,7 @@ mod tests {
     };
 
     use super::{SurfaceFactory, checked_target};
-    use crate::error::EngineError;
+    use crate::error::Error;
 
     /// A display handle without a connection pointer, told apart by kind and
     /// screen, so no handle here has a pointee whose validity matters (and
@@ -314,8 +314,8 @@ mod tests {
                 display,
             );
             let found = match factory.create(target) {
-                Err(EngineError::SurfaceOnForeignDisplay) => "foreign",
-                Err(EngineError::SurfaceTargetUnavailable {
+                Err(Error::SurfaceOnForeignDisplay) => "foreign",
+                Err(Error::SurfaceTargetUnavailable {
                     source: HandleError::Unavailable,
                 }) => "unavailable",
                 other => panic!("{name}: answered {other:?}"),

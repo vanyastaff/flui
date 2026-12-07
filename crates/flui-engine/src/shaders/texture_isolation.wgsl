@@ -5,7 +5,7 @@ struct ImageIsolationMapping {
     viewport_size: vec2<f32>,
     padding: vec2<f32>,
 };
-@group(2) @binding(0) var<uniform> image_isolation: ImageIsolationMapping;
+@group(2) @binding(1) var<uniform> image_isolation: ImageIsolationMapping;
 
 @vertex
 fn vs_isolation(vertex: VertexInput, instance: InstanceInput) -> VertexOutput {
@@ -22,9 +22,7 @@ struct ImageIsolationOutput {
 fn fs_main(in: VertexOutput) -> ImageIsolationOutput {
     var output: ImageIsolationOutput;
     output.source = sampledImage(in);
-    output.coverage = clipAlpha(in.position.xy + image_isolation.origin, in.world_pos,
-        in.clip_bounds, in.clip_radii, in.clip_kind,
-        in.clip_device_to_local, in.clip_local_origin);
+    output.coverage = clipAlphaFromTable(in.position.xy + image_isolation.origin, in.world_pos, in.clip_id);
     output.source *= output.coverage;
     return output;
 }

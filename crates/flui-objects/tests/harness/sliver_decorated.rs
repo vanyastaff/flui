@@ -83,8 +83,8 @@ fn rrects(list: &DrawList) -> Vec<RRect> {
     list.iter()
         .filter_map(|command| match &command.op {
             DrawOp::RRect { rrect, .. } => {
-                let mut placed = *rrect;
-                placed.rect = command.transform.transform_rect(&rrect.rect);
+                let mut placed = *command.payload(*rrect);
+                placed.rect = command.transform.transform_rect(&placed.rect);
                 Some(placed)
             }
             _ => None,

@@ -235,13 +235,10 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     // (equivalent to reflecting the problem into the positive-sweep case).
     let end_angle = start + sweep;
 
-    // For negative sweep, treat as a positive-sweep arc from end→start.
-    var a0 = start;
-    var a1 = end_angle;
-    if sweep < 0.0 {
-        a0 = end_angle;
-        a1 = start;
-    }
+    // For negative sweep, treat as a positive-sweep arc from end→start via branchless `select`
+    // so `dpdx`/`dpdy` below stay in uniform control flow.
+    let a0 = select(start, end_angle, sweep < 0.0);
+    let a1 = select(end_angle, start, sweep < 0.0);
 
     // Signed distances from each bounding half-plane.
     // d0 ≥ 0 → point is on the swept side of the a0 edge.

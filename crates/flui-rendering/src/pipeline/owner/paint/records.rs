@@ -329,6 +329,11 @@ impl PipelineOwner {
         self.abandoned_nodes.append(&mut self.orphaned_nodes);
         self.follower_boundaries.clear();
         self.staged_scene = None;
+        // A kept reach is the extent of a recording the scene held; with the
+        // recordings gone (another pixel ratio records other ink) none is read.
+        if let Some(scratch) = self.paint_scratch.as_mut() {
+            scratch.composer.reach.clear();
+        }
     }
 }
 
@@ -373,5 +378,23 @@ impl PipelineOwner {
         self.boundary_records
             .get(&id)
             .map(|record| &*record.content)
+    }
+
+    /// Forgets the reach kept for `id` and for every node above it.
+    ///
+    /// A composited-layer update changes the effects a paint of those
+    /// subtrees records and marks none of them for paint. A hidden child is
+    /// skipped by its kept reach, so with the reach left in place the paint
+    /// that serves the update would stop above `id`, and the request would
+    /// stay on the node with nothing queued for it.
+    pub(in crate::pipeline::owner) fn forget_reaches_over(&mut self, id: RenderId) {
+        let Some(scratch) = self.paint_scratch.as_mut() else {
+            return;
+        };
+        let mut current = Some(id);
+        while let Some(node) = current {
+            scratch.composer.reach.forget(node);
+            current = self.render_tree.parent(node);
+        }
     }
 }

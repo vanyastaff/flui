@@ -239,7 +239,7 @@ the dispatch layer moves there too.
   `flui_runtime::sink::FrameSink` and names no engine type. This crate's
   one sink is a window's `RasterSlot` frame (ADR-0305), the web's canvas
   included.
-  The raster host maps a slot's `RasterVerdict` to its `SubmitVerdict` one to
+  The raster host maps a slot's `FrameStatus` to its `SubmitVerdict` one to
   one; the UI runtime's own tests script verdicts and never reach it.
 - **Every native window is a slot on one GPU context.** The loop's
   `RasterHost` (`runner/raster_host.rs`) sits in the composition root as

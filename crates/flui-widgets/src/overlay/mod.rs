@@ -832,9 +832,9 @@ impl View for OverlayEntryView {
         ElementKind::stateful(self)
     }
 
-    /// This `impl View` is written by hand because it overrides
-    /// `should_skip_rebuild`, which `#[derive(StatefulView)]` leaves at its
-    /// default; the key would otherwise be a `#[view(key)]` field.
+    /// This `impl View` is written by hand because it writes its own
+    /// `should_skip_rebuild`, a method `#[derive(StatefulView)]` writes too
+    /// (ADR-0412); the key would otherwise be a `#[view(key)]` field.
     fn key(&self) -> Option<&dyn ViewKey> {
         Some(&self.key)
     }

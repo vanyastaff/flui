@@ -1,0 +1,506 @@
+//! [`FontRasterizer`]: unified `skrifa` glyph scaler for outlines, `COLRv0`/`COLRv1`,
+//! embedded bitmap strikes (`CBDT`/`sbix`), and 3-channel `MSDF` fields.
+
+use skrifa::{
+    GlyphId, MetadataProvider,
+    instance::{LocationRef, NormalizedCoord, Size},
+    outline::{
+        DrawSettings, HintingInstance, HintingMode, LcdLayout, OutlineGlyphCollection,
+        OutlineGlyphFormat, OutlinePen,
+    },
+};
+use zeno::{Angle, Format, Mask, Origin, PathData, Point, Scratch, Style, Transform, Vector, Verb};
+
+use super::key::{GlyphKey, Synthesis};
+use super::registry::FontRegistry;
+use super::{GlyphContent, GlyphImage, GlyphRasterizer};
+
+const MAX_CACHED_HINT_INSTANCES: usize = 8;
+
+const HINTING_MODE: HintingMode = HintingMode::Smooth {
+    lcd_subpixel: Some(LcdLayout::Horizontal),
+    preserve_linear_metrics: true,
+};
+
+struct HintingEntry {
+    id: [u64; 2],
+    size: Size,
+    coords: Vec<NormalizedCoord>,
+    instance: HintingInstance,
+    serial: u64,
+}
+
+#[derive(Default)]
+struct HintingCache {
+    glyf_entries: Vec<HintingEntry>,
+    cff_entries: Vec<HintingEntry>,
+    other_entries: Vec<HintingEntry>,
+    serial: u64,
+}
+
+impl HintingCache {
+    fn get(
+        &mut self,
+        id: [u64; 2],
+        outlines: &OutlineGlyphCollection<'_>,
+        size: Size,
+        coords: &[NormalizedCoord],
+    ) -> Option<&HintingInstance> {
+        let entries = match outlines.format()? {
+            OutlineGlyphFormat::Glyf => &mut self.glyf_entries,
+            OutlineGlyphFormat::Cff | OutlineGlyphFormat::Cff2 => &mut self.cff_entries,
+            OutlineGlyphFormat::Varc => &mut self.other_entries,
+        };
+        let mut oldest_serial = u64::MAX;
+        let mut oldest_index = 0;
+        let mut found: Option<(usize, bool)> = None;
+        for (ix, entry) in entries.iter().enumerate() {
+            if entry.id == id && entry.size == size && entry.coords.as_slice() == coords {
+                found = Some((ix, true));
+                break;
+            }
+            if entry.serial < oldest_serial {
+                oldest_serial = entry.serial;
+                oldest_index = ix;
+            }
+        }
+        let (entry_ix, is_current) = match found {
+            Some(hit) => hit,
+            None if entries.len() < MAX_CACHED_HINT_INSTANCES => {
+                let instance = HintingInstance::new(outlines, size, coords, HINTING_MODE).ok()?;
+                let ix = entries.len();
+                entries.push(HintingEntry {
+                    id,
+                    size,
+                    coords: coords.to_vec(),
+                    instance,
+                    serial: 0,
+                });
+                (ix, true)
+            }
+            None => (oldest_index, false),
+        };
+        let entry = entries.get_mut(entry_ix)?;
+        self.serial = self.serial.saturating_add(1);
+        entry.serial = self.serial;
+        if !is_current {
+            entry.id = id;
+            entry.size = size;
+            entry.coords.clear();
+            entry.coords.extend_from_slice(coords);
+            entry
+                .instance
+                .reconfigure(outlines, size, coords, HINTING_MODE)
+                .ok()?;
+        }
+        Some(&entry.instance)
+    }
+}
+
+/// Reusable Y-up glyph outline buffer shared by coverage, `COLR`, and `MSDF` paths.
+#[derive(Default)]
+pub(super) struct OutlineBuf {
+    pub points: Vec<Point>,
+    pub verbs: Vec<Verb>,
+}
+
+impl OutlineBuf {
+    pub fn clear(&mut self) {
+        self.points.clear();
+        self.verbs.clear();
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.verbs.is_empty()
+    }
+
+    pub fn path(&self) -> impl PathData + '_ {
+        (self.points.as_slice(), self.verbs.as_slice())
+    }
+
+    pub fn maybe_close(&mut self) {
+        if !self.verbs.is_empty() && self.verbs.last() != Some(&Verb::Close) {
+            self.verbs.push(Verb::Close);
+        }
+    }
+
+    pub fn transform(&mut self, transform: &Transform) {
+        for p in &mut self.points {
+            *p = transform.transform_point(*p);
+        }
+    }
+
+    pub fn embolden(&mut self, x_strength: f32, y_strength: f32) {
+        if self.points.is_empty() {
+            return;
+        }
+        let winding = compute_winding(&self.points);
+        let mut point_start = 0;
+        let mut pos = 0;
+        for verb in &self.verbs {
+            match *verb {
+                Verb::MoveTo | Verb::Close => {
+                    let Some(points) = self.points.get_mut(point_start..pos) else {
+                        return;
+                    };
+                    if !points.is_empty() {
+                        embolden_contour(points, winding, x_strength, y_strength);
+                    }
+                    point_start = pos;
+                    if *verb == Verb::MoveTo {
+                        pos += 1;
+                    }
+                }
+                Verb::LineTo => pos += 1,
+                Verb::QuadTo => pos += 2,
+                Verb::CurveTo => pos += 3,
+            }
+        }
+        if pos > point_start
+            && let Some(points) = self.points.get_mut(point_start..pos)
+        {
+            embolden_contour(points, winding, x_strength, y_strength);
+        }
+    }
+}
+
+impl OutlinePen for OutlineBuf {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.maybe_close();
+        self.points.push(Point::new(x, y));
+        self.verbs.push(Verb::MoveTo);
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.points.push(Point::new(x, y));
+        self.verbs.push(Verb::LineTo);
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.points.push(Point::new(cx0, cy0));
+        self.points.push(Point::new(x, y));
+        self.verbs.push(Verb::QuadTo);
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.points.push(Point::new(cx0, cy0));
+        self.points.push(Point::new(cx1, cy1));
+        self.points.push(Point::new(x, y));
+        self.verbs.push(Verb::CurveTo);
+    }
+
+    fn close(&mut self) {
+        self.verbs.push(Verb::Close);
+    }
+}
+
+fn compute_winding(points: &[Point]) -> u8 {
+    let Some(&last_pt) = points.last() else {
+        return 0;
+    };
+    let mut area = 0.0_f32;
+    let mut prev = last_pt;
+    for cur in points {
+        area += (cur.y - prev.y) * (cur.x + prev.x);
+        prev = *cur;
+    }
+    u8::from(area > 0.0)
+}
+
+fn embolden_contour(points: &mut [Point], winding: u8, x_strength: f32, y_strength: f32) {
+    if points.is_empty() {
+        return;
+    }
+    let last = points.len() - 1;
+    let mut cur_ix = last;
+    let mut next_ix = 0;
+    let mut start_ix = usize::MAX;
+    let mut out_len;
+    let mut in_len = 0.0_f32;
+    let mut anchor_len = 0.0_f32;
+    let mut anchor = Point::ZERO;
+    let mut out;
+    let mut in_dir = Point::ZERO;
+    while next_ix != cur_ix && cur_ix != start_ix {
+        if next_ix == start_ix {
+            out = anchor;
+            out_len = anchor_len;
+        } else {
+            out = points[next_ix] - points[cur_ix];
+            out_len = out.length();
+            if out_len == 0.0 {
+                next_ix = if next_ix < last { next_ix + 1 } else { 0 };
+                continue;
+            }
+            let inv = 1.0 / out_len;
+            out.x *= inv;
+            out.y *= inv;
+        }
+        if in_len == 0.0 {
+            cur_ix = next_ix;
+        } else {
+            if start_ix == usize::MAX {
+                start_ix = cur_ix;
+                anchor = in_dir;
+                anchor_len = in_len;
+            }
+            let mut dot = (in_dir.x * out.x) + (in_dir.y * out.y);
+            let shift = if dot > -0.9396 {
+                dot += 1.0;
+                let mut sx = in_dir.y + out.y;
+                let mut sy = in_dir.x + out.x;
+                if winding == 0 {
+                    sx = -sx;
+                } else {
+                    sy = -sy;
+                }
+                let mut cross = (out.x * in_dir.y) - (out.y * in_dir.x);
+                if winding == 0 {
+                    cross = -cross;
+                }
+                let min_len = in_len.min(out_len);
+                if x_strength * cross <= min_len * dot {
+                    sx = sx * x_strength / dot;
+                } else {
+                    sx = sx * min_len / cross;
+                }
+                if y_strength * cross <= min_len * dot {
+                    sy = sy * y_strength / dot;
+                } else {
+                    sy = sy * min_len / cross;
+                }
+                Point::new(sx, sy)
+            } else {
+                Point::ZERO
+            };
+
+            while cur_ix != next_ix {
+                points[cur_ix].x += x_strength + shift.x;
+                points[cur_ix].y += y_strength + shift.y;
+                cur_ix = if cur_ix < last { cur_ix + 1 } else { 0 };
+            }
+        }
+        in_dir = out;
+        in_len = out_len;
+        next_ix = if next_ix < last { next_ix + 1 } else { 0 };
+    }
+}
+
+/// Rasterizes [`GlyphKey`]s directly from `skrifa` font tables: `COLRv1`/`COLRv0`
+/// paint graphs, `CBDT`/`sbix`/`EBDT` bitmap strikes, hinted/unhinted coverage
+/// outlines, and 3-channel `MSDF` fields. Owns its registry and scratch memory;
+/// `Send`, no lock.
+#[derive(Default)]
+pub struct FontRasterizer {
+    fonts: FontRegistry,
+    hinting: HintingCache,
+    outline: OutlineBuf,
+    coords: Vec<NormalizedCoord>,
+    scratch: Scratch,
+    mask_buf: Vec<u8>,
+}
+
+impl FontRasterizer {
+    /// A rasterizer with no faces yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A rasterizer that owns copied font bytes, for unloadable scene sources.
+    #[must_use]
+    pub fn with_owned_fonts() -> Self {
+        Self::with_fonts(FontRegistry::with_owned_sources())
+    }
+
+    /// A rasterizer over `fonts`.
+    #[must_use]
+    pub fn with_fonts(fonts: FontRegistry) -> Self {
+        Self {
+            fonts,
+            ..Self::default()
+        }
+    }
+
+    /// The faces and variation instances this rasterizer can draw.
+    #[must_use]
+    pub fn fonts(&self) -> &FontRegistry {
+        &self.fonts
+    }
+
+    /// The registry, to add faces and intern variation instances.
+    pub fn fonts_mut(&mut self) -> &mut FontRegistry {
+        &mut self.fonts
+    }
+}
+
+impl std::fmt::Debug for FontRasterizer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontRasterizer")
+            .field("fonts", &self.fonts)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The fake-bold outline growth at `size` px, in total: `size * ratio`, with
+/// the ratio interpolated linearly from 1/24 at 9 px to 1/32 at 36 px and
+/// clamped outside. A FLUI choice; painting ARCHITECTURE, mapping decision 10.
+pub(crate) fn fake_bold_width(size: f32) -> f32 {
+    const KEYS: [f32; 2] = [9.0, 36.0];
+    const RATIOS: [f32; 2] = [1.0 / 24.0, 1.0 / 32.0];
+    let t = ((size - KEYS[0]) / (KEYS[1] - KEYS[0])).clamp(0.0, 1.0);
+    size * (t * (RATIOS[1] - RATIOS[0]) + RATIOS[0])
+}
+
+impl GlyphRasterizer for FontRasterizer {
+    type Key = GlyphKey;
+
+    fn rasterize(&mut self, key: GlyphKey) -> Option<GlyphImage> {
+        let size = key.size();
+        if !size.is_finite() || size <= 0.0 {
+            return None;
+        }
+        let synthesis = key.synthesis();
+        if synthesis.skew_degrees.unsigned_abs() > Synthesis::MAX_SKEW_DEGREES {
+            return None;
+        }
+        let face = self.fonts.face(key.face())?;
+        let raw_coords: &[i16] = match key.variation() {
+            None => &[],
+            // An id this registry did not mint is not drawn as the default
+            // instance: that would cache a wrong bitmap under the key.
+            Some(id) => self.fonts.variation(id)?,
+        };
+        let font = face.font_ref()?;
+        let cache_id = face.cache_id();
+        let has_colr = face.has_colr();
+        let has_bitmaps = face.has_bitmaps();
+
+        self.coords.clear();
+        self.coords
+            .extend(raw_coords.iter().copied().map(NormalizedCoord::from_bits));
+        let location = LocationRef::new(&self.coords);
+        let glyph_id = GlyphId::from(key.glyph_id());
+        let skrifa_size = Size::new(size);
+
+        let embolden = if synthesis.embolden {
+            fake_bold_width(size) / 2.0
+        } else {
+            0.0
+        };
+        let skew = (synthesis.skew_degrees != 0).then(|| {
+            Transform::skew(
+                Angle::from_degrees(f32::from(synthesis.skew_degrees)),
+                Angle::from_degrees(0.0),
+            )
+        });
+        let offset = Vector::new(key.x_bin().offset(), 0.0);
+
+        // 1. Colour vector glyphs (`COLRv1` preferred, then `COLRv0`) always draw
+        //    in full RGBA colour, even when a transformed paragraph asked for MSDF.
+        if has_colr
+            && let Some(colr_image) = super::colr::rasterize_color_glyph(
+                &font,
+                glyph_id,
+                size,
+                location,
+                offset,
+                skew,
+                super::colr::ColrScratch {
+                    outline: &mut self.outline,
+                    scratch: &mut self.scratch,
+                    mask_buf: &mut self.mask_buf,
+                },
+            )
+        {
+            return Some(colr_image);
+        }
+
+        // 2. Embedded colour bitmaps (`CBDT`, `sbix`, `EBDT` 32-bit strikes).
+        if has_bitmaps
+            && let Some(bitmap_image) =
+                super::bitmap::rasterize_color_bitmap(&font, glyph_id, skrifa_size, size)
+        {
+            return Some(bitmap_image);
+        }
+
+        // 3. Scalable vector outline (`glyf`, `CFF`, `CFF2`, `VARC`).
+        let outlines = font.outline_glyphs();
+        let outline_glyph = outlines.get(glyph_id)?;
+        self.outline.clear();
+
+        if key.hinted() && !key.msdf() {
+            if let Some(hint_instance) =
+                self.hinting
+                    .get(cache_id, &outlines, skrifa_size, &self.coords)
+            {
+                let settings = DrawSettings::hinted(hint_instance, false);
+                outline_glyph.draw(settings, &mut self.outline).ok()?;
+            } else {
+                let settings = DrawSettings::unhinted(skrifa_size, location);
+                outline_glyph.draw(settings, &mut self.outline).ok()?;
+            }
+        } else {
+            let settings = DrawSettings::unhinted(skrifa_size, location);
+            outline_glyph.draw(settings, &mut self.outline).ok()?;
+        }
+        self.outline.maybe_close();
+
+        if embolden != 0.0 {
+            self.outline.embolden(embolden, embolden);
+        }
+        if let Some(ref transform) = skew {
+            self.outline.transform(transform);
+        }
+
+        // 4. Multi-channel signed distance field (`MSDF`) for transformed / 3D text.
+        if key.msdf() {
+            return super::msdf::generate_msdf(&self.outline, GlyphContent::MSDF_PX_RANGE);
+        }
+
+        // 5. Crisp 2D analytic scanline coverage mask (`Format::Alpha`).
+        const MAX_MASK_AXIS: u32 = 2048;
+        if !self.outline.points.is_empty() {
+            let mut min_x = f32::INFINITY;
+            let mut max_x = f32::NEG_INFINITY;
+            let mut min_y = f32::INFINITY;
+            let mut max_y = f32::NEG_INFINITY;
+            for p in &self.outline.points {
+                if !p.x.is_finite() || !p.y.is_finite() {
+                    return None;
+                }
+                min_x = min_x.min(p.x);
+                max_x = max_x.max(p.x);
+                min_y = min_y.min(p.y);
+                max_y = max_y.max(p.y);
+            }
+            if (max_x - min_x) > MAX_MASK_AXIS as f32 || (max_y - min_y) > MAX_MASK_AXIS as f32 {
+                return None;
+            }
+        }
+        let mut data = Vec::new();
+        let placement = Mask::with_scratch(self.outline.path(), &mut self.scratch)
+            .format(Format::Alpha)
+            .origin(Origin::BottomLeft)
+            .style(Style::default())
+            .offset(offset)
+            .render_offset(offset)
+            .inspect(|fmt, w, h| {
+                data.resize(fmt.buffer_size(w, h), 0);
+            })
+            .render_into(&mut data[..], None);
+        if placement.width > MAX_MASK_AXIS || placement.height > MAX_MASK_AXIS {
+            return None;
+        }
+
+        GlyphImage::try_new(
+            placement.left,
+            placement.top,
+            placement.width,
+            placement.height,
+            GlyphContent::Mask,
+            data,
+        )
+        .ok()
+    }
+}

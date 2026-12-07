@@ -1,4 +1,4 @@
-//! Layer operations of `WgpuPainter`: `save_layer` and `restore_layer` with
+//! Layer operations of `FramePainter`: `save_layer` and `restore_layer` with
 //! their opacity, colour-filter and image-filter variants, and the shader-mask
 //! pair (`begin_shader_mask`, `end_shader_mask`). A saved layer collects its
 //! children into a segment of its own and composites them when it is restored.
@@ -8,10 +8,10 @@ use smallvec::{SmallVec, smallvec};
 use flui_foundation::geometry::Rect;
 use flui_painting::paint::Paint;
 
-use super::WgpuPainter;
+use super::FramePainter;
 use crate::layers::compositor::RestoreOutcome;
 use crate::record::command_ir::{
-    DrawItem, DrawSegment, FilterOp, ImageFilterPass, ImageFilterSpec, LayerFilter,
+    DrawItem, DrawSegment, FilterFrame, FilterOp, ImageFilterPass, ImageFilterSpec, LayerFilter,
     LayerFilterChain, PendingOpacityLayer,
 };
 
@@ -38,7 +38,8 @@ fn is_projective(matrix: &flui_foundation::geometry::Matrix4) -> bool {
 
 /// Admit only shader semantics represented by the current gradient lowerer.
 fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
-    use flui_painting::paint::{Shader, TileMode};
+    use flui_painting::paint::Shader;
+    let (shader, _) = shader.unwrap_color_space();
     let packed = |value: f64| {
         value.is_finite() && (value as f32).is_finite() && (value == 0.0 || value as f32 != 0.0)
     };
@@ -53,8 +54,21 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
         ]
         .into_iter()
         .all(packed),
-        Shader::RadialGradient { center, radius, .. } => {
-            *radius >= 0.0 && [center.dx, center.dy, *radius].into_iter().all(packed)
+        Shader::RadialGradient {
+            center,
+            radius,
+            focal,
+            focal_radius,
+            ..
+        } => {
+            let f = focal.unwrap_or(*center);
+            let r0 = focal_radius.unwrap_or(0.0);
+            *radius >= 0.0
+                && r0 >= 0.0
+                && !(f == *center && r0 == *radius && r0 != 0.0)
+                && [center.dx, center.dy, *radius, f.dx, f.dy, r0]
+                    .into_iter()
+                    .all(packed)
         }
         Shader::SweepGradient {
             center,
@@ -80,26 +94,9 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     }
     let (colors, stops) = match shader {
         Shader::Solid { .. } => return true,
-        Shader::LinearGradient {
-            colors,
-            stops,
-            tile_mode: TileMode::Clamp,
-            ..
-        }
-        | Shader::SweepGradient {
-            colors,
-            stops,
-            tile_mode: TileMode::Clamp,
-            ..
-        } => (colors, stops),
-        Shader::RadialGradient {
-            colors,
-            stops,
-            tile_mode: TileMode::Clamp,
-            focal: None,
-            focal_radius,
-            ..
-        } if focal_radius.is_none_or(|radius| radius == 0.0) => (colors, stops),
+        Shader::LinearGradient { colors, stops, .. }
+        | Shader::SweepGradient { colors, stops, .. }
+        | Shader::RadialGradient { colors, stops, .. } => (colors, stops),
         _ => return false,
     };
     if colors.is_empty() || colors.len() > crate::record::batches::MAX_GRADIENT_STOPS {
@@ -111,10 +108,13 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     // are valid; nonfinite, unrepresentable or decreasing effective stops are not.
     let mut previous = f32::NEG_INFINITY;
     for index in 0..colors.len() {
-        let position = stops.as_ref().and_then(|values| values.get(index)).map_or(
-            index as f32 / colors.len().saturating_sub(1).max(1) as f32,
-            |value| *value as f32,
-        );
+        let position = stops
+            .as_ref()
+            .and_then(|values| values.get(index))
+            .map_or_else(
+                || index as f32 / colors.len().saturating_sub(1).max(1) as f32,
+                |value| *value as f32,
+            );
         if !position.is_finite() {
             return false;
         }
@@ -127,7 +127,7 @@ fn supported_mask_shader(shader: &flui_painting::paint::Shader) -> bool {
     true
 }
 
-impl WgpuPainter {
+impl FramePainter {
     // ===== Viewport Information =====
 
     /// Return the full viewport bounds as a device-pixel rect.
@@ -150,14 +150,24 @@ impl WgpuPainter {
     fn filter_fb_rect(
         &self,
         bounds: Rect<f64>,
+        grid: f64,
     ) -> Result<FilterFramebuffer, crate::record::command_ir::RecordError> {
         use crate::error::GeometryError;
         use crate::record::command_ir::RecordError;
+        let step = grid.max(2.0);
+        let (right, bottom) = if grid > 2.0 {
+            (
+                (bounds.right() / step).ceil() * step,
+                (bounds.bottom() / step).ceil() * step,
+            )
+        } else {
+            (bounds.right().ceil(), bounds.bottom().ceil())
+        };
         let edges = [
-            (bounds.left() / 2.0).floor() * 2.0,
-            (bounds.top() / 2.0).floor() * 2.0,
-            bounds.right().ceil(),
-            bounds.bottom().ceil(),
+            (bounds.left() / step).floor() * step,
+            (bounds.top() / step).floor() * step,
+            right,
+            bottom,
         ];
         // f32 positions and uniforms must retain the integer texel lattice exactly.
         if edges
@@ -185,11 +195,11 @@ impl WgpuPainter {
     }
 
     /// Fail the frame for a layer filter that cannot be recorded.
-    pub(crate) fn reject_image_filter(&mut self, error: crate::record::command_ir::RecordError) {
+    pub(crate) fn reject_image_filter(&self, error: crate::record::command_ir::RecordError) {
         self.current_segment.budget.record_error(error);
     }
 
-    pub(crate) fn reject_image_filter_parameter(&mut self, error: crate::error::GeometryError) {
+    pub(crate) fn reject_image_filter_parameter(&self, error: crate::error::GeometryError) {
         self.current_segment
             .budget
             .record_error(crate::record::command_ir::RecordError::Geometry(error));
@@ -212,7 +222,7 @@ impl WgpuPainter {
     fn queue_image_filter(
         &mut self,
         spec: ImageFilterSpec,
-        input: DrawSegment,
+        input: Box<DrawSegment>,
         items: Vec<DrawItem>,
         composite_clip: Option<crate::record::command_ir::GroupClip>,
     ) {
@@ -232,7 +242,7 @@ impl WgpuPainter {
                         desired = desired.intersect(&bounds).unwrap_or(Rect::ZERO);
                     }
                     Ok(None) => {}
-                    Err(crate::EngineError::InvalidGeometry(error)) => {
+                    Err(crate::Error::InvalidGeometry(error)) => {
                         return Err(RecordError::Geometry(error));
                     }
                     Err(_) => {
@@ -259,53 +269,164 @@ impl WgpuPainter {
             }
             demands.reverse();
             let required = demands[0].expand_to_int();
+            let has_tiled_blur = passes.iter().any(|pass| {
+                matches!(
+                    pass,
+                    ImageFilterPass::Blur { tile_mode, .. }
+                        if *tile_mode != flui_painting::paint::TileMode::Decal
+                )
+            });
             // Nested items and kinds without a reliable bound use the finite input
             // demand, never the whole scene nor an unbounded source union.
             let source = if items.is_empty() {
-                Self::content_aabb(&input).map(|bounds| bounds.expand(3.0).expand_to_int())
+                Self::content_aabb(&input).map(|bounds| {
+                    if has_tiled_blur {
+                        bounds
+                    } else {
+                        bounds.expand(3.0).expand_to_int()
+                    }
+                })
             } else {
                 None
             };
-            let creates_alpha = passes.iter().any(
-                |pass| matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0),
-            );
+            let creates_alpha = passes.iter().any(|pass| {
+                matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
+                    || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
+            });
+            let has_periodic_blur = passes.iter().any(|pass| {
+                matches!(
+                    pass,
+                    ImageFilterPass::Blur { tile_mode, .. }
+                        if matches!(
+                            *tile_mode,
+                            flui_painting::paint::TileMode::Repeat
+                                | flui_painting::paint::TileMode::Mirror
+                        )
+                )
+            });
             let input_support = if creates_alpha {
                 required
             } else {
                 source.map_or(required, |bounds| {
-                    bounds.intersect(&required).unwrap_or(Rect::ZERO)
+                    if has_periodic_blur {
+                        // Periodic tile modes wrap over the full content box, so
+                        // clipping `source` to `required` would alter the tile period.
+                        bounds
+                    } else {
+                        bounds.intersect(&required).unwrap_or(Rect::ZERO)
+                    }
                 })
             };
             if input_support.is_empty() && !creates_alpha {
                 return Ok(None);
             }
             // Each intermediate support is what the passes before it draw, cut
-            // to what the passes after it read; the framebuffer holds every
-            // stage, which a moving pass need not keep inside the input.
+            // to what the passes after it read. Stationary passes share one
+            // compact framebuffer epoch; each `Resample` pass transitions to a
+            // new epoch so distant translations never union across empty space.
+            let mut stage_supports: SmallVec<[Rect<f64>; 5]> = SmallVec::new();
             let mut support = input_support;
-            let mut frame = input_support;
+            stage_supports.push(support);
             for (pass, demand) in passes.iter().zip(&demands[1..]) {
                 support = if matches!(pass, ImageFilterPass::ColorMatrix(matrix) if matrix[19] > 0.0)
-                {
+                    || matches!(pass, ImageFilterPass::Lut(lut) if lut.modifies_transparent_black())
+                    || matches!(
+                        pass,
+                        ImageFilterPass::Blur { tile_mode, .. }
+                            if *tile_mode != flui_painting::paint::TileMode::Decal
+                    ) {
                     *demand
+                } else if support.is_empty() {
+                    Rect::ZERO
                 } else {
                     pass.output_support(support)
                         .map_err(RecordError::Geometry)?
                 };
                 support = support.intersect(demand).unwrap_or(Rect::ZERO);
-                frame = frame.union(&support);
+                if support.is_empty() && !creates_alpha {
+                    return Ok(None);
+                }
+                stage_supports.push(support);
             }
             let output_support = support;
             if output_support.is_empty() {
                 return Ok(None);
             }
-            let frame = frame.intersect(&required).unwrap_or(Rect::ZERO);
-            let (fb_origin, fb_dim) = self.filter_fb_rect(frame)?;
+
+            let epoch_fb = |start: usize, end: usize| -> Result<Option<FilterFrame>, RecordError> {
+                let mut union_rect: Option<Rect<f64>> = None;
+                for s in &stage_supports[start..=end] {
+                    if !s.is_empty() {
+                        union_rect = Some(union_rect.map_or(*s, |u| u.union(s)));
+                    }
+                }
+                let ceiling = demands[start].expand_to_int();
+                let mut bounded = union_rect
+                    .and_then(|u| u.intersect(&ceiling))
+                    .unwrap_or(Rect::ZERO);
+                if bounded.is_empty() {
+                    if creates_alpha {
+                        bounded = ceiling;
+                    } else {
+                        return Ok(None);
+                    }
+                }
+                let grid = passes[start..end]
+                    .iter()
+                    .fold(2.0_f64, |acc, pass| match pass {
+                        ImageFilterPass::Blur {
+                            sigma_x,
+                            sigma_y,
+                            tile_mode,
+                        } => acc.max(crate::filters::blur::blur_grid_alignment(
+                            *sigma_x, *sigma_y, *tile_mode,
+                        )),
+                        _ => acc,
+                    });
+                let (origin, dim) = self.filter_fb_rect(bounded, grid)?;
+                Ok(Some(FilterFrame { origin, dim }))
+            };
+
+            let mut pass_frames: SmallVec<[FilterFrame; 4]> = SmallVec::new();
+            let mut first_fb: Option<FilterFrame> = None;
+            let mut epoch_start = 0usize;
+            for (idx, pass) in passes.iter().enumerate() {
+                if matches!(pass, ImageFilterPass::Resample { .. }) {
+                    let Some(fb) = epoch_fb(epoch_start, idx)? else {
+                        return Ok(None);
+                    };
+                    if epoch_start == 0 {
+                        first_fb = Some(fb);
+                    } else {
+                        // Target frame of the preceding `Resample` pass (`epoch_start - 1`).
+                        pass_frames.push(fb);
+                    }
+                    for _ in epoch_start..idx {
+                        pass_frames.push(fb);
+                    }
+                    epoch_start = idx + 1;
+                }
+            }
+            let Some(tail_fb) = epoch_fb(epoch_start, passes.len())? else {
+                return Ok(None);
+            };
+            let initial_fb = if epoch_start == 0 {
+                tail_fb
+            } else {
+                pass_frames.push(tail_fb);
+                first_fb.expect("BUG: non-zero epoch_start always sets first_fb")
+            };
+            for _ in epoch_start..passes.len() {
+                pass_frames.push(tail_fb);
+            }
+            debug_assert_eq!(pass_frames.len(), passes.len());
+            let (fb_origin, fb_dim) = (initial_fb.origin, initial_fb.dim);
             Ok(Some(FilterOp {
                 composite_clip,
-                input: input.seal(),
+                input: input.seal_boxed(),
                 items,
                 passes,
+                pass_frames,
                 input_support,
                 source_support: source,
                 required_input_bounds: required,
@@ -315,7 +436,7 @@ impl WgpuPainter {
             }))
         })();
         match planned {
-            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(op)),
+            Ok(Some(op)) => self.draw_order.push(DrawItem::Filter(Box::new(op))),
             Ok(None) => {}
             Err(error) => self.current_segment.budget.record_error(error),
         }
@@ -389,7 +510,7 @@ impl WgpuPainter {
         for instance in &segment.rect_batch.instances {
             let [lx, ly, lw, lh] = instance.bounds;
             let [a, b, c, d] = instance.transform;
-            let [tx, ty, _, _] = instance.transform_translate;
+            let [tx, ty] = instance.transform_translate;
 
             // Exact bit-equality check against the identity 2×2.
             // These are the only values written by `RectInstance::rect` and
@@ -433,7 +554,7 @@ impl WgpuPainter {
         // Conservative upper bound: ‖col_x‖₁ + ‖col_y‖₁ ≥ σ₁ (max singular value).
         // This is always safe (never clips content).
         for instance in &segment.circle_batch.instances {
-            let [center_x, center_y, _, _] = instance.transform_translate;
+            let [center_x, center_y] = instance.transform_translate;
             let [a, b, c, d] = instance.transform;
             // `center_radius[2]` is the radius factor:
             //   - Baked path (`CircleInstance::new`):  radius stored here; transform = diag(sx,sy).
@@ -476,7 +597,7 @@ impl WgpuPainter {
         for instance in &segment.glyph_batch.instances {
             let [lx, ly, lw, lh] = instance.dst_rect;
             let [a, b, c, d] = instance.transform;
-            let [tx, ty, _, _] = instance.origin;
+            let [tx, ty, _] = instance.origin;
             let corners = [(lx, ly), (lx + lw, ly), (lx + lw, ly + lh), (lx, ly + lh)];
             for (cx, cy) in corners {
                 union_pt!(a * cx + c * cy + tx, b * cx + d * cy + ty);
@@ -533,7 +654,7 @@ impl WgpuPainter {
     /// Children record only their local suffix; inherited coverage is applied
     /// once to the finished group, after its effects.
     pub(super) fn composite_clip(
-        &mut self,
+        &self,
         local_bounds: Option<Rect<f64>>,
         _blend: flui_painting::paint::BlendMode,
         _content_was_clipped: bool,
@@ -562,10 +683,7 @@ impl WgpuPainter {
                 Err(error) => self.current_segment.budget.record_error(error),
             }
         }
-        (!chain.is_unclipped()).then_some(crate::record::command_ir::GroupClip {
-            legacy: crate::record::state_stack::ResolvedClip::NONE,
-            chain,
-        })
+        (!chain.is_unclipped()).then_some(crate::record::command_ir::GroupClip { chain })
     }
 
     // ===== Layer Operations (Opacity) =====
@@ -636,7 +754,7 @@ impl WgpuPainter {
         );
     }
 
-    pub(crate) fn recording_result(&self) -> crate::EngineResult<()> {
+    pub(crate) fn recording_result(&self) -> crate::Result<()> {
         self.current_segment.recording_result()
     }
 
@@ -644,10 +762,10 @@ impl WgpuPainter {
         &mut self,
         bounds: Rect<f64>,
         shader: &flui_painting::paint::Shader,
-    ) -> crate::EngineResult<bool> {
+    ) -> crate::Result<bool> {
         self.recording_result()?;
         if !supported_mask_shader(shader) {
-            return Err(crate::EngineError::UnsupportedMaskShader);
+            return Err(crate::Error::UnsupportedMaskShader);
         }
         if self.compositor.depth() >= 64 {
             self.current_segment.budget.record_error(
@@ -677,7 +795,7 @@ impl WgpuPainter {
         &mut self,
         shader: &flui_painting::paint::Shader,
         blend: flui_painting::paint::BlendMode,
-    ) -> crate::EngineResult<()> {
+    ) -> crate::Result<()> {
         use flui_painting::paint::Shader;
         let result = (|| {
             self.recording_result()?;
@@ -689,13 +807,11 @@ impl WgpuPainter {
             let inverse = crate::record::clip_geometry::ValidatedAffine::try_new(matrix.inverse())?;
             let viewport = self.filter_desired_output().map_err(|error| match error {
                 crate::record::command_ir::RecordError::Geometry(error) => {
-                    crate::EngineError::InvalidGeometry(error)
+                    crate::Error::InvalidGeometry(error)
                 }
-                _ => crate::EngineError::InvalidGeometry(
-                    crate::error::GeometryError::Unrepresentable {
-                        context: "shader mask working domain",
-                    },
-                ),
+                _ => crate::Error::InvalidGeometry(crate::error::GeometryError::Unrepresentable {
+                    context: "shader mask working domain",
+                }),
             })?;
             let source_bounds = inverse.map_bounds(viewport)?.ok_or(
                 crate::error::GeometryError::Unrepresentable {
@@ -709,7 +825,7 @@ impl WgpuPainter {
                 | Shader::SweepGradient { .. } => {
                     Paint::fill(flui_painting::styling::Color::WHITE).with_shader(shader.clone())
                 }
-                _ => return Err(crate::EngineError::UnsupportedMaskShader),
+                _ => return Err(crate::Error::UnsupportedMaskShader),
             }
             .with_anti_alias(false)
             .with_blend_mode(blend);
@@ -841,17 +957,14 @@ impl WgpuPainter {
             self.state.keep_group_scissor();
         }
         let mut composite_clip = composite_clip.or_else(|| {
-            (!inherited.is_unclipped()).then_some(crate::record::command_ir::GroupClip {
-                legacy: crate::record::state_stack::ResolvedClip::NONE,
-                chain: inherited,
-            })
+            (!inherited.is_unclipped())
+                .then_some(crate::record::command_ir::GroupClip { chain: inherited })
         });
 
         // Any other layer leaves its children unscissored, since a filter
         // under it may read past the scissor, and cuts its composite instead.
         if let Some((x, y, w, h)) = inherited_scissor.filter(|_| !changes_nothing) {
             let clip = composite_clip.get_or_insert_with(|| crate::record::command_ir::GroupClip {
-                legacy: crate::record::state_stack::ResolvedClip::NONE,
                 chain: crate::record::clip_chain::ClipChain::default(),
             });
             let rect = Rect::from_xywh(x as f64, y as f64, f64::from(w), f64::from(h));
@@ -881,12 +994,9 @@ impl WgpuPainter {
         // Hand the current draw-record accumulators to the compositor; it wraps
         // them in a SavedLayer and resets current_opacity to 1.0 for the subtree.
         let saved_draw_order = std::mem::take(&mut self.draw_order);
-        let saved_segment = {
-            let replacement = self.current_segment.empty_sibling();
-            std::mem::replace(&mut self.current_segment, replacement)
-        };
+        let saved_segment = self.take_current_segment();
         tracing::trace!(
-            "WgpuPainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
+            "FramePainter::save_layer: layer_opacity={:.3}, tint={:?}, blend={:?}, \
              filters={:?}, image_filter={:?}, bounds={:?}",
             layer_opacity,
             layer_tint_rgb,
@@ -941,10 +1051,7 @@ impl WgpuPainter {
             return;
         }
         // Capture the offscreen content drawn since save_layer.
-        let offscreen_final_segment = {
-            let replacement = self.current_segment.empty_sibling();
-            std::mem::replace(&mut self.current_segment, replacement)
-        };
+        let offscreen_final_segment = self.take_current_segment();
         let offscreen_items = std::mem::take(&mut self.draw_order);
 
         // Determine compositing bounds before calling pop_layer so the painter
@@ -998,13 +1105,12 @@ impl WgpuPainter {
 
                 // Finalize the current parent segment so the new draw item is
                 // inserted at the correct Z-position in the draw order.
-                let parent_segment = {
-                    let replacement = self.current_segment.empty_sibling();
-                    std::mem::replace(&mut self.current_segment, replacement)
-                };
-                if !parent_segment.is_empty() {
+                let parent_segment = self.take_current_segment();
+                if parent_segment.is_empty() {
+                    self.park_empty_segment(parent_segment);
+                } else {
                     self.draw_order
-                        .push(DrawItem::Segment(parent_segment.seal()));
+                        .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
 
                 // A clip and an image filter never open the same layer:
@@ -1030,13 +1136,13 @@ impl WgpuPainter {
                         // composite may change, whatever its mode.
                         tracing::trace!(
                             bounds = ?composite_bounds,
-                            "WgpuPainter::restore_layer: empty region, layer dropped"
+                            "FramePainter::restore_layer: empty region, layer dropped"
                         );
                     }
                     None => {
                         // Plain opacity/tint/blend-mode composite — existing path.
                         tracing::trace!(
-                            "WgpuPainter::restore_layer: queued OpacityLayer \
+                            "FramePainter::restore_layer: queued OpacityLayer \
                              (opacity={:.3}, tint_rgb={:?}, blend={:?}, filters={:?}, bounds={:?})",
                             layer_opacity,
                             tint_rgb,
@@ -1047,7 +1153,7 @@ impl WgpuPainter {
                         self.draw_order
                             .push(DrawItem::OpacityLayer(PendingOpacityLayer {
                                 items: offscreen_items,
-                                final_segment: offscreen_final_segment.seal(),
+                                final_segment: offscreen_final_segment.seal_boxed(),
                                 opacity: layer_opacity,
                                 tint_rgb,
                                 bounds: composite_bounds,
@@ -1072,13 +1178,12 @@ impl WgpuPainter {
                 // Finalize the parent's pre-save content into the draw order
                 // BEFORE re-integrating the offscreen items so that parent
                 // content renders beneath the layer subtree (correct Z-order).
-                let parent_segment = {
-                    let replacement = self.current_segment.empty_sibling();
-                    std::mem::replace(&mut self.current_segment, replacement)
-                };
-                if !parent_segment.is_empty() {
+                let parent_segment = self.take_current_segment();
+                if parent_segment.is_empty() {
+                    self.park_empty_segment(parent_segment);
+                } else {
                     self.draw_order
-                        .push(DrawItem::Segment(parent_segment.seal()));
+                        .push(DrawItem::Segment(parent_segment.seal_boxed()));
                 }
                 crate::replay::GpuReplay::reintegrate_offscreen_content(
                     offscreen_final_segment,
@@ -1099,20 +1204,15 @@ impl WgpuPainter {
                 current_segment,
                 draw_order,
             } => {
-                // Compositor already logged the warning and handled the
-                // legacy opacity_stack fallback.
-                //
                 // Restore the records that were unconditionally captured before
-                // the pop_layer call, so the frame's in-flight draws are not
-                // wiped.  This matches the original painter behaviour where the
-                // mem::take was guarded inside the `if let Some(saved)` block.
+                // the pop_layer call, so the frame's in-flight draws are not wiped.
                 self.current_segment = current_segment;
                 self.draw_order = draw_order;
             }
         }
 
         tracing::trace!(
-            "WgpuPainter::restore_layer: restored opacity={:.3}",
+            "FramePainter::restore_layer: restored opacity={:.3}",
             self.compositor.current_opacity(),
         );
     }

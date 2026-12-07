@@ -5047,7 +5047,7 @@ once the compositor releases them, `MAX_BUFFERS` a surface at most. It is
 drawn at the window's `BufferScale`, which no compositor's scale takes past
 `BufferScale::MAX`, and with no more than `MAX_PIXELS`: a compositor names
 any scale, and the frame's cost is the host's to bound. The title is shaped by
-Parley and rasterized by swash through `flui-painting`, as the renderer's
+Parley and rasterized by `FontRasterizer` through `flui-painting`, as the renderer's
 text is, over a font collection the host's windows share: the bundled faces
 at once, the host's once a background scan added them, which wakes the loop.
 

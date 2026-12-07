@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::Redraws;
 
-use flui_engine::{RasterSender, SlotId};
+use flui_engine::{RasterSender, executor::SlotId};
 use flui_foundation::PresentationAddress;
 use flui_foundation::panic::FirstPanic;
 use flui_platform::SurfaceTarget;
@@ -65,17 +65,18 @@ pub(super) struct DetachWait {
 #[cfg(not(target_arch = "wasm32"))]
 impl DetachWait {
     /// Wait until the thread took the slot down, at most
-    /// [`flui_engine::DETACH_DEADLINE`]; answers whether it did. A thread
+    /// [`flui_engine::executor::DETACH_DEADLINE`]; answers whether it did. A thread
     /// that does not answer dies: the window's native window is kept past its
     /// close and the target is leaked, and every window still attached is
     /// asked for a frame, whose wake quarantines it (ADR-0305 §9). A panic of
     /// the host's keep, the log's subscriber or a window's redraw requester
     /// is held in `caught`, and the target is leaked after any of them.
     pub(super) fn wait(self, caught: &mut FirstPanic) -> bool {
-        match self
-            .handle
-            .detach(&self.sender, self.slot, flui_engine::DETACH_DEADLINE)
-        {
+        match self.handle.detach(
+            &self.sender,
+            self.slot,
+            flui_engine::executor::DETACH_DEADLINE,
+        ) {
             Ok(()) => true,
             Err(failure) => {
                 // First, before any code that is not the host's: the native

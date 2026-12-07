@@ -1,6 +1,6 @@
 //! Primitive shape record methods: rect, rrect, circle, oval, drrect, arc.
 
-use crate::pipelines::variants;
+use crate::pipelines::variants::{self, PipelineKey};
 use flui_foundation::geometry::{Point, RRect, Rect};
 use flui_painting::{paint::BlendMode, paint::Paint, paint::PaintStyle};
 
@@ -34,19 +34,31 @@ fn affine_rect_instance(
         }
     }
     let origin = matrix * glam::dvec4(bounds.left(), bounds.top(), 0.0, 1.0);
-    let values = [
-        matrix.x_axis.x,
-        matrix.x_axis.y,
-        matrix.y_axis.x,
-        matrix.y_axis.y,
-        origin.x,
-        origin.y,
-        bounds.width(),
-        bounds.height(),
-    ];
-    if values
-        .iter()
-        .any(|&value| !(value as f32).is_finite() || (value != 0.0 && value as f32 == 0.0))
+    let lx0 = matrix.x_axis.x as f32;
+    let ly0 = matrix.x_axis.y as f32;
+    let lx1 = matrix.y_axis.x as f32;
+    let ly1 = matrix.y_axis.y as f32;
+    let ox = origin.x as f32;
+    let oy = origin.y as f32;
+    let w = bounds.width() as f32;
+    let h = bounds.height() as f32;
+    let det_f32 = lx0 * ly1 - ly0 * lx1;
+    let corners_finite = [
+        (ox, oy),
+        (ox + lx0 * w, oy + ly0 * w),
+        (ox + lx1 * h, oy + ly1 * h),
+        (ox + lx0 * w + lx1 * h, oy + ly0 * w + ly1 * h),
+    ]
+    .into_iter()
+    .all(|(cx, cy)| cx.is_finite() && cy.is_finite());
+    if !(w > 0.0
+        && h > 0.0
+        && w.is_finite()
+        && h.is_finite()
+        && det_f32.is_finite()
+        && det_f32 != 0.0
+        && corners_finite
+        && radii.iter().all(|r| r.is_finite()))
     {
         segment
             .budget
@@ -59,16 +71,11 @@ fn affine_rect_instance(
     }
     Some(
         crate::record::instancing::RectInstance::with_affine_transform(
-            [0.0, 0.0, bounds.width() as f32, bounds.height() as f32],
+            [0.0, 0.0, w, h],
             color,
             radii,
-            [
-                values[0] as f32,
-                values[1] as f32,
-                values[2] as f32,
-                values[3] as f32,
-            ],
-            [origin.x as f32, origin.y as f32],
+            [lx0, ly0, lx1, ly1],
+            [ox, oy],
         ),
     )
 }
@@ -125,68 +132,76 @@ impl DrawBatcher {
             // The instanced fast path renders with a hardcoded SrcOver
             // (ALPHA_BLENDING) pipeline. Non-SrcOver blend modes must route
             // through the tessellated path, whose pipeline is selected per
-            // `pipeline_key_from_paint` (fixed-function Porter-Duff).
+            // `PipelineKey::from_paint` (fixed-function Porter-Duff).
             if paint.blend_mode == BlendMode::SrcOver {
-                if state.is_translate_scale() {
-                    // Baked-AABB fast path: positive-scale SrcOver — bake the
-                    // transform into the bounds (scale+translate only) and use
+                let mut instance = if state.is_translate_scale() {
+                    // Baked-AABB fast path: positive-scale SrcOver, baking the
+                    // transform into the bounds (scale+translate only) with
                     // the identity affine. Output is byte-identical to the
                     // pre-affine instanced path.
                     let top_left = state.apply_transform(Point::new(rect.left(), rect.top()));
                     let bottom_right =
                         state.apply_transform(Point::new(rect.right(), rect.bottom()));
-                    let device_rect =
-                        Rect::from_ltrb(top_left.x, top_left.y, bottom_right.x, bottom_right.y);
-                    let mut instance =
-                        crate::record::instancing::RectInstance::rect(device_rect, color);
-                    if !paint.anti_alias {
-                        instance = instance.aliased();
-                    }
-                    let instance = state.apply_active_clip(instance);
-                    let _ = segment.rect_batch.add(instance);
-                    segment.record_run(
-                        DrawRun::Rect(
-                            segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
-                        ),
-                        state.clip_chain(),
-                    );
-                    DrawSegment::push_scissor_region(
-                        &mut segment.rect_scissors,
-                        state.current_scissor(),
-                    );
+                    let device_rect = if paint.anti_alias {
+                        Rect::from_ltrb(top_left.x, top_left.y, bottom_right.x, bottom_right.y)
+                    } else {
+                        let snapped =
+                            flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
+                                Point::new(
+                                    flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
+                                    flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
+                                ),
+                                Point::new(
+                                    flui_foundation::geometry::DeviceCoord::from_raw(
+                                        bottom_right.x,
+                                    ),
+                                    flui_foundation::geometry::DeviceCoord::from_raw(
+                                        bottom_right.y,
+                                    ),
+                                ),
+                            ));
+                        Rect::from_ltrb(
+                            snapped.left().get(),
+                            snapped.top().get(),
+                            snapped.right().get(),
+                            snapped.bottom().get(),
+                        )
+                    };
+                    crate::record::instancing::RectInstance::rect(device_rect, color)
                 } else {
                     // Affine instanced path: rotated/skewed SrcOver rect.
                     //
-                    // Pass the local-space bounds and the full 2×3 affine to
+                    // Pass the local-space bounds and the full 2x3 affine to
                     // the GPU. The vertex shader applies `device = M*local + t`;
-                    // the fragment SDF evaluates in local space — `fwidth(dist)`
-                    // then gives ~1-device-px AA under any affine.
-                    let Some(mut instance) =
+                    // the fragment SDF evaluates in local space, so `fwidth(dist)`
+                    // gives ~1-device-px AA under any affine.
+                    let Some(instance) =
                         affine_rect_instance(segment, state, rect, color, [0.0; 4])
                     else {
                         return;
                     };
-                    if !paint.anti_alias {
-                        instance = instance.aliased();
-                    }
-                    let instance = state.apply_active_clip(instance);
-                    let _ = segment.rect_batch.add(instance);
-                    segment.record_run(
-                        DrawRun::Rect(
-                            segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
-                        ),
-                        state.clip_chain(),
-                    );
-                    // Scissor = the active damage/clip region, exactly as the
-                    // axis-aligned path. The shape is bounded by its own quad +
-                    // SDF; a per-shape AABB scissor is unnecessary and (because
-                    // the quad is expanded by a ~1.5px AA fringe) would clip the
-                    // outer fringe at the shape's extreme corners.
-                    DrawSegment::push_scissor_region(
-                        &mut segment.rect_scissors,
-                        state.current_scissor(),
-                    );
+                    instance
+                };
+                if !paint.anti_alias {
+                    instance = instance.aliased();
                 }
+                let clip_id = Self::intern_state_clip(segment, draw_order, state);
+                let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+                segment.record_run(
+                    DrawRun::Rect(
+                        segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len(),
+                    ),
+                    state.clip_chain_ref(),
+                );
+                // Scissor is the active damage/clip region, matching the
+                // axis-aligned path. The shape is bounded by its own quad and
+                // SDF; a per-shape AABB scissor is unnecessary and (because
+                // the quad is expanded by a ~1.5px AA fringe) would clip the
+                // outer fringe at the shape's extreme corners.
+                DrawSegment::push_scissor_region(
+                    &mut segment.rect_scissors,
+                    state.current_scissor(),
+                );
             } else {
                 // Slow path: any non-SrcOver blend mode.
                 //
@@ -198,7 +213,7 @@ impl DrawBatcher {
                 let br = state.apply_transform(Point::new(rect.right(), rect.bottom()));
                 let bl = state.apply_transform(Point::new(rect.left(), rect.bottom()));
                 let rgba = color.to_rgba_f32_array();
-                let vertices = vec![
+                let vertices = [
                     Vertex {
                         position: [(tl.x as f32), (tl.y as f32)],
                         color: rgba,
@@ -223,10 +238,18 @@ impl DrawBatcher {
                 let indices = [0u32, 1, 2, 0, 2, 3];
                 let mode = paint.blend_mode;
                 let device_area = rect.width() * rect.height() * f64::from(state.area_scale());
-                if variants::ssaa_eligible_for(mode, device_area as f32) {
+                if variants::is_ssaa_eligible(mode, device_area as f32) {
                     // Vertices are already in device-pixel space (apply_transform was
                     // called above). Pass them directly to divert_path_to_ssaa.
-                    Self::divert_path_to_ssaa(segment, draw_order, state, vertices, &indices, mode);
+                    Self::divert_path_to_ssaa(
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices,
+                        &indices,
+                        mode,
+                    );
                 } else {
                     // Coverage-destructive modes or sub-threshold rects: tessellated path.
                     // Coverage-destructive: Clear/Src/SrcIn/DstIn/SrcOut/DstATop/Modulate
@@ -237,7 +260,7 @@ impl DrawBatcher {
                         state,
                         vertices,
                         &indices,
-                        variants::pipeline_key_from_paint(paint),
+                        PipelineKey::from_paint(paint),
                     );
                 }
             }
@@ -247,6 +270,7 @@ impl DrawBatcher {
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rect_stroke(rect, paint);
                 Self::draw_shaded_tessellation(
+                    &mut self.scratch_positions,
                     segment,
                     draw_order,
                     state,
@@ -261,9 +285,9 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
-                    variants::pipeline_key_from_paint(paint),
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(paint),
                 );
             }
         }
@@ -336,26 +360,26 @@ impl DrawBatcher {
                         let device_area = rrect.bounding_rect().width()
                             * rrect.bounding_rect().height()
                             * f64::from(state.area_scale());
-                        let ssaa_eligible = variants::ssaa_eligible_for(mode, device_area as f32);
+                        let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
-                            // Bake current transform into vertices before divert.
-                            // `divert_path_to_ssaa` expects pre-transformed device-px coords.
-                            let transform = state.current_transform();
-                            let mut baked = vertices;
-                            for v in &mut baked {
-                                let p =
-                                    transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                                v.position = [p.x, p.y];
-                            }
-                            Self::divert_path_to_ssaa(
-                                segment, draw_order, state, baked, &indices, mode,
+                            Self::submit_transformed_and_divert_to_ssaa(
+                                &mut self.pool,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                mode,
                             );
                         } else {
-                            // Coverage-destructive or sub-threshold: tessellated path.
-                            // `submit_transformed_geometry` applies the CTM itself.
-                            let key = variants::pipeline_key_from_paint(&fill_paint);
+                            let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment, draw_order, state, vertices, &indices, key,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                key,
                             );
                         }
                     }
@@ -367,64 +391,29 @@ impl DrawBatcher {
             }
 
             // SrcOver rrect: preserve local curvature through non-translation transforms.
-            // Per-corner max radius (x and y components of each corner's radii).
-            let radius_top_left = rrect.top_left.x.max(rrect.top_left.y);
-            let radius_top_right = rrect.top_right.x.max(rrect.top_right.y);
-            let radius_bottom_right = rrect.bottom_right.x.max(rrect.bottom_right.y);
-            let radius_bottom_left = rrect.bottom_left.x.max(rrect.bottom_left.y);
-
-            // Only translation preserves the local radii unchanged. Scaling,
-            // reflection and rotation retain the original local shape through
-            // the affine, so corner identities and curvature remain correct.
-            let matrix = state.current_transform_matrix().m;
-            let translation_only = state.is_translate_scale()
-                && matrix[0] == 1.0
-                && matrix[5] == 1.0
-                && matrix[1] == 0.0
-                && matrix[4] == 0.0;
             let radii = [
-                radius_top_left as f32,
-                radius_top_right as f32,
-                radius_bottom_right as f32,
-                radius_bottom_left as f32,
+                rrect.top_left.x.max(rrect.top_left.y).max(0.0) as f32,
+                rrect.top_right.x.max(rrect.top_right.y).max(0.0) as f32,
+                rrect.bottom_right.x.max(rrect.bottom_right.y).max(0.0) as f32,
+                rrect.bottom_left.x.max(rrect.bottom_left.y).max(0.0) as f32,
             ];
-            let instance = if translation_only {
-                let top_left =
-                    state.apply_transform(Point::new(rrect.rect.left(), rrect.rect.top()));
-                let device_rect = Rect::from_xywh(
-                    top_left.x,
-                    top_left.y,
-                    rrect.rect.width(),
-                    rrect.rect.height(),
-                );
-                crate::record::instancing::RectInstance::rounded_rect_corners(
-                    device_rect,
-                    color,
-                    radii[0],
-                    radii[1],
-                    radii[2],
-                    radii[3],
-                )
-            } else {
-                let Some(instance) = affine_rect_instance(segment, state, rrect.rect, color, radii)
-                else {
-                    return;
-                };
-                instance
-            };
-            let instance = state.apply_active_clip(instance);
-            let _ = segment.rect_batch.add(instance);
-            segment.record_run(
-                DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
-                state.clip_chain(),
+            Self::record_rounded_box_fill(
+                segment,
+                draw_order,
+                state,
+                rrect.rect,
+                color,
+                radii,
+                paint.anti_alias,
+                false,
             );
-            DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
         } else {
             // Stroked rounded rect — tessellate (fallback).
             self.prime_tessellator_scale(state);
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_rrect(rrect, paint);
                 Self::draw_shaded_tessellation(
+                    &mut self.scratch_positions,
                     segment,
                     draw_order,
                     state,
@@ -439,11 +428,211 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
-                    variants::pipeline_key_from_paint(paint),
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(paint),
                 );
             }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared rounded-box / superellipse SDF batch helper over disjoint recording state"
+    )]
+    fn record_rounded_box_fill(
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        rect: Rect<f64>,
+        color: flui_painting::styling::Color,
+        radii: [f32; 4],
+        anti_alias: bool,
+        superellipse: bool,
+    ) {
+        if !(rect.width() > 0.0 && rect.height() > 0.0 && rect.is_finite()) {
+            return;
+        }
+        let matrix = state.current_transform_matrix().m;
+        let strict_2d_translation = state.is_translate_scale()
+            && matrix[0] == 1.0
+            && matrix[1] == 0.0
+            && matrix[2] == 0.0
+            && matrix[3] == 0.0
+            && matrix[4] == 0.0
+            && matrix[5] == 1.0
+            && matrix[6] == 0.0
+            && matrix[7] == 0.0
+            && matrix[8] == 0.0
+            && matrix[9] == 0.0
+            && matrix[10] == 1.0
+            && matrix[11] == 0.0
+            && matrix[12].is_finite()
+            && matrix[13].is_finite()
+            && matrix[14] == 0.0
+            && matrix[15] == 1.0;
+        let mut instance = if strict_2d_translation {
+            let top_left = state.apply_transform(Point::new(rect.left(), rect.top()));
+            if !top_left.x.is_finite()
+                || !top_left.y.is_finite()
+                || !(top_left.x + rect.width()).is_finite()
+                || !(top_left.y + rect.height()).is_finite()
+            {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "shape rect translation",
+                        },
+                    ));
+                return;
+            }
+            let device_rect = if anti_alias {
+                Rect::from_xywh(top_left.x, top_left.y, rect.width(), rect.height())
+            } else {
+                let snapped = flui_foundation::geometry::snap_device_edges(Rect::from_min_max(
+                    Point::new(
+                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.x),
+                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.y),
+                    ),
+                    Point::new(
+                        flui_foundation::geometry::DeviceCoord::from_raw(top_left.x + rect.width()),
+                        flui_foundation::geometry::DeviceCoord::from_raw(
+                            top_left.y + rect.height(),
+                        ),
+                    ),
+                ));
+                Rect::from_ltrb(
+                    snapped.left().get(),
+                    snapped.top().get(),
+                    snapped.right().get(),
+                    snapped.bottom().get(),
+                )
+            };
+            if !(device_rect.width() > 0.0 && device_rect.height() > 0.0) {
+                return;
+            }
+            let lx = device_rect.left() as f32;
+            let ly = device_rect.top() as f32;
+            let lw = device_rect.width() as f32;
+            let lh = device_rect.height() as f32;
+            if !(lx.is_finite()
+                && ly.is_finite()
+                && lw > 0.0
+                && lh > 0.0
+                && lw.is_finite()
+                && lh.is_finite()
+                && (lx + lw).is_finite()
+                && (ly + lh).is_finite()
+                && radii.iter().all(|r| r.is_finite()))
+            {
+                segment
+                    .budget
+                    .record_error(crate::record::command_ir::RecordError::Geometry(
+                        crate::error::GeometryError::Unrepresentable {
+                            context: "shape rect packing",
+                        },
+                    ));
+                return;
+            }
+            crate::record::instancing::RectInstance::rounded_rect_corners(
+                device_rect,
+                color,
+                radii[0],
+                radii[1],
+                radii[2],
+                radii[3],
+            )
+        } else {
+            let Some(instance) = affine_rect_instance(segment, state, rect, color, radii) else {
+                return;
+            };
+            instance
+        };
+        if superellipse {
+            instance = instance.superellipse();
+        }
+        if !anti_alias {
+            instance = instance.aliased();
+        }
+        let clip_id = Self::intern_state_clip(segment, draw_order, state);
+        let _ = segment.rect_batch.add(instance.with_clip_id(clip_id));
+        segment.record_run(
+            DrawRun::Rect(segment.rect_batch.len().saturating_sub(1)..segment.rect_batch.len()),
+            state.clip_chain_ref(),
+        );
+        DrawSegment::push_scissor_region(&mut segment.rect_scissors, state.current_scissor());
+    }
+
+    /// Record a filled or stroked rounded superellipse (`n = 4` squircle).
+    ///
+    /// Circular-corner `SrcOver` solid fills batch into `segment.rect_batch` via the
+    /// `sdRoundedSuperellipse` SDF path (`RectInstance::superellipse`); shader fills,
+    /// non-`SrcOver` blends, elliptical corners, and strokes route through
+    /// `Path::from_rsuperellipse`.
+    pub(crate) fn draw_rsuperellipse(
+        &mut self,
+        segment: &mut DrawSegment,
+        draw_order: &mut Vec<DrawItem>,
+        state: &GpuStateStack,
+        opacity: f32,
+        rsuperellipse: flui_foundation::geometry::RSuperellipse,
+        paint: &Paint,
+    ) {
+        if segment.recording_result().is_err() {
+            return;
+        }
+
+        let corners = [
+            rsuperellipse.tl_radius(),
+            rsuperellipse.tr_radius(),
+            rsuperellipse.br_radius(),
+            rsuperellipse.bl_radius(),
+        ];
+
+        if paint.style == PaintStyle::Fill
+            && paint.blend_mode == BlendMode::SrcOver
+            && !paint.has_shader()
+            && crate::record::instancing::is_direct_circular_box(
+                rsuperellipse.outer_rect(),
+                corners,
+            )
+        {
+            let color = if opacity < 1.0 {
+                paint
+                    .color
+                    .with_opacity(f64::from(paint.color.opacity() * opacity))
+            } else {
+                paint.color
+            };
+            let radii = [
+                corners[0].x as f32,
+                corners[1].x as f32,
+                corners[2].x as f32,
+                corners[3].x as f32,
+            ];
+            Self::record_rounded_box_fill(
+                segment,
+                draw_order,
+                state,
+                rsuperellipse.outer_rect(),
+                color,
+                radii,
+                paint.anti_alias,
+                true,
+            );
+            return;
+        }
+
+        let path = flui_painting::paint::Path::from_rsuperellipse(rsuperellipse);
+        if opacity < 1.0 && !paint.has_shader() {
+            let mut modulated = paint.clone();
+            modulated.color = paint
+                .color
+                .with_opacity(f64::from(paint.color.opacity() * opacity));
+            self.draw_path(segment, draw_order, state, &path, &modulated);
+        } else {
+            self.draw_path(segment, draw_order, state, &path, paint);
         }
     }
 
@@ -455,7 +644,7 @@ impl DrawBatcher {
     /// returns early. A gradient stroke paints its tessellated outline.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state/opacity are disjoint WgpuPainter \
+        reason = "borrow-seam design: segment/draw_order/state/opacity are disjoint FramePainter \
                   fields passed as separate borrows; merging them into a context struct defeats \
                   the disjoint-field borrow split"
     )]
@@ -508,31 +697,18 @@ impl DrawBatcher {
             // shape is large and tile-safe enough for the SSAA tile).
             if paint.blend_mode == BlendMode::SrcOver {
                 let m = state.current_transform();
-                if state.is_axis_aligned() {
-                    // Baked fast path: axis-aligned SrcOver — pre-bake the device-space
-                    // center and encode the per-axis scale as diag(sx, sy).
+                let instance = if state.is_axis_aligned() {
+                    // Baked fast path: axis-aligned SrcOver, pre-baking the device-space
+                    // center and encoding the per-axis scale as diag(sx, sy).
                     let transformed_center = state.apply_transform(center);
                     let sx = m.x_axis.x.hypot(m.x_axis.y);
                     let sy = m.y_axis.x.hypot(m.y_axis.y);
-                    let instance =
-                        state.apply_active_clip(crate::record::instancing::CircleInstance::new(
-                            transformed_center,
-                            radius,
-                            color,
-                            [sx, sy],
-                        ));
-                    let _ = segment.circle_batch.add(instance);
-                    segment.record_run(
-                        DrawRun::Circle(
-                            segment.circle_batch.len().saturating_sub(1)
-                                ..segment.circle_batch.len(),
-                        ),
-                        state.clip_chain(),
-                    );
-                    DrawSegment::push_scissor_region(
-                        &mut segment.circle_scissors,
-                        state.current_scissor(),
-                    );
+                    crate::record::instancing::CircleInstance::new(
+                        transformed_center,
+                        radius,
+                        color,
+                        [sx, sy],
+                    )
                 } else {
                     // Affine instanced path: rotated/skewed SrcOver circle.
                     //
@@ -555,26 +731,24 @@ impl DrawBatcher {
                     let ty = m.x_axis.y * (center.x as f32)
                         + m.y_axis.y * (center.y as f32)
                         + m.w_axis.y;
-                    let instance = state.apply_active_clip(
-                        crate::record::instancing::CircleInstance::with_affine_transform(
-                            linear_cols,
-                            color,
-                            [tx, ty],
-                        ),
-                    );
-                    let _ = segment.circle_batch.add(instance);
-                    segment.record_run(
-                        DrawRun::Circle(
-                            segment.circle_batch.len().saturating_sub(1)
-                                ..segment.circle_batch.len(),
-                        ),
-                        state.clip_chain(),
-                    );
-                    DrawSegment::push_scissor_region(
-                        &mut segment.circle_scissors,
-                        state.current_scissor(),
-                    );
-                }
+                    crate::record::instancing::CircleInstance::with_affine_transform(
+                        linear_cols,
+                        color,
+                        [tx, ty],
+                    )
+                };
+                let clip_id = Self::intern_state_clip(segment, draw_order, state);
+                let _ = segment.circle_batch.add(instance.with_clip_id(clip_id));
+                segment.record_run(
+                    DrawRun::Circle(
+                        segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
+                    ),
+                    state.clip_chain_ref(),
+                );
+                DrawSegment::push_scissor_region(
+                    &mut segment.circle_scissors,
+                    state.current_scissor(),
+                );
             } else {
                 // Slow path: non-SrcOver — tessellate and maybe divert to SSAA.
                 let mode = paint.blend_mode;
@@ -590,25 +764,28 @@ impl DrawBatcher {
                     .tessellate_circle(center, radius, &fill_paint)
                 {
                     Ok((vertices, indices)) => {
-                        // Circle local-space AABB: (2r)×(2r) = 4r²; area_scale converts to device px².
                         let local_area = (radius * 2.0) * (radius * 2.0);
                         let device_area = local_area * state.area_scale();
-                        let ssaa_eligible = variants::ssaa_eligible_for(mode, device_area);
+                        let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area);
                         if ssaa_eligible {
-                            let transform = state.current_transform();
-                            let mut baked = vertices;
-                            for v in &mut baked {
-                                let p =
-                                    transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                                v.position = [p.x, p.y];
-                            }
-                            Self::divert_path_to_ssaa(
-                                segment, draw_order, state, baked, &indices, mode,
+                            Self::submit_transformed_and_divert_to_ssaa(
+                                &mut self.pool,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                mode,
                             );
                         } else {
-                            let key = variants::pipeline_key_from_paint(&fill_paint);
+                            let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment, draw_order, state, vertices, &indices, key,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                key,
                             );
                         }
                     }
@@ -618,11 +795,11 @@ impl DrawBatcher {
                 }
             }
         } else {
-            // Stroked circle — tessellate (fallback).
             self.prime_tessellator_scale(state);
             if Self::shades_with_gradient_pipeline(paint) {
                 let tessellated = self.tessellator.tessellate_circle(center, radius, paint);
                 Self::draw_shaded_tessellation(
+                    &mut self.scratch_positions,
                     segment,
                     draw_order,
                     state,
@@ -639,9 +816,9 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
-                    variants::pipeline_key_from_paint(paint),
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(paint),
                 );
             }
         }
@@ -688,7 +865,15 @@ impl DrawBatcher {
             let tessellated =
                 self.tessellator
                     .tessellate_ellipse(center, Point::new(rx, ry), paint);
-            Self::draw_shaded_tessellation(segment, draw_order, state, tessellated, paint, "oval");
+            Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
+                segment,
+                draw_order,
+                state,
+                tessellated,
+                paint,
+                "oval",
+            );
             return;
         }
 
@@ -721,19 +906,19 @@ impl DrawBatcher {
             let tx = m.x_axis.x * (cx as f32) + m.y_axis.x * (cy as f32) + m.w_axis.x;
             let ty = m.x_axis.y * (cx as f32) + m.y_axis.y * (cy as f32) + m.w_axis.y;
 
-            let instance = state.apply_active_clip(
-                crate::record::instancing::CircleInstance::with_affine_transform(
-                    linear_cols,
-                    color,
-                    [tx, ty],
-                ),
-            );
+            let clip_id = Self::intern_state_clip(segment, draw_order, state);
+            let instance = crate::record::instancing::CircleInstance::with_affine_transform(
+                linear_cols,
+                color,
+                [tx, ty],
+            )
+            .with_clip_id(clip_id);
             let _ = segment.circle_batch.add(instance);
             segment.record_run(
                 DrawRun::Circle(
                     segment.circle_batch.len().saturating_sub(1)..segment.circle_batch.len(),
                 ),
-                state.clip_chain(),
+                state.clip_chain_ref(),
             );
             DrawSegment::push_scissor_region(&mut segment.circle_scissors, state.current_scissor());
         } else if paint.style == PaintStyle::Fill {
@@ -748,28 +933,29 @@ impl DrawBatcher {
                     .tessellate_ellipse(center, radii, &fill_paint)
             {
                 let device_area = rect.width() * rect.height() * f64::from(state.area_scale());
-                let ssaa_eligible = variants::ssaa_eligible_for(mode, device_area as f32);
+                let ssaa_eligible = variants::is_ssaa_eligible(mode, device_area as f32);
                 if ssaa_eligible {
-                    let transform = state.current_transform();
-                    let mut baked = vertices;
-                    for v in &mut baked {
-                        let p = transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                        v.position = [p.x, p.y];
-                    }
-                    Self::divert_path_to_ssaa(segment, draw_order, state, baked, &indices, mode);
+                    Self::submit_transformed_and_divert_to_ssaa(
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        mode,
+                    );
                 } else {
                     Self::submit_transformed_geometry(
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
-                        variants::pipeline_key_from_paint(&fill_paint),
+                        vertices.iter().copied(),
+                        indices,
+                        PipelineKey::from_paint(&fill_paint),
                     );
                 }
             }
         } else {
-            // Stroked oval — tessellate (fallback), unchanged.
             let radii = Point::new(rect.width() / 2.0, rect.height() / 2.0);
             self.prime_tessellator_scale(state);
             if let Ok((vertices, indices)) =
@@ -779,9 +965,9 @@ impl DrawBatcher {
                     segment,
                     draw_order,
                     state,
-                    vertices,
-                    &indices,
-                    variants::pipeline_key_from_paint(paint),
+                    vertices.iter().copied(),
+                    indices,
+                    PipelineKey::from_paint(paint),
                 );
             }
         }
@@ -806,6 +992,7 @@ impl DrawBatcher {
         if Self::shades_with_gradient_pipeline(paint) {
             let tessellated = self.tessellator.tessellate_drrect(&outer, &inner, paint);
             Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
                 segment,
                 draw_order,
                 state,
@@ -817,31 +1004,28 @@ impl DrawBatcher {
         }
         match self.tessellator.tessellate_drrect(&outer, &inner, paint) {
             Ok((vertices, indices)) => {
-                // drrect is a compound (outer minus inner) tessellated fill with no
-                // closed-form SDF, so, like arbitrary paths, SrcOver +
-                // tile-safe + advanced FILLS route to the SSAA tile for AA;
-                // coverage-destructive modes and strokes keep the coverage-correct
-                // tessellated (aliased) path. (Without this, a SrcOver ring/border —
-                // a common UI element — would render aliased.)
                 let mode = paint.blend_mode;
-                // `mode == BlendMode::SrcOver` prefix dropped: SrcOver is tile-safe by
-                // definition (`is_tile_safe_for_ssaa(SrcOver) == true`), so
-                // `ssaa_eligible_for` subsumes it.
                 let device_area = outer.width() * outer.height() * f64::from(state.area_scale());
                 if paint.style == PaintStyle::Fill
-                    && variants::ssaa_eligible_for(mode, device_area as f32)
+                    && variants::is_ssaa_eligible(mode, device_area as f32)
                 {
                     Self::submit_transformed_and_divert_to_ssaa(
-                        segment, draw_order, state, vertices, &indices, mode,
+                        &mut self.pool,
+                        segment,
+                        draw_order,
+                        state,
+                        vertices.iter().copied(),
+                        indices,
+                        mode,
                     );
                 } else {
                     Self::submit_transformed_geometry(
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
-                        variants::pipeline_key_from_paint(paint),
+                        vertices.iter().copied(),
+                        indices,
+                        PipelineKey::from_paint(paint),
                     );
                 }
             }
@@ -875,7 +1059,7 @@ impl DrawBatcher {
     /// (the instanced pipeline has no opacity uniform), mirroring `oval`/`circle`.
     #[expect(
         clippy::too_many_arguments,
-        reason = "borrow-seam design: segment/draw_order/state are disjoint WgpuPainter fields \
+        reason = "borrow-seam design: segment/draw_order/state are disjoint FramePainter fields \
                   passed as separate borrows; arc geometry parameters are all necessary"
     )]
     pub(crate) fn draw_arc(
@@ -901,7 +1085,15 @@ impl DrawBatcher {
             let tessellated =
                 self.tessellator
                     .tessellate_arc(rect, start_angle, sweep_angle, use_center, paint);
-            Self::draw_shaded_tessellation(segment, draw_order, state, tessellated, paint, "arc");
+            Self::draw_shaded_tessellation(
+                &mut self.scratch_positions,
+                segment,
+                draw_order,
+                state,
+                tessellated,
+                paint,
+                "arc",
+            );
             return;
         }
 
@@ -961,7 +1153,7 @@ impl DrawBatcher {
                     DrawRun::Arc(
                         segment.arc_batch.len().saturating_sub(1)..segment.arc_batch.len(),
                     ),
-                    state.clip_chain(),
+                    state.clip_chain_ref(),
                 );
                 DrawSegment::push_scissor_region(
                     &mut segment.arc_scissors,
@@ -991,30 +1183,29 @@ impl DrawBatcher {
                     &fill_paint,
                 ) {
                     Ok((vertices, indices)) => {
-                        // Arc bounding area ≈ rect area (conservative upper bound).
                         let device_area =
                             rect.width() * rect.height() * f64::from(state.area_scale());
-                        // Only route to SSAA for non-SrcOver modes; SrcOver arcs that reach
-                        // this reflection-fallback branch are already tessellated — routing
-                        // them through SSAA again would be redundant. The `mode != SrcOver`
-                        // guard is load-bearing and must NOT be folded into ssaa_eligible_for.
                         let ssaa_eligible = mode != BlendMode::SrcOver
-                            && variants::ssaa_eligible_for(mode, device_area as f32);
+                            && variants::is_ssaa_eligible(mode, device_area as f32);
                         if ssaa_eligible {
-                            let transform = state.current_transform();
-                            let mut baked = vertices;
-                            for v in &mut baked {
-                                let p =
-                                    transform * glam::vec4(v.position[0], v.position[1], 0.0, 1.0);
-                                v.position = [p.x, p.y];
-                            }
-                            Self::divert_path_to_ssaa(
-                                segment, draw_order, state, baked, &indices, mode,
+                            Self::submit_transformed_and_divert_to_ssaa(
+                                &mut self.pool,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                mode,
                             );
                         } else {
-                            let key = variants::pipeline_key_from_paint(&fill_paint);
+                            let key = PipelineKey::from_paint(&fill_paint);
                             Self::submit_transformed_geometry(
-                                segment, draw_order, state, vertices, &indices, key,
+                                segment,
+                                draw_order,
+                                state,
+                                vertices.iter().copied(),
+                                indices,
+                                key,
                             );
                         }
                     }
@@ -1024,7 +1215,6 @@ impl DrawBatcher {
                 }
             }
         } else {
-            // Stroked arcs always tessellate (no instanced stroke pipeline).
             self.prime_tessellator_scale(state);
             match self
                 .tessellator
@@ -1035,9 +1225,9 @@ impl DrawBatcher {
                         segment,
                         draw_order,
                         state,
-                        vertices,
-                        &indices,
-                        variants::pipeline_key_from_paint(paint),
+                        vertices.iter().copied(),
+                        indices,
+                        PipelineKey::from_paint(paint),
                     );
                 }
                 Err(e) => {

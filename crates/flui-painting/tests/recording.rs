@@ -433,6 +433,102 @@ fn non_finite_rows() -> Vec<(&'static str, Record, Refusal)> {
             Refusal::Omitted,
         ),
         (
+            "rsuperellipse",
+            Box::new(move |c| {
+                c.draw_rsuperellipse(
+                    flui_foundation::geometry::RSuperellipse::from_rect_and_radius(
+                        rect,
+                        flui_foundation::geometry::Radius::circular(NAN),
+                    ),
+                    &fill(),
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "inset_shadow",
+            Box::new(move |c| {
+                c.draw_inset_shadow(
+                    RRect::from_rect_circular(rect, 4.0),
+                    Offset::new(NAN, 2.0),
+                    flui_painting::BlurSigma::ZERO,
+                    1.0,
+                    Color::BLACK,
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "decoration_inset_shadow_blur",
+            Box::new(move |c| {
+                let dec = flui_painting::styling::BoxDecoration::new().set_box_shadow(Some(vec![
+                    flui_painting::styling::BoxShadow {
+                        color: Color::BLACK,
+                        offset: Offset::ZERO,
+                        blur_radius: NAN,
+                        spread_radius: 0.0,
+                        inset: true,
+                    },
+                ]));
+                dec.paint(
+                    c,
+                    rect,
+                    flui_painting::styling::DecorationPaintOptions::default(),
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "decoration_inset_shadow_nan_border_radius",
+            Box::new(move |c| {
+                let dec = flui_painting::styling::BoxDecoration::new()
+                    .set_border_radius(Some(flui_painting::styling::BorderRadius::all(
+                        flui_foundation::geometry::Radius::circular(NAN),
+                    )))
+                    .set_box_shadow(Some(vec![flui_painting::styling::BoxShadow {
+                        color: Color::BLACK,
+                        offset: Offset::ZERO,
+                        blur_radius: 4.0,
+                        spread_radius: 0.0,
+                        inset: true,
+                    }]));
+                dec.paint(
+                    c,
+                    rect,
+                    flui_painting::styling::DecorationPaintOptions::default(),
+                );
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "path_from_rrect_nan_corner",
+            Box::new(move |c| {
+                let bad_rrect = RRect::from_rect_and_corners(
+                    rect,
+                    flui_foundation::geometry::Radius::new(NAN, 4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                );
+                c.draw_path(&Path::from_rrect(bad_rrect), &fill());
+            }),
+            Refusal::Omitted,
+        ),
+        (
+            "path_from_rsuperellipse_nan_corner",
+            Box::new(move |c| {
+                let bad_rse = flui_foundation::geometry::RSuperellipse::from_rect_and_corners(
+                    rect,
+                    flui_foundation::geometry::Radius::new(NAN, 4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                    flui_foundation::geometry::Radius::circular(4.0),
+                );
+                c.draw_path(&Path::from_rsuperellipse(bad_rse), &fill());
+            }),
+            Refusal::Omitted,
+        ),
+        (
             "points",
             Box::new(move |c| {
                 c.draw_points_with_mode(PointMode::Points, vec![Point::new(NAN, 0.0)], &fill());
@@ -1364,4 +1460,35 @@ pub(crate) fn a_texture_reads_by_the_order_it_was_met() {
         [1, 2, 1],
         "a seam numbers a texture id as a field reads it"
     );
+}
+
+/// A canvas reports that its transform was set outright or read, or its bounds read, which
+/// composing a transform and drawing are not, and reports it until the recording that saw
+/// it ends.
+pub(crate) fn a_canvas_reports_that_its_placement_was_used_until_its_recording_ends() {
+    use flui_painting::Canvas;
+
+    let mut canvas = Canvas::new();
+    canvas.translate(5.0, 0.0);
+    canvas.scale(2.0, 2.0);
+    canvas.draw_rect(
+        Rect::from_ltrb(0.0, 0.0, 1.0, 1.0),
+        &Paint::fill(Color::RED),
+    );
+    assert!(!canvas.placement_used());
+    canvas.set_transform(Matrix4::identity());
+    canvas.translate(1.0, 0.0);
+    assert!(canvas.placement_used());
+    let _ = canvas.take_recording();
+    assert!(!canvas.placement_used());
+
+    let _ = canvas.transform_matrix();
+    assert!(canvas.placement_used());
+    canvas.reset();
+    assert!(!canvas.placement_used());
+
+    let _ = canvas.bounds();
+    assert!(canvas.placement_used());
+    let _ = canvas.take_recording();
+    assert!(!canvas.placement_used());
 }

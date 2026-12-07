@@ -46,7 +46,8 @@ fn srgb_decode(v: vec3<f32>) -> vec3<f32> {
 fn srgb_encode(v: vec3<f32>) -> vec3<f32> {
     let a = abs(v);
     let low = a * 12.92;
-    let high = 1.055 * pow(a, vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
+    // Clamp base strictly positive so `pow(0.0, ...)` is never evaluated eagerly in `select`.
+    let high = 1.055 * pow(max(a, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - vec3<f32>(0.055);
     return sign(v) * select(high, low, a <= vec3<f32>(0.0031308));
 }
 
@@ -56,8 +57,10 @@ fn pq_encode(y: vec3<f32>) -> vec3<f32> {
     let c1 = 0.8359375;
     let c2 = 18.8515625;
     let c3 = 18.6875;
-    let p = pow(y, vec3<f32>(m1));
-    return pow((c1 + c2 * p) / (1.0 + c3 * p), vec3<f32>(m2));
+    let safe_y = max(y, vec3<f32>(1e-12));
+    let p = pow(safe_y, vec3<f32>(m1));
+    let encoded = pow((c1 + c2 * p) / (1.0 + c3 * p), vec3<f32>(m2));
+    return select(encoded, vec3<f32>(0.0), y <= vec3<f32>(0.0));
 }
 
 // Compress the brightest channel above SDR white toward the headroom, scaling

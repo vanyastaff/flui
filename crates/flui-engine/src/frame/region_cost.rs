@@ -197,8 +197,8 @@ mod tests {
         let cell = f64::from(side) / f64::from(cells.max(1));
         for index in 0..(cells * cells) as usize {
             let (x, y) = (
-                (index as u32 % cells) as f64 * cell,
-                (index as u32 / cells) as f64 * cell,
+                f64::from(index as u32 % cells) * cell,
+                f64::from(index as u32 / cells) * cell,
             );
             let mut canvas = Canvas::new();
             canvas.draw_rect(Rect::from_xywh(x, y, cell, cell), &Paint::fill(Color::RED));

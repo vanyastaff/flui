@@ -16,10 +16,12 @@ here"). A value a contributor saved for those options through `/plugin` wins ove
 
 The same file sets a `PreToolUse` hook, [`.claude/hooks/pr-gate.sh`](.claude/hooks/pr-gate.sh),
 that hands two steps back to the agent before CI or a person sees them: a `git push` while
-`cargo fmt --all --check` finds unformatted files, and a pull request created (`gh api`,
-`gh pr create`, GraphQL or a GitHub MCP tool) without a `## Preflight` or a `## Review` heading; a draft
-passes. It runs no model and reads a command by its shell segments, so a push inside `bash -c`
-is not seen. CI runs its cases, with jq and without (`pr-gate.test.sh`).
+`cargo fmt --all --check` finds unformatted files or `tools/prose-check.sh` fails on `HEAD`
+against `origin/main`, and a pull request created or its body updated without `## Preflight` and
+`## Review` sections or without review evidence under `## Review` (the accepted forms are listed
+in `.claude/hooks/pr-gate.sh`); a draft passes when `draft` is set on the call. It runs no model
+and splits a command on unquoted shell operators, so a push inside `bash -c` is not seen. CI runs
+its cases, with jq and without (`pr-gate.test.sh`).
 
 A `SessionStart` hook, [`.claude/hooks/session-start.sh`](.claude/hooks/session-start.sh), runs
 [`tools/cloud-setup.sh`](tools/cloud-setup.sh) in a Claude Code cloud session only

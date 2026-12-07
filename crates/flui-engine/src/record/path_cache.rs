@@ -45,9 +45,24 @@ const EVICTION_THRESHOLD: u64 = 120;
 )]
 pub struct PathCache<S = RandomState> {
     entries: HashTable<CachedPath>,
+    /// Fast O(1) index from process-minted `(commands_ptr, fill_type, params)`
+    /// to precomputed SipHash. Sound because every live `CachedPath` owns a
+    /// clone of its `Path` (keeping the COW command buffer alive at that
+    /// address until the entry is evicted).
+    ptr_index: rustc_hash::FxHashMap<(usize, u8, GeometryParams), u64>,
     hasher: S,
     max_entries: usize,
     current_frame: u64,
+}
+
+impl<S> std::fmt::Debug for PathCache<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PathCache")
+            .field("len", &self.entries.len())
+            .field("max_entries", &self.max_entries)
+            .field("current_frame", &self.current_frame)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a tessellation depends on: a path, the paint parameters that shape
@@ -66,6 +81,14 @@ pub struct TessellationKey<'a> {
     path: &'a Path,
     params: GeometryParams,
     hash: u64,
+}
+
+impl std::fmt::Debug for TessellationKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TessellationKey")
+            .field("hash", &self.hash)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The paint parameters a tessellation's triangles depend on, with the scale
@@ -132,6 +155,7 @@ impl<S: BuildHasher> PathCache<S> {
     pub fn with_hasher(max_entries: usize, hasher: S) -> Self {
         Self {
             entries: HashTable::with_capacity(max_entries.min(512)),
+            ptr_index: rustc_hash::FxHashMap::default(),
             hasher,
             max_entries,
             current_frame: 0,
@@ -161,6 +185,11 @@ impl<S: BuildHasher> PathCache<S> {
             stroke_join: paint.stroke_join,
             scale_bucket: quantize_scale(max_scale),
         };
+        if let Some(ptr) = path.commands_ptr()
+            && let Some(&hash) = self.ptr_index.get(&(ptr, path.fill_type() as u8, params))
+        {
+            return TessellationKey { path, params, hash };
+        }
         let mut hasher = self.hasher.build_hasher();
         params.hash(&mut hasher);
         path.fill_type().hash(&mut hasher);
@@ -222,10 +251,15 @@ impl<S: BuildHasher> PathCache<S> {
         if self.max_entries == 0 {
             return;
         }
+        let cloned_path = key.path.clone();
+        if let Some(ptr) = cloned_path.commands_ptr() {
+            self.ptr_index
+                .insert((ptr, cloned_path.fill_type() as u8, key.params), key.hash);
+        }
         self.entries.insert_unique(
             key.hash,
             CachedPath {
-                path: key.path.clone(),
+                path: cloned_path,
                 params: key.params,
                 hash: key.hash,
                 vertices,
@@ -240,7 +274,7 @@ impl<S: BuildHasher> PathCache<S> {
     ///
     /// Entries not accessed within the last `EVICTION_THRESHOLD` (120) frames are
     /// removed. Call this once per frame (typically at the start of
-    /// `WgpuPainter::render`).
+    /// `FramePainter::render`).
     #[cfg_attr(
         not(feature = "testing"),
         expect(
@@ -253,8 +287,14 @@ impl<S: BuildHasher> PathCache<S> {
 
         let threshold = self.current_frame.saturating_sub(EVICTION_THRESHOLD);
         let before = self.entries.len();
-        self.entries
-            .retain(|entry| entry.last_used_frame >= threshold);
+        let ptr_index = &mut self.ptr_index;
+        self.entries.retain(|entry| {
+            let keep = entry.last_used_frame >= threshold;
+            if !keep && let Some(ptr) = entry.path.commands_ptr() {
+                ptr_index.remove(&(ptr, entry.path.fill_type() as u8, entry.params));
+            }
+            keep
+        });
         let evicted = before - self.entries.len();
 
         if evicted > 0 {
@@ -272,11 +312,30 @@ impl<S: BuildHasher> PathCache<S> {
             return;
         };
         let mut evicted = false;
+        let ptr_index = &mut self.ptr_index;
         self.entries.retain(|entry| {
             let evict = !evicted && entry.last_used_frame == oldest;
+            if evict && let Some(ptr) = entry.path.commands_ptr() {
+                ptr_index.remove(&(ptr, entry.path.fill_type() as u8, entry.params));
+            }
             evicted |= evict;
             !evict
         });
+    }
+
+    /// Trim cached tessellations according to `level`.
+    pub(crate) fn reclaim(&mut self, level: flui_foundation::memory::MemoryPressureLevel) {
+        if level == flui_foundation::memory::MemoryPressureLevel::Moderate {
+            let keep_target = self.max_entries / 2;
+            while self.entries.len() > keep_target {
+                self.evict_least_recently_used();
+            }
+        } else {
+            self.entries.clear();
+            self.entries.shrink_to_fit(|entry| entry.hash);
+            self.ptr_index.clear();
+            self.ptr_index.shrink_to_fit();
+        }
     }
 }
 
@@ -295,15 +354,9 @@ impl<S: BuildHasher> PathCache<S> {
 /// identity bucket.
 #[must_use]
 fn quantize_scale(max_scale: f32) -> u64 {
-    // Mirror `Tessellator::set_max_scale`'s guard (`> f32::EPSILON`) so the
-    // cache bucket and the tessellation tolerance agree on the effective
-    // scale: a degenerate scale in `(0, EPSILON]` falls back to 1.0 in both,
-    // keeping the cached geometry consistent with its key.
-    let s = if max_scale.is_finite() && max_scale > f32::EPSILON {
-        max_scale
-    } else {
-        1.0
-    };
+    // Share `clamp_tessellation_scale` with `Tessellator::set_max_scale` so the
+    // cache bucket and the tessellation tolerance agree on the effective scale.
+    let s = crate::record::tessellator::clamp_tessellation_scale(max_scale);
     // Two-decimal bucket; `round` keeps adjacent sub-pixel scales together.
     (s * 100.0).round() as u64
 }

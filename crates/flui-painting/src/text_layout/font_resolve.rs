@@ -125,10 +125,17 @@ pub(crate) fn bind_generic_families(db: &mut fontdb::Database) {
 /// every call with no cache of its own, and the cost is candidates × faces.
 /// That is why [`pick_family`] puts every cheaper discriminator ahead of it.
 fn can_render_latin(db: &fontdb::Database, id: fontdb::ID) -> bool {
+    use skrifa::MetadataProvider;
+
     db.with_face_data(id, |data, index| {
-        let font = swash::FontRef::from_index(data, usize::try_from(index).ok()?)?;
+        let font = skrifa::FontRef::from_index(data, index).ok()?;
         let charmap = font.charmap();
-        Some(charmap.map('A') != 0 && charmap.map(' ') != 0)
+        let maps = |ch: char| {
+            charmap
+                .map(ch)
+                .is_some_and(|gid| gid != skrifa::GlyphId::NOTDEF)
+        };
+        Some(maps('A') && maps(' '))
     }) == Some(Some(true))
 }
 

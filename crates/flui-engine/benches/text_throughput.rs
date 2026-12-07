@@ -6,7 +6,7 @@
 //! and after it.
 //!
 //! The scene interleaves each paragraph with a row background, so every paragraph's glyphs must be
-//! ordered against geometry, and renders end to end through `WgpuPainter` (record → encode →
+//! ordered against geometry, and renders end to end through `FramePainter` (record → encode →
 //! submit → wait). The paragraphs are shaped once, outside the timed loop, as a widget tree's
 //! `TextPainter` caches would have them: what is measured is the engine's cost per glyph, not the
 //! shaper's.
@@ -25,7 +25,7 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use flui_engine::WgpuPainter;
+use flui_engine::testing::{FrameEncoder, FramePainter};
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Point, Rect};
 use flui_painting::parley_text::ParagraphSpec;
@@ -115,7 +115,7 @@ fn glyph_count(layouts: &[Arc<ShapedParagraph>]) -> u64 {
         .sum()
 }
 
-fn record_frame(painter: &mut WgpuPainter, layouts: &[Arc<ShapedParagraph>]) {
+fn record_frame(painter: &mut FramePainter, layouts: &[Arc<ShapedParagraph>]) {
     let background = Paint::fill(Color::rgb(245, 245, 245));
     let stripe = Paint::fill(Color::rgb(230, 230, 230));
     painter.draw_rect(
@@ -136,7 +136,7 @@ fn record_frame(painter: &mut WgpuPainter, layouts: &[Arc<ShapedParagraph>]) {
             );
         }
         painter.draw_paragraph(
-            Arc::clone(layout),
+            layout,
             Point::new(16.0, f64::from(y + 4.0)),
             Color::rgb(33, 33, 33),
         );
@@ -144,12 +144,12 @@ fn record_frame(painter: &mut WgpuPainter, layouts: &[Arc<ShapedParagraph>]) {
 }
 
 fn submit_frame(
-    painter: &mut WgpuPainter,
+    painter: &mut FramePainter,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     view: &wgpu::TextureView,
 ) {
-    let mut enc = flui_engine::FrameEncoder::new(device, Some("text-bench-frame"));
+    let mut enc = FrameEncoder::new(device, Some("text-bench-frame"));
     let result = painter.render_to_view(view, &mut enc);
     queue.submit([enc.finish()]);
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -178,7 +178,7 @@ fn text_throughput(c: &mut Criterion) {
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         format,

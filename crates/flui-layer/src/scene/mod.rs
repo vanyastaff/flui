@@ -12,7 +12,7 @@ mod pending;
 mod table;
 mod version;
 
-pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, Entry, EntryIndex};
+pub use content::{BoundaryContent, Bounds, Chunk, ContentBuilder, ContentMark, Entry, EntryIndex};
 pub use footprint::TextureDamageScratch;
 pub use id::{ContentVersion, Lineage, SceneNodeId, SceneNodeMarker, SceneVersionId};
 pub use owner::{

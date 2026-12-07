@@ -11,6 +11,7 @@
 //! - `drawing`   — the `draw_*` methods, one per `DrawOp` variant.
 //! - `scoped`    — `with_*` helpers that pair a `save` with its `restore`.
 
+use std::cell::Cell;
 use std::sync::Arc;
 
 use smallvec::SmallVec;
@@ -55,6 +56,9 @@ pub struct Canvas {
     /// Current transform matrix.
     pub(crate) transform: Matrix4,
 
+    /// Cached finiteness of `transform`, updated whenever `transform` changes.
+    pub(crate) ctm_finite: bool,
+
     /// Save/restore stack (stores previous states).
     pub(crate) save_stack: Vec<CanvasState>,
 
@@ -66,6 +70,10 @@ pub struct Canvas {
     /// [`Canvas::take_recording`] keeps up to [`KEPT_PAINTS`] of its
     /// shader-free paints for the next recording.
     pub(crate) paint_pool: SmallVec<[InternedPaint; 4]>,
+
+    /// Whether the recording being made set the canvas transform outright or
+    /// read where the canvas is: see [`Canvas::placement_used`].
+    pub(crate) placement_used: Cell<bool>,
 }
 
 /// How many interned paints [`Canvas::take_recording`] keeps for the next
@@ -91,8 +99,10 @@ impl Canvas {
         Self {
             display_list: DisplayList::new(),
             transform: Matrix4::identity(),
+            ctm_finite: true,
             save_stack: Vec::new(),
             paint_pool: SmallVec::new(),
+            placement_used: Cell::new(false),
         }
     }
 
@@ -101,9 +111,10 @@ impl Canvas {
     #[inline]
     pub(crate) fn record(&mut self, op: DrawOp) {
         let pool = &self.paint_pool;
-        self.display_list.record(&self.transform, op, |paint| {
-            pooled_paint_finite(pool, paint)
-        });
+        self.display_list
+            .record(&self.transform, self.ctm_finite, op, |paint| {
+                pooled_paint_finite(pool, paint)
+            });
     }
 
     /// Records the op `op` builds around the id of `payload`, which the list
@@ -115,9 +126,15 @@ impl Canvas {
     ) {
         let pool = &self.paint_pool;
         self.display_list
-            .record_with(&self.transform, payload, op, |paint| {
+            .record_with(&self.transform, self.ctm_finite, payload, op, |paint| {
                 pooled_paint_finite(pool, paint)
             });
+    }
+
+    /// Counts a draw refused before constructing its [`DrawOp`].
+    #[inline]
+    pub(crate) fn refuse_non_finite_draw(&mut self) {
+        self.display_list.refuse_non_finite_draw(self.ctm_finite);
     }
 
     /// Returns an `Arc<Paint>` from the per-canvas interning pool,
@@ -169,6 +186,8 @@ impl Canvas {
         self.report_finished();
         let recording = std::mem::take(&mut self.display_list);
         self.transform = Matrix4::identity();
+        self.ctm_finite = true;
+        self.placement_used.set(false);
         self.save_stack.clear();
         self.paint_pool
             .retain(|interned| interned.paint.shader.is_none());
@@ -248,6 +267,8 @@ impl Canvas {
         let commands = std::mem::take(&mut self.display_list);
         let paints = std::mem::take(&mut self.paint_pool);
         self.transform = Matrix4::identity();
+        self.ctm_finite = true;
+        self.placement_used.set(false);
         self.save_stack.clear();
         drop(paints);
         drop(commands);
@@ -279,10 +300,12 @@ impl Canvas {
     }
 
     /// The union of every recorded command that contributes bounds, or
-    /// `None` when none has yet.
+    /// `None` when none has yet. They lie where the canvas is, so reading them
+    /// counts as [`Self::placement_used`].
     #[inline]
     #[must_use]
     pub fn bounds(&self) -> Option<Rect<f64>> {
+        self.placement_used.set(true);
         self.display_list.bounds()
     }
 }

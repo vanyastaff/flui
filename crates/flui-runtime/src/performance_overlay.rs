@@ -219,7 +219,7 @@ mod tests {
         let mut commands = readout.iter();
         let first = commands.next().expect("the readout records a background");
         assert!(
-            matches!(&first.op, DrawOp::RRect { rrect, .. } if rrect.bounding_rect() == BOUNDS),
+            matches!(&first.op, DrawOp::RRect { rrect, .. } if first.payload(*rrect).bounding_rect() == BOUNDS),
             "the first command is the background over the bounds: {:?}",
             first.op
         );

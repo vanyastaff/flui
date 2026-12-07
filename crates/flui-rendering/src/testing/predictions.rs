@@ -1,40 +1,4 @@
 //! What a box predicts about itself, held to what it lays out (ADR-0406 §4).
-//!
-//! A box answers three questions without laying out: its intrinsic sizes, its dry layout and its
-//! dry baseline. A parent that sizes or aligns a child by them trusts that the layout agrees, so
-//! a box whose prediction drifts from its `perform_layout` lays its parent out wrong while its own
-//! layout looks right. [`check_predictions`] asks every box of a subtree whose layout is current
-//! each question again at the constraints of its committed layout and compares:
-//!
-//! - each intrinsic is finite and not negative, and each minimum is at most its maximum, at an
-//!   unbounded extent and, where the committed constraints bound the other axis, at that bound;
-//! - the dry layout at the committed constraints is the committed size;
-//! - the dry baseline at the committed constraints is the baseline the layout gives a parent, for
-//!   each [`TextBaseline`], a box with none of either kind agreeing with itself.
-//!
-//! The answers are compared exactly, as Flutter 3.50.1's `debugCheckIntrinsicSizes` compares them
-//! (`rendering/box.dart:2657`, the dry layout at `:2755`, `_debugVerifyDryBaselines` at `:2780`).
-//! Flutter tests a width at the height bound when the constraints bound the width
-//! (`:2717`), so a box laid out under a bounded height and an unbounded width is never asked its
-//! width at that height; here each extent is the bound of its own axis.
-//!
-//! Every question is computed again at each node it reaches and reads and writes no layout cache,
-//! as Flutter's check bypasses its own (`shouldCache = !RenderObject.debugCheckingIntrinsics`,
-//! `:1600`), and a query that fails records no layout poison: turning the check on changes
-//! neither what a later query finds cached, nor which marks a later invalidation escalates, nor
-//! what a scenario counts. A box that answers a question by its default (a dry layout of
-//! [`Size::ZERO`]) is held to it like any other answer: a parent that asks gets that default.
-//!
-//! A box whose own layout or a layout below it is not current is not asked: one laid out before
-//! and marked since, one that is poisoned and stands in with its last committed size, and every
-//! box above either. Its answers would be computed from a subtree its committed layout did not
-//! see. A box never laid out (a child its parent leaves out, as an offstage entry of a theater or
-//! a child past a lazy list's window) is not asked either, and its parent is: the parent's layout
-//! did not read it. [`Coverage`] lists each box of the subtree under one of the three.
-//!
-//! The check is not on for every mount. The catalog of render objects
-//! (`render_object_harness`) calls it on every row; a render object's own tests may call it on
-//! their trees.
 
 use std::fmt;
 
@@ -241,8 +205,43 @@ impl fmt::Display for Mispredictions {
 impl std::error::Error for Mispredictions {}
 
 /// Hold the predictions of every box of the subtree at `root` whose layout is current to its
-/// layout: see the [module](self). A box never laid out is not asked; a box whose layout is not
-/// current is not asked, nor is a box above one. The [`Coverage`] says which boxes were asked.
+/// layout.
+///
+/// A box answers three questions without laying out: its intrinsic sizes, its dry layout and its
+/// dry baseline. A parent that sizes or aligns a child by them trusts that the layout agrees, so
+/// a box whose prediction drifts from its `perform_layout` lays its parent out wrong while its own
+/// layout looks right. `check_predictions` asks every box of a subtree whose layout is current
+/// each question again at the constraints of its committed layout and compares:
+///
+/// - each intrinsic is finite and not negative, and each minimum is at most its maximum, at an
+///   unbounded extent and, where the committed constraints bound the other axis, at that bound;
+/// - the dry layout at the committed constraints is the committed size;
+/// - the dry baseline at the committed constraints is the baseline the layout gives a parent, for
+///   each [`TextBaseline`], a box with none of either kind agreeing with itself.
+///
+/// The answers are compared exactly, as Flutter 3.50.1's `debugCheckIntrinsicSizes` compares them
+/// (`rendering/box.dart:2657`, the dry layout at `:2755`, `_debugVerifyDryBaselines` at `:2780`).
+/// Flutter tests a width at the height bound when the constraints bound the width
+/// (`:2717`), so a box laid out under a bounded height and an unbounded width is never asked its
+/// width at that height; here each extent is the bound of its own axis.
+///
+/// Every question is computed again at each node it reaches and reads and writes no layout cache,
+/// as Flutter's check bypasses its own (`shouldCache = !RenderObject.debugCheckingIntrinsics`,
+/// `:1600`), and a query that fails records no layout poison: turning the check on changes
+/// neither what a later query finds cached, nor which marks a later invalidation escalates, nor
+/// what a scenario counts. A box that answers a question by its default (a dry layout of
+/// [`Size::ZERO`]) is held to it like any other answer: a parent that asks gets that default.
+///
+/// A box whose own layout or a layout below it is not current is not asked: one laid out before
+/// and marked since, one that is poisoned and stands in with its last committed size, and every
+/// box above either. Its answers would be computed from a subtree its committed layout did not
+/// see. A box never laid out (a child its parent leaves out, as an offstage entry of a theater or
+/// a child past a lazy list's window) is not asked either, and its parent is: the parent's layout
+/// did not read it. [`Coverage`] lists each box of the subtree under one of the three.
+///
+/// The check is not on for every mount. The catalog of render objects
+/// (`render_object_harness`) calls it on every row; a render object's own tests may call it on
+/// their trees.
 ///
 /// # Errors
 ///

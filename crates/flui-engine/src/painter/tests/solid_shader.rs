@@ -28,7 +28,7 @@ fn bounds() -> Rect<f64> {
 }
 
 fn record(
-    p: &mut WgpuPainter,
+    p: &mut FramePainter,
     route: Route,
     shape: Shape,
     paint: &Paint,
@@ -83,14 +83,14 @@ fn record(
             canvas.restore();
             let list = canvas.finish();
             let mut dispatcher = crate::layers::dispatcher::LayerDispatcher::new(p);
-            crate::layers::dispatch::dispatch_commands(&list, &mut dispatcher);
+            crate::layers::routing::dispatch_commands(&list, &mut dispatcher);
         }
     }
 }
 
-fn render(draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
+fn render(draw: impl FnOnce(&mut FramePainter)) -> Vec<u8> {
     let (device, queue) = test_device_and_queue();
-    let (target, view) = crate::test_support::create_target(
+    let (target, view) = crate::tests::support::create_target(
         &device,
         "Solid shader contract",
         SIZE,
@@ -98,7 +98,7 @@ fn render(draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
         READBACK_FORMAT,
         wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
     );
-    let mut painter = WgpuPainter::with_shared_device(
+    let mut painter = FramePainter::with_shared_device(
         Arc::clone(&device),
         Arc::clone(&queue),
         READBACK_FORMAT,
@@ -132,7 +132,7 @@ fn render(draw: impl FnOnce(&mut WgpuPainter)) -> Vec<u8> {
         .submit_encoder(encoder)
         .expect("solid shader submission completes");
     painter.finish_frame();
-    crate::test_support::readback_bytes(&device, &queue, &target, SIZE, SIZE)
+    crate::tests::support::readback_bytes(&device, &queue, &target, SIZE, SIZE)
 }
 
 fn near(actual: [u8; 4], expected: [u8; 4], context: &str) {

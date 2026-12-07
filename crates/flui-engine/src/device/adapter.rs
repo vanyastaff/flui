@@ -16,7 +16,7 @@
 //! negotiated device: capture wants wgpu's default (downlevel-friendly)
 //! device instead.
 
-use crate::error::{EngineError, EngineResult};
+use crate::error::{Error, Result};
 
 /// What the GPU adapter reports, which the device request is negotiated from.
 ///
@@ -67,6 +67,27 @@ impl GpuCapabilities {
     pub(crate) fn supports_dual_source_blending(&self) -> bool {
         self.features.contains(wgpu::Features::DUAL_SOURCE_BLENDING)
     }
+
+    /// Hardware `BC1`..`BC7` block texture compression (`DXT` / `BCn`).
+    #[must_use]
+    pub(crate) fn supports_bc_compression(&self) -> bool {
+        self.features
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+    }
+
+    /// Hardware `ETC2` / `EAC` block texture compression.
+    #[must_use]
+    pub(crate) fn supports_etc2_compression(&self) -> bool {
+        self.features
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_ETC2)
+    }
+
+    /// Hardware `ASTC` LDR block texture compression.
+    #[must_use]
+    pub(crate) fn supports_astc_compression(&self) -> bool {
+        self.features
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC)
+    }
 }
 
 /// The one `RequestAdapterOptions` policy for this engine.
@@ -98,7 +119,7 @@ pub(crate) async fn adapter_and_device(
     instance: &wgpu::Instance,
     attempt: crate::device::backend::Attempt,
     surface: Option<&wgpu::Surface<'static>>,
-) -> EngineResult<(wgpu::Adapter, GpuCapabilities, wgpu::Device, wgpu::Queue)> {
+) -> Result<(wgpu::Adapter, GpuCapabilities, wgpu::Device, wgpu::Queue)> {
     let adapter = adapter_for(instance, attempt, surface).await?;
     let (capabilities, device, queue) = device_on(&adapter).await?;
     Ok((adapter, capabilities, device, queue))
@@ -110,7 +131,7 @@ pub(crate) async fn adapter_for(
     instance: &wgpu::Instance,
     attempt: crate::device::backend::Attempt,
     surface: Option<&wgpu::Surface<'static>>,
-) -> EngineResult<wgpu::Adapter> {
+) -> Result<wgpu::Adapter> {
     instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             // WARP is asked for by name: the software adapter is this
@@ -119,14 +140,14 @@ pub(crate) async fn adapter_for(
             ..trusted_adapter_options(wgpu::PowerPreference::HighPerformance, surface)
         })
         .await
-        .map_err(EngineError::adapter_request)
+        .map_err(Error::adapter_request)
 }
 
 /// The capability-negotiated device on `adapter`, and the capabilities
 /// it was negotiated from.
 pub(crate) async fn device_on(
     adapter: &wgpu::Adapter,
-) -> EngineResult<(GpuCapabilities, wgpu::Device, wgpu::Queue)> {
+) -> Result<(GpuCapabilities, wgpu::Device, wgpu::Queue)> {
     let capabilities = GpuCapabilities::detect(adapter);
     let (device, queue) = request_flui_device(adapter, &capabilities, "FLUI GPU Device").await?;
     Ok((capabilities, device, queue))
@@ -137,13 +158,13 @@ pub(crate) async fn device_on(
 ///
 /// # Errors
 ///
-/// Returns [`EngineError::DeviceCreation`] when the driver rejects the
+/// Returns [`Error::DeviceCreation`] when the driver rejects the
 /// requested device.
 pub(crate) async fn request_flui_device(
     adapter: &wgpu::Adapter,
     capabilities: &GpuCapabilities,
     label: &str,
-) -> EngineResult<(wgpu::Device, wgpu::Queue)> {
+) -> Result<(wgpu::Device, wgpu::Queue)> {
     let adapter_limits = adapter.limits();
     adapter
         .request_device(&wgpu::DeviceDescriptor {
@@ -156,7 +177,7 @@ pub(crate) async fn request_flui_device(
             trace: wgpu::Trace::Off,
         })
         .await
-        .map_err(EngineError::device_creation)
+        .map_err(Error::device_creation)
 }
 
 /// Required GPU features based on capabilities and adapter support.
@@ -197,6 +218,18 @@ pub(crate) fn required_features(capabilities: &GpuCapabilities) -> wgpu::Feature
     // The driver's pipeline cache, which `GpuContext::load_pipeline_cache`
     // keeps between runs; wgpu offers it on Vulkan alone.
     features |= capabilities.features & wgpu::Features::PIPELINE_CACHE;
+
+    // Hardware block-compressed texture formats (`KTX2` zero-copy upload),
+    // negotiated opportunistically wherever the adapter advertises them.
+    if capabilities.supports_bc_compression() {
+        features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
+    }
+    if capabilities.supports_etc2_compression() {
+        features |= wgpu::Features::TEXTURE_COMPRESSION_ETC2;
+    }
+    if capabilities.supports_astc_compression() {
+        features |= wgpu::Features::TEXTURE_COMPRESSION_ASTC;
+    }
 
     features
 }
@@ -254,6 +287,9 @@ mod tests {
             wgpu::Features::TIMESTAMP_QUERY,
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
             wgpu::Features::PIPELINE_CACHE,
+            wgpu::Features::TEXTURE_COMPRESSION_BC,
+            wgpu::Features::TEXTURE_COMPRESSION_ETC2,
+            wgpu::Features::TEXTURE_COMPRESSION_ASTC,
         ] {
             let capabilities = GpuCapabilities {
                 features,

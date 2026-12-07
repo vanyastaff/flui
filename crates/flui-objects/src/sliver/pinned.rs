@@ -48,6 +48,11 @@ impl PinnedChildren {
         RenderUpdateImpact::LAYOUT | RenderUpdateImpact::SEMANTICS
     }
 
+    /// The pinned indices, inside the band or outside it.
+    pub(super) fn indices(&self) -> &BTreeSet<usize> {
+        &self.indices
+    }
+
     /// Lay out and place every pinned index outside `band` that has an
     /// attached child, at the place `place` gives for its logical index, and
     /// announce each slot laid out on `pass`. An index `place` has no place

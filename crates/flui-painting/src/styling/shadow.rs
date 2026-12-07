@@ -3,7 +3,7 @@
 use crate::styling::Color;
 use flui_foundation::geometry::{
     Offset,
-    traits::{NumericUnit, Unit},
+    traits::{CoordinateSpace, NumericUnit},
 };
 
 /// A single shadow cast by a shape.
@@ -21,7 +21,7 @@ use flui_foundation::geometry::{
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct Shadow<T: Unit = f64> {
+pub struct Shadow<T: CoordinateSpace = f64> {
     /// The color of the shadow.
     pub color: Color,
 
@@ -36,7 +36,7 @@ pub struct Shadow<T: Unit = f64> {
     pub blur_radius: T,
 }
 
-impl<T: Unit> Shadow<T> {
+impl<T: CoordinateSpace> Shadow<T> {
     /// Creates a new shadow.
     ///
     /// # Arguments
@@ -136,7 +136,7 @@ where
     }
 }
 
-impl<T: Unit> Default for Shadow<T> {
+impl<T: CoordinateSpace> Default for Shadow<T> {
     #[inline]
     fn default() -> Self {
         Self {
@@ -179,7 +179,7 @@ impl<T: Unit> Default for Shadow<T> {
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct BoxShadow<T: Unit = f64> {
+pub struct BoxShadow<T: CoordinateSpace = f64> {
     /// The color of the shadow.
     pub color: Color,
 
@@ -201,7 +201,7 @@ pub struct BoxShadow<T: Unit = f64> {
     pub inset: bool,
 }
 
-impl<T: Unit> BoxShadow<T> {
+impl<T: CoordinateSpace> BoxShadow<T> {
     /// Creates a new box shadow.
     ///
     /// # Arguments
@@ -340,7 +340,7 @@ where
     }
 }
 
-impl<T: Unit> From<Shadow<T>> for BoxShadow<T> {
+impl<T: CoordinateSpace> From<Shadow<T>> for BoxShadow<T> {
     #[inline]
     fn from(shadow: Shadow<T>) -> Self {
         Self {
@@ -353,7 +353,7 @@ impl<T: Unit> From<Shadow<T>> for BoxShadow<T> {
     }
 }
 
-impl<T: Unit> Default for BoxShadow<T> {
+impl<T: CoordinateSpace> Default for BoxShadow<T> {
     #[inline]
     fn default() -> Self {
         Self {

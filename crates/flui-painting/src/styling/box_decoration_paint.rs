@@ -1,6 +1,6 @@
 //! How a [`BoxDecoration`] records itself: [`BoxDecoration::paint`] draws,
-//! in order, shadows, the background (colour or gradient), the image and the
-//! border, each resolved against the concrete paint rect;
+//! in order, outer shadows, the background (colour or gradient), the image,
+//! inset shadows and the border, each resolved against the concrete paint rect;
 //! [`BoxDecoration::hit_test`] answers against the same silhouette.
 //!
 //! Nothing is rasterized here: the commands go into the canvas's display
@@ -126,21 +126,17 @@ impl DecorationPaintOptions {
 }
 impl BoxDecoration {
     /// Paints this decoration into `rect` on `canvas` in this order:
-    /// shadows, then background color/gradient, then the decoration image,
-    /// then the border.
+    /// outer shadows, then background color/gradient, then the decoration
+    /// image, then inset shadows (clipped to the padding box), then the border.
     pub fn paint(&self, canvas: &mut Canvas, rect: Rect<f64>, options: DecorationPaintOptions) {
         let decoration = self;
         let silhouette = resolve_silhouette(rect, decoration);
 
-        // 1. Shadows (behind everything). Inset shadows are an inner-glow
-        //    effect drawn INSIDE the shape above the background — a
-        //    different compositing path the engine does not expose yet;
-        //    painting them as outer drop shadows would be visually wrong,
-        //    so they are skipped loudly rather than rendered wrongly.
+        // 1. Outer shadows (behind everything). Inset shadows paint after the
+        //    background and decoration image, below the border (CSS Backgrounds 3).
         if let Some(shadows) = &decoration.box_shadow {
             for shadow in shadows {
                 if shadow.inset {
-                    tracing::warn!(?shadow.color, "inset box shadows are not painted yet");
                     continue;
                 }
                 match &silhouette {
@@ -246,9 +242,7 @@ impl BoxDecoration {
         // the circle, and `restore` closes it so the border painted afterwards is
         // untouched.
         //
-        // The clip is a distance field, not tessellated geometry, so the circle
-        // is exact — the ~6% diagonal bulge that rules out drrect for a circular
-        // *ring* does not apply to a clip.
+        // The clip is an exact distance field, not tessellated geometry.
         let layers = decoration.image_layers();
         if !layers.is_empty() {
             match &silhouette {
@@ -273,6 +267,23 @@ impl BoxDecoration {
                 Silhouette::RRect(_) | Silhouette::Rect => {
                     paint_image_layers(canvas, rect, layers);
                 }
+            }
+        }
+
+        // 3.5. Inset shadows (inside the padding edge, above background and image,
+        //      below the border; CSS Backgrounds 3 §7.1.1).
+        if let Some(shadows) = &decoration.box_shadow {
+            for shadow in shadows {
+                if !shadow.inset {
+                    continue;
+                }
+                paint_inset_shadow(
+                    canvas,
+                    rect,
+                    &silhouette,
+                    decoration.border.as_ref(),
+                    shadow,
+                );
             }
         }
 
@@ -347,18 +358,11 @@ fn paint_circle_shadow(canvas: &mut Canvas, circle: Circle<f64>, shadow: &BoxSha
     );
 }
 
-/// Paints a uniform border on a circle as a STROKED circle,
-/// NOT `draw_drrect` on an inscribed rounded rect: `tessellate_drrect`
-/// approximates each 90-degree corner with a single quadratic Bezier,
-/// which bulges the ring outward by about 6% on the diagonals relative
-/// to `draw_circle`'s exact SDF fill, so the two shapes would visibly
-/// disagree.
-///
-/// The stroke is centered so its OUTER edge lands exactly on the fill
-/// radius, matching the inside-stroke convention `paint_border` above
-/// already uses for the rect/rrect path (a filled outer/inner pair via
-/// `draw_drrect`) rather than a stroke-align setting, which FLUI's
-/// `BorderSide` does not thread through this call. A width *exactly* at
+/// Paints a uniform border on a circle as a stroked circle centered at
+/// `radius - width / 2` so its outer edge lands directly on the fill radius,
+/// matching the inside-stroke convention `paint_border` uses for the rect and
+/// rounded-rect paths without needing a double-rounded-rect contour.
+/// A width *exactly* at
 /// the diameter still satisfies that invariant — the stroke centers at
 /// radius 0 and spans `±radius`, so it paints a full disc in the border
 /// color. Only a width that *exceeds* the diameter is unsatisfiable
@@ -366,34 +370,18 @@ fn paint_circle_shadow(canvas: &mut Canvas, circle: Circle<f64>, shadow: &BoxSha
 /// skipped rather than clamped, since clamping paints a disc **outside**
 /// the fill instead of a ring inside it (see the guard below).
 ///
-/// A non-uniform border on a circle is UNIMPLEMENTED, and the blocker is
-/// a missing primitive rather than missing work here.
-///
-/// A subset is well defined: a non-uniform border on a circle with
-/// exactly one distinct *visible* colour and no hairline side. It is not
-/// drawn by walking the sides as arcs; it takes an `RRect` from the
-/// circle's bounding rect, deflates and inflates it by each side's
-/// stroke inset/outset, and emits a single drrect. So a
-/// border visible on one side only comes out as a crescent of varying
-/// thickness, not as a constant-width arc.
-///
-/// Reproducing that here would mean a `draw_drrect` whose corners are a
-/// true circle. FLUI's tessellates each 90° corner with one quadratic
-/// Bézier, which bulges roughly 6% on the diagonals — the same reason
-/// the uniform path above strokes a circle instead of inscribing a
-/// rounded rect. Emitting it anyway would put a visibly non-circular
-/// ring around a circular fill, so this warns (at most once per process,
-/// [`WARN_CIRCLE_NON_UNIFORM_BORDER`]) and paints nothing. Falling
-/// through to the per-side strip painter below is not an option either:
-/// that draws a square frame around a circular fill.
+/// A non-uniform border on a circle is unimplemented: combining per-side
+/// border widths or colours with curved shapes is not supported yet (matching
+/// `paint_border` below), and falling through to the per-side strip painter
+/// would draw a square frame around a circular fill. So this warns at most
+/// once per process ([`WARN_CIRCLE_NON_UNIFORM_BORDER`]) and paints nothing.
 fn paint_circle_border(canvas: &mut Canvas, circle: Circle<f64>, border: &crate::styling::Border) {
     if !border.is_uniform() {
         WARN_CIRCLE_NON_UNIFORM_BORDER.call_once(|| {
             tracing::warn!(
                 "non-uniform border on a BoxShape::Circle is not painted; \
-                 painting it needs a double rounded rect whose corners are a true \
-                 circle, and ours approximates each corner with one quadratic \
-                 Bezier (this warn fires once per process)"
+                 per-side circular borders are not supported yet \
+                 (this warn fires once per process)"
             );
         });
         return;
@@ -445,6 +433,187 @@ fn paint_shadow(canvas: &mut Canvas, rect: Rect<f64>, rrect: Option<RRect>, shad
         &Path::from_rrect(silhouette),
         shadow.color,
         shadow.blur_radius,
+    );
+}
+
+/// Paints an inner box shadow clipped to the decoration's padding edge
+/// (inside any solid border, CSS Backgrounds 3 §7.1.1).
+///
+/// For `BoxShape::Circle`, `RRect::from_rect_circular` with radius equal to half
+/// the inner diameter evaluates the exact Euclidean circle SDF in the shadow shader.
+fn paint_inset_shadow(
+    canvas: &mut Canvas,
+    rect: Rect<f64>,
+    silhouette: &Silhouette,
+    border: Option<&crate::styling::Border>,
+    shadow: &BoxShadow,
+) {
+    use crate::display_list::BlurSigma;
+    use flui_foundation::geometry::Radius;
+
+    let Some(sigma) = BlurSigma::from_blur_radius(shadow.blur_radius) else {
+        canvas.refuse_non_finite_draw();
+        return;
+    };
+    if let Some(bdr) = border {
+        for side in [&bdr.left, &bdr.top, &bdr.right, &bdr.bottom] {
+            if let Some(s) = side
+                && s.style.is_solid()
+                && !s.width.is_finite()
+            {
+                canvas.refuse_non_finite_draw();
+                return;
+            }
+        }
+    }
+
+    let side_width = |side: &Option<crate::styling::BorderSide>| {
+        side.filter(|s| s.style.is_solid())
+            .map_or(0.0, |s| s.width.max(0.0))
+    };
+
+    let padding_box = match silhouette {
+        Silhouette::Circle(circle) => {
+            if !circle.center.x.is_finite()
+                || !circle.center.y.is_finite()
+                || !circle.radius.is_finite()
+            {
+                canvas.refuse_non_finite_draw();
+                return;
+            }
+            let inset = match border {
+                Some(b) if b.is_uniform() => side_width(&b.top),
+                _ => 0.0,
+            };
+            let inner_radius = circle.radius - inset;
+            if !inner_radius.is_finite() || inner_radius <= 0.0 {
+                if !inner_radius.is_finite()
+                    || !shadow.offset.dx.is_finite()
+                    || !shadow.offset.dy.is_finite()
+                    || !shadow.spread_radius.is_finite()
+                {
+                    canvas.refuse_non_finite_draw();
+                }
+                return;
+            }
+            let diameter = inner_radius * 2.0;
+            let bounds = Rect::from_xywh(
+                circle.center.x - inner_radius,
+                circle.center.y - inner_radius,
+                diameter,
+                diameter,
+            );
+            RRect::from_rect_circular(bounds, inner_radius)
+        }
+        Silhouette::RRect(rrect) => {
+            let raw_corners = [
+                rrect.top_left,
+                rrect.top_right,
+                rrect.bottom_right,
+                rrect.bottom_left,
+            ];
+            if !rrect.rect.is_finite()
+                || !raw_corners
+                    .into_iter()
+                    .all(|rad| rad.x.is_finite() && rad.y.is_finite())
+            {
+                canvas.refuse_non_finite_draw();
+                return;
+            }
+            let clean = |rad: Radius<f64>| {
+                if rad.x > 0.0 && rad.y > 0.0 {
+                    rad
+                } else {
+                    Radius::ZERO
+                }
+            };
+            let base = RRect::from_rect_and_corners(
+                rrect.rect,
+                clean(raw_corners[0]),
+                clean(raw_corners[1]),
+                clean(raw_corners[2]),
+                clean(raw_corners[3]),
+            )
+            .normalized();
+            let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
+                (
+                    side_width(&bdr.left),
+                    side_width(&bdr.top),
+                    side_width(&bdr.right),
+                    side_width(&bdr.bottom),
+                )
+            });
+            let inner_rect = Rect::from_ltrb(
+                base.rect.left() + l,
+                base.rect.top() + t,
+                base.rect.right() - r,
+                base.rect.bottom() - b,
+            );
+            if !(inner_rect.width() > 0.0 && inner_rect.height() > 0.0) {
+                if !inner_rect.is_finite()
+                    || !shadow.offset.dx.is_finite()
+                    || !shadow.offset.dy.is_finite()
+                    || !shadow.spread_radius.is_finite()
+                {
+                    canvas.refuse_non_finite_draw();
+                }
+                return;
+            }
+            RRect::from_rect_and_corners(
+                inner_rect,
+                Radius::new(
+                    (base.top_left.x - l).max(0.0),
+                    (base.top_left.y - t).max(0.0),
+                ),
+                Radius::new(
+                    (base.top_right.x - r).max(0.0),
+                    (base.top_right.y - t).max(0.0),
+                ),
+                Radius::new(
+                    (base.bottom_right.x - r).max(0.0),
+                    (base.bottom_right.y - b).max(0.0),
+                ),
+                Radius::new(
+                    (base.bottom_left.x - l).max(0.0),
+                    (base.bottom_left.y - b).max(0.0),
+                ),
+            )
+        }
+        Silhouette::Rect => {
+            let (l, t, r, b) = border.map_or((0.0, 0.0, 0.0, 0.0), |bdr| {
+                (
+                    side_width(&bdr.left),
+                    side_width(&bdr.top),
+                    side_width(&bdr.right),
+                    side_width(&bdr.bottom),
+                )
+            });
+            let inner_rect = Rect::from_ltrb(
+                rect.left() + l,
+                rect.top() + t,
+                rect.right() - r,
+                rect.bottom() - b,
+            );
+            if !(inner_rect.width() > 0.0 && inner_rect.height() > 0.0) {
+                if !inner_rect.is_finite()
+                    || !shadow.offset.dx.is_finite()
+                    || !shadow.offset.dy.is_finite()
+                    || !shadow.spread_radius.is_finite()
+                {
+                    canvas.refuse_non_finite_draw();
+                }
+                return;
+            }
+            RRect::from_rect_circular(inner_rect, 0.0)
+        }
+    };
+
+    canvas.draw_inset_shadow(
+        padding_box,
+        shadow.offset,
+        sigma,
+        shadow.spread_radius,
+        shadow.color,
     );
 }
 
