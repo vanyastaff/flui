@@ -1103,7 +1103,8 @@ mod tests {
 
     /// What the flush left unstored is stored by another thread: a value
     /// whose write failed twice is written again in a later pass, and one
-    /// that keeps failing is named once the deadline draws near, and one a
+    /// that keeps failing past passes whose pauses double is named once the
+    /// deadline draws near, and one a
     /// later write cannot store (a conflict) is named after one pass.
     fn unstored_values_are_written_again_until_stored_or_the_deadline() {
         let storage = MemoryStorage::new();
@@ -1145,7 +1146,10 @@ mod tests {
         );
         assert_eq!(notes.state(), FlushState::Failed(StorageError::Conflict));
 
-        for _ in 0..64 {
+        // The inline flush and three passes, 100 and 200 ms apart, fail; a
+        // fourth pass, which a pause that did not double would reach within
+        // the window, would store the value.
+        for _ in 0..4 {
             storage.fail_next(StorageError::Full);
         }
         notes.publish(
@@ -1156,7 +1160,7 @@ mod tests {
         let _ = flush(&host);
         let unstored = host.unstored().expect("the failed value is unstored");
         let started = Instant::now();
-        let window = Duration::from_millis(400);
+        let window = Duration::from_millis(500);
         assert_eq!(unstored.store_until(started + window), [NOTES]);
         assert!(
             started.elapsed() >= Duration::from_millis(250),
