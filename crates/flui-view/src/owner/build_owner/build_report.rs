@@ -22,12 +22,17 @@ pub(super) struct FrameBuildCounts {
     /// the report's own figures are what the tree did since.
     mounted_at_reset: u64,
     unmounted_at_reset: u64,
-    /// Every build of every pass since the owner was made; a reset leaves it.
-    totals: BuildTotals,
+    /// The builds of every pass before this one, folded in when a pass is reset; the current
+    /// pass is added when the totals are read. A build bumps only the pass's own counters, so
+    /// the totals cost the build loop nothing.
+    passes_before: BuildTotals,
 }
 
 impl FrameBuildCounts {
-    fn clear(&mut self, elements: &ElementCounts) {
+    /// Fold this pass into [`Self::passes_before`] and start the next one. `elements_built` is
+    /// the number of distinct elements this pass built.
+    fn clear(&mut self, elements: &ElementCounts, elements_built: usize) {
+        self.passes_before = self.totals(elements_built);
         self.seen = None;
         self.counts = [0; RebuildReason::COUNT];
         self.builds_run = 0;
@@ -35,14 +40,29 @@ impl FrameBuildCounts {
         self.unmounted_at_reset = elements.unmounted.get();
     }
 
-    /// A build ran to completion for `reasons`; `first_in_pass` when this pass had not built the
-    /// element before.
-    pub(super) fn record_build(&mut self, reasons: RebuildReasons, first_in_pass: bool) {
-        self.builds_run += 1;
-        self.totals.builds_run = self.totals.builds_run.saturating_add(1);
-        if first_in_pass {
-            self.totals.elements_built = self.totals.elements_built.saturating_add(1);
+    /// The builds of every pass so far, this one included, which has built `elements_built`
+    /// distinct elements. The mount and unmount figures are left at the folded ones; the owner
+    /// reads them from its [`ElementCounts`].
+    fn totals(&self, elements_built: usize) -> BuildTotals {
+        let widen = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
+        let mut totals = self.passes_before;
+        totals.elements_built = totals.elements_built.saturating_add(widen(elements_built));
+        totals.builds_run = totals.builds_run.saturating_add(widen(self.builds_run));
+        for (total, &count) in totals.by_reason.iter_mut().zip(&self.counts) {
+            *total = total.saturating_add(widen(count));
         }
+        if let Some(seen) = self.seen {
+            match &mut totals.reasons {
+                Some(reasons) => reasons.merge(seen),
+                None => totals.reasons = Some(seen),
+            }
+        }
+        totals
+    }
+
+    /// A build ran to completion for `reasons`.
+    pub(super) fn record_build(&mut self, reasons: RebuildReasons) {
+        self.builds_run += 1;
         for reason in reasons.iter() {
             self.record(reason);
         }
@@ -57,16 +77,9 @@ impl FrameBuildCounts {
         if let Some(slot) = self.counts.get_mut(index) {
             *slot += 1;
         }
-        if let Some(total) = self.totals.by_reason.get_mut(index) {
-            *total = total.saturating_add(1);
-        }
         match &mut self.seen {
             Some(seen) => seen.insert(reason),
             None => self.seen = Some(RebuildReasons::from_reason(reason)),
-        }
-        match &mut self.totals.reasons {
-            Some(seen) => seen.insert(reason),
-            None => self.totals.reasons = Some(RebuildReasons::from_reason(reason)),
         }
     }
 
@@ -242,7 +255,7 @@ impl BuildOwner {
         BuildTotals {
             elements_mounted: self.element_counts.mounted.get(),
             elements_unmounted: self.element_counts.unmounted.get(),
-            ..self.frame_builds.totals
+            ..self.frame_builds.totals(self.built_this_frame.len())
         }
     }
 
@@ -250,7 +263,8 @@ impl BuildOwner {
     /// A clean binding frame still owns an empty report; lazy child service
     /// later in that frame may add its builds to it.
     pub(crate) fn clear_frame_build_report(&mut self) {
+        self.frame_builds
+            .clear(&self.element_counts, self.built_this_frame.len());
         self.built_this_frame.clear();
-        self.frame_builds.clear(&self.element_counts);
     }
 }
