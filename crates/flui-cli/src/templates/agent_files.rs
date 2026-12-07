@@ -210,12 +210,25 @@ mod tests {
                     .expect("a summary");
                 assert!(
                     summary.starts_with(char::is_uppercase)
+                        && !summary.contains(". ")
                         && !summary.contains('\n')
                         && summary.len() > 20,
                     "{line}"
                 );
             }
             assert_eq!(guide.contains("flui run --agent"), !is_library);
+            let kind = if is_library {
+                "demo is a library of FLUI views. FLUI is"
+            } else {
+                "demo is a FLUI application. FLUI is"
+            };
+            assert!(guide.contains(kind), "{guide}");
+            assert!(!guide.contains("xyzzy"), "{guide}");
+            assert_eq!(
+                guide.contains("## Commands\n\n- `flui test`"),
+                is_library,
+                "a library has no run line:\n{guide}"
+            );
         }
     }
 

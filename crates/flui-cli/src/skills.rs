@@ -597,7 +597,7 @@ mod tests {
 
     #[test]
     fn each_rule_reports_its_finding() {
-        let cases: [(&str, &str, &str); 18] = [
+        let cases: [(&str, &str, &str); 22] = [
             (
                 "a",
                 "# no front matter\n",
@@ -683,6 +683,26 @@ mod tests {
                 "m",
                 "---\nname: m\ndescription: d\n---\n[x](gone.md)\n",
                 "links `gone.md`",
+            ),
+            (
+                "x-",
+                "---\nname: x-\ndescription: d\n---\n",
+                "starts or ends with a hyphen",
+            ),
+            (
+                "u",
+                "---\nname: u\ndescription: d\nmetadata:\n  version: \"1\"\n  build: 2\n---\n",
+                "`metadata` is not a map of strings",
+            ),
+            (
+                ".claude/tools/v",
+                "---\nname: v\ndescription: d\nmodel: sonnet\n---\n",
+                "front matter key `model` is not in the format",
+            ),
+            (
+                "w",
+                "---\nname: w\ndescription: d\nmetadata: text\n---\n",
+                "`metadata` is not a map of strings",
             ),
         ];
         for (dir, text, expected) in cases {
@@ -915,5 +935,213 @@ mod tests {
         let found = messages(root.path());
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].contains("bytes, more than"), "{found:?}");
+    }
+
+    #[test]
+    fn a_finding_displays_its_path_and_message() {
+        let finding = Finding {
+            path: PathBuf::from("skills/a/SKILL.md"),
+            message: "is bad".to_string(),
+        };
+        assert_eq!(finding.to_string(), "skills/a/SKILL.md: is bad");
+    }
+
+    #[test]
+    fn names_are_held_at_their_limits() {
+        let at_limit = "a".repeat(NAME_MAX);
+        let past_limit = "a".repeat(NAME_MAX + 1);
+        assert_eq!(name_problem(&at_limit), None);
+        assert!(name_problem(&past_limit).is_some());
+        for accepted in ["a1", "1", "a-1", "0a"] {
+            assert_eq!(name_problem(accepted), None, "{accepted}");
+        }
+        for refused in ["-a", "a-", "-", "a--b", "A", "a_b"] {
+            assert!(name_problem(refused).is_some(), "{refused}");
+        }
+    }
+
+    /// A file of exactly the largest size is read.
+    #[test]
+    fn a_skill_of_exactly_the_size_limit_is_read() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let head = "---\nname: exact\ndescription: d\n---\n";
+        let padding =
+            "x".repeat(usize::try_from(SKILL_FILE_MAX_BYTES).expect("a small bound") - head.len());
+        let file = skill(root.path(), "exact", &format!("{head}{padding}"));
+        assert_eq!(
+            fs::metadata(&file).expect("metadata").len(),
+            SKILL_FILE_MAX_BYTES
+        );
+        assert_eq!(messages(root.path()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_walk_skips_build_directories_and_goes_on_past_other_siblings() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        for skipped in SKIPPED_DIRS {
+            skill(
+                root.path(),
+                &format!("{skipped}/bad"),
+                "# no front matter\n",
+            );
+        }
+        fs::create_dir_all(root.path().join("alpha")).expect("a directory");
+        fs::write(root.path().join("README.md"), "# Readme\n").expect("a file");
+        skill(
+            root.path(),
+            "zeta/ok",
+            "---\nname: ok\ndescription: d\n---\n",
+        );
+        fs::create_dir_all(root.path().join("game/levels")).expect("a directory");
+        skill(
+            root.path(),
+            "game/one",
+            "---\nname: one\ndescription: d\n---\n",
+        );
+        let report = lint_project(&[root.path().to_path_buf()]);
+        assert_eq!(report.findings, Vec::<Finding>::new());
+        assert_eq!(report.skills, 2);
+    }
+
+    #[test]
+    fn findings_come_out_in_path_order() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let dirs: Vec<String> = (0..12).map(|n| format!("s{n:02}")).collect();
+        for dir in &dirs {
+            skill(root.path(), dir, "# no front matter\n");
+        }
+        let paths: Vec<PathBuf> = lint(root.path()).into_iter().map(|f| f.path).collect();
+        let mut sorted = paths.clone();
+        sorted.sort();
+        assert_eq!(paths.len(), dirs.len());
+        assert_eq!(paths, sorted);
+    }
+
+    /// A root that is missing or already read does not stop the roots after it, and a root that
+    /// is a file other than a `SKILL.md` is no skill.
+    #[test]
+    fn a_project_lint_goes_on_past_a_missing_or_repeated_root() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        let one = skill(root.path(), "one", "---\nname: one\ndescription: d\n---\n");
+        let two = skill(root.path(), "two", "---\nname: two\ndescription: d\n---\n");
+        let one_dir = one.parent().expect("a directory").to_path_buf();
+        let two_dir = two.parent().expect("a directory").to_path_buf();
+        let report = lint_project(&[
+            root.path().join("absent"),
+            one_dir.clone(),
+            one_dir.join("."),
+            two_dir,
+        ]);
+        assert_eq!(report.skills, 2);
+        fs::write(root.path().join("README.md"), "# Readme\n").expect("a file");
+        assert_eq!(
+            lint_project(&[root.path().join("README.md")]),
+            Report::default()
+        );
+        assert_eq!(lint_project(&[one]).skills, 1, "a SKILL.md root is read");
+    }
+
+    /// An entry named `SKILL.md` that is not a file holds no skill.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_directory_named_like_a_skill_file_is_no_skill() {
+        let root = tempfile::tempdir().expect("a temporary directory");
+        fs::create_dir_all(root.path().join("real")).expect("a directory");
+        std::os::unix::fs::symlink(root.path().join("real"), root.path().join("SKILL.md"))
+            .expect("a link named like a skill file");
+        assert_eq!(
+            lint_project(&[root.path().to_path_buf()]),
+            Report::default()
+        );
+    }
+
+    #[test]
+    fn a_path_leaves_its_directory_only_above_the_start() {
+        for stays in ["a/b", "./a", "a/../b", "a/b/../../c", "a/b/../c/../../x"] {
+            assert!(!leaves_its_directory(Path::new(stays)), "{stays}");
+        }
+        for leaves in ["..", "../a", "a/../../x", "a/b/../../.."] {
+            assert!(leaves_its_directory(Path::new(leaves)), "{leaves}");
+        }
+    }
+
+    #[test]
+    fn a_fence_opens_after_at_most_three_spaces() {
+        for fence in ["```", "   ```", "~~~~", "   ~~~ md"] {
+            assert!(Fence::of(fence).is_some(), "{fence:?}");
+        }
+        for not_fence in ["    ```", "``", "~~", "text ```", "", "  "] {
+            assert!(Fence::of(not_fence).is_none(), "{not_fence:?}");
+        }
+        let open = Fence::of("````").expect("a fence");
+        assert!(open.closes(Fence::of("````").expect("a fence")));
+        assert!(open.closes(Fence::of("`````").expect("a fence")));
+        assert!(!open.closes(Fence::of("```").expect("a fence")));
+        assert!(!open.closes(Fence::of("~~~~").expect("a fence")));
+    }
+
+    /// Where a fence ends and a link line goes on.
+    #[test]
+    fn fences_and_link_lines_end_where_commonmark_ends_them() {
+        let cases: [(&str, &[&str]); 7] = [
+            ("```\n~~~\n[x](a.md)\n```\n", &[]),
+            ("````\n```\n[x](a.md)\n````\n[y](b.md)\n", &["b.md"]),
+            ("    ```\n[x](a.md)\n", &["a.md"]),
+            ("~~~\ncode\n~~~ [a](gone.md)\n", &[]),
+            ("[i](#top) [j](gone.md)\n", &["gone.md"]),
+            ("[f](mailto:a@b.c) [j](gone.md)\n", &["gone.md"]),
+            ("[x](a.md \"t](b.md)\") [y](c.md)\n", &["a.md", "c.md"]),
+        ];
+        for (body, expected) in cases {
+            assert_eq!(link_targets(body), expected, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_code_span_closes_on_a_run_of_its_own_length() {
+        let cases = [
+            ("a `b` c", "a   c"),
+            ("`a ``b` c", "  c"),
+            ("`a b``c` d", "  d"),
+            ("``a ` b`` c", "  c"),
+            ("a `b", "a `b"),
+            ("a ``b` c", "a ``b` c"),
+            ("no span", "no span"),
+            ("`a` and `b`", "  and  "),
+        ];
+        for (line, expected) in cases {
+            assert_eq!(without_code_spans(line), expected, "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_link_destination_ends_where_commonmark_ends_it() {
+        let cases = [
+            ("<a b.md>) tail", ("a b.md", " tail")),
+            ("<a.md>", ("a.md", "")),
+            ("<a.md", ("a.md", "")),
+            ("<a.md> tail", ("a.md", "")),
+            (" <a b.md>) tail", ("a b.md", " tail")),
+            ("  a.md) tail", ("a.md", " tail")),
+            ("a.md) b) c", ("a.md", " b) c")),
+            ("f(1).md) tail", ("f(1).md", " tail")),
+            ("a.md \"Title\") tail", ("a.md", " tail")),
+            ("a.md", ("a.md", "")),
+            ("", ("", "")),
+            (")", ("", "")),
+        ];
+        for (rest, expected) in cases {
+            assert_eq!(link_destination(rest), expected, "{rest:?}");
+        }
+    }
+
+    #[test]
+    fn a_scheme_is_letters_then_letters_digits_plus_minus_and_dot() {
+        for scheme in ["https://x", "c++:x", "a.b:", "a-b:c", "A1:x", "mailto:a"] {
+            assert!(has_scheme(scheme), "{scheme}");
+        }
+        for not_scheme in ["1a:", ":x", "a b:c", "a_b:c", "file.md", "a/b:c", "é:x"] {
+            assert!(!has_scheme(not_scheme), "{not_scheme}");
+        }
     }
 }

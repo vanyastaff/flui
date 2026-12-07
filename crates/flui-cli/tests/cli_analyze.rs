@@ -68,3 +68,127 @@ fn a_path_that_holds_no_skill_fails() {
         .stdout(predicate::str::contains("does not exist"))
         .stdout(predicate::str::contains(r#""ok":false"#));
 }
+
+/// A one-crate project that clippy accepts, with `skills/<dir>/SKILL.md` holding `text` when
+/// given: `flui analyze` without `--skills` lints the skills, then runs clippy here.
+fn project(skill: Option<(&str, &str)>) -> TempDir {
+    let root = TempDir::new().expect("temp dir");
+    std::fs::write(
+        root.path().join("Cargo.toml"),
+        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )
+    .expect("a manifest");
+    std::fs::create_dir_all(root.path().join("src")).expect("a source directory");
+    std::fs::write(root.path().join("src/lib.rs"), "").expect("a library");
+    if let Some((dir, text)) = skill {
+        let skill_dir = root.path().join("skills").join(dir);
+        std::fs::create_dir_all(&skill_dir).expect("a skill directory");
+        std::fs::write(skill_dir.join("SKILL.md"), text).expect("a SKILL.md");
+    }
+    root
+}
+
+/// The events a `--json` run wrote to stdout, as `event` names with their `ok`.
+fn done_events(stdout: &[u8]) -> Vec<Option<bool>> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("an NDJSON line"))
+        .filter(|event| event["event"] == "analyze.done")
+        .map(|event| event["ok"].as_bool())
+        .collect()
+}
+
+/// A project whose skills break the format fails after clippy passed, and says so.
+#[test]
+fn a_project_with_a_bad_skill_fails_though_clippy_passes() {
+    let root = project(Some(("Bad", "---\nname: Bad\ndescription: d\n---\n")));
+    flui()
+        .current_dir(root.path())
+        .arg("analyze")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Analysis found issues in the agent skills",
+        ))
+        .stderr(predicate::str::contains("Checked 1 agent skills"));
+    let json = flui()
+        .current_dir(root.path())
+        .args(["--json", "analyze"])
+        .assert()
+        .failure();
+    assert_eq!(
+        done_events(&json.get_output().stdout),
+        [Some(false)],
+        "one analyze.done event, not ok"
+    );
+}
+
+/// A project whose skills are in the format succeeds, counts them and reports `ok`.
+#[test]
+fn a_project_with_a_good_skill_passes_and_counts_it() {
+    let root = project(Some((
+        "drive-app",
+        "---\nname: drive-app\ndescription: d\n---\n",
+    )));
+    flui()
+        .current_dir(root.path())
+        .arg("analyze")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Checked 1 agent skills"))
+        .stderr(predicate::str::contains(
+            "Analysis complete - no issues found",
+        ));
+    let json = flui()
+        .current_dir(root.path())
+        .args(["--json", "analyze"])
+        .assert()
+        .success();
+    assert_eq!(done_events(&json.get_output().stdout), [Some(true)]);
+}
+
+/// With no skill the count line is not printed.
+#[test]
+fn a_project_without_skills_prints_no_count() {
+    let root = project(None);
+    flui()
+        .current_dir(root.path())
+        .arg("analyze")
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Checked").not())
+        .stderr(predicate::str::contains(
+            "Analysis complete - no issues found",
+        ));
+}
+
+/// `--skills` narrates its outcome in human mode as it reports it in JSON.
+#[test]
+fn the_skill_lint_narrates_its_outcome() {
+    let good = skills("drive-app", "---\nname: drive-app\ndescription: d\n---\n");
+    flui()
+        .args(["analyze", "--skills"])
+        .arg(good.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("Checked 1 agent skills"))
+        .stderr(predicate::str::contains(
+            "Every agent skill is in the format",
+        ));
+    let bad = skills("drive-app", "---\nname: Drive\ndescription: d\n---\n");
+    flui()
+        .args(["analyze", "--skills"])
+        .arg(bad.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "Analysis found issues in the agent skills",
+        ))
+        .stderr(predicate::str::contains("`name: Drive` holds a character"));
+    let json = flui()
+        .args(["--json", "analyze", "--skills"])
+        .arg(good.path())
+        .assert()
+        .success();
+    assert_eq!(done_events(&json.get_output().stdout), [Some(true)]);
+}
