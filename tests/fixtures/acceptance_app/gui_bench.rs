@@ -7,10 +7,12 @@
 //! the filters and the orders of the `app` scenario, the feed of messages, and the `list`
 //! scenario's orders in a virtual list.
 //!
-//! The layout is described by the harness's own numbers (positions, sizes and colours), written
-//! down again here; no code of the harness is used. The data is the dashboard's generator
-//! ([`crate::dashboard`]), with one change: order 1 is refunded, since the harness hides the
-//! refunded orders and expects the first of them in the second row.
+//! The layout follows the harness's positions, sizes and probe regions, written down again here;
+//! no code of the harness is used. Chrome colours and text sizes follow the harness's table,
+//! and the texts, order and message data are the dashboard's generator ([`crate::dashboard`]),
+//! not the harness's functions, so the work per row is close to the reference, not equal. The
+//! generator's order 1 is refunded, which the harness's filter probe needs (it hides the refunded
+//! orders and expects the first of them in the second row).
 //!
 //! State is written the way the documentation teaches it: signals created in `create_state`, a
 //! row keyed by its number holding its own hover.
@@ -286,10 +288,13 @@ fn placed(left: f64, top: f64, width: f64, height: f64, child: impl IntoView) ->
         .boxed()
 }
 
-/// A stack of exactly `width` by `height`.
-fn canvas(width: f64, height: f64, children: Vec<BoxedView>) -> BoxedView {
-    SizedBox::new(width, height)
-        .child(Stack::new(children))
+/// A child pinned to the four edges of its stack, so it follows the window.
+fn edges(left: f64, top: f64, right: f64, bottom: f64, child: impl IntoView) -> BoxedView {
+    Positioned::new(child)
+        .left(left)
+        .top(top)
+        .right(right)
+        .bottom(bottom)
         .boxed()
 }
 
@@ -353,13 +358,11 @@ fn avatar(size: f64, color: u32, initials: &str, font: f64) -> BoxedView {
 
 // ---- Data -----------------------------------------------------------------------------------
 
-/// The order on row `row`: the dashboard's generator, with order 1 refunded.
+/// The order on row `row`: the dashboard's generator. Its row 1 is refunded, as the harness's filter
+/// probe needs (the first refunded order in the second row); the filter row of `gui_bench_rows`
+/// holds that.
 fn order(row: u32) -> Order {
-    let mut order = Order::generate(row);
-    if row == 1 {
-        order.status = Status::Refunded;
-    }
-    order
+    Order::generate(row)
 }
 
 fn avatar_color(order: &Order) -> u32 {
@@ -523,12 +526,11 @@ impl StatefulView for BenchPage {
 
 impl ViewState<BenchPage> for BenchPageState {
     fn build(&self, view: &BenchPage, ctx: &dyn BuildContext) -> impl IntoView {
-        let (width, height) = (f64::from(WINDOW.0), f64::from(WINDOW.1));
         let body = match view.scenario {
             Scenario::App { .. } => self.app(ctx),
             Scenario::List { .. } => self.list(ctx),
         };
-        Scaffold::new().body(canvas(width, height, body))
+        Scaffold::new().body(Stack::new(body))
     }
 }
 
@@ -537,31 +539,29 @@ impl BenchPageState {
     fn app(&self, ctx: &dyn BuildContext) -> Vec<BoxedView> {
         let active = self.nav_active.get(ctx);
         let mut children = vec![
-            placed(
+            edges(
                 SIDEBAR_WIDTH,
                 TOP_BAR_HEIGHT,
-                f64::from(WINDOW.0) - SIDEBAR_WIDTH,
-                f64::from(WINDOW.1) - TOP_BAR_HEIGHT,
+                0.0,
+                0.0,
                 Container::new().color(rgb(PAGE_BG)).child(match active {
                     0 => self.overview(),
                     MESSAGES_ITEM => self.messages_page(),
                     _ => empty_page(),
                 }),
             ),
-            placed(
-                0.0,
-                0.0,
-                SIDEBAR_WIDTH,
-                f64::from(WINDOW.1),
-                self.sidebar(ctx),
-            ),
-            placed(
-                SIDEBAR_WIDTH,
-                0.0,
-                f64::from(WINDOW.0) - SIDEBAR_WIDTH,
-                TOP_BAR_HEIGHT,
-                self.top_bar(ctx, active),
-            ),
+            Positioned::new(self.sidebar(ctx))
+                .left(0.0)
+                .top(0.0)
+                .bottom(0.0)
+                .width(SIDEBAR_WIDTH)
+                .boxed(),
+            Positioned::new(self.top_bar(ctx, active))
+                .left(SIDEBAR_WIDTH)
+                .top(0.0)
+                .right(0.0)
+                .height(TOP_BAR_HEIGHT)
+                .boxed(),
         ];
         if self.menu_open.get(ctx) {
             children.push(self.export_menu());
@@ -661,7 +661,7 @@ impl BenchPageState {
 
     fn top_bar(&self, ctx: &dyn BuildContext, active: usize) -> BoxedView {
         let live = self.live.get(ctx);
-        let (live_signal, ticking) = (self.live, self.ticking.clone());
+        let (live_signal, ticking, ticks) = (self.live, self.ticking.clone(), self.ticks);
         let search = self.search;
         let menu = self.menu_open;
         let mut children = vec![
@@ -692,6 +692,9 @@ impl BenchPageState {
                 Switch::new(live).on_changed(move |ctx, on| {
                     ticking.switch(on);
                     let _gone = live_signal.set(ctx, on);
+                    if !on {
+                        let _gone = ticks.set(ctx, 0);
+                    }
                 }),
             ),
             placed(
@@ -765,6 +768,8 @@ impl BenchPageState {
                             compare: self.compare,
                             segment: self.segment,
                             shown: self.shown,
+                            search: self.search,
+                            search_field: self.search_field.clone(),
                         },
                         OrdersCard {
                             rows: self.rows,
@@ -808,11 +813,8 @@ impl BenchPageState {
         let sort = self.sort.get(ctx);
         let sorted = self.sort;
         let rows = self.rows;
-        let order_of = move |row: usize| -> Order {
-            // Sorting a million rows by amount happens once, in the order the list reads.
-            order(row as u32)
-        };
-        let order_of = Rc::new(order_of);
+        // The order is computed when the list is built sorted, once per build, not per row.
+        let order_of: Rc<dyn Fn(usize) -> Order> = Rc::new(|row| order(row as u32));
         let order_at: Rc<dyn Fn(usize) -> Order> = match sort {
             Sort::Data => order_of,
             Sort::AmountDescending => {
@@ -831,20 +833,19 @@ impl BenchPageState {
             )
         });
         vec![
-            placed(
+            edges(
                 0.0,
                 TABLE_HEADER_HEIGHT,
-                f64::from(WINDOW.0),
-                f64::from(WINDOW.1) - TABLE_HEADER_HEIGHT,
+                0.0,
+                0.0,
                 Container::new().color(rgb(CARD_BG)).child(list),
             ),
-            placed(
-                0.0,
-                0.0,
-                f64::from(WINDOW.0),
-                TABLE_HEADER_HEIGHT,
-                table_header(sorted, sort, false),
-            ),
+            Positioned::new(table_header(sorted, sort, false))
+                .left(0.0)
+                .top(0.0)
+                .right(0.0)
+                .height(TABLE_HEADER_HEIGHT)
+                .boxed(),
         ]
     }
 }
@@ -852,7 +853,7 @@ impl BenchPageState {
 /// The row numbers of `rows` orders, largest amount first.
 fn sorted_rows(rows: u32) -> Rc<[u32]> {
     let mut by_amount = (0..rows).collect::<Vec<u32>>();
-    by_amount.sort_by_key(|row| std::cmp::Reverse(order(*row).amount_cents));
+    by_amount.sort_by_cached_key(|row| std::cmp::Reverse(order(*row).amount_cents));
     by_amount.into()
 }
 
@@ -1001,6 +1002,8 @@ struct Chart {
     compare: Signal<bool>,
     segment: Signal<usize>,
     shown: Signal<Shown>,
+    search: Signal<String>,
+    search_field: TextEditingController,
 }
 
 impl StatelessView for Chart {
@@ -1085,6 +1088,8 @@ impl StatelessView for Chart {
                 compare: self.compare,
                 segment: self.segment,
                 shown: self.shown,
+                search: self.search,
+                search_field: self.search_field.clone(),
             }),
         ))
         .cross_axis_alignment(CrossAxisAlignment::Start)
@@ -1098,6 +1103,8 @@ struct Filters {
     compare: Signal<bool>,
     segment: Signal<usize>,
     shown: Signal<Shown>,
+    search: Signal<String>,
+    search_field: TextEditingController,
 }
 
 impl StatelessView for Filters {
@@ -1138,6 +1145,7 @@ impl StatelessView for Filters {
             Switch::new(compare).on_changed(move |ctx, on| toggle.set(ctx, on)),
         ));
         let (reset_shown, reset_compare, reset_segment) = (self.shown, self.compare, self.segment);
+        let (reset_search, reset_field) = (self.search, self.search_field.clone());
         inside.push(placed(
             104.0,
             264.0,
@@ -1149,6 +1157,8 @@ impl StatelessView for Filters {
                     let _gone = reset_shown.set(ctx, Shown::EVERY);
                     let _gone = reset_compare.set(ctx, false);
                     let _gone = reset_segment.set(ctx, 0);
+                    let _gone = reset_search.set(ctx, String::new());
+                    reset_field.clear();
                 })
                 .child(button("Reset", false)),
         ));

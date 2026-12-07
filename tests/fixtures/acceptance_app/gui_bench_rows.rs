@@ -127,6 +127,10 @@ fn region(t: &mut Run, x: i32, y: i32, w: i32, h: i32) -> Vec<(Rect<f64>, u32)> 
             fills.push((rect, hex(paint.color)));
         }
     }
+    fills.sort_by(|a, b| {
+        let key = |(rect, color): &(Rect<f64>, u32)| (rect.min.y, rect.min.x, rect.max.y, rect.max.x, *color);
+        key(a).partial_cmp(&key(b)).expect("BUG: window geometry is finite")
+    });
     fills
 }
 
@@ -227,5 +231,87 @@ fn the_regions_change_where_the_harness_probes_a_click() {
             "the click at {undo:?} brings the {name} region back"
         );
     }
+    t.finish();
+}
+
+#[test]
+fn the_harness_probes_find_the_data_they_expect() {
+    use crate::dashboard::{Order, Status};
+    assert_eq!(
+        Order::generate(1).status,
+        Status::Refunded,
+        "the filter probe hides the refunded orders and expects the first of them in row 1"
+    );
+    assert!(
+        (0..3_000)
+            .map(|row| Order::generate(row).customer().to_lowercase())
+            .all(|name| !name.contains('z')),
+        "the search probe types a `z` that hides every order"
+    );
+}
+
+#[test]
+fn the_live_switch_shows_the_spinner_and_turning_it_off_restores_the_values() {
+    let mut t = mounted(Scenario::App { rows: 30 });
+    let off = region(&mut t, 240, 0, 1040, 200);
+    t.perform(&tap_at(point(996, 32)));
+    t.pump_for(std::time::Duration::from_millis(350));
+    let on = region(&mut t, 240, 0, 1040, 200);
+    assert_ne!(on, off, "the spinner exists while live is on");
+    t.perform(&tap_at(point(996, 32)));
+    t.pump_for(std::time::Duration::from_millis(500));
+    assert_eq!(
+        region(&mut t, 240, 0, 1040, 200),
+        off,
+        "off hides the spinner and shows the startup values"
+    );
+    t.finish();
+}
+
+#[test]
+fn the_list_probes_change_their_regions() {
+    let mut t = mounted(Scenario::List { rows: 10_000 });
+    hover(&mut t, (760, 226), (500, 32));
+    let row = region(&mut t, 0, 96, 1280, 52);
+    hover(&mut t, (760, 226), (760, 122));
+    assert_ne!(
+        region(&mut t, 0, 96, 1280, 52),
+        row,
+        "the list row takes the hover colour"
+    );
+    hover(&mut t, (760, 122), (500, 32));
+    let rows = region(&mut t, 0, 44, 1280, 756);
+    t.perform(&tap_at(point(1280 - 24 - 30, 22)));
+    assert_ne!(
+        region(&mut t, 0, 44, 1280, 756),
+        rows,
+        "the amount title sorts the list"
+    );
+    t.perform(&tap_at(point(1280 - 24 - 30, 22)));
+    let back = region(&mut t, 0, 44, 1280, 756);
+    let only_before = rows.iter().filter(|fill| !back.contains(fill)).collect::<Vec<_>>();
+    let only_after = back.iter().filter(|fill| !rows.contains(fill)).collect::<Vec<_>>();
+    assert!(
+        only_before.is_empty() && only_after.is_empty(),
+        "sorting back leaves the first frame's fills: before only {only_before:?}, after only {only_after:?}"
+    );
+    t.finish();
+}
+
+#[test]
+fn the_page_follows_the_window_when_it_is_resized() {
+    let mut t = mounted(Scenario::App { rows: 30 });
+    t.resize(640, 480, std::num::NonZeroU32::MIN);
+    t.settle();
+    let near = region(&mut t, 0, 200, 1280, 40);
+    let orders_right = near
+        .iter()
+        .find(|(rect, _)| rect.min.y == 216.0 && rect.min.x > 264.0 && rect.max.x - rect.min.x == 336.0)
+        .map(|(rect, _)| rect.max.x);
+    assert_eq!(
+        orders_right,
+        Some(640.0 - 24.0),
+        "the filter card keeps the content's padding from the new right edge; fills near it: {near:?}"
+    );
     t.finish();
 }
