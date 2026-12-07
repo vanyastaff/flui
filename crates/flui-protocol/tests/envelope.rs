@@ -6,9 +6,9 @@
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    error::ErrorCode, error::ErrorObject, events::Event, events::FrameEvent, events::GapEvent,
-    session::Hello, session::HelloReply, tree::WindowId, version::PROTOCOL_VERSION,
-    version::ProtocolVersion,
+    envelope::Unread, error::ErrorCode, error::ErrorObject, events::Event, events::FrameEvent,
+    events::GapEvent, session::Hello, session::HelloReply, tree::WindowId,
+    version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::{Value, json};
 
@@ -181,6 +181,27 @@ fn a_client_line_round_trips() {
             "{refused} carries no request id"
         );
     }
+    // A line is an object: the fields in order as an array read as nothing, and a line that is
+    // no request carries the id only an object names.
+    let array = json!([7, "windows.list", {}]);
+    assert!(serde_json::from_value::<Request<Value>>(array.clone()).is_err());
+    assert_eq!(serde_json::from_value::<Unread>(array).ok(), None);
+    assert!(serde_json::from_value::<Greeting>(json!([{"token": "t"}])).is_err());
+    for (line, id) in [
+        (json!({"id": 6, "method": 1}), Some(RequestId::Number(6))),
+        (
+            json!({"id": "x", "unknown": [1]}),
+            Some(RequestId::Text("x".into())),
+        ),
+        (json!({"method": "m"}), None),
+    ] {
+        let unread = serde_json::from_value::<Unread>(line.clone()).expect("an object reads");
+        assert_eq!(unread.id, id, "{line}");
+    }
+    assert!(
+        serde_json::from_slice::<Unread>(br#"{"id": 1, "id": 2}"#).is_err(),
+        "a line names its id once"
+    );
 }
 
 #[test]
