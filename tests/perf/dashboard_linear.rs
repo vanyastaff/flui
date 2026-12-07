@@ -23,7 +23,8 @@ use flui_testing::FrameReport;
 use flui_testing::perf::Held;
 use flui_testing::scenario::gesture::{Gesture, Keys, Pointer, tap_at};
 
-use super::{UnobservedTester, baselines, measured};
+use super::UnobservedTester;
+use super::dashboard::{hold_window, order_number};
 
 /// Where the mouse rests in every window: over a row of the orders table, in
 /// the visible part of its rows, right of the sidebar.
@@ -94,18 +95,17 @@ fn assert_hovers_one_row(t: &mut UnobservedTester) {
 }
 
 /// The order numbers the table shows, top to bottom, each with the rect of
-/// its paragraph: every paragraph that reads `#1` and digits, as
+/// its paragraph: every paragraph `order_number` reads, as
 /// `dashboard`'s mount scenarios count them. A row laid out outside the
 /// window counts.
 fn order_rows(t: &mut UnobservedTester) -> Vec<(Rect, u32)> {
     let mut rows = t
         .frame()
         .read_all::<RenderParagraph, Option<u32>>(|paragraph| {
-            let text = InlineSpan::to_plain_text(paragraph.painter().text()?);
-            let digits = text.strip_prefix('#')?;
-            (digits.starts_with('1') && digits.bytes().all(|byte| byte.is_ascii_digit()))
-                .then(|| digits.parse::<u32>().ok())
-                .flatten()
+            order_number(paragraph)?
+                .strip_prefix('#')?
+                .parse::<u32>()
+                .ok()
         })
         .into_iter()
         .filter_map(|(geometry, number)| Some((geometry.rect()?, number?)))
@@ -154,25 +154,6 @@ fn focus_search(t: &mut UnobservedTester) {
         .center();
     t.perform(&tap_at(LogicalPoint::new(field.x, field.y)));
     t.settle();
-}
-
-/// Run `steps` in the scenario's measured window and hold its work and cost
-/// to `scenario`'s file. The scenario binds the hold to the end of its body,
-/// so a bless writes the file only once its own assertions passed, and reads
-/// the window's report for them.
-#[must_use = "bind the hold to the end of the scenario: dropped, it blesses before the assertions run"]
-pub(super) fn hold_window(
-    t: &mut UnobservedTester,
-    scenario: &str,
-    steps: impl FnOnce(&mut UnobservedTester),
-) -> (FrameReport, Held) {
-    let window = measured(t, scenario, steps);
-    let report = window
-        .report()
-        .expect("the tester's window has a host at both ends of the window")
-        .clone();
-    let held = baselines().hold_measured(scenario, &report.counters(), &window.cost());
-    (report, held)
 }
 
 /// Deselect the "Paid" filter: the table drops the paid orders' rows.

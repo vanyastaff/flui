@@ -23,32 +23,14 @@ use flui::rendering::objects::{RenderContainer, RenderCustomPaint, RenderEditabl
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
-use super::dashboard::page::{WINDOW_HEIGHT, WINDOW_WIDTH};
-use super::dashboard::{across_row, settled, visible_orders};
-use super::dashboard_linear::hold_window;
-use super::{UnobservedTester, aim, paragraphs};
-
-/// The window's own rect, in logical pixels.
-fn window_rect() -> Rect {
-    Rect::from_ltwh(0.0, 0.0, f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT))
-}
+use super::dashboard::page::WINDOW_HEIGHT;
+use super::dashboard::{across_row, hold_window, settled, visible_orders, window_rect};
+use super::{UnobservedTester, aim, paragraphs, row_top};
 
 /// The centre of `rect` as a pointer position.
 fn centre(rect: Rect) -> LogicalPoint {
     let centre = rect.center();
     LogicalPoint::new(centre.x, centre.y)
-}
-
-/// Where the row whose number reads `number` lies in the window, along the
-/// table's axis.
-fn order_top(t: &mut UnobservedTester, number: &str) -> f64 {
-    paragraphs(t)
-        .into_iter()
-        .find(|(_, text)| text == number)
-        .map_or_else(
-            || panic!("the row of order {number} is laid out"),
-            |(rect, _)| rect.top(),
-        )
 }
 
 /// Move the mouse to `at` and run until the application settles.
@@ -296,12 +278,12 @@ fn scroll(
     let mut t = settled(rows);
     let (orders, middle, resting) = rest_on_table(&mut t);
     let number = orders[middle].1.clone();
-    let before = order_top(&mut t, &number);
+    let before = row_top(&mut t, &number);
     let (report, _held) = hold_window(&mut t, scenario, |t| {
         t.perform(&Gesture::new().wheel(wheel(resting, dy)).build());
         t.settle();
     });
-    let moved = before - order_top(&mut t, &number);
+    let moved = before - row_top(&mut t, &number);
     assert!(
         (moved - dy).abs() < 0.5,
         "the page scrolled by {dy}: it moved {moved}"

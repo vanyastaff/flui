@@ -15,10 +15,12 @@ use flui::geometry::Rect;
 use flui::painting::typography::InlineSpan;
 use flui::rendering::objects::RenderParagraph;
 use flui_protocol::geometry::LogicalPoint;
+use flui_testing::FrameReport;
+use flui_testing::perf::Held;
 use flui_testing::scenario::{TestWindow, Tester, WindowSpec};
 
 use self::page::{DashboardApp, Rows, WINDOW_HEIGHT, WINDOW_WIDTH};
-use super::{UnobservedTester, baselines, tree};
+use super::{UnobservedTester, baselines, measured, tree};
 
 /// The settled dashboard over `rows` orders, in its 1280×800 window.
 pub(super) fn settled(rows: u32) -> UnobservedTester {
@@ -47,10 +49,34 @@ pub(super) fn shows_an_order_number(paragraph: &RenderParagraph) -> bool {
     order_number(paragraph).is_some()
 }
 
+/// The window's own rect, in logical pixels.
+pub(super) fn window_rect() -> Rect {
+    Rect::from_ltwh(0.0, 0.0, f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT))
+}
+
+/// Run `steps` in the scenario's measured window and hold its work and cost
+/// to `scenario`'s file. The scenario binds the hold to the end of its body,
+/// so a bless writes the file only once its own assertions passed, and reads
+/// the window's report for them.
+#[must_use = "bind the hold to the end of the scenario: dropped, it blesses before the assertions run"]
+pub(super) fn hold_window(
+    t: &mut UnobservedTester,
+    scenario: &str,
+    steps: impl FnOnce(&mut UnobservedTester),
+) -> (FrameReport, Held) {
+    let window = measured(t, scenario, steps);
+    let report = window
+        .report()
+        .expect("the tester's window has a host at both ends of the window")
+        .clone();
+    let held = baselines().hold_measured(scenario, &report.counters(), &window.cost());
+    (report, held)
+}
+
 /// The order numbers laid out inside the window, top to bottom, each with its
 /// rect: the rows of the table a user sees.
 pub(super) fn visible_orders(t: &mut UnobservedTester) -> Vec<(Rect, String)> {
-    let window = Rect::from_ltwh(0.0, 0.0, f64::from(WINDOW_WIDTH), f64::from(WINDOW_HEIGHT));
+    let window = window_rect();
     let mut shown = t
         .frame()
         .read_all::<RenderParagraph, Option<String>>(order_number)
