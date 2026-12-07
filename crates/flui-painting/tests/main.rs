@@ -1217,6 +1217,14 @@ fn hue_lerp_takes_the_shorter_arc() {
                 "a_colourless_end_is_returned_as_stored",
                 hue_lerp::a_colourless_end_is_returned_as_stored,
             ),
+            (
+                "turns_and_half_turns_keep_the_shorter_arc",
+                hue_lerp::turns_and_half_turns_keep_the_shorter_arc,
+            ),
+            (
+                "overshoot_holds_a_borrowed_hue_and_clamps_every_channel",
+                hue_lerp::overshoot_holds_a_borrowed_hue_and_clamps_every_channel,
+            ),
         ],
     );
 }

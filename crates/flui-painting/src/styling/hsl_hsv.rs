@@ -233,26 +233,27 @@ impl From<HsvColor> for Color {
 }
 
 /// The hue `t` of the way from `from` to `to` along the shorter arc of the
-/// colour wheel, in `0.0..360.0`; extrapolation keeps turning the same way.
+/// colour wheel, in `0.0..360.0`. Between two hues past either end the hue
+/// keeps turning the same way and wraps; a half turn goes up the wheel, so
+/// 0° to 180° passes 90° and 180° to 0° passes 270°.
 ///
 /// A hue is powerless where its colour has none (a grey, black or white;
 /// CSS Color 4 §12.4 calls such a component powerless), so a powerless end
-/// takes the other end's hue and only the other channels move. Flutter's `_lerpHue`
-/// (`flutter/flutter@3.50.1`
-/// `packages/flutter/lib/src/painting/colors.dart:30-38`) reads the 0° a grey
-/// carries as red and passes through red and yellow on the way from grey to
-/// blue.
+/// takes the other end's hue, which then holds for every `t`. Two powerless
+/// ends interpolate their stored hues. Flutter's `_lerpHue`
+/// (`flutter/flutter@3.50.1` `packages/flutter/lib/src/painting/colors.dart:30-38`)
+/// has no such rule: a grey stores 0°, so grey to blue turns from red
+/// through magenta.
 fn lerp_hue(from: HueEnd, to: HueEnd, t: f64) -> f32 {
     let (from, to) = match (from.powerless, to.powerless) {
         (true, false) => (to.hue, to.hue),
         (false, true) => (from.hue, from.hue),
         _ => (from.hue, to.hue),
     };
-    let mut delta = f64::from(to) - f64::from(from);
+    // The fields are public, so a hue may lie several turns outside 0..360.
+    let mut delta = (f64::from(to) - f64::from(from)).rem_euclid(360.0);
     if delta > 180.0 {
         delta -= 360.0;
-    } else if delta < -180.0 {
-        delta += 360.0;
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -302,9 +303,10 @@ fn lerp_unit(from: f32, to: f32, t: f64) -> f32 {
 /// Interpolates hue along the shorter arc and saturation, lightness and
 /// alpha linearly; a grey, black or white end takes the other end's hue.
 ///
-/// `t` outside `0.0..=1.0` extrapolates the hue, which wraps, and the other
-/// channels saturate at `0.0` and `1.0`. `t == 0.0` and `t == 1.0` return the
-/// ends exactly, and a NaN `t` returns `self`, as `Color` does.
+/// `t` outside `0.0..=1.0` keeps turning the hue, which wraps (a colourless
+/// end holds it), and the other channels saturate at `0.0` and `1.0`.
+/// `t == 0.0` and `t == 1.0` return the ends exactly, and a NaN `t` returns
+/// `self`, as `Color` does.
 impl flui_foundation::geometry::Lerp for HslColor {
     #[expect(clippy::float_cmp, reason = "the two endpoints are exactly 0 and 1")]
     fn lerp_to(&self, other: &Self, t: f64) -> Self {
@@ -326,9 +328,10 @@ impl flui_foundation::geometry::Lerp for HslColor {
 /// Interpolates hue along the shorter arc and saturation, value and alpha
 /// linearly; a grey or black end takes the other end's hue.
 ///
-/// `t` outside `0.0..=1.0` extrapolates the hue, which wraps, and the other
-/// channels saturate at `0.0` and `1.0`. `t == 0.0` and `t == 1.0` return the
-/// ends exactly, and a NaN `t` returns `self`, as `Color` does.
+/// `t` outside `0.0..=1.0` keeps turning the hue, which wraps (a colourless
+/// end holds it), and the other channels saturate at `0.0` and `1.0`.
+/// `t == 0.0` and `t == 1.0` return the ends exactly, and a NaN `t` returns
+/// `self`, as `Color` does.
 impl flui_foundation::geometry::Lerp for HsvColor {
     #[expect(clippy::float_cmp, reason = "the two endpoints are exactly 0 and 1")]
     fn lerp_to(&self, other: &Self, t: f64) -> Self {

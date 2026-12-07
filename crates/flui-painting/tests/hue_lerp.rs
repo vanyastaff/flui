@@ -122,12 +122,74 @@ pub(crate) fn the_ends_are_exact_and_nan_keeps_the_start() {
 /// hue stands in only between them.
 pub(crate) fn a_colourless_end_is_returned_as_stored() {
     let blue = HslColor::new(240.0, 1.0, 0.5, 1.0);
-    let grey = HslColor::new(17.0, 0.0, 0.5, 1.0);
-    assert_eq!(blue.lerp_to(&grey, 1.0), grey);
-    assert_eq!(grey.lerp_to(&blue, 0.0), grey);
+    for colourless in [
+        HslColor::new(17.0, 0.0, 0.5, 1.0),
+        HslColor::new(17.0, 1.0, 0.0, 1.0),
+        HslColor::new(17.0, 1.0, 1.0, 1.0),
+    ] {
+        assert_eq!(blue.lerp_to(&colourless, 1.0), colourless);
+        assert_eq!(colourless.lerp_to(&blue, 0.0), colourless);
+    }
 
     let blue = HsvColor::new(240.0, 1.0, 1.0, 1.0);
-    let black = HsvColor::new(17.0, 1.0, 0.0, 1.0);
-    assert_eq!(blue.lerp_to(&black, 1.0), black);
-    assert_eq!(black.lerp_to(&blue, 0.0), black);
+    for colourless in [
+        HsvColor::new(17.0, 0.0, 0.5, 1.0),
+        HsvColor::new(17.0, 1.0, 0.0, 1.0),
+    ] {
+        assert_eq!(blue.lerp_to(&colourless, 1.0), colourless);
+        assert_eq!(colourless.lerp_to(&blue, 0.0), colourless);
+    }
+}
+
+/// A hue stored several turns outside `0..360` (the fields are public) still
+/// takes the shorter arc, and a half turn goes up the wheel from either end.
+pub(crate) fn turns_and_half_turns_keep_the_shorter_arc() {
+    let far = HslColor {
+        hue: -720.0,
+        saturation: 1.0,
+        lightness: 0.5,
+        alpha: 1.0,
+    };
+    let near = HslColor::new(10.0, 1.0, 0.5, 1.0);
+    assert_near(far.lerp_to(&near, 0.5).hue, 5.0, "-720 to 10");
+    assert_near(near.lerp_to(&far, 0.5).hue, 5.0, "10 to -720");
+
+    let hsl = |hue| HslColor::new(hue, 1.0, 0.5, 1.0);
+    assert_near(hsl(0.0).lerp_to(&hsl(180.0), 0.5).hue, 90.0, "0 to 180");
+    assert_near(hsl(180.0).lerp_to(&hsl(0.0), 0.5).hue, 270.0, "180 to 0");
+    let hsv = |hue| HsvColor::new(hue, 1.0, 1.0, 1.0);
+    assert_near(hsv(0.0).lerp_to(&hsv(180.0), 0.5).hue, 90.0, "hsv 0 to 180");
+}
+
+/// Past the ends a colourless end still holds the other end's hue, and every
+/// unit channel of both types stops at 0 and at 1.
+pub(crate) fn overshoot_holds_a_borrowed_hue_and_clamps_every_channel() {
+    let grey = HslColor::new(0.0, 0.0, 0.5, 1.0);
+    let blue = HslColor::new(240.0, 1.0, 0.5, 1.0);
+    assert_near(grey.lerp_to(&blue, 1.5).hue, 240.0, "grey past the end");
+    assert_near(
+        grey.lerp_to(&blue, -0.5).hue,
+        240.0,
+        "grey before the start",
+    );
+
+    let from = HslColor::new(100.0, 0.5, 0.2, 0.5);
+    let to = HslColor::new(120.0, 0.5, 0.8, 0.5);
+    assert_near(from.lerp_to(&to, 2.0).lightness, 1.0, "lightness above 1");
+    assert_near(from.lerp_to(&to, -1.0).lightness, 0.0, "lightness below 0");
+
+    let from = HsvColor::new(100.0, 0.2, 0.2, 0.2);
+    let to = HsvColor::new(120.0, 0.8, 0.8, 0.8);
+    let over = from.lerp_to(&to, 2.0);
+    let under = from.lerp_to(&to, -1.0);
+    for (name, value, expected) in [
+        ("hsv saturation above 1", over.saturation, 1.0),
+        ("hsv value above 1", over.value, 1.0),
+        ("hsv alpha above 1", over.alpha, 1.0),
+        ("hsv saturation below 0", under.saturation, 0.0),
+        ("hsv value below 0", under.value, 0.0),
+        ("hsv alpha below 0", under.alpha, 0.0),
+    ] {
+        assert_near(value, expected, name);
+    }
 }
