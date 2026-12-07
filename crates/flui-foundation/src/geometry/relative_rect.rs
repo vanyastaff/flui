@@ -70,13 +70,7 @@ where
     /// inside a parent of size `parent`.
     #[inline]
     #[must_use]
-    pub fn from_left_top_width_height(
-        left: T,
-        top: T,
-        width: T,
-        height: T,
-        parent: Size<T>,
-    ) -> Self {
+    pub fn from_ltwh(left: T, top: T, width: T, height: T, parent: Size<T>) -> Self {
         Self {
             left,
             top,

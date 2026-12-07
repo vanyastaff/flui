@@ -17,7 +17,7 @@ use std::rc::Rc;
 use flui_interaction::testing::input::KeyEventBuilder;
 use flui_interaction::{
     events::{Code, Key, KeyPress, KeyState, NamedKey},
-    focus::{FocusAttachment, FocusManager, FocusNode, KeyEventHandler, KeyEventResult},
+    focus::{FocusAttachment, FocusManager, FocusNode, KeyEventCallback, KeyEventResult},
 };
 use flui_widgets::TextEditingController;
 
@@ -34,7 +34,7 @@ struct FocusGuard {
 
 impl FocusGuard {
     /// Attach `node` to `manager` and install its node-owned handler.
-    fn attach(manager: Rc<FocusManager>, node: Rc<FocusNode>, handler: KeyEventHandler) -> Self {
+    fn attach(manager: Rc<FocusManager>, node: Rc<FocusNode>, handler: KeyEventCallback) -> Self {
         node.set_on_key_event(handler);
         let attachment = manager
             .root_scope()
@@ -71,7 +71,7 @@ impl Drop for FocusGuard {
 /// This is the behavior under test — it mirrors `editable_text::build_key_handler`
 /// exactly, and these tests would fail if any branch were removed or the
 /// wrong method were called.
-fn make_editable_text_handler(controller: TextEditingController) -> KeyEventHandler {
+fn make_editable_text_handler(controller: TextEditingController) -> KeyEventCallback {
     Rc::new(move |event| {
         if !matches!(event.state, KeyState::Down(_)) {
             return KeyEventResult::Ignored;

@@ -19,7 +19,7 @@ use flui_interaction::{
     gesture::GestureArenaMember,
     ids::{InputSurface, PointerId},
     pointer::{
-        EventPropagation, HitTestEntry, HitTestResult, InteractionLane, PointerRouteHandler,
+        EventPropagation, HitTestEntry, HitTestResult, InteractionLane, PointerRouteCallback,
         RenderId,
     },
 };
@@ -60,7 +60,7 @@ fn wheel(phase: ScrollPhase) -> PointerEvent {
 fn count_router_moves(binding: &GestureBinding) -> Rc<Cell<usize>> {
     let moves = Rc::new(Cell::new(0));
     let seen = Rc::clone(&moves);
-    let handler: PointerRouteHandler = Rc::new(move |event| {
+    let handler: PointerRouteCallback = Rc::new(move |event| {
         if matches!(event, PointerEvent::Move(_)) {
             seen.set(seen.get() + 1);
         }
@@ -285,7 +285,7 @@ fn closing_binding_then(
     let _entry = binding.arena().add(pointer(9), &member);
     let closer_log = Rc::clone(&log);
     let closer_binding = Rc::downgrade(&binding);
-    let closer: PointerRouteHandler = Rc::new(move |event| {
+    let closer: PointerRouteCallback = Rc::new(move |event| {
         if matches!(event, PointerEvent::Down(_)) {
             let binding = closer_binding.upgrade().expect("binding");
             close_gestures(&binding, CloseMode::Ordinary);
@@ -295,7 +295,7 @@ fn closing_binding_then(
     });
     binding.pointer_router().add_global_handler(closer);
     let later_log = Rc::clone(&log);
-    let later: PointerRouteHandler = Rc::new(move |_| later_log.borrow_mut().push("later"));
+    let later: PointerRouteCallback = Rc::new(move |_| later_log.borrow_mut().push("later"));
     binding.pointer_router().add_global_handler(later);
     ClosingBinding {
         binding,

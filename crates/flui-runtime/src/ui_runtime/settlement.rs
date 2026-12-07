@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use flui_foundation::FrameEpoch;
 use flui_foundation::panic::FirstPanic;
-use flui_interaction::haptics::HapticCut;
+use flui_interaction::haptics::HapticsCut;
 use flui_layer::SceneVersionId;
 use flui_platform::SystemUiOverlayStyle;
 use flui_platform::input::regions::InputRegion;
@@ -52,7 +52,7 @@ pub(crate) struct PendingFrame {
     /// The layer reads parked for the frame's scene, read from it.
     layer_reads: Vec<StagedLayerRead>,
     /// The frame-aligned haptic requests the frame confirms.
-    haptics: HapticCut,
+    haptics: HapticsCut,
     /// The system-bar style the frame's scene asks for, delivered once the frame is shown.
     overlay_style: Option<SystemUiOverlayStyle>,
     /// The frame was drawn while its window could not be seen: it is the frame the window owed

@@ -44,7 +44,7 @@ ticker provider or ticker group. A presentation's frame registry drives its
 controllers through typed `FrameTick` values. A manual controller accepts
 `Duration`; floating-point seconds cannot enter either frame boundary.
 The former `TickerFuture`, `TickerCanceled`, `TickerCompleter` and
-`TickerDelivery` become `AnimationRunFuture`, `RunCanceled`, `RunCompleter`
+`TickerDelivery` become `AnimationRunFuture`, `RunCancelled`, `RunCompleter`
 and `RunDelivery`; the latter two are private to the animation layer.
 
 `DrivenController` owns the controller and its registration. Observer clones

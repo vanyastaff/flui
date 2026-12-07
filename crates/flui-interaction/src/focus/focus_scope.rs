@@ -37,14 +37,14 @@ fn allocate_focus_node_id(mint: &AtomicIdMint<NonZeroU64>) -> FocusNodeId {
 }
 
 /// Owner-local callback for handling key events.
-pub type KeyEventHandler = Rc<dyn Fn(&KeyEvent) -> KeyEventResult>;
+pub type KeyEventCallback = Rc<dyn Fn(&KeyEvent) -> KeyEventResult>;
 
 /// Owner-local callback told that a key whose press a node's path took has
 /// ended without its release reaching that path: focus moved to another
 /// traversal unit while the key was held, or the window lost activation. It
 /// receives that key-down. Nothing is handled or activated through it; a
 /// node that began something on the press (a keyboard scroll) ends it here.
-pub type KeyCancelHandler = Rc<dyn Fn(&KeyEvent)>;
+pub type KeyCancelCallback = Rc<dyn Fn(&KeyEvent)>;
 
 /// Computes a node's bounding rectangle on demand, in root coordinates.
 pub type RectProvider = Rc<dyn Fn() -> Option<Rect<f64>>>;
@@ -393,7 +393,7 @@ impl FocusAttachment {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FocusNodeRegistrationKind {
     KeyHandler,
-    KeyCancelHandler,
+    KeyCancelCallback,
     RectProvider,
     Context,
     TraversalGroup,
@@ -443,7 +443,7 @@ impl FocusNodeRegistration {
                             .rare
                             .get()
                             .is_some_and(|rare| rare.on_key_event.is_current(self.generation)),
-                        FocusNodeRegistrationKind::KeyCancelHandler => node
+                        FocusNodeRegistrationKind::KeyCancelCallback => node
                             .rare
                             .get()
                             .is_some_and(|rare| rare.on_key_cancel.is_current(self.generation)),
@@ -493,7 +493,7 @@ impl FocusNodeRegistration {
                     rare.on_key_event.clear(self.generation, &node);
                 }
             }
-            FocusNodeRegistrationKind::KeyCancelHandler => {
+            FocusNodeRegistrationKind::KeyCancelCallback => {
                 if let Some(rare) = node.rare.get() {
                     rare.on_key_cancel.clear(self.generation, &node);
                 }
@@ -547,8 +547,8 @@ impl std::fmt::Debug for FocusNodeRegistration {
 /// a checkbox) registers none of them; a node with a key handler (a
 /// scrollable, a text field, `Shortcuts`) pays this box.
 struct RareRegistrations {
-    on_key_event: Registered<KeyEventHandler>,
-    on_key_cancel: Registered<KeyCancelHandler>,
+    on_key_event: Registered<KeyEventCallback>,
+    on_key_cancel: Registered<KeyCancelCallback>,
     traversal_entry: Registered<TraversalEntry>,
     traversal_group: Registered<GroupConfig>,
     traversal_overrides: RefCell<FocusTraversalOverrides>,
@@ -668,8 +668,8 @@ impl<T> Registered<T> {
 
 pub(super) struct ClosedFocusNode {
     node: Rc<FocusNode>,
-    key_handler: Option<KeyEventHandler>,
-    key_cancel: Option<KeyCancelHandler>,
+    key_handler: Option<KeyEventCallback>,
+    key_cancel: Option<KeyCancelCallback>,
     rect_provider: Option<RectProvider>,
     context: Option<NodeContext>,
     policy: Option<Rc<dyn FocusTraversalPolicy>>,
@@ -927,7 +927,7 @@ impl FocusNode {
     }
 
     /// Install this node's key handler.
-    pub fn set_on_key_event(&self, handler: KeyEventHandler) {
+    pub fn set_on_key_event(&self, handler: KeyEventCallback) {
         self.rare().on_key_event.write(Some(handler), self);
     }
 
@@ -947,13 +947,13 @@ impl FocusNode {
     /// writer has replaced the node's key-handler slot.
     pub fn register_on_key_event(
         self: &Rc<Self>,
-        handler: KeyEventHandler,
+        handler: KeyEventCallback,
     ) -> FocusNodeRegistration {
         let generation = self.rare().on_key_event.write(Some(handler), self);
         FocusNodeRegistration::new(self, generation, FocusNodeRegistrationKind::KeyHandler)
     }
 
-    /// Install this node's [`KeyCancelHandler`] with generation-checked
+    /// Install this node's [`KeyCancelCallback`] with generation-checked
     /// cleanup ownership.
     ///
     /// Every node on the path that heard a cancelled key's press is told, the
@@ -962,13 +962,13 @@ impl FocusNode {
     /// replaced it.
     pub fn register_on_key_cancel(
         self: &Rc<Self>,
-        handler: KeyCancelHandler,
+        handler: KeyCancelCallback,
     ) -> FocusNodeRegistration {
         let generation = self.rare().on_key_cancel.write(Some(handler), self);
         FocusNodeRegistration::new(
             self,
             generation,
-            FocusNodeRegistrationKind::KeyCancelHandler,
+            FocusNodeRegistrationKind::KeyCancelCallback,
         )
     }
 
@@ -1368,7 +1368,7 @@ impl FocusNode {
         result
     }
 
-    /// Tell this node's [`KeyCancelHandler`] that the key `press` took was
+    /// Tell this node's [`KeyCancelCallback`] that the key `press` took was
     /// cancelled. A panic propagates after the handler is retired.
     pub(super) fn handle_key_cancel(&self, press: &KeyEvent) {
         let handler = self.rare.get().and_then(|rare| rare.on_key_cancel.get());

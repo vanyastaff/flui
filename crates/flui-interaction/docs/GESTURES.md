@@ -202,7 +202,8 @@ when any one of these holds (`should_accept`):
 - the ratio `span / initial_span` crosses `scale_slop()` (5% by default);
 - the focal point moved more than `pan_slop_for(kind)` (two-finger pan).
 
-Calculations (`calculate_spans`, `calculate_rotation`):
+Calculations (`Measure::of_positions` measures the contacts; `span_floor` and `span_ratio` guard the
+baseline span, `pair_angle` gives the rotation, `track_focal` feeds the velocity tracker):
 
 - focal point: mean of the active pointer positions;
 - span: mean distance from each pointer to the focal point (half the pointer

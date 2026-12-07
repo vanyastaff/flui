@@ -44,7 +44,7 @@ use flui_objects::{
 use flui_painting::typography::{InlineSpan, TextLink};
 use flui_platform::input::keyboard::NamedKey;
 use flui_rendering::pipeline::PipelineCell;
-use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionHandler};
+use flui_semantics::{ActionCall, SemanticsAction, SemanticsActionCallback};
 use flui_view::element::ElementKind;
 use flui_view::prelude::StatelessView;
 use flui_view::{
@@ -668,7 +668,7 @@ impl LinkRouting {
         let activation = ctx.register_local_payload(self.activation(routed));
         match (pointer, activation) {
             (Ok(pointer), Ok(target)) => {
-                let handler: SemanticsActionHandler =
+                let handler: SemanticsActionCallback =
                     Rc::new(move |call| run_link_action(target, &call));
                 Some(TextLinkRoute::new(
                     routed.key,

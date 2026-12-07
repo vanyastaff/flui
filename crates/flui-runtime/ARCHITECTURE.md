@@ -1751,7 +1751,7 @@ failures in competition.
 Each presentation owns a `HapticsHost` (ADR-0210 §4) on its gesture clock,
 playing on its window's actuator through a weak reference, with the platform
 row's deadline factor and the window's current refresh period. A frame the sink
-reports `Presented` plays the requests queued before it was submitted (its `HapticCut`) whose deadline has not passed; a
+reports `Presented` plays the requests queued before it was submitted (its `HapticsCut`) whose deadline has not passed; a
 frame that paints nothing, one the backend found no damage in (`NoPresent`: the
 screen keeps the previous frame) and one it could not show (`NotShown`) present
 nothing, so their requests wait for a later presented frame or resolve to

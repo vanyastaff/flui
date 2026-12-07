@@ -128,7 +128,7 @@ impl RouteTracker {
 
 /// Whether `config` declares a route: it scopes one, or it is a modal dialog.
 fn is_route(config: &SemanticsConfiguration) -> bool {
-    config.scopes_route()
+    config.is_route_scope()
         || (config.is_modal()
             && matches!(
                 config.role(),
@@ -183,7 +183,7 @@ fn route_name(tree: &SemanticsTree, route: SemanticsId) -> Option<String> {
         else {
             continue;
         };
-        if node.config().names_route()
+        if node.config().is_route_name()
             && let Some(name) = label(node.config())
         {
             return Some(name);

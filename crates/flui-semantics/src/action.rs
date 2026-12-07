@@ -211,20 +211,20 @@ pub struct TextSelection {
 }
 
 // ============================================================================
-// SemanticsActionHandler
+// SemanticsActionCallback
 // ============================================================================
 
 /// Handler for semantics actions: receives the request with its payload.
 ///
 /// Invoked on the UI owner by the semantics-action drain; an accessibility
 /// adapter sends a [`SemanticsActionRequest`], never the handler.
-pub type SemanticsActionHandler = Rc<dyn Fn(ActionCall)>;
+pub type SemanticsActionCallback = Rc<dyn Fn(ActionCall)>;
 
 /// Told `true` when the assistive technology's cursor (VoiceOver, TalkBack)
 /// enters the subtree of the node holding it and `false` when it leaves, by
 /// the UI runtime as the platform reports the cursor (`HostInput::AssistiveFocus`).
 /// Distinct from input focus, which the application moves.
-pub type AssistiveFocusHandler = Rc<dyn Fn(bool)>;
+pub type AssistiveFocusCallback = Rc<dyn Fn(bool)>;
 
 // ============================================================================
 // SemanticsActionRequest

@@ -404,7 +404,7 @@ impl OwnerFrame {
     pub(crate) fn belongs_to(&self, scheduler: &UpdateScheduler) -> bool {
         self.scheduler
             .upgrade()
-            .is_some_and(|owner| owner.is_same_instance(scheduler))
+            .is_some_and(|owner| owner.ptr_eq(scheduler))
     }
 
     /// Drain the post-frame queue for `scheduler`'s frame drive — but only if
@@ -427,7 +427,7 @@ impl OwnerFrame {
             );
             return Err(PostFrameScheduleError::Closed);
         };
-        if !owner.is_same_instance(scheduler) {
+        if !owner.ptr_eq(scheduler) {
             tracing::error!(
                 owner_frame_scheduler = owner.debug_ptr(),
                 driving_scheduler = scheduler.debug_ptr(),
@@ -1142,10 +1142,10 @@ impl PostFrameHandle {
 
     /// Whether this handle targets `other`.
     #[must_use]
-    pub fn targets_same_scheduler(&self, other: &UpdateScheduler) -> bool {
+    pub fn ptr_eq(&self, other: &UpdateScheduler) -> bool {
         self.scheduler
             .upgrade()
-            .is_some_and(|scheduler| scheduler.is_same_instance(other))
+            .is_some_and(|scheduler| scheduler.ptr_eq(other))
     }
 }
 

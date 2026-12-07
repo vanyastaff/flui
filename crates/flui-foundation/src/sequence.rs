@@ -200,7 +200,7 @@ minted_ids! {
     ///
     /// ```compile_fail
     /// // A frame-callback id is minted, never built from a number.
-    /// let forged = flui_foundation::FrameCallbackId::zip(1);
+    /// let forged = flui_foundation::FrameCallbackId::new(1);
     /// ```
     FrameCallbackId;
 

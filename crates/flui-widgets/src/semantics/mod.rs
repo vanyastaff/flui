@@ -15,7 +15,7 @@
 //! The widget's closures do not go into the configuration a semantics node
 //! carries. They stay in the owner's interaction lane as one table per node,
 //! and the configuration advertises each action through one
-//! `flui_semantics::SemanticsActionHandler` that holds only the lane's ticket.
+//! `flui_semantics::SemanticsActionCallback` that holds only the lane's ticket.
 //! A rebuild replaces the table under the same ticket and reuses the same
 //! handler, so the configuration compares equal. Invoking the handler resolves
 //! the ticket inside the UI runtime and runs the closure there.

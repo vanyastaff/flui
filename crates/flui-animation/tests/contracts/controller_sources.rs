@@ -5,7 +5,7 @@ use flui_animation::{
     Animation, AnimationController, AnimationStatus, AnimationSwitch, ConstantAnimation, Curve,
     CurvedAnimation, DrivenController, ProxyAnimation, Simulation, Split, Vsync,
 };
-use flui_animation::{AnimationRunFuture, RunCanceled};
+use flui_animation::{AnimationRunFuture, RunCancelled};
 use flui_foundation::{IdMint, Listenable, ListenerCallback, ListenerId};
 use parking_lot::Mutex;
 use std::{
@@ -114,7 +114,7 @@ impl Curve for CustomSlope {
     }
 }
 
-fn poll(future: &mut AnimationRunFuture) -> Poll<Result<(), RunCanceled>> {
+fn poll(future: &mut AnimationRunFuture) -> Poll<Result<(), RunCancelled>> {
     Pin::new(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 fn exercise(method: Method, action: Action) {
@@ -564,7 +564,7 @@ fn a_trivial_curved_run_completes_before_its_curve_retires() {
     controller.set_value(0.5).expect("no build is running");
     let run = trivial.borrow_mut().take().expect("the listener ran");
     assert!(
-        run.is_complete() && !run.is_canceled(),
+        run.is_complete() && !run.is_cancelled(),
         "the trivial run completes before its curve's destructor starts another"
     );
     assert!(
@@ -999,7 +999,7 @@ fn driven_terminal_cancels_before_retiring_callback() {
         Some("driven first")
     );
     flui_foundation::panic::discard_payload(failure);
-    assert!(run.is_canceled());
+    assert!(run.is_cancelled());
     assert!(matches!(
         observer.forward(),
         Err(flui_animation::AnimationError::Disposed)
@@ -1022,7 +1022,7 @@ fn driven_terminal_cancels_before_retiring_callback() {
     );
     flui_foundation::panic::discard_payload(failure);
     assert!(vsync.is_empty());
-    assert!(run.is_canceled());
+    assert!(run.is_cancelled());
     assert!(matches!(
         observer.forward(),
         Err(flui_animation::AnimationError::Disposed)
@@ -1033,7 +1033,7 @@ fn driven_terminal_cancels_before_retiring_callback() {
         .forward()
         .expect("independent operation after failure");
     drop(next);
-    assert!(future.is_canceled());
+    assert!(future.is_cancelled());
 }
 
 struct TerminalParent {

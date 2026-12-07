@@ -580,7 +580,7 @@ fn a_time_defined_spring_inherits_velocity() {
     );
     let target = origin + 0.1;
     let next = owner.animate_to(target).unwrap();
-    assert!(original.is_canceled() && next.is_pending());
+    assert!(original.is_cancelled() && next.is_pending());
     assert_eq!((owner.value(), owner.velocity()), (origin, [velocity]));
 
     // Independent underdamped ODE, omega=2pi/0.5 and zeta=1-0.3.
@@ -1945,7 +1945,7 @@ fn retarget_retries_a_changed_sample_without_publishing_stale_velocity() {
 
 fn poll_run(
     run: &mut flui_animation::AnimationRunFuture,
-) -> std::task::Poll<Result<(), flui_animation::RunCanceled>> {
+) -> std::task::Poll<Result<(), flui_animation::RunCancelled>> {
     use std::future::Future;
     std::pin::Pin::new(run).poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
 }
@@ -2260,7 +2260,7 @@ fn same_scalar_spring_target_keeps_the_rest_trajectory() {
                         .retarget(0.0, &motion)
                         .expect("same target and spring");
                     assert!(
-                        replacement.is_canceled(),
+                        replacement.is_cancelled(),
                         "retarget replaces the run's future"
                     );
                     replacement = next;

@@ -199,7 +199,7 @@ impl<T> Admission<T> {
 /// driver.tick_all(&clock.frame(Duration::from_millis(50)));
 /// let seam = (value.value(), value.velocity());
 /// let next = value.animate_to(-1.0).expect("finite target");
-/// assert!(old.is_canceled() && next.is_pending());
+/// assert!(old.is_cancelled() && next.is_pending());
 /// assert_eq!((value.value(), value.velocity()), seam);
 /// ```
 #[must_use = "dropping an AnimatedValue cancels its motion"]

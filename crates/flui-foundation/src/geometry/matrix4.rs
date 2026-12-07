@@ -152,7 +152,7 @@ impl Matrix4 {
     /// matrix on its way to a shader (ADR-0098 §2).
     #[inline]
     #[must_use]
-    pub fn to_cols_array_f32(&self) -> [f32; 16] {
+    pub fn to_col_major_array_f32(&self) -> [f32; 16] {
         self.m.map(|v| v as f32)
     }
 
@@ -1208,7 +1208,7 @@ mod glam_backend_tests {
             16 * std::mem::size_of::<f64>()
         );
         let m = Matrix4::translation(3.0, 4.0, 5.0);
-        let cols = m.to_cols_array_f32();
+        let cols = m.to_col_major_array_f32();
         assert_eq!(&cols[12..15], &[3.0_f32, 4.0, 5.0]);
         assert_eq!(cols[0], 1.0_f32);
         assert_eq!(std::mem::size_of_val(&cols), 64);

@@ -6,13 +6,13 @@ use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
-use flui_semantics::{AccessibilityNodeId, AssistiveFocus, AssistiveFocusHandler};
+use flui_semantics::{AccessibilityNodeId, AssistiveFocus, AssistiveFocusCallback};
 
 use crate::fixture::{Fixture, render_id};
 
 type Log = Rc<RefCell<Vec<(&'static str, bool)>>>;
 
-fn handler(log: &Log, name: &'static str) -> AssistiveFocusHandler {
+fn handler(log: &Log, name: &'static str) -> AssistiveFocusCallback {
     let log = Rc::clone(log);
     Rc::new(move |within| log.borrow_mut().push((name, within)))
 }
@@ -23,7 +23,7 @@ fn node(index: u32) -> AccessibilityNodeId {
 
 /// Root 1 (`root`) holds 2 (`list`), whose child 3 has no handler, and 4
 /// (`aside`).
-fn tree(handlers: &[AssistiveFocusHandler; 3]) -> Fixture {
+fn tree(handlers: &[AssistiveFocusCallback; 3]) -> Fixture {
     let [root, list, aside] = handlers.clone();
     let mut fixture = Fixture::new();
     fixture
@@ -111,7 +111,7 @@ fn every_entered_subtree_hears_it_is_left() {
 #[test]
 fn a_panicking_handler_does_not_silence_the_others() {
     let log: Log = Rc::default();
-    let failing: AssistiveFocusHandler = Rc::new(|_| panic!("the list failed"));
+    let failing: AssistiveFocusCallback = Rc::new(|_| panic!("the list failed"));
     let handlers = [handler(&log, "root"), failing, handler(&log, "aside")];
     let fixture = tree(&handlers);
     let mut focus = AssistiveFocus::default();

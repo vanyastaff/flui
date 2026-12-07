@@ -14,7 +14,7 @@ mod traversal;
 pub use focus_scope::{
     EntryTarget, FocusAttachment, FocusCause, FocusDetachOutcome, FocusNode,
     FocusNodeChangeCallback, FocusNodeRegistration, FocusRequestOutcome, FocusScopeNode,
-    FocusTraversalPolicy, FocusTreeError, KeyCancelHandler, KeyEventHandler, KeyEventResult,
+    FocusTraversalPolicy, FocusTreeError, KeyCancelCallback, KeyEventCallback, KeyEventResult,
     NodeContext, ReadingOrderPolicy, RectProvider, ResolvedStep, TraversalDirection,
     TraversalEdgeBehavior, TraversalEntry,
 };

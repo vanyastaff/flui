@@ -187,7 +187,7 @@ fn nested_custom_motion_repaints_and_retargets_through_the_facade() {
         )).expect("interrupted custom motion");
         (velocity, second)
     };
-    assert!(first.is_canceled() && second.is_pending());
+    assert!(first.is_cancelled() && second.is_pending());
     assert_eq!(sample(&mut t), seam, "the submitted frame keeps its seam");
     t.pump_for(Duration::from_micros(1));
     assert_eq!(card.builds.get(), builds, "custom motion only invalidates paint");
@@ -752,8 +752,8 @@ use flui::interaction::{
     ClientToken, Code, DetachOutcome, FocusAttachment, FocusChangeCallback, FocusDetachOutcome,
     FocusManager, FocusNode, FocusNodeChangeCallback, FocusNodeId, FocusNodeRegistration,
     FocusRequestOutcome, FocusScopeNode, FocusTraversalPolicy, FocusTreeError, HitTestEntry,
-    HitTestHandle, HitTestSnapshot, InteractionDispatchError, Key, KeyCancelHandler, KeyEvent,
-    KeyEventHandler, KeyEventResult, KeyState, Location, Modifiers, NamedKey, ReadingOrderPolicy, RectProvider,
+    HitTestHandle, HitTestSnapshot, InteractionDispatchError, Key, KeyCancelCallback, KeyEvent,
+    KeyEventCallback, KeyEventResult, KeyState, Location, Modifiers, NamedKey, ReadingOrderPolicy, RectProvider,
     ResolvedStep, TextInputClient, TextInputError, TextInputHandle, TraversalEdgeBehavior,
 };
 
@@ -778,8 +778,8 @@ fn interaction_callback_vocabulary_is_nameable_through_the_facade() {
     nameable::<HitTestEntry>();
     nameable::<HitTestSnapshot>();
     nameable::<InteractionDispatchError>();
-    nameable::<KeyCancelHandler>();
-    nameable::<KeyEventHandler>();
+    nameable::<KeyCancelCallback>();
+    nameable::<KeyEventCallback>();
     nameable::<KeyEventResult>();
     nameable::<ReadingOrderPolicy>();
     nameable::<RectProvider>();

@@ -22,7 +22,7 @@ fn controller() -> AnimationController {
     AnimationController::builder(Duration::from_secs(1)).build()
 }
 
-fn poll(run: &mut AnimationRunFuture) -> Poll<Result<(), flui_animation::RunCanceled>> {
+fn poll(run: &mut AnimationRunFuture) -> Poll<Result<(), flui_animation::RunCancelled>> {
     Pin::new(run).poll(&mut Context::from_waker(Waker::noop()))
 }
 

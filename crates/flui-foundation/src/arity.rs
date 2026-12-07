@@ -8,14 +8,14 @@
 //! ```ignore
 //! use flui_foundation::{Leaf, Single, Variable};
 //!
-//! struct RenderText { /* … */ }             // marker: Leaf
+//! struct RenderParagraph { /* … */ }             // marker: Leaf
 //! struct RenderPadding<C> { child: C }      // marker: Single
 //! struct RenderFlex<C> { children: Vec<C> } // marker: Variable
 //! ```
 //!
 //! | Marker | Description | Use case |
 //! |--------|-------------|----------|
-//! | [`Leaf`] | 0 children | `RenderText`, `RenderColoredBox` |
+//! | [`Leaf`] | 0 children | `RenderParagraph`, `RenderColoredBox` |
 //! | [`Optional`] | 0 or 1 child | `RenderSizedBox` |
 //! | [`Single`] | exactly 1 child | `RenderPadding`, `RenderTransform` |
 //! | [`Exact<N>`] | exactly N children | Custom layouts |

@@ -804,7 +804,7 @@ mod retirement_tests {
         assert!(
             futures
                 .iter()
-                .all(flui_animation::AnimationRunFuture::is_canceled)
+                .all(flui_animation::AnimationRunFuture::is_cancelled)
         );
     }
 

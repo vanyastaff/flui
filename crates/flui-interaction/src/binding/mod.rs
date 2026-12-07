@@ -325,7 +325,7 @@ impl ResamplingModeChangeError {
 /// An explicit resampling window did not advance beyond its sample time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("pointer sampling window must satisfy next_sample_time > sample_time")]
-pub struct InvalidSamplingWindow;
+pub struct SamplingWindowError;
 
 /// Central coordinator for gesture event handling.
 ///
@@ -993,15 +993,15 @@ impl GestureBinding {
     ///
     /// # Errors
     ///
-    /// Returns [`InvalidSamplingWindow`] when
+    /// Returns [`SamplingWindowError`] when
     /// `next_sample_time <= sample_time`.
     pub fn flush_pending_moves_at(
         &self,
         sample_time: web_time::Instant,
         next_sample_time: web_time::Instant,
-    ) -> Result<usize, InvalidSamplingWindow> {
+    ) -> Result<usize, SamplingWindowError> {
         if next_sample_time <= sample_time {
-            return Err(InvalidSamplingWindow);
+            return Err(SamplingWindowError);
         }
         if self.close.is_closed() {
             return Ok(0);

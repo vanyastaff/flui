@@ -13,7 +13,7 @@ impl UpdateScheduler {
     /// inner state. It exists because a capability handed to a widget must be
     /// provably pointed at the UI runtime's own scheduler, not some other one.
     #[must_use]
-    pub fn is_same_instance(&self, other: &Self) -> bool {
+    pub fn ptr_eq(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.inner, &other.inner)
     }
 
@@ -30,7 +30,7 @@ impl UpdateScheduler {
 
     /// A stable, opaque identity for tracing/diagnostics only.
     ///
-    /// Never used for equality — [`is_same_instance`](Self::is_same_instance)
+    /// Never used for equality — [`ptr_eq`](Self::ptr_eq)
     /// owns that comparison. This exists so a scheduler-mismatch trace (e.g.
     /// driving an [`OwnerFrame`](crate::OwnerFrame) with the wrong
     /// `UpdateScheduler`) can name both sides without printing the whole

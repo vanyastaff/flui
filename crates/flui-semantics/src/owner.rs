@@ -16,7 +16,9 @@ use smallvec::SmallVec;
 use thiserror::Error;
 
 use crate::{
-    action::{ActionCall, Reveal, SemanticsAction, SemanticsActionHandler, SemanticsActionRequest},
+    action::{
+        ActionCall, Reveal, SemanticsAction, SemanticsActionCallback, SemanticsActionRequest,
+    },
     identity::AccessibilityNodeId,
     node::SemanticsNode,
     relation::SemanticsAnchor,
@@ -121,11 +123,11 @@ pub struct SemanticsActionInvocation {
 enum ActionDelivery {
     Direct {
         call: ActionCall,
-        handler: SemanticsActionHandler,
+        handler: SemanticsActionCallback,
     },
     Reveal {
         path: Vec<Weak<()>>,
-        steps: Vec<(SemanticsActionHandler, Reveal)>,
+        steps: Vec<(SemanticsActionCallback, Reveal)>,
     },
 }
 
@@ -1123,7 +1125,7 @@ impl SemanticsOwner {
         self.tree
             .root()
             .and_then(|root| self.locate(root, at).ok())
-            .is_some_and(|(_, node)| node.config().blocks_user_actions())
+            .is_some_and(|(_, node)| node.config().is_blocking_user_actions())
     }
 
     /// The document that makes selections for the node published as `at`:
@@ -1173,7 +1175,7 @@ impl SemanticsOwner {
             let (_, text) = self.locate(root, text).ok()?;
             // A text that blocks user actions is no end of an assistive
             // selection (ADR-0216 §1).
-            if text.config().blocks_user_actions() {
+            if text.config().is_blocking_user_actions() {
                 return None;
             }
             let anchor = text.config().anchors().first()?;
@@ -1551,14 +1553,14 @@ impl SemanticsOwner {
     pub(crate) fn assistive_focus_chain(
         &self,
         node: AccessibilityNodeId,
-    ) -> Vec<crate::AssistiveFocusHandler> {
+    ) -> Vec<crate::AssistiveFocusCallback> {
         let Some(root) = self.tree.root() else {
             return Vec::new();
         };
         let Ok((start, _)) = self.locate(root, node) else {
             return Vec::new();
         };
-        let mut chain: Vec<crate::AssistiveFocusHandler> = Vec::new();
+        let mut chain: Vec<crate::AssistiveFocusCallback> = Vec::new();
         let mut visited = FxHashSet::default();
         let mut current = Some(start);
         while let Some(id) = current {
@@ -2595,7 +2597,7 @@ mod tests {
     #[test]
     fn custom_actions_run_their_own_handler_until_stale() {
         let ran = Arc::new(parking_lot::Mutex::new(Vec::new()));
-        let handler = |name: &'static str| -> crate::SemanticsActionHandler {
+        let handler = |name: &'static str| -> crate::SemanticsActionCallback {
             let ran = Arc::clone(&ran);
             Rc::new(move |_| ran.lock().push(name))
         };

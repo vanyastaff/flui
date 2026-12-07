@@ -129,8 +129,11 @@ impl Inspect for SemanticsConfiguration {
             .default(&None::<f64>);
         out.field("scroll_extent_max", &self.scroll_extent_max())
             .default(&None::<f64>);
-        out.field("blocks_previous_siblings", &self.blocks_previous_siblings())
-            .default(&false);
+        out.field(
+            "blocks_previous_siblings",
+            &self.is_blocking_previous_siblings(),
+        )
+        .default(&false);
         out.field(
             "makes_document_selections",
             &self.makes_document_selections(),
@@ -209,7 +212,7 @@ impl InspectTree for SemanticsTree {
         {
             out.field("rect", &node.rect());
             out.field("reveal_rect", &node.reveal_rect());
-            out.field("clips_children", &node.clips_children())
+            out.field("clips_children", &node.is_clipping_children())
                 .default(&false);
         }
     }

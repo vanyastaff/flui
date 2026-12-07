@@ -1338,7 +1338,7 @@ pub(crate) fn a_handler_that_panics_in_a_graft_leaves_containment_to_a_rebuild()
         while let Some(sid) = pending.pop() {
             let node = tree.get(sid).expect("a child of a live node is live");
             if node.accessibility_id() == Some(accessibility_id(id)) {
-                return node.clips_children();
+                return node.is_clipping_children();
             }
             pending.extend(node.children().iter().copied());
         }

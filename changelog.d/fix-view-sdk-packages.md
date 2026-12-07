@@ -1,6 +1,6 @@
 ### Changed
 
-- **`flui-sdk` paths follow the facade** (`flui-sdk`): `HapticsHandle` and `HapticObserver` are at
+- **`flui-sdk` paths follow the facade** (`flui-sdk`): `HapticsHandle` and `HapticsObserver` are at
   `interaction::`, as in `flui`, instead of `platform::haptics::` (still under `unstable-input`).
   The `rendering::InputRegion*` re-exports are removed until a package uses them.
 - **`LifecycleContext::haptics` and `drag_and_drop` have no default** (`flui-view`): the trait is

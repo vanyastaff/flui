@@ -51,7 +51,7 @@ fn a_completer_dropped_mid_unwind_with_a_panicking_continuation_does_not_abort()
         "the outer panic must still propagate to catch_unwind"
     );
     assert!(
-        future.is_canceled(),
+        future.is_cancelled(),
         "Drop for RunCompleter must still resolve the future, even mid-unwind"
     );
     let payload = result.expect_err("outer failure");

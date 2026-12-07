@@ -166,7 +166,7 @@ pub(super) fn placement_anchors(
         if config.is_semantics_boundary()
             || config.is_merge_boundary()
             || config.has_been_annotated()
-            || config.blocks_previous_siblings()
+            || config.is_blocking_previous_siblings()
         {
             return false;
         }
@@ -384,7 +384,7 @@ fn assembly_inputs_into(
         }
 
         let mut config = describe_semantics_configuration(id, node, regions);
-        blocks_user_actions = blocks_user_actions || config.blocks_user_actions();
+        blocks_user_actions = blocks_user_actions || config.is_blocking_user_actions();
         config.set_blocks_user_actions(blocks_user_actions);
         if node.excludes_semantics_subtree() {
             return None;

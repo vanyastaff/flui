@@ -80,12 +80,12 @@ impl AnimationTime {
 /// # Examples
 ///
 /// ```
-/// use flui_animation::{InvalidPlaybackRate, PlaybackRate};
+/// use flui_animation::{PlaybackRateError, PlaybackRate};
 ///
 /// let slow = PlaybackRate::try_new(0.1).expect("0.1 is a valid rate");
 /// assert_eq!(slow.get(), 0.1);
 /// assert!(PlaybackRate::PAUSED.is_paused());
-/// assert_eq!(PlaybackRate::try_new(-1.0), Err(InvalidPlaybackRate::Negative(-1.0)));
+/// assert_eq!(PlaybackRate::try_new(-1.0), Err(PlaybackRateError::Negative(-1.0)));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
 pub struct PlaybackRate(f64);
@@ -102,14 +102,14 @@ impl PlaybackRate {
     ///
     /// # Errors
     ///
-    /// [`InvalidPlaybackRate::NonFinite`] for NaN or ±∞,
-    /// [`InvalidPlaybackRate::Negative`] for a rate below zero.
-    pub fn try_new(rate: f64) -> Result<Self, InvalidPlaybackRate> {
+    /// [`PlaybackRateError::NonFinite`] for NaN or ±∞,
+    /// [`PlaybackRateError::Negative`] for a rate below zero.
+    pub fn try_new(rate: f64) -> Result<Self, PlaybackRateError> {
         if !rate.is_finite() {
-            return Err(InvalidPlaybackRate::NonFinite(rate));
+            return Err(PlaybackRateError::NonFinite(rate));
         }
         if rate < 0.0 {
-            return Err(InvalidPlaybackRate::Negative(rate));
+            return Err(PlaybackRateError::Negative(rate));
         }
         // `-0.0 + 0.0` is `+0.0`: one representation of the paused rate.
         Ok(Self(rate + 0.0))
@@ -135,7 +135,7 @@ impl Default for PlaybackRate {
 }
 
 impl TryFrom<f64> for PlaybackRate {
-    type Error = InvalidPlaybackRate;
+    type Error = PlaybackRateError;
 
     fn try_from(rate: f64) -> Result<Self, Self::Error> {
         Self::try_new(rate)
@@ -145,7 +145,7 @@ impl TryFrom<f64> for PlaybackRate {
 /// Why a value is not a [`PlaybackRate`].
 #[derive(Clone, Copy, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
-pub enum InvalidPlaybackRate {
+pub enum PlaybackRateError {
     /// The rate was NaN or infinite.
     #[error("playback rate {0} is not finite")]
     NonFinite(f64),

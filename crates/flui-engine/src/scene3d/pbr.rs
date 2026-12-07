@@ -255,8 +255,8 @@ impl GpuReplay {
         if has_shadow {
             for inst in scene.instances() {
                 let u = ShadowUniforms {
-                    light_view_proj: light_vp.to_cols_array_f32(),
-                    model: inst.transform.to_cols_array_f32(),
+                    light_view_proj: light_vp.to_col_major_array_f32(),
+                    model: inst.transform.to_col_major_array_f32(),
                 };
                 let slice = resources.uniform_pool_mut().alloc(bytes_of(&u));
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -306,8 +306,8 @@ impl GpuReplay {
             reason = "camera eye uploaded as f32"
         )]
         let scene_u = Scene3dUniforms {
-            view_proj: vp_mat.to_cols_array_f32(),
-            light_view_proj: light_vp.to_cols_array_f32(),
+            view_proj: vp_mat.to_col_major_array_f32(),
+            light_view_proj: light_vp.to_col_major_array_f32(),
             camera_pos: [eye[0] as f32, eye[1] as f32, eye[2] as f32, output_mode],
             env_sky: [
                 env.sky_color[0] * env.intensity,
@@ -366,7 +366,7 @@ impl GpuReplay {
                 0.0
             };
             let inst_u = Instance3dUniforms {
-                model: inst.transform.to_cols_array_f32(),
+                model: inst.transform.to_col_major_array_f32(),
                 normal_col0: normal_cols[0],
                 normal_col1: normal_cols[1],
                 normal_col2: normal_cols[2],
@@ -603,7 +603,7 @@ impl GpuReplay {
 
 fn normal_matrix_cols(model: &Matrix4) -> [[f32; 4]; 3] {
     if let Some(inv) = model.try_inverse() {
-        let t = inv.transpose().to_cols_array_f32();
+        let t = inv.transpose().to_col_major_array_f32();
         [
             [t[0], t[1], t[2], 0.0],
             [t[4], t[5], t[6], 0.0],

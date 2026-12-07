@@ -7,7 +7,7 @@ use flui_animation::__runtime::VsyncDriver;
 use std::time::Duration;
 
 use flui_animation::{
-    Animation, AnimationController, InvalidPlaybackRate, MotionClock, PlaybackRate, RepeatMode,
+    Animation, AnimationController, MotionClock, PlaybackRate, PlaybackRateError, RepeatMode,
 };
 use proptest::prelude::*;
 
@@ -1282,8 +1282,8 @@ fn invalid_rates_are_refused_and_leave_state_unchanged() {
     ] {
         let refused = PlaybackRate::try_from(value);
         let kind = match refused {
-            Err(InvalidPlaybackRate::NonFinite(_)) => "NonFinite",
-            Err(InvalidPlaybackRate::Negative(_)) => "Negative",
+            Err(PlaybackRateError::NonFinite(_)) => "NonFinite",
+            Err(PlaybackRateError::Negative(_)) => "Negative",
             Err(_) => "other",
             Ok(_) => "accepted",
         };

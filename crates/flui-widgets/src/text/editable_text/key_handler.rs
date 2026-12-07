@@ -8,7 +8,7 @@ use std::{
 };
 
 use flui_foundation::TextDirection;
-use flui_interaction::focus::{FocusNode, KeyEventHandler, KeyEventResult};
+use flui_interaction::focus::{FocusNode, KeyEventCallback, KeyEventResult};
 use flui_platform::TargetPlatform;
 use flui_platform::input::keyboard::{
     ImeComposition, Key, KeyPress, KeyState, Modifiers, NamedKey,
@@ -167,7 +167,7 @@ pub(super) fn build_key_handler(
     writer: WriterSource,
     platform: Rc<Cell<TargetPlatform>>,
     direction: Rc<Cell<TextDirection>>,
-) -> KeyEventHandler {
+) -> KeyEventCallback {
     Rc::new(move |event| {
         // Cloned out, so no borrow of the cell is held while the edit's
         // listeners run: one may rebuild the field onto another controller.

@@ -81,7 +81,7 @@ vocabulary! {
 impl NonFinite {
     /// The kind of `value`, or `None` for a finite one.
     #[must_use]
-    pub fn of(value: f64) -> Option<Self> {
+    pub fn classify(value: f64) -> Option<Self> {
         if value.is_nan() {
             Some(Self::NaN)
         } else if value == f64::INFINITY {

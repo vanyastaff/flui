@@ -768,12 +768,12 @@ fn reveal_healthy_capture_retirement_and_failed_retirement_keep_authority() {
 #[test]
 fn configuration_capture_retirement_preserves_first_failure_and_healthy_destruction() {
     use flui_foundation::panic::PanicRecovery;
-    use flui_semantics::{SemanticsAction, SemanticsActionHandler, SemanticsConfiguration};
+    use flui_semantics::{SemanticsAction, SemanticsActionCallback, SemanticsConfiguration};
     for (regular_fails, custom_fails) in
         [(false, false), (true, false), (true, true), (false, true)]
     {
         let retired = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let handler = |panic_on_drop, failure| -> SemanticsActionHandler {
+        let handler = |panic_on_drop, failure| -> SemanticsActionCallback {
             let capture = RevealCapture {
                 retired: retired.clone(),
                 panic_on_drop,

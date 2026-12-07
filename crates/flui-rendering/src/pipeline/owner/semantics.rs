@@ -692,7 +692,7 @@ fn assembly_decisions(
                 || boundary
                 || (contributes && context.parent_requires_explicit_node)));
     let children_require_explicit_node = context.is_root
-        || config.explicit_child_nodes()
+        || config.has_explicit_child_nodes()
         || (!contributes && context.parent_requires_explicit_node);
     let children_merge_into_ancestor = (context.merge_into_ancestor && !config.is_merge_boundary())
         || config.is_merging_semantics_of_descendants();
@@ -742,7 +742,7 @@ fn build_semantics_fragments_impl<'f>(
             None => config.clear_text_content(),
         }
     }
-    let blocks_user_actions = ancestor_blocks_user_actions || config.blocks_user_actions();
+    let blocks_user_actions = ancestor_blocks_user_actions || config.is_blocking_user_actions();
     config.set_blocks_user_actions(blocks_user_actions);
     config.set_has_reveal_ancestor(context.has_reveal_ancestor);
     let (reveal_rect, clipped) = match node_semantics_rect(node, transform) {
@@ -881,8 +881,8 @@ fn build_semantics_fragments_impl<'f>(
         regions,
     );
 
-    let blocks_previous_siblings =
-        config.blocks_previous_siblings() || (!decisions.forms_node && children_block_previous);
+    let blocks_previous_siblings = config.is_blocking_previous_siblings()
+        || (!decisions.forms_node && children_block_previous);
 
     // A node the semantics clip leaves nothing of publishes no node, but its
     // children have already been walked under their own clips above.
@@ -1003,7 +1003,7 @@ fn may_name_its_sole_control(
     config.has_been_annotated()
         && !config.is_semantics_boundary()
         && !config.is_merge_boundary()
-        && !config.explicit_child_nodes()
+        && !config.has_explicit_child_nodes()
         && !decisions.children_merge_into_ancestor
 }
 
@@ -1093,12 +1093,12 @@ fn append_region_fragments<'f>(
             regions.hit_rects.insert(source, kept);
         }
         let mut config = region.config;
-        if config.blocks_previous_siblings() {
+        if config.is_blocking_previous_siblings() {
             fragments.clear();
             blocks_previous = true;
         }
         config.set_semantics_boundary(true);
-        config.set_blocks_user_actions(blocks_user_actions || config.blocks_user_actions());
+        config.set_blocks_user_actions(blocks_user_actions || config.is_blocking_user_actions());
         config.set_has_reveal_ancestor(context.has_reveal_ancestor);
         let decisions = assembly_decisions(&config, clipped.hidden, context);
         let pending = PendingSemanticsNode {

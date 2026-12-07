@@ -1969,7 +1969,7 @@ fn scoped_keys_revoke_before_their_dispatch_turn() {
     let replacement = Rc::new(RefCell::new(None));
     let calls = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&calls);
-    let later: flui_interaction::focus::KeyEventHandler = Rc::new(move |_| {
+    let later: flui_interaction::focus::KeyEventCallback = Rc::new(move |_| {
         log.borrow_mut().push("later");
         KeyEventResult::Handled
     });
@@ -2037,7 +2037,7 @@ fn scoped_keys_do_not_retain_their_manager() {
 
 fn scoped_keys_stale_tokens_do_not_remove_new_registrations() {
     let manager = FocusManager::new();
-    let handler: flui_interaction::focus::KeyEventHandler = Rc::new(|_| KeyEventResult::Handled);
+    let handler: flui_interaction::focus::KeyEventCallback = Rc::new(|_| KeyEventResult::Handled);
     let old = manager
         .register_global_key_handler(Rc::clone(&handler))
         .expect("old registration");

@@ -139,7 +139,7 @@ holds at most `FileFilter::MAX_PATTERNS` patterns and a request at most
 system. The filter keeps patterns as the dialog compares them (no leading dot, ASCII lower case)
 and keeps each once. A request whose filter is blank-named, empty, malformed or over a bound, or
 which shows two filters with one name, is refused with
-`DialogError::InvalidRequest(MalformedRequest)` naming the reason, before the system is asked.
+`DialogError::InvalidRequest(FileDialogRequestError)` naming the reason, before the system is asked.
 
 §4. **A host maps the filter or refuses.** A host whose dialog matches an extension otherwise maps
 it (Windows' `*.ext` patterns already ignore case; a dialog that matches only an extension's last
@@ -174,7 +174,7 @@ is empty, since a closed window's id may name another window by then.
 - Good, because an application learns which format the user chose when the typed name has no
   extension.
 - Bad, because `ExternalUri::try_new`, `DialogError::InvalidRequest` and `SaveResult` change shape:
-  a caller names its schemes, matches the `MalformedRequest`, and reads the file from
+  a caller names its schemes, matches the `FileDialogRequestError`, and reads the file from
   `SaveLocation`.
 - Bad, because an extension outside ASCII, or one with a wildcard, is refused where the portal
   alone took it before.

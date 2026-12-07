@@ -4,8 +4,8 @@
   specific filters; a request that offers one admits every pick) and exact file names in a filter
   (`FileFilter::with_file_name("Makefile")`, `".env"`), matched ignoring ASCII case and mapped on
   Windows, the portal, macOS, iOS and the web (ADR-0374). `FileFilter::is_all_files` and
-  `file_names` read them; a malformed name is `MalformedRequest::FileName`, and a pattern given to
-  a filter of every file is `MalformedRequest::PatternOnAllFiles`.
+  `file_names` read them; a malformed name is `FileDialogRequestError::FileName`, and a pattern given to
+  a filter of every file is `FileDialogRequestError::PatternOnAllFiles`.
 - **File dialogs** (`flui-system`): `OpenRequest::show_hidden` and `SaveRequest::show_hidden` show
   hidden files whatever the user's setting, on Windows and macOS; the portal's chooser, iOS's
   picker and a browser's picker have no such option.
@@ -13,7 +13,7 @@
   confirmation defaults to its safe answer), `detail`, and `button_label` for custom button labels,
   with `label`, `default_answer`, `is_labelled` and `MessageButtons::answers` for a backend to read
   them. A default or a label for a button the box does not offer is
-  `MalformedRequest::DefaultButton` or `ButtonLabel`. macOS, iOS and the web show all three;
+  `FileDialogRequestError::DefaultButton` or `ButtonLabel`. macOS, iOS and the web show all three;
   Windows shows the detail and the default button and refuses a labelled box with
   `Unsupported(NotYetOnThisHost)`, since `MessageBoxW` cannot label a button.
 

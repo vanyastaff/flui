@@ -62,7 +62,7 @@ src/
 │   └── sample.rs           timing proposals that commit with the position they describe
 ├── driven.rs               DrivenController: owner of a controller's registry seat
 ├── repeat.rs               RepeatSpec, RepeatMode, Iterations
-├── run_future.rs           AnimationRunFuture, RunCanceled, completer and waiter custody
+├── run_future.rs           AnimationRunFuture, RunCancelled, completer and waiter custody
 ├── run_future_recovery.rs  tests of continuation ownership and waiter recovery (cfg(test))
 ├── run_future_unwind.rs    tests of run_future under unwinding (cfg(test))
 │
@@ -182,7 +182,7 @@ completer and its settle policy, installed and retired together so they cannot d
 
 - **One future per run.** Every run-starting command returns
   `Result<AnimationRunFuture, AnimationError>`: `Err` means no run started; the future resolves
-  `Ok(())` on a normal finish and `Err(RunCanceled)` when superseded or torn down. Dropping the
+  `Ok(())` on a normal finish and `Err(RunCancelled)` when superseded or torn down. Dropping the
   future does not cancel the run (ADR-0064). `stop` and `reset` return `Result<(), _>` and give
   no future.
 - **Publish before listeners.** A natural end takes the run and completes its completer in the

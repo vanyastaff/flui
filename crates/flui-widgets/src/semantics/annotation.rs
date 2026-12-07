@@ -15,7 +15,7 @@ use flui_objects::{GatedCustomAction, RenderSemanticsAnnotations, SemanticsActio
 use flui_rendering::protocol::BoxProtocol;
 use flui_semantics::{
     ActionCall, AutoComplete, CellPosition, Current, HasPopup, HeadingLevel, Invalid, LiveSetting,
-    Reveal, ScrollUnit, SemanticsAction, SemanticsActionHandler, SemanticsAnchor,
+    Reveal, ScrollUnit, SemanticsAction, SemanticsActionCallback, SemanticsAnchor,
     SemanticsConfiguration, SemanticsRelation, SemanticsRole, SetSize, SortDirection, TableShape,
     Toggled,
 };
@@ -1159,7 +1159,7 @@ impl Semantics {
 
     /// The handler that tells `target`'s table where the assistive
     /// technology's cursor is.
-    fn assistive_focus_route(target: LocalPayloadTarget) -> flui_semantics::AssistiveFocusHandler {
+    fn assistive_focus_route(target: LocalPayloadTarget) -> flui_semantics::AssistiveFocusCallback {
         Rc::new(move |within| deliver_assistive_focus(target, within))
     }
 
@@ -1170,7 +1170,7 @@ impl Semantics {
         let cell = self.action_cell(ctx)?;
         match ctx.register_local_payload(cell) {
             Ok(target) => {
-                let handler: SemanticsActionHandler = Rc::new(move |call| deliver(target, call));
+                let handler: SemanticsActionCallback = Rc::new(move |call| deliver(target, call));
                 let route = SemanticsActionRoute::new(target, handler);
                 Some(self.with_assistive_focus_route(route))
             }

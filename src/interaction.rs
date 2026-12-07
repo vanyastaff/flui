@@ -173,7 +173,7 @@ pub mod drag {
 /// A widget's haptics capability, from `LifecycleContext::haptics`
 /// (ADR-0210); unstable, under the `unstable-input` feature.
 #[cfg(feature = "unstable-input")]
-pub use flui_interaction::haptics::{HapticObserver, HapticsHandle};
+pub use flui_interaction::haptics::{HapticsHandle, HapticsObserver};
 // Arena deadlines are points on the event timeline (ADR-0207 §2).
 pub use flui_platform::EventTime;
 pub use flui_platform::input::pointer::{
@@ -191,8 +191,8 @@ pub use flui_interaction::focus::{
     EntryTarget, FocusAttachment, FocusCause, FocusChangeCallback, FocusDetachOutcome,
     FocusDirection, FocusManager, FocusNode, FocusNodeChangeCallback, FocusNodeRegistration,
     FocusRequestOutcome, FocusScopeNode, FocusTraversalOverrides, FocusTraversalPolicy,
-    FocusTreeError, GlobalKeyRegistration, GlobalKeyRegistrationError, KeyCancelHandler,
-    KeyEventHandler, KeyEventResult, ReadingOrderPolicy, RectProvider, ResolvedStep,
+    FocusTreeError, GlobalKeyRegistration, GlobalKeyRegistrationError, KeyCancelCallback,
+    KeyEventCallback, KeyEventResult, ReadingOrderPolicy, RectProvider, ResolvedStep,
     TraversalDirection, TraversalEdgeBehavior, TraversalEntry,
 };
 pub use flui_interaction::ids::FocusNodeId;

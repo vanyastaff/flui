@@ -284,8 +284,8 @@ exists to prevent.
 
 ## Typed inspection (`inspect`)
 
-`inspect` is ADR-0242's description model; it replaced the `Diagnosticable` property builders,
-which the workspace has left. Invariants:
+`inspect` is ADR-0242's description model: nodes write typed, borrowed fields into a sink.
+Invariants:
 
 - **Describing allocates only in the sink.** `Inspect::inspect` writes borrowed `Field`s into
   one `&mut dyn Sink`; `Value` is `Copy` and owns nothing. `inspect_allocation` (its own test
@@ -416,10 +416,9 @@ value's mutation/extraction sequence and clone compatibility.
 outlive the notifier; this is a drop-check requirement, not a `T: 'static`
 bound.
 
-The separate `ListenerRegistry`/`ListenerSubscription` surface is removed.
-It had no production consumer; its lazy first/last hooks duplicated notification
-ownership and exposed a callback-under-lock transaction. Typed and zero-argument
-notification continue through the channels above.
+Listening is `Notifier<Arg>` for typed arguments and `ChangeNotifier` for none, each listener held
+by the `Subscription` that `listen` or `subscribe` returns. No hook runs when the first listener
+attaches or the last detaches.
 
 ### Claim slots commit outcomes before delivering borrowed wakes
 

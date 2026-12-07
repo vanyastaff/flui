@@ -9,7 +9,7 @@
   `WireError::Ratio` from `flui-runtime`) for a window's scale, a metrics observation's and the
   system's mouse or touch geometry's, where it was a malformed-row error before.
 - `WindowMetrics::try_new` and `WindowMetrics::from_logical` take a `DevicePixelRatio` instead
-  of an `f64`; `InvalidMetrics::InvalidScale` is gone, since the ratio is checked where a host
+  of an `f64`; `WindowMetricsError::InvalidScale` is gone, since the ratio is checked where a host
   reads it.
 - `HeadlessHost::try_set_scale_factor` and the widget tester's `try_set_scale_factor`
   take a `DevicePixelRatio`.

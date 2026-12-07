@@ -40,7 +40,7 @@ impl AnimationController {
     /// Start animation forward from current value to upper bound.
     ///
     /// The returned [`AnimationRunFuture`] resolves `Ok(())` when this run finishes
-    /// and `Err(RunCanceled)` if it is superseded (a later run starts
+    /// and `Err(RunCancelled)` if it is superseded (a later run starts
     /// before this one ends) or torn down ([`stop`](Self::stop)/
     /// [`set_value`](Self::set_value)/[`reset`](Self::reset)/
     /// [owning disposal](crate::DrivenController::dispose)). See
@@ -234,7 +234,7 @@ impl AnimationController {
     /// Frame drivers query [`Animation::is_animating`](crate::Animation::is_animating) for run ownership.
     ///
     /// Cancels the active run's [`AnimationRunFuture`] with
-    /// [`RunCanceled`](crate::RunCanceled),
+    /// [`RunCancelled`](crate::RunCancelled),
     /// delivered with no controller borrow held.
     ///
     /// # Errors
@@ -268,7 +268,7 @@ impl AnimationController {
     /// [`AnimationStatus::ReverseSettled`]. Never fails for non-finiteness: a
     /// reset always has a value to land on. Cancels the active run's
     /// [`AnimationRunFuture`] with
-    /// [`RunCanceled`](crate::RunCanceled), delivered
+    /// [`RunCancelled`](crate::RunCancelled), delivered
     /// with no controller borrow held.
     ///
     /// # Errors

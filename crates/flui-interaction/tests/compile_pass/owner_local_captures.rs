@@ -4,7 +4,7 @@
 use flui_interaction::gesture::GestureContest;
 use std::{cell::Cell, rc::Rc};
 
-use flui_interaction::{gesture::{GestureArenaMember, TapGestureRecognizer}, binding::GestureBinding, ids::PointerId, pointer::PointerRouteHandler};
+use flui_interaction::{gesture::{GestureArenaMember, TapGestureRecognizer}, binding::GestureBinding, ids::PointerId, pointer::PointerRouteCallback};
 
 struct CountingMember(Rc<Cell<u32>>);
 
@@ -27,7 +27,7 @@ fn main() {
 
     let routed = Rc::clone(&count);
     let reentrant = Rc::downgrade(&binding);
-    let handler: PointerRouteHandler = Rc::new(move |_| {
+    let handler: PointerRouteCallback = Rc::new(move |_| {
         routed.set(routed.get() + 1);
         let _same_owner = reentrant.upgrade();
     });

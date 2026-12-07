@@ -64,7 +64,7 @@ is why ADR-0360 excluded them. Option 4 leaves both needs unmet.
 file; `FileFilter::is_all_files` says so. Its kind is its own (`FileFilter`'s private
 `Kind::EveryFile`, beside `Kind::Patterns`), so it holds no pattern: `extension`,
 `file_name` or `mime_type` on it keeps no pattern and records that one was given, and a
-request offering it is refused with `MalformedRequest::PatternOnAllFiles` rather than dropping
+request offering it is refused with `FileDialogRequestError::PatternOnAllFiles` rather than dropping
 what its author wrote. It is checked as any filter is for its name, and is not `EmptyFilter`. A
 request that offers one admits every pick, whichever filter was
 selected on accept: the request offered every file, and no host reports the selection of an open
@@ -74,7 +74,7 @@ dialog.
 whole, compared ignoring ASCII case as an extension is. A name is at most
 `FileFilter::MAX_PATTERN_LEN` bytes of ASCII letters, digits, `-`, `_`, `+` and `.`, is not `.` or
 `..` and does not end in a dot (Windows drops one), so it holds no wildcard, separator or space;
-anything else is `MalformedRequest::FileName`. It is kept as written, since a host that compares
+anything else is `FileDialogRequestError::FileName`. It is kept as written, since a host that compares
 names case-sensitively is sent that spelling, and once whatever its case. File names count toward
 `FileFilter::MAX_PATTERNS` with extensions and MIME types.
 

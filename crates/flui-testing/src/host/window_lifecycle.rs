@@ -380,7 +380,7 @@ impl HeadlessHost {
     ///
     /// # Errors
     ///
-    /// The [`InvalidMetrics`](flui_foundation::geometry::InvalidMetrics) the
+    /// The [`WindowMetricsError`](flui_foundation::geometry::WindowMetricsError) the
     /// window's logical size at `scale_factor` makes: `Overflow` or
     /// `EmptyExtent` for a size that does not fit at it. Nothing changes.
     ///
@@ -391,7 +391,7 @@ impl HeadlessHost {
         &mut self,
         window: HeadlessWindowId,
         scale_factor: DevicePixelRatio,
-    ) -> Result<(), flui_foundation::geometry::InvalidMetrics> {
+    ) -> Result<(), flui_foundation::geometry::WindowMetricsError> {
         // The runner's path: a metrics observation of the window, which a
         // recording sees as the `Metrics` row it is.
         let size = self.window_of(window).size.get();
@@ -433,7 +433,7 @@ impl HeadlessHost {
     ///
     /// # Errors
     ///
-    /// The [`InvalidMetrics`](flui_foundation::geometry::InvalidMetrics)
+    /// The [`WindowMetricsError`](flui_foundation::geometry::WindowMetricsError)
     /// `size` makes at the window's scale: `EmptyExtent` for a side below one
     /// device pixel, `Overflow` for one past `i32`. Nothing changes.
     ///
@@ -444,7 +444,7 @@ impl HeadlessHost {
         &mut self,
         window: HeadlessWindowId,
         size: flui_platform::WindowExtent,
-    ) -> Result<(), flui_foundation::geometry::InvalidMetrics> {
+    ) -> Result<(), flui_foundation::geometry::WindowMetricsError> {
         let native = self.window_of(window);
         let metrics = flui_foundation::geometry::WindowMetrics::from_logical(
             size.get(),

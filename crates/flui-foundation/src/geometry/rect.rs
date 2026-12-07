@@ -576,7 +576,7 @@ where
     /// Returns the smallest rectangle containing this rectangle and a point.
     #[inline]
     #[must_use]
-    pub fn union_pt(&self, pt: Point<T>) -> Self {
+    pub fn union_point(&self, pt: Point<T>) -> Self {
         Self {
             min: self.min.min(pt),
             max: self.max.max(pt),

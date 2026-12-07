@@ -463,7 +463,7 @@ impl<S> Headless<S> {
 /// when the wait panicked, which the end resumes once its cleanup ran.
 fn settle_check(waited: Option<Result<WaitOutcome, CallError>>) -> Option<Check> {
     match waited? {
-        Err(error) => Some(Check::new("settle", Outcome::of_failure(&error))),
+        Err(error) => Some(Check::new("settle", Outcome::from_failure(&error))),
         Ok(outcome) if outcome.end != WaitEnd::Satisfied => {
             let check = Check::new(
                 "settle",
@@ -531,7 +531,7 @@ fn audit(
         }
         Err(error) => unpassed.extend(UnpassedCheck::try_from_check(Check::new(
             "audit",
-            Outcome::of_failure(&error),
+            Outcome::from_failure(&error),
         ))),
     }
 }

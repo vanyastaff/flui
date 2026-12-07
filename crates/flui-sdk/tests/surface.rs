@@ -45,7 +45,7 @@ mod measured {
         ConstantAnimation as _, Cubic as _, Curve as _, CurvedAnimation as _,
         DrivenController as _, Interval as _, JumpAt as _, Keyframes as _, MotionPolicy as _,
         MotionSpec as _, MotionUpdate as _, MotionValue as _, PlaybackRate as _, RangeDefect as _,
-        RepeatMode as _, RunCanceled as _, SharedCurve as _, Stagger as _, StaggerOrigin as _,
+        RepeatMode as _, RunCancelled as _, SharedCurve as _, Stagger as _, StaggerOrigin as _,
         Steps as _, Tween as _, ValueRange as _, Vsync as _, VsyncPublication as _,
         VsyncRegistration as _, VsyncRegistrationError as _, VsyncUpdate as _, curves as _,
     };
@@ -477,7 +477,7 @@ fn the_re_exports_are_the_facades_types() {
     reason = "each import only has to resolve; nothing here is used"
 )]
 mod measured_unstable {
-    use flui_sdk::interaction::{HapticObserver as _, HapticsHandle as _};
+    use flui_sdk::interaction::{HapticsHandle as _, HapticsObserver as _};
     use flui_sdk::platform::haptics::{
         ControlPoint as _, HapticCapabilities as _, HapticEvent as _, HapticOutcome as _,
         HapticPattern as _, HapticPatternBuilder as _, HapticPatternError as _, HapticRequest as _,
@@ -503,8 +503,9 @@ fn the_unstable_input_re_exports_are_the_owning_crates_types() {
         |x| x;
     let _: fn(flui_interaction::haptics::HapticsHandle) -> flui_sdk::interaction::HapticsHandle =
         |x| x;
-    let _: fn(flui_interaction::haptics::HapticObserver) -> flui_sdk::interaction::HapticObserver =
-        |x| x;
+    let _: fn(
+        flui_interaction::haptics::HapticsObserver,
+    ) -> flui_sdk::interaction::HapticsObserver = |x| x;
 }
 
 /// Every line of `src/lib.rs` that declares public surface, trimmed and sorted.
@@ -614,7 +615,7 @@ fn the_public_surface_is_the_measured_list() {
         "pub use flui_interaction::gesture::SwipeStart;",
         "pub use flui_interaction::gesture::TransformLock;",
         "pub use flui_interaction::gesture::cancel_all;",
-        "pub use flui_interaction::haptics::HapticObserver;",
+        "pub use flui_interaction::haptics::HapticsObserver;",
         "pub use flui_interaction::haptics::HapticsHandle;",
         "pub use flui_interaction::ids::PointerId;",
         "pub use flui_interaction::pointer::HitTestBehavior;",

@@ -732,12 +732,12 @@ impl LaidOut {
     ///
     /// # Errors
     ///
-    /// The [`InvalidMetrics`](flui_foundation::geometry::InvalidMetrics) the
+    /// The [`WindowMetricsError`](flui_foundation::geometry::WindowMetricsError) the
     /// window's size at `scale_factor` makes; nothing changes.
     pub fn try_set_scale_factor(
         &mut self,
         scale_factor: flui_foundation::geometry::DevicePixelRatio,
-    ) -> Result<(), flui_foundation::geometry::InvalidMetrics> {
+    ) -> Result<(), flui_foundation::geometry::WindowMetricsError> {
         let host = self.host.ui_runtime_mut();
         let window = host.primary_window();
         host.try_set_scale_factor(window, scale_factor)?;

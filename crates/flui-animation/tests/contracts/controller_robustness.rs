@@ -631,7 +631,7 @@ fn explicit_finish_refuses_an_undeclared_endpoint_without_sampling() {
             "refusal leaves the original run deliverable"
         );
         controller.stop().expect("caller may still cancel");
-        assert!(run.is_canceled());
+        assert!(run.is_cancelled());
         let next = controller
             .animate_to(0.9, Some(Duration::from_secs(1)))
             .unwrap();
@@ -686,7 +686,7 @@ fn explicit_finish_distinguishes_parked_owned_work_and_disposal() {
     driver.tick_all(&clock.frame(Duration::from_secs(1)));
     assert!(controller.value() > 0.0, "refused parked work can resume");
     owner.dispose();
-    assert!(run.is_canceled());
+    assert!(run.is_cancelled());
     assert_eq!(controller.finish(), Err(AnimationError::Disposed));
 }
 

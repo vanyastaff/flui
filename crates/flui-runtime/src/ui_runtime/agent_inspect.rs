@@ -342,7 +342,7 @@ pub(super) fn value_to_wire(value: &OwnedValue) -> InspectValue {
         OwnedValue::Int(value) => InspectValue::Int(*value),
         OwnedValue::Uint(value) => InspectValue::Uint(*value),
         OwnedValue::Float(value) => {
-            NonFinite::of(*value).map_or(InspectValue::Float(*value), InspectValue::NonFinite)
+            NonFinite::classify(*value).map_or(InspectValue::Float(*value), InspectValue::NonFinite)
         }
         OwnedValue::Str(text) => InspectValue::Str(text.clone()),
         OwnedValue::Variant { ty, name } => InspectValue::Variant {

@@ -237,7 +237,7 @@ fn panicking_continuation_during_dispose_finishes_the_dispose() {
     assert_eq!(
         *outcome.lock(),
         Some(true),
-        "a later continuation still learns the run was canceled"
+        "a later continuation still learns the run was cancelled"
     );
     assert!(
         controller.forward().is_err(),

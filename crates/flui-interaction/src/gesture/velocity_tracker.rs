@@ -18,7 +18,7 @@
 //! Least squares and impulse walk backwards from the newest sample, stopping when either the
 //! horizon (100 ms) is exceeded or the gap between consecutive samples
 //! exceeds 40 ms (the pointer is considered stationary). For the least-
-//! squares flavour, the surviving samples are fed to `LeastSquaresSolver`
+//! squares flavour, the surviving samples are fitted by `PolynomialFit`
 //! which fits a quadratic polynomial in time and reports its derivative at
 //! `t = 0` as the velocity. When the samples carry fewer than three distinct
 //! timestamps (moves drained in one frame share one) the quadratic is

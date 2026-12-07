@@ -66,7 +66,7 @@ impl Outcome {
     /// The outcome of an attempt that failed with `error`: cannot-verify when the error says
     /// so, failed otherwise.
     #[must_use]
-    pub fn of_failure(error: &impl CheckFailure) -> Self {
+    pub fn from_failure(error: &impl CheckFailure) -> Self {
         if error.is_cannot_verify() {
             Self::CannotVerify {
                 reason: error.to_string(),
@@ -104,12 +104,12 @@ impl Check {
     }
 
     /// The check `name` whose attempt answered `result`: passed on success, as
-    /// [`Outcome::of_failure`] on an error.
+    /// [`Outcome::from_failure`] on an error.
     #[must_use]
     pub fn from_result<T, E: CheckFailure>(name: impl Into<String>, result: &Result<T, E>) -> Self {
         let outcome = match result {
             Ok(_) => Outcome::Passed,
-            Err(error) => Outcome::of_failure(error),
+            Err(error) => Outcome::from_failure(error),
         };
         Self::new(name, outcome)
     }

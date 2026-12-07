@@ -28,7 +28,7 @@ fn e(index: u32) -> ElementId {
         .expect("an accessibility id is non-zero")
 }
 
-fn noop() -> crate::SemanticsActionHandler {
+fn noop() -> crate::SemanticsActionCallback {
     std::rc::Rc::new(|_| {})
 }
 
@@ -593,7 +593,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
     f.add(Some(root), 2, move |c| {
         c.set_role(SemanticsRole::Button);
         c.set_expanded(expanded);
-        let handler = || -> crate::SemanticsActionHandler {
+        let handler = || -> crate::SemanticsActionCallback {
             let log = Arc::clone(&log);
             std::rc::Rc::new(move |call: ActionCall| log.lock().push(call.action()))
         };
@@ -788,7 +788,7 @@ struct ValueShape {
 fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<SemanticsAction>) {
     let received = Arc::new(Mutex::new(Vec::new()));
     let log = Arc::clone(&received);
-    let handler = move || -> crate::SemanticsActionHandler {
+    let handler = move || -> crate::SemanticsActionCallback {
         let log = Arc::clone(&log);
         std::rc::Rc::new(move |call| log.lock().push(call))
     };
