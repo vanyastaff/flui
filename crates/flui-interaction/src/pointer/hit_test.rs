@@ -18,7 +18,7 @@ use flui_platform::input::pointer::{
 };
 
 use crate::{
-    containment::{FirstPanic, caught, try_run},
+    containment::{FirstPanic, catch, caught},
     events::{Cursor, CursorIcon, PointerEvent},
     pointer::MouseTrackerAnnotation,
     pointer::interaction_lane::{
@@ -798,7 +798,7 @@ impl HitTestResult {
         let delivery = handle.invoke_pointer_route(token, event);
         // Mandatory cleanup precedes any resumed panic: the ephemeral route is
         // released whether or not a target panicked.
-        let release = try_run(|| handle.release_route(token));
+        let release = catch(|| handle.release_route(token));
         let mut first_panic = match delivery {
             Ok(panic) => panic,
             Err(error) => {

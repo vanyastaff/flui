@@ -218,14 +218,14 @@ impl SessionData {
         };
         // A provider that panics leaves a definite answer behind, not a slot
         // stuck running; the panic itself still reaches the requester.
-        match crate::containment::try_run(provider) {
+        match crate::containment::catch(provider) {
             Ok(result) => {
                 *slot.state.borrow_mut() = LazyState::Done(result.clone());
                 result
             }
             Err(failure) => {
                 *slot.state.borrow_mut() = LazyState::Done(Err(TransferError::SourceGone));
-                crate::containment::raise(failure)
+                failure.raise()
             }
         }
     }

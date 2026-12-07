@@ -32,7 +32,7 @@ use super::{
     scroll_sequences::{ScrollAdmission, ScrollContact, ScrollSequence},
 };
 use crate::{
-    containment::{FirstPanic, caught, try_run},
+    containment::{FirstPanic, catch, caught},
     events::{CancelReason, PointerCancel, PointerEvent, PointerKind, PointerSource},
     gesture::{DragAxis, DragGestureRecognizer, GestureRecognizer},
     ids::InputSurface,
@@ -299,7 +299,7 @@ impl GestureBinding {
                 continue;
             };
             // A scroll target with nowhere to go sits the contest out.
-            let eligible = match try_run(|| can_scroll()) {
+            let eligible = match catch(|| can_scroll()) {
                 Ok(eligible) => eligible,
                 Err(failure) => {
                     keep_first(first, failure, "scroll target eligibility");

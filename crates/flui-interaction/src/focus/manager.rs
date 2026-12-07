@@ -17,7 +17,7 @@ use flui_foundation::{Notifier, Subscription};
 use flui_platform::EventTime;
 use flui_platform::input::keyboard::{Code, Key, KeyEvent, KeyState, NamedKey};
 
-use crate::containment::{FirstPanic, caught, try_run};
+use crate::containment::{FirstPanic, catch, caught};
 use crate::focus::focus_scope::{
     FocusCause, FocusNode, FocusScopeNode, KeyEventHandler, KeyEventResult, OrphanMarker,
     TraversalDirection,
@@ -1154,7 +1154,7 @@ impl FocusManager {
                 // after, so a panicking handler leaves it describing the
                 // key-down it received.
                 let traversals = self.traversal_transitions.get();
-                match try_run(|| self.walk_key_event(event)) {
+                match catch(|| self.walk_key_event(event)) {
                     Ok(result) => {
                         if self.traversal_transitions.get() != traversals {
                             let unit = self.focused_unit();

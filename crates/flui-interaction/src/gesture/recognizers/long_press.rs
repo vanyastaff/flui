@@ -12,7 +12,7 @@ use crate::containment::keep_first;
 use crate::gesture::details::{LongPressEndDetails, LongPressMoveUpdateDetails};
 use crate::gesture::observer::GestureContest;
 use crate::{
-    containment::{FirstPanic, caught, try_run},
+    containment::{CaughtPanic, FirstPanic, catch, caught},
     events::{PointerEvent, PointerEventExt, PointerKind},
     gesture::arena::{GestureArena, GestureArenaMember},
     gesture::settings::GestureSettingsProvider,
@@ -228,7 +228,7 @@ impl LongPressGestureRecognizer {
         }
     }
     fn clock_for(&self, id: ContactId) -> Option<EventTime> {
-        match try_run(|| self.contact.now()) {
+        match catch(|| self.contact.now()) {
             Ok(now) => self.contact.is_current(id).then_some(now),
             Err(failure) => {
                 self.cancel_failed_contact(id, failure);
@@ -236,8 +236,8 @@ impl LongPressGestureRecognizer {
             }
         }
     }
-    fn cancel_failed_contact(&self, id: ContactId, failure: FirstPanic) {
-        let mut first = failure;
+    fn cancel_failed_contact(&self, id: ContactId, failure: CaughtPanic) {
+        let mut first = FirstPanic::from(failure);
         if self.contact.is_current(id) {
             keep_first(
                 &mut first,
@@ -385,7 +385,7 @@ impl GestureRecognizer for LongPressGestureRecognizer {
             state.velocity_tracker.add_position(now, contact.local);
             state.sample_time = Some(now);
         }
-        if let Err(failure) = try_run(|| {
+        if let Err(failure) = catch(|| {
             self.contact
                 .arm_deadline(contact.settings.long_press_timeout())
         }) {
