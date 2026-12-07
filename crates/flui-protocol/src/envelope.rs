@@ -18,7 +18,8 @@
 //! A [`ServerLine`] is told apart by its keys: `hello`, `event`, `error` or `result`, exactly one
 //! of them. A line naming none, or several, is refused with a message that says so. An event line
 //! names its `event` before its `params`, as every app writes it. Keys a reader does not know are
-//! ignored, so a newer app's additions read in an older client.
+//! ignored, so a newer app's additions read in an older client. Every line is a JSON object: a
+//! line written as an array is refused, though serde's derive would read a struct from one.
 
 use std::fmt;
 
@@ -62,7 +63,7 @@ impl fmt::Display for RequestId {
 
 /// The first line a client sends: `{"hello": {…}}`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "schemars", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Greeting {
@@ -81,7 +82,7 @@ impl Greeting {
 /// One request: `{"id": …, "method": "group.verb", "params": …}`. Absent `params` read as
 /// `P::default()`.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 // The schema shows absent params read as `P::default()`.
 #[cfg_attr(
     feature = "schemars",
@@ -94,7 +95,8 @@ pub struct Request<P> {
     pub id: RequestId,
     /// The method's wire name.
     pub method: String,
-    /// The method's parameters.
+    /// The method's parameters. The `default` below is for the schema; the reader in
+    /// `read_client` defaults absent params itself.
     #[cfg_attr(feature = "serde", serde(default))]
     pub params: P,
 }
@@ -112,14 +114,12 @@ impl<P> Request<P> {
 }
 
 /// What a server reads of a line that is not a [`Request`]: its id, when it carries one, so the
-/// refusal answers the request that broke ([`ServerLine::malformed`]). A line that is not JSON,
-/// or whose id is neither a number nor a string, reads as no id.
+/// refusal answers the request that broke ([`ServerLine::malformed`]). A line that is not a JSON
+/// object, or whose id is neither a number nor a string, reads as no id.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize))]
 #[non_exhaustive]
 pub struct Unread {
     /// The id the line carries.
-    #[cfg_attr(feature = "serde", serde(default))]
     pub id: Option<RequestId>,
 }
 
@@ -338,7 +338,11 @@ mod read {
         }
     }
 
-    fn once<T, E: de::Error>(slot: &mut Option<T>, key: &'static str, value: T) -> Result<(), E> {
+    pub(super) fn once<T, E: de::Error>(
+        slot: &mut Option<T>,
+        key: &'static str,
+        value: T,
+    ) -> Result<(), E> {
         if slot.is_some() {
             return Err(E::duplicate_field(key));
         }
@@ -439,6 +443,134 @@ mod read {
                     Err(de::Error::custom("a value is read after its key"))
                 }
             }
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+mod read_client {
+    //! Reading a client's lines, a [`Greeting`], a [`Request`] and the [`Unread`] id of a line
+    //! that is neither, from a JSON object alone. serde's derive also reads a struct from an
+    //! array of its fields in order, so `[6, "m"]` would read as request 6; no line of the
+    //! protocol is an array, and a reader that takes one answers an id the client never named.
+    //! What a line holds (a `Hello`, a request's params) is read by its own type's reader.
+
+    use std::fmt;
+    use std::marker::PhantomData;
+
+    use serde::de::{self, Deserializer, IgnoredAny, MapAccess, Visitor};
+
+    use super::read::once;
+    use super::{Greeting, Request, RequestId, Unread};
+    use crate::session::Hello;
+
+    /// The keys a client line can carry; any other is skipped unread.
+    #[derive(serde::Deserialize)]
+    #[serde(field_identifier, rename_all = "snake_case")]
+    enum Key {
+        Hello,
+        Id,
+        Method,
+        Params,
+        #[serde(other)]
+        Other,
+    }
+
+    impl<'de> serde::Deserialize<'de> for Greeting {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(GreetingVisitor)
+        }
+    }
+
+    struct GreetingVisitor;
+
+    impl<'de> Visitor<'de> for GreetingVisitor {
+        type Value = Greeting;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a greeting: an object naming `hello`")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Greeting, A::Error> {
+            let mut hello: Option<Hello> = None;
+            while let Some(key) = map.next_key::<Key>()? {
+                match key {
+                    Key::Hello => once(&mut hello, "hello", map.next_value::<Hello>()?)?,
+                    Key::Id | Key::Method | Key::Params | Key::Other => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            hello
+                .map(Greeting::new)
+                .ok_or_else(|| de::Error::missing_field("hello"))
+        }
+    }
+
+    impl<'de, P: serde::Deserialize<'de> + Default> serde::Deserialize<'de> for Request<P> {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(RequestVisitor(PhantomData))
+        }
+    }
+
+    struct RequestVisitor<P>(PhantomData<P>);
+
+    impl<'de, P: serde::Deserialize<'de> + Default> Visitor<'de> for RequestVisitor<P> {
+        type Value = Request<P>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a request: an object naming `id`, `method` and its `params`")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Request<P>, A::Error> {
+            let mut id: Option<RequestId> = None;
+            let mut method: Option<String> = None;
+            let mut params: Option<P> = None;
+            while let Some(key) = map.next_key::<Key>()? {
+                match key {
+                    Key::Id => once(&mut id, "id", map.next_value::<RequestId>()?)?,
+                    Key::Method => once(&mut method, "method", map.next_value::<String>()?)?,
+                    Key::Params => once(&mut params, "params", map.next_value::<P>()?)?,
+                    Key::Hello | Key::Other => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Request {
+                id: id.ok_or_else(|| de::Error::missing_field("id"))?,
+                method: method.ok_or_else(|| de::Error::missing_field("method"))?,
+                params: params.unwrap_or_default(),
+            })
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for Unread {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_map(UnreadVisitor)
+        }
+    }
+
+    struct UnreadVisitor;
+
+    impl<'de> Visitor<'de> for UnreadVisitor {
+        type Value = Unread;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unread, A::Error> {
+            // A `null` id names no request, as an absent one does.
+            let mut id: Option<Option<RequestId>> = None;
+            while let Some(key) = map.next_key::<Key>()? {
+                match key {
+                    Key::Id => once(&mut id, "id", map.next_value::<Option<RequestId>>()?)?,
+                    Key::Hello | Key::Method | Key::Params | Key::Other => {
+                        map.next_value::<IgnoredAny>()?;
+                    }
+                }
+            }
+            Ok(Unread { id: id.flatten() })
         }
     }
 }

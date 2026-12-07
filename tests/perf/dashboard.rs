@@ -29,16 +29,20 @@ pub(super) fn settled(rows: u32) -> UnobservedTester {
     t
 }
 
+/// Whether `paragraph` shows an order's number, which each row of the table
+/// shows once.
+pub(super) fn shows_an_order_number(paragraph: &RenderParagraph) -> bool {
+    paragraph.painter().text().is_some_and(|text| {
+        let text = InlineSpan::to_plain_text(text);
+        text.strip_prefix("#1")
+            .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+    })
+}
+
 /// How many paragraphs show an order's number: one per row the table built.
 fn order_numbers(t: &mut UnobservedTester) -> usize {
     t.frame()
-        .read_all::<RenderParagraph, bool>(|paragraph| {
-            paragraph.painter().text().is_some_and(|text| {
-                let text = InlineSpan::to_plain_text(text);
-                text.strip_prefix("#1")
-                    .is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
-            })
-        })
+        .read_all::<RenderParagraph, bool>(shows_an_order_number)
         .into_iter()
         .filter(|(_, number)| *number)
         .count()

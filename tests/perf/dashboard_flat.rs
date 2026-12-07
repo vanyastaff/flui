@@ -16,14 +16,14 @@ use std::time::Duration;
 
 use flui::foundation::RebuildReason;
 use flui::geometry::Rect;
-use flui::rendering::objects::{RenderContainer, RenderEditable};
+use flui::rendering::objects::{RenderContainer, RenderCustomPaint, RenderEditable};
 use flui_protocol::geometry::LogicalPoint;
 use flui_testing::FrameReport;
 use flui_testing::scenario::gesture::{Gesture, Pointer, Wheel, tap_at};
 
 use super::dashboard::page::{WINDOW_HEIGHT, WINDOW_WIDTH};
 use super::dashboard::settled;
-use super::{UnobservedTester, aim, baselines, measured_window, paragraphs};
+use super::{UnobservedTester, aim, baselines, measured, paragraphs};
 
 /// The window's own rect, in logical pixels.
 fn window_rect() -> Rect {
@@ -95,12 +95,12 @@ fn hold(
     scenario: &str,
     steps: impl FnOnce(&mut UnobservedTester),
 ) -> (FrameReport, flui_testing::perf::Held) {
-    let measured = measured_window(t, scenario, steps);
-    let report = measured
+    let window = measured(t, scenario, steps);
+    let report = window
         .report()
         .expect("the dashboard's window reads its totals at both ends")
         .clone();
-    let held = baselines().hold_measured(scenario, &report.counters(), &measured.cost());
+    let held = baselines().hold_measured(scenario, &report.counters(), &window.cost());
     (report, held)
 }
 
@@ -267,7 +267,9 @@ fn perf_opening_the_export_menu_over_3000_orders() {
 }
 
 /// One character typed into the reply field beside the message feed: the
-/// field takes it, and no card of the feed rebuilds.
+/// field takes it, and the feed does not rebuild (a rebuild of the feed
+/// rebuilds each of its 300 or more cards, past the bound of
+/// [`assert_table_not_rebuilt`]).
 fn key_type(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     let messages = aim(&mut t, "Messages");
@@ -284,11 +286,19 @@ fn key_type(scenario: &str, rows: u32) {
         .expect("the Messages section has a reply field");
     t.perform(&tap_at(centre(reply)));
     t.settle();
-    // The mouse rests over the feed, below the field.
-    move_mouse(
-        &mut t,
-        LogicalPoint::new(reply.center().x, f64::from(WINDOW_HEIGHT) / 2.0 + 100.0),
-    );
+    // The mouse rests over the feed: on the middle of the paragraphs the
+    // window shows below the field.
+    let window = window_rect();
+    let feed = paragraphs(&mut t)
+        .into_iter()
+        .map(|(rect, _)| rect)
+        .filter(|rect| rect.top() > reply.bottom() && window.contains_rect(rect))
+        .collect::<Vec<Rect>>();
+    let card = feed
+        .get(feed.len() / 2)
+        .copied()
+        .expect("the window shows cards of the feed below the reply field");
+    move_mouse(&mut t, centre(card));
     let (report, _held) = hold(&mut t, scenario, |t| {
         t.perform(&Gesture::new().text("a").build());
         t.settle();
@@ -418,6 +428,27 @@ fn perf_scrolling_a_screen_of_3000_orders() {
     scroll_screen("dashboard_scroll_screen_3000", 3_000);
 }
 
+/// The centre of the "live" switch: the painted control of the top bar
+/// on the label's line nearest its right. The switch draws itself through a
+/// `CustomPaint`; the rows' progress bars, the page's other painters, lie
+/// below the top bar.
+fn live_switch(t: &mut UnobservedTester) -> LogicalPoint {
+    let label = paragraphs(t)
+        .into_iter()
+        .find(|(_, text)| text == "Live")
+        .map(|(rect, _)| rect)
+        .expect("the top bar shows the \"Live\" label");
+    t.frame()
+        .render_all::<RenderCustomPaint>()
+        .into_iter()
+        .filter_map(|painter| painter.rect())
+        .filter(|rect| rect.left() >= label.right())
+        .filter(|rect| rect.top() < label.bottom() && rect.bottom() > label.top())
+        .min_by(|a, b| a.left().total_cmp(&b.left()))
+        .map(centre)
+        .expect("a painted switch stands right of the \"Live\" label")
+}
+
 /// The "live" tick's period, as the page runs it.
 const LIVE_TICK: Duration = Duration::from_millis(100);
 /// Ticks the `live_tick` window runs.
@@ -462,11 +493,7 @@ fn live_tick(scenario: &str, rows: u32) {
     let mut t = settled(rows);
     rest_on_table(&mut t);
     let resting = metrics(&mut t);
-    let switch = {
-        let live = aim(&mut t, "Live");
-        // The switch is the next control of the top bar, right of its label.
-        LogicalPoint::new(live.x + 40.0, live.y)
-    };
+    let switch = live_switch(&mut t);
     t.perform(&tap_at(switch));
     // The spinner repeats, so the page never settles while "live" is on: the
     // switch's own transition is run out on the clock.
@@ -492,6 +519,8 @@ fn live_tick(scenario: &str, rows: u32) {
         "each of the four values changed exactly {TICKS} times"
     );
     assert_table_not_rebuilt(&report);
+    // The spinner beside the switch moved it: aim again.
+    let switch = live_switch(&mut t);
     t.perform(&tap_at(switch));
     t.settle();
     t.finish();

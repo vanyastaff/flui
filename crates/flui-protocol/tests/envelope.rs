@@ -6,9 +6,9 @@
 use flui_protocol::version::BREAKING;
 use flui_protocol::{
     envelope::Greeting, envelope::Request, envelope::RequestId, envelope::ServerLine,
-    error::ErrorCode, error::ErrorObject, events::Event, events::FrameEvent, events::GapEvent,
-    session::Hello, session::HelloReply, tree::WindowId, version::PROTOCOL_VERSION,
-    version::ProtocolVersion,
+    envelope::Unread, error::ErrorCode, error::ErrorObject, events::Event, events::FrameEvent,
+    events::GapEvent, session::Hello, session::HelloReply, tree::WindowId,
+    version::PROTOCOL_VERSION, version::ProtocolVersion,
 };
 use serde_json::{Value, json};
 
@@ -172,6 +172,48 @@ fn a_client_line_round_trips() {
             Value::Null
         ))
     );
+    // A key the reader does not know is skipped, whatever it holds.
+    assert_eq!(
+        serde_json::from_value::<Request<Value>>(
+            json!({"id": 2, "jsonrpc": [1, {"a": null}], "method": "m", "params": [3]})
+        )
+        .ok(),
+        Some(Request::new(2_u64, "m", json!([3])))
+    );
+    let hello = json!({"token": "t".repeat(32), "protocol": PROTOCOL_VERSION.to_string()});
+    assert!(serde_json::from_value::<Greeting>(json!({"hello": hello, "id": 1})).is_ok());
+    let twice = format!(r#"{{"hello": {hello}, "hello": {hello}}}"#);
+    for refused in [
+        br#"{"hello": {}}"#.as_slice(),
+        br#"{"id": 1}"#,
+        twice.as_bytes(),
+        br#"{"he"#,
+        br#"{"x": [1"#,
+    ] {
+        assert!(
+            serde_json::from_slice::<Greeting>(refused).is_err(),
+            "{} is no greeting",
+            String::from_utf8_lossy(refused)
+        );
+    }
+    for refused in [
+        br#"{"id": 1}"#.as_slice(),
+        br#"{"method": "m"}"#,
+        br#"{"id": 1, "id": 2, "method": "m"}"#,
+        br#"{"id": 1, "method": "m", "method": "n"}"#,
+        br#"{"id": 1, "method": "m", "params": 1, "params": 2}"#,
+        br#"{"id": 1, "method": 2}"#,
+        // Cut short in a key, in a skipped value and in the params.
+        br#"{"id": 1, "meth"#,
+        br#"{"id": 1, "method": "m", "x": [1"#,
+        br#"{"id": 1, "method": "m", "params": [1"#,
+    ] {
+        assert!(
+            serde_json::from_slice::<Request<Value>>(refused).is_err(),
+            "{} is no request",
+            String::from_utf8_lossy(refused)
+        );
+    }
     for refused in [
         json!({"id": 1.5, "method": "m"}),
         json!({"id": true, "method": "m"}),
@@ -179,6 +221,36 @@ fn a_client_line_round_trips() {
         assert!(
             serde_json::from_value::<Request<Value>>(refused.clone()).is_err(),
             "{refused} carries no request id"
+        );
+    }
+    // A line is an object: the fields in order as an array read as nothing, and a line that is
+    // no request carries the id only an object names.
+    let array = json!([7, "windows.list", {}]);
+    assert!(serde_json::from_value::<Request<Value>>(array).is_err());
+    assert!(serde_json::from_value::<Unread>(json!([7])).is_err());
+    assert!(serde_json::from_value::<Greeting>(json!([hello])).is_err());
+    for (line, id) in [
+        (json!({"id": null}), None),
+        (json!({"id": 6, "method": 1}), Some(RequestId::Number(6))),
+        (
+            json!({"id": "x", "unknown": [1]}),
+            Some(RequestId::Text("x".into())),
+        ),
+        (json!({"method": "m"}), None),
+    ] {
+        let unread = serde_json::from_value::<Unread>(line.clone()).expect("an object reads");
+        assert_eq!(unread.id, id, "{line}");
+    }
+    for refused in [
+        br#"{"id": 1, "id": 2}"#.as_slice(),
+        br#"{"id": true}"#,
+        br#"{"i"#,
+        br#"{"x": [1"#,
+    ] {
+        assert!(
+            serde_json::from_slice::<Unread>(refused).is_err(),
+            "{} names no id",
+            String::from_utf8_lossy(refused)
         );
     }
 }
