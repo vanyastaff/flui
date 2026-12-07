@@ -115,7 +115,7 @@ fn a_retained_version_renders_as_its_flattened_tree() {
     };
     let version = version();
     let walked = renderer
-        .render_scene(&Scene::of_version(version.clone()), (SIDE, SIDE))
+        .render_scene(&Scene::from_version(version.clone()), (SIDE, SIDE))
         .expect("the version renders");
     let flattened = renderer
         .render_layer_tree(&version.flatten(), (SIDE, SIDE))

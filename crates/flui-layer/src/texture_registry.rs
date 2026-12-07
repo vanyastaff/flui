@@ -49,7 +49,7 @@ struct State {
 /// than reuse one a stale layer may still name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("texture ids are exhausted")]
-pub struct TextureIdsExhausted;
+pub struct TextureIdsExhaustedError;
 
 /// What the raster backend applies before rendering: the newest frame of each
 /// texture that received one, and the ids to release.
@@ -114,13 +114,19 @@ impl TextureRegistry {
     ///
     /// # Errors
     ///
-    /// [`TextureIdsExhausted`] once every id has been issued; the refusal is
+    /// [`TextureIdsExhaustedError`] once every id has been issued; the refusal is
     /// permanent.
-    pub fn register(&self) -> Result<TextureRegistration, TextureIdsExhausted> {
+    pub fn register(&self) -> Result<TextureRegistration, TextureIdsExhaustedError> {
         let mut state = self.shared.state.lock();
         // The mint's refusal is sticky, so once exhausted every later
         // `register` refuses too.
-        let id = TextureId::new(state.ids.next().map_err(|_| TextureIdsExhausted)?.get());
+        let id = TextureId::new(
+            state
+                .ids
+                .next()
+                .map_err(|_| TextureIdsExhaustedError)?
+                .get(),
+        );
         state.live.insert(id, None);
         Ok(TextureRegistration {
             registry: self.clone(),
@@ -297,7 +303,7 @@ mod tests {
         let last = registry.register().expect("the last id");
         assert_eq!(last.id().get(), u64::MAX);
         for _ in 0..2 {
-            assert_eq!(registry.register().err(), Some(TextureIdsExhausted));
+            assert_eq!(registry.register().err(), Some(TextureIdsExhaustedError));
         }
         assert_eq!(registry.shared.state.lock().live.len(), 1);
     }

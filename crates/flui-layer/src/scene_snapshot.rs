@@ -74,7 +74,7 @@ impl SceneSnapshot {
 
     /// Packages a published `version`, drawn with `damage` against `base`.
     #[must_use]
-    pub fn of_version(
+    pub fn from_version(
         stamp: FrameStamp,
         base: Option<SceneVersionId>,
         damage: DamageRegion,
@@ -84,7 +84,7 @@ impl SceneSnapshot {
             stamp,
             damage,
             base,
-            scene: Scene::of_version(version),
+            scene: Scene::from_version(version),
             textures: TextureUpdates::default(),
         }
     }

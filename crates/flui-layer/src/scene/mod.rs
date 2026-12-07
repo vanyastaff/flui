@@ -49,7 +49,7 @@ pub struct Scene {
 impl Default for Scene {
     /// A scene that draws nothing: a fresh owner's empty version.
     fn default() -> Self {
-        Self::of_version(SceneOwner::new().current().clone())
+        Self::from_version(SceneOwner::new().current().clone())
     }
 }
 
@@ -58,12 +58,12 @@ impl Scene {
     /// ([`SceneVersion::from_tree`]).
     #[must_use]
     pub fn new(tree: LayerTree) -> Self {
-        Self::of_version(SceneVersion::from_tree(&tree))
+        Self::from_version(SceneVersion::from_tree(&tree))
     }
 
     /// Holds `version`.
     #[must_use]
-    pub fn of_version(version: SceneVersion) -> Self {
+    pub fn from_version(version: SceneVersion) -> Self {
         Self { version }
     }
 

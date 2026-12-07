@@ -828,7 +828,7 @@ enclosing boundary's content, through `RenderClip<S>::paint_effects` /
   them alike. No setter is
   structural: a `PaintClip` at `Clip::None` is still a layer the pipeline
   builds, and the engine skips pushing it —
-  `ClipRectLayer::clips()`/`ClipRRectLayer::clips()`/`ClipPathLayer::clips()`
+  `ClipRectLayer::is_clipping()`/`ClipRRectLayer::is_clipping()`/`ClipPathLayer::is_clipping()`
   (`crates/flui-layer/src/layer/clip_rect.rs` and its rrect/path
   siblings) gate `LayerRender::render`/`cleanup`
   (`crates/flui-engine/src/layers/render.rs`) — so crossing `Clip::None` never

@@ -89,7 +89,7 @@ pub enum ResyncReason {
 /// A rectangle given to [`DamageRect::try_covering`] was not finite.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("a damage rectangle is not finite")]
-pub struct NonFinite;
+pub struct NonFiniteRectError;
 
 /// Up to [`Region::MAX`] non-empty, pairwise disjoint damaged rectangles.
 ///
@@ -262,9 +262,12 @@ impl DamageRect {
     ///
     /// # Errors
     ///
-    /// [`NonFinite`] when an edge of `rect` is not finite: a producer turns it
+    /// [`NonFiniteRectError`] when an edge of `rect` is not finite: a producer turns it
     /// into [`FullReason::NonFinite`].
-    pub fn try_covering(rect: Rect<f64>, surface: (u32, u32)) -> Result<Option<Self>, NonFinite> {
+    pub fn try_covering(
+        rect: Rect<f64>,
+        surface: (u32, u32),
+    ) -> Result<Option<Self>, NonFiniteRectError> {
         Self::try_touched(rect, surface, f64::from(Self::AA_MARGIN))
     }
 
@@ -277,8 +280,11 @@ impl DamageRect {
     ///
     /// # Errors
     ///
-    /// [`NonFinite`] when an edge of `rect` is not finite.
-    pub fn try_enclosing(rect: Rect<f64>, surface: (u32, u32)) -> Result<Option<Self>, NonFinite> {
+    /// [`NonFiniteRectError`] when an edge of `rect` is not finite.
+    pub fn try_enclosing(
+        rect: Rect<f64>,
+        surface: (u32, u32),
+    ) -> Result<Option<Self>, NonFiniteRectError> {
         Self::try_touched(rect, surface, 0.0)
     }
 
@@ -288,11 +294,11 @@ impl DamageRect {
         rect: Rect<f64>,
         surface: (u32, u32),
         margin: f64,
-    ) -> Result<Option<Self>, NonFinite> {
+    ) -> Result<Option<Self>, NonFiniteRectError> {
         let (width, height) = surface;
         let (l, t, r, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
         if !(l.is_finite() && t.is_finite() && r.is_finite() && b.is_finite()) {
-            return Err(NonFinite);
+            return Err(NonFiniteRectError);
         }
         if r <= l || b <= t {
             return Ok(None);
@@ -468,7 +474,7 @@ mod tests {
         );
         assert_eq!(
             covering(Rect::from_ltrb(f64::NAN, 0.0, 10.0, 10.0), (100, 100)),
-            Err(NonFinite),
+            Err(NonFiniteRectError),
             "a non-finite rect is an error, not an empty one"
         );
     }

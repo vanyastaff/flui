@@ -1,6 +1,6 @@
 ### Added
 
-- `Scene::of_version` holds a retained `SceneVersion`, which the engine draws in place, with no
+- `Scene::from_version` holds a retained `SceneVersion`, which the engine draws in place, with no
   layer tree built. A partial frame skips every boundary its damage cannot reach.
 - `SceneVersion::subtree_cull` and `SubtreeCull` answer, for each slot a walk meets, whether the
   subtree it holds can reach a rect on the surface, at the cost of the effects above the slot
@@ -13,7 +13,7 @@
 ### Changed
 
 - `Scene::root` is removed.
-- `SceneSnapshot::of_version` no longer flattens the version, and `SceneSnapshot` has no separate
+- `SceneSnapshot::from_version` no longer flattens the version, and `SceneSnapshot` has no separate
   `version` field. Its `scene` holds the version.
 
 ### Fixed

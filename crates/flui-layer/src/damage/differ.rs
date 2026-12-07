@@ -612,10 +612,10 @@ fn is_effect(layer: &Layer) -> bool {
 /// The local rect a clip layer confines its subtree to, if it clips.
 fn clip_bounds(layer: &Layer) -> Option<Rect<f64>> {
     match layer {
-        Layer::ClipRect(clip) if clip.clips() => Some(clip.bounds()),
-        Layer::ClipRRect(clip) if clip.clips() => Some(clip.bounds()),
-        Layer::ClipPath(clip) if clip.clips() => Some(clip.bounds()),
-        Layer::ClipSuperellipse(clip) if clip.clips() => Some(clip.bounds()),
+        Layer::ClipRect(clip) if clip.is_clipping() => Some(clip.bounds()),
+        Layer::ClipRRect(clip) if clip.is_clipping() => Some(clip.bounds()),
+        Layer::ClipPath(clip) if clip.is_clipping() => Some(clip.bounds()),
+        Layer::ClipSuperellipse(clip) if clip.is_clipping() => Some(clip.bounds()),
         _ => None,
     }
 }

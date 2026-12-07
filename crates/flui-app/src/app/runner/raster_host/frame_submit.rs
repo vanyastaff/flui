@@ -91,7 +91,7 @@ impl RasterHost {
         }
         let shown = publication.scene.id();
         let mut snapshot =
-            SceneSnapshot::of_version(stamp, publication.base, damage, publication.scene);
+            SceneSnapshot::from_version(stamp, publication.base, damage, publication.scene);
         if !updates.is_empty() {
             snapshot = snapshot.textures(updates);
         }

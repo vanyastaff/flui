@@ -118,7 +118,7 @@ through `push(SomeLayer::new(..))`.
 ### 6. `Scene` holds one version; a hand-built tree becomes one
 
 A `Scene` holds a retained `SceneVersion`, which the engine walks in place; it adds one fact over
-the version: no `&mut` path back. A frame's paint publishes its version (`Scene::of_version`). A
+the version: no `&mut` path back. A frame's paint publishes its version (`Scene::from_version`). A
 scene authored by hand (a hot-reload plugin's image, an example, a GPU readback test) is built as a
 `LayerTree` and converted when the scene is made: `Scene::new` runs `SceneVersion::from_tree`,
 one node holding the tree, each picture without children a chunk of its recording and every other

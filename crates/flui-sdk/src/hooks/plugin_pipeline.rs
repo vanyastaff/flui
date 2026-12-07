@@ -210,7 +210,7 @@ impl PluginPipeline {
             });
             drop(released);
             version?
-                .map(Scene::of_version)
+                .map(Scene::from_version)
                 .ok_or(PluginFrameError::NothingPainted)
         })
     }

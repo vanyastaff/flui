@@ -783,7 +783,7 @@ mod tests {
                         Some(transform) => next.0 = ctm * transform,
                         None => next.2 = true,
                     },
-                    Item::Layer(Layer::ClipRect(rect)) if rect.clips() => {
+                    Item::Layer(Layer::ClipRect(rect)) if rect.is_clipping() => {
                         let bounds = ctm.transform_rect(&rect.bounds());
                         next.1 = match clip {
                             Some(clip) => clip.intersect(&bounds),

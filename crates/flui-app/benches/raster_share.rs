@@ -802,7 +802,7 @@ mod grid {
                 DamageRegion::Unchanged => Damaged::Unchanged,
             };
             let shown = publication.scene.id();
-            let snapshot = SceneSnapshot::of_version(
+            let snapshot = SceneSnapshot::from_version(
                 FrameStamp::new(address(), epoch, self.generation),
                 publication.base,
                 damage,

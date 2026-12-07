@@ -55,7 +55,7 @@ impl UiRuntime {
             // concern for `render_frame`; this test helper only
             // reports what was painted)
             FramePaintOutcome::Painted(publication) => {
-                Some(flui_layer::Scene::of_version(publication.scene))
+                Some(flui_layer::Scene::from_version(publication.scene))
             }
             FramePaintOutcome::Idle | FramePaintOutcome::Errored { .. } => None,
         }

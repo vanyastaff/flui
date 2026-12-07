@@ -111,7 +111,7 @@ impl<'frame> LayerDispatcher<'frame> {
     /// Every one of the four `push_clip_*` sites installs a clip, so there is no
     /// additional condition asking whether one landed: a mode that asks for NO clip
     /// is refused a layer earlier, by [`clip_is_disabled`] on the canvas route
-    /// and by the layer's own `clips()` gate on the layer route. See
+    /// and by the layer's own `is_clipping()` gate on the layer route. See
     /// `ARCHITECTURE.md` for why that condition once existed and what removing
     /// it proved.
     fn opens_offscreen(behavior: flui_painting::paint::Clip) -> bool {

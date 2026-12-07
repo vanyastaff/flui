@@ -90,8 +90,8 @@ impl ClipPathLayer {
 
     /// Whether the layer clips at all (`clip_behavior != Clip::None`).
     #[inline]
-    pub fn clips(&self) -> bool {
-        self.clip_behavior.clips()
+    pub fn is_clipping(&self) -> bool {
+        self.clip_behavior.is_clipping()
     }
 
     /// Whether the path has no segments (everything is clipped away).
