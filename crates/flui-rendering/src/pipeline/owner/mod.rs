@@ -397,6 +397,11 @@ pub struct PipelineOwner {
     /// [`Self::counters`]. `layout_roots` is not stored here: the scheduler
     /// already counts it and the accessor fills it in.
     counters: PipelineCounters,
+
+    /// The totals only a test reads ([`crate::testing::PipelineProbes`]), absent without
+    /// `testing`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) probes: crate::testing::ProbeTotals,
 }
 
 impl std::fmt::Debug for PipelineOwner {

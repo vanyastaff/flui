@@ -114,7 +114,7 @@ fn measured(
         "{}/target/dhat/{scenario}.json",
         env!("CARGO_MANIFEST_DIR")
     ));
-    let cost = t.measure(steps);
+    let cost = t.measure(steps).cost();
     if let Some(profiler) = profiler {
         match profiler.finish(MEASURED_STEPS) {
             Ok(sites) => println!("{scenario}: where the measured steps allocated\n{sites}"),

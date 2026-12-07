@@ -57,7 +57,7 @@ pub use crate::flush_registry::{
 pub use crate::lifecycle::{CloseDelivery, LifecycleCloseWindow, LifecycleSource};
 pub use crate::navigation::url_owner::{UrlOwnerRegistration, UrlOwnerSlot};
 pub use crate::owner::{
-    BuildOwner, BuildPremise, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
+    BuildOwner, BuildPremise, BuildTotals, CapabilitySource, DuplicateGlobalKey, FrameBuildReport,
     GlobalKeyScope, LifecycleHook, PresentationCapabilities, RecoveredAt, RecoveredPanic,
 };
 pub use crate::owner_notify::{LifecycleEvent, OwnerNotify, Undeliverable};

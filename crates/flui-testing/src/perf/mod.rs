@@ -12,4 +12,4 @@ mod instructions;
 mod window;
 
 pub use baseline::{BLESS_COMMAND, Baselines, Held};
-pub use window::{Cost, MEASURED_STEPS, measure};
+pub use window::{Cost, MEASURED_STEPS, Measured, measure};

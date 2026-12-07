@@ -114,7 +114,7 @@ t.settle().golden(golden!("counter_one"));
 
 ```rust
 let mut t = Tester::mount_unobserved(labels(1_000), TestWindow::default());
-let cost = t.measure(|t| { label.set("b"); t.pump(); });
+let cost = t.measure(|t| { label.set("b"); t.pump(); }).cost();
 BASELINES.hold("label_change_kept", &cost);
 ```
 

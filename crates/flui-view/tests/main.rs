@@ -23,6 +23,8 @@ mod ancestor_finders;
 mod async_snapshot_recovery;
 #[path = "build_owner_tests.rs"]
 mod build_owner_tests;
+#[path = "build_totals.rs"]
+mod build_totals;
 #[path = "support/child_payload_recovery.rs"]
 mod child_payload_recovery;
 #[path = "child_views.rs"]

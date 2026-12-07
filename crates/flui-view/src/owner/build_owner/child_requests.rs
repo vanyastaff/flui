@@ -266,6 +266,7 @@ impl BuildOwner {
                 owner_tag: self.owner_tag,
                 tree_observer: &mut self.tree_observer,
                 recovered_panics: &mut self.recovered_panics,
+                element_counts: &self.element_counts,
                 #[cfg(any(flui_dev_reload, feature = "testing"))]
                 kept_image: &mut self.kept_image,
                 build_recovered: None,
