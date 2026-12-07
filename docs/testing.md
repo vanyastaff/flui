@@ -1591,7 +1591,7 @@ Each CI run takes one of three lanes. The `plan` job picks it with a shell step
   `flui-native`'s suite runs only on Linux and no other backend is compiled;
   main type-checks the Windows, macOS, iOS and Android backends and the
   nightly platform runs reach them after the merge, so a change to one of
-  them needs the `cross-typecheck` job's two `cargo clippy` lines for its
+  them needs the `cross-typecheck` job's three `cargo clippy` lines for its
   triple by hand before it, or a run of the job on the branch
   (`gh workflow run CI --ref <branch>`), and a Windows or macOS backend change
   `cargo nextest run -p flui-native` on that host.
@@ -1646,7 +1646,7 @@ needs. One row per job:
 | `miri` | the `cargo +nightly miri test -p …` lines above | nightly + miri; ci.yml lists every one |
 | `feature-matrix` | `cargo hack clippy --workspace --partition k/5 --locked --each-feature --keep-going -- -D warnings`, then with `--tests --benches --examples`; the `combinations` leg runs `cargo clippy -p flui --locked --all-targets <combination> -- -D warnings` for each combination ci.yml lists | locally, `-p <crate>` in place of `--workspace --partition k/5` lints the crates a change touched |
 | `wasm-check` | the job's `cargo check` and `cargo clippy` lines for wasm32, its `cargo build` of the two web demos, `wasm-bindgen` over each and node's list of their import modules, then `cargo test --target wasm32-unknown-unknown` for each crate with a wasm32 `wasm-bindgen-test` dev-dependency | the tests need the `wasm-bindgen-cli` version `Cargo.lock` pins, and a crate whose tests are `run_in_browser` a ChromeDriver (`CHROMEDRIVER=<path>`) |
-| `cross-typecheck` | `cargo clippy --workspace --all-targets --locked --target <triple> -- -D warnings`, then the same command with `--all-features`, for each of `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `aarch64-linux-android` and `aarch64-apple-ios` | needs Rust target standard libraries and native C tools; see below |
+| `cross-typecheck` | `cargo clippy --workspace --all-targets --locked --target <triple> -- -D warnings`, then the same command with `--all-features`, then `cargo clippy --workspace --lib --bins --locked --target <triple> -- -D warnings`, for each of `x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin`, `aarch64-linux-android`, `armv7-linux-androideabi` and `aarch64-apple-ios` | needs Rust target standard libraries and native C tools; see below |
 | `ci` | — | CI only: the single check a ruleset would require; a shell step over the needed jobs' results |
 | `notify-main-red` | — | CI only: opens or updates the "CI is red on main" issue after a red run on main, and closes it after the next green one (`.github/actions/tracking-issue`, which `advisories.yml` shares) |
 
@@ -1708,11 +1708,15 @@ entry unused for seven days is dropped before the next weekly run would
 restore it.
 
 `cross-typecheck` lints every workspace package with `--all-targets`, its
-tests, examples and benches included, for each shipped native triple: once
-with default features, as the `clippy` job does on Linux, then with
+tests, examples and benches included, for each shipped native triple (the x86
+and x86_64 Android ABIs through armv7 and aarch64, whose `cfg`s they share):
+once with default features, as the `clippy` job does on Linux, then with
 `--all-features`, which reaches the `testing` code and the targets behind
 `required-features` (plain `--all-targets` skips those silently). Both runs
-are needed: all-features alone hides a disabled-feature branch. This is not an
+are needed: all-features alone hides a disabled-feature branch. Neither is an
+application's build, since `--all-targets` turns on the features a crate's
+dev-dependency on itself names, so a third run lints `--lib --bins` with
+default features, and the `clippy` job does the same for Linux on main. This is not an
 exhaustive optional-feature matrix: a configuration with some optional
 features on and others off is the `feature-matrix` job's, on Linux only.
 

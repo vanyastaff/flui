@@ -144,10 +144,10 @@ target beside a `wasm32` target, which may hold none; an empty list fails it too
 `wasm-bindgen` that `cargo metadata --all-features` lists, which is every package Cargo.lock holds;
 more than one fails the step.
 
-### §6. `cross-typecheck` lints the whole workspace for four native triples
+### §6. `cross-typecheck` lints the whole workspace for every shipped native triple
 
-Each leg of the job (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `aarch64-linux-android`,
-`aarch64-apple-ios`, the triples `cross-typecheck` checked) runs `cargo clippy --workspace
+Each leg of the job (`x86_64-pc-windows-msvc`, `aarch64-apple-darwin`, `x86_64-apple-darwin`,
+`aarch64-linux-android`, `armv7-linux-androideabi`, `aarch64-apple-ios`) runs `cargo clippy --workspace
 --all-targets --locked --target <triple> -- -D warnings`, the `clippy` job's command, and then the
 same with `--all-features`, which reaches the targets behind `required-features` that plain
 `--all-targets` skips. The Windows leg runs on Linux through `cargo xwin clippy`, which the matrix
@@ -171,12 +171,15 @@ names as the leg's subcommand. The options for which packages a leg lints, judge
   it, the metadata list above is the next step, not a list in the job.
 
 `cargo check` in place of clippy would save the lint pass, but a lint behind a native `cfg` is seen
-only on that native target, which no other job builds. Neither run is an application's build:
-`--all-targets` compiles the tests in the same invocation, so the features a crate's own
+only on that native target, which no other job builds. Neither of those runs is an application's
+build: `--all-targets` compiles the tests in the same invocation, so the features a crate's own
 dev-dependency on itself names (flui-native's `testing`, `http` and `single-instance`) are on in
-its library in both. The required-features run the discovery built had the same property, so
-dropping it loses only the configuration with `testing` and required features on and the other
-optional features off.
+its library in both. So each leg, and the `clippy` job on main for Linux, also runs `cargo clippy
+--workspace --lib --bins --locked --target <triple> -- -D warnings`, the configuration an
+application builds, where the arms it gets without those features (flui-native's
+`single_instance` stub) compile. The required-features run the discovery built had the same
+property, so dropping it loses only the configuration with `testing` and required features on
+and the other optional features off.
 
 ### §7. The perf scenarios hold their baseline, and the size and callgrind checks are steps
 
@@ -320,15 +323,15 @@ generator is too much logic for shell), or the owning crate's tests (chosen): th
 - Bad, because the Chrome release is one more version to bump by hand, and the browser tests run
   against it, not against the release users have, until someone does.
 - Bad, because each `cross-typecheck` leg compiles the packages §6 adds, on runners an owner's
-  quota pays for, the two macOS-hosted legs among them.
+  quota pays for, the three macOS-hosted legs among them, and runs a third lint for an
+  application's build.
 - Bad, because a native branch behind `testing` that only builds with some other optional
   feature off fails no leg, where the required-features run caught it (§6).
 - Bad, because the tests of the discovery go with it (`native_typecheck_selects_target_gated_workspace_targets`
   and the module-tree tests), and the job's matrix and its two lines are the whole statement of
   the scope: the reader of a change to them holds it (Confirmation).
-- Bad, as before this record, because no job compiles a native arm that exists only off these four
-  triples (x86_64 macOS, 32-bit Android) or only with a self-dev-dependency feature off; `docs/gaps.md`
-  lists them.
+- Bad, because a shipped ABI with no leg of its own (x86 and x86_64 Android) is linted only
+  through the leg that shares its `cfg`s: armv7 for the 32-bit arms, aarch64 for the 64-bit ones.
 - Bad, because growth inside `size`'s 2% passes until the merge that crosses it, whose author then
   answers for the growth earlier merges brought (§7).
 - Bad, because the callgrind, package-count, binary-size and record comparisons lose their tests
@@ -368,8 +371,9 @@ generator is too much logic for shell), or the owning crate's tests (chosen): th
   `only_a_run_with_a_mode_records_its_counts`,
   `every_baseline_file_is_a_scenario`), and `perf-gates` holds the files, and requires a record
   for each, on every main run.
-- `cross-typecheck` runs its four legs on every main run. Its scope (`--workspace`, `--all-targets`,
-  the two feature sets, the four triples) is read in the diff of a change to the job, against §6.
+- `cross-typecheck` runs its six legs on every main run. Its scope (`--workspace`, `--all-targets`
+  with the two feature sets, `--lib --bins` with default features, the six triples) is read in the
+  diff of a change to the job, against §6.
 - A pull request that changes the steps of a job only main runs (`wasm-check`,
   `cross-typecheck`, `perf-gates` and `size` among them) runs
   that job on its branch at the head that merges: `gh workflow run CI --ref <branch>` takes the
