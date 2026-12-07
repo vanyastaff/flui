@@ -58,10 +58,10 @@
 //! - The module is native-only: `wasm32` does not build it, and an
 //!   application there starts no services.
 
+use flui_foundation::panic::catch;
 use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
-use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, TrySendError};
@@ -157,15 +157,11 @@ impl<F: Future + Unpin> Future for CatchUnwind<F> {
                 .as_mut()
                 .expect("BUG: completed future polled again"),
         );
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a polled future's panic becomes an error value, not an unwind"
-        )]
-        match std::panic::catch_unwind(AssertUnwindSafe(|| inner.poll(context))) {
+        match catch(|| inner.poll(context)) {
             Ok(Poll::Ready(value)) => Poll::Ready(Ok(value)),
             Ok(Poll::Pending) => Poll::Pending,
             Err(payload) => {
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 // The failed future is destroyed under containment; a
                 // destructor that panics is discarded (ADR-0281 §3).
                 let failed = self.inner.take();
@@ -179,13 +175,7 @@ impl<F: Future + Unpin> Future for CatchUnwind<F> {
 // Diagnostics are user code too. A reporting failure cannot erase completion
 // evidence or strand a worker's accepted tail.
 pub(crate) fn contain_lifecycle_diagnostic(report: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a diagnostic's panic must not erase completion evidence"
-    )]
-    if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(report)) {
-        flui_foundation::panic::discard_payload(payload);
-    }
+    drop(catch(report));
 }
 
 // ============================================================================
@@ -423,16 +413,12 @@ impl TaskSpawner {
             let context = TaskContext {
                 signal: task_signal,
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a task job's panic is reported as an outcome, not unwound"
-            )]
-            match std::panic::catch_unwind(AssertUnwindSafe(|| job(&context))) {
+            match catch(|| job(&context)) {
                 Ok(value) => {
                     let _ = report.try_send(TaskOutcome::Completed(value));
                 }
                 Err(payload) => {
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(payload);
                     let _ = report.try_send(TaskOutcome::Panicked);
                     contain_lifecycle_diagnostic(|| {
                         tracing::error!(
@@ -691,15 +677,11 @@ where
                 );
             });
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a refused value's drop runs contained; the failure stays first"
-        )]
-        if let Err(payload) = std::panic::catch_unwind(AssertUnwindSafe(|| drop(replaced))) {
+        if let Err(payload) = catch(|| drop(replaced)) {
             // The refused value is still destroyed, under containment; the
             // retirement failure stays the one resumed (ADR-0281 §3).
             flui_foundation::panic::drop_contained(refused);
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
         drop(refused);
         admission?;
@@ -767,24 +749,14 @@ where
             let context = TaskContext {
                 signal: signal.clone(),
             };
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: a worker body's panic is reported; the worker keeps its queue"
-            )]
-            let output =
-                std::panic::catch_unwind(AssertUnwindSafe(|| (shared.run.lock())(input, &context)));
+            let output = catch(|| (shared.run.lock())(input, &context));
             match output {
                 Ok(output) => {
                     let replaced = shared.latest.lock().replace((generation, output));
                     if let Some((stale, retired)) = replaced {
-                        #[expect(
-                            clippy::disallowed_methods,
-                            reason = "ADR-0287: a retired worker output's drop runs contained after the swap"
-                        )]
-                        let retirement =
-                            std::panic::catch_unwind(AssertUnwindSafe(|| drop(retired)));
+                        let retirement = catch(|| drop(retired));
                         if let Err(payload) = retirement {
-                            flui_foundation::panic::discard_payload(payload);
+                            drop(payload);
                             contain_lifecycle_diagnostic(|| {
                                 tracing::error!(
                                     worker = name,
@@ -803,7 +775,7 @@ where
                     }
                 }
                 Err(payload) => {
-                    flui_foundation::panic::discard_payload(payload);
+                    drop(payload);
                     contain_lifecycle_diagnostic(|| {
                         tracing::error!(
                             worker = name,
@@ -1607,15 +1579,10 @@ impl ServiceAdmission {
         // become a typed start failure, never an unwind through the
         // bootstrap (or through whatever non-bootstrap caller starts a
         // service later).
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: a service factory's panic becomes a typed start failure"
-        )]
-        let future = match std::panic::catch_unwind(AssertUnwindSafe(|| (definition.run)(context)))
-        {
+        let future = match catch(|| (definition.run)(context)) {
             Ok(future) => future,
             Err(payload) => {
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
                 contain_lifecycle_diagnostic(|| {
                     tracing::error!(
                         service = definition.name,
@@ -2041,7 +2008,7 @@ mod tests {
                 retire: Some(Box::new(|| panic!("outgoing input retirement"))),
             })
             .expect("first input");
-        let failure = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             worker
                 .submit(RetiredOutput {
                     value: 2,

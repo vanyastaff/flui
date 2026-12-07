@@ -3,6 +3,7 @@
     not(target_os = "ios"),
     not(target_arch = "wasm32")
 ))]
+use flui_foundation::panic::catch;
 use std::{rc::Rc, sync::Arc};
 
 #[cfg(all(
@@ -1117,16 +1118,12 @@ fn finish_open_secondary_window(
     struct Uninstalled(Option<Rc<dyn flui_platform::PlatformWindow>>);
     impl Drop for Uninstalled {
         fn drop(&mut self) {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: an uninstalled window's discard is contained inside its Drop"
-            )]
             if let Some(window) = self.0.take()
-                && let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                && let Err(payload) = catch(|| {
                     super::discard_window(window.as_ref(), "an uninstalled secondary window");
-                }))
+                })
             {
-                flui_foundation::panic::discard_payload(payload);
+                drop(payload);
             }
         }
     }

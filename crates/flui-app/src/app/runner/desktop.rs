@@ -1,5 +1,6 @@
 use crate::app::hot_reload::{CodeReload, RuntimeReload, ScenePlugin};
 use flui_foundation::panic::FirstPanic;
+use flui_foundation::panic::catch;
 use flui_native::HostWindow;
 use flui_platform::PlatformWindow;
 use flui_scheduler::AppLifecycleState;
@@ -385,13 +386,9 @@ where
             let _: super::placement::Closing = placement.finish();
         }
         super::main_window::main_window_closing(owner_dispatch.address);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: the window-close callback's panic is held; the pin still releases"
-        )]
-        let closed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let closed = catch(|| {
             close_this_window(owner_dispatch);
-        }));
+        });
         // Release the redraw-poke slot's pin on this window NOW, while
         // the platform event loop is still alive — this slot was the
         // one `Arc` that survived `Platform::run`, deferring the
@@ -407,7 +404,7 @@ where
         drop(released);
         super::main_window::main_window_closed(owner_dispatch.address);
         if let Err(payload) = closed {
-            std::panic::resume_unwind(payload);
+            payload.raise();
         }
     });
 
