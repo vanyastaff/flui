@@ -104,7 +104,8 @@ pub(super) fn frame(axis: AxisDirection, root: TreeNode) -> FrameRun {
         .run_frame()
 }
 
-/// A sliver of a plain box `main` long, after the clip, so the viewport can scroll past it.
+/// A sliver of a plain box `main` long, after the slivers a row tests, so the viewport can scroll
+/// past them.
 pub(super) fn filler(axis: AxisDirection, main: f64) -> TreeNode {
     let size = sized(axis, main, CROSS);
     sliver_node(RenderSliverToBoxAdapter::new())

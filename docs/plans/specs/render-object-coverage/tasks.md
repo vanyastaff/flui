@@ -2374,12 +2374,13 @@ the facade's `tests/sliver_clip_readback.rs`; `docs/gaps.md`, the parity files; 
 `cargo fmt --all`; `cargo clippy --locked -p flui-objects -p flui-widgets -p flui-gallery
 --all-targets -- -D warnings` and `cargo clippy --locked -p flui --no-default-features --test
 facade_it -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-objects -p
-flui-widgets -p flui-gallery` on the merge with `main`: `flui-objects` 17 unit, 63 harness
-(1 ignored), 20 and 2 doc tests passed; `flui-widgets` 35 unit, 2 `image`, 1 nested-scroll, 30
-perf, 1 routable, 290 `widgets_it` and 73 and 3 doc tests passed; `flui-gallery` 16 `gallery_it`
-passed. `cargo test --locked -p flui --no-default-features --test facade_it`: 13 passed (4
-ignored); `owner_local_values_fit_every_flip_position` ran out of disk in its consumer build on
-the shared host and passed when rerun alone with the consumer's debuginfo off.
+flui-widgets -p flui-gallery` on the merge with `main` a1e1d0c0: `flui-objects` 16 unit, 63
+harness (1 ignored), 20 and 2 doc tests passed; `flui-widgets` 35 unit, 3 `image`, 3
+`image_async`, 4 `image_network`, 1 nested-scroll, 30 perf, 1 routable, 290 `widgets_it` and 73
+and 3 doc tests passed; `flui-gallery` 22 `gallery_it` passed. `facade_it`, built by `cargo
+test --locked -p flui --no-default-features --test facade_it --no-run` and run with
+`CARGO_PROFILE_DEV_DEBUG=0`, which its consumer builds inherit, so they fit the shared disk:
+13 passed (4 ignored).
 `cargo test --locked -p flui-native parity` passed after the parity document was restated
 (`FLUI_OVERWRITE=1`). `tools/prose-check.sh origin/main` prints nothing. Heli, nextest and
 cargo-gamma were not installed, so plain cargo ran and the mutation run below was done by hand.
