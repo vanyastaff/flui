@@ -518,7 +518,7 @@ bitflags = "2.10"
 percent-encoding = "2"
 # Glyph outline/COLRv1/bitmap scaling on the same skrifa 0.49 Parley already builds,
 # paired with zeno's analytic scanline coverage and yazi's zero-dep zlib stream for PNG strikes.
-skrifa = { version = "0.49.0", default-features = false, features = ["std"] }
+skrifa = { version = "0.50.0", default-features = false, features = ["std"] }
 zeno = { version = "0.3.3", default-features = false, features = ["std", "eval"] }
 yazi = { version = "0.2.1", default-features = false, features = ["std"] }
 # Host font discovery (ADR-0092 §7): one scan of the platform's font
