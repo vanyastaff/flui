@@ -18,6 +18,17 @@ pub(crate) fn the_hue_takes_the_shorter_arc() {
     assert_near(hsl(10.0).lerp_to(&hsl(350.0), 0.5).hue, 0.0, "10 to 350");
     assert_near(hsl(0.0).lerp_to(&hsl(270.0), 0.5).hue, 315.0, "0 to 270");
     assert_near(hsl(30.0).lerp_to(&hsl(90.0), 0.25).hue, 45.0, "30 to 90");
+    // Away from the midpoint the two directions round the wheel differ.
+    assert_near(
+        hsl(10.0).lerp_to(&hsl(350.0), 0.25).hue,
+        5.0,
+        "10 to 350, a quarter",
+    );
+    assert_near(
+        hsl(350.0).lerp_to(&hsl(10.0), 0.25).hue,
+        355.0,
+        "350 to 10, a quarter",
+    );
 
     let hsv = |hue| HsvColor::new(hue, 1.0, 1.0, 1.0);
     assert_near(
@@ -96,11 +107,11 @@ pub(crate) fn overshoot_wraps_the_hue_and_saturates_the_channels() {
     let red = HslColor::new(0.0, 1.0, 0.5, 1.0);
     let orange = HslColor::new(1.0, 1.0, 0.5, 1.0);
     let hue = red.lerp_to(&orange, -1e-10).hue;
-    assert!((0.0..360.0).contains(&hue), "hue {hue} left 0..360");
+    assert_eq!(hue, 0.0, "hue {hue} just below 0° is published as 0°");
     let hue = HsvColor::new(0.0, 1.0, 1.0, 1.0)
         .lerp_to(&HsvColor::new(1.0, 1.0, 1.0, 1.0), -1e-10)
         .hue;
-    assert!((0.0..360.0).contains(&hue), "hsv hue {hue} left 0..360");
+    assert_eq!(hue, 0.0, "hsv hue {hue} just below 0° is published as 0°");
 }
 
 /// `t == 0` and `t == 1` return the ends unchanged, and a NaN `t` the start.
