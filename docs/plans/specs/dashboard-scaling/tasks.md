@@ -149,7 +149,11 @@
 перестроил строку, это утверждается), затем окно одного `pump`. Цель D2 и прямые утверждения:
 `startup` монтирует больше 20 элементов на заказ; `idle` утверждает `builds_run`,
 `nodes_laid_out`, `nodes_painted` и `scene_ops` равными нулю на трёх размерах. Все 18 тестов
-цели `perf` и clippy на `--test perf` проходят на Windows.
+цели `perf` и clippy на `--test perf` проходят на Windows. Строки `instructions` взяты из артефакта
+`perf-instructions` полной полосы ветки, куча `startup` из лога задания `test` на Linux. W6: шаг
+callgrind в `perf-gates` занял 44 с на 76 сценариев, самый долгий из DS5 (`idle` на 3 000) 17 с;
+задание целиком 7 мин 35 с на ветке против 8 мин 28 с и 10 мин 49 с у двух последних прогонов
+`main`, то есть рост в пределах разброса сборки.
 
 Две цели не пройдены, и прямых утверждений для них нет; их добавят PR, которые это исправят:
 
@@ -157,7 +161,8 @@
   около числа строк плюс 39), потому что `UiRuntime::refresh_hover_of` проверяет неподвижный
   указатель после каждого закоммиченного кадра. Пункт `docs/gaps.md` «A frame that changes
   nothing hit-tests a resting pointer again».
-- Память на строку: `(live_bytes(3000) − live_bytes(300)) / 2700` = 59 288 байт против 22 000.
+- Память на строку: `(live_bytes(3000) − live_bytes(300)) / 2700` = 59 392 байта на Linux CI
+  (59 288 на Windows) против 22 000.
   Пункт `docs/gaps.md` «An order row of the dashboard keeps nearly three times its share of the
   heap».
 
