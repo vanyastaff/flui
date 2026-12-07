@@ -130,7 +130,8 @@ impl HeadlessHost {
     }
 
     /// How many times the application let the platform's session end go on:
-    /// a phone's background hold released once its writes ended, or the last
+    /// a phone's background hold released once no write is in flight (unlike
+    /// the runner, the headless host does not write a failed value again), or the last
     /// block a query's request held released (every window that refused
     /// carried its close out, every subscriber let go), as a runner tells its
     /// platform (`Platform::release_session_end`).

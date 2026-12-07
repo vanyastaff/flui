@@ -665,6 +665,20 @@ fn hold_for_background_writes(
     let spawned = std::thread::Builder::new()
         .name("flui-background-writes".into())
         .spawn(move || {
+            // Run on every exit, a panic in a storage's write or a log
+            // subscriber included: the owner releases the platform once the
+            // thread ends, however it ends.
+            struct ReleaseOnExit<F: FnMut()>(F);
+            impl<F: FnMut()> Drop for ReleaseOnExit<F> {
+                fn drop(&mut self) {
+                    (self.0)();
+                }
+            }
+            let _release = ReleaseOnExit(move || {
+                finished.store(true, Ordering::Release);
+                // An owner that is gone has nothing left to release.
+                let _ = proxy.wake();
+            });
             let unstored = writes.store_until(until);
             if unstored.is_empty() {
                 tracing::debug!("what the session end left unstored is stored");
@@ -674,9 +688,6 @@ fn hold_for_background_writes(
                     "the background window ended before these values were stored"
                 );
             }
-            finished.store(true, Ordering::Release);
-            // An owner that is gone has nothing left to release.
-            let _ = proxy.wake();
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "no thread stores what the session end left unstored; the process is not held");

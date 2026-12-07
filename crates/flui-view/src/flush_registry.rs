@@ -673,7 +673,7 @@ impl FlushHost {
 
     /// Write the latest unconfirmed bytes of every value before `deadline`,
     /// waiting for a write already in flight first. Synchronous, on the owner
-    /// thread; runs no application code. Failed bytes are written again,
+    /// thread; it runs only the storages' own code. Failed bytes are written again,
     /// each value at most once per flush.
     ///
     /// A write still unanswered at the deadline is handed to the IO pool to
@@ -685,9 +685,9 @@ impl FlushHost {
 }
 
 impl Shared {
-    /// [`FlushHost::flush_within`], on whichever thread calls it: it runs no
-    /// application code, and the registry's lock is released around every
-    /// write.
+    /// [`FlushHost::flush_within`], on whichever thread calls it: it runs only
+    /// the storages' own code, and the registry's lock is released around
+    /// every write.
     fn flush_within(self: &Arc<Self>, deadline: Instant) -> FlushReport {
         let owed: FxHashSet<ValueKey> = self.slots.lock().entries.keys().copied().collect();
         let mut attempted = FxHashSet::default();
@@ -753,10 +753,21 @@ impl FlushHost {
 }
 
 /// The first pause between two of [`UnstoredWrites::store_until`]'s passes
-/// over the values still unstored; each pause doubles it. A failure that
-/// outlasts a few pauses (a full disk, a refused permission) is reported
-/// at the deadline, by name.
+/// over the values still unstored; each pause doubles it, and no pass starts
+/// once the next pause would reach the deadline. A failure that outlasts the
+/// passes (a full disk, a refused permission) is reported then, by name.
 const UNSTORED_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Whether a write that failed with `error` may store the same bytes when
+/// tried again later: the storage was out of reach, busy or full. A conflict,
+/// an unsupported write, a value over its limit or a cancelled storage give
+/// the same answer to the same bytes, and only the owner can change those.
+fn may_store_later(error: &StorageError) -> bool {
+    matches!(
+        error,
+        StorageError::Inaccessible { .. } | StorageError::Busy | StorageError::Full
+    )
+}
 
 /// The values a [`FlushHost`]'s flush left unstored (writes in flight, bytes
 /// a failed or refused write kept owed), for a thread to store
@@ -774,10 +785,14 @@ impl fmt::Debug for UnstoredWrites {
 impl UnstoredWrites {
     /// Store what is unstored by `deadline`, on the calling thread: wait for
     /// the writes in flight, then write each value still owed, failed ones
-    /// again, in passes 100 ms apart and doubling, until every
-    /// value is stored or `deadline` passes. Name every value whose bytes
-    /// are not stored then: still writing, owed, or failed. Empty when
-    /// everything published is stored. Runs no application code.
+    /// again, in passes 100 ms apart and doubling. Passes stop once every
+    /// value is stored, once no value left could be stored by trying again
+    /// (every failure is a conflict, a refusal or a limit:
+    /// [`may_store_later`]), or once the next pause would reach `deadline`.
+    /// Name every value whose bytes are not stored then: still writing, owed,
+    /// or failed. Empty when everything published is stored. The writes run
+    /// the storages' own code ([`Storage::publish`]); a panic there unwinds
+    /// out of this call with every unstored value still owed.
     #[must_use]
     pub fn store_until(&self, deadline: Instant) -> Vec<StorageName> {
         let mut pause = UNSTORED_RETRY;
@@ -786,6 +801,9 @@ impl UnstoredWrites {
             drop(self.shared.flush_within(deadline));
             if self.unstored_names().is_empty() {
                 return Vec::new();
+            }
+            if !self.another_pass_may_store() {
+                break;
             }
             let now = Instant::now();
             if now + pause >= deadline {
@@ -809,6 +827,17 @@ impl UnstoredWrites {
         }
         drop(slots);
         self.unstored_names()
+    }
+
+    /// Whether a value is still being written or last failed in a way a
+    /// later write may store ([`may_store_later`]).
+    fn another_pass_may_store(&self) -> bool {
+        self.shared
+            .slots
+            .lock()
+            .entries
+            .values()
+            .any(|entry| entry.writing || entry.failure.as_ref().is_some_and(may_store_later))
     }
 
     /// The values whose bytes are not stored now.
@@ -1074,7 +1103,8 @@ mod tests {
 
     /// What the flush left unstored is stored by another thread: a value
     /// whose write failed twice is written again in a later pass, and one
-    /// that keeps failing is named once the deadline passes.
+    /// that keeps failing is named once the deadline draws near, and one a
+    /// later write cannot store (a conflict) is named after one pass.
     fn unstored_values_are_written_again_until_stored_or_the_deadline() {
         let storage = MemoryStorage::new();
         let (host, _signals) = host();
@@ -1096,10 +1126,33 @@ mod tests {
         assert_eq!(storage.contents(&NOTES).as_deref(), Some(&b"one"[..]));
         assert!(host.unstored().is_none(), "nothing is left unstored");
 
+        // A conflict answers the same bytes the same way: after one pass the
+        // value is named, though a second pass would have stored it.
+        storage.fail_next(StorageError::Conflict);
+        storage.fail_next(StorageError::Conflict);
+        notes.publish(Arc::from(&b"two"[..]), WriteMode::Replace, Revision::new(2));
+        let _ = flush(&host);
+        let unstored = host.unstored().expect("the conflicting value is unstored");
+        let started = Instant::now();
+        assert_eq!(
+            unstored.store_until(started + Duration::from_secs(5)),
+            [NOTES]
+        );
+        assert!(
+            started.elapsed() < super::UNSTORED_RETRY,
+            "no pass waits for a conflict to change: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(notes.state(), FlushState::Failed(StorageError::Conflict));
+
         for _ in 0..64 {
             storage.fail_next(StorageError::Full);
         }
-        notes.publish(Arc::from(&b"two"[..]), WriteMode::Replace, Revision::new(2));
+        notes.publish(
+            Arc::from(&b"three"[..]),
+            WriteMode::Replace,
+            Revision::new(3),
+        );
         let _ = flush(&host);
         let unstored = host.unstored().expect("the failed value is unstored");
         let started = Instant::now();

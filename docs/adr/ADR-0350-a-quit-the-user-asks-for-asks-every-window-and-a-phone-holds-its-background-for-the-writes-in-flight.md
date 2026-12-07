@@ -1,4 +1,4 @@
-# ADR-0350: A quit the user asks for asks every window, and a phone holds its background for the writes in flight
+# ADR-0350: A quit the user asks for asks every window, and a phone holds its background until what is unstored is stored
 
 - **Status:** Implemented (2026-11-16)
 - **Date:** 2026-11-16
@@ -32,7 +32,7 @@ Two exits lost what the application held.
   hands an unfinished write to the IO pool with nothing saying whether it was stored.
 
 How does a platform's quit reach the application's windows, and how long does a phone keep the
-process running for the writes in flight?
+process running for what is not stored yet?
 
 ## Decision drivers
 
@@ -90,7 +90,7 @@ pub enum QuitAnswer {
   window meanwhile leaves that window answering `Close`. A run with no main window to ask through
   answers `Quit`, and so does one that has shut down.
 
-### §2. A phone holds its background for the writes in flight
+### §2. A phone holds its background until what is unstored is stored
 
 ```rust
 pub enum SessionEndSupport {
@@ -112,10 +112,13 @@ pub enum SessionEndSupport {
   in flight, or bytes a failed or refused write kept owed) it answers `Block`, and a thread of its
   own stores them (`UnstoredWrites::store_until`): it waits for the writes in flight and writes
   the owed values again, in passes that back off from 100 ms, off the owner thread, which a
-  stopped Android Activity gives no turn. When every value is stored or the window passes, it
-  logs by name every value still not stored and wakes the owner, whose turn releases the
-  platform. A later trip's session end replaces the hold, so an earlier trip's writes never
-  release a later one.
+  stopped Android Activity gives no turn. The passes stop when every value is stored, when no
+  value left failed in a way a later write may store (only an unreachable, busy or full storage
+  is tried again; a conflict or a refusal answers the same bytes the same way), or when the next
+  pause would reach the window's end. The thread then logs by name every value still not stored
+  and wakes the owner, whose turn releases the platform; it does so on every exit, a panic in a
+  storage's write included. A later trip's session end replaces the hold, so an earlier trip's
+  writes never release a later one.
 
 ### Consequences
 
