@@ -1,13 +1,17 @@
-//! Implicitly-animated widgets driven deterministically through the headless
-//! binding: a configuration change animates the property over frames instead of
-//! snapping, and re-reads the interpolated value into the render tree — no
-//! `thread::sleep`.
+//! Implicitly animated widgets on a manual clock: a configuration change animates the property
+//! over frames instead of snapping, and the frame shows the interpolated value.
 //!
-//! Each test drives a small stateful *probe* that holds a shared target and
-//! rebuilds the animated widget under a `VsyncScope` over the harness's `Vsync`.
-//! Mutating the target then `pump()`-ing reconciles the animated widget (which
-//! retargets its controller in `did_update_view`); `pump_for(dt)` then advances
-//! the controller frame-by-frame.
+//! A row mounts the widget on the scenario tester, replaces the root with the next
+//! configuration (which retargets the controller in `did_update_view`) and moves the clock with
+//! `pump_for`. A root replacement advances no time; the frame after it is the first tick, which
+//! anchors the run. It reads the property from the frame: an opacity or container field by
+//! render type, a transform from the presented layers, a place or size from the view a
+//! [`probe`] names.
+//!
+//! The rows that read the animation registry they own stay on the old host: whether every owner
+//! withdrew from it on unmount, a registry swapped or adopted mid-run, a registration moved
+//! across a `TickerMode`, a frame count read from the registry. The tester's runtime owns its
+//! registry and reports only what still ticks (`Tester::ticking`).
 
 use flui_animation::__runtime::VsyncDriver;
 use flui_view::LifecycleContext;
@@ -39,7 +43,6 @@ use flui_widgets::{
     AnimatedScale, AnimatedSlide, Center, ColoredBox, CrossFadeState, GestureDetector,
     MotionBuilder, Opacity, RotationPath, Semantics, SizedBox, Stack, Text,
 };
-use parking_lot::Mutex;
 
 /// A 100 ms run pumped in 20 ms frames spans the run in five steps.
 const FRAME: Duration = Duration::from_millis(20);
@@ -1766,17 +1769,6 @@ fn rotated(angle: Angle, path: RotationPath) -> Constrain {
     )
 }
 
-/// The Z-rotation in turns of the one transform layer, `atan2(m[1][0], m[0][0])`;
-/// the centring translation does not affect it.
-#[track_caller]
-fn layer_turns(laid: &mut LaidOut) -> f64 {
-    let matrices = laid.transform_layer_matrices();
-    let [matrix] = matrices.as_slice() else {
-        panic!("one transform layer expected, got {matrices:?}");
-    };
-    matrix[(1, 0)].atan2(matrix[(0, 0)]) / std::f64::consts::TAU
-}
-
 /// Rotate 0 → ¾ turn and read the child's rotation, in turns, half way through
 /// the run.
 fn rotation_at_half_way(path: RotationPath) -> f64 {
@@ -2664,12 +2656,10 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
     }
 
     const START: f64 = 20.0;
-    let registry = Vsync::new();
     let charges = Rc::new(Cell::new(0));
     let unwinding = Rc::new(std::cell::RefCell::new(Vec::new()));
     let tree = |width: f64| {
-        VsyncScope::new(
-            registry.clone(),
+        framed(
             Center::new().child(
                 AnimatedLerp::new(
                     Anchor {
@@ -2681,14 +2671,15 @@ pub(crate) fn animated_lerp_retires_each_anchor_on_unmount() {
                 )
                 .duration(RUN),
             ),
+            loose(400.0),
         )
     };
-    let mut laid = lay_out_animated(tree(START), loose(400.0), registry.clone());
-    laid.pump_widget(tree(80.0));
-    laid.pump_for(RUN / 2);
+    let mut t = Tester::mount(tree(START));
+    t.replace_root(tree(80.0));
+    t.pump_for(RUN / 2);
     charges.set(1);
     let unmounted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        laid.pump_widget(SizedBox::new(10.0, 10.0));
+        t.replace_root(SizedBox::new(10.0, 10.0));
     }));
     charges.set(0);
     let failure = unmounted.expect_err("the first anchor's failure reaches the caller");
