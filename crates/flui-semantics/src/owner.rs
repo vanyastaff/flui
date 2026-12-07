@@ -1715,18 +1715,12 @@ impl SemanticsOwner {
             && let Some(routes) = routes
         {
             self.routes.commit(routes.next);
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "ADR-0287: the adapter's route sink is foreign code; its panic is contained"
-            )]
-            if let (Some(change), Some(sink)) = (routes.change, self.route_change_sink.clone())
-                && let Err(payload) =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink(change)))
-            {
+            if let (Some(change), Some(sink)) = (routes.change, self.route_change_sink.clone()) {
                 // The sink is the adapter's: its panic, which the panic hook
-                // has reported, is contained before anything else runs, and
-                // nothing is announced in its place, which would speak twice.
-                flui_foundation::panic::discard_payload(payload);
+                // has reported, is contained and its payload discarded before
+                // anything else runs, and nothing is announced in its place,
+                // which would speak twice.
+                FirstPanic::new().contain(|| sink(change));
             }
         }
         delivered.unwrap_or(0)
@@ -1945,14 +1939,10 @@ impl SemanticsOwner {
             focus: state.focus,
         };
         // The delivered tree passed the full publish's shape checks; a
-        // consumer panic here is a defect the adapter meets first.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: accesskit_consumer panics on a broken tree; the update is skipped"
-        )]
-        let Ok(tree) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            accesskit_consumer::Tree::new(update, true)
-        })) else {
+        // consumer panic here is a defect the adapter meets first, and the
+        // update is skipped.
+        let Some(tree) = FirstPanic::new().contain(|| accesskit_consumer::Tree::new(update, true))
+        else {
             return;
         };
         let clashes = crate::agent::identifier_clashes(tree.state());

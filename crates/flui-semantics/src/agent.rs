@@ -38,11 +38,11 @@
 //! the UI runtime knows no window position.
 
 use std::collections::hash_map::Entry;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use accesskit::{Action, NodeId, Toggled, TreeId};
 use accesskit_consumer::{FilterResult, NodeRef};
 use flui_foundation::geometry::{DevicePixelRatio, Rect as LogicalRect, device_rect_covering};
+use flui_foundation::panic::FirstPanic;
 use flui_protocol::{
     act::ActionRequest, tree::ElementId, tree::Node, tree::ReadQuery, tree::Rect, tree::Tree,
     tree::TreeDiagnostic, tree::WindowId, wire::ActionName, wire::Checked, wire::Role,
@@ -810,14 +810,9 @@ impl SemanticsOwner {
         // duplicate child, a child with no node). The adapter would panic on
         // the same update; a read reports it instead of unwinding through
         // the caller's owner turn.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "ADR-0287: accesskit_consumer panics on a broken tree; a read reports it instead"
-        )]
-        let tree = catch_unwind(AssertUnwindSafe(|| {
-            accesskit_consumer::Tree::new(update, true)
-        }))
-        .map_err(|_| Published::Malformed)?;
+        let tree = FirstPanic::new()
+            .contain(|| accesskit_consumer::Tree::new(update, true))
+            .ok_or(Published::Malformed)?;
         Ok(read(tree.state(), root_claims_focus))
     }
 
