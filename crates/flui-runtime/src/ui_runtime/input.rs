@@ -334,7 +334,9 @@ impl UiRuntime {
     /// positions are local to the subtree it shows and which hit-tests only
     /// that subtree. Pointer input on an embedded surface keeps that surface's own
     /// contacts, hover, coalescing and latches (ADR-0207 §5) and is held,
-    /// like the window's, until the tree it hit-tests is committed. Keyboard,
+    /// like the window's, until the tree it hit-tests is committed. Pointer
+    /// input on a surface that shows no subtree (released, or minted without a
+    /// root) is refused and logged at debug level. Keyboard,
     /// IME, drag-and-drop and capability input belong to the window whatever
     /// surface reported them, and are recorded on it.
     pub fn handle_input_on(

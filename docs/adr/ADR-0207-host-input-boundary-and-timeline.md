@@ -90,11 +90,20 @@ gestures on its UI thread; the ones that scroll off-thread make chaining declara
    recording format. An embedded surface shows a subtree of its presentation's render tree, and
    its positions are the local coordinates of that subtree's root: `UiRuntime::embed_surface`
    mints the surface and binds that root, `UiRuntime::rebind_surface` moves it to another root
-   and `UiRuntime::release_surface` unbinds it. A host routes platform input to a surface through
-   `UiRuntime::handle_input_on`; the runtime holds an embedded surface's input with the window's
-   until the tree is committed. Every hit test of a surface's input, and the hover refresh after
-   each frame, walks the tree that surface shows: the window's from its root, an embedded
-   surface's from its bound root, and nothing for a surface with no bound root.
+   and `UiRuntime::release_surface` unbinds it. A root is a live box node of that presentation's
+   tree; an unknown root, a sliver (it has no box coordinates) and a tree a frame holds are
+   refused with a typed `EmbedSurfaceError`, and a refusal changes nothing. Rebind and release end
+   what the surface had open, so no input reaches the new root in the old root's coordinates and
+   none reaches a released subtree: its held pointer input is dropped, its contacts are cancelled
+   and their tail refused until a fresh Down, its latches end, and its hovering devices exit what
+   they hovered and are forgotten (`GestureBinding::withdraw_surface`). A host routes platform
+   input to a surface through `UiRuntime::handle_input_on`; the runtime holds an embedded
+   surface's input with the window's until the tree is committed, and refuses pointer input on a
+   surface that shows no subtree (released, or minted by a gesture binding alone). Every hit test
+   of a surface's input, and the hover refresh after each frame, walks the tree that surface
+   shows: the window's from its root, an embedded surface's from its bound root
+   (`PipelineOwner::hit_test_from`, which finds nothing from a root the window's walk would not
+   reach).
 6. **`PointerKind::Virtual`.** `PointerKind` in `flui-platform` is `#[non_exhaustive]` and
    gains a fieldless virtual kind (gamepad cursor, automation, later XR) before the recording
    format is frozen. Its device is the event's `DeviceId`: a field would be a second identity, and
