@@ -292,7 +292,7 @@ pub(crate) mod local_history {
         }
     }
 
-    struct HandleProbeState {
+    pub(crate) struct HandleProbeState {
         sink: Rc<RefCell<Option<LocalHistoryHandle>>>,
     }
 
