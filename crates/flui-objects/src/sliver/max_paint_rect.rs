@@ -49,6 +49,12 @@
 //!   its constraints place it, it is kept, and the record is disarmed. A child whose descendant
 //!   stays poisoned hands back equal geometry at a new scroll offset or a new width without ever
 //!   handing back zero, and is placed where it lays out.
+//!
+//! One order is still read as served without being served: an armed record whose child is
+//! invalidated (which lifts its poison), laid out again at another scroll offset under the same
+//! axis, growth and cross extent while a descendant of it fails, and hands back the kept geometry.
+//! Telling it apart needs the walk to say which child geometry it served, which the sliver
+//! layout context does not.
 
 use flui_foundation::geometry::{Axis, Rect};
 use flui_rendering::constraints::{AxisDirection, SliverConstraints, SliverGeometry};

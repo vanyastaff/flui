@@ -2274,11 +2274,21 @@ Decisions the design left open, taken here:
   that geometry was computed under. A layout-poisoned child is not laid out again under the
   constraints it failed under, and the walk serves its parent the geometry it last committed,
   computed at another scroll offset, say; placed by the constraints of the serving pass, the
-  rectangle lay where the child does not paint. The context answers only
-  `descendant_layout_degraded`, so `ComputedUnder` (`sliver/max_paint_rect.rs`) keeps the
-  constraints and the geometry of the last pass that computed one and places a degraded pass that
-  hands back that geometry by those constraints. `RenderSliverClip` had the same arithmetic and
-  builds its shape through the same type.
+  rectangle lay where the child does not paint. The sliver layout context has no typed answer
+  for a served sliver geometry (only `measure_box_child` has one, for a box child), and
+  `descendant_layout_degraded` is also set by a child laid out again whose descendant fails, so
+  `ComputedUnder` (`sliver/max_paint_rect.rs`) reads a pass as served only in the order the walk
+  produces for a poisoned child: a degraded pass handed zero geometry arms the kept record, and a
+  later degraded pass that hands back the kept geometry under the same axis direction, growth
+  direction and cross-axis extent is placed by the kept constraints. Any other pass is placed by
+  its own constraints and replaces the record. A geometry comparison alone, as the first form of
+  the type had it, placed a child laid out again at a new width, direction or scroll offset, its
+  descendant still failing, by the old constraints. The module documentation names the order
+  still read as served without being so (the child invalidated and laid out again at another
+  scroll offset under the same width and direction, a descendant failing, handing back the kept
+  geometry); telling it apart needs the walk to say which geometry it served, which
+  `flui-rendering` does not. `RenderSliverClip` had the same arithmetic and builds its shape
+  through the same type.
 - `MaxPaintRect` writes its leading edge `0.0 - leading`, so a sliver at rest starts at 0 and
   not at -0.0, which the layout fact printed as `-0`; the rectangle compares equal either way.
 - R4's flutter/flutter#179801 row cites the test of Flutter's master branch
