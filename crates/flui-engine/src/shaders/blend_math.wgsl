@@ -1,4 +1,4 @@
-// blend_helpers.wgsl
+// blend_math.wgsl
 //
 // Shared W3C Compositing and Blending Level 1 leaf helpers used by both
 // `effects/mode.wgsl` and `advanced_blend.wgsl`.
@@ -6,7 +6,7 @@
 // ## Module composition (WESL)
 //
 // This file is a WESL module named by its path.  Consumers import it with:
-//   import package::blend_helpers::{hard_light, lum, clip_color, set_lum, sat, set_sat};
+//   import package::blend_math::{hard_light, lum, clip_color, set_lum, sat, set_sat};
 // `build.rs` resolves the imports with the `wesl` compiler and writes plain
 // WGSL into `OUT_DIR/shaders/`, which the pipelines include.
 //

@@ -33,7 +33,7 @@ use super::{
     PREEDIT_CALLBACKS, PREEDIT_NOTHING, STATUS_NOTHING, XimReach, keysym_char, server_name,
     styles_of,
 };
-use crate::owner::linux::x11::{LoopText, WindowRef, WindowScale, X11Key};
+use crate::owner::linux::x11::{KeysAsTyped, LoopText, WindowRef, WindowScale, X11Key};
 use crate::text::TextInput;
 use crate::text::linux::input_context::ANSWER_TIMEOUT;
 use crate::text::linux::x11::bus::{Bus, Reach};
@@ -364,6 +364,7 @@ impl Rig {
             window,
             WindowScale::new(flui_foundation::geometry::DevicePixelRatio::ONE),
             Some(Arc::clone(&text) as _),
+            std::rc::Weak::<KeysAsTyped>::new(),
         );
         let store = InMemoryTextStore::new("");
         text.client()

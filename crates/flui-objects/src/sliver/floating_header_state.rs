@@ -3,7 +3,7 @@
 //! A floating header leaves with the content as it scrolls toward the end and returns, by the
 //! distance scrolled, as soon as the content scrolls back toward the start, wherever the scroll
 //! offset is. [`FloatingHeaderState`] holds that state machine and the snap animation for
-//! [`RenderSliverFloatingHeaderBase`](super::RenderSliverFloatingHeaderBase), whose extents are
+//! [`RenderSliverFloatingExtentHeader`](super::RenderSliverFloatingExtentHeader), whose extents are
 //! authored, and [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader), whose extent is
 //! its child's. Each owner passes the extent the header hides at and decides where a settle snaps
 //! to; the arithmetic of the return is written once, here.

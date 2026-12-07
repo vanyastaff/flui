@@ -1,4 +1,4 @@
-//! `RenderMetaData` — single-child proxy that attaches an opaque
+//! `RenderMetadata`, single-child proxy that attaches an opaque
 //! piece of user data to the hit-test entry it produces.
 //!
 //! Downstream gesture detectors fish the data back out of the
@@ -31,13 +31,14 @@ use flui_rendering::{context::BoxHitTestContext, parent_data::BoxParentData, tra
 /// Layout and paint are pure pass-throughs; the metadata is irrelevant
 /// until a hit-test entry reaches the gesture system, which extracts
 /// it for routing.
-pub struct RenderMetaData {
+#[doc(alias = "RenderMetaData")]
+pub struct RenderMetadata {
     metadata: Option<HitMetadata>,
     behavior: HitTestBehavior,
     has_child: bool,
 }
 
-impl RenderMetaData {
+impl RenderMetadata {
     /// Creates a metadata render object with no payload and the
     /// default hit-test behavior (`DeferToChild`).
     pub const fn new() -> Self {
@@ -94,7 +95,7 @@ impl RenderMetaData {
 
     /// Replaces the payload with an already-shared one.
     ///
-    /// The widget-facing setter: a `MetaData` widget holds its payload as a
+    /// The widget-facing setter: a `Metadata` widget holds its payload as a
     /// [`HitMetadata`] already (it may be rebuilt many times and must not
     /// re-wrap on each), so this takes it rather than wrapping a fresh one like
     /// [`Self::set_metadata`].
@@ -128,13 +129,13 @@ impl RenderMetaData {
     }
 }
 
-impl Default for RenderMetaData {
+impl Default for RenderMetadata {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Clone for RenderMetaData {
+impl Clone for RenderMetadata {
     fn clone(&self) -> Self {
         Self {
             metadata: self.metadata.clone(),
@@ -144,9 +145,9 @@ impl Clone for RenderMetaData {
     }
 }
 
-impl fmt::Debug for RenderMetaData {
+impl fmt::Debug for RenderMetadata {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderMetaData")
+        f.debug_struct("RenderMetadata")
             .field("has_metadata", &self.metadata.is_some())
             .field("behavior", &self.behavior)
             .field("has_child", &self.has_child)
@@ -154,9 +155,9 @@ impl fmt::Debug for RenderMetaData {
     }
 }
 
-impl flui_foundation::inspect::Inspect for RenderMetaData {
+impl flui_foundation::inspect::Inspect for RenderMetadata {
     fn kind(&self) -> &'static str {
-        "RenderMetaData"
+        "RenderMetadata"
     }
 
     fn inspect(&self, out: &mut flui_foundation::inspect::Fields<'_>) {
@@ -166,7 +167,7 @@ impl flui_foundation::inspect::Inspect for RenderMetaData {
     }
 }
 
-impl RenderBox for RenderMetaData {
+impl RenderBox for RenderMetadata {
     type Arity = Single;
     type ParentData = BoxParentData;
 

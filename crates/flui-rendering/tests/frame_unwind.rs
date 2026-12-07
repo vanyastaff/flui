@@ -325,7 +325,7 @@ fn the_pipeline_kept_its_owner(f: &Fixture) {
             TextContextHandle::ptr_eq(owner.text_context_for_test(), &f.text),
             "the cell's owner measures through the pipeline's context"
         );
-        assert!(!owner.debug_doing_any_phase(), "no phase is left open");
+        assert!(!owner.is_in_any_phase(), "no phase is left open");
         assert_eq!(
             owner.counters().frames_produced,
             f.painted.get(),

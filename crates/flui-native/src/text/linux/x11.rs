@@ -17,7 +17,10 @@
 //! behind it wait in order, and it is delivered when the input method did
 //! not take it, or as not taken when its answer does not come in time. A
 //! window that loses the focus, an input context that goes and a window
-//! that closes deliver the keys they held, in order.
+//! that closes deliver the keys they held, in order. A key the input method
+//! sends the window itself (IBus `ForwardKeyEvent`, Fcitx5 `ForwardKey`) is
+//! typed into the window through the input ([`KeyTypist`]) where it comes in
+//! the input method's stream, as GTK's and Qt's input modules type it.
 //!
 //! The bus runs on the background executor (`bus`); what it hears waits for
 //! the owner's turn, which applies it with no borrow of this feature held.
@@ -27,7 +30,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{self, Rc};
 use std::sync::Arc;
 
 use flui_foundation::geometry::Bounds;
@@ -43,7 +46,7 @@ use super::text_input::{ChangeCause, ContentType, TextInputClient, TextInputWire
 use crate::executor::NativeExecutor;
 use crate::host::Text;
 use crate::owner::linux::x11::{
-    Doorbell, LoopText, WindowRef, WindowScale, X11Connection, X11Key, X11WindowText,
+    Doorbell, KeyTypist, LoopText, WindowRef, WindowScale, X11Connection, X11Key, X11WindowText,
 };
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::slot::OwnerCell;
@@ -355,6 +358,8 @@ struct Attached {
     window: WindowRef,
     text: Arc<WindowText>,
     wire: Rc<BusWire>,
+    /// Types the keys the input method forwards into the window.
+    typist: rc::Weak<dyn KeyTypist>,
 }
 
 #[derive(Default)]
@@ -620,17 +625,39 @@ impl X11Ime {
             }
             return;
         }
+        let mut forward = None;
         let target = self.ime(|ime| {
             match &heard {
+                Heard::Forward(_, key) => {
+                    // A key the input method sends while it decides on one
+                    // the window typed is that key's effect: it is typed,
+                    // and the key it answers counts as taken however the
+                    // field moved meanwhile. One sent on its own is typed
+                    // only into the field that holds the focus now. Once
+                    // the key it answers went as typed (the window lost the
+                    // focus first), it would type the key twice.
+                    let held = ime.by_context(context)?;
+                    let id = held.window.id;
+                    let answers = ime.hold.forward(|typed| typed.window.id == id);
+                    let held = ime.by_context(context)?;
+                    if answers || (held.wire.focused.get() && held.wire.current()) {
+                        forward = Some(Ok((held.typist.clone(), held.window, *key)));
+                    } else {
+                        forward = Some(Err(*key));
+                    }
+                    return None;
+                }
                 Heard::Answer(_, ticket, taken) => {
                     // A key the input method took before it answered the
                     // field's last focus made its edit for the field
                     // before, which reached none (a Tab it let through
-                    // moved the field ahead of the key): it goes as typed.
+                    // moved the field ahead of the key): it goes as typed,
+                    // unless the input method sent the window a key for it.
                     let current = ime
                         .by_context(context)
                         .is_none_or(|held| held.wire.current());
-                    ime.hold.answer(*ticket, *taken && current);
+                    let forwarded = ime.hold.forwarded(*ticket);
+                    ime.hold.answer(*ticket, *taken && (current || forwarded));
                     return None;
                 }
                 Heard::Lost(_) => {
@@ -653,6 +680,26 @@ impl X11Ime {
             let held = ime.by_context(context)?;
             Some((held.text.client()?, Rc::clone(&held.wire)))
         });
+        match forward {
+            Some(Ok((typist, window, key))) => {
+                // The window's handler runs: application code, with no
+                // borrow of the text input held. It comes where the input
+                // method put it in its stream, before the key it answers
+                // next.
+                if let Some(typist) = typist.upgrade() {
+                    failure.contain(|| typist.type_key(window, key));
+                }
+                return;
+            }
+            Some(Err(key)) => {
+                tracing::debug!(
+                    ?key,
+                    "the input method forwarded a key for one that went as typed"
+                );
+                return;
+            }
+            None => {}
+        }
         let Some((client, wire)) = target else {
             return;
         };
@@ -703,6 +750,7 @@ impl X11Ime {
             }
             Heard::Ready(_)
             | Heard::Answer(..)
+            | Heard::Forward(..)
             | Heard::Fenced(..)
             | Heard::Lost(_)
             | Heard::Spilled(_) => return,
@@ -723,6 +771,7 @@ impl LoopText for X11Ime {
         window: WindowRef,
         scale: WindowScale,
         text: Option<Arc<dyn X11WindowText>>,
+        typist: rc::Weak<dyn KeyTypist>,
     ) {
         let Some(text) = text else {
             return;
@@ -757,7 +806,12 @@ impl LoopText for X11Ime {
                 .iter()
                 .position(|held| held.window.xid == window.xid);
             let replaced = index.map(|index| ime.windows.remove(index));
-            ime.windows.push(Attached { window, text, wire });
+            ime.windows.push(Attached {
+                window,
+                text,
+                wire,
+                typist,
+            });
             replaced
         });
         if let Some(replaced) = replaced {

@@ -699,10 +699,12 @@ impl<'v> Geometry<'v> {
             }
         }
         match layer {
-            Layer::ClipRect(clip) if clip.clips() => out.push(Link::Clip(clip.bounds())),
-            Layer::ClipRRect(clip) if clip.clips() => out.push(Link::Clip(clip.bounds())),
-            Layer::ClipPath(clip) if clip.clips() => out.push(Link::Clip(clip.bounds())),
-            Layer::ClipSuperellipse(clip) if clip.clips() => out.push(Link::Clip(clip.bounds())),
+            Layer::ClipRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+            Layer::ClipRRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+            Layer::ClipPath(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
+            Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
+                out.push(Link::Clip(clip.bounds()));
+            }
             Layer::ImageFilter(filter) => {
                 out.push(Link::Filter(filter.filter()));
                 if filter.filter().modifies_transparent_black() {

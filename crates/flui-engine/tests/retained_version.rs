@@ -19,7 +19,7 @@ const SIDE: u32 = 96;
 /// that sets `FLUI_REQUIRE_GPU` fails instead, as every readback suite of
 /// the crate does.
 fn renderer_or_skip() -> Option<HeadlessRenderer> {
-    match pollster::block_on(HeadlessRenderer::new()) {
+    match pollster::block_on(HeadlessRenderer::try_new()) {
         Ok(renderer) => Some(renderer),
         Err(error) => {
             assert!(
@@ -115,7 +115,7 @@ fn a_retained_version_renders_as_its_flattened_tree() {
     };
     let version = version();
     let walked = renderer
-        .render_scene(&Scene::of_version(version.clone()), (SIDE, SIDE))
+        .render_scene(&Scene::from_version(version.clone()), (SIDE, SIDE))
         .expect("the version renders");
     let flattened = renderer
         .render_layer_tree(&version.flatten(), (SIDE, SIDE))

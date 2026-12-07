@@ -278,7 +278,7 @@ impl DrawBatcher {
     /// After appending a non-`SrcOver` entry the segment is immediately sealed.
     /// This guarantees the blend-mode shape flushes **after** any instanced draws
     /// recorded into the same segment, which is required for destructive modes
-    /// (Clear, DstOut, Src, SrcIn, DstIn, SrcOut, SrcATop, DstATop, Xor).
+    /// (Clear, DstOut, Src, SrcIn, DstIn, SrcOut, SrcAtop, DstAtop, Xor).
     /// `SrcOver` shapes do not trigger a split; the common path has zero overhead.
     ///
     /// # Advanced (dst-read) blend diversion
@@ -408,7 +408,7 @@ impl DrawBatcher {
     /// instanced affine-SDF path and must **not** call this method.
     ///
     /// Coverage-destructive Porter-Duff modes (Clear, Src, SrcIn, DstIn, SrcOut,
-    /// DstATop, Modulate) must NOT call this method — they keep the tessellated
+    /// DstAtop, Modulate) must NOT call this method, they keep the tessellated
     /// path so transparent tile padding does not destructively write to the
     /// destination outside the geometry boundary.
     ///

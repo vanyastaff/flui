@@ -73,7 +73,7 @@ the budget boxes its payload. `Path` is `Arc<Vec<PathCommand>>` with
 ### Gradients are shader paints
 
 `DrawGradient`/`DrawGradientRRect`, `Canvas::draw_gradient*`,
-`CommandRenderer::render_gradient*`, `WgpuPainter::draw_gradient_rect` /
+`CommandRenderer::render_gradient*`, `FramePainter::draw_gradient_rect` /
 `draw_radial_gradient_rect` / `draw_sweep_gradient_rect` /
 `draw_shadow_rect` and the root re-exports of `GradientStop`/`ShadowParams`
 are deleted. A gradient is `Paint::fill(..).with_shader(shader)` on

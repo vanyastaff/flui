@@ -1,5 +1,5 @@
 //! Physical-layer widgets — a clipped, shadow-casting, filled surface around
-//! a single child, over `flui-objects`' `RenderPhysicalModelBase<C>` family.
+//! a single child, over `flui-objects`' `RenderPhysicalClip<C>` family.
 //! Layout is a pass-through; only painting is affected. [`PhysicalModel`]
 //! clips to a [`flui_painting::BoxShape`] (optionally rounded);
 //! [`PhysicalShape`] clips to an arbitrary user-supplied `Path`.

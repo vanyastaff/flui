@@ -258,7 +258,7 @@ impl SurfaceBlitter {
         not(feature = "testing"),
         expect(
             unreachable_pub,
-            reason = "the crate root re-exports it only under `testing`, for the benches"
+            reason = "`flui_engine::testing` re-exports it only under `testing`, for the benches"
         )
     )]
     /// # Errors

@@ -55,7 +55,7 @@ This decision does not relocate ownership of mutable shaping scratch.
 
 Preparation merges authored styles and discovers the complete paragraph frontier,
 including default and empty text, before shaping. Missing answers return owned
-`TextPreparationPending`, distinct from `TextLayoutError`. A failed committed
+`TextPreparationPendingError`, distinct from `TextLayoutError`. A failed committed
 layout withdraws its previous cache; a failed transient query returns an error
 while preserving previously committed geometry. Paint, caret, selection and
 hit-testing use committed shaped geometry rather than resolving size again.

@@ -31,7 +31,7 @@
 //!   and which the child-sized
 //!   [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader) keeps
 //!   too. This pair follows the `RenderClip<S: ClipGeometry>` pattern:
-//!   [`RenderSliverFloatingHeaderBase<M>`] is generic over the sealed
+//!   [`RenderSliverFloatingExtentHeader<M>`] is generic over the sealed
 //!   [`FloatingHeaderMode`] trait, which carries only the `update_geometry`
 //!   formula difference between the two. [`RenderSliverFloatingPersistentHeader`]
 //!   and [`RenderSliverFloatingPinnedPersistentHeader`] are type aliases
@@ -717,7 +717,7 @@ mod sealed {
 ///
 /// Sealed: [`FloatingMode`] (scrolls off) and [`FloatingPinnedMode`] (stays
 /// pinned) are the only implementors. The two variants share one
-/// [`RenderSliverFloatingHeaderBase`], its layout and its floating state, and
+/// [`RenderSliverFloatingExtentHeader`], its layout and its floating state, and
 /// differ in this formula alone.
 pub trait FloatingHeaderMode: sealed::Sealed + 'static {
     /// The inspect kind.
@@ -852,7 +852,7 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 }
 
 // =============================================================================
-// RenderSliverFloatingHeaderBase<M> — the animated pair
+// RenderSliverFloatingExtentHeader<M>, the animated pair
 // =============================================================================
 
 /// A header that shrinks like [`RenderSliverScrollingPersistentHeader`]
@@ -866,12 +866,12 @@ impl FloatingHeaderMode for FloatingPinnedMode {
 /// object never builds its own [`AnimationController`] — it receives one
 /// already-built (or `None`, meaning snapping is unavailable) at
 /// construction, and subscribes to it in [`attach`](RenderSliver::attach).
-pub type RenderSliverFloatingPersistentHeader = RenderSliverFloatingHeaderBase<FloatingMode>;
+pub type RenderSliverFloatingPersistentHeader = RenderSliverFloatingExtentHeader<FloatingMode>;
 
-/// See `RenderSliverFloatingHeaderBase`, the generic engine both of this
+/// See `RenderSliverFloatingExtentHeader`, the generic engine both of this
 /// family's aliases monomorphize.
 pub type RenderSliverFloatingPinnedPersistentHeader =
-    RenderSliverFloatingHeaderBase<FloatingPinnedMode>;
+    RenderSliverFloatingExtentHeader<FloatingPinnedMode>;
 
 /// Generic engine behind [`RenderSliverFloatingPersistentHeader`] and
 /// [`RenderSliverFloatingPinnedPersistentHeader`] — see the module docs for
@@ -879,7 +879,7 @@ pub type RenderSliverFloatingPinnedPersistentHeader =
 /// state, its snap animation included, is the one
 /// [`RenderSliverFloatingHeader`](super::RenderSliverFloatingHeader) keeps
 /// too (`floating_header_state.rs`), hiding at the maximum extent here.
-pub struct RenderSliverFloatingHeaderBase<M: FloatingHeaderMode> {
+pub struct RenderSliverFloatingExtentHeader<M: FloatingHeaderMode> {
     core: PersistentHeaderCore,
     floating: FloatingHeaderState,
     /// Cached return value of `update_geometry`.
@@ -887,9 +887,9 @@ pub struct RenderSliverFloatingHeaderBase<M: FloatingHeaderMode> {
     _mode: PhantomData<M>,
 }
 
-header_core_accessors!(impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M>);
+header_core_accessors!(impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M>);
 
-impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> RenderSliverFloatingExtentHeader<M> {
     /// Creates a floating persistent header. `controller` is optional: pass
     /// `None` when this header will never snap or programmatically expand.
     #[must_use]
@@ -989,9 +989,9 @@ impl<M: FloatingHeaderMode> RenderSliverFloatingHeaderBase<M> {
     }
 }
 
-impl<M: FloatingHeaderMode> fmt::Debug for RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> fmt::Debug for RenderSliverFloatingExtentHeader<M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderSliverFloatingHeaderBase")
+        f.debug_struct("RenderSliverFloatingExtentHeader")
             .field("min_extent", &self.core.min_extent)
             .field("max_extent", &self.core.max_extent)
             .field(
@@ -1002,7 +1002,7 @@ impl<M: FloatingHeaderMode> fmt::Debug for RenderSliverFloatingHeaderBase<M> {
     }
 }
 
-impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingExtentHeader<M> {
     fn kind(&self) -> &'static str {
         M::DIAGNOSTIC_NAME
     }
@@ -1012,7 +1012,7 @@ impl<M: FloatingHeaderMode> Inspect for RenderSliverFloatingHeaderBase<M> {
     }
 }
 
-impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingHeaderBase<M> {
+impl<M: FloatingHeaderMode> RenderSliver for RenderSliverFloatingExtentHeader<M> {
     type Arity = Single;
     type ParentData = SliverPhysicalParentData;
 

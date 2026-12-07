@@ -1,6 +1,6 @@
 // Shared analytic 2D signed-distance fields, outward normals, and L2 screen-space AA.
 //
-// Prepended to both `common/clip.wgsl` and `common/clip_unclipped.wgsl` in `shaders.rs`
+// Prepended to both `include/clip.wgsl` and `include/clip_unclipped.wgsl` in `shaders.rs`
 // so every shape, clip, and shadow pipeline evaluates one canonical definition.
 
 const CLIP_KIND_MASK: u32 = 3u;

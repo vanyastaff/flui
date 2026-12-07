@@ -69,7 +69,7 @@
 //! | You are | Use |
 //! |---|---|
 //! | presenting every window of an application | [`RasterExecutor`] over one [`GpuContext`] ([`GpuContext::bootstrap`]) — each window a slot of one device, its surface made by the [`SurfaceFactory`] (ADR-0305) |
-//! | rendering without a window (tests, screenshots, thumbnails, CI) | [`HeadlessRenderer::new`] — rasterizes a layer tree to RGBA8 bytes |
+//! | rendering without a window (tests, screenshots, thumbnails, CI) | [`HeadlessRenderer::try_new`], rasterizes a layer tree to RGBA8 bytes |
 //!
 //! What either draws is a [`Scene`](flui_layer::Scene): record draw calls on a
 //! `flui_painting::Canvas`, put the display list it finishes into a picture
@@ -201,8 +201,8 @@ pub use surface::{FrameLatency, PendingSurface, SurfaceColor, SurfaceFactory};
 /// use flui_engine::prelude::*;
 ///
 /// let config = SlotConfig::new()
-///     .with_visibility(SlotVisibility::Shown)
-///     .with_frame_latency(FrameLatency::Balanced);
+///     .visibility(SlotVisibility::Shown)
+///     .frame_latency(FrameLatency::Balanced);
 /// assert!(config.visibility.is_shown());
 /// ```
 pub mod prelude {

@@ -397,6 +397,11 @@ pub struct PipelineOwner {
     /// [`Self::counters`]. `layout_roots` is not stored here: the scheduler
     /// already counts it and the accessor fills it in.
     counters: PipelineCounters,
+
+    /// The totals only a test reads ([`crate::testing::PipelineProbes`]), absent without
+    /// `testing`.
+    #[cfg(any(test, feature = "testing"))]
+    pub(crate) probes: crate::testing::ProbeTotals,
 }
 
 impl std::fmt::Debug for PipelineOwner {
@@ -406,11 +411,11 @@ impl std::fmt::Debug for PipelineOwner {
             .field("render_tree_len", &self.render_tree.len())
             .field("nodes_needing_layout", &self.scheduler.layout_queue_len())
             .field("nodes_needing_paint", &self.scheduler.paint_queue_len())
-            .field("debug_doing_layout", &self.scheduler.debug_doing_layout())
-            .field("debug_doing_paint", &self.scheduler.debug_doing_paint())
+            .field("is_laying_out", &self.scheduler.is_laying_out())
+            .field("is_painting", &self.scheduler.is_painting())
             .field(
-                "debug_doing_semantics",
-                &self.scheduler.debug_doing_semantics(),
+                "is_assembling_semantics",
+                &self.scheduler.is_assembling_semantics(),
             )
             .field("boundary_records", &self.boundary_records.len())
             .field("scene_staged", &self.staged_scene.is_some())

@@ -57,15 +57,15 @@ fn vertexStage(input: VertexInput) -> VertexOutput {
 
 // Fragment shading
 //
-// `common/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
-// `common/fragment_folded.wgsl` / `common/fragment_second_source.wgsl` own the
+// `include/coverage.wgsl` owns `ShadedFragment` and `premultipliedSource`, and
+// `include/fragment_folded.wgsl` / `include/fragment_second_source.wgsl` own the
 // two entry points. All this module owes them is `shadeFragment`.
 
 fn shadeFragment(input: VertexOutput) -> ShadedFragment {
     var shaded: ShadedFragment;
     shaded.color = input.color;
     // Tessellated geometry has no SDF of its own, so the clip is the only
-    // source of partial coverage — see `clipAlpha` in `common/clip.wgsl`.
+    // source of partial coverage — see `clipAlpha` in `include/clip.wgsl`.
     shaded.coverage = clipAlpha(
         input.clip_position.xy,
         input.world_pos,

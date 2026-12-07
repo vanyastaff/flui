@@ -408,7 +408,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC42. The offset index's edit in the middle — a defect fix in a frozen crate
 
 - **What:** [design.md](design.md), "The offset index". `Virtualizer::splice(at, removed,
-  inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRange>` in O(log n) plus the runs
+  inserted, anchor) -> Result<SplicedAnchor, SpliceOutOfRangeError>` in O(log n) plus the runs
   removed, with the caller's anchor moved with its item and returned with the change of that
   item's offset; `Virtualizer::extent_of(index) -> Option<ItemExtent>`; the module
   documentation of `virtualization/mod.rs` corrected where it says a mid-list insert or delete
@@ -531,7 +531,7 @@ The cheapest tasks are RC2, RC6, RC7 and RC33, then RC4 and RC34; RC5 and RC37 a
 ### RC11. Floating child-sized header
 
 - **What:** W10, `RenderSliverFloatingHeader` and `SliverFloatingHeader`. The floating state
-  machine moves out of `RenderSliverFloatingHeaderBase` into a private type in a file of its
+  machine moves out of `RenderSliverFloatingExtentHeader` into a private type in a file of its
   own, owned by both header families; public names do not change.
 - **Owns:** `crates/flui-objects/src/sliver/sliver_persistent_header.rs`, a new
   `floating_header_state.rs` beside it, `child_sized_header.rs` (after RC10),
@@ -1440,12 +1440,12 @@ flui-objects -p flui-widgets --all-targets -- -D warnings` (one crate at a time)
 ran.
 
 **The shape.** `splice(at, removed, inserted, anchor) -> Result<SplicedAnchor,
-SpliceOutOfRange>`, not the `-> Option<AnchorCorrection>` this task first named: the correction
+SpliceOutOfRangeError>`, not the `-> Option<AnchorCorrection>` this task first named: the correction
 is measured against an anchor, and a caller that could neither pass the anchor it saw nor read
 back where the splice moved it could not chain two splices or correct against the row on
 screen. The caller passes its anchor as it does to `set_measured` (one past the end leaves the
 stored anchor and returns no correction), and `SplicedAnchor` carries the anchor where it landed
-and the correction. An `at` past the end is `SpliceOutOfRange` in every build and changes
+and the correction. An `at` past the end is `SpliceOutOfRangeError` in every build and changes
 nothing; `set_measured` past the end, which a debug build asserted on, likewise returns `None`
 in every build. design.md ("The offset index") and design-parity.md (W9) state the shape. The
 owner has not yet accepted the signature change.
@@ -1555,7 +1555,7 @@ also corrected them: `crates/flui-rendering/benches/virtualizer.rs` (the growth 
 tree's module header and its repair helpers, which named an item-wise insert and remove the tree
 does not have, every production `unreachable!` and `expect` of the tree (each now names its
 invariant with `BUG:`), `crates/flui-rendering/ARCHITECTURE.md`, ADR-0003 (§1's list of the
-module's surface, which now names `SplicedAnchor` and `SpliceOutOfRange`, as the module
+module's surface, which now names `SplicedAnchor` and `SpliceOutOfRangeError`, as the module
 documentation's list does), ADR-0051 (its summary and decision 1), the ADR-0051 bullet of
 `docs/gaps.md`, this spec's design.md, design-parity.md and requirements.md, and RC9's entry
 (the bullet it removes). The public-API tests moved to `tests/virtualizer.rs`, a new module of
@@ -1655,7 +1655,7 @@ child out as a sliver. `RenderSliverFractionalPadding` resolves a `RenderSliverP
 `fraction` times the viewport's main-axis extent on each layout, and keeps the trait's
 child-position hooks, which nothing calls; it pads nothing when the two insets together are not
 finite, and
-`try_new` refuses a negative or non-finite fraction with `InvalidSliverPaddingFraction`.
+`try_new` refuses a negative or non-finite fraction with `SliverPaddingFractionError`.
 `SliverFractionalPadding` is its widget. `PageView::pad_ends` (default on) wraps the pages in a
 padding of half what a page leaves of the viewport, and adds nothing at a fraction of 1 or more.
 The page count is the pager's own cell, written by `build` and read by its listener and its
@@ -2419,7 +2419,7 @@ Built: the floating state left `sliver_persistent_header.rs` for
 holds the effective scroll offset, the real offset of the last layout, the direction of the last
 settle, the snap animation and the controller's layout subscription, and `SnapCommand`,
 `SnapAction` and `FloatingHeaderSnapConfiguration` moved with it, at the same `flui_objects`
-paths. `RenderSliverFloatingHeaderBase` keeps its public names and holds the state; its snap
+paths. `RenderSliverFloatingExtentHeader` keeps its public names and holds the state; its snap
 start reads the state's offset and calls `snap_to`. `RenderSliverFloatingHeader` joins
 `child_sized_header.rs` beside the pinned and resizing headers: it lays its child out under an
 unbounded main axis, takes the child's extent as its scroll extent and maximum paint extent and

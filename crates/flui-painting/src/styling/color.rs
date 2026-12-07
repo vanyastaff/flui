@@ -961,8 +961,8 @@ impl Color {
             BlendMode::DstIn => coverage(0.0, src_a),
             BlendMode::SrcOut => coverage(1.0 - dst_a, 0.0),
             BlendMode::DstOut => coverage(0.0, 1.0 - src_a),
-            BlendMode::SrcATop => coverage(dst_a, 1.0 - src_a),
-            BlendMode::DstATop => coverage(1.0 - dst_a, src_a),
+            BlendMode::SrcAtop => coverage(dst_a, 1.0 - src_a),
+            BlendMode::DstAtop => coverage(1.0 - dst_a, src_a),
             BlendMode::Xor => coverage(1.0 - dst_a, 1.0 - src_a),
             BlendMode::Plus => coverage(1.0, 1.0),
             // Modulate is the component-wise product of the premultiplied

@@ -140,7 +140,8 @@ fn near(actual: [u8; 4], expected: [u8; 4]) -> bool {
 /// Every row of every case at `edge` that is not red, as a line of a failure message.
 fn seams(edge: Edge) -> Vec<String> {
     // No skip without an adapter: a readback that passes without one proves nothing.
-    let renderer = pollster::block_on(HeadlessRenderer::new()).expect("a GPU adapter for readback");
+    let renderer =
+        pollster::block_on(HeadlessRenderer::try_new()).expect("a GPU adapter for readback");
     assert_eq!(
         RenderSliverClipRect::new().clip_behavior(),
         Clip::HardEdge,

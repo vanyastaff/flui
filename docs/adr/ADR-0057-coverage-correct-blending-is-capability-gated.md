@@ -26,7 +26,7 @@ clip coverage into the source alpha, so the blender computes
 Those agree **iff the mode's destination factor `D` absorbs the `(1−cov)`
 term** — `D` of the form `1 − k·srcAlpha`, or `D = 1`. That is a property of the
 factor pair, not of any one mode. Seven modes fail it: `Clear`, `Src`, `SrcIn`,
-`DstIn`, `SrcOut`, `DstATop`, `Modulate`. All seven were confirmed wrong on
+`DstIn`, `SrcOut`, `DstAtop`, `Modulate`. All seven were confirmed wrong on
 hardware.
 
 The same partition already existed in the tree. `is_tile_safe_for_ssaa`'s

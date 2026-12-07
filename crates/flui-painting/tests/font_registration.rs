@@ -50,7 +50,7 @@ fn painted_paragraph(painter: &TextPainter) -> Arc<ShapedParagraph> {
 /// The width of the first line the caret queries read.
 fn caret_line_width(painter: &TextPainter) -> f64 {
     painter
-        .get_line_metrics()
+        .line_metrics()
         .first()
         .expect("a laid-out painter has a line")
         .width

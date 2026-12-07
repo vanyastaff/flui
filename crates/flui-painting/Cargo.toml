@@ -44,7 +44,7 @@ sys-locale = { workspace = true }
 # A character's script, for the `testing` harness's fallback-coverage query.
 icu_properties = { workspace = true, optional = true }
 # Grapheme snapping for hit-testing and word segmentation for
-# `TextPainter::get_word_boundary` (double-tap word selection), over ICU4X:
+# `TextPainter::word_boundary` (double-tap word selection), over ICU4X:
 # the segmenters Parley marks its clusters with.
 icu_segmenter = { workspace = true }
 # The Parley path (`parley_text`, `TextContext`): Parley shapes and measures

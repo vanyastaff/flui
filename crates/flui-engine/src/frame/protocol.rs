@@ -649,7 +649,7 @@ impl FrameProtocol {
     }
 
     /// Opens a frame that no damage producer accounted for (a scene
-    /// lent to a window slot outside its frames, `WindowSlot::render_lent`):
+    /// lent to a window slot outside its frames, `RasterExecutor::render_immediate`):
     /// it renders in full.
     pub(crate) fn begin_unmanaged(&mut self) {
         self.damage.mark_full_repaint();

@@ -316,6 +316,7 @@ impl ElementTree {
         });
 
         let node = self.nodes.remove(index);
+        owner.element_counts.unmounted_one();
         // The nonfallible commit follows the preflight above.
         self.generations.commit(next_generation);
 
@@ -603,6 +604,7 @@ impl ElementTree {
         }
 
         let node = self.nodes.remove(index);
+        owner.element_counts.unmounted_one();
         // The nonfallible commit follows the preflight above.
         self.generations.commit(next_generation);
 

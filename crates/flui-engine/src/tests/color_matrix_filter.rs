@@ -12,8 +12,8 @@
 //! | 6 | GPU | Filter layer nested in opacity-0.5 layer: output alpha ≈ 128 (inherits parent opacity) |
 //!
 //! All tests use `testing` feature-gate and follow the same harness
-//! pattern as `layer_blend_tests`.  The 64×64 surface avoids DX12 small-texture
-//! copy artefacts (see `layer_blend_tests.rs` for the rationale).
+//! pattern as `tests::layer_blend`.  The 64×64 surface avoids DX12 small-texture
+//! copy artefacts (see `src/tests/layer_blend.rs` for the rationale).
 
 // ─── GPU readback tests ───────────────────────────────────────────────────────
 

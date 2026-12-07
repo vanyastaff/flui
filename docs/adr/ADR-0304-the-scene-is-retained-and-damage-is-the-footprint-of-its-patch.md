@@ -354,7 +354,7 @@ disjoint rects inside a surface cover at most its area;
 above `full_above` of the surface (`DamageMode`, one half by default) the region becomes
 `Full(AboveThreshold)`. `union` keeps the first `Full` reason. `try_covering` refuses a
 non-finite rect with `NonFinite`, which becomes `Full(NonFinite)`; `Ok(None)` means empty or off
-the surface, nothing else. `DamageRegion` is exhaustive, as `PresentDisposition` is (ADR-0068 §2):
+the surface, nothing else. `DamageRegion` is exhaustive, as `PresentOutcome` is (ADR-0068 §2):
 the wildcard arm of the former raster owner that turned an unknown variant into a full repaint is
 deleted, and a new variant is a compile error in every consumer. `Region::MAX` and `full_above`
 are hypotheses the perf scenario under Confirmation measures.
@@ -423,7 +423,7 @@ impl ReleasedContents {
 // flui-runtime; `surface_size` is unchanged, and `epoch` is the frame's stamp (ADR-0305 §4)
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
 // flui-engine
-pub struct SlotSettlement { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: RasterVerdict,
+pub struct FrameOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub status: FrameStatus,
                             pub rastered: Option<SceneVersionId> }   // `rastered` is the addition
 ```
 
@@ -446,7 +446,7 @@ carries the lineage, so no separate lineage pair is kept.
 moves by value; what it shares with the owner is immutable, and its doc's "ownership transfer, not
 reference counting" (`scene_snapshot.rs:155-159`) now means that the snapshot is moved and its
 nodes are shared. A slot's inbox stays latest-wins; a superseded frame's damage folds into the
-survivor (`raster_executor/sender.rs`). The executor reads no `base`: the owner planned the damage against `RasterBase` before the send, so the fold unions the damage and the texture updates and keeps the survivor's other fields.
+survivor (`executor/sender.rs`). The executor reads no `base`: the owner planned the damage against `RasterBase` before the send, so the fold unions the damage and the texture updates and keeps the survivor's other fields.
 
 The raster side holds, per presentation, the version whose image it last committed and the
 `SurfaceKey` that image is on (`RasterBase`). A publication for another key, a surface recreated at
@@ -457,7 +457,7 @@ because damage from an older base covers every change since a newer one; otherwi
 `Full(Resync(BaseMismatch))`, or `Full(Resync(RasterReset))` when it holds nothing. After a
 successful submission (ADR-0100) it holds the new version; a failed or unshown frame leaves the held
 version as it was, so its damage stays owed through the base, not through an accumulator a reset can
-clear. The slot's settlement is where the held version is reported: `SlotSettlement` gains
+clear. The slot's settlement is where the held version is reported: `FrameOutcome` gains
 `rastered` when the owner acknowledges versions, and no settlement names one today.
 
 `completed` moves `acked` forward only, ignores an id of another lineage, drops the log entries at
@@ -484,7 +484,7 @@ holds is dropped, never emptied.
 Buffers come back with the completion while only the `Copy` id crosses up (ADR-0045 §1). A refused
 submit changes nothing: the next publication's damage still starts at `acked`.
 
-A frame that was not shown (`PresentDisposition::NotShown`, ADR-0068) is retried by publishing the
+A frame that was not shown (`PresentOutcome::NotShown`, ADR-0068) is retried by publishing the
 version the owner already holds: `acked` did not move, so the publication's damage is still every
 change since the last shown frame. The engine draws every retry after `NotShown` in full: the
 executor owes its slot a full redraw (`RasterReset`) on that verdict, and the full frame replays
@@ -503,7 +503,7 @@ lineage is never replaced by an older one. The retry repaints the tree in full i
 target changed since the version was applied or a newer version was applied since the withheld
 one: the newest tree is drawn. A repaint the host asks for in between (a device rebuilt, a surface
 restored, a display changed, or a painter the executor let go, which the executor counts in
-`RasterSender::painter_resets` and the host reads before each frame, ADR-0305 §7, §8) dirties the
+`RasterSender::painter_epoch` and the host reads before each frame, ADR-0305 §7, §8) dirties the
 tree, and that frame applies a new version as any frame that paints does; a retry that reaches a
 raster side whose recordings went (a resource epoch advanced) records again what it draws, since a
 recording is keyed by the resources it names. A surface reconfigured in between makes that
@@ -672,7 +672,7 @@ footprints of that texture's users in the version it draws, closed under §6
 Damage already `Full` takes no union, and the union is held to the threshold the publication's
 damage was (`RasterBase::thresholded`, which `damage_for` answers through). A frame that carries a
 texture frame and is not shown loses neither: a frame superseded in the slot's inbox folds its
-damage and its texture updates into the survivor (`raster_executor/sender.rs`), and one the
+damage and its texture updates into the survivor (`executor/sender.rs`), and one the
 executor does not show (`NotShown`, a render error or panic) leaves the slot owing a full redraw
 (`owe_full(RESET)`), which its next frame draws with the updates it applied. A platform view is damaged on every frame it is drawn, because the platform gives
 no signal when its content changes; a per-view frame signal that damages it the way a texture
@@ -802,9 +802,9 @@ consecutive versions. The patch damage must cover the diff damage.
   plan fixed to either shape, and `a_heavy_chunk_redraws_a_region_under_its_bounding_box`. The
   existing
   `latest_frame_wins_and_superseded_damage_folds_into_the_survivor`
-  (`crates/flui-engine/tests/raster_executor.rs`) and
+  (`crates/flui-engine/tests/executor.rs`) and
   `a_moved_box_repaints_its_old_and_new_positions_only`
-  (`crates/flui-engine/src/damage_readback_tests.rs:209`) stay.
+  (`crates/flui-engine/src/tests/damage_readback.rs`) stay.
 - `flui-runtime` (to be added): `a_refused_submit_keeps_its_damage_owed`,
   `a_refused_patch_rebuilds_under_a_new_lineage` and `a_hot_reload_renews_every_scene_lineage`.
 - The retry of a withheld frame (§7): `flui-runtime`'s
@@ -818,7 +818,7 @@ consecutive versions. The patch damage must cover the diff damage.
   rebuilt within one turn, or a sibling window's render that panicked, repaints the window and
   publishes a new version, drawn in full); `flui-engine`'s
   `a_withheld_slot_is_retried_in_full_after_its_siblings_panic` (lavapipe: the sibling's panic is
-  counted in `painter_resets`, and the full retry draws what a fresh renderer draws) and
+  counted in `painter_epoch`, and the full retry draws what a fresh renderer draws) and
   `a_frame_not_shown_is_retried_without_recording` (lavapipe; the engine has no path that redraws
   a held version of its own, so it drives the forced full frame of the same version a retry is:
   after a frame that failed once begun, that frame records no chunk and replays every one from

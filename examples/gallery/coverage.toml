@@ -402,7 +402,7 @@ interaction = [
     "GestureDetector",
     "HitSlop",
     "Listener",
-    "MetaData",
+    "Metadata",
     "MouseRegion",
     "Offstage",
     "PanClaimRegion",

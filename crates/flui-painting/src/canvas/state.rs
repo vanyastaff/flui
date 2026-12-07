@@ -108,7 +108,7 @@ impl Canvas {
     /// the paint's blend mode, the pixels its content left transparent
     /// included: under a mode that replaces the destination where the source
     /// is transparent (`Src`, `Clear`, `SrcIn`, `DstIn`, `SrcOut`,
-    /// `DstATop`, `Modulate`) every pixel of the region changes, even when
+    /// `DstAtop`, `Modulate`) every pixel of the region changes, even when
     /// nothing was drawn into the layer. A layer never changes a pixel its
     /// clip excludes, and whatever its mode, nothing it holds shows outside
     /// its region. ADR-0102 §6 records the implemented region contract.

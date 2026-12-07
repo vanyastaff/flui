@@ -511,16 +511,17 @@ pub(crate) mod seq {
     /// Wheel notches with the pointer at `at`: each of `lines` lines (positive scrolls down),
     /// followed by a pause of the given length.
     pub(crate) fn notches(at: Offset<f64>, notches: &[(f64, Duration)]) -> ActionSequence {
-        let wheel = notches
-            .iter()
-            .fold(Wheel::at(point(at)), |wheel, &(lines, pause)| {
-                let wheel = wheel.lines(0.0, lines);
-                if pause.is_zero() {
-                    wheel
-                } else {
-                    wheel.hold(pause)
-                }
-            });
+        let wheel =
+            notches
+                .iter()
+                .fold(Wheel::at(point(at)).notched(), |wheel, &(lines, pause)| {
+                    let wheel = wheel.lines(0.0, lines);
+                    if pause.is_zero() {
+                        wheel
+                    } else {
+                        wheel.hold(pause)
+                    }
+                });
         Gesture::new().wheel(wheel).build()
     }
 

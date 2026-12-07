@@ -18,11 +18,11 @@
 //! | color_matrix.wgsl   | color_matrix_generated.rs     | 80 bytes     | color_filter   |
 //! | effects/mode.wgsl   | mode_generated.rs             | 32 bytes     | color_filter   |
 //! | image_source_filter_layout.wgsl | image_source_filter_generated.rs | 112 bytes | color_filter |
-//! | advanced_blend.wgsl | advanced_blend_generated.rs   | 128 bytes    | blend_helpers  |
+//! | advanced_blend.wgsl | advanced_blend_generated.rs   | 128 bytes    | blend_math     |
 //!
 //! ## Import resolution for the composed shaders
 //!
-//! Composed shaders import `color_filter` or `blend_helpers` with WESL
+//! Composed shaders import `color_filter` or `blend_math` with WESL
 //! (`import package::color_filter::filter_mode;`, a module per file under
 //! `src/shaders/`). `compose_wesl_shaders` resolves them with the `wesl`
 //! compiler into plain WGSL at `OUT_DIR/shaders/<same path>.wgsl`, before any

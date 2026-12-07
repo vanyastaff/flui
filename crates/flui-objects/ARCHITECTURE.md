@@ -143,7 +143,7 @@ unchanged text geometry.
 A span's link and cursor cover its children unless a child sets its own.
 `RenderParagraph` cuts its text into runs where either changes and answers a
 pointer from the layout it committed, so it follows the text scale (ADR-0183):
-`TextPainter::get_position_for_offset` names the run, and the run answers only
+`TextPainter::position_for_offset` names the run, and the run answers only
 when one of its glyph boxes holds the position. Over a link with a
 `TextLinkRoute` the hit routes to the link's pointer target and asks for the
 span's cursor or a pointing hand; over a span with a cursor it asks for that
@@ -685,7 +685,7 @@ cut windows out of one band without an offscreen group around them. The band
 starts one band-width before the anchor's leading edge and ends past its
 trailing edge, so a repeating phase has no seam. Without a band or without an
 anchor the skeleton paints its flat base colour. `RenderShimmerMask` uses the
-same band across a single child, through a `SrcATop` shader mask that tints
+same band across a single child, through a `SrcAtop` shader mask that tints
 only what the child painted; it pushes the mask only mid-sweep.
 
 **Tests:** `harness_skeleton_band_spans_its_paint_anchor`,

@@ -14,7 +14,7 @@
 - `flui_rendering::protocol::prelude`: import from `flui_rendering::protocol` by name.
 - The public modules `flui_rendering::protocol::box_protocol` and
   `flui_rendering::protocol::sliver_protocol`: every public item they held is at
-  `flui_rendering::protocol::…` (for example `protocol::LayoutChildCallback`,
+  `flui_rendering::protocol::…` (for example `protocol::BoxChildLayoutCallback`,
   `protocol::ErasedBoxLayoutContext`). The two `BoxChildIntrinsicCallback` aliases are one,
   `protocol::BoxChildIntrinsicCallback`.
 

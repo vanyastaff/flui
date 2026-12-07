@@ -14,7 +14,7 @@
 //! Nothing in this module's public surface names a render, sliver, or protocol
 //! type. The only types crossing the boundary are [`ScrollWindow`],
 //! [`VisibleRange`], [`AnchorCorrection`], [`SplicedAnchor`],
-//! [`SpliceOutOfRange`], [`Extent`], [`ItemExtent`], the [`Virtualizer`]
+//! [`SpliceOutOfRangeError`], [`Extent`], [`ItemExtent`], the [`Virtualizer`]
 //! itself, and primitives (`usize`, `f64`). This is deliberate:
 //! it keeps the core a general-purpose abstraction (equally the math behind a
 //! virtualized list, grid, data table, timeline, or text view) and keeps it
@@ -209,7 +209,7 @@ pub struct SplicedAnchor {
 /// changed: not the items, not the tally, not the anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("splice at {at} is past the end of a list of {len} items")]
-pub struct SpliceOutOfRange {
+pub struct SpliceOutOfRangeError {
     /// The position the splice named.
     pub at: usize,
     /// The list's length, which `at` passed.
@@ -436,7 +436,7 @@ impl Virtualizer {
     /// correction.
     ///
     /// # Errors
-    /// [`SpliceOutOfRange`] when `at` is past [`len`](Self::len); nothing
+    /// [`SpliceOutOfRangeError`] when `at` is past [`len`](Self::len); nothing
     /// changes, in every build.
     ///
     /// Complexity: `O(log n)` plus the runs removed: the tree is cut at `at`
@@ -449,10 +449,10 @@ impl Virtualizer {
         removed: usize,
         inserted: usize,
         anchor: (usize, f64),
-    ) -> Result<SplicedAnchor, SpliceOutOfRange> {
+    ) -> Result<SplicedAnchor, SpliceOutOfRangeError> {
         let len = self.tree.len();
         if at > len {
-            return Err(SpliceOutOfRange { at, len });
+            return Err(SpliceOutOfRangeError { at, len });
         }
         let removed = removed.min(len - at);
         let anchor_in_range = anchor.0 < len;

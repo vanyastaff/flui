@@ -89,7 +89,7 @@ pub use proxy::{
     SemanticsActionRoute,
 };
 pub use proxy::{
-    PathClip, PhysicalClipShape, PhysicalClipSource, RectangleClip, RenderPhysicalModelBase,
+    PathClip, PhysicalClipShape, PhysicalClipSource, RectangleClip, RenderPhysicalClip,
 };
 pub use shimmer::{ShimmerBand, ShimmerSweep};
 
@@ -97,7 +97,7 @@ pub use shimmer::{ShimmerBand, ShimmerSweep};
 pub use interaction::{
     FocusRingStyle, HitShape, MinTarget, MouseRegionCallback, RenderAbsorbPointer,
     RenderContentShape, RenderHitSlop, RenderIgnorePointer, RenderInputRegion, RenderInteractive,
-    RenderListener, RenderMetaData, RenderMouseRegion, RenderOffstage, RenderPressPassThrough,
+    RenderListener, RenderMetadata, RenderMouseRegion, RenderOffstage, RenderPressPassThrough,
 };
 
 // --- flat re-exports (text) ---
@@ -122,20 +122,20 @@ pub use sliver::{
     EAGER_EXTENT_LIMIT, ItemExtentDelegate, ItemExtentDimensions, RenderSliverVariedExtentList,
 };
 pub use sliver::{
-    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingHeaderBase,
+    FloatingHeaderMode, FloatingMode, FloatingPinnedMode, RenderSliverFloatingExtentHeader,
 };
 pub use sliver::{
-    FloatingHeaderSnapConfiguration, InvalidSliverCrossAxisExtent, InvalidSliverPaddingFraction,
-    OverScrollHeaderStretchConfiguration, RenderShrinkWrappingViewport,
-    RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis, RenderSliverCrossAxisGroup,
-    RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
+    FloatingHeaderSnapConfiguration, OverScrollHeaderStretchConfiguration,
+    RenderShrinkWrappingViewport, RenderSliverAnimatedOpacity, RenderSliverConstrainedCrossAxis,
+    RenderSliverCrossAxisGroup, RenderSliverFillRemaining, RenderSliverFillRemainingAndOverscroll,
     RenderSliverFillRemainingWithScrollable, RenderSliverFillViewport, RenderSliverFixedExtentList,
     RenderSliverFloatingPersistentHeader, RenderSliverFloatingPinnedPersistentHeader,
     RenderSliverFractionalPadding, RenderSliverGrid, RenderSliverIgnorePointer,
     RenderSliverLayoutBuilder, RenderSliverList, RenderSliverMainAxisGroup, RenderSliverOffstage,
     RenderSliverOpacity, RenderSliverPadding, RenderSliverPinnedPersistentHeader,
     RenderSliverScrollingPersistentHeader, RenderSliverSemanticsAnnotations,
-    RenderSliverToBoxAdapter, RenderViewport, SnapAction, SnapCommand, StretchTrigger,
+    RenderSliverToBoxAdapter, RenderViewport, SliverCrossAxisExtentError,
+    SliverPaddingFractionError, SnapAction, SnapCommand, StretchTrigger,
 };
 pub use sliver::{
     FloatingHeaderSnapMode, HeaderFrameRecord, HeaderLayout, HeaderPrototypes,
