@@ -1,9 +1,10 @@
 use flui::geometry::Offset;
-use flui::painting::BoxShape;
+use flui::painting::paint::ImageRepeat;
 use flui::painting::styling::{
     Border, BorderRadius, BorderRadiusExt, BorderSide, BorderStyle, BoxDecoration, BoxShadow,
-    Gradient, LinearGradient, RadialGradient, SweepGradient,
+    DecorationImage, Gradient, LinearGradient, RadialGradient, SweepGradient,
 };
+use flui::painting::{BoxFit, BoxShape};
 use flui::prelude::*;
 
 use crate::page::{Page, Story};
@@ -29,8 +30,8 @@ fn decorated(decoration: BoxDecoration) -> BoxedView {
     stage::window(DecoratedBox::new(decoration))
 }
 
-/// Each part of a decoration by itself, but its gradient, which has a story of its own, and its
-/// image, whose story this page gains with the image pages.
+/// Each part of a decoration by itself, but its gradient and its image, which have stories of
+/// their own.
 const PARTS: [(&str, Decoration); 6] = [
     ("with_color(..)", || {
         BoxDecoration::with_color(swatch::SUBJECT)
@@ -79,10 +80,38 @@ const GRADIENTS: [(&str, Decoration); 3] = [
     }),
 ];
 
+/// The checkerboard as a decoration image.
+fn checker() -> DecorationImage {
+    DecorationImage::new(stage::checker())
+}
+
+/// A decoration's image at its default placement, and moved by each of its settings.
+const IMAGES: [(&str, Decoration); 7] = [
+    ("with_image(..)", || BoxDecoration::with_image(checker())),
+    (".with_fit(BoxFit::Fill)", || {
+        BoxDecoration::with_image(checker().with_fit(BoxFit::Fill))
+    }),
+    (".with_alignment(Alignment::BOTTOM_RIGHT)", || {
+        BoxDecoration::with_image(checker().with_alignment(Alignment::BOTTOM_RIGHT))
+    }),
+    (".with_repeat(ImageRepeat::RepeatX)", || {
+        BoxDecoration::with_image(checker().with_repeat(ImageRepeat::RepeatX))
+    }),
+    (".with_repeat(ImageRepeat::RepeatY)", || {
+        BoxDecoration::with_image(checker().with_repeat(ImageRepeat::RepeatY))
+    }),
+    (".with_repeat(ImageRepeat::Repeat)", || {
+        BoxDecoration::with_image(checker().with_repeat(ImageRepeat::Repeat))
+    }),
+    (".with_opacity(0.5)", || {
+        BoxDecoration::with_image(checker().with_fit(BoxFit::Fill).with_opacity(0.5))
+    }),
+];
+
 pub(super) const PAGE: Page = Page {
     slug: "decorated-box",
     title: "DecoratedBox",
-    summary: "Paints a decoration, a fill, a border, corners, a shadow or a gradient, on its box.",
+    summary: "Paints a decoration, a fill, a border, corners, a shadow, a gradient or an image, on its box.",
     shows: SHOWS,
     stories: &[
         Story {
@@ -92,6 +121,10 @@ pub(super) const PAGE: Page = Page {
         Story {
             name: "Each kind of gradient between the two swatch colors",
             build: || stage::cases(200.0, &GRADIENTS, |decoration| decorated(decoration())),
+        },
+        Story {
+            name: "A 4 by 4 checkerboard image, placed by each setting, on a box 96 by 64",
+            build: || stage::cases(200.0, &IMAGES, |decoration| decorated(decoration())),
         },
         Story {
             name: "A half clear fill behind a child 48 by 48 and in front of it",

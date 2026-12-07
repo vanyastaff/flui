@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use flui::cupertino::CupertinoActivityIndicator;
 use flui::prelude::*;
-use flui::rendering::objects::RenderErrorBox;
+use flui::rendering::objects::{RenderErrorBox, RenderTexture};
 use flui::testing::scenario::find::{Find, One};
 use flui::testing::scenario::matcher::{exists, gone};
 use flui::testing::scenario::{TestError, TestWindow, Tester, WindowSpec, find};
-use flui_gallery::motion::{self, RUN, STOP};
+use flui::widgets::AnimatedOpacity;
+use flui_gallery::motion::{self, PLAY, RUN, STOP};
 use flui_gallery::{Gallery, GalleryRoute, Page};
 
 /// A verb's failure as the line of a page's failure.
@@ -37,9 +38,26 @@ fn nothing_animates(t: &mut Tester, when: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a press that changed how many `label` buttons the page has: the loops address each
+/// story's button by its index among them, so one more or one fewer would press a story twice
+/// and skip another.
+fn same_buttons(t: &mut Tester, label: &str, before: u32, index: u32) -> Result<(), String> {
+    let now = t
+        .try_find_all(&find::button(label).all())
+        .map_err(text)?
+        .len();
+    if u32::try_from(now).ok() != Some(before) {
+        return Err(format!(
+            "story {index} under `{label}` changes the number of `{label}` buttons from {before} to {now}"
+        ));
+    }
+    Ok(())
+}
+
 /// What the stories of a mounted page have to pass (ADR-0409 §4): no view panicked, nothing
-/// animates until a story is started, and each story a button starts animates once started,
-/// stops again, and panics at neither change.
+/// animates until a story is started, each story `Run` starts animates once started and stops
+/// again, each story `Play` plays animates at the press and has stopped 5 s later, and no view
+/// panics at any of these changes.
 fn check_stories(t: &mut Tester) -> Result<(), String> {
     no_view_panicked(t, "while building")?;
     nothing_animates(t, "before any story is started")?;
@@ -53,6 +71,7 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         let run = find::button(RUN).all().nth(index);
         t.try_scroll_into_view(&run).map_err(text)?;
         t.try_tap(&run).map_err(text)?;
+        same_buttons(t, STOP, 1, index)?;
         let animates = t.freeze_at(Duration::from_millis(500)).ticking();
         no_view_panicked(t, "once started")?;
         if !animates {
@@ -64,6 +83,29 @@ fn check_stories(t: &mut Tester) -> Result<(), String> {
         t.pump();
         no_view_panicked(t, "once stopped")?;
         nothing_animates(t, &format!("after story {index} is stopped"))?;
+    }
+    let pressed = t
+        .try_find_all(&find::button(PLAY).all())
+        .map_err(text)?
+        .len();
+    let pressed = u32::try_from(pressed).map_err(|_| "too many stories".to_owned())?;
+    for index in 0..pressed {
+        let play = find::button(PLAY).all().nth(index);
+        t.try_scroll_into_view(&play).map_err(text)?;
+        t.try_tap(&play).map_err(text)?;
+        same_buttons(t, PLAY, pressed, index)?;
+        let plays = t.freeze_at(Duration::from_millis(100)).ticking();
+        no_view_panicked(t, "once played")?;
+        if !plays {
+            return Err(format!("story {index} under `{PLAY}` plays nothing"));
+        }
+        // The clock stands 100 ms after the press, so 4.9 s more is 5 s after it.
+        if t.freeze_at(Duration::from_millis(4900)).ticking() {
+            return Err(format!(
+                "story {index} under `{PLAY}` still animates 5 s after its press"
+            ));
+        }
+        no_view_panicked(t, "once it played")?;
     }
     Ok(())
 }
@@ -243,6 +285,50 @@ fn panics_once_stopped() -> BoxedView {
     })
 }
 
+/// Plays at the first press and never stops.
+fn plays_forever() -> BoxedView {
+    motion::on_press(|presses| {
+        CupertinoActivityIndicator::new()
+            .animating(presses > 0)
+            .boxed()
+    })
+}
+
+/// Fades at its press, and shows a second story under `Play` once pressed.
+fn adds_a_play_story() -> BoxedView {
+    motion::on_press(|presses| {
+        let fades = AnimatedOpacity::new(if presses % 2 == 1 { 0.2 } else { 1.0 })
+            .child(Text::new("Adds a story"));
+        if presses > 0 {
+            Column::new((fades, plays_briefly())).boxed()
+        } else {
+            fades.boxed()
+        }
+    })
+}
+fn plays_nothing() -> BoxedView {
+    motion::on_press(|_presses| Text::new("Plays nothing").boxed())
+}
+
+/// Fades at each press, and has faded well within 5 s.
+fn plays_briefly() -> BoxedView {
+    motion::on_press(|presses| {
+        AnimatedOpacity::new(if presses % 2 == 1 { 0.2 } else { 1.0 })
+            .child(Text::new("Fades"))
+            .boxed()
+    })
+}
+
+fn panics_once_played() -> BoxedView {
+    motion::on_press(|presses| {
+        if presses > 0 {
+            PanicsInBuild.boxed()
+        } else {
+            Text::new("Not played").boxed()
+        }
+    })
+}
+
 /// A row of `the_page_checks_refuse_each_broken_story`.
 type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
 
@@ -251,7 +337,24 @@ type BrokenStories = (&'static [fn() -> BoxedView], Option<&'static str>);
 /// started as the first is, and a panic the tree kept to its view is a failure at every point.
 #[test]
 fn the_page_checks_refuse_each_broken_story() {
-    let cases: [BrokenStories; 10] = [
+    let cases: [BrokenStories; 15] = [
+        (
+            &[adds_a_play_story, plays_briefly],
+            Some("story 0 under `Play` changes the number of `Play` buttons from 2 to 3"),
+        ),
+        (&[plays_briefly], None),
+        (
+            &[still, plays_nothing],
+            Some("story 0 under `Play` plays nothing"),
+        ),
+        (
+            &[plays_forever],
+            Some("story 0 under `Play` still animates 5 s after its press"),
+        ),
+        (
+            &[plays_briefly, panics_once_played],
+            Some("panicked once played"),
+        ),
         (&[still], None),
         (&[spins], None),
         (&[spins, spins], None),
@@ -435,4 +538,121 @@ fn the_kept_clip_story_rebuilds_at_a_press() {
     t.expect(&find::button("Rebuilt 1 times"), exists());
     no_view_panicked(&mut t, "after the rebuild").expect("the rebuilt clip builds");
     t.finish();
+}
+
+/// On the `Text` page a tap on the link span reaches the text's `on_link`, which counts it.
+#[test]
+fn the_link_story_counts_its_opens() {
+    let mut t = at("text");
+    t.expect(&find::text("Opened 0 times"), exists());
+    t.tap(&find::text("the FLUI repository"));
+    t.pump();
+    t.expect(&find::text("Opened 1 times"), exists());
+    t.finish();
+}
+
+/// `Select all` over an area selects every text in it and none that a
+/// `SelectionContainer::disabled` keeps out, nor one of an inner area of its own, and the
+/// area's `on_selection_changed` hears it.
+#[test]
+fn select_all_takes_every_text_but_those_kept_out() {
+    let mut t = at("selection-container");
+    let select_all = find::button("Select all").all();
+    t.tap(&select_all.clone().nth(0));
+    t.pump();
+    t.expect(
+        &find::text("on_selection_changed heard: Selected / Selected too"),
+        exists(),
+    );
+    t.tap(&select_all.nth(1));
+    t.pump();
+    t.expect(
+        &find::text("on_selection_changed heard: In the outer area"),
+        exists(),
+    );
+    t.finish();
+}
+
+/// On the `ToolbarItems` page an overflow button of the story's own shows the commands the row
+/// left out and takes them back, and a controller the app holds does the same from outside.
+#[test]
+fn the_toolbar_stories_expand_and_go_back() {
+    let mut t = at("toolbar-items");
+    let look_up = find::button("Look up").all();
+    let in_rows = t.find_all(&look_up).len();
+    t.tap(&find::button("The rest"));
+    t.pump();
+    t.expect(&find::button("Back to the row"), exists());
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows + 1,
+        "the hidden command is shown"
+    );
+    t.tap(&find::button("Back to the row"));
+    t.pump();
+    t.expect(&find::button("The rest"), exists());
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows,
+        "the command is hidden again"
+    );
+
+    t.tap(&find::button("Expand or collapse from outside"));
+    t.pump();
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows + 1,
+        "the controller expands its toolbar"
+    );
+    t.tap(&find::button("Expand or collapse from outside"));
+    t.pump();
+    assert_eq!(
+        t.find_all(&look_up).len(),
+        in_rows,
+        "the controller takes it back"
+    );
+    t.finish();
+}
+
+/// The `Image` page's gapless stories hand their image the other bytes at a press, kept and
+/// cleared, with no view panicked. Which frame shows while the new bytes decode is not read:
+/// the headless window draws nothing.
+#[test]
+fn the_gapless_image_stories_switch_their_bytes_at_a_press() {
+    let mut t = at("image");
+    let decoding = |name: &str| find::text(format!("Decoding {name}")).all();
+    assert_eq!(t.find_all(&decoding("wide.png")).len(), 2);
+    let next = find::button("Next image").all();
+    t.tap(&next.clone().nth(0));
+    t.tap(&next.nth(1));
+    t.pump();
+    assert_eq!(t.find_all(&decoding("wider.png")).len(), 2);
+    no_view_panicked(&mut t, "after the switch").expect("the switched images build");
+    t.finish();
+}
+
+/// The `Texture` page registers its texture with the window's registry and draws it at each
+/// filter quality.
+#[test]
+fn the_texture_story_registers_and_draws_its_texture() {
+    let mut t = at("texture");
+    t.expect(&find::text("No texture registry in this window"), gone());
+    assert_eq!(t.frame().render_all::<RenderTexture>().len(), 4);
+    t.finish();
+}
+
+/// What a field's `on_changed` and `on_submitted` hear is written below it, for
+/// `EditableText` and for `RawTextField`.
+#[test]
+fn the_field_stories_echo_what_their_callbacks_hear() {
+    for (slug, id) in [("editable-text", "echo"), ("raw-text-field", "raw-echo")] {
+        let mut t = at(slug);
+        t.type_text(&find::id(id), "hi");
+        t.pump();
+        t.expect(&find::text("on_changed heard: hi"), exists());
+        t.press_keys(&["Enter"]);
+        t.pump();
+        t.expect(&find::text("on_submitted heard: hi"), exists());
+        t.finish();
+    }
 }

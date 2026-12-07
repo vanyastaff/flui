@@ -21,10 +21,11 @@ name = "gallery_it"
 path = "tests/main.rs"
 
 [dependencies]
-flui = { path = "../..", features = ["material", "cupertino"] }
+# `images` decodes the `Image::memory` stories' bytes.
+flui = { path = "../..", features = ["material", "cupertino", "images"] }
 
 [dev-dependencies]
-flui = { path = "../..", features = ["material", "cupertino", "testing"] }
+flui = { path = "../..", features = ["material", "cupertino", "images", "testing"] }
 # `tests/coverage.rs` reads `coverage.toml`.
 toml.workspace = true
 
