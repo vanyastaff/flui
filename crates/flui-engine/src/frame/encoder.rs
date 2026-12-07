@@ -47,7 +47,7 @@ fn bump(count: &mut u64) {
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `FrameEncoder` only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports `FrameEncoder` only under `testing`, for the benches"
     )
 )]
 #[derive(Debug)]
@@ -60,7 +60,7 @@ pub struct FrameEncoder {
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `FrameEncoder` only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports `FrameEncoder` only under `testing`, for the benches"
     )
 )]
 impl FrameEncoder {

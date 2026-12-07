@@ -64,7 +64,7 @@ has neither. Evidence is at `e5ba8fe8f`.
 
 | Fact | Evidence |
 |---|---|
-| Each window builds a private instance, adapter, device and queue, its own pipeline set and its own glyph atlas | `crates/flui-engine/src/painter.rs`, `:221` |
+| Each window builds a private instance, adapter, device and queue, its own pipeline set and its own glyph atlas | `crates/flui-engine/src/painter.rs` |
 | The instance takes its display from the first window's target; wgpu keeps it "for keepalive and validation", queries it with `expect` at every `create_surface`, and refuses a surface from another display | `renderer.rs:1550-1558`; `crates/flui-engine/src/surface/target.rs:50-55`; `wgpu-core/src/instance.rs:56-62`, `:205-215` |
 | A retired window's target answers `Unavailable` from then on, so an instance holding it panics at the next surface it creates | `crates/flui-platform/src/surface_target.rs:28-56`; `crates/flui-native/src/window/linux/wayland.rs:2547-2575`; `crates/flui-native/src/window/linux/x11/window.rs:1180-1230` |
 | A surface is made only on the main thread (Apple) or the looper thread (Android) | `surface_target.rs:18-25` |

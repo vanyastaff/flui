@@ -13,7 +13,7 @@
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports this module's types only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports this module's types only under `testing`, for the benches"
     )
 )]
 

@@ -60,7 +60,7 @@ and production ran inline:
   has been awaited (`crates/flui-app/src/app/runner/web.rs`).
 - Every renderer creates its own `wgpu::Instance`, surface and adapter,
   and every painter builds its own glyph atlas
-  over the process-wide font system (`crates/flui-engine/src/painter.rs`, `:163-167`).
+  over the process-wide font system (`crates/flui-engine/src/painter.rs`).
 
 ADR-0045 decision 2 scoped GPU services to one owner thread, shared only the `ShaderCache`, kept
 the glyph atlas per surface, and rejected process-wide sharing because it "reintroduces a

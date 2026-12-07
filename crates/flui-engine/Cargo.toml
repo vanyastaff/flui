@@ -201,8 +201,8 @@ harness = false
 required-features = ["testing"]
 
 # Text-heavy frames end to end (record → encode → submit); the gate for the
-# engine-owned glyph rasteriser (ADR-0067). Drives `FramePainter`, which the
-# crate root re-exports only under the test feature.
+# engine-owned glyph rasteriser (ADR-0067). Drives `FramePainter`, which
+# `flui_engine::testing` re-exports under the test feature.
 [[bench]]
 name = "text_throughput"
 harness = false

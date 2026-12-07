@@ -20,7 +20,7 @@
 //! to the edge colour. **Unasserted:** no test pins this.
 //!
 //! All tests use `testing` feature-gate and follow the same harness
-//! pattern as `color_matrix_filter_tests`.  The 64×64 surface avoids DX12
+//! pattern as `tests::color_matrix_filter`.  The 64×64 surface avoids DX12
 //! small-texture copy artefacts.
 
 #[cfg(all(test, feature = "testing"))]

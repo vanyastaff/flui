@@ -42,7 +42,7 @@ keeps wgpu the only rasteriser and `RasterBackend` in `flui-engine`.
 `crates/flui-engine/ARCHITECTURE.md:8-13` says wgpu "is the engine, not a backend behind one",
 that no other rasteriser is planned, and that `RasterBackend` is "a GPU-free test seam for the
 application frame loop, not a plugin point". The seam is real and already used that way:
-`RasterBackend: Send` (`crates/flui-engine/src/raster.rs:100`) returns
+`RasterBackend: Send` (then `crates/flui-engine/src/raster.rs:100`) returns
 `Result<PresentOutcome, flui_engine::Error>` (`raster.rs:111`), `PresentOutcome` is defined next
 to it (`raster.rs:54`), and it has one production implementation (`impl RasterBackend for
 crate::Renderer`, `raster.rs:179`) and seven test doubles, four in `flui-app`
@@ -244,7 +244,7 @@ platform-contract and frame-transaction changes (ADR-0082, ADR-0083); ordering i
   `fill_style_lines_and_points_reach_their_stroke_width`, `atlas_extent_covers_the_sprite_destination`; `flui-app`'s raster-lane tests
   `a_changed_boundary_reaches_the_backend_as_a_dirty_rect`, `an_identical_scene_does_not_present`,
   `damage_off_sends_every_frame_full_and_retains_nothing`, `the_damage_variable_selects_the_mode`.
-- §4: `flui-engine`'s `tests/damage_readback.rs`
+- §4: `flui-engine`'s `src/tests/damage_readback.rs`
   (`a_moved_box_repaints_its_old_and_new_positions_only`,
   `the_partial_clear_runs_before_content`, `an_invalid_target_promotes_to_full`,
   `partial_equals_full_inside_damage`, `a_removed_shadow_leaves_no_penumbra`,

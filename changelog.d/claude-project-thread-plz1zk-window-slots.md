@@ -14,7 +14,7 @@
 ### Changed
 
 - `flui-engine`: `SlotBackend` gains `release`, `restore`, `set_display_color` and
-  `set_latency`; `SlotTarget` is no longer `Copy`, since a window target owns its surface. A
+  `set_frame_latency`; `SlotTarget` is no longer `Copy`, since a window target owns its surface. A
   resize the backend always refuses is no longer retried every turn: the slot keeps its previous
   configuration and the executor warns once for that size.
 

@@ -423,7 +423,7 @@ impl ReleasedContents {
 // flui-runtime; `surface_size` is unchanged, and `epoch` is the frame's stamp (ADR-0305 §4)
 pub trait FrameSink { fn submit(&mut self, epoch: FrameEpoch, publication: ScenePublication) -> SubmitVerdict; }
 // flui-engine
-pub struct FrameOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub verdict: FrameStatus,
+pub struct FrameOutcome { pub address: PresentationAddress, pub epoch: FrameEpoch, pub status: FrameStatus,
                             pub rastered: Option<SceneVersionId> }   // `rastered` is the addition
 ```
 

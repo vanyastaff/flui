@@ -41,7 +41,7 @@
 //!
 //! `GpuReplay` owns a reusable pool of gradient-stop textures and bind groups
 //! built against [`PipelineSet::gradient_bind_group_layout`]
-//! (`replay/ordered.rs::prepare_pooled_gradient_bind_group`), keeping
+//! (`replay/flush/ordered.rs::prepare_pooled_gradient_bind_group`), keeping
 //! `PipelineSet` immutable during replay.
 
 use std::cell::Cell;

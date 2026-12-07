@@ -1258,7 +1258,7 @@ direct 343 µs / 1.07 ms / 3.39 ms at 4 / 16 / 64 layers against partial plus
 blit 340 µs / 262 µs / 301 µs; the blit alone 144 µs. The blit's bandwidth on
 tile-based mobile GPUs is not measured. Those figures exclude candidate allocation
 and copy; see the [measurement record](https://github.com/vanyastaff/flui/blob/083b0f75da003030e908d107825e9f4db4e54437/docs/research/engine-foundation-measurements.ru.md)
-for the current comparison and its limits. Locked by `tests/damage_readback.rs`
+for the current comparison and its limits. Locked by `src/tests/damage_readback.rs`
 (through the crate-private `RetainedCapture`, which runs the renderer's own
 `FrameProtocol` and `record_frame_content`; only the clear, the content
 submission and the blit are its own), `damage::tests::plan_frame_table` and

@@ -4,7 +4,7 @@
 //!
 //! ## Why this file exists rather than more cases in the clip suite
 //!
-//! `clip_layer_readback_tests` answers "does a clip clip?" and counts pixels.
+//! `tests::clip_layer_readback` answers "does a clip clip?" and counts pixels.
 //! These answer "is the arithmetic right?" and assert an exact byte, which
 //! needs a scene built backwards from a coverage value that can be predicted on
 //! paper. Mixing the two would make both harder to read.

@@ -13,7 +13,7 @@ use super::FramePainter;
     not(feature = "testing"),
     expect(
         unreachable_pub,
-        reason = "the crate root re-exports `FramePainter` only under `testing`, for the benches"
+        reason = "`flui_engine::testing` re-exports `FramePainter` only under `testing`, for the benches"
     )
 )]
 impl FramePainter {

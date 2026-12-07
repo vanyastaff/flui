@@ -441,7 +441,7 @@ of `flui-engine`'s own (ADR-0396 §5), whose scenarios draw scenes with no rende
 them: what moves there is the engine's by construction.
 
 A defect found by any row is pinned in `flui-engine` (§6). Three of its oracles stand: the CPU
-model of the blender (`blend_oracle.rs`), the analytic coverage reference (`tests/aa_oracle.rs`),
+model of the blender (`blend_oracle.rs`), the analytic coverage reference (`crates/flui-engine/src/tests/aa_oracle.rs`),
 and a caching capture against a cold one, by pixels and by the IR's bytes
 (`a_repainted_boundary_replays_the_chunks_that_did_not_change`,
 `a_cached_chunk_replays_the_command_stream_it_recorded`). A fourth is added: a golden corpus of
