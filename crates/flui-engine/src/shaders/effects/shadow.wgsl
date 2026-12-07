@@ -22,7 +22,7 @@ struct InstanceInput {
     @location(5) outer_radii_x: vec4<f32>,         // Local X corner radii [tl, tr, br, bl]
     @location(6) outer_radii_y: vec4<f32>,         // Local Y corner radii [tl, tr, br, bl]
     @location(7) inner_and_offset: vec4<f32>,      // [inner_local_w, inner_local_h, dev_offset_x, dev_offset_y]
-    @location(8) blur_and_spread: vec2<f32>,       // [local_blur_sigma, local_spread]
+    @location(8) blur_and_spread: vec2<f32>,       // [device_blur_sigma, local_spread]
     @location(9) flags_and_pad: vec2<u32>,         // [SHADOW_FLAG_*, _pad]
     @location(10) shadow_color: vec4<f32>,         // Linear RGBA
 }
@@ -117,18 +117,17 @@ fn shadowShapeDistanceAndNormal(
     return vec3<f32>(dist, unsigned_n * sgn);
 }
 
-fn gaussianCoverage(dist_local: f32, px_step: f32, sigma_local: f32) -> f32 {
-    if (sigma_local <= 1e-5) {
-        let dist_dev = dist_local / px_step;
+fn gaussianCoverage(dist_dev: f32, sigma_dev: f32) -> f32 {
+    if (sigma_dev <= 1e-5) {
         return 1.0 - smoothstep(-0.5, 0.5, dist_dev);
     }
-    if (dist_local > 3.0 * sigma_local) {
+    if (dist_dev > 3.0 * sigma_dev) {
         return 0.0;
     }
-    if (dist_local < -3.0 * sigma_local) {
+    if (dist_dev < -3.0 * sigma_dev) {
         return 1.0;
     }
-    return 0.5 - 0.5 * erf_approx(dist_local / (sigma_local * SHADOW_SQRT_2));
+    return 0.5 - 0.5 * erf_approx(dist_dev / (sigma_dev * SHADOW_SQRT_2));
 }
 
 @vertex
@@ -161,7 +160,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
     let inv_m = mat2x2<f32>(in.inv_linear.xy, in.inv_linear.zw);
     let is_inset = (in.flags & SHADOW_FLAG_INSET) != 0u;
     let is_superellipse = (in.flags & SHADOW_FLAG_SUPERELLIPSE) != 0u;
-    let sigma_local = in.blur_and_spread.x;
+    let sigma_dev = in.blur_and_spread.x;
     let spread_local = in.blur_and_spread.y;
     let offset_dev = in.inner_and_offset.zw;
 
@@ -211,12 +210,12 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
                 dot(hole_field.yz, in.inv_linear.zw),
             );
             let hole_px_step = max(length(hole_slope), 1e-12);
-            if (sigma_local <= 1e-5) {
-                let hole_dist_dev = hole_field.x / hole_px_step;
+            let hole_dist_dev = hole_field.x / hole_px_step;
+            if (sigma_dev <= 1e-5) {
                 let csg_dist_dev = max(outer_dist_dev, -hole_dist_dev);
                 shadow_alpha = 1.0 - smoothstep(-0.5, 0.5, csg_dist_dev);
             } else {
-                let inner_lit = gaussianCoverage(hole_field.x, hole_px_step, sigma_local);
+                let inner_lit = gaussianCoverage(hole_dist_dev, sigma_dev);
                 shadow_alpha = outer_cov * (1.0 - inner_lit);
             }
         }
@@ -234,7 +233,7 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
             dot(field.yz, in.inv_linear.zw),
         );
         let px_step = max(length(slope), 1e-12);
-        shadow_alpha = gaussianCoverage(field.x, px_step, sigma_local);
+        shadow_alpha = gaussianCoverage(field.x / px_step, sigma_dev);
     }
 
     return vec4<f32>(

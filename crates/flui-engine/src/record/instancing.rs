@@ -830,7 +830,7 @@ impl ShadowInstance {
             6 => Float32x4,
             // Inner local size + device shadow offset (location 7)
             7 => Float32x4,
-            // Local blur sigma + local spread (location 8)
+            // Device blur sigma + local spread (location 8)
             8 => Float32x2,
             // Shadow flags + padding (location 9)
             9 => Uint32x2,

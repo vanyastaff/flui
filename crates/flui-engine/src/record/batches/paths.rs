@@ -260,22 +260,22 @@ impl DrawBatcher {
         }
 
         let fitted = rrect.normalized();
-        let sigma_local = f64::from(elevation);
+        let sigma_dev = (f64::from(elevation) * scale) as f32;
         let dev_offset = glam::Vec2::new(0.0, elevation * 0.5 * (scale as f32));
-        if !dev_offset.is_finite() {
+        if !(sigma_dev.is_finite() && dev_offset.is_finite()) {
             return false;
         }
         let Some(frame) = Self::shadow_affine_frame(
             &matrix,
             fitted.rect,
-            sigma_local * 3.0,
+            f64::from(sigma_dev) * 3.0,
             (f64::from(dev_offset.x), f64::from(dev_offset.y)),
         ) else {
             return false;
         };
         let (outer_radii_x, outer_radii_y) = Self::clean_shadow_radii(&fitted);
         let shadow_color = color.with_opacity(f64::from(color.opacity()) * 0.32);
-        let params = crate::record::effects::ShadowParams::new(dev_offset, elevation, shadow_color);
+        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, shadow_color);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,
@@ -317,7 +317,7 @@ impl DrawBatcher {
     fn shadow_affine_frame(
         matrix: &glam::DMat4,
         rect: flui_foundation::geometry::Rect<f64>,
-        local_expand: f64,
+        device_expand: f64,
         dev_offset: (f64, f64),
     ) -> Option<ShadowAffineFrame> {
         let m00 = matrix.x_axis.x;
@@ -328,7 +328,7 @@ impl DrawBatcher {
         let ty = matrix.w_axis.y;
 
         let det = m00 * m11 - m01 * m10;
-        if !det.is_finite() || det.abs() <= 1e-18 {
+        if !det.is_finite() || det.abs() <= 1e-18 || !device_expand.is_finite() {
             return None;
         }
         let inv_det = 1.0 / det;
@@ -358,11 +358,12 @@ impl DrawBatcher {
             return None;
         }
 
-        let l = rect.left() - local_expand;
-        let t = rect.top() - local_expand;
-        let r = rect.right() + local_expand;
-        let b = rect.bottom() + local_expand;
-        let corners = [(l, t), (r, t), (r, b), (l, b)];
+        let corners = [
+            (rect.left(), rect.top()),
+            (rect.right(), rect.top()),
+            (rect.right(), rect.bottom()),
+            (rect.left(), rect.bottom()),
+        ];
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
@@ -377,7 +378,7 @@ impl DrawBatcher {
             max_x = max_x.max(dx).max(dx_unshifted);
             max_y = max_y.max(dy).max(dy_unshifted);
         }
-        let margin = 2.0;
+        let margin = 2.0 + device_expand.max(0.0);
         let bounds = [
             (min_x - margin) as f32,
             (min_y - margin) as f32,
@@ -431,25 +432,28 @@ impl DrawBatcher {
             return;
         }
 
+        let scale = f64::from(state.max_scale());
+        if !(scale > 0.0 && scale.is_finite()) {
+            return;
+        }
         let fitted = silhouette.normalized();
-        let sigma_local = sigma.get();
-        if sigma_local <= 1e-5
-            && offset.dx.abs() <= 1e-9
-            && offset.dy.abs() <= 1e-9
+        let sigma_dev = (f64::from(sigma.get()) * scale) as f32;
+        let dev_offset_x = matrix.x_axis.x * offset.dx + matrix.y_axis.x * offset.dy;
+        let dev_offset_y = matrix.x_axis.y * offset.dx + matrix.y_axis.y * offset.dy;
+        let dev_offset = glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32);
+        let spread_f32 = spread as f32;
+        if !(sigma_dev.is_finite() && dev_offset.is_finite() && spread_f32.is_finite()) {
+            return;
+        }
+        if sigma_dev <= 1e-5
+            && dev_offset_x.abs() <= 1e-6
+            && dev_offset_y.abs() <= 1e-6
             && spread <= 0.0
         {
             return;
         }
 
-        let dev_offset_x = matrix.x_axis.x * offset.dx + matrix.y_axis.x * offset.dy;
-        let dev_offset_y = matrix.x_axis.y * offset.dx + matrix.y_axis.y * offset.dy;
-        let dev_offset = glam::Vec2::new(dev_offset_x as f32, dev_offset_y as f32);
-        let spread_f32 = spread as f32;
-        if !(dev_offset.is_finite() && spread_f32.is_finite()) {
-            return;
-        }
-
-        // Inset shadows clip strictly inside `fitted.rect`, so `local_expand = 0.0`
+        // Inset shadows clip strictly inside `fitted.rect`, so `device_expand = 0.0`
         // and `dev_offset = (0, 0)` size the quad tightly around the outer silhouette.
         let Some(frame) = Self::shadow_affine_frame(&matrix, fitted.rect, 0.0, (0.0, 0.0)) else {
             return;
@@ -466,7 +470,7 @@ impl DrawBatcher {
         } else {
             color
         };
-        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_local, tinted);
+        let params = crate::record::effects::ShadowParams::new(dev_offset, sigma_dev, tinted);
         let instance = crate::record::instancing::ShadowInstance::with_affine(
             frame.bounds,
             frame.outer_center,

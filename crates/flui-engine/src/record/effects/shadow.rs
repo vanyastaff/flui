@@ -10,7 +10,7 @@ pub(crate) const SHADOW_FLAG_INSET: u32 = 1;
 /// Bit 1 of `ShadowInstance::flags_and_pad[0]`: `n = 4` rounded superellipse silhouette.
 pub(crate) const SHADOW_FLAG_SUPERELLIPSE: u32 = 2;
 
-/// A shadow's displacement, local Gaussian blur sigma, and colour.
+/// A shadow's displacement, device-space Gaussian blur sigma, and colour.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct ShadowParams {
     offset: Vec2,
@@ -19,7 +19,7 @@ pub(crate) struct ShadowParams {
 }
 
 impl ShadowParams {
-    /// A shadow offset by `offset` device pixels with local Gaussian `blur_sigma`
+    /// A shadow offset by `offset` device pixels with device-space Gaussian `blur_sigma`
     /// (clamped to `>= 0.0`; `NaN` becomes `0.0`) in `color`.
     #[must_use]
     pub(crate) fn new(offset: Vec2, blur_sigma: f32, color: Color) -> Self {
@@ -40,7 +40,7 @@ impl ShadowParams {
         self.offset
     }
 
-    /// The Gaussian blur's standard deviation in local coordinates, `>= 0.0`.
+    /// The Gaussian blur's standard deviation in device pixels, `>= 0.0`.
     #[must_use]
     pub(crate) fn blur_sigma(&self) -> f32 {
         self.blur_sigma
@@ -73,7 +73,7 @@ pub(crate) struct ShadowInstance {
     pub inner_size: [f32; 2],
     /// Shadow displacement `[dx, dy]` in device pixels.
     pub shadow_offset: [f32; 2],
-    /// `[local_blur_sigma, local_spread]`.
+    /// `[device_blur_sigma, local_spread]`.
     pub blur_and_spread: [f32; 2],
     /// `[flags, _pad]` (`SHADOW_FLAG_INSET | SHADOW_FLAG_SUPERELLIPSE`).
     pub flags_and_pad: [u32; 2],
