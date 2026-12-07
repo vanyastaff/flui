@@ -25,9 +25,9 @@ Important is a defect a user or a later change would hit:
 - a stub standing in for the behaviour (an empty body, a default return, a test that returns
   before its assertion);
 - a "Review guidelines" item that leads to wrong behaviour;
-- a claim in the PR's Targets table, Summary or `changelog.d/` fragment that is wider than the
-  code or unheld by the test or assertion it names (a missing identifier in `Held by`, a 1D or
-  single-channel probe for a 2D multi-channel filter, one variant tested where several are
+- a claim in the PR's `## Targets` table, `## Summary` or `changelog.d/` fragment that is wider
+  than the code or unheld by the test or assertion it names (an identifier missing at `HEAD`, a 1D
+  or single-channel probe for a 2D multi-channel filter, one variant tested where several are
   claimed);
 - new code that uses a form from the "Not" column of `AGENTS.md`'s "Current forms", or a
   replacement or reversal whose old form still has users or records that teach it.

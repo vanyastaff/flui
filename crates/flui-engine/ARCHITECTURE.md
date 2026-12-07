@@ -1717,36 +1717,3 @@ concentric/linear/repeated-root/cone, tiling, decoration, affine and refusal/rec
 readback rows. CPU geometry normalization and computed shader roots retain their
 documented numeric limits; exact conical geometry at every floating range is
 not promised.
-
-### 2D primitives, shaders and filters
-
-New or modified 2D draw paths, WGSL distance fields and image filters hold five
-invariants in code and GPU readback tests:
-
-- **Transforms and device-space metrics.** Exercise analytical paths under
-  identity, anisotropic `scale(1, K)`, `90` and oblique rotations
-  (`!is_axis_aligned()`), and large-coordinate or sub-ULP `f64`-to-`f32`
-  boundaries. Convert local signed distances to device pixels (`dist_local /
-  px_step`) before applying `max_scale` Gaussian blur or 1-device-pixel AA
-  (`||M u|| / |det(M)|` for hairlines), and expand shadow quads in device space
-  so non-uniform scales match `DisplayList` damage reach.
-- **Corners and silhouettes.** Preserve all four independent elliptical corner
-  radii (`BorderRadius::only`) instead of averaging corners; clamp
-  single-axis-zero and negative deflated radii to sharp corners; factor
-  `max(outer.x, outer.y)` before fourth powers in WGSL so tiny positive radii
-  (`<= 1e-10`) cannot overflow `f32`; and keep screen-space derivatives
-  (`dpdx`, `dpdy`, implicit-LOD `textureSample`) in uniform control flow.
-- **GPU layouts and flags.** Give bitfields and filter modes typed `u32` fields
-  and named bit constants shared between Rust and WGSL rather than packing flags
-  into float or single-purpose fields. Guard every `#[repr(C)]` instance or
-  uniform struct with a `const` `size_of` assertion and matching
-  `VertexBufferLayout` attribute comments.
-- **Resampling and filter bounds.** Clamp negative-lobe bicubic alpha to
-  `0.0..=1.0` before clamping premultiplied RGB, size `BackdropSnapshots`
-  capture padding from `sampling.reach()`, and retain `frame.intersect(&required)`
-  on `FilterOp` chains that contain no `Resample` pass. Readback tests of 2D
-  resampling kernels compare all four RGBA channels over an asymmetric 2D input.
-- **Segment rollback.** Multi-step recording into `DrawSegment` rolls back
-  through a checkpoint method owned by `DrawSegment` that restores the batch
-  vectors, `runs`, `clip_table`, and `BudgetVec` (tested both with and without
-  an active `RecordingBudget`).

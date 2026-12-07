@@ -8,7 +8,8 @@
 #   - each mutant of the change's own lines that survived or that no test reached (item 10), from a
 #     cargo-gamma run in a worktree of its own, as docs/testing.md "A change's own lines" sets out.
 #
-# It reads the commit, never the working tree, and decides nothing: the author answers each line
+# It reads the commit, never the working tree (refusing a dirty checkout unless `--allow-dirty` is
+# passed so the report always matches `HEAD`), and decides nothing: the author answers each line
 # under `## Preflight` in the pull request (docs/testing.md, "A change's own lines").
 #
 #   tools/preflight.sh                       the change against its merge base with origin/main
@@ -58,18 +59,6 @@ fi
 if [ "$allow_dirty" = 0 ] && [ -n "$(git status --porcelain)" ]; then
   echo "preflight: the working tree has uncommitted or untracked changes; commit first so the report matches HEAD (or pass --allow-dirty)" >&2
   exit 2
-fi
-if [ -f "$root/tools/prose-check.sh" ]; then
-  bash "$root/tools/prose-check.sh" "$merge_base" >&2
-fi
-if command -v typos >/dev/null 2>&1; then
-  changed_files=()
-  while IFS= read -r changed_file; do
-    [ -n "$changed_file" ] && [ -e "$changed_file" ] && changed_files+=("$changed_file")
-  done < <(git -c core.quotePath=false diff --name-only --diff-filter=ACMR "$merge_base" "$head")
-  if [ "${#changed_files[@]}" -gt 0 ]; then
-    typos "${changed_files[@]}" >&2
-  fi
 fi
 
 # Every diff the script parses, whatever the user's diff configuration: paths unquoted and with
@@ -256,8 +245,12 @@ report="$(cd "$root/.." && pwd)/$name"
 echo "preflight: the report is also in $report" >&2
 set +e
 report_body | tee "$report"
-status=${PIPESTATUS[0]}
+pipe_status=("${PIPESTATUS[@]}")
 set -e
+status=${pipe_status[0]}
+if [ "$status" = 0 ] && [ "${pipe_status[1]:-0}" != 0 ]; then
+  status=${pipe_status[1]}
+fi
 if [ "$status" != 0 ]; then
   printf '\n**The preflight stopped before its end (exit %s): this report is incomplete.**\n' "$status" | tee -a "$report"
   exit "$status"

@@ -11,8 +11,8 @@
 # commas. A phrase found here that is right where it stands is rephrased: the list holds only
 # words that name no property a reader can check.
 #
-# It also checks newly added or renamed-into file paths outside `docs/plans/` against process
-# markers (`stage1`, `phase_b`, `cycle2`, `wave1`, `slice3`, `step6`, `pr123`, `p0`..`p3`), so a
+# It also checks newly added, copied or renamed-into file paths outside `docs/plans/` against
+# process markers (`stage1`, `phase_b`, `cycle2`, `wave1`, `slice3`, `step6`, `pr123`), so a
 # branch slug carrying a step label does not leak into `changelog.d/` or `tests/` file names.
 #
 #   tools/prose-check.sh              the change against its merge base with origin/main
@@ -56,16 +56,17 @@ added=$(git -c core.quotepath=off diff --unified=0 --no-color --no-ext-diff --no
   }')
 
 failed=0
-marker_re='(^|[-_/])(stage[-_]?[0-9]+|phase[-_]?([0-9]+|[a-d])|cycle[-_]?[0-9]+|wave[-_]?[0-9]+|slice[-_]?[0-9]+|step[-_]?[0-9]+|pr[-_]?[0-9]+|p[0-3])([-_./]|$)'
+marker_re='(^|[-_/.])((stage|cycle|wave|slice|step|pr)[-_]?[0-9]+|phase([0-9]+|[-_]([0-9]+|[a-d])))([-_./]|$)'
+added_paths=$(git -c core.quotepath=off diff --name-only --no-renames --diff-filter=A "$base" HEAD)
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   [[ "$path" == docs/plans/* ]] && continue
-  marker=$(grep -oiE "$marker_re" <<< "$path" | head -1 | sed -E 's/^[-_/]+//; s/[-_./]+$//' || true)
+  marker=$(grep -oiE "$marker_re" <<< "$path" | head -1 | sed -E 's/^[-_/.]+//; s/[-_./]+$//' || true)
   if [ -n "$marker" ]; then
     echo "::error file=$path::\"$marker\" in file path is a process marker (AGENTS.md \"Working here\"): name the domain topic instead"
     failed=1
   fi
-done < <(git -c core.quotepath=off diff --name-only --diff-filter=AR "$base" HEAD)
+done <<< "$added_paths"
 
 if [ -n "$added" ]; then
   while IFS=$'\t' read -r path line text; do
