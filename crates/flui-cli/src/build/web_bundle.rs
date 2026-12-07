@@ -281,6 +281,10 @@ mod tests {
             "sealing removes nothing"
         );
 
+        // An interrupted build after this one, and a stray file with a bundle's name.
+        write(&pkg.join(STAGING), "partial.js", b"partial");
+        write(&pkg, "fedcba9876543210", b"stray");
+
         prune(dist.path(), &new).expect("prune");
         let mut left: Vec<_> = std::fs::read_dir(&pkg)
             .expect("pkg")
