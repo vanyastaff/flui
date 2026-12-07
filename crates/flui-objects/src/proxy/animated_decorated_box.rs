@@ -23,7 +23,7 @@ use flui_rendering::{
 };
 
 use crate::animation_sample::AnimationSample;
-use crate::proxy::DecorationPosition;
+use crate::decoration_position::DecorationPosition;
 
 /// Paints an animated [`BoxDecoration`] before or after its child.
 #[derive(Debug)]

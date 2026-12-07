@@ -4,6 +4,9 @@
 //! generic `Tween<V: Lerp>` in flui-animation interpolate them without a
 //! bespoke per-type tween struct.
 //!
+//! `HslColor` and `HsvColor` implement it in `styling/hsl_hsv.rs`, beside the
+//! hue rule their two implementations share.
+//!
 //! `BorderRadius` is **not** here: it is `flui_foundation::geometry::Corners<Radius>`,
 //! a `flui_foundation::geometry` type, so its `Lerp` lives there — the `Lerp for Corners<T>`
 //! blanket also makes `Tween<BorderRadius>` work without another tween type.
