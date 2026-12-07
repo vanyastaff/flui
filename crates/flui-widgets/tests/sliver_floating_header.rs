@@ -17,6 +17,7 @@ use flui_scheduler::PostFrameHandle;
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::gesture::{Gesture, Wheel};
 use flui_testing::scenario::{HeldPointer, Tester, find};
+use flui_view::element::SliverPersistentHeaderDelegate;
 use flui_view::environment::VsyncScope;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, GlobalKey, RebuildReason, ViewExt};
@@ -24,8 +25,8 @@ use flui_widgets::{
     AnchorSnap, BouncingScrollPhysics, ClampingScrollPhysics, Column, CustomScrollView,
     FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, HeaderFrame, HeaderLayout, ListView,
     OverscrollBehavior, ScrollController, ScrollMetrics, ScrollPhysics, ScrollView,
-    SharedSnapPolicy, SizedBox, SliverFloatingHeader, SliverToBoxAdapter, SnapPolicy, Text,
-    Viewport,
+    SharedSnapPolicy, SizedBox, SliverFloatingHeader, SliverPersistentHeader, SliverToBoxAdapter,
+    SnapPolicy, Text, Viewport,
 };
 
 /// The window the scroll views fill.
@@ -1480,6 +1481,154 @@ fn a_floating_header_follows_only_the_scroll_view_it_is_in() {
         header_state(&mut t).0,
         HEADER,
         "the end of the scroll snaps the header open"
+    );
+    t.finish();
+}
+
+/// A floating [`SliverPersistentHeader`] [`HEADER`] long that snaps over
+/// 64 ms, recording the shrink offset of each build.
+struct SnappingDelegate {
+    builds: Rc<std::cell::RefCell<Vec<f64>>>,
+}
+
+impl SliverPersistentHeaderDelegate for SnappingDelegate {
+    fn build(&self, _ctx: &dyn BuildContext, shrink_offset: f64, _overlaps: bool) -> BoxedView {
+        self.builds.borrow_mut().push(shrink_offset);
+        SizedBox::new(WINDOW.width, HEADER).into_view().boxed()
+    }
+
+    fn min_extent(&self) -> f64 {
+        0.0
+    }
+
+    fn max_extent(&self) -> f64 {
+        HEADER
+    }
+
+    fn snap_configuration(&self) -> Option<FloatingHeaderSnapConfiguration> {
+        Some(FloatingHeaderSnapConfiguration::new(
+            SharedCurve::new(curves::LINEAR),
+            Duration::from_millis(64),
+        ))
+    }
+}
+
+/// A floating [`SliverPersistentHeader`] under a [`GlobalKey`], so that a
+/// test can move its state between scroll views.
+#[derive(Clone, StatefulView)]
+struct KeyedPersistentHeader {
+    #[view(key)]
+    key: GlobalKey<KeyedPersistentHeaderState>,
+    builds: Rc<std::cell::RefCell<Vec<f64>>>,
+}
+
+struct KeyedPersistentHeaderState;
+
+impl StatefulView for KeyedPersistentHeader {
+    type State = KeyedPersistentHeaderState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        KeyedPersistentHeaderState
+    }
+}
+
+impl ViewState<KeyedPersistentHeader> for KeyedPersistentHeaderState {
+    fn build(&self, view: &KeyedPersistentHeader, _ctx: &dyn BuildContext) -> impl IntoView {
+        SliverPersistentHeader::new(SnappingDelegate {
+            builds: Rc::clone(&view.builds),
+        })
+        .floating(true)
+    }
+}
+
+/// A floating header moved to another scroll view while a drag back on
+/// the first one is under way starts over on the new one: the drag's
+/// direction is not the new view's, so a programmatic scroll there, which
+/// carries no direction of the user, ends with no snap; the end of a user
+/// scroll there snaps it.
+#[test]
+fn a_header_moved_to_another_scroll_view_mid_drag_follows_only_its_scrolls() {
+    let (first, second, key) = (
+        ScrollController::new(),
+        ScrollController::new(),
+        GlobalKey::new(),
+    );
+    let builds = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let tree = |in_first: bool| {
+        let view = |controller: &ScrollController, holds: bool| {
+            let mut slivers = Vec::new();
+            if holds {
+                slivers.push(
+                    KeyedPersistentHeader {
+                        key: key.clone(),
+                        builds: Rc::clone(&builds),
+                    }
+                    .boxed(),
+                );
+            }
+            slivers.extend((0..20).map(|index| item(&format!("Item {index}"))));
+            SizedBox::new(WINDOW.width, 200.0)
+                .child(CustomScrollView::new(slivers).controller(controller.clone()))
+                .boxed()
+        };
+        Constrain::tight(WINDOW).child(Column::new(vec![
+            view(&first, in_first),
+            view(&second, !in_first),
+        ]))
+    };
+    let shrink = || *builds.borrow().last().expect("the header built");
+    let mut t = Tester::mount(tree(true));
+    first.jump_to(300.0).expect("no build is running");
+    second.jump_to(300.0).expect("no build is running");
+    t.pump();
+    let finger = HeldPointer::touch();
+    finger.press(&mut t, at(100.0));
+    drag_to(&mut t, &finger, 120.0);
+    let position = first.position();
+    assert_eq!(
+        (position.is_scrolling(), position.user_scroll_direction()),
+        (true, ScrollDirection::Forward),
+        "premise: the drag scrolls the first view back"
+    );
+
+    t.replace_root(tree(false));
+    t.pump();
+    assert_eq!(
+        shrink(),
+        HEADER,
+        "premise: the header is hidden in the second view"
+    );
+    second
+        .animate_to(
+            310.0,
+            Duration::from_millis(100),
+            SharedCurve::new(curves::LINEAR),
+        )
+        .expect("no build is running");
+    t.pump_for(Duration::from_millis(200));
+    t.pump_for(Duration::from_millis(200));
+    assert!(
+        second.pixels() == 310.0 && !second.position().is_scrolling(),
+        "premise: the second view scrolled to 310, and stopped"
+    );
+    assert_eq!(
+        shrink(),
+        HEADER,
+        "the end of the programmatic scroll snaps nothing: {:?}",
+        builds.borrow()
+    );
+
+    release_at_rest(&mut t, &finger);
+    t.settle();
+    assert_eq!(shrink(), HEADER, "the first view's end snaps nothing either");
+    let other = HeldPointer::touch();
+    other.press(&mut t, at(300.0));
+    drag_to(&mut t, &other, 320.0);
+    release_at_rest(&mut t, &other);
+    t.pump_for(Duration::from_millis(200));
+    assert_eq!(
+        shrink(),
+        0.0,
+        "the end of a user scroll back on the second view snaps the header open"
     );
     t.finish();
 }

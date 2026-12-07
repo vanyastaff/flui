@@ -66,6 +66,14 @@ impl SnapTrigger {
         let Some(position) = position else {
             return;
         };
+        // The edges and the direction read on the old position are not the
+        // new one's: a scroll the header left mid-way neither hides the
+        // new position's first rising edge nor lends its direction to the
+        // new position's first settle. The epoch carries on, so a command
+        // stamped here is never one the render object has applied.
+        let mut trigger = self.slot.get();
+        trigger.restart(position.is_scrolling(), position.user_scroll_direction());
+        self.slot.set(trigger);
         let rebuild: RebuildHandle = ctx.rebuild_handle();
         let slot = Rc::clone(&self.slot);
         let observed = position.clone();
@@ -112,6 +120,16 @@ pub(crate) struct SnapTriggerSlot {
 }
 
 impl SnapTriggerSlot {
+    /// Starts reading a newly followed position, which is scrolling or
+    /// not and has the user `direction` it reports now: the edges and the
+    /// direction kept from the position followed before are dropped, and
+    /// the epoch and the pending command are kept.
+    fn restart(&mut self, is_scrolling: bool, direction: ScrollDirection) {
+        self.was_scrolling = is_scrolling;
+        self.last_direction =
+            (is_scrolling && direction != ScrollDirection::Idle).then_some(direction);
+    }
+
     /// Reads one activity notification; returns whether it stamped a new
     /// command.
     fn on_activity(&mut self, is_scrolling: bool, direction: ScrollDirection) -> bool {
