@@ -182,10 +182,11 @@ fn a_client_line_round_trips() {
     );
     let hello = json!({"token": "t".repeat(32), "protocol": PROTOCOL_VERSION.to_string()});
     assert!(serde_json::from_value::<Greeting>(json!({"hello": hello, "id": 1})).is_ok());
+    let twice = format!(r#"{{"hello": {hello}, "hello": {hello}}}"#);
     for refused in [
         br#"{"hello": {}}"#.as_slice(),
         br#"{"id": 1}"#,
-        br#"{"hello": 1, "hello": 2}"#,
+        twice.as_bytes(),
         br#"{"hel"#,
         br#"{"x": [1"#,
     ] {
