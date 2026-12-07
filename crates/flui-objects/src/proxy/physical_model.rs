@@ -7,7 +7,7 @@
 //! recipe, and four field-level setters — only how the clip shape is
 //! derived from `size` differs (`BoxShape` + `BorderRadius` vs. an owner-lane
 //! [`PathClipTarget`]). That is collapsed to one generic body,
-//! [`RenderPhysicalModelBase<C>`], monomorphised via [`RenderPhysicalModel`]
+//! [`RenderPhysicalClip<C>`], monomorphised via [`RenderPhysicalModel`]
 //! and [`RenderPhysicalShape`].
 //!
 //! Deliberately **not** built on [`super::clip::ClipGeometry`]: that trait's
@@ -143,7 +143,7 @@ pub trait PhysicalClipSource: Clone + fmt::Debug + 'static {
     type Shape: PhysicalClipShape;
 
     /// Diagnostics label (`RenderPhysicalModel`,
-    /// `RenderPhysicalShape`) — generic `RenderPhysicalModelBase<C>` would
+    /// `RenderPhysicalShape`), generic `RenderPhysicalClip<C>` would
     /// otherwise surface an unreadable monomorphised type name.
     const DIAGNOSTIC_NAME: &'static str;
 
@@ -282,7 +282,7 @@ impl PhysicalClipSource for PathClip {
 }
 
 // =============================================================================
-// RenderPhysicalModelBase<C> — generic render object
+// RenderPhysicalClip<C>, generic render object
 // =============================================================================
 
 /// A render object that casts a drop shadow, fills, and clips its child to a
@@ -292,7 +292,7 @@ impl PhysicalClipSource for PathClip {
 /// * [`RenderPhysicalModel`] — `BoxShape` + `BorderRadius` clip source.
 /// * [`RenderPhysicalShape`] — owner-lane [`PathClipTarget`] clip source.
 #[derive(Debug, Clone)]
-pub struct RenderPhysicalModelBase<C: PhysicalClipSource> {
+pub struct RenderPhysicalClip<C: PhysicalClipSource> {
     /// The per-variant clip-shape source.
     clip_source: C,
     /// Shadow elevation, finite and non-negative (`shadow_elevation`). `0.0`
@@ -312,10 +312,10 @@ pub struct RenderPhysicalModelBase<C: PhysicalClipSource> {
 }
 
 /// `BoxShape` + `BorderRadius` variant.
-pub type RenderPhysicalModel = RenderPhysicalModelBase<RectangleClip>;
+pub type RenderPhysicalModel = RenderPhysicalClip<RectangleClip>;
 
 /// Arbitrary-path-target variant.
-pub type RenderPhysicalShape = RenderPhysicalModelBase<PathClip>;
+pub type RenderPhysicalShape = RenderPhysicalClip<PathClip>;
 
 /// The elevation a physical model stores for a requested `elevation`: the
 /// value itself when it is finite and positive, else `0.0` (no shadow).
@@ -329,7 +329,7 @@ fn shadow_elevation(elevation: f64) -> f64 {
     }
 }
 
-impl<C: PhysicalClipSource> RenderPhysicalModelBase<C> {
+impl<C: PhysicalClipSource> RenderPhysicalClip<C> {
     /// Shared field baseline: `elevation = 0.0`, `shadow_color` = opaque
     /// black, `clip_behavior = Clip::None`.
     fn with_clip_source(clip_source: C, color: Color) -> Self {
@@ -439,7 +439,7 @@ impl<C: PhysicalClipSource> RenderPhysicalModelBase<C> {
     }
 }
 
-impl RenderPhysicalModelBase<RectangleClip> {
+impl RenderPhysicalClip<RectangleClip> {
     /// Creates a `RenderPhysicalModel`: `shape = BoxShape::Rectangle`,
     /// `border_radius = None`, `elevation = 0.0`, `shadow_color` = opaque
     /// black, `clip_behavior = Clip::None`.
@@ -501,7 +501,7 @@ impl RenderPhysicalModelBase<RectangleClip> {
     }
 }
 
-impl RenderPhysicalModelBase<PathClip> {
+impl RenderPhysicalClip<PathClip> {
     /// Creates a `RenderPhysicalShape` with the whole-box fallback clip.
     ///
     /// Bounds-dependent path factories are registered in the owner runtime and
@@ -595,7 +595,7 @@ impl RenderPhysicalModelBase<PathClip> {
     }
 }
 
-impl<C: PhysicalClipSource> flui_foundation::inspect::Inspect for RenderPhysicalModelBase<C> {
+impl<C: PhysicalClipSource> flui_foundation::inspect::Inspect for RenderPhysicalClip<C> {
     fn kind(&self) -> &'static str {
         C::DIAGNOSTIC_NAME
     }
@@ -610,7 +610,7 @@ impl<C: PhysicalClipSource> flui_foundation::inspect::Inspect for RenderPhysical
     }
 }
 
-impl<C: PhysicalClipSource> RenderBox for RenderPhysicalModelBase<C> {
+impl<C: PhysicalClipSource> RenderBox for RenderPhysicalClip<C> {
     type Arity = Single;
     type ParentData = BoxParentData;
 

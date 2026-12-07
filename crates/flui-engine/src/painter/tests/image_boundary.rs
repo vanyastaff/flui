@@ -573,7 +573,7 @@ fn render_image_crop(fit: flui_painting::BoxFit, scale: f64) {
         .with_size(Size::new(4.0, 4.0))
         .run_frame();
     let renderer =
-        pollster::block_on(crate::HeadlessRenderer::new()).expect("image producer GPU adapter");
+        pollster::block_on(crate::HeadlessRenderer::try_new()).expect("image producer GPU adapter");
     let rgba = renderer
         .render_layer_tree(run.layer_tree().expect("image producer painted"), (16, 16))
         .expect("image producer pixels");

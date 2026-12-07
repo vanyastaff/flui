@@ -1334,6 +1334,7 @@ fn router_and_widgets_app() {
             ("router::push_for_result_resolves_to_the_value_the_page_is_popped_with", crate::router::push_for_result_resolves_to_the_value_the_page_is_popped_with),
             ("router::a_router_result_of_another_type_is_a_type_mismatch", crate::router::a_router_result_of_another_type_is_a_type_mismatch),
             ("router::a_page_left_without_a_value_resolves_to_none", crate::router::a_page_left_without_a_value_resolves_to_none),
+            ("router::a_go_drops_a_page_holding_local_history_and_resolves_its_result", crate::router::a_go_drops_a_page_holding_local_history_and_resolves_its_result),
             ("router::an_unmounted_router_resolves_its_pending_results_to_none", crate::router::an_unmounted_router_resolves_its_pending_results_to_none),
             ("widgets_app::builder_only_app_receives_no_routing_and_supplies_the_subtree", crate::widgets_app::builder_only_app_receives_no_routing_and_supplies_the_subtree),
             ("widgets_app::home_is_seeded_once_as_the_root_route", crate::widgets_app::home_is_seeded_once_as_the_root_route),

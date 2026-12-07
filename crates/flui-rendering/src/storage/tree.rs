@@ -870,7 +870,7 @@ impl RenderTree {
 //
 // `RenderObject<P>`/`RenderSliver`/`ParentData` no longer require
 // `Send + Sync` (traits/render_object.rs, traits/render_sliver.rs,
-// parent_data/base.rs) -- a render tree belongs to exactly one
+// parent_data/mod.rs) -- a render tree belongs to exactly one
 // `PipelineOwner`, checked out through exactly one `PipelineCell` on
 // exactly one thread, so there is no cross-thread mutable access left to
 // guard. `Box<dyn RenderObject<P>>` auto-propagates `!Send`/`!Sync` up

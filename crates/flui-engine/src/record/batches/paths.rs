@@ -776,12 +776,12 @@ impl DrawBatcher {
         // SSAA eligibility:
         //   1. Fill style (not stroke).
         //   2. The blend mode must be either:
-        //      - tile-safe (SrcOver, Dst, DstOver, DstOut, SrcATop, Xor, Plus):
+        //      - tile-safe (SrcOver, Dst, DstOver, DstOut, SrcAtop, Xor, Plus):
         //        transparent SSAA padding is a no-op → composite with fixed-function
         //        premul blend at `blend_state_for(mode)`.
         //      - advanced (is_advanced()): dst-reading separable/non-separable modes
         //        → composite via `flush_advanced_layer` with the 1× tile as foreground.
-        //      Coverage-destructive modes (Clear, Src, SrcIn, DstIn, SrcOut, DstATop,
+        //      Coverage-destructive modes (Clear, Src, SrcIn, DstIn, SrcOut, DstAtop,
         //      Modulate) are kept on the tessellated (aliased) path: routing them
         //      through the SSAA tile would destroy destination pixels in the
         //      transparent tile border, corrupting content outside the shape boundary.

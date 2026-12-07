@@ -48,8 +48,8 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     #[must_use]
-    pub fn get_offset_for_caret(&self, position: TextPosition) -> Offset<f64> {
-        let cache = self.laid_out("get_offset_for_caret");
+    pub fn offset_for_caret(&self, position: TextPosition) -> Offset<f64> {
+        let cache = self.laid_out("offset_for_caret");
         cache.layout.caret(position)
     }
 
@@ -61,8 +61,8 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     #[must_use]
-    pub fn get_position_for_offset(&self, offset: Offset<f64>) -> TextPosition {
-        let cache = self.laid_out("get_position_for_offset");
+    pub fn position_for_offset(&self, offset: Offset<f64>) -> TextPosition {
+        let cache = self.laid_out("position_for_offset");
         cache.layout.position_at(offset)
     }
 
@@ -73,8 +73,8 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     #[must_use]
-    pub fn get_line_metrics(&self) -> Vec<LineMetrics> {
-        self.laid_out("get_line_metrics").layout.line_metrics()
+    pub fn line_metrics(&self) -> Vec<LineMetrics> {
+        self.laid_out("line_metrics").layout.line_metrics()
     }
 
     /// Returns each kept line's runs of one direction, in logical order,
@@ -100,8 +100,8 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     #[must_use]
-    pub fn get_boxes_for_selection(&self, start: usize, end: usize) -> Vec<TextBox> {
-        let cache = self.laid_out("get_boxes_for_selection");
+    pub fn boxes_for_selection(&self, start: usize, end: usize) -> Vec<TextBox> {
+        let cache = self.laid_out("boxes_for_selection");
         cache.layout.boxes(TextRange::new(start, end))
     }
 
@@ -112,8 +112,8 @@ impl TextPainter {
     /// Panics if [`layout`](super::TextPainter::layout) has not been
     /// called.
     #[must_use]
-    pub fn get_word_boundary(&self, position: TextPosition) -> TextRange {
-        self.laid_out("get_word_boundary")
+    pub fn word_boundary(&self, position: TextPosition) -> TextRange {
+        self.laid_out("word_boundary")
             .layout
             .word_boundary(position)
     }

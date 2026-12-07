@@ -55,7 +55,7 @@ fn word_spacing_changes_geometry(in_child: bool) {
     );
     let painted = painted_style_paragraph(&spaced);
     assert_eq!(painted.size(), spaced.size());
-    let end = spaced.get_offset_for_caret(TextPosition::downstream(5));
+    let end = spaced.offset_for_caret(TextPosition::downstream(5));
     assert!(
         (end.dx - spaced.width()).abs() < 1e-3,
         "the caret reads the spaced layout"
@@ -353,7 +353,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
     assert_eq!(truncated.size(), reference.size());
     let boxes = |painter: &TextPainter| {
         painter
-            .get_boxes_for_selection(0, 5)
+            .boxes_for_selection(0, 5)
             .into_iter()
             .map(|text_box| (text_box.rect, text_box.direction))
             .collect::<Vec<_>>()
@@ -361,11 +361,11 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
     assert_eq!(boxes(&truncated), boxes(&reference));
     for position in [0, 1, 2, 5] {
         let position = TextPosition::downstream(position);
-        let offset = reference.get_offset_for_caret(position);
-        assert_eq!(truncated.get_offset_for_caret(position), offset);
+        let offset = reference.offset_for_caret(position);
+        assert_eq!(truncated.offset_for_caret(position), offset);
         assert_eq!(
-            truncated.get_position_for_offset(offset),
-            reference.get_position_for_offset(offset),
+            truncated.position_for_offset(offset),
+            reference.position_for_offset(offset),
         );
     }
     for (weight, axes, adjustment, expected) in [
@@ -439,8 +439,7 @@ pub(crate) fn text_weight_adjustment_shapes_once_and_restores_authored_weights()
             assert!(painter.width().is_finite() && painter.height().is_finite());
             assert!((intrinsic - painter.width()).abs() < 1e-3);
             assert!(
-                (painter.get_offset_for_caret(TextPosition::downstream(2)).dx - painter.width())
-                    .abs()
+                (painter.offset_for_caret(TextPosition::downstream(2)).dx - painter.width()).abs()
                     < 1e-3
             );
         }

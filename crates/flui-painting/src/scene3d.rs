@@ -22,5 +22,5 @@ pub use glb::{GlbError, MAX_GLB_PRIMITIVES, MAX_GLB_TOTAL_VERTICES};
 pub use mesh::{Mesh3d, MeshError, Vertex3d};
 pub use scene::{
     Card3d, CardScene3d, DirectionalLight3d, EnvironmentLight3d, MAX_SURFACE_DEPTH, MeshInstance3d,
-    PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthExceeded, SurfacePicture,
+    PbrMaterial, Scene3d, SurfaceContent, SurfaceDepthError, SurfacePicture,
 };

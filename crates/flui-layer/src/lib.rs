@@ -85,7 +85,8 @@ pub use compositor::SceneBuilder;
 #[cfg(feature = "testing")]
 pub use damage::{Closure, Closures, LayerDiffer, MAX_CLOSURE_ROUNDS, close_over, read_closure};
 pub use damage::{
-    DamageMode, DamageRect, DamageRegion, FullReason, NonFinite, RasterBase, Region, ResyncReason,
+    DamageMode, DamageRect, DamageRegion, FullReason, NonFiniteError, RasterBase, Region,
+    ResyncReason,
 };
 pub use flui_foundation::LayerId;
 pub use layer::{
@@ -103,7 +104,7 @@ pub use scene::{
 };
 pub use scene_snapshot::SceneSnapshot;
 pub use texture_registry::{
-    TextureIdsExhausted, TextureRegistration, TextureRegistry, TextureUpdates,
+    TextureIdsExhaustedError, TextureRegistration, TextureRegistry, TextureUpdates,
 };
 #[cfg(feature = "testing")]
 pub use tree::{BoundaryStamp, ContentToken, leader_origin, resolve_follower_transform};

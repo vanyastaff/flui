@@ -121,7 +121,7 @@ pub(super) fn source_offset_at_global(
 ///
 /// Delegates to [`RenderEditable::word_range_at_local_offset`]
 /// (`flui-objects`), which itself delegates to
-/// [`flui_painting::TextPainter::get_word_boundary`] — ICU4X word
+/// [`flui_painting::TextPainter::word_boundary`], ICU4X word
 /// segmentation over the laid-out text. This widget's own Ctrl/Alt+Arrow
 /// word-jump (the controller stops at
 /// [`flui_painting::text_boundaries::word_starts`]) walks the same ICU4X

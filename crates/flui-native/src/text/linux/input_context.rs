@@ -43,7 +43,13 @@ pub(crate) struct Ticket(u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Fate {
     /// Asked, no answer yet.
-    Asked { ticket: Ticket, deadline: Instant },
+    Asked {
+        ticket: Ticket,
+        deadline: Instant,
+        /// The input method sent the window a key of its own while it
+        /// decided on this one: the key's effect reached the window.
+        forwarded: bool,
+    },
     /// Delivered in its turn: not asked, not taken, or not answered in time.
     Deliver,
     /// The input method took it: it goes in its turn, undelivered.
@@ -92,6 +98,7 @@ impl<K> KeyHold<K> {
             Fate::Asked {
                 ticket,
                 deadline: now + ANSWER_TIMEOUT,
+                forwarded: false,
             },
         ));
         ticket
@@ -115,6 +122,31 @@ impl<K> KeyHold<K> {
         };
         *fate = if taken { Fate::Taken } else { Fate::Deliver };
         true
+    }
+
+    /// The input method sent a key of its own while deciding on the oldest
+    /// key `which` names that still waits: that key is marked, and `false`
+    /// when none waits (it went as typed already, so the key sent would
+    /// type it twice). An input method decides on its keys in order, so
+    /// the oldest one waiting is the one it was deciding on.
+    pub(crate) fn forward(&mut self, which: impl Fn(&K) -> bool) -> bool {
+        let Some((_, Fate::Asked { forwarded, .. })) = self
+            .queue
+            .iter_mut()
+            .find(|(key, fate)| matches!(fate, Fate::Asked { .. }) && which(key))
+        else {
+            return false;
+        };
+        *forwarded = true;
+        true
+    }
+
+    /// Whether the input method sent a key of its own while deciding on the
+    /// key still waiting on `ticket` ([`Self::forward`]).
+    pub(crate) fn forwarded(&self, ticket: Ticket) -> bool {
+        self.queue.iter().any(|(_, fate)| {
+            matches!(fate, Fate::Asked { ticket: held, forwarded: true, .. } if *held == ticket)
+        })
     }
 
     /// Every key whose answer is due by `now` is delivered as not taken,

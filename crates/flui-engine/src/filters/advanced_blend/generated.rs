@@ -11,9 +11,9 @@
 //! - `WgpuBindGroup0` / `WgpuBindGroup0Entries` — typed bind-group helpers.
 //! - `BlendUniforms::new` — pad-free constructor (zero-fills `_pad*` automatically).
 //!
-//! ## The `blend_helpers` import
+//! ## The `blend_math` import
 //!
-//! `advanced_blend.wgsl` imports `package::blend_helpers::{…}` (WESL).
+//! `advanced_blend.wgsl` imports `package::blend_math::{…}` (WESL).
 //! `build.rs` composes it into plain WGSL first; `wgsl_bindgen` reads that
 //! composed copy, and the runtime pipeline includes the same copy.
 //!

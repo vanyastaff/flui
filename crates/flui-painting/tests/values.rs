@@ -1165,10 +1165,10 @@ pub(crate) fn sweep_interpolation_keeps_hard_transitions() {
 /// variable font draws each frame's own weight.
 pub(crate) fn a_font_weight_is_any_css_weight() {
     use flui_foundation::geometry::Lerp;
-    use flui_painting::typography::{InvalidFontWeight, TextStyle};
+    use flui_painting::typography::{FontWeightError, TextStyle};
 
-    assert_eq!(FontWeight::try_new(0), Err(InvalidFontWeight(0)));
-    assert_eq!(FontWeight::try_new(1001), Err(InvalidFontWeight(1001)));
+    assert_eq!(FontWeight::try_new(0), Err(FontWeightError(0)));
+    assert_eq!(FontWeight::try_new(1001), Err(FontWeightError(1001)));
     for weight in [1, 350, 550, 1000] {
         let parsed = FontWeight::try_new(weight).expect("a CSS weight");
         assert_eq!(parsed.value(), weight);

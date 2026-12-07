@@ -258,12 +258,12 @@ impl RenderParagraph {
             ),
             (self.end_handle, TextPosition::upstream(floor(range.end))),
         ];
-        let lines = self.painter.get_line_metrics();
+        let lines = self.painter.line_metrics();
         for (link, position) in ends {
             let Some(link) = link else {
                 continue;
             };
-            let caret = self.painter.get_offset_for_caret(position);
+            let caret = self.painter.offset_for_caret(position);
             let height = line_of(&lines, position).map_or(0.0, |line| line.height);
             ctx.with_transform(Matrix4::translation(caret.dx, caret.dy, 0.0), |ctx| {
                 ctx.with_leader(link, Size::new(0.0, height), |_| {});
@@ -293,7 +293,7 @@ impl RenderParagraph {
         }
         let paint = Paint::fill(self.selection_color);
         let mut drawn: Vec<Rect> = Vec::new();
-        for text_box in self.painter.get_boxes_for_selection(start, end) {
+        for text_box in self.painter.boxes_for_selection(start, end) {
             if text_box.rect.is_empty() || drawn.contains(&text_box.rect) {
                 continue;
             }
@@ -318,7 +318,7 @@ impl RenderParagraph {
             |start, line| {
                 let caret = self
                     .painter
-                    .get_offset_for_caret(TextPosition::new(start, TextAffinity::Downstream));
+                    .offset_for_caret(TextPosition::new(start, TextAffinity::Downstream));
                 flui_foundation::geometry::Rect::from_ltrb(
                     caret.dx,
                     line.top,

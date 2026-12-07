@@ -13,6 +13,7 @@ use crate::{
     protocol::{
         context_api::{HitTestContextApi, LayoutContextApi},
         protocol::{Protocol, sealed},
+        sliver_protocol::{BoxChildLayoutCallback, SliverChildLayoutCallback},
     },
 };
 
@@ -280,56 +281,6 @@ impl BoxConstraintsCacheKey {
     }
 }
 
-/// Box layout context implementation.
-///
-/// This context provides access to constraints and children during layout.
-/// Callback type for synchronous child layout.
-///
-/// Called when parent's `layout_child()` is invoked. The callback receives
-/// the child's `RenderId` and constraints, performs layout on the child via
-/// the RenderTree, and returns the child's size.
-///
-/// # Thread confinement
-///
-/// Layout invokes its borrowed callback synchronously on the owner thread.
-/// The trait object has no [`Sync`] bound, so its reference cannot be sent
-/// to another thread. The private `SubtreeArena`, `LayoutFrame` and `EnteredNode` types have
-/// separate `assert_not_impl_any!(...: Send, Sync)` assertions in
-/// `pipeline::owner::subtree_arena` and `storage::node_slab`; these examples exercise the public
-/// callback boundary.
-///
-/// ```compile_fail
-/// use flui_foundation::RenderId;
-/// use flui_rendering::constraints::BoxConstraints;
-/// use flui_rendering::protocol::LayoutChildCallback;
-/// use flui_foundation::geometry::Size;
-///
-/// fn callback(_id: RenderId, _constraints: BoxConstraints) -> flui_rendering::RenderResult<Size> {
-///     Ok(Size::ZERO)
-/// }
-///
-/// let cb: LayoutChildCallback<'_> = &callback;
-/// std::thread::spawn(move || { let _ = cb(RenderId::new(1), BoxConstraints::tight(Size::ZERO)); });
-/// ```
-///
-/// Invoking the same closure on the owner thread is allowed:
-///
-/// ```
-/// use flui_foundation::RenderId;
-/// use flui_rendering::constraints::BoxConstraints;
-/// use flui_rendering::protocol::LayoutChildCallback;
-/// use flui_foundation::geometry::Size;
-///
-/// fn callback(_id: RenderId, _constraints: BoxConstraints) -> flui_rendering::RenderResult<Size> {
-///     Ok(Size::ZERO)
-/// }
-///
-/// let cb: LayoutChildCallback<'_> = &callback;
-/// (move || { let _ = cb(RenderId::new(1), BoxConstraints::tight(Size::ZERO)); })();
-/// ```
-pub type LayoutChildCallback<'a> =
-    &'a dyn Fn(flui_foundation::RenderId, BoxConstraints) -> crate::error::RenderResult<Size>;
-
 /// Callback for reading a laid-out child's actual baseline distance.
 ///
 /// Called after `layout_child` when a parent needs the post-layout baseline
@@ -338,21 +289,6 @@ pub type ActualBaselineChildCallback<'a> = &'a dyn Fn(
     flui_foundation::RenderId,
     crate::traits::TextBaseline,
 ) -> crate::error::RenderResult<Option<f64>>;
-
-/// Callback type for cross-protocol sliver child layout driven by a Box parent.
-///
-/// Called when a Box parent's `layout_sliver_child()` is invoked. The callback
-/// receives the sliver child's [`flui_foundation::RenderId`] and
-/// [`SliverConstraints`], drives leaf layout on the child via the pre-acquired
-/// pipeline subtree-borrow pool, and returns the child's
-/// [`SliverGeometry`].
-///
-/// Mirrors [`LayoutChildCallback`] in contract; distinct because the input and
-/// output types differ (sliver protocol vs. box protocol).
-pub type SliverLayoutChildCallback<'a> = &'a dyn Fn(
-    flui_foundation::RenderId,
-    SliverConstraints,
-) -> crate::error::RenderResult<SliverGeometry>;
 
 /// Callback for querying a box child's intrinsic dimensions from within its
 /// parent's `perform_layout`, a box parent's or a sliver parent's.
@@ -426,7 +362,7 @@ enum BoxLayoutContextStorage<'ctx, P: ParentData + Default> {
         child_ids: Option<&'ctx [flui_foundation::RenderId]>,
         /// Callback to perform synchronous child layout through
         /// RenderTree.
-        layout_child_callback: Option<LayoutChildCallback<'ctx>>,
+        layout_child_callback: Option<BoxChildLayoutCallback<'ctx>>,
         /// The pipeline's text context, lent to the render object this
         /// context lays out. A Proxy lends the one its erased context carries.
         text: TextSource<'ctx>,
@@ -499,7 +435,7 @@ impl<'ctx, A: Arity, P: ParentData + Default> RawBoxLayoutContext<'ctx, A, P> {
         constraints: BoxConstraints,
         children: &'ctx mut Vec<ChildState<P>>,
         child_ids: &'ctx [flui_foundation::RenderId],
-        layout_child_callback: LayoutChildCallback<'ctx>,
+        layout_child_callback: BoxChildLayoutCallback<'ctx>,
         text: TextSource<'ctx>,
     ) -> Self {
         Self {
@@ -1237,14 +1173,14 @@ pub struct DriverBoxLayoutContext<'ctx> {
     degradation: Option<DegradationProbe<'ctx>>,
     children: &'ctx mut Vec<ErasedChildState>,
     child_ids: &'ctx [flui_foundation::RenderId],
-    layout_child_callback: LayoutChildCallback<'ctx>,
+    layout_child_callback: BoxChildLayoutCallback<'ctx>,
     actual_baseline_callback: ActualBaselineChildCallback<'ctx>,
     /// Optional callback for cross-protocol sliver child layout.
     ///
     /// `None` when no sliver children are present in this subtree walk.
     /// `layout_sliver_child` returns [`SliverGeometry::ZERO`] in that
     /// case, matching the conservative fallback on the box path.
-    sliver_layout_child_callback: Option<SliverLayoutChildCallback<'ctx>>,
+    sliver_layout_child_callback: Option<SliverChildLayoutCallback<'ctx>>,
     /// Optional callback for querying Box child intrinsic dimensions from
     /// within a Box parent's `perform_layout`.
     ///
@@ -1295,9 +1231,9 @@ impl<'ctx> DriverBoxLayoutContext<'ctx> {
         constraints: BoxConstraints,
         children: &'ctx mut Vec<ErasedChildState>,
         child_ids: &'ctx [flui_foundation::RenderId],
-        layout_child_callback: LayoutChildCallback<'ctx>,
+        layout_child_callback: BoxChildLayoutCallback<'ctx>,
         actual_baseline_callback: ActualBaselineChildCallback<'ctx>,
-        sliver_layout_child_callback: Option<SliverLayoutChildCallback<'ctx>>,
+        sliver_layout_child_callback: Option<SliverChildLayoutCallback<'ctx>>,
         intrinsics_child_callback: Option<BoxChildIntrinsicCallback<'ctx>>,
         degradation: Option<DegradationProbe<'ctx>>,
         text: TextSource<'ctx>,

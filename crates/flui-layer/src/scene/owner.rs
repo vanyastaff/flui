@@ -17,7 +17,7 @@ use super::id::{ContentVersion, Lineage, NodeKey, SceneNodeId, SceneVersionId};
 use super::pending::{Contents, PendingLog};
 use super::table::{Table, TableCost};
 use super::version::{NodeRecord, SceneVersion, VersionInner, VersionSpares};
-use crate::damage::{DamageRegion, FullReason, NonFinite, ResyncReason};
+use crate::damage::{DamageRegion, FullReason, NonFiniteError, ResyncReason};
 use crate::layer::Effect;
 
 /// A node's offset in its parent's slot space; finite by construction.
@@ -32,12 +32,12 @@ impl Placement {
     ///
     /// # Errors
     ///
-    /// [`NonFinite`] when either coordinate is not finite.
-    pub fn try_new(offset: Offset<f64>) -> Result<Self, NonFinite> {
+    /// [`NonFiniteError`] when either coordinate is not finite.
+    pub fn try_new(offset: Offset<f64>) -> Result<Self, NonFiniteError> {
         if offset.is_finite() {
             Ok(Self(offset))
         } else {
-            Err(NonFinite)
+            Err(NonFiniteError)
         }
     }
 
