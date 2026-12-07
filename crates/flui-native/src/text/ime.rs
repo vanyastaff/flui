@@ -73,9 +73,11 @@ pub(crate) struct TextDiff {
 /// An edit inside a run of equal units has several places that give the same
 /// `new` (one bullet of `•••` deleted), and the longest prefix puts it at the
 /// run's end. `caret`, the new text's collapsed caret, picks the place: the
-/// edit slides back along the run until it ends there, as a backspace or a
-/// typed character leaves the caret. A field whose mirror holds one bullet
-/// per unit of a protected text needs it, since the run is the whole text.
+/// edit slides back along the run until it ends there, where a backspace, a
+/// forward delete and a typed character all leave the caret, or until the
+/// run's start. A run of surrogate pairs does not slide, so a pair is never
+/// split. A field whose mirror holds one bullet per unit of a protected text
+/// needs it, since the run is the whole text.
 #[must_use]
 pub(crate) fn diff(old: &[u16], new: &[u16], caret: Option<usize>) -> Option<TextDiff> {
     if old == new {

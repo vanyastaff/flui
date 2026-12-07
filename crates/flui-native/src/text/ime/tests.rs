@@ -39,8 +39,6 @@ fn a_textarea_change_is_one_edit() {
     );
 }
 
-/// A protected field reads as bullets of the field's length, so the browser's
-/// surface starts with the offsets the field has instead of empty.
 /// An edit inside a run of equal units slides back along the run to end at
 /// the new caret; it stops at the run's edge and never moves a surrogate.
 fn an_edit_in_a_run_lands_at_the_caret() {
@@ -100,6 +98,8 @@ fn an_edit_in_a_run_lands_at_the_caret() {
     );
 }
 
+/// A protected field reads as bullets of the field's length, so the browser's
+/// surface starts with the offsets the field has instead of empty.
 fn a_protected_field_is_mirrored_as_bullets() {
     let store = InMemoryTextStore::new("secret");
     store.set_protected(true);
