@@ -186,6 +186,8 @@ fn a_client_line_round_trips() {
         br#"{"hello": {}}"#.as_slice(),
         br#"{"id": 1}"#,
         br#"{"hello": 1, "hello": 2}"#,
+        br#"{"hel"#,
+        br#"{"x": [1"#,
     ] {
         assert!(
             serde_json::from_slice::<Greeting>(refused).is_err(),
@@ -200,6 +202,10 @@ fn a_client_line_round_trips() {
         br#"{"id": 1, "method": "m", "method": "n"}"#,
         br#"{"id": 1, "method": "m", "params": 1, "params": 2}"#,
         br#"{"id": 1, "method": 2}"#,
+        // Cut short in a key, in a skipped value and in the params.
+        br#"{"id": 1, "meth"#,
+        br#"{"id": 1, "method": "m", "x": [1"#,
+        br#"{"id": 1, "method": "m", "params": [1"#,
     ] {
         assert!(
             serde_json::from_slice::<Request<Value>>(refused).is_err(),
@@ -233,10 +239,18 @@ fn a_client_line_round_trips() {
         let unread = serde_json::from_value::<Unread>(line.clone()).expect("an object reads");
         assert_eq!(unread.id, id, "{line}");
     }
-    assert!(
-        serde_json::from_slice::<Unread>(br#"{"id": 1, "id": 2}"#).is_err(),
-        "a line names its id once"
-    );
+    for refused in [
+        br#"{"id": 1, "id": 2}"#.as_slice(),
+        br#"{"id": true}"#,
+        br#"{"i"#,
+        br#"{"x": [1"#,
+    ] {
+        assert!(
+            serde_json::from_slice::<Unread>(refused).is_err(),
+            "{} names no id",
+            String::from_utf8_lossy(refused)
+        );
+    }
 }
 
 #[test]
