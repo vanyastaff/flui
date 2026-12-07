@@ -703,7 +703,7 @@ impl<'v> Geometry<'v> {
             Layer::ClipRRect(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
             Layer::ClipPath(clip) if clip.is_clipping() => out.push(Link::Clip(clip.bounds())),
             Layer::ClipSuperellipse(clip) if clip.is_clipping() => {
-                out.push(Link::Clip(clip.bounds()))
+                out.push(Link::Clip(clip.bounds()));
             }
             Layer::ImageFilter(filter) => {
                 out.push(Link::Filter(filter.filter()));
