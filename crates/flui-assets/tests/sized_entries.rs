@@ -137,25 +137,66 @@ fn pixels(image: &DecodedImage) -> (u32, u32) {
 }
 
 /// A request answering 100x75 for the 400x300 source keeps 100x75, and
-/// reports the source's size beside it.
+/// reports the source's size beside it; one answering a pixel, or none, keeps
+/// one pixel.
 ///
-/// Red-check: decode with `Image::decode` (the load keeps 400x300).
+/// Red-check: decode with `Image::decode` (the load keeps 400x300), or start
+/// the decode's size above one pixel on an axis (the 1x1 request keeps 2).
 fn a_request_keeps_the_size_it_answers() {
-    let fixture = Fixture::new();
-    let request = ImageRequest::new(|(width, height)| (width / 4, height / 4));
-    let decoded = block_on(fixture.cache.load(
-        &fixture.source,
-        &request,
-        &flui_assets::LoadServices::new(),
-    ))
-    .expect("the test image decodes");
-    assert_eq!(pixels(&decoded), (100, 75));
-    assert_eq!(decoded.source_size, SOURCE);
-    let kept = fixture
-        .cache
-        .get(&fixture.source, &request)
-        .expect("the entry covers its own request");
-    assert_eq!((pixels(&kept), kept.source_size), ((100, 75), SOURCE));
+    for (request, kept) in [
+        (
+            ImageRequest::new(|(width, height)| (width / 4, height / 4)),
+            (100, 75),
+        ),
+        (sized(1, 1), (1, 1)),
+        (sized(0, 0), (1, 1)),
+    ] {
+        let fixture = Fixture::new();
+        let decoded = block_on(fixture.cache.load(
+            &fixture.source,
+            &request,
+            &flui_assets::LoadServices::new(),
+        ))
+        .expect("the test image decodes");
+        assert_eq!(pixels(&decoded), kept);
+        assert_eq!(decoded.source_size, SOURCE);
+        let entry = fixture
+            .cache
+            .get(&fixture.source, &request)
+            .expect("the entry covers its own request");
+        assert_eq!((pixels(&entry), entry.source_size), (kept, SOURCE));
+    }
+}
+
+/// `ImageRequest::decode_size` keeps each axis in `1..=source`, `1` for an
+/// axis of zero, whatever the size function answers; a request prints which
+/// kind it is.
+///
+/// Red-check: clamp an axis into `0..=source`, or leave a source axis of zero
+/// at zero (the answers of zero stay zero, or the clamp panics).
+fn a_request_size_stays_within_the_source() {
+    let answering = |size: (u32, u32)| ImageRequest::new(move |_source| size);
+    for (request, source, kept) in [
+        (ImageRequest::full(), (400, 300), (400, 300)),
+        (ImageRequest::full(), (1, 1), (1, 1)),
+        (ImageRequest::full(), (0, 0), (1, 1)),
+        (answering((500, 20)), (400, 300), (400, 20)),
+        (answering((1, 1)), (400, 300), (1, 1)),
+        (answering((0, 0)), (400, 300), (1, 1)),
+        (answering((9, 9)), (1, 1), (1, 1)),
+        (answering((9, 9)), (0, 0), (1, 1)),
+    ] {
+        assert_eq!(
+            request.decode_size(source),
+            kept,
+            "{request:?} of a {source:?} source"
+        );
+    }
+    assert_eq!(
+        format!("{:?}", ImageRequest::full()),
+        "ImageRequest::full()"
+    );
+    assert_eq!(format!("{:?}", sized(1, 1)), "ImageRequest::new(..)");
 }
 
 /// Two requests of different sizes joined to one load read the source once
@@ -217,6 +258,74 @@ fn an_upgrade_decodes_from_the_kept_bytes() {
         Some(SOURCE),
         "the entry holds the largest decode"
     );
+}
+
+/// An upgrade wider on one axis keeps the entry's size on the other: the
+/// 200x50 entry asked for 100x150 grows to 200x150, and still covers 200x50.
+///
+/// Red-check: size the upgrade by its requests alone (it decodes 100x150,
+/// which does not cover the entry, so the entry answers 200x50).
+fn an_upgrade_keeps_the_entrys_size_on_the_other_axis() {
+    let fixture = Fixture::new();
+    fixture.settle(&sized(200, 50));
+    let upgraded = fixture.settle(&sized(100, 150));
+    assert_eq!(pixels(&upgraded), (200, 150));
+    assert_eq!(
+        fixture
+            .cache
+            .get(&fixture.source, &sized(200, 50))
+            .map(|kept| pixels(&kept)),
+        Some((200, 150)),
+        "the entry covers both requests"
+    );
+    assert_eq!((fixture.reads(), fixture.lanes.computes()), (1, 2));
+}
+
+/// A decode of the whole source keeps no encoded bytes beside it: two of
+/// them fit a budget of twice their pixels, where with their bytes the
+/// second would evict the first.
+///
+/// Red-check: keep the bytes of a decode at the source's size (the first
+/// entry is evicted).
+fn a_decode_of_the_whole_source_keeps_no_bytes() {
+    let encoded = png(SOURCE.0, SOURCE.1).len();
+    let pixel_bytes = usize::try_from(SOURCE.0 * SOURCE.1 * 4).expect("BUG: fits a usize");
+    assert!(
+        encoded < pixel_bytes,
+        "the case needs bytes smaller than the pixels"
+    );
+    let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(2 * pixel_bytes));
+    let (first, second) = (fixture.source.clone(), fixture.other("second.png"));
+    assert_eq!(
+        pixels(&fixture.settle_of(&first, &ImageRequest::full())),
+        SOURCE
+    );
+    fixture.settle_of(&second, &ImageRequest::full());
+    assert!(
+        fixture.keeps(&first),
+        "the first entry fits beside the second"
+    );
+    assert!(fixture.keeps(&second));
+}
+
+/// A decode whose pixels alone pass the budget is answered and not kept, and
+/// evicts nothing: the entry already kept stays.
+///
+/// Red-check: keep the decode whatever its pixels (it evicts the kept entry,
+/// then itself).
+fn a_decode_over_the_budget_evicts_nothing() {
+    let encoded = png(SOURCE.0, SOURCE.1).len();
+    let small = 100 * 75 * 4 + encoded;
+    let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(small));
+    let (first, second) = (fixture.source.clone(), fixture.other("second.png"));
+    fixture.settle_of(&first, &sized(100, 75));
+    assert_eq!(
+        pixels(&fixture.settle_of(&second, &ImageRequest::full())),
+        SOURCE,
+        "answered though not kept"
+    );
+    assert!(!fixture.keeps(&second), "its pixels pass the budget");
+    assert!(fixture.keeps(&first), "the kept entry stays");
 }
 
 /// Moderate memory pressure drops the kept bytes and leaves the entry: an
@@ -293,6 +402,86 @@ fn one_upgrade_in_flight_and_the_late_request_upgrades_after_it() {
         (1, 3),
         "one more decode, from the kept bytes"
     );
+}
+
+/// A request late for five upgrades in a row, each joined after its decode
+/// chose a size, is admitted again after each and never handed over: it
+/// outlasts the handovers a load closed under it may take, and gets its
+/// image.
+///
+/// Red-check: close a late waiter instead of admitting it again (the fifth
+/// close answers `Abandoned`).
+fn a_request_late_for_every_upgrade_is_still_served() {
+    let fixture = Arc::new(Fixture::new());
+    fixture.settle(&sized(100, 75));
+    let late: Arc<CrossThreadMutex<Option<ImageLoad>>> = Arc::default();
+    for width in 101..106 {
+        // Joins the upgrade, or is polled to join it again, from inside its
+        // decode, after its size is chosen.
+        let armed = Arc::new(AtomicBool::new(false));
+        let request = {
+            let (fixture, late, armed) =
+                (Arc::clone(&fixture), Arc::clone(&late), Arc::clone(&armed));
+            ImageRequest::new(move |_source| {
+                if armed.swap(false, Ordering::SeqCst) {
+                    let mut late = late.lock();
+                    match late.as_mut() {
+                        Some(load) => assert!(poll(load).is_pending(), "it joins late"),
+                        None => *late = Some(fixture.load(&ImageRequest::full())),
+                    }
+                }
+                (width, 75)
+            })
+        };
+        let mut upgrade = fixture.load(&request);
+        armed.store(true, Ordering::SeqCst);
+        fixture.lanes.run_until_idle();
+        assert_eq!(pixels(&answered(&mut upgrade)), (width, 75));
+    }
+    let mut late = late
+        .lock()
+        .take()
+        .expect("the decodes asked their requests");
+    assert!(poll(&mut late).is_pending(), "admitted again, it upgrades");
+    fixture.lanes.run_until_idle();
+    assert_eq!(pixels(&answered(&mut late)), SOURCE);
+}
+
+/// A request asked against an entry that is replaced, before its answer is
+/// used, by a decode of another source size is asked again against the new
+/// entry, which answers it at once.
+///
+/// Red-check: use the answer whatever source size it was asked for (the
+/// request misses the new entry and loads again).
+fn a_request_asked_against_a_replaced_entry_is_asked_again() {
+    let fixture = Arc::new(Fixture::new());
+    fixture.settle(&sized(100, 75));
+    let replace = Arc::new(AtomicBool::new(true));
+    let request = {
+        let (fixture, replace) = (Arc::clone(&fixture), Arc::clone(&replace));
+        ImageRequest::new(move |source| {
+            if replace.swap(false, Ordering::SeqCst) {
+                // Evicted, rewritten at 200x100 and loaded in full meanwhile.
+                fixture.cache.reclaim(MemoryPressureLevel::Critical);
+                *fixture.assets.bytes.lock() = png(200, 100);
+                block_on(fixture.cache.load(
+                    &fixture.source,
+                    &ImageRequest::full(),
+                    &flui_assets::LoadServices::new(),
+                ))
+                .expect("the rewritten source decodes");
+            }
+            source
+        })
+    };
+    let mut load = fixture.load(&request);
+    assert_eq!(fixture.lanes.pending_io(), 0, "nothing loads");
+    let answer = answered(&mut load);
+    assert_eq!(
+        (pixels(&answer), answer.source_size),
+        ((200, 100), (200, 100))
+    );
+    assert_eq!(fixture.reads(), 2);
 }
 
 /// Memory pressure during an upgrade from the kept bytes is not undone
@@ -413,6 +602,71 @@ fn a_panicking_request_fails_only_its_own_load() {
     assert_eq!(pixels(&answered(&mut sound)), (100, 75));
     assert_eq!(panic_message(&mut failing), "the request's size panics");
     assert!(fixture.keeps(&fixture.source), "the decode is kept");
+}
+
+/// A value whose drop panics, captured by a request.
+struct PanicsOnDrop;
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        panic!("the request's drop panics");
+    }
+}
+
+/// A waker that drops the load it holds when woken.
+struct DropsOnWake(CrossThreadMutex<Option<ImageLoad>>);
+
+impl std::task::Wake for DropsOnWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        let load = self.0.lock().take();
+        drop(load);
+    }
+}
+
+/// A request whose last clone, dropped as its settled load hands out its
+/// answers, panics in its `Drop` costs the subscribers after it no outcome:
+/// the panic is raised once every one is answered. The first subscriber's
+/// waker drops the second's load, so the load's own clone of the request is
+/// the last. Nothing is kept, so a subscriber left unanswered loads again.
+///
+/// Red-check: drop a waiter's request outside containment (the third
+/// subscriber is closed by the unwind, and loads again).
+fn a_request_whose_drop_panics_costs_the_rest_no_outcome() {
+    let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(0));
+    let drops_on_wake = Arc::new(DropsOnWake(CrossThreadMutex::new(None)));
+    let mut first = fixture.load(&sized(100, 75));
+    let panics_on_drop = {
+        let guard = PanicsOnDrop;
+        ImageRequest::new(move |_source| {
+            let _guard = &guard;
+            (100, 75)
+        })
+    };
+    *drops_on_wake.0.lock() = Some(fixture.load(&panics_on_drop));
+    drop(panics_on_drop);
+    let mut third = fixture.load(&sized(100, 75));
+    let waker = std::task::Waker::from(Arc::clone(&drops_on_wake));
+    assert!(
+        std::pin::Pin::new(&mut first)
+            .poll(&mut std::task::Context::from_waker(&waker))
+            .is_pending()
+    );
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fixture.lanes.run_until_idle();
+    }));
+    let payload = run.expect_err("the drop's panic is raised after the answers");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("the request's drop panics")
+    );
+    flui_foundation::panic::discard_payload(payload);
+    assert_eq!(pixels(&answered(&mut third)), (100, 75));
+    assert_eq!(pixels(&answered(&mut first)), (100, 75));
+    assert_eq!(fixture.reads(), 1, "no subscriber loaded again");
 }
 
 /// When every joined request panics each load answers its own panic, and
@@ -581,41 +835,55 @@ fn the_budget_counts_the_kept_bytes() {
     }
 }
 
-/// `get` asks the request for its size contained: one that panics answers
-/// `None` without unwinding into the caller, and the entry stays.
+/// `get` and `load` ask the request for its size against the entry
+/// contained: one that panics makes `get` answer `None` without unwinding
+/// into the caller and `load` answer the panic without loading, and the
+/// entry stays.
 ///
-/// Red-check: ask the request bare in `get` (the case unwinds).
-fn a_get_whose_request_panics_answers_none() {
+/// Red-check: ask the request bare in `get` (the case unwinds), or leave the
+/// load with no answer once its request panicked (its poll panics).
+fn a_request_panicking_against_the_entry_is_contained() {
     let fixture = Fixture::new();
     fixture.settle(&sized(100, 75));
-    let panicking = ImageRequest::new(|_source| panic!("the request's size panics"));
+    let panicking = panicking("the request's size panics");
     assert!(fixture.cache.get(&fixture.source, &panicking).is_none());
+    let mut load = fixture.load(&panicking);
+    assert_eq!(fixture.lanes.pending_io(), 0, "nothing loads");
+    assert_eq!(panic_message(&mut load), "the request's size panics");
     assert!(fixture.keeps(&fixture.source), "the entry stays");
 }
 
-/// A `get` the entry does not cover leaves the entry's place in the
-/// eviction order: the entry probed and missed is still the first evicted.
+/// A `get` the entry covers makes it the most recently used, and one it does
+/// not cover leaves its place in the eviction order: the entry probed and
+/// missed is still the first evicted, the one probed and served is not.
 ///
 /// Red-check: make the entry most recently used before checking that it
-/// covers the request (the other entry is evicted instead).
-fn a_get_miss_keeps_the_eviction_order() {
+/// covers the request (the other entry is evicted instead), or leave a
+/// covered entry's place (it is evicted).
+fn a_get_moves_only_the_entry_it_is_served() {
     let encoded = png(SOURCE.0, SOURCE.1).len();
     let entry_bytes = 100 * 75 * 4 + encoded;
-    let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(2 * entry_bytes));
-    let (first, second, third) = (
-        fixture.source.clone(),
-        fixture.other("second.png"),
-        fixture.other("third.png"),
-    );
-    fixture.settle_of(&first, &sized(100, 75));
-    fixture.settle_of(&second, &sized(100, 75));
-    assert!(
-        fixture.cache.get(&first, &sized(200, 150)).is_none(),
-        "the entry does not cover the larger request"
-    );
-    fixture.settle_of(&third, &sized(100, 75));
-    assert!(!fixture.keeps(&first), "the least recently used goes");
-    assert!(fixture.keeps(&second) && fixture.keeps(&third));
+    // The probe, and whether the probed entry outlasts the other.
+    for (probe, covered) in [(sized(200, 150), false), (sized(100, 75), true)] {
+        let fixture = Fixture::budgeted(ImageCacheConfig::default().budget(2 * entry_bytes));
+        let (first, second, third) = (
+            fixture.source.clone(),
+            fixture.other("second.png"),
+            fixture.other("third.png"),
+        );
+        fixture.settle_of(&first, &sized(100, 75));
+        fixture.settle_of(&second, &sized(100, 75));
+        assert_eq!(
+            fixture.cache.get(&first, &probe).is_some(),
+            covered,
+            "{probe:?}"
+        );
+        fixture.settle_of(&third, &sized(100, 75));
+        // The entry not evicted is probed last: a probe it covers moves it.
+        assert_eq!(fixture.keeps(&second), !covered, "{probe:?}");
+        assert_eq!(fixture.keeps(&first), covered, "{probe:?}");
+        assert!(fixture.keeps(&third));
+    }
 }
 
 /// Every request for a source shares its one entry and its one load, which
@@ -653,10 +921,13 @@ fn image_requests_share_one_entry_per_source() {
             the_budget_counts_the_kept_bytes,
         ),
         (
-            "a get whose request panics",
-            a_get_whose_request_panics_answers_none,
+            "a request panicking against the entry",
+            a_request_panicking_against_the_entry_is_contained,
         ),
-        ("a get miss", a_get_miss_keeps_the_eviction_order),
+        (
+            "a get and the eviction order",
+            a_get_moves_only_the_entry_it_is_served,
+        ),
         (
             "pressure during an upgrade",
             pressure_during_an_upgrade_keeps_its_bytes_out,
@@ -686,5 +957,33 @@ fn image_requests_share_one_entry_per_source() {
             a_source_in_memory_is_charged_its_bytes_once,
         ),
         ("a failed upgrade", a_failed_upgrade_keeps_the_entry),
+        (
+            "a request's size within the source",
+            a_request_size_stays_within_the_source,
+        ),
+        (
+            "an upgrade on one axis",
+            an_upgrade_keeps_the_entrys_size_on_the_other_axis,
+        ),
+        (
+            "a decode of the whole source",
+            a_decode_of_the_whole_source_keeps_no_bytes,
+        ),
+        (
+            "a decode over the budget",
+            a_decode_over_the_budget_evicts_nothing,
+        ),
+        (
+            "a request late for every upgrade",
+            a_request_late_for_every_upgrade_is_still_served,
+        ),
+        (
+            "a request asked against a replaced entry",
+            a_request_asked_against_a_replaced_entry_is_asked_again,
+        ),
+        (
+            "a request whose drop panics",
+            a_request_whose_drop_panics_costs_the_rest_no_outcome,
+        ),
     ]);
 }
