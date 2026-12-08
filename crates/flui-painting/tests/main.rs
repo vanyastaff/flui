@@ -1115,6 +1115,10 @@ fn image_decode_contract() {
                 "a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers",
                 image_decode::a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_covers,
             ),
+            (
+                "a_request_size_stays_within_the_source",
+                image_decode::a_request_size_stays_within_the_source,
+            ),
         ],
     );
 }

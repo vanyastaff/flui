@@ -167,37 +167,6 @@ fn a_request_keeps_the_size_it_answers() {
     }
 }
 
-/// `ImageRequest::decode_size` keeps each axis in `1..=source`, `1` for an
-/// axis of zero, whatever the size function answers; a request prints which
-/// kind it is.
-///
-/// Red-check: clamp an axis into `0..=source`, or leave a source axis of zero
-/// at zero (the answers of zero stay zero, or the clamp panics).
-fn a_request_size_stays_within_the_source() {
-    let answering = |size: (u32, u32)| ImageRequest::new(move |_source| size);
-    for (request, source, kept) in [
-        (ImageRequest::full(), (400, 300), (400, 300)),
-        (ImageRequest::full(), (1, 1), (1, 1)),
-        (ImageRequest::full(), (0, 0), (1, 1)),
-        (answering((500, 20)), (400, 300), (400, 20)),
-        (answering((1, 1)), (400, 300), (1, 1)),
-        (answering((0, 0)), (400, 300), (1, 1)),
-        (answering((9, 9)), (1, 1), (1, 1)),
-        (answering((9, 9)), (0, 0), (1, 1)),
-    ] {
-        assert_eq!(
-            request.decode_size(source),
-            kept,
-            "{request:?} of a {source:?} source"
-        );
-    }
-    assert_eq!(
-        format!("{:?}", ImageRequest::full()),
-        "ImageRequest::full()"
-    );
-    assert_eq!(format!("{:?}", sized(1, 1)), "ImageRequest::new(..)");
-}
-
 /// Two requests of different sizes joined to one load read the source once
 /// and decode it once, at the per-axis largest of the two.
 ///
@@ -1155,10 +1124,6 @@ fn image_requests_share_one_entry_per_source() {
             a_source_in_memory_is_charged_its_bytes_once,
         ),
         ("a failed upgrade", a_failed_upgrade_keeps_the_entry),
-        (
-            "a request's size within the source",
-            a_request_size_stays_within_the_source,
-        ),
         (
             "an upgrade on one axis",
             an_upgrade_keeps_the_size_of_the_entry_on_the_other_axis,

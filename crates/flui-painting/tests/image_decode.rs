@@ -1,10 +1,13 @@
 //! `Image::decode` and `Image::decode_at` on bytes nobody vouches for: a
 //! header that asks for more pixels than the limit is refused before a pixel
 //! buffer exists, and any other bytes decode or come back as a typed error,
-//! never a panic.
+//! never a panic. The size a decode keeps (`ImageRequest::decode_size`,
+//! `decode_step`) stays within the source.
 
 use flui_foundation::testing::heap::largest_allocation_during;
-use flui_painting::paint::{Image, ImageDecodeError, MAX_DECODED_IMAGE_BYTES, decode_step};
+use flui_painting::paint::{
+    Image, ImageDecodeError, ImageRequest, MAX_DECODED_IMAGE_BYTES, decode_step,
+};
 use proptest::prelude::*;
 
 use crate::foreign_image::{
@@ -426,4 +429,35 @@ pub(crate) fn a_step_is_the_smallest_power_of_the_fourth_root_of_a_half_that_cov
     assert_eq!(decode_step(400, 0.0), 1);
     assert_eq!(decode_step(0, 10.0), 0);
     assert_eq!(decode_step(u32::MAX, 1.0), 1);
+}
+
+/// `ImageRequest::decode_size` keeps each axis in `1..=source`, `1` for an
+/// axis of zero, whatever the size function answers; a request prints which
+/// kind it is.
+///
+/// Red-check: clamp an axis into `0..=source`, or leave a source axis of zero
+/// at zero (the answers of zero stay zero, or the clamp panics).
+pub(crate) fn a_request_size_stays_within_the_source() {
+    let answering = |size: (u32, u32)| ImageRequest::new(move |_source| size);
+    for (request, source, kept) in [
+        (ImageRequest::full(), (400, 300), (400, 300)),
+        (ImageRequest::full(), (1, 1), (1, 1)),
+        (ImageRequest::full(), (0, 0), (1, 1)),
+        (answering((500, 20)), (400, 300), (400, 20)),
+        (answering((1, 1)), (400, 300), (1, 1)),
+        (answering((0, 0)), (400, 300), (1, 1)),
+        (answering((9, 9)), (1, 1), (1, 1)),
+        (answering((9, 9)), (0, 0), (1, 1)),
+    ] {
+        assert_eq!(
+            request.decode_size(source),
+            kept,
+            "{request:?} of a {source:?} source"
+        );
+    }
+    assert_eq!(
+        format!("{:?}", ImageRequest::full()),
+        "ImageRequest::full()"
+    );
+    assert_eq!(format!("{:?}", answering((1, 1))), "ImageRequest::new(..)");
 }
