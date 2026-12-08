@@ -3,6 +3,7 @@
 //! which every UI runtime the runner builds asks once for the observer of its
 //! tree (ADR-0040).
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::UiRuntimeId;
@@ -13,7 +14,7 @@ use flui_runtime::ui_runtime::UiRuntime;
 /// The factory type the configuration carries. `Send + Sync` because a
 /// configuration crosses threads to the loop that opens its windows; the
 /// observer it makes stays on the runtime's owner thread.
-type Factory = dyn Fn(UiRuntimeId) -> Arc<dyn TreeObserver> + Send + Sync;
+type Factory = dyn Fn(UiRuntimeId) -> Rc<dyn TreeObserver> + Send + Sync;
 
 /// The installed factory. `Clone` shares it, so every window opened with a
 /// clone of the configuration asks the one factory.
@@ -28,7 +29,7 @@ impl std::fmt::Debug for DevTreeObserver {
 
 impl DevTreeObserver {
     pub(crate) fn new(
-        factory: impl Fn(UiRuntimeId) -> Arc<dyn TreeObserver> + Send + Sync + 'static,
+        factory: impl Fn(UiRuntimeId) -> Rc<dyn TreeObserver> + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(factory))
     }

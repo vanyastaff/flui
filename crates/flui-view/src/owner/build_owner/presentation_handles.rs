@@ -246,7 +246,7 @@ impl BuildOwner {
     ///
     /// Install at UI runtime setup or via
     /// `WidgetsBinding::install_tree_observer` — never from a frame phase.
-    pub fn set_tree_observer(&mut self, observer: Arc<dyn flui_foundation::observe::TreeObserver>) {
+    pub fn set_tree_observer(&mut self, observer: Rc<dyn flui_foundation::observe::TreeObserver>) {
         if let Some(previous) = self.tree_observer.replace(observer) {
             notify_detached(previous);
         }
@@ -260,10 +260,10 @@ impl BuildOwner {
         }
     }
 
-    /// The installed observer, if any. Clones the `Arc` out — no reference
+    /// The installed observer, if any. Clones the `Rc` out: no reference
     /// into private state, no guard.
     #[must_use]
-    pub fn tree_observer(&self) -> Option<Arc<dyn flui_foundation::observe::TreeObserver>> {
+    pub fn tree_observer(&self) -> Option<Rc<dyn flui_foundation::observe::TreeObserver>> {
         self.tree_observer.clone()
     }
 }
