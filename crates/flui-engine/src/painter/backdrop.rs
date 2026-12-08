@@ -13,7 +13,7 @@ use crate::{
     pipelines::set::PipelineSet,
     record::clip_chain::ClipOp,
     record::clip_geometry::{ValidatedAffine, ValidatedClip},
-    record::command_ir::{BackdropEffect, BackdropOp, DrawItem, DrawSegment, RecordError},
+    record::command_ir::{BackdropEffect, BackdropOp, DrawItem, RecordError},
     replay::GpuReplay,
     resources::GpuResources,
     resources::texture_pool::PooledTexture,
@@ -96,12 +96,13 @@ impl FramePainter {
         };
         let layer_clip_bounds = self.compositor.composite_clip_bounds()?;
         let mut clip = self.captured_group_clip();
-        clip.chain = match clip.chain.append(
+        clip.chain = match clip.chain.append_pooled(
             shape,
             affine,
             ClipOp::Intersect,
             true,
-            &self.current_segment.budget,
+            &mut self.current_segment.budget,
+            self.state.clip_pool_mut(),
         ) {
             Ok(chain) => chain,
             Err(error) => {
@@ -127,9 +128,8 @@ impl FramePainter {
                 limit: 128 * 1024 * 1024,
             });
         }
-        let context = DrawSegment::with_budget(Arc::clone(&self.current_segment.budget)).seal();
         let op = BackdropOp {
-            context,
+            attachment_to_root: self.current_segment.attachment_to_root,
             clip,
             scissor: self.state.current_scissor(),
             output_bounds,
@@ -494,7 +494,7 @@ impl GpuReplay {
                 14,
             ),
         };
-        op.context.budget.admit_effect_work(effect_work)?;
+        resources.admit_effect_work(effect_work)?;
         let bpp = surface_format.block_copy_size(None).unwrap_or(4) as usize;
         let bytes = textures
             .and_then(|texels| texels.checked_mul(bpp))
@@ -627,31 +627,36 @@ impl GpuReplay {
                 )
             }
         };
+        resources.layer_texture_pool_mut().release(source);
         let uv = [
             ((output.left() - origin.x) / f64::from(size.0)) as f32,
             ((output.top() - origin.y) / f64::from(size.1)) as f32,
             ((output.right() - origin.x) / f64::from(size.0)) as f32,
             ((output.bottom() - origin.y) / f64::from(size.1)) as f32,
         ];
-        self.composite_group_texture(
+        self.composite_group_texture_mapped(
             filtered,
-            output,
-            uv,
-            wgpu::FilterMode::Nearest,
-            1.0,
-            [1.0; 3],
-            op.blend,
-            Some(&op.clip),
-            &op.context,
-            attachment_size,
-            surface_format,
-            device,
-            queue,
-            pipelines,
-            resources,
-            encoder,
+            crate::replay::GroupCompositeSpec {
+                bounds: output,
+                uv,
+                foreground_sampling: wgpu::FilterMode::Nearest,
+                opacity: 1.0,
+                tint: [1.0; 3],
+                mode: op.blend,
+                clip: Some(&op.clip),
+                attachment_to_root: op.attachment_to_root,
+                scissor: op.scissor,
+            },
+            &mut crate::replay::ReplayContext {
+                viewport_size: attachment_size,
+                surface_format,
+                device,
+                queue,
+                pipelines,
+                resources,
+                encoder,
+            },
             target,
-            op.scissor,
         )
     }
 }
@@ -727,5 +732,11 @@ impl BackdropSnapshots {
         let index = self.captured.len();
         self.captured.push(((group.clone(), pass), snapshot));
         Ok(self.captured[index].1.texture())
+    }
+
+    pub(crate) fn release(&mut self, pool: &mut crate::resources::texture_pool::TexturePool) {
+        for (_, tex) in self.captured.drain(..) {
+            pool.release(tex);
+        }
     }
 }

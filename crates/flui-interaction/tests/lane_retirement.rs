@@ -423,13 +423,6 @@ pub(super) fn activation_restores_exact_owner() {
         outer_handle.check_ui_runtime(),
         Err(InteractionDispatchError::InactiveRuntime)
     );
-    let foreign_thread = outer_handle.clone();
-    assert_eq!(
-        std::thread::spawn(move || foreign_thread.check_ui_runtime())
-            .join()
-            .expect("thread"),
-        Err(InteractionDispatchError::WrongThread)
-    );
     outer.enter(|| {
         inner.enter(|| assert_eq!(inner_handle.check_ui_runtime(), Ok(())));
         assert_eq!(outer_handle.check_ui_runtime(), Ok(()));

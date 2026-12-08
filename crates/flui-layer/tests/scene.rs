@@ -852,3 +852,61 @@ pub(crate) fn a_content_is_not_truncated_to_a_mark_of_another_content() {
     content.pop_effect();
     content.truncate(mark);
 }
+
+/// A version counts every retirement of its lineage, a patch that retires
+/// nothing carries the count on, and a retired node is one the version no
+/// longer finds: the count tells a cache keyed by node to look, and the
+/// version's nodes tell it which to drop.
+pub(crate) fn a_version_counts_every_retirement_of_its_lineage() {
+    const LEAVES: usize = 6;
+    let (mut owner, leaves) = owner_with_leaves(LEAVES);
+    let root = owner.current().root();
+    assert_eq!(owner.current().retired_count(), 0);
+
+    let retire = |owner: &mut SceneOwner, keep: &[SceneNodeId], gone: &[SceneNodeId]| {
+        apply(
+            owner,
+            std::iter::once(publish(root, slots(keep)))
+                .chain(gone.iter().map(|node| SceneOp::Retire { node: *node })),
+        )
+        .expect("detached nodes retire");
+    };
+
+    retire(&mut owner, &leaves[3..], &leaves[..3]);
+    assert_eq!(owner.current().retired_count(), 3);
+    assert!(
+        leaves[..3]
+            .iter()
+            .all(|node| owner.current().node(*node).is_none()),
+        "a retired node is gone from the version"
+    );
+    assert!(
+        leaves[3..]
+            .iter()
+            .all(|node| owner.current().node(*node).is_some()),
+        "a kept node stays"
+    );
+
+    // A patch that retires nothing keeps the count.
+    apply(&mut owner, [publish(leaves[3], empty())]).expect("a republish applies");
+    assert_eq!(owner.current().retired_count(), 3);
+
+    retire(&mut owner, &[], &leaves[3..]);
+    assert_eq!(owner.current().retired_count(), LEAVES as u64);
+
+    // A node minted into a retired node's slot is another node: the retired
+    // id stays absent while the new one is found.
+    let mut writer = owner.writer();
+    let late = writer.mint_node();
+    writer.push(publish(late, empty()));
+    writer.push(publish(root, slots(&[late])));
+    owner.apply(SURFACE).expect("a fresh leaf publishes");
+    assert!(owner.current().node(late).is_some());
+    assert!(
+        leaves
+            .iter()
+            .all(|node| owner.current().node(*node).is_none())
+    );
+    retire(&mut owner, &[], &[late]);
+    assert_eq!(owner.current().retired_count(), LEAVES as u64 + 1);
+}

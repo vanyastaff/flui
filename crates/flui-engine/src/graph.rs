@@ -420,6 +420,6 @@ mod tests {
         let mut bindings = TransientBindings::default();
         bindings.materialize(&graph.textures, &graph.schedule, &mut pool);
         assert_eq!(bindings.physical_count(), 2);
-        bindings.release();
+        bindings.release(&mut pool);
     }
 }

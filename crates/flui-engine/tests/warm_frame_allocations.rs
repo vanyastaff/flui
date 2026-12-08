@@ -13,8 +13,11 @@ use flui_foundation::testing::heap::{CountingAllocator, HeapCounts};
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
+static HEAP_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 #[test]
 fn warm_rect_gradient_text_record_allocates_nothing() {
+    let _guard = HEAP_LOCK.lock();
     use std::sync::Arc;
 
     use flui_engine::{
@@ -189,4 +192,236 @@ fn warm_rect_gradient_text_record_allocates_nothing() {
         "warm RenderGraph build + compile + materialize must perform 0 heap allocations, got {} ({} bytes)",
         rg_spent.allocations, rg_spent.allocated_bytes
     );
+}
+
+#[test]
+fn warm_retained_boundary_repaint_and_scene3d_record_allocate_nothing() {
+    use std::sync::Arc;
+
+    use flui_engine::{
+        testing::{FrameEncoder, FramePainter, record_scene_version},
+        wgpu,
+    };
+    use flui_foundation::geometry::{Matrix4, Rect};
+    use flui_foundation::{RenderId, SurfaceGeneration};
+    use flui_layer::{
+        ClipRectLayer, Effect, OpacityLayer, SceneOp, SceneOwner, SurfaceKey, TransformLayer,
+    };
+    use flui_painting::{
+        Canvas, DisplayList,
+        paint::{Clip, Paint},
+        scene3d::{Camera3d, DirectionalLight3d, Mesh3d, MeshInstance3d, PbrMaterial, Scene3d},
+        styling::Color,
+    };
+
+    let _guard = HEAP_LOCK.lock();
+
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
+    let adapter = match pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        apply_limit_buckets: false,
+        ..Default::default()
+    })) {
+        Ok(adapter) => adapter,
+        Err(error) => {
+            assert!(
+                std::env::var_os("FLUI_REQUIRE_GPU").is_none(),
+                "FLUI_REQUIRE_GPU is set, but no GPU adapter was available: {error}"
+            );
+            return;
+        }
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("Warm boundary and Scene3d allocation test"),
+        ..Default::default()
+    }))
+    .expect("allocation test device");
+    let device = Arc::new(device);
+    let queue = Arc::new(queue);
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Warm boundary target"),
+        size: wgpu::Extent3d {
+            width: 512,
+            height: 512,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut painter = FramePainter::with_shared_device(
+        Arc::clone(&device),
+        Arc::clone(&queue),
+        format,
+        (512, 512),
+    );
+
+    // Scenario 1: warm repaint of a retained boundary holding effects and 24 chunks (> 16,
+    // exercising `ChunkBlocks` reuse, spare `BoundaryContent`/`Chunk` recycling, and walk).
+    let surface = SurfaceKey {
+        size: (512, 512),
+        generation: SurfaceGeneration::ZERO,
+    };
+    let mut owner = SceneOwner::new();
+    let boundary = {
+        let mut writer = owner.writer();
+        let node = writer.mint_node();
+        let mut root_content = writer.content_builder();
+        root_content.slot(node);
+        let root_id = writer.current().root();
+        writer.push(SceneOp::Publish {
+            node: root_id,
+            content: root_content.finish_shared(),
+        });
+        let mut child = writer.content_builder();
+        let mut list = DisplayList::new();
+        let mut canvas = Canvas::new();
+        for idx in 0_u32..24 {
+            canvas.record_into(list);
+            canvas.draw_rect(
+                Rect::from_xywh(f64::from(idx * 8), 8.0, 6.0, 6.0),
+                &Paint::fill(Color::RED),
+            );
+            list = canvas.take_recording();
+            let cv = writer.next_content_version().expect("version");
+            child.chunk(writer.chunk(RenderId::new(100 + idx as usize), 0, cv, &mut list));
+        }
+        writer.push(SceneOp::Publish {
+            node,
+            content: child.finish_shared(),
+        });
+        node
+    };
+    let initial = owner.apply(surface).expect("initial apply");
+    owner.restock(initial.released.reclaim());
+    let ack_init = owner.completed(Some(initial.id));
+    owner.restock(ack_init.reclaim());
+
+    let mut list_buf = DisplayList::new();
+    let mut canvas_buf = Canvas::new();
+    let mut repaint_boundary = |owner: &mut SceneOwner, tick: u8| {
+        let applied = {
+            let mut writer = owner.writer();
+            let mut builder = writer.content_builder();
+            builder.push_effect(
+                Effect::from(ClipRectLayer::new(
+                    Rect::from_xywh(0.0, 0.0, 400.0, 400.0),
+                    Clip::HardEdge,
+                )),
+                RenderId::new(10),
+                0,
+            );
+            builder.push_effect(Effect::from(OpacityLayer::new(0.95)), RenderId::new(11), 0);
+            builder.push_effect(
+                Effect::from(TransformLayer::new(Matrix4::translation(4.0, 4.0, 0.0))),
+                RenderId::new(12),
+                0,
+            );
+            let fill_color =
+                [Color::rgb(40, 120, 200), Color::rgb(200, 120, 40)][usize::from(tick % 2)];
+            for idx in 0_u32..24 {
+                canvas_buf.record_into(std::mem::take(&mut list_buf));
+                canvas_buf.draw_rect(
+                    Rect::from_xywh(f64::from(idx * 8) + f64::from(tick), 8.0, 6.0, 6.0),
+                    &Paint::fill(fill_color),
+                );
+                list_buf = canvas_buf.take_recording();
+                let cv = writer.next_content_version().expect("version");
+                builder.chunk(writer.chunk(
+                    RenderId::new(100 + idx as usize),
+                    0,
+                    cv,
+                    &mut list_buf,
+                ));
+            }
+            builder.pop_effect();
+            builder.pop_effect();
+            builder.pop_effect();
+            writer.push(SceneOp::Publish {
+                node: boundary,
+                content: builder.finish_shared(),
+            });
+            owner.apply(surface).expect("repaint apply")
+        };
+        owner.restock(applied.released.reclaim());
+        let completed = owner.completed(Some(applied.id));
+        owner.restock(completed.reclaim());
+    };
+
+    // Warm 3 frames so spare pools and painter segment arenas reach steady state.
+    for tick in 1_u8..=3 {
+        repaint_boundary(&mut owner, tick);
+        painter.begin_frame().expect("warmup begin");
+        record_scene_version(&mut painter, owner.current()).expect("warmup record");
+        let mut enc = FrameEncoder::new(&device, Some("warmup boundary"));
+        painter.render_to_view(&view, &mut enc).expect("encode");
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    let before_repaint = HeapCounts::now();
+    repaint_boundary(&mut owner, 4);
+    let repaint_spent = HeapCounts::now().since(before_repaint);
+    assert_eq!(
+        repaint_spent.allocations, 0,
+        "warm retained boundary repaint (effects + 24 chunks) must perform 0 heap allocations, got {} ({} bytes)",
+        repaint_spent.allocations, repaint_spent.allocated_bytes
+    );
+
+    // Scenario 2: warm `Scene3d` CPU-prep recording (PBR mesh + live 2D surface texture).
+    let mut panel_canvas = Canvas::new();
+    panel_canvas.draw_rect(
+        Rect::from_xywh(0.0, 0.0, 64.0, 64.0),
+        &Paint::fill(Color::rgb(40, 180, 240)),
+    );
+    let panel_dl = Arc::new(panel_canvas.finish());
+    let panel_mat = PbrMaterial::default()
+        .roughness(0.7)
+        .try_live_2d_surface(panel_dl, 64, 64, Color::WHITE)
+        .expect("valid surface depth");
+    let cam = Camera3d::perspective([0.0, 0.5, 2.5], [0.0, 0.0, 0.0], 45.0_f64.to_radians());
+    let sun = DirectionalLight3d::new([-0.3, -0.8, -0.5], [1.0, 1.0, 1.0], 3.0);
+    let scene3d = Scene3d::new(cam)
+        .with_lights(vec![sun])
+        .with_instance(MeshInstance3d::new(
+            Mesh3d::quad(1.2, 1.2),
+            panel_mat,
+            Matrix4::IDENTITY,
+        ));
+    let mut s3d_canvas = Canvas::new();
+    s3d_canvas.draw_scene3d(Rect::from_xywh(16.0, 16.0, 256.0, 256.0), scene3d);
+    let mut s3d_builder = flui_layer::SceneBuilder::new();
+    s3d_builder.add_picture(s3d_canvas.finish());
+    let s3d_scene = s3d_builder.build();
+
+    for _ in 0..2 {
+        painter.begin_frame().expect("warmup 3d begin");
+        record_scene_version(&mut painter, s3d_scene.version()).expect("warmup 3d record");
+        let mut enc = FrameEncoder::new(&device, Some("warmup 3d"));
+        painter.render_to_view(&view, &mut enc).expect("encode 3d");
+        queue.submit([enc.finish()]);
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        painter.finish_frame();
+    }
+
+    painter.begin_frame().expect("measured 3d begin");
+    let before_3d = HeapCounts::now();
+    record_scene_version(&mut painter, s3d_scene.version()).expect("measured 3d record");
+    let spent_3d = HeapCounts::now().since(before_3d);
+    assert_eq!(
+        spent_3d.allocations, 0,
+        "warm Scene3d recording must perform 0 heap allocations, got {} ({} bytes)",
+        spent_3d.allocations, spent_3d.allocated_bytes
+    );
+    let mut enc = FrameEncoder::new(&device, Some("measured 3d"));
+    painter.render_to_view(&view, &mut enc).expect("encode 3d");
+    queue.submit([enc.finish()]);
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    painter.finish_frame();
 }

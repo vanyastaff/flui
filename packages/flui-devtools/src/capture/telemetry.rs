@@ -10,7 +10,7 @@
 use std::num::NonZeroU64;
 use std::thread::ThreadId;
 
-use flui_sdk::foundation::{PresentationId, UiRuntimeId};
+use flui_sdk::foundation::{PresentationId, RasterCounters, UiRuntimeId};
 use tracing::field::{Field, Visit};
 use tracing::{Level, Metadata};
 use web_time::Duration;
@@ -98,6 +98,7 @@ pub struct ProducedFrame {
     pub(super) input_latency_max: Duration,
     pub(super) inputs_overflowed: bool,
     pub(super) gpu_time: Option<Duration>,
+    pub(super) raster: Option<RasterCounters>,
 }
 
 impl ProducedFrame {
@@ -205,6 +206,13 @@ impl ProducedFrame {
     pub const fn gpu_time(&self) -> Option<Duration> {
         self.gpu_time
     }
+
+    /// The raster counters reported with the frame, when a GPU raster backend
+    /// ran it.
+    #[must_use]
+    pub const fn raster(&self) -> Option<RasterCounters> {
+        self.raster
+    }
 }
 
 /// Which of the two telemetry events a record is.
@@ -232,9 +240,15 @@ pub(super) struct TelemetryFields {
     input_latency_max_us: Option<u64>,
     inputs_overflowed: Option<bool>,
     gpu_us: Option<u64>,
+    has_raster: bool,
+    raster: RasterCounters,
 }
 
 /// What a telemetry event says, once its ids are known to be valid.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "stack-only transient moved straight into the ring without a heap box"
+)]
 pub(super) enum Telemetry {
     /// A produced frame.
     Frame(ProducedFrame),
@@ -273,6 +287,7 @@ impl TelemetryFields {
                 input_latency_max: Duration::from_micros(self.input_latency_max_us?),
                 inputs_overflowed: self.inputs_overflowed?,
                 gpu_time: None,
+                raster: self.has_raster.then_some(self.raster),
             })),
             TelemetryKind::GpuTime => Some(Telemetry::GpuTime {
                 runtime,
@@ -286,22 +301,95 @@ impl TelemetryFields {
 
 impl Visit for TelemetryFields {
     fn record_u64(&mut self, field: &Field, value: u64) {
-        let slot = match field.name() {
-            "ui_runtime_id" => &mut self.runtime,
-            "presentation" => &mut self.presentation,
-            "frame_id" => &mut self.frame_id,
-            "segment_us" => &mut self.segment_us,
-            "build_us" => &mut self.build_us,
-            "layout_us" => &mut self.layout_us,
-            "paint_us" => &mut self.paint_us,
-            "composite_us" => &mut self.composite_us,
-            "produce_to_present_us" => &mut self.produce_to_present_us,
-            "input_count" => &mut self.input_count,
-            "input_latency_max_us" => &mut self.input_latency_max_us,
-            "gpu_us" => &mut self.gpu_us,
-            _ => return,
-        };
-        *slot = Some(value);
+        match field.name() {
+            "ui_runtime_id" => self.runtime = Some(value),
+            "presentation" => self.presentation = Some(value),
+            "frame_id" => self.frame_id = Some(value),
+            "segment_us" => self.segment_us = Some(value),
+            "build_us" => self.build_us = Some(value),
+            "layout_us" => self.layout_us = Some(value),
+            "paint_us" => self.paint_us = Some(value),
+            "composite_us" => self.composite_us = Some(value),
+            "produce_to_present_us" => self.produce_to_present_us = Some(value),
+            "input_count" => self.input_count = Some(value),
+            "input_latency_max_us" => self.input_latency_max_us = Some(value),
+            "gpu_us" => self.gpu_us = Some(value),
+            "nodes_entered" => {
+                self.has_raster = true;
+                self.raster.nodes_entered = value;
+            }
+            "cull_tests" => {
+                self.has_raster = true;
+                self.raster.cull_tests = value;
+            }
+            "chunks_recorded" => {
+                self.has_raster = true;
+                self.raster.chunks_recorded = value;
+            }
+            "region_passes" => {
+                self.has_raster = true;
+                self.raster.region_passes = value;
+            }
+            "recording_cache_hits" => {
+                self.has_raster = true;
+                self.raster.recording_cache_hits = value;
+            }
+            "recording_cache_evictions" => {
+                self.has_raster = true;
+                self.raster.recording_cache_evictions = value;
+            }
+            "recording_cache_bytes" => {
+                self.has_raster = true;
+                self.raster.recording_cache_bytes = value;
+            }
+            "pipeline_builds" => {
+                self.has_raster = true;
+                self.raster.pipeline_builds = u32::try_from(value).unwrap_or(u32::MAX);
+            }
+            "glyph_atlas_occupancy_permille" => {
+                self.has_raster = true;
+                self.raster.glyph_atlas_occupancy_permille =
+                    u16::try_from(value).unwrap_or(u16::MAX);
+            }
+            "texture_atlas_occupancy_permille" => {
+                self.has_raster = true;
+                self.raster.texture_atlas_occupancy_permille =
+                    u16::try_from(value).unwrap_or(u16::MAX);
+            }
+            "inbox_wait_us" => {
+                self.has_raster = true;
+                self.raster.inbox_wait_us = value;
+            }
+            "raster_cpu_us" => {
+                self.has_raster = true;
+                self.raster.raster_cpu_us = value;
+            }
+            "render_passes" => {
+                self.has_raster = true;
+                self.raster.gpu.render_passes = value;
+            }
+            "pipeline_binds" => {
+                self.has_raster = true;
+                self.raster.gpu.pipeline_binds = value;
+            }
+            "bind_group_binds" => {
+                self.has_raster = true;
+                self.raster.gpu.bind_group_binds = value;
+            }
+            "draws" => {
+                self.has_raster = true;
+                self.raster.gpu.draws = value;
+            }
+            "texture_copies" => {
+                self.has_raster = true;
+                self.raster.gpu.texture_copies = value;
+            }
+            "clip_masks" => {
+                self.has_raster = true;
+                self.raster.gpu.clip_masks = value;
+            }
+            _ => {}
+        }
     }
 
     fn record_bool(&mut self, field: &Field, value: bool) {

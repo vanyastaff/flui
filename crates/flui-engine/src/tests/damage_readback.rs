@@ -14,7 +14,7 @@ use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Matrix4, Offset, Rect};
 use flui_layer::{
     BackdropFilterLayer, ContentToken, DamageRegion, Layer, LayerDiffer, LayerNode, LayerTree,
-    OffsetLayer, PictureLayer, Scene, TransformLayer,
+    OffsetLayer, PictureLayer, Scene, StampedTree, TransformLayer,
 };
 use flui_painting::paint::{BlendMode, ImageFilter, Path};
 use flui_painting::styling::Color;
@@ -113,7 +113,7 @@ fn scene(
     boundaries: &[Boundary<'_>],
     backdrop: Option<Rect<f64>>,
 ) -> Authored {
-    let mut tree = LayerTree::new(
+    let mut tree = StampedTree::new(
         LayerNode::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
     );
@@ -144,13 +144,13 @@ fn scene(
 /// A hand-built scene with the stamped tree it was made from: the differ
 /// reads the tree's boundary stamps, which the scene's version does not keep.
 struct Authored {
-    tree: LayerTree,
+    tree: StampedTree,
     scene: Scene,
 }
 
 impl Authored {
-    fn new(tree: LayerTree) -> Self {
-        let scene = Scene::new(tree.clone());
+    fn new(tree: StampedTree) -> Self {
+        let scene = Scene::new(flui_layer::LayerTree::clone(&tree));
         Self { tree, scene }
     }
 }
@@ -2030,7 +2030,7 @@ fn a_removed_shader_mask_leaves_nothing_behind() {
         ContentToken::mint(),
     );
     let build = |masked: bool| {
-        let mut tree = LayerTree::new(
+        let mut tree = StampedTree::new(
             LayerNode::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)))
                 .with_boundary(id(1), root.clone()),
         );
@@ -2087,9 +2087,9 @@ fn backdrop_scene(
     root: &ContentToken,
     backdrop: &ContentToken,
     paint_backdrop: &dyn Fn(&mut Canvas),
-    extra: &dyn Fn(&mut LayerTree, flui_layer::LayerId),
+    extra: &dyn Fn(&mut StampedTree, flui_layer::LayerId),
 ) -> Authored {
-    let mut tree = LayerTree::new(
+    let mut tree = StampedTree::new(
         LayerNode::new(Layer::from(TransformLayer::new(Matrix4::IDENTITY)))
             .with_boundary(id(1), root.clone()),
     );
@@ -2349,14 +2349,14 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
         ContentToken::mint(),
     );
     let red_child = || rect_picture(Rect::from_xywh(0.0, 0.0, 16.0, 16.0), Color::RED);
-    let boundary = |tree: &mut LayerTree, root_id, at: Offset<f64>| {
+    let boundary = |tree: &mut StampedTree, root_id, at: Offset<f64>| {
         tree.push_child(
             root_id,
             LayerNode::new(Layer::from(OffsetLayer::new(at))).with_boundary(id(2), card.clone()),
         )
     };
     let opacity = |alpha: f64, blend: BlendMode| {
-        move |tree: &mut LayerTree, root_id| {
+        move |tree: &mut StampedTree, root_id| {
             let card = boundary(tree, root_id, Offset::new(40.0, 40.0));
             let layer = tree.push_child(
                 card,
@@ -2369,7 +2369,7 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
     let dst_over_opacity = opacity(1.0, BlendMode::DstOver);
     // Device: the clip is (20, 20)-(50, 50), the mask (20, 20)-(80, 80), the
     // child (20, 20)-(36, 36).
-    let clipped_mask = |tree: &mut LayerTree, root_id| {
+    let clipped_mask = |tree: &mut StampedTree, root_id| {
         let card = boundary(tree, root_id, Offset::new(20.0, 20.0));
         let clipped = tree.push_child(
             card,
@@ -2389,7 +2389,7 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
     };
     // Device: the opacity layer holds a clip of (20, 20)-(50, 50) and a mask
     // of (20, 20)-(80, 80) whose child fills it.
-    let mask_in_opacity = |tree: &mut LayerTree, root_id| {
+    let mask_in_opacity = |tree: &mut StampedTree, root_id| {
         let card = boundary(tree, root_id, Offset::new(20.0, 20.0));
         let faded = tree.push_child(card, Layer::from(OpacityLayer::new(0.5)));
         let clipped = tree.push_child(
@@ -2414,7 +2414,7 @@ fn an_effect_layer_composites_its_whole_region_with_its_mode() {
     // Name, the layers the row adds under the root, the samples it must read.
     type Row<'a> = (
         &'static str,
-        &'a dyn Fn(&mut LayerTree, flui_layer::LayerId),
+        &'a dyn Fn(&mut StampedTree, flui_layer::LayerId),
         &'static [((u32, u32), [u8; 4])],
     );
     let rows: [Row<'_>; 4] = [
