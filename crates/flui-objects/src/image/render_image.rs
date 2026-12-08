@@ -60,7 +60,9 @@ pub struct RenderImage {
     /// so a 2x asset renders at half its pixel dimensions.
     scale: f64,
     /// Where the image is painted inside the laid-out box. Paint-only:
-    /// sizing never reads it.
+    /// sizing never reads it. A nine-slice's `center` is in the source's
+    /// pixels; [`placement_over`](Self::placement_over) scales it to the
+    /// pixels drawn.
     placement: ImagePlacement,
     /// Blended into each image pixel with `color_blend_mode`, before the
     /// opacity applies. `None` paints the image's own colours.
@@ -147,12 +149,6 @@ impl RenderImage {
         }
         self.source_size = size;
         flui_rendering::RenderUpdateImpact::LAYOUT
-    }
-
-    /// Returns the record each layout writes its folded constraints to, if
-    /// one is installed.
-    pub fn display_demand(&self) -> Option<&DisplayDemand> {
-        self.display_demand.as_ref()
     }
 
     /// Installs the record each layout writes its folded constraints to, or
@@ -264,20 +260,44 @@ impl RenderImage {
     /// slice lies outside the image: nothing would be painted.
     pub fn paint_rect_in(&self, box_size: Size) -> Option<Rect> {
         let pixels = self.image.as_ref().map_or(self.source_size, Image::size);
-        self.placement.destination(
+        self.placement_over(pixels).destination(
             Rect::from_xywh(0.0, 0.0, box_size.width, box_size.height),
             pixels,
             self.natural_size(),
         )
     }
 
+    /// The placement in the coordinates of `pixels`, a decode of the
+    /// source: a nine-slice's `center`, given in source pixels, scaled on
+    /// each axis by the pixels' share of the source (ADR-0422 §6). A fitted
+    /// placement, and a source with an empty or non-finite axis, are kept
+    /// as they are.
+    fn placement_over(&self, pixels: Size) -> ImagePlacement {
+        let ImagePlacement::Sliced { center } = self.placement else {
+            return self.placement;
+        };
+        let source = self.source_size();
+        let usable = |extent: f64| extent.is_finite() && extent > 0.0;
+        if !usable(source.width) || !usable(source.height) || pixels == source {
+            return self.placement;
+        }
+        // Divided before multiplied, so an edge at the source's extent lands
+        // exactly on the pixels' extent and the slices stay inside them.
+        let x = |edge: f64| edge / source.width * pixels.width;
+        let y = |edge: f64| edge / source.height * pixels.height;
+        ImagePlacement::sliced(Rect::from_ltrb(
+            x(center.left()),
+            y(center.top()),
+            x(center.right()),
+            y(center.bottom()),
+        ))
+    }
+
     /// The image's logical size: source pixels divided by the scale. May
     /// overflow to infinity for a tiny scale; the placement bounds it.
     fn natural_size(&self) -> Size {
-        Size::new(
-            self.source_size.width / self.scale,
-            self.source_size.height / self.scale,
-        )
+        let source = self.source_size();
+        Size::new(source.width / self.scale, source.height / self.scale)
     }
 
     /// The box a `RenderImage` whose source is `source_size` image pixels at
@@ -345,7 +365,7 @@ impl Inspect for RenderImage {
 
     fn inspect(&self, out: &mut Fields<'_>) {
         out.field("has_image", &self.image.is_some());
-        out.field("source_size", &self.source_size);
+        out.field("source_size", &self.source_size());
         out.field("width", &self.width).unit(Unit::LogicalPx);
         out.field("height", &self.height).unit(Unit::LogicalPx);
         out.field("scale", &self.scale).default(&1.0_f64);
@@ -398,7 +418,7 @@ impl RenderBox for RenderImage {
         });
         let paint =
             (self.opacity < 1.0).then(|| Paint::fill(Color::WHITE.with_opacity(self.opacity)));
-        self.placement.paint(
+        self.placement_over(image.size()).paint(
             ctx.canvas(),
             Rect::from_xywh(0.0, 0.0, size.width, size.height),
             image,

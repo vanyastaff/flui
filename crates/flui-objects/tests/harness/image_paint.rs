@@ -1,8 +1,8 @@
 //! Rows of `RenderImage` (`crates/flui-objects/src/image/render_image.rs`): what it answers
 //! before its image resolves, what its colour, blend mode and opacity setters mark, how a
-//! decode reduced below its source lays out and draws, and what its layout writes to its
-//! `DisplayDemand`. The pixels those properties paint are held by the facade's
-//! `image_paint_readback` rows.
+//! decode reduced below its source lays out and draws, a nine-slice of one included, and what
+//! its layout writes to its `DisplayDemand`. The pixels those properties paint are held by the
+//! facade's `image_paint_readback` rows.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -221,18 +221,7 @@ pub(super) fn harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it(
                 answers[0], answers[1],
                 "{fit:?} under {constraints:?}: the reduced decode answers as the full one"
             );
-            let [full_draws, reduced_draws] = runs.map(|run| {
-                run.draw_list()
-                    .iter()
-                    .filter_map(|command| match &command.op {
-                        DrawOp::ImageRegion { region, .. } => {
-                            let placed = command.payload(*region);
-                            Some((placed.src, placed.dst))
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<(Rect, Rect)>>()
-            });
+            let [full_draws, reduced_draws] = runs.map(|run| image_regions(&run));
             assert_eq!(full_draws.len(), 1, "{fit:?}: {full_draws:?}");
             assert_eq!(reduced_draws.len(), 1, "{fit:?}: {reduced_draws:?}");
             let ((full_src, full_dst), (reduced_src, reduced_dst)) =
@@ -261,6 +250,77 @@ pub(super) fn harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it(
                 );
             }
         }
+    }
+}
+
+/// The image regions a run drew, as source and destination rectangles.
+fn image_regions(run: &flui_rendering::testing::FrameRun) -> Vec<(Rect, Rect)> {
+    run.draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::ImageRegion { region, .. } => {
+                let placed = command.payload(*region);
+                Some((placed.src, placed.dst))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// A nine-slice whose `center` is in source pixels draws a decode reduced by non-uniform
+/// steps (337 by 253 of a 400 by 300 source) as the full decode does: the same nine
+/// destinations, and each source rectangle the full one scaled by the pixels' share of the
+/// source on its axis, the far edges landing on the pixels' own extent (ADR-0422 §6).
+/// `paint_rect_in` answers the box for both.
+pub(super) fn harness_image_slices_a_reduced_decode_at_its_scaled_centre() {
+    let source = Size::new(400.0, 300.0);
+    let placement = ImagePlacement::sliced(Rect::from_ltrb(40.0, 30.0, 360.0, 270.0));
+    let full = RenderImage::from_image(pixels(400, 300), placement);
+    let mut reduced = RenderImage::new(source, placement);
+    let _ = reduced.set_image(Some(pixels(337, 253)));
+    let box_size = Size::new(500.0, 200.0);
+    for image in [&full, &reduced] {
+        assert_eq!(
+            image.paint_rect_in(box_size),
+            Some(Rect::from_ltrb(0.0, 0.0, 500.0, 200.0))
+        );
+    }
+    let [full_regions, reduced_regions] = [full, reduced].map(|image| {
+        image_regions(
+            &RenderTester::mount(box_node(image))
+                .with_size(box_size)
+                .run_frame(),
+        )
+    });
+    assert_eq!(full_regions.len(), 9, "{full_regions:#?}");
+    assert_eq!(reduced_regions.len(), 9, "{reduced_regions:#?}");
+    let (share_x, share_y) = (337.0 / 400.0, 253.0 / 300.0);
+    for ((full_src, full_dst), (reduced_src, reduced_dst)) in
+        full_regions.into_iter().zip(reduced_regions)
+    {
+        for (reduced_edge, full_edge) in [
+            (reduced_dst.left(), full_dst.left()),
+            (reduced_dst.right(), full_dst.right()),
+            (reduced_dst.top(), full_dst.top()),
+            (reduced_dst.bottom(), full_dst.bottom()),
+        ] {
+            assert!(
+                (reduced_edge - full_edge).abs() < 1e-9,
+                "{reduced_dst:?} lands where {full_dst:?} does"
+            );
+        }
+        for (reduced_edge, full_edge, share) in [
+            (reduced_src.left(), full_src.left(), share_x),
+            (reduced_src.right(), full_src.right(), share_x),
+            (reduced_src.top(), full_src.top(), share_y),
+            (reduced_src.bottom(), full_src.bottom(), share_y),
+        ] {
+            assert!(
+                (reduced_edge - full_edge * share).abs() < 1e-9,
+                "{reduced_src:?} samples what {full_src:?} does of the source"
+            );
+        }
+        assert!(reduced_src.right() <= 337.0 && reduced_src.bottom() <= 253.0);
     }
 }
 

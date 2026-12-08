@@ -16381,6 +16381,10 @@ fn family_image_paint() {
                 image_paint::harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it,
             ),
             (
+                "image_slices_a_reduced_decode_at_its_scaled_centre",
+                image_paint::harness_image_slices_a_reduced_decode_at_its_scaled_centre,
+            ),
+            (
                 "image_box_size_is_the_box_its_layout_takes",
                 image_paint::harness_image_box_size_is_the_box_its_layout_takes,
             ),

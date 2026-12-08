@@ -258,7 +258,8 @@ impl Image {
     }
 
     /// Paints the image as a nine-slice that fills the box: `center`, in
-    /// decoded image pixels, stretches; the corners keep their size.
+    /// the source's pixels, stretches; the corners keep their size. Pixels
+    /// decoded below the source draw it scaled by their share of the source.
     ///
     /// Replaces any fit, alignment or repetition.
     #[must_use]
