@@ -53,6 +53,17 @@ bind_java_type! {
 }
 
 bind_java_type! {
+    pub InputDevice => "android.view.InputDevice",
+    type_map = {
+        crate::android_sdk::android::view::InputDevice => "android.view.InputDevice",
+    },
+    methods {
+        static fn get_device(arg0: jint) -> crate::android_sdk::android::view::InputDevice,
+        fn get_motion_range(arg0: jint, arg1: jint) -> "android.view.InputDevice$MotionRange",
+    },
+}
+
+bind_java_type! {
     pub View => "android.view.View",
     methods {
         fn get_height() -> jint,
@@ -91,6 +102,14 @@ bind_java_type! {
         fn get_scaled_maximum_fling_velocity() -> jint,
         fn get_scaled_minimum_fling_velocity() -> jint,
         fn get_scaled_touch_slop() -> jint,
+    },
+}
+
+bind_java_type! {
+    pub ViewConfigurationApi26 => "android.view.ViewConfiguration",
+    methods {
+        fn get_scaled_horizontal_scroll_factor() -> jfloat,
+        fn get_scaled_vertical_scroll_factor() -> jfloat,
     },
 }
 

@@ -7,8 +7,8 @@ use flui_animation::{
 };
 use flui_animation::{AnimationRunFuture, RunCanceled};
 use flui_foundation::{IdMint, Listenable, ListenerCallback, ListenerId};
-use parking_lot::Mutex;
 use std::{
+    cell::RefCell,
     future::Future,
     pin::Pin,
     rc::Rc,
@@ -38,7 +38,7 @@ struct Hook {
     controller: AnimationController,
     action: Action,
     armed: AtomicBool,
-    replacement: Rc<Mutex<Option<AnimationRunFuture>>>,
+    replacement: Rc<RefCell<Option<AnimationRunFuture>>>,
 }
 impl Hook {
     fn run(&self) {
@@ -55,7 +55,7 @@ impl Hook {
                     .controller
                     .animate_to(0.9, Some(Duration::from_secs(1)))
                     .expect("replacement run");
-                *self.replacement.lock() = Some(next);
+                *self.replacement.borrow_mut() = Some(next);
             }
             Action::Stop => {
                 self.controller.stop().expect("stop from sample");
@@ -121,7 +121,7 @@ fn exercise(method: Method, action: Action) {
     let mut lifecycle =
         AnimationController::builder(Duration::from_secs(1)).build_on(Some(&Vsync::new()));
     let controller = lifecycle.controller().clone();
-    let replacement = Rc::new(Mutex::new(None));
+    let replacement = Rc::new(RefCell::new(None));
     let hook = Rc::new(Hook {
         controller: controller.clone(),
         action,
@@ -173,7 +173,10 @@ fn exercise(method: Method, action: Action) {
                 "stale sample cannot overwrite replacement start"
             );
             assert!(matches!(poll(&mut original), Poll::Ready(Err(_))));
-            let mut next = replacement.lock().take().expect("new future installed");
+            let mut next = replacement
+                .borrow_mut()
+                .take()
+                .expect("new future installed");
             assert!(poll(&mut next).is_pending());
             controller.tick_at(std::time::Duration::from_secs_f64(1.0));
             assert_eq!(controller.value(), 0.9);
@@ -363,7 +366,7 @@ fn failed_source_is_dropped(status_fails: bool, retarget: bool) {
                     controller: controller.clone(),
                     action: Action::PanicAfterStop,
                     armed: AtomicBool::new(true),
-                    replacement: Rc::new(Mutex::new(None)),
+                    replacement: Rc::new(RefCell::new(None)),
                 }),
                 _first: CountedDrop(drops.clone()),
                 _second: CountedDrop(drops.clone()),
@@ -453,7 +456,7 @@ fn hostile_source_after_sample_failure(initial: bool) {
             controller: controller.clone(),
             action: Action::PanicAfterStop,
             armed: AtomicBool::new(true),
-            replacement: Rc::new(Mutex::new(None)),
+            replacement: Rc::new(RefCell::new(None)),
         }),
         _first: CountedDrop(drops.clone()),
         _second: CountedDrop(drops.clone()),
@@ -646,24 +649,24 @@ fn status_failure_drops_retired_source_and_callback() {
             controller: controller.clone(),
             action: Action::Read,
             armed: AtomicBool::new(false),
-            replacement: Rc::new(Mutex::new(None)),
+            replacement: Rc::new(RefCell::new(None)),
         }),
         _first: CountedDrop(drops.clone()),
         _second: CountedDrop(drops.clone()),
         initial: false,
     };
     let mut original = controller.animate_with(source).expect("source installed");
-    let callback_id = Rc::new(Mutex::new(None));
+    let callback_id = Rc::new(RefCell::new(None));
     let callback_id_read = callback_id.clone();
     let first = CountedDrop(drops.clone());
     let second = CountedDrop(drops.clone());
     let id = controller.listen_status(std::rc::Rc::new(move |_| {
         let _opaque = (&first, &second);
-        let id = callback_id_read.lock().take().expect("registered id");
+        let id = callback_id_read.borrow_mut().take().expect("registered id");
         drop(id);
         panic!("authoritative status failure");
     }));
-    *callback_id.lock() = Some(id);
+    *callback_id.borrow_mut() = Some(id);
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         controller.stop().expect("stop source");
     }));
@@ -774,12 +777,12 @@ fn retirement_failure_drops_later_callback_envelope() {
 #[derive(Clone, Debug)]
 struct TerminalProbe {
     label: &'static str,
-    drops: Rc<Mutex<Vec<&'static str>>>,
+    drops: Rc<RefCell<Vec<&'static str>>>,
     panics: bool,
 }
 impl Drop for TerminalProbe {
     fn drop(&mut self) {
-        self.drops.lock().push(self.label);
+        self.drops.borrow_mut().push(self.label);
         assert!(!self.panics, "{}", self.label);
     }
 }
@@ -879,7 +882,7 @@ fn terminal_fixture(
 
 fn terminal_owner_matrix(kind: TerminalOwner) {
     for panics in [false, true] {
-        let drops = Rc::new(Mutex::new(Vec::new()));
+        let drops = Rc::new(RefCell::new(Vec::new()));
         let probe = |label| TerminalProbe {
             label,
             drops: drops.clone(),
@@ -898,12 +901,12 @@ fn terminal_owner_matrix(kind: TerminalOwner) {
             assert!(outcome.is_ok());
         }
         assert_eq!(
-            *drops.lock(),
+            *drops.borrow_mut(),
             vec!["terminal first", "terminal second"],
             "a failing destructor does not stop the next one"
         );
         // A new independent owner still releases its healthy resources.
-        let next = Rc::new(Mutex::new(Vec::new()));
+        let next = Rc::new(RefCell::new(Vec::new()));
         let probe = |label| TerminalProbe {
             label,
             drops: next.clone(),
@@ -914,7 +917,7 @@ fn terminal_owner_matrix(kind: TerminalOwner) {
             probe("next first"),
             probe("next second"),
         ));
-        assert_eq!(*next.lock(), vec!["next first", "next second"]);
+        assert_eq!(*next.borrow_mut(), vec!["next first", "next second"]);
     }
 }
 
@@ -932,7 +935,7 @@ fn switch_terminal_owner() {
 }
 
 fn shared_terminal_owners_keep_independent_aliases_live() {
-    let drops = Rc::new(Mutex::new(Vec::new()));
+    let drops = Rc::new(RefCell::new(Vec::new()));
     let controller = AnimationController::builder(Duration::from_secs(1)).build();
     let alias = controller.clone();
     let probe = TerminalProbe {
@@ -946,12 +949,12 @@ fn shared_terminal_owners_keep_independent_aliases_live() {
         }))
         .forget();
     drop(controller);
-    assert!(drops.lock().is_empty());
+    assert!(drops.borrow_mut().is_empty());
     alias.forward().expect("surviving controller");
     alias.tick_at(std::time::Duration::from_secs_f64(1.0));
     assert_eq!(alias.value(), 1.0);
     drop(alias);
-    assert_eq!(*drops.lock(), vec!["controller alias"]);
+    assert_eq!(*drops.borrow_mut(), vec!["controller alias"]);
 
     let parent = std::rc::Rc::new(AnimationController::builder(Duration::from_secs(1)).build());
     let proxy = ProxyAnimation::new(parent.clone());
@@ -977,7 +980,7 @@ fn shared_terminal_owners_keep_independent_aliases_live() {
 
 fn driven_terminal_cancels_before_retiring_callback() {
     let vsync = Vsync::new();
-    let drops = Rc::new(Mutex::new(Vec::new()));
+    let drops = Rc::new(RefCell::new(Vec::new()));
     let probe = TerminalProbe {
         label: "driven first",
         drops: drops.clone(),
@@ -1005,7 +1008,7 @@ fn driven_terminal_cancels_before_retiring_callback() {
         Err(flui_animation::AnimationError::Disposed)
     ));
     assert_eq!(vsync.len(), 0, "cancellation precedes capture retirement");
-    assert_eq!(*drops.lock(), vec!["driven first"]);
+    assert_eq!(*drops.borrow_mut(), vec!["driven first"]);
 
     let owner = AnimationController::builder(Duration::from_secs(1)).build_on(Some(&vsync));
     let observer = owner.controller().clone();
@@ -1056,9 +1059,9 @@ impl std::ops::DerefMut for TerminalParent {
 struct TerminalParentState {
     /// The ledger's own listener ids: minted, never reused after a removal.
     ids: IdMint<ListenerId>,
-    values: Mutex<Vec<(ListenerId, ListenerCallback)>>,
-    statuses: Mutex<Vec<(ListenerId, flui_animation::StatusObserver)>>,
-    removed: Rc<Mutex<Vec<&'static str>>>,
+    values: RefCell<Vec<(ListenerId, ListenerCallback)>>,
+    statuses: RefCell<Vec<(ListenerId, flui_animation::StatusObserver)>>,
+    removed: Rc<RefCell<Vec<&'static str>>>,
     fail_removal: bool,
     registrations: AtomicUsize,
     fail_registration_at: usize,
@@ -1066,7 +1069,7 @@ struct TerminalParentState {
     sample: f64,
     fail_status: AtomicBool,
     probe: Option<TerminalProbe>,
-    reenter: Mutex<Option<std::rc::Rc<dyn Fn()>>>,
+    reenter: RefCell<Option<Rc<dyn Fn()>>>,
 }
 impl std::fmt::Debug for TerminalParent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1082,8 +1085,8 @@ impl TerminalParentState {
         );
     }
     fn removed(&self, kind: &'static str) {
-        self.removed.lock().push(kind);
-        let callback = self.reenter.lock().take();
+        self.removed.borrow_mut().push(kind);
+        let callback = self.reenter.borrow_mut().take();
         if let Some(callback) = callback {
             callback();
         }
@@ -1094,7 +1097,7 @@ impl TerminalParentState {
     /// The test's own ledger: a registration runs through `register`'s hooks.
     fn admit(&self, callback: ListenerCallback) -> flui_foundation::ListenerId {
         self.register();
-        let mut values = self.values.lock();
+        let mut values = self.values.borrow_mut();
         let id = self.ids.next().expect("the test ledger has ids to issue");
         values.push((id, callback));
         id
@@ -1103,7 +1106,7 @@ impl TerminalParentState {
     /// The test's own withdrawal, with its removal hooks.
     fn withdraw(&self, id: flui_foundation::ListenerId) {
         let removed = {
-            let mut values = self.values.lock();
+            let mut values = self.values.borrow_mut();
             values
                 .iter()
                 .position(|(candidate, _)| *candidate == id)
@@ -1146,14 +1149,14 @@ impl Animation<f64> for TerminalParent {
     ) -> flui_foundation::Subscription {
         self.register();
         let id = {
-            let mut statuses = self.statuses.lock();
+            let mut statuses = self.statuses.borrow_mut();
             let id = self.ids.next().expect("the test ledger has ids to issue");
             statuses.push((id, observer));
             id
         };
         flui_foundation::Subscription::for_source(&self.state, id, |source, id, recovery| {
             let removed = {
-                let mut statuses = source.statuses.lock();
+                let mut statuses = source.statuses.borrow_mut();
                 statuses
                     .iter()
                     .position(|(candidate, _)| *candidate == id)
@@ -1175,13 +1178,13 @@ impl Animation<f64> for TerminalParent {
         AnimationStatus::ForwardSettled
     }
 }
-fn terminal_parent(fail_removal: bool) -> std::rc::Rc<TerminalParent> {
+fn terminal_parent(fail_removal: bool) -> Rc<TerminalParent> {
     std::rc::Rc::new(TerminalParent {
         state: Rc::new(TerminalParentState {
             ids: IdMint::new(),
-            values: Mutex::new(Vec::new()),
-            statuses: Mutex::new(Vec::new()),
-            removed: Rc::new(Mutex::new(Vec::new())),
+            values: RefCell::new(Vec::new()),
+            statuses: RefCell::new(Vec::new()),
+            removed: Rc::new(RefCell::new(Vec::new())),
             fail_removal,
             registrations: AtomicUsize::new(0),
             fail_registration_at: 0,
@@ -1189,7 +1192,7 @@ fn terminal_parent(fail_removal: bool) -> std::rc::Rc<TerminalParent> {
             sample: 0.5,
             fail_status: AtomicBool::new(false),
             probe: None,
-            reenter: Mutex::new(None),
+            reenter: RefCell::new(None),
         }),
     })
 }
@@ -1214,10 +1217,10 @@ fn parent_subscriptions_detach_all_after_failure() {
             })
         );
         flui_foundation::panic::discard_payload(failure);
-        assert!(parent.values.lock().is_empty());
-        assert!(parent.statuses.lock().is_empty());
+        assert!(parent.values.borrow_mut().is_empty());
+        assert!(parent.statuses.borrow_mut().is_empty());
         assert_eq!(
-            *parent.removed.lock(),
+            *parent.removed.borrow_mut(),
             vec!["value removal", "status removal"]
         );
     }
@@ -1225,10 +1228,10 @@ fn parent_subscriptions_detach_all_after_failure() {
     let curved = CurvedAnimation::new(parent.clone(), flui_animation::Linear);
     let alias = curved.clone();
     drop(curved);
-    assert!(parent.removed.lock().is_empty());
+    assert!(parent.removed.borrow_mut().is_empty());
     drop(alias);
     assert_eq!(
-        *parent.removed.lock(),
+        *parent.removed.borrow_mut(),
         vec!["value removal", "status removal"]
     );
 }
@@ -1236,25 +1239,25 @@ fn switch_disposal_commits_before_reentrant_parent_removal() {
     let parent = terminal_parent(false);
     let switch = Rc::new(AnimationSwitch::new(parent.clone(), None));
     let weak = Rc::downgrade(&switch);
-    *parent.reenter.lock() = Some(std::rc::Rc::new(move || {
+    *parent.reenter.borrow_mut() = Some(std::rc::Rc::new(move || {
         let switch = weak.upgrade().expect("independent switch alias");
         switch.dispose();
         assert_eq!(switch.value(), 0.5);
     }));
     switch.dispose();
     assert_eq!(
-        *parent.removed.lock(),
+        *parent.removed.borrow_mut(),
         vec!["value removal", "status removal"]
     );
     drop(switch);
     assert_eq!(
-        *parent.removed.lock(),
+        *parent.removed.borrow_mut(),
         vec!["value removal", "status removal"]
     );
 }
 fn split_owned_curves_retire_independently() {
     for panics in [false, true] {
-        let drops = Rc::new(Mutex::new(Vec::new()));
+        let drops = Rc::new(RefCell::new(Vec::new()));
         let probe = |label| {
             TerminalCurve(TerminalProbe {
                 label,
@@ -1280,9 +1283,9 @@ fn split_owned_curves_retire_independently() {
         } else {
             assert!(failure.is_ok());
         }
-        assert_eq!(*drops.lock(), vec!["split first", "split second"]);
+        assert_eq!(*drops.borrow_mut(), vec!["split first", "split second"]);
     }
-    let next = Rc::new(Mutex::new(Vec::new()));
+    let next = Rc::new(RefCell::new(Vec::new()));
     let curve = |label| {
         TerminalCurve(TerminalProbe {
             label,
@@ -1298,7 +1301,7 @@ fn split_owned_curves_retire_independently() {
     assert_eq!(split.transform(0.25), 0.25);
     drop(split);
     assert_eq!(
-        *next.lock(),
+        *next.borrow_mut(),
         vec!["healthy next first", "healthy next second"]
     );
 }
@@ -1323,7 +1326,7 @@ impl Curve for PartialCloneCurve {
     }
 }
 fn split_partial_clone_failure_drops_the_partial_clone() {
-    let drops = Rc::new(Mutex::new(Vec::new()));
+    let drops = Rc::new(RefCell::new(Vec::new()));
     let curve = |label, fail_clone| PartialCloneCurve {
         probe: TerminalProbe {
             label,
@@ -1347,14 +1350,14 @@ fn split_partial_clone_failure_drops_the_partial_clone() {
     assert_eq!(split.transform(0.25), 0.25, "original remains usable");
     drop(split);
     assert_eq!(
-        *drops.lock(),
+        *drops.borrow_mut(),
         vec!["cloned first", "cloned first", "cloned second"],
         "the partial clone and the original are each dropped once"
     );
 }
 
 fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
-    let drops = Rc::new(Mutex::new(Vec::new()));
+    let drops = Rc::new(RefCell::new(Vec::new()));
     let mut parent = terminal_parent(false);
     std::rc::Rc::get_mut(&mut parent)
         .expect("unique test parent")
@@ -1373,9 +1376,9 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         Some("parent registration failure")
     );
     flui_foundation::panic::discard_payload(failure);
-    assert_eq!(*drops.lock(), vec!["constructor curve"]);
-    assert!(parent.values.lock().is_empty());
-    assert_eq!(*parent.removed.lock(), vec!["value removal"]);
+    assert_eq!(*drops.borrow_mut(), vec!["constructor curve"]);
+    assert!(parent.values.borrow_mut().is_empty());
+    assert_eq!(*parent.removed.borrow_mut(), vec!["value removal"]);
 
     let mut parent = terminal_parent(false);
     std::rc::Rc::get_mut(&mut parent)
@@ -1390,7 +1393,7 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
         Some("parent registration failure")
     );
     flui_foundation::panic::discard_payload(failure);
-    assert!(parent.values.lock().is_empty());
+    assert!(parent.values.borrow_mut().is_empty());
 
     let mut current = terminal_parent(false);
     std::rc::Rc::get_mut(&mut current)
@@ -1410,10 +1413,10 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
     );
     flui_foundation::panic::discard_payload(failure);
     assert!(
-        current.values.lock().is_empty(),
+        current.values.borrow_mut().is_empty(),
         "accepted current registration must detach when later next registration fails"
     );
-    assert_eq!(*current.removed.lock(), vec!["value removal"]);
+    assert_eq!(*current.removed.borrow_mut(), vec!["value removal"]);
 
     let mut current = terminal_parent(false);
     let mut next = terminal_parent(false);
@@ -1466,7 +1469,7 @@ fn constructors_preserve_incoming_sources_and_partial_subscriptions() {
     old.fail_status.store(false, Ordering::SeqCst);
     assert_eq!(proxy.value(), 0.5);
     drop(proxy);
-    let mut dropped = drops.lock().clone();
+    let mut dropped = drops.borrow_mut().clone();
     dropped.sort_unstable();
     assert_eq!(
         dropped,

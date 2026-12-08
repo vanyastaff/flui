@@ -1,7 +1,8 @@
 //! Task wakers retain identity across polls and become inert after retirement.
 
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
-use parking_lot::Mutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Poll, Waker};
@@ -17,10 +18,10 @@ fn retained_waker_lifecycle(eager: bool, complete: bool) {
     });
     let finish = Arc::new(AtomicBool::new(false));
     let task_finish = Arc::clone(&finish);
-    let observed = Arc::new(Mutex::new(Vec::<Waker>::new()));
-    let task_observed = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(Vec::<Waker>::new()));
+    let task_observed = Rc::clone(&observed);
     let future = Box::pin(std::future::poll_fn(move |ctx| {
-        task_observed.lock().push(ctx.waker().clone());
+        task_observed.borrow_mut().push(ctx.waker().clone());
         if task_finish.load(Ordering::Acquire) {
             Poll::Ready(())
         } else {
@@ -36,14 +37,14 @@ fn retained_waker_lifecycle(eager: bool, complete: bool) {
         assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
         token
     };
-    let first = observed.lock()[0].clone();
+    let first = observed.borrow()[0].clone();
     let clone = first.clone();
     let before = requests.load(Ordering::Relaxed);
     first.wake_by_ref();
     clone.wake_by_ref();
     assert_eq!(requests.load(Ordering::Relaxed), before + 1);
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
-    let second = observed.lock()[1].clone();
+    let second = observed.borrow()[1].clone();
     assert!(
         first.will_wake(&second),
         "every poll must reuse the task's waker identity"
@@ -112,15 +113,15 @@ fn pending_waker_does_not_retain_driver() {
     let driver = frame.async_driver();
     let retired = Arc::new(AtomicBool::new(false));
     let guard = Retired(Arc::clone(&retired));
-    let observed = Arc::new(Mutex::new(None::<Waker>));
-    let task_observed = Arc::clone(&observed);
+    let observed = Rc::new(RefCell::new(None::<Waker>));
+    let task_observed = Rc::clone(&observed);
     let token = driver.spawn_local(Box::pin(std::future::poll_fn(move |ctx| {
         let _guard = &guard;
-        *task_observed.lock() = Some(ctx.waker().clone());
+        *task_observed.borrow_mut() = Some(ctx.waker().clone());
         Poll::<()>::Pending
     })));
     assert_eq!(frame.pump_background(|| {}).expect("live owner turn"), 1);
-    let waker = observed.lock().clone().expect("polled waker");
+    let waker = observed.borrow().clone().expect("polled waker");
     drop(driver);
     drop(frame);
     assert!(

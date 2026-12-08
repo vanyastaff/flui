@@ -235,12 +235,11 @@ nor cancelled by a caller whose `TaskToken` is gone, and it restores the
 unreached tail of the pump's ready batch. Removing the slot runs no user
 code: the future was taken out of it for the poll.
 
-**`notify_frame_completion` wakes no waiter under its lock.** A waker whose
-`wake()` re-polls the same `FrameCompletionFuture` inline locks that
-`Arc<Mutex<FrameCompletionState>>` from inside `poll()`; held across the
-call, that self-relock on the non-reentrant `parking_lot::Mutex` never
-returns. The waker is taken out from under the lock and called after it is
-released. A waker that panics is caught and traced (`tracing::error!` with
+**`notify_frame_completion` wakes no waiter under its borrow.** A waker whose
+`wake()` re-polls the same `FrameCompletionFuture` inline borrows that
+`Rc<RefCell<FrameCompletionState>>` from inside `poll()`; held across the
+call, that second borrow panics. The waker is taken out from under the borrow
+and called after it ends. A waker that panics is caught and traced (`tracing::error!` with
 `payload_text`) without stopping the loop: every other waiter still gets
 its `completed` value and its own wake, and the first panic is raised once
 every waiter has been notified, the same catch-then-resume shape
@@ -394,9 +393,9 @@ therefore finds the owner thread, records a late visual update, returns
 registry FIRST and issues the frame demand second, and it issues one only when
 the registry held no live waiter before that push.
 
-**Conflict:** demand-then-register is not equivalent once a frame can run
-concurrently. A frame beginning on another thread can both start and drain the
-registry in the window between the demand and the push, so the waiter misses
+**Conflict:** demand-then-register is not equivalent once a hook or waker can drive a
+frame inline (`UpdateScheduler` is `!Send`, so no other thread can). A frame so driven
+can both start and drain the registry in the window between the demand and the push, so the waiter misses
 the very frame it paid for and silently buys a redundant next one. Registering
 first makes the registration the linearization point. An entry is then either
 inside the batch a drain took under the registry guard, and is served by that
@@ -411,7 +410,7 @@ what makes the registry the natural place to keep the demand memo.
 under the registry guard, and the demand call is `request_frame_if_enabled()`
 rather than the ungated `request_frame()`. The guard is released before the demand,
 because the demand reaches the `on_frame_scheduled` hook, which must find every
-scheduler mutex, `completion_waiters` included, free. **Unasserted:** no test
+scheduler lock and borrow, `completion_waiters` included, free. **Unasserted:** no test
 pins this.
 
 That predicate has two halves, and only the first belongs to the registry:
@@ -473,7 +472,7 @@ That predicate has two halves, and only the first belongs to the registry:
   cursor that retires the tombstones it walks past, which makes the scan
   amortized O(1): 121 registrations behind a run of tombstones take 241
   probes, against 14,641 for a scan from the front each time, all under the
-  registry mutex. **Unasserted:** no test pins this.
+  registry borrow. **Unasserted:** no test pins this.
 - Gating the demand on `phase() == Idle`. Rejected: it goes silent in the post-drain window, where
   `notify_frame_completion` has already emptied the registry but the phase is
   still `PostFrame`, so a waiter registered from a completion waker
@@ -488,7 +487,7 @@ That predicate has two halves, and only the first belongs to the registry:
   wake-under-lock shape `notify_frame_completion` refuses.
   `notify_frame_completion_still_wakes_a_later_waiter_when_an_earlier_waker_panics`
   pins one half of the contract it breaks. The other half, an inline-polling
-  waker finding free the lock its own future's `poll` takes: **Unasserted:** no
+  waker finding free the borrow its own future's `poll` takes: **Unasserted:** no
   test pins this.
 
 **Trade-off accepted:** a registration landing mid-frame while no other waiter
@@ -727,7 +726,7 @@ task map that costs about 0.2 ms at N=100,000 with R=0 before a single future
 runs.
 
 **Choice:** the owner-local `TaskStore` keeps `tasks: RefCell<BTreeMap<AsyncTaskId,
-Task>>` beside an index of ready ids, `ready: Mutex<Vec<AsyncTaskId>>`, in the
+Task>>` beside an index of ready ids, `ready: CrossThreadMutex<Vec<AsyncTaskId>>`, in the
 store's cross-thread half (the only part a `Waker` reaches). Every path that
 sets a task's `ready` flag `true` (`spawn_local`, `TaskWaker::wake_by_ref`'s
 false→true edge once the task is admitted, `spawn_local_eager`'s post-poll
