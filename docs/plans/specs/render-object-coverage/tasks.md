@@ -3725,3 +3725,113 @@ expectation; the mutation run was not made, since cargo-gamma is not installed.
 Files outside the task's list: `crates/flui-widgets/tests/contracts.rs` (the four rows of
 `nested_scroll_channel`) and `crates/flui-widgets/tests/collapsing_header.rs`, where the two
 header rows sit beside the screen they build on.
+
+### RC33
+
+Built: `crates/flui-widgets/src/overlay/placement.rs`, exported from the crate root:
+`PlacementSide`, `PlacementAlignment`, `NoFit`, `Placed`, `AnchoredPlacement` (`new`,
+`fallback`, `alignment`, `gap`, `margin`, `no_fit`; `room`, `limit`, `place`),
+`PlacementMemory`, `PlacementArea` (`of`, `within`) and the delegate `AnchoredLayout`. `limit`
+is the room of the roomiest listed side under `NoFit::Shrink` and the area less the margin under
+`NoFit::Overlap`; `place` keeps `current` while the child still fits there, else takes the first
+listed side with room, else the roomiest, then clamps into the area less the margin, a child
+larger than it standing at the area's start (the right in right-to-left text), and computes
+`covers_anchor` and `anchor_in_area` from the rectangles. `AnchoredLayout` limits the child to
+`limit`, reads the memory before `place` and writes the side after it, and leaves the memory out
+of `should_relayout`. `PlacementArea::of` depends on `view_padding` and `view_insets` of the
+nearest `MediaQuery` and takes `view_insets + padding()`. The popup menu's own delegate and the
+selection toolbar's `ToolbarLayout` are deleted: `MenuPanel` builds `AnchoredLayout` with below
+then above, a start alignment and `NoFit::Overlap`, its state holding the memory; the toolbar's
+look is built by a stateful `PlacedToolbar` whose state holds the memory, with above then below,
+gap and margin 8 and `NoFit::Overlap`.
+
+Decisions the spec left open, taken here:
+
+- `room` and `limit` take the reading direction, which the proposed signatures left out: the
+  room on `Start` is the left or the right of the anchor.
+- The alignment along a side is `PlacementAlignment` (`Start`, `Center`, `End`). A start or end
+  alignment hangs from the anchor's other edge where the child would run past the area: that is
+  the menu's horizontal flip at a window edge, which its placement row
+  ("a click by the right edge flips left") pins and which a shift into the area alone would not
+  give.
+- The toolbar placed against two anchor points, the top of the start's line and the bottom of
+  the end's line, with a gap of 8 over and 32 under. Its anchor is now one rectangle between the
+  two points, reaching 24 further down for the handle under the end, with one gap of 8. A
+  toolbar is centred over the middle of the selection rather than over its start, the
+  changelog's "Changed" line; its placement rows pass unchanged.
+- A child with room on no side goes on the roomiest listed side, compared by the area of each
+  room, the earlier on a tie. The menu and the toolbar went to their second side before.
+- `covers_anchor` is computed: the child's rectangle overlaps the anchor's interior, a
+  zero-size anchor (the menu's pointer) included. A child with room on no side that ends in the
+  gap covers nothing and says so.
+- A dry baseline query of `RenderCustomSingleChildLayoutBox` calls `position_for_child` too,
+  which writes the memory; a side written so is kept only while it still fits, as
+  `PlacementMemory`'s documentation says.
+- `NoFit::Shrink` is the default of `AnchoredPlacement::new`, so a caller asks for a covered
+  anchor by name.
+- The tests are integration tests (`crates/flui-widgets/tests/anchored_placement.rs`), as the
+  Definition of Done asks, in place of a test module beside `placement.rs`.
+- `a_placement_stays_above_the_keyboard` runs on `HeadlessHost` with a docked keyboard: a
+  scenario `Tester` window has no keyboard inset, which the ADR-0400 entry of `docs/gaps.md`
+  lists.
+- The remembered side of the menu and of the toolbar is not pinned through either widget: the
+  menu's anchor does not move while it is open, and no toolbar test moves an anchor across a
+  threshold. `a_placement_keeps_its_side_across_a_rebuild` pins it through a view of its own
+  that holds the memory in its state, as both do.
+
+Tests (`crates/flui-widgets/tests/anchored_placement.rs`):
+`a_placement_takes_its_preferred_side_when_it_fits` (each of the four sides, with gap 4),
+`a_placement_falls_back_in_order` (below and after without room, over taken; after taken over
+over), `a_placement_shifts_to_stay_inside` (margin 8 at both edges),
+`a_placement_does_not_flip_back_and_forth_at_the_threshold` (room 49 and 51 alternated, the side
+kept; afresh, the preferred side; an unlisted current side not kept),
+`a_placement_keeps_its_side_across_a_rebuild` (`Tester`: the anchor moved by a signal keeps the
+child over it, a fresh mount goes under), `a_placement_mirrors_in_rtl` (the side, the alignment,
+the flip at the left edge and `room` on `Start`),
+`a_placement_of_a_child_larger_than_the_area_is_finite` (the area's start in both directions,
+infinite and NaN sizes and anchors, an unbounded area, inside the area for anchors in and out of
+it, `anchor_in_area`), `a_placement_that_shrinks_fits_on_its_roomiest_side` (the limit, and a
+mounted child of 1000 held to it), `a_placement_that_overlaps_reports_that_it_covers_its_anchor`,
+`a_placement_stays_above_the_keyboard` (a docked keyboard 100 tall moves the child over its
+anchor; without it, under). The popup menu's rows (`contracts::context_menu_area`) and the
+selection toolbar's (`contracts::selection_menu`, `contracts::selection_area_menu`) pass unchanged.
+
+Each rule was broken by hand once, the file restored after each run (`cargo test -p
+flui-widgets --test widgets_it` with the module's or the contract's filter): the current side
+never kept, caught by `a_placement_does_not_flip_back_and_forth_at_the_threshold` and
+`a_placement_keeps_its_side_across_a_rebuild`; no fallback but the roomiest side, caught by
+`a_placement_falls_back_in_order`, `a_placement_takes_its_preferred_side_when_it_fits` and three
+more; no shift into the area, caught by `a_placement_shifts_to_stay_inside` and two more;
+`Start` and `End` read left to right, and the alignment read left to right, each caught by
+`a_placement_mirrors_in_rtl`; the guard of a non-finite corner, and of a non-finite start, each
+caught by `a_placement_of_a_child_larger_than_the_area_is_finite` (the unbounded-area row was
+added for the first); the limit under `Shrink` taken as the area, and the delegate's height
+limit dropped, each caught by `a_placement_that_shrinks_fits_on_its_roomiest_side`;
+`covers_anchor` always false, caught by
+`a_placement_that_overlaps_reports_that_it_covers_its_anchor`; `PlacementArea::of` taking no
+inset, caught by `a_placement_stays_above_the_keyboard`; the delegate reading no memory, caught
+by `a_placement_keeps_its_side_across_a_rebuild`; the menu's start alignment and its fallback
+above, each caught by `contracts::context_menu_area`; the toolbar's margin, gap and fallback
+below, each caught by `contracts::selection_menu`. One survived: the toolbar's anchor without the
+handle's clearance under the end's line (a toolbar flipped under stands 8 under the line, not
+32); `the_toolbar_follows_a_scroll` checks only that it is under the line, as it did before this
+change, when the same mutation of the old delegate's 32 survived too. cargo-gamma is not
+installed in this session, so no mutation run was made.
+
+Checks: `cargo fmt --all`; `cargo clippy -p flui-widgets -p flui-material -p flui-cupertino -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test --no-fail-fast`: `flui-widgets`
+38 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1 routable, 398 `widgets_it`, 76 and 3 doc
+tests passed; `flui-material` 8 unit, 23 `material_it`, 12 perf, 47 doc tests; `flui-cupertino`
+6 `cupertino_it`, 3 perf, 12 doc tests; `flui-gallery` 22 `gallery_it`, among them
+`every_catalog_export_is_shown_or_classified` with the eight names under `support`.
+`tools/prose-check.sh` against the merge base prints nothing. `tools/preflight.sh --no-mutants` at `416d8194`: no removed or renamed name still named, no edited expectation.
+
+Searches: `rg` for the menu's old delegate finds nothing in the repository, and
+`rg 'ToolbarLayout' crates/` finds nothing; the spec's own mentions (W23 and this task) were
+rewritten to name the delegates by their widgets.
+
+Files outside the task's list: `crates/flui-widgets/src/overlay/mod.rs` and
+`crates/flui-widgets/src/lib.rs` (the module and the exports), `crates/flui-widgets/tests/main.rs`
+(the module), `examples/gallery/coverage.toml` (the eight names under `support`: none is a view),
+`changelog.d/render-coverage-anchored-placement.md`, `docs/gaps.md` (the floating keyboard
+clause of "No text input on mobile and the Web") and W23 of `design-beyond.md`.
