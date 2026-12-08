@@ -1955,18 +1955,17 @@ pub(crate) fn a_repeated_frame_does_not_cancel_viewer_inertia() {
 
 pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
     use crate::nested_scroll::framed;
-    use parking_lot::Mutex;
 
     let mut failures = Vec::new();
     for (family, cancelled) in [("scrollable", false), ("scrollable", true)] {
         let old = ScrollController::new();
         let new = ScrollController::new();
         let incoming = new.position();
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let sink = observed.clone();
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&observed);
         let watched = incoming.clone();
         let subscription = incoming.add_activity_listener(std::rc::Rc::new(move || {
-            sink.lock()
+            sink.borrow_mut()
                 .push((watched.is_scrolling(), watched.user_scroll_direction()));
         }));
         let mut t = show(300.0, 300.0, long_list(&old));
@@ -2006,7 +2005,7 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
                 "{family}: retired terminal started replacement motion or activity"
             ));
         }
-        observed.lock().clear();
+        observed.borrow_mut().clear();
         let fresh = new.pixels();
         finger.press(&mut t, pt(150.0, 250.0));
         finger.move_to(&mut t, pt(150.0, 200.0));
@@ -2016,7 +2015,9 @@ pub(crate) fn replacing_a_scroll_position_cancels_its_contact_and_recovers() {
             "fresh contact drives replacement content"
         );
         assert!(
-            observed.lock().contains(&(true, ScrollDirection::Reverse)),
+            observed
+                .borrow()
+                .contains(&(true, ScrollDirection::Reverse)),
             "fresh movement reaches the real activity consumer"
         );
         finger.cancel(&mut t);
@@ -2891,7 +2892,7 @@ pub(crate) fn cancelling_bouncing_overscroll_settles_without_release_velocity() 
 /// Clamping physics that records the metrics each release hands it.
 #[derive(Debug, Default)]
 struct RecordingPhysics {
-    ratios: parking_lot::Mutex<Vec<DevicePixelRatio>>,
+    ratios: std::cell::RefCell<Vec<DevicePixelRatio>>,
 }
 
 impl flui_widgets::ScrollPhysics for RecordingPhysics {
@@ -2908,7 +2909,7 @@ impl flui_widgets::ScrollPhysics for RecordingPhysics {
         metrics: &flui_widgets::ScrollMetrics,
         velocity_px_per_sec: f64,
     ) -> Option<Box<dyn flui_animation::Simulation>> {
-        self.ratios.lock().push(metrics.device_pixel_ratio);
+        self.ratios.borrow_mut().push(metrics.device_pixel_ratio);
         ClampingScrollPhysics::new().create_ballistic_simulation(metrics, velocity_px_per_sec)
     }
 }
@@ -2935,7 +2936,7 @@ pub(crate) fn scroll_fling_rest_scales_with_device_pixel_ratio() {
     let mut t = Tester::mount_in(framed(300.0, 300.0, widget), TestWindow::new(dense));
     stroke(&mut t, &[(150.0, 250.0), (150.0, 180.0), (150.0, 150.0)]);
     assert_eq!(
-        *recording.ratios.lock(),
+        *recording.ratios.borrow(),
         [two],
         "the release reads the presentation's device pixel ratio"
     );

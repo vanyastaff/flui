@@ -69,6 +69,7 @@
 // the rest is reached by tests only and is built for them alone.
 
 mod entry;
+mod placement;
 mod theater;
 
 #[cfg(test)]
@@ -84,6 +85,10 @@ use flui_objects::SubtreeAnchor;
 use flui_view::element::ElementKind;
 use flui_view::prelude::*;
 use flui_view::{BoxedView, InheritedView, RebuildHandle, ValueKey, impl_inherited_view};
+pub use placement::{
+    AnchoredLayout, AnchoredPlacement, NoFit, Placed, PlacementAlignment, PlacementArea,
+    PlacementMemory, PlacementSide,
+};
 
 use self::theater::Theater;
 use crate::anchored_box::AnchoredBox;

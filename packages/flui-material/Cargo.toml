@@ -32,7 +32,6 @@ tracing = { workspace = true }
 # framework through `flui_sdk::` like any package, and these crates only for
 # what the SDK does not carry.
 [dev-dependencies]
-parking_lot.workspace = true
 # `flui_animation::__runtime::VsyncDriver` ticks a registry the test owns; the
 # SDK surface does not re-export that runtime seam.
 flui-animation = { workspace = true }

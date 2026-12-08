@@ -90,7 +90,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 /// What a driver's disconnect does under `EXIT_ON_DISCONNECT`: records that
 /// it happened, and asks the loop to quit with what [`Self::arm`] gave it.
@@ -98,7 +98,7 @@ use parking_lot::Mutex;
 #[derive(Default)]
 pub(crate) struct Disconnect {
     happened: AtomicBool,
-    quit: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    quit: CrossThreadMutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl Disconnect {

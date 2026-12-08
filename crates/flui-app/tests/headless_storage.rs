@@ -6,7 +6,6 @@ use std::task::{Context, Poll, Waker};
 
 use flui_app::testing::{HeadlessRun, HeadlessRunHandle, RunExit};
 use flui_app::{AppConfig, AppId, AppIdentity, Application, DeterministicExecutors};
-use flui_native::Platform;
 use flui_native::testing::HeadlessPlatform;
 use flui_platform::{
     AppDataDir, StorageError, StorageFuture, StorageName, StoredVersion, Unsupported,
@@ -128,15 +127,13 @@ fn selected_memory_reaches_app() {
     ];
     for (config, selected) in cases {
         let platform = HeadlessPlatform::new();
-        let store = platform.data_store(&selected).expect("headless storage");
+        let store = platform.data_store(&selected);
         let other = if selected == identified {
             directory("another-application")
         } else {
             identified.clone()
         };
-        let other_store = platform
-            .data_store(&other)
-            .expect("another application's storage");
+        let other_store = platform.data_store(&other);
         let seed = store
             .write(&DOCUMENT, b"platform seed", WriteMode::Replace)
             .expect("seed written");
@@ -177,7 +174,7 @@ fn selected_memory_reaches_app() {
 fn memory_isolated_across_runs() {
     let app = directory("isolated-storage");
     let platform = HeadlessPlatform::new();
-    let previous = platform.data_store(&app).expect("headless storage");
+    let previous = platform.data_store(&app);
     let executors = DeterministicExecutors::new();
     let config = AppConfig::new()
         .application_identity(identity())

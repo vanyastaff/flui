@@ -2,7 +2,7 @@
 //! (`http::blocking`), whose connections answer a test's body and block
 //! until aborted where the test asks.
 
-use parking_lot::{Condvar, Mutex};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::time::Duration;
@@ -60,8 +60,8 @@ impl Scripted {
 /// An abort the connection's blocked calls wait on.
 #[derive(Default)]
 struct Line {
-    aborted: Mutex<bool>,
-    changed: Condvar,
+    aborted: CrossThreadMutex<bool>,
+    changed: CrossThreadCondvar,
 }
 
 struct LineAbort {

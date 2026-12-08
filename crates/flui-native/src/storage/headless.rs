@@ -14,17 +14,23 @@ use crate::{host::Host, platform::HostPlatform};
 #[derive(Debug)]
 pub struct HeadlessData;
 
+impl HeadlessData {
+    /// The store of `app` on the headless loop `owner`: under its root, else
+    /// in its memory.
+    fn store(owner: &HeadlessLoop, app: &AppDataDir) -> DataStore {
+        owner.with_state(|state| match &state.data_root {
+            Some(root) => DataStore::on_disk(DataDirs {
+                roaming: root.join("roaming").join(app.as_str()),
+                local: root.join("local").join(app.as_str()),
+            }),
+            None => DataStore::in_memory(state.memory.entry(app.clone()).or_default().clone()),
+        })
+    }
+}
+
 impl host::Storage<HeadlessLoop> for HeadlessData {
     fn data_store(owner: &HeadlessLoop, app: &AppDataDir) -> Option<DataStore> {
-        owner.with_state(|state| {
-            Some(match &state.data_root {
-                Some(root) => DataStore::on_disk(DataDirs {
-                    roaming: root.join("roaming").join(app.as_str()),
-                    local: root.join("local").join(app.as_str()),
-                }),
-                None => DataStore::in_memory(state.memory.entry(app.clone()).or_default().clone()),
-            })
-        })
+        Some(Self::store(owner, app))
     }
 }
 
@@ -41,5 +47,14 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
         self.owner()
             .with_state(|state| state.data_root = Some(root));
         self
+    }
+
+    /// The store [`OwnerPlatform::data_store`](crate::OwnerPlatform::data_store)
+    /// answers for `app` once this platform runs, reached before the run: a
+    /// test seeds what the application finds, or reads back what it wrote,
+    /// on the platform it hands the application.
+    #[must_use]
+    pub fn data_store(&self, app: &AppDataDir) -> DataStore {
+        HeadlessData::store(self.owner(), app)
     }
 }

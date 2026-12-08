@@ -102,7 +102,7 @@ pub enum SessionEndSupport {
 - iOS and Android report `SessionEndPhase::Ending` once per trip to the background (iOS at the
   scene's `sceneDidEnterBackground:`, Android at `onStop` or `onSaveInstanceState`), and their
   answer to it is read: `Block` keeps the process running for at most `window` until the
-  application calls `Platform::release_session_end`. The application stays up for the user's
+  application calls `OwnerPlatform::release_session_end`. The application stays up for the user's
   return: no window closes and the loop does not quit (ADR-0260).
 - iOS begins a UIKit background task on `Block` and ends it exactly once: on release, when UIKit
   expires it (reported), or when the scene comes back. `IOS_BACKGROUND_WINDOW` is under the

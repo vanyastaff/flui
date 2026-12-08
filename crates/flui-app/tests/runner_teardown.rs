@@ -1273,10 +1273,10 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
 /// Red-check: release a refusal only from the guard's settlement — the
 /// platform stays held after the window closed.
 pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
-    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
-    let seen = std::sync::Arc::clone(&refused);
+    let refused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = std::rc::Rc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
-        *seen.lock() = Some(request.address());
+        seen.set(Some(request.address()));
         flui_app::CloseResponse::KeepOpen
     });
     let (run, events, _shared) = guarded_run_with(
@@ -1289,7 +1289,7 @@ pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
     );
     assert_eq!(events.session_end_releases(), 0, "the handler refused");
 
-    let address = refused.lock().expect("the handler was asked");
+    let address = refused.get().expect("the handler was asked");
     flui_app::request_presentation_close(address).expect("the window closes");
     assert_eq!(
         events.session_end_releases(),
@@ -1325,19 +1325,17 @@ pub(crate) fn a_session_end_handler_panic_refuses() {
 /// Red-check: record the refusals only after every window was asked — the
 /// closed window's refusal is installed afterwards and the query blocks.
 pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
-    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
-    let seen = std::sync::Arc::clone(&refused);
+    let refused = std::rc::Rc::new(std::cell::Cell::new(None));
+    let seen = std::rc::Rc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
-        let mut first = seen.lock();
-        match *first {
+        match seen.get() {
             // The first window asked waits for its save.
             None => {
-                *first = Some(request.address());
+                seen.set(Some(request.address()));
                 flui_app::CloseResponse::KeepOpen
             }
             // The next one finishes that save and closes the first window.
             Some(address) => {
-                drop(first);
                 flui_app::request_presentation_close(address).expect("the first window closes");
                 flui_app::CloseResponse::Close
             }
@@ -1734,7 +1732,7 @@ pub(crate) fn capture_drop_panic_keeps_the_first_failure_and_still_flushes() {
 
 /// The contained callback panics an application's frame-failure handler
 /// was told of, by their text.
-type CallbackPanics = std::sync::Arc<parking_lot::Mutex<Vec<String>>>;
+type CallbackPanics = std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>;
 
 /// An application config whose frame-failure handler records each
 /// `CallbackPanic` into `panics`.

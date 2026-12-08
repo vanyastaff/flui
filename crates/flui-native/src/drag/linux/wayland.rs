@@ -45,7 +45,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::rc::Rc;
+use std::rc::{self, Rc};
 
 use rustc_hash::FxHashMap;
 use std::os::fd::AsFd as _;
@@ -54,6 +54,7 @@ use std::time::Duration;
 
 use flui_foundation::geometry::Point;
 use flui_foundation::panic::{FirstPanic, discard_payload};
+use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_foundation::{DataTransferId, IdMint};
 use flui_platform::transfer::data::{
     DataTransferOffer, DragTransport, DropFeedback, RepresentationDescriptor, RepresentationIndex,
@@ -62,10 +63,10 @@ use flui_platform::transfer::data::{
 };
 use flui_platform::transfer::drag::PlatformDragSource;
 use flui_platform::{DragDropEvent, PlatformInput, WindowId};
-use parking_lot::Mutex;
 use wayland_client::Proxy as _;
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
+use wayland_client::protocol::wl_data_source::WlDataSource;
 use wayland_client::protocol::wl_seat::WlSeat;
 use web_time::Instant;
 
@@ -324,34 +325,35 @@ impl State {
     }
 }
 
-/// What the drag and its fetch threads share.
+/// What the drag and its fetch threads share: a fetch's thread reads its
+/// pipe, then takes its completion out of `state` and starts the next
+/// waiting fetch (`fetched`), so `state` is a cross-thread lock and `wake`
+/// a waker the loop's doorbell answers.
 struct Shared {
     /// Wakes the loop, which sends what another thread asked of an offer.
     wake: Box<dyn Fn() + Send + Sync>,
     state: Mutex<State>,
-    /// What the seats' devices recorded, delivered on the loop's turn.
-    wires: Mutex<VecDeque<(WlSeat, DragWire)>>,
-    /// The seats' data devices, which start a session's drag.
-    devices: DataDevices,
-    /// The seats' pointer grabs, which a session starts under.
-    last_input: LastInput,
-    /// What a session's data source recorded, delivered on the loop's turn.
-    source_wires: Mutex<
-        VecDeque<(
-            wayland_client::protocol::wl_data_source::WlDataSource,
-            source::SourceWire,
-        )>,
-    >,
     /// The writes of a session's data under way.
     writers: pipe::Writers,
 }
+
+/// What a session's data source recorded, by its source.
+type SourceWires = VecDeque<(WlDataSource, source::SourceWire)>;
 
 /// The Wayland host's drag and drop: its windows as drag targets and as the
 /// sources of drag sessions. See the module docs.
 pub(crate) struct SeatDrag {
     shared: Arc<Shared>,
+    /// What the seats' devices recorded, delivered on the loop's turn.
+    wires: RefCell<VecDeque<(WlSeat, DragWire)>>,
+    /// What a session's data source recorded, delivered on the loop's turn.
+    source_wires: RefCell<SourceWires>,
     deliveries: RefCell<FxHashMap<WindowId, Rc<WindowDelivery>>>,
     session: RefCell<Option<source::Session>>,
+    /// The seats' pointer grabs, which a session starts under.
+    last_input: LastInput,
+    /// The seats' data devices, which start a session's drag.
+    devices: DataDevices,
 }
 
 impl std::fmt::Debug for SeatDrag {
@@ -360,9 +362,9 @@ impl std::fmt::Debug for SeatDrag {
     }
 }
 
-impl DragListener for Shared {
+impl DragListener for SeatDrag {
     fn dragged(&self, seat: &WlSeat, wire: DragWire) {
-        let mut wires = self.wires.lock();
+        let mut wires = self.wires.borrow_mut();
         // Movements between two turns tell the last alone.
         if let (DragWire::Motion { .. }, Some((held, DragWire::Motion { .. }))) =
             (&wire, wires.back())
@@ -447,19 +449,21 @@ impl SeatDrag {
         let shared = Arc::new(Shared {
             wake,
             state: Mutex::new(State::default()),
-            wires: Mutex::default(),
-            devices: devices.clone(),
-            last_input,
-            source_wires: Mutex::default(),
             writers: pipe::Writers::new(source::MAX_WRITERS),
         });
-        let listener: Weak<Shared> = Arc::downgrade(&shared);
-        devices.listen_drags(listener);
-        Rc::new(Self {
+        let drag = Rc::new(Self {
             shared,
+            wires: RefCell::default(),
+            source_wires: RefCell::default(),
             deliveries: RefCell::default(),
             session: RefCell::new(None),
-        })
+            last_input,
+            devices: devices.clone(),
+        });
+        let weak: rc::Weak<Self> = Rc::downgrade(&drag);
+        let listener: rc::Weak<dyn DragListener> = weak;
+        devices.listen_drags(listener);
+        drag
     }
 
     /// Do what a step left, with no lock held; a panic of the window's
@@ -856,7 +860,7 @@ impl WaylandDrag for SeatDrag {
 
     fn deliver(&self) {
         loop {
-            let next = self.shared.wires.lock().pop_front();
+            let next = self.wires.borrow_mut().pop_front();
             let Some((seat, wire)) = next else {
                 break;
             };
@@ -887,7 +891,7 @@ impl WaylandDrag for SeatDrag {
             }
             std::mem::take(&mut state.windows)
         };
-        self.shared.wires.lock().clear();
+        self.wires.borrow_mut().clear();
         let deliveries = std::mem::take(&mut *self.deliveries.borrow_mut());
         drop((windows, deliveries));
         self.release_session();

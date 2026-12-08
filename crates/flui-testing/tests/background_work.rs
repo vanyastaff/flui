@@ -3,6 +3,7 @@
 //! is skipped or dropped at its next await, a panic answers `Panicked`, and
 //! a refused spawn answers `Refused`.
 
+use flui_foundation::sync::CrossThreadMutex;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -175,8 +176,8 @@ pub(crate) fn a_refused_spawn_answers_refused_at_the_next_pump() {
 /// waker they run with.
 #[derive(Clone, Default)]
 struct Handed {
-    jobs: Arc<parking_lot::Mutex<Vec<ComputeJob>>>,
-    futures: Arc<parking_lot::Mutex<Vec<IoFuture>>>,
+    jobs: Arc<CrossThreadMutex<Vec<ComputeJob>>>,
+    futures: Arc<CrossThreadMutex<Vec<IoFuture>>>,
 }
 
 impl Executor for Handed {

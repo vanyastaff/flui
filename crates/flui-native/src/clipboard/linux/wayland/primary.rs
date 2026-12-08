@@ -255,7 +255,7 @@ impl Released {
 impl super::SeatClipboard {
     pub(super) fn offer_primary(&self, text: SelectionText) {
         // A claim is set only under a serial this window may still use.
-        let last = self.shared.last_input.latest_in_focus();
+        let last = self.last_input.latest_in_focus();
         let previous = {
             let mut primary = self.primary.borrow_mut();
             let source = last.and_then(|input| {
@@ -298,7 +298,7 @@ impl super::SeatClipboard {
     }
 
     pub(super) fn read_primary(&self, answer: Resolver<ClipboardRead>) {
-        let last_seat = self.shared.last_input.latest().map(|input| input.seat);
+        let last_seat = self.last_input.latest().map(|input| input.seat);
         let read = {
             let primary = self.primary.borrow();
             if primary.released {

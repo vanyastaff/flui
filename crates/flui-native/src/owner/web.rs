@@ -21,7 +21,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Weak};
 
 use flui_foundation::panic::catch;
-use parking_lot::Mutex;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -48,7 +47,7 @@ use crate::owner::watch::Watch;
 pub(crate) trait WebHost: 'static {
     /// The displays, made once per loop: the loop holds them for the table's
     /// displays position and hands them to the window it opens.
-    fn displays() -> Arc<dyn HostDisplays>;
+    fn displays() -> Rc<dyn HostDisplays>;
 
     /// The system preference source, for the table's preference position,
     /// kept until the loop quits; it wakes the owner behind `signal` when what
@@ -536,7 +535,7 @@ pub(crate) trait HostDisplays {
 
     /// Keep the snapshot current from the browser's events, each of which
     /// wakes the owner behind `signal`, until the watch is dropped.
-    fn observe(self: Arc<Self>, signal: &Arc<OwnerSignal>) -> Watch;
+    fn observe(self: Rc<Self>, signal: &Arc<OwnerSignal>) -> Watch;
 
     /// Watch the device pixel ratio for a window's layout: `on_change` runs
     /// each time it changes while `active` holds, until the watch is dropped.
@@ -567,7 +566,16 @@ type RafClosureSlot = Rc<RefCell<Option<Closure<dyn FnMut(f64)>>>>;
 /// is the loop, and this holds what the positions reach through it.
 /// [`WebPlatform`](crate::WebPlatform) is its platform.
 pub struct WebLoop {
-    pub(crate) state: Arc<Mutex<WebState>>,
+    /// Whose wakes and timers the owner signal's `Send + Sync` hook
+    /// carries: it finds the loop by this key in [`PageLoop`], on the page's
+    /// one thread.
+    key: Arc<PageKey>,
+    /// Whether the loop runs: set by `run`, cleared at its quit; the
+    /// animation frame loop reads it before each frame.
+    running: Rc<Cell<bool>>,
+    /// Issues the id of every window the page opens, never one twice: a
+    /// window opened after the first retired is another window.
+    pub(crate) window_ids: RefCell<WindowIdMint>,
     /// The page's open window: the callbacks the RAF loop dispatches frames
     /// to. Set when `open_window` creates the single browser window, taken
     /// when it retires.
@@ -589,7 +597,7 @@ pub struct WebLoop {
     /// quits.
     preferences: RefCell<Option<Rc<dyn SystemPreferenceSource>>>,
     /// The screens, as the table made them; shared with the window.
-    pub(crate) displays: Arc<dyn HostDisplays>,
+    pub(crate) displays: Rc<dyn HostDisplays>,
     /// The browser listeners that keep `displays` current; present while the
     /// platform runs.
     display_observers: RefCell<Option<Watch>>,
@@ -611,12 +619,9 @@ pub struct WebLoop {
     turn_deadline: RefCell<(crate::owner::wake_deadline::TurnDeadline, u64)>,
 }
 
-pub(crate) struct WebState {
-    is_running: bool,
-    /// Issues the id of every window the page opens, never one twice: a
-    /// window opened after the first retired is another window.
-    pub(crate) window_ids: WindowIdMint,
-}
+/// The identity of a loop on the page, which its wake hook and timers hold
+/// weakly: no state, so the hook carries nothing of the loop across threads.
+struct PageKey;
 
 // Owner-local (ADR-0327 §5): the loop holds the page's JS-backed state and
 // never leaves the page's one thread.
@@ -624,14 +629,14 @@ static_assertions::assert_not_impl_any!(WebLoop: Send, Sync);
 
 /// A loop that ran on the page, which the owner signal's wake hook reaches.
 /// The hook is `Send + Sync`, as the signal holds every host's, and the loop is
-/// neither, so the hook carries only its loop's state and finds the loop here,
+/// neither, so the hook carries only its loop's key and finds the loop here,
 /// on the page's one thread. Every loop that entered and is alive has its
 /// entry: a second loop on the page leaves the first one's wakes and quit
 /// reaching it.
 struct PageLoop {
-    /// The state of the loop that entered: a hook finds the entry of its own
-    /// loop's state and no other.
-    state: Weak<Mutex<WebState>>,
+    /// The key of the loop that entered: a hook finds the entry of its own
+    /// loop's key and no other.
+    key: Weak<PageKey>,
     owner: std::rc::Weak<WebLoop>,
 }
 
@@ -640,13 +645,13 @@ thread_local! {
 }
 
 impl PageLoop {
-    /// `owner` runs: the wake hook of its state reaches it from now on. The
+    /// `owner` runs: the wake hook of its key reaches it from now on. The
     /// entries of loops that are gone are dropped here, so the list holds the
     /// loops alive at the last `enter` and any that died since: a dead entry
     /// finds nothing, as its loop cannot be upgraded.
     fn enter(owner: &Rc<WebLoop>) {
         let entered = PageLoop {
-            state: Arc::downgrade(&owner.state),
+            key: Arc::downgrade(&owner.key),
             owner: Rc::downgrade(owner),
         };
         // The entries hold weak handles only: dropping one runs no loop code.
@@ -656,12 +661,12 @@ impl PageLoop {
         });
     }
 
-    /// The loop whose state is `state`, if it entered and is still alive.
-    fn of(state: &Weak<Mutex<WebState>>) -> Option<Rc<WebLoop>> {
+    /// The loop whose key is `key`, if it entered and is still alive.
+    fn of(key: &Weak<PageKey>) -> Option<Rc<WebLoop>> {
         PAGE_LOOPS.with_borrow(|loops| {
             loops
                 .iter()
-                .find(|page| Weak::ptr_eq(&page.state, state))
+                .find(|page| Weak::ptr_eq(&page.key, key))
                 .and_then(|page| page.owner.upgrade())
         })
     }
@@ -682,12 +687,8 @@ impl WebLoop {
         // later must not find the launch values (the driver's token among them).
         let launch = launch::take()?;
 
-        let state = WebState {
-            is_running: false,
-            window_ids: WindowIdMint::new(),
-        };
-        let state = Arc::new(Mutex::new(state));
-        let weak = Arc::downgrade(&state);
+        let key = Arc::new(PageKey);
+        let weak = Arc::downgrade(&key);
         let signal = OwnerSignal::new(Arc::new(move || {
             let weak = weak.clone();
             // spawn_local posts a microtask even when the future is ready.
@@ -731,7 +732,9 @@ impl WebLoop {
         }));
         let preferences = H::preferences(&signal)?;
         Ok(Self {
-            state,
+            key,
+            running: Rc::default(),
+            window_ids: RefCell::new(WindowIdMint::new()),
             window: Rc::default(),
             clipboard: H::clipboard(),
             app: Rc::new(AppDelivery::new()),
@@ -749,13 +752,6 @@ impl WebLoop {
             launch,
             turn_deadline: RefCell::new((crate::owner::wake_deadline::TurnDeadline::default(), 0)),
         })
-    }
-
-    pub(crate) fn with_state<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce(&mut WebState) -> R,
-    {
-        f(&mut self.state.lock())
     }
 
     /// The page was hidden or shown again: tell the application's handler, so
@@ -778,9 +774,9 @@ impl WebLoop {
     /// still after a frame neither wanted; a request wakes the owner, whose
     /// turn resumes it ([`resume_frames`](Self::resume_frames)).
     fn start_raf_loop(&self) {
-        let state = Arc::clone(&self.state);
+        let running = Rc::clone(&self.running);
         let window = Rc::clone(&self.window);
-        let displays = Arc::downgrade(&self.displays);
+        let displays = Rc::downgrade(&self.displays);
         let signal = Arc::downgrade(&self.signal);
         let frames = Arc::clone(&self.frames);
 
@@ -791,7 +787,7 @@ impl WebLoop {
         let stopped = Rc::clone(&idle);
 
         *g.borrow_mut() = Some(Closure::new(move |timestamp: f64| {
-            let is_running = state.lock().is_running;
+            let is_running = running.get();
             let delivery = window.borrow().clone();
             if !is_running {
                 return;
@@ -840,7 +836,7 @@ impl WebLoop {
             return;
         };
         let wanted = self.frames.pending() || self.displays.measuring();
-        if idle.get() && wanted && self.state.lock().is_running {
+        if idle.get() && wanted && self.running.get() {
             idle.set(false);
             self.displays.frames_resumed();
             request_frame(slot);
@@ -903,9 +899,9 @@ impl WebLoop {
             .as_micros()
             .div_ceil(1000);
         let delay = i32::try_from(millis).unwrap_or(i32::MAX);
-        let state = Arc::downgrade(&self.state);
+        let key = Arc::downgrade(&self.key);
         let fire = Closure::once_into_js(move || {
-            let Some(owner) = PageLoop::of(&state) else {
+            let Some(owner) = PageLoop::of(&key) else {
                 return;
             };
             let (current, due) = {
@@ -974,7 +970,7 @@ impl host::Loop for WebLoop {
     ) -> Result<(), PlatformError> {
         tracing::info!("Starting web platform");
 
-        self.with_state(|s| s.is_running = true);
+        self.running.set(true);
 
         PageLoop::enter(&self);
         self.signal.start().map_err(|error| PlatformError::Init {
@@ -984,7 +980,7 @@ impl host::Loop for WebLoop {
         // Display events wake the owner through the same signal; they are
         // observed from here on so the first snapshot already follows them.
         *self.display_observers.borrow_mut() =
-            Some(Arc::clone(&self.displays).observe(&self.signal));
+            Some(Rc::clone(&self.displays).observe(&self.signal));
 
         // The page being hidden is the end of the session: the browser may
         // discard it without another event.
@@ -1050,7 +1046,7 @@ impl host::Loop for WebLoop {
         drop(display_observers);
         let page_observers = self.page_observers.borrow_mut().take();
         drop(page_observers);
-        self.with_state(|state| state.is_running = false);
+        self.running.set(false);
         // Shutdown is committed: the handler hears the quit once, and its
         // panic reaches the Rust boundary. The handler is let go after.
         self.app.quit_requested().or_resume(());

@@ -8,15 +8,13 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flui_foundation::geometry::{DevicePixelRatio, Size};
-use flui_native::storage::DataStore;
 use flui_native::{
     AppHandler, HostWindow, NativeClipboard, NativePrimarySelection, OpenWindowError,
     Platform, PlatformError,
 };
-use flui_platform::transfer::data::DragTransport;
 use flui_platform::{
     Cursor, CursorError, DisplaySnapshot, PlatformWindow,
-    AppDataDir, LaunchKey, SystemPreferences,
+    LaunchKey, SystemPreferences,
     AdmittedCommand, ApplyError, WindowCapabilities, WindowGeometry, WindowId, WindowIdMint,
     WindowHandler, WindowOptions, WindowState,
 };
@@ -61,13 +59,7 @@ impl Platform for OutsidePlatform {
         None
     }
 
-    fn data_transfer(&self) -> Rc<dyn DragTransport> {
-        unreachable!("the impl never compiles")
-    }
-
     fn activate(&self, _: bool) {}
-
-    fn release_session_end(&self) {}
 
     fn session_end_support(&self) -> flui_platform::SessionEndSupport {
         flui_platform::SessionEndSupport::NotifyOnly
@@ -94,10 +86,6 @@ impl Platform for OutsidePlatform {
     }
 
     fn page_origin(&self) -> Option<String> {
-        None
-    }
-
-    fn data_store(&self, _: &AppDataDir) -> Option<DataStore> {
         None
     }
 }

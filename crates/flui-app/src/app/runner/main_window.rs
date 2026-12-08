@@ -21,6 +21,7 @@ use crate::app::{
 };
 use flui_engine::RasterPlacement;
 use flui_foundation::panic::catch;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_native::{HostWindow, PendingWindow, PlatformProxy, WindowOpen};
 use flui_view::View;
 use flui_view::dev_reload::Unapplied;
@@ -103,7 +104,7 @@ struct OpenWake {
     ingress: std::sync::Weak<Ingress>,
     batch: Arc<()>,
     ready: AtomicBool,
-    state: parking_lot::Mutex<CompletionState>,
+    state: CrossThreadMutex<CompletionState>,
 }
 impl OpenWake {
     fn failure(&self) -> Option<AppWindowError> {
@@ -351,7 +352,7 @@ impl MainController {
                     ingress: Arc::downgrade(&self.ingress),
                     batch: self.ingress.active_batch(),
                     ready: AtomicBool::new(true),
-                    state: parking_lot::Mutex::new(CompletionState::Waiting),
+                    state: CrossThreadMutex::new(CompletionState::Waiting),
                 }));
                 // Poll once to install the completion waker; no repeated idle polling.
                 self.drive();
@@ -1130,7 +1131,7 @@ where
             move |owner| {
                 let mut application = application;
                 let proxy = owner.proxy();
-                install_owner_platform(owner)?;
+                install_owner_platform(owner);
                 APP_RUNTIME.with(|slot| {
                     let mut runtime = slot.borrow_mut();
                     runtime.main_host_lifecycle = flui_scheduler::AppLifecycleState::Resumed;
@@ -1516,7 +1517,7 @@ mod tests {
         observer: Option<WindowErrorObserver>,
     ) -> AppHandle {
         let proxy = owner.proxy();
-        install_owner_platform(owner).expect("owner signal");
+        install_owner_platform(owner);
         let ingress = Ingress::new(proxy, false);
         let handle = ingress.handle();
         APP_RUNTIME.with(|slot| {

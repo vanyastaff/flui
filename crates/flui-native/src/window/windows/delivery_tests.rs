@@ -234,7 +234,7 @@ fn refused_work_runs_from_the_owners_turn_and_the_loop_still_ends(close: Close) 
                         }
                     }
                 }
-            }))?;
+            }));
             worker_tx
                 .send(std::thread::spawn(move || {
                     // Time for what the owner's turn runs, and for any frame

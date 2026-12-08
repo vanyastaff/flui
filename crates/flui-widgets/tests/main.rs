@@ -42,6 +42,7 @@ mod actions;
 #[path = "activity_indicator.rs"]
 mod activity_indicator;
 mod anchored_drag;
+mod anchored_placement;
 #[expect(
     deprecated,
     reason = "ADR-0400: moves to Tester with its lay_out harness"

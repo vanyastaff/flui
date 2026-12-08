@@ -23,7 +23,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::common::{LaidOut, lay_out, tight};
 use flui_foundation::geometry::Size;
@@ -55,12 +54,12 @@ fn announces(t: &mut Tester, label: &str) -> bool {
 #[derive(Clone, StatefulView)]
 struct ProbeItem {
     index: usize,
-    log: Arc<parking_lot::Mutex<Vec<(usize, &'static str)>>>,
+    log: Rc<std::cell::RefCell<Vec<(usize, &'static str)>>>,
 }
 
 struct ProbeItemState {
     index: usize,
-    log: Arc<parking_lot::Mutex<Vec<(usize, &'static str)>>>,
+    log: Rc<std::cell::RefCell<Vec<(usize, &'static str)>>>,
 }
 
 impl StatefulView for ProbeItem {
@@ -68,29 +67,29 @@ impl StatefulView for ProbeItem {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> ProbeItemState {
         ProbeItemState {
             index: self.index,
-            log: Arc::clone(&self.log),
+            log: Rc::clone(&self.log),
         }
     }
 }
 
 impl ViewState<ProbeItem> for ProbeItemState {
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
-        self.log.lock().push((self.index, "init"));
+        self.log.borrow_mut().push((self.index, "init"));
     }
     fn build(&self, _view: &ProbeItem, _ctx: &dyn BuildContext) -> impl IntoView {
         SizedBox::new(200.0, 48.0)
     }
     fn dispose(&mut self) {
-        self.log.lock().push((self.index, "dispose"));
+        self.log.borrow_mut().push((self.index, "dispose"));
     }
 }
 
 /// Replacing the outer host retires residents of both lazy levels exactly once.
 pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
-    let log = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let captured = Arc::clone(&log);
+    let log = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let captured = Rc::clone(&log);
     let outer = ListView::builder(2, 160.0, move |outer| {
-        let captured = Arc::clone(&captured);
+        let captured = Rc::clone(&captured);
         Some(
             SizedBox::new(200.0, 160.0)
                 .child(
@@ -98,7 +97,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
                         Some(
                             ProbeItem {
                                 index: outer * 100 + inner,
-                                log: Arc::clone(&captured),
+                                log: Rc::clone(&captured),
                             }
                             .boxed(),
                         )
@@ -111,7 +110,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
     .repaint_boundaries(false);
     let mut t = show(outer);
     let residents: Vec<_> = log
-        .lock()
+        .borrow()
         .iter()
         .filter(|(_, what)| *what == "init")
         .map(|(index, _)| *index)
@@ -121,7 +120,7 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
         "both nested lazy hosts must have built visible children: {residents:?}"
     );
     t.replace_root(constrained(SizedBox::new(200.0, 200.0)));
-    let entries = log.lock();
+    let entries = log.borrow();
     for index in residents {
         assert_eq!(
             entries
@@ -139,17 +138,17 @@ pub(crate) fn replacing_nested_lazy_hosts_disposes_every_resident_once() {
 pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_band() {
     const ITEM_COUNT: usize = 100;
     const ITEM_EXTENT: f64 = 48.0;
-    let log: Arc<parking_lot::Mutex<Vec<(usize, &'static str)>>> =
-        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let log: Rc<std::cell::RefCell<Vec<(usize, &'static str)>>> =
+        Rc::new(std::cell::RefCell::new(Vec::new()));
     let list = {
-        let log = Arc::clone(&log);
+        let log = Rc::clone(&log);
         move |offset: f64| {
-            let log = Arc::clone(&log);
+            let log = Rc::clone(&log);
             ListView::builder(ITEM_COUNT, ITEM_EXTENT, move |i| {
                 (i < ITEM_COUNT).then(|| {
                     ProbeItem {
                         index: i,
-                        log: Arc::clone(&log),
+                        log: Rc::clone(&log),
                     }
                     .boxed()
                 })
@@ -161,7 +160,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
     let mut t = show(list(0.0));
 
     let inits_at_start: Vec<usize> = log
-        .lock()
+        .borrow()
         .iter()
         .filter(|(_, what)| *what == "init")
         .map(|(i, _)| *i)
@@ -175,12 +174,12 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
         "an off-band item must not have been created; got {inits_at_start:?}"
     );
     assert!(
-        log.lock().iter().all(|(_, what)| *what != "dispose"),
+        log.borrow().iter().all(|(_, what)| *what != "dispose"),
         "nothing is disposed before the band moves"
     );
 
     t.replace_root(constrained(list(50.0 * ITEM_EXTENT)));
-    let entries = log.lock().clone();
+    let entries = log.borrow().clone();
     let disposed: Vec<usize> = entries
         .iter()
         .filter(|(_, what)| *what == "dispose")
@@ -219,7 +218,7 @@ pub(crate) fn lazy_list_view_builder_stateful_items_init_and_dispose_with_the_ba
         }
     }
     t.replace_root(constrained(SizedBox::new(200.0, 200.0)));
-    let entries = log.lock().clone();
+    let entries = log.borrow().clone();
     for index in live {
         assert_eq!(
             entries
@@ -387,12 +386,12 @@ struct KeyedRow {
     id: u32,
     #[view(key)]
     key: flui_foundation::ValueKey<u32>,
-    inits: Arc<parking_lot::Mutex<Vec<u32>>>,
+    inits: Rc<std::cell::RefCell<Vec<u32>>>,
 }
 
 struct KeyedRowState {
     born_as: u32,
-    log: Arc<parking_lot::Mutex<Vec<u32>>>,
+    log: Rc<std::cell::RefCell<Vec<u32>>>,
 }
 
 impl StatefulView for KeyedRow {
@@ -400,7 +399,7 @@ impl StatefulView for KeyedRow {
     fn create_state(&self, _ctx: &dyn LifecycleContext) -> KeyedRowState {
         KeyedRowState {
             born_as: self.id,
-            log: Arc::clone(&self.inits),
+            log: Rc::clone(&self.inits),
         }
     }
 }
@@ -409,7 +408,7 @@ impl ViewState<KeyedRow> for KeyedRowState {
     fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
         // One entry per STATE created: a preserved element never adds a
         // second entry for its id, a remounted one does.
-        self.log.lock().push(self.born_as);
+        self.log.borrow_mut().push(self.born_as);
     }
     fn build(&self, _view: &KeyedRow, _ctx: &dyn BuildContext) -> impl IntoView {
         // The paragraph carries the STATE's id (what the element was born as),
@@ -418,23 +417,23 @@ impl ViewState<KeyedRow> for KeyedRowState {
     }
 }
 
-type Data = Arc<parking_lot::Mutex<Vec<u32>>>;
+type Data = Rc<std::cell::RefCell<Vec<u32>>>;
 
 fn keyed_list(
     data: &Data,
-    inits: &Arc<parking_lot::Mutex<Vec<u32>>>,
+    inits: &Rc<std::cell::RefCell<Vec<u32>>>,
     with_callback: bool,
 ) -> ListView {
-    let snapshot: Vec<u32> = data.lock().clone();
+    let snapshot: Vec<u32> = data.borrow().clone();
     let count = snapshot.len();
-    let inits = Arc::clone(inits);
+    let inits = Rc::clone(inits);
     let rows = snapshot.clone();
     let list = ListView::builder(count, 48.0, move |i| {
         rows.get(i).map(|&id| {
             KeyedRow {
                 id,
                 key: flui_foundation::ValueKey::new(id),
-                inits: Arc::clone(&inits),
+                inits: Rc::clone(&inits),
             }
             .boxed()
         })
@@ -469,14 +468,14 @@ fn born_ids(t: &mut Tester, ids: &[u32]) -> Vec<u32> {
 /// destroyed it and mounted a fresh row at the destination.
 pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_state() {
     const EXTENT: f64 = 48.0;
-    let data: Data = Arc::new(parking_lot::Mutex::new((0..100).collect()));
-    let inits = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let data: Data = Rc::new(std::cell::RefCell::new((0..100).collect()));
+    let inits = Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut t = show(keyed_list(&data, &inits, true));
     assert_eq!(born_ids(&mut t, &[0, 1, 2]), vec![0, 1, 2]);
 
     // Row 1 moves to index 60; the viewport jumps there in the same frame.
     {
-        let mut d = data.lock();
+        let mut d = data.borrow_mut();
         let row = d.remove(1);
         d.insert(60, row);
     }
@@ -491,7 +490,7 @@ pub(crate) fn lazy_list_view_builder_keyed_row_moving_with_the_viewport_keeps_st
     // Its state is the one it was born with: the element moved, it was not
     // remounted — a remount would read `row1` too (the id is the data), so
     // the evidence is the state log: exactly one state ever created for id 1.
-    let states_for_1 = inits.lock().iter().filter(|&&id| id == 1).count();
+    let states_for_1 = inits.borrow().iter().filter(|&&id| id == 1).count();
     assert_eq!(
         states_for_1, 1,
         "row 1's state must be created once and carried to its new index"
@@ -510,19 +509,19 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
         }
     }
 
-    let data: Data = Arc::new(parking_lot::Mutex::new((0..10).collect()));
-    let inits = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let data: Data = Rc::new(std::cell::RefCell::new((0..10).collect()));
+    let inits = Rc::new(std::cell::RefCell::new(Vec::new()));
     let mut t = show(keyed_list(&data, &inits, false));
     assert_eq!(born_ids(&mut t, &[0, 1, 2]), vec![0, 1, 2]);
 
     // Row 1 moves; resolving the residents' new indexes calls the finder.
     {
-        let mut d = data.lock();
+        let mut d = data.borrow_mut();
         let row = d.remove(1);
         d.insert(5, row);
     }
-    let rows: Vec<u32> = data.lock().clone();
-    let inits_for_rows = Arc::clone(&inits);
+    let rows: Vec<u32> = data.borrow().clone();
+    let inits_for_rows = Rc::clone(&inits);
     let asked = Rc::new(Cell::new(false));
     let finder_asked = Rc::clone(&asked);
     let list = ListView::builder(rows.len(), 48.0, move |i| {
@@ -530,7 +529,7 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
             KeyedRow {
                 id,
                 key: flui_foundation::ValueKey::new(id),
-                inits: Arc::clone(&inits_for_rows),
+                inits: Rc::clone(&inits_for_rows),
             }
             .boxed()
         })
@@ -549,7 +548,7 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
 
     // An item builder that panics the same way is replaced by an error view
     // for its index; the other rows still build.
-    let rows: Vec<u32> = data.lock().clone();
+    let rows: Vec<u32> = data.borrow().clone();
     let built = Rc::new(Cell::new(false));
     let builder_ran = Rc::clone(&built);
     t.replace_root(constrained(ListView::builder(rows.len(), 48.0, move |i| {
@@ -561,7 +560,7 @@ pub(crate) fn lazy_list_view_builder_callback_panics_are_contained_with_their_pa
             KeyedRow {
                 id,
                 key: flui_foundation::ValueKey::new(id),
-                inits: Arc::clone(&inits),
+                inits: Rc::clone(&inits),
             }
             .boxed()
         })
