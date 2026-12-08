@@ -26,19 +26,33 @@
 //! Every load carries the generation it was made for, and an answer of an
 //! older generation is dropped (ADR-0422 §5). An answer of the current
 //! generation shows when nothing of that generation is shown yet, or when
-//! it is larger on an axis than the pixels of that generation shown, so a
-//! late answer for a smaller size never replaces a larger one and a
-//! gapless image shows the old source's pixels only until the new source's
-//! first answer. A load also carries a ticket, so only its own answer ends
-//! the load the state counts as in flight.
+//! it covers the pixels of that generation shown on both axes and exceeds
+//! them on one, so a late answer for a smaller size never replaces a larger
+//! one and a gapless image shows the old source's pixels only until the new
+//! source's first answer. A load also carries a ticket, so only its own
+//! answer ends the load the state counts as in flight.
 //!
-//! A failed load leaves the displayed frame alone and records what failed:
-//! a first load, after which the generation loads nothing more, or the step
-//! an upgrade asked for, after which no step at most that size is asked
-//! again. An answer that does not cover the step it was asked for (a source
-//! whose size changed under the cache's entry) records that step the same
-//! way. Either is cleared only by a new generation, a key change or a
-//! remount, so an offline resize does not fetch on every frame.
+//! A first load stays in flight whatever its layout asks meanwhile: the
+//! step it asked for is known only once its answer gives the source's size,
+//! and that answer checks again, so a box animated during the first load
+//! starts no load per frame and a shrink does not cancel a larger request.
+//!
+//! A failed load, or a provider that panics in `cached`, `decode_job`,
+//! `resolve_async` or the future it returned, leaves the displayed frame
+//! alone and records what failed: a first load, after which the generation
+//! loads nothing more, or the step an upgrade asked for, after which no
+//! step at most that size is asked again. The panic is raised again once
+//! it is recorded, as the async driver raises a task's. An answer that does
+//! not cover the step it was asked for (a source whose size changed under
+//! the cache's entry) records that step the same way. Either is cleared
+//! only by a new generation, a key change or a remount, so an offline
+//! resize does not fetch on every frame.
+//!
+//! # Without a post-frame queue
+//!
+//! A context with no post-frame handle runs no check: the whole source
+//! loads when the subscription starts, as every keyed image did before it
+//! decoded at its layout's size, and the state warns once.
 //!
 //! # Cancellation
 //!
@@ -54,7 +68,9 @@ use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
+use std::task::{Context, Poll};
 
+use flui_foundation::panic::{CaughtPanic, catch};
 use flui_objects::DisplayDemand;
 use flui_painting::ImagePlacement;
 use flui_painting::paint::{DecodedImage, ImageRequest};
@@ -72,7 +88,28 @@ use super::display_size::DisplaySize;
 use super::provider::{ImageProvider, ImageProviderError, ImageServices};
 
 /// What a load answers, polled on the owner thread.
-type Answer = Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>>>>;
+type Answer = Pin<Box<dyn Future<Output = Answered>>>;
+
+/// A load's answer: the pixels, or why it has none.
+type Answered = Result<DecodedImage, ImageProviderError>;
+
+/// A load's answer polled under containment: a panic in the provider's
+/// future ends it as a [`CaughtPanic`], so the state records the failure
+/// before the panic is raised again.
+struct ContainedAnswer(Answer);
+
+impl Future for ContainedAnswer {
+    type Output = Result<Answered, CaughtPanic>;
+
+    fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
+        let answer = &mut self.0;
+        match catch(|| answer.as_mut().poll(ctx)) {
+            Ok(Poll::Pending) => Poll::Pending,
+            Ok(Poll::Ready(answered)) => Poll::Ready(Ok(answered)),
+            Err(panic) => Poll::Ready(Err(panic)),
+        }
+    }
+}
 
 /// Pixels on show, and the source generation they were answered for.
 #[derive(Debug)]
@@ -86,8 +123,6 @@ struct Shown {
 struct Loading {
     /// Matches the load's answer to this record.
     ticket: u64,
-    /// What it was asked for.
-    wanted: DisplaySize,
     /// The size it was asked to keep, when the source's size was known.
     size: Option<(u32, u32)>,
 }
@@ -126,6 +161,31 @@ struct Resolution {
     tickets: u64,
 }
 
+/// What [`Resolution::publish`] did with an answer.
+#[must_use = "the released pixels are dropped by the caller, after the borrow ends"]
+struct Published {
+    /// Whether the answer shows.
+    shows: bool,
+    /// What the resolution let go of: the pixels the answer replaced, or the
+    /// answer itself when it does not show.
+    released: Option<DecodedImage>,
+}
+
+impl Published {
+    /// An answer that does not show.
+    fn dropped(decoded: DecodedImage) -> Self {
+        Self {
+            shows: false,
+            released: Some(decoded),
+        }
+    }
+}
+
+/// The width and height of `decoded`'s pixels.
+fn dimensions(decoded: &DecodedImage) -> (u32, u32) {
+    (decoded.pixels.width(), decoded.pixels.height())
+}
+
 impl Resolution {
     /// The pixels shown of the current generation.
     fn current(&self) -> Option<&DecodedImage> {
@@ -141,12 +201,13 @@ impl Resolution {
         let covers = |held: (u32, u32), need: (u32, u32)| held.0 >= need.0 && held.1 >= need.1;
         let Some(shown) = self.current() else {
             // Nothing of this generation yet: the first load, unless it
-            // failed or one is in flight for the same size.
-            let asked = self.loading.is_some_and(|loading| loading.wanted == wanted);
-            return (self.failed.is_none() && !asked).then_some(Due::First);
+            // failed or one is in flight. The step that one asked for is
+            // known only once its answer gives the source's size, so it is
+            // kept whatever `wanted` is now; its answer checks again.
+            return (self.failed.is_none() && self.loading.is_none()).then_some(Due::First);
         };
         let need = wanted.decode_size(shown.source_size);
-        let held = (shown.pixels.width(), shown.pixels.height());
+        let held = dimensions(shown);
         let refused = matches!(self.failed, Some(Failed::Step(step)) if covers(step, need));
         let asked = self
             .loading
@@ -163,32 +224,37 @@ impl Resolution {
     }
 
     /// Publishes `decoded`, answered for `generation` to a load asked to keep
-    /// `size`; returns whether it shows.
+    /// `size`: it shows when nothing of `generation` is shown, or when it
+    /// covers the pixels shown on both axes and exceeds them on one.
     fn publish(
         &mut self,
         generation: u64,
         size: Option<(u32, u32)>,
         decoded: DecodedImage,
-    ) -> bool {
+    ) -> Published {
         if generation != self.generation {
-            return false;
+            return Published::dropped(decoded);
         }
         if let Some(size) = size
             && !decoded.covers(size)
         {
             self.failed = Some(Failed::Step(size));
         }
-        let larger = self.current().is_none_or(|shown| {
-            decoded.pixels.width() > shown.pixels.width()
-                || decoded.pixels.height() > shown.pixels.height()
-        });
-        if larger {
-            self.shown = Some(Shown {
-                decoded,
-                generation,
-            });
+        let answer = dimensions(&decoded);
+        let shows = self
+            .current()
+            .is_none_or(|shown| decoded.covers(dimensions(shown)) && answer != dimensions(shown));
+        if !shows {
+            return Published::dropped(decoded);
         }
-        larger
+        let replaced = self.shown.replace(Shown {
+            decoded,
+            generation,
+        });
+        Published {
+            shows: true,
+            released: replaced.map(|shown| shown.decoded),
+        }
     }
 
     /// Records the failure of a load of `generation` asked to keep `size`;
@@ -232,8 +298,8 @@ struct Source {
 struct Core {
     /// Schedules the owning element's rebuild when an answer shows.
     handle: RebuildHandle,
-    /// Where the check is registered; `None` without a UI runtime, where no
-    /// load starts.
+    /// Where the check is registered; `None` without one, where the whole
+    /// source loads when the subscription starts.
     post_frame: Option<PostFrameHandle>,
     /// The ratio the check reads where no `MediaQuery` is above the image.
     pipeline: Option<PipelineCell>,
@@ -247,7 +313,8 @@ struct Core {
     source: RefCell<Source>,
     placement: Cell<ImagePlacement>,
     full_resolution: Cell<bool>,
-    /// The device pixel ratio the last build read from `MediaQuery`.
+    /// The device pixel ratio the last build read from `MediaQuery`, one
+    /// where it read a ratio that is not finite and positive.
     media_ratio: Cell<Option<f64>>,
     resolution: RefCell<Resolution>,
     /// Cancels the live load on drop.
@@ -255,6 +322,8 @@ struct Core {
     /// Whether a check waits for the end of a frame, so a frame registers
     /// one however many wakes it brings.
     check_registered: Cell<bool>,
+    /// Whether the state has warned that it loads without a check.
+    warned_unchecked: Cell<bool>,
 }
 
 /// Owns one `Image` widget's subscription to a cache key and the size its
@@ -321,6 +390,7 @@ impl ImageResolver {
             resolution: RefCell::new(Resolution::default()),
             token: RefCell::new(None),
             check_registered: Cell::new(false),
+            warned_unchecked: Cell::new(false),
         });
         let woken = Rc::downgrade(&core);
         core.demand.set_wake(Some(Rc::new(move || {
@@ -362,10 +432,14 @@ impl ImageResolver {
         media_ratio: Option<f64>,
     ) {
         let core = &self.core;
-        let changed = core.placement.replace(placement) != placement
-            || core.full_resolution.replace(full_resolution) != full_resolution
-            || core.media_ratio.replace(media_ratio) != media_ratio;
-        if changed {
+        // A NaN never equals itself: stored as it is, it would check again
+        // after every build.
+        let media_ratio = media_ratio.map(device_ratio);
+        // Each is stored whatever the others did.
+        let placed = core.placement.replace(placement) != placement;
+        let resolved = core.full_resolution.replace(full_resolution) != full_resolution;
+        let rated = core.media_ratio.replace(media_ratio) != media_ratio;
+        if placed || resolved || rated {
             Core::register_check(core);
         }
     }
@@ -403,6 +477,15 @@ impl ImageResolver {
         let cancelled = core.token.borrow_mut().take();
         drop(cancelled);
         core.demand.set_wake(None);
+    }
+}
+
+/// `ratio` where it is finite and positive, else one (ADR-0422 §2).
+fn device_ratio(ratio: f64) -> f64 {
+    if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        1.0
     }
 }
 
@@ -483,8 +566,21 @@ impl Core {
         // Whatever size the cache keeps shows in this very frame, with no
         // placeholder; the check asks for more once a layout says how much.
         let any = ImageRequest::new(|_| (1, 1));
-        if let Some(hit) = provider.cached(&this.services, &any) {
-            let _shown = this.resolution.borrow_mut().publish(generation, None, hit);
+        match catch(|| provider.cached(&this.services, &any)) {
+            Ok(Some(hit)) => {
+                let published = this.resolution.borrow_mut().publish(generation, None, hit);
+                drop(published.released);
+            }
+            Ok(None) => {}
+            Err(panic) => {
+                // A provider that panics loads nothing more of this source.
+                let _current = this.resolution.borrow_mut().fail(generation, None);
+                panic.raise();
+            }
+        }
+        if this.post_frame.is_none() {
+            Self::load_unchecked(this);
+            return;
         }
         // Before the first layout the layout's wake asks; after it, the
         // check runs at the end of this frame.
@@ -493,7 +589,9 @@ impl Core {
         }
     }
 
-    /// The device pixel ratio the image is shown at.
+    /// The device pixel ratio the image is shown at: the `MediaQuery`'s,
+    /// else the pipeline's, else one; one also for a ratio that is not
+    /// finite and positive.
     fn ratio(&self) -> f64 {
         self.media_ratio
             .get()
@@ -502,12 +600,16 @@ impl Core {
                     .as_ref()
                     .map(|pipeline| pipeline.device_pixel_ratio().get())
             })
-            .unwrap_or(1.0)
+            .map_or(1.0, device_ratio)
     }
 
     /// Run the check after the frame under way, once however often asked
     /// within it. A registration asks for no frame (ADR-0367): a wake comes
     /// from a layout and an answer schedules a rebuild, so a frame runs.
+    ///
+    /// Without a post-frame handle no check runs: `start` loaded the whole
+    /// source, which covers every layout. A queue that refuses the check
+    /// (its UI runtime retired) gets the same load at once.
     fn register_check(this: &Rc<Self>) {
         if this.check_registered.replace(true) {
             return;
@@ -524,7 +626,20 @@ impl Core {
         });
         if registered.is_err() {
             this.check_registered.set(false);
+            Self::load_unchecked(this);
         }
+    }
+
+    /// Load the whole source, if nothing shown or in flight covers it, where
+    /// no check can run after the frame; warn once per state.
+    fn load_unchecked(this: &Rc<Self>) {
+        if !this.warned_unchecked.replace(true) {
+            tracing::warn!(
+                "Image: no post-frame queue on this BuildContext; the whole source loads, \
+                 whatever size the layout shows"
+            );
+        }
+        Self::load_due(this, DisplaySize::Full);
     }
 
     /// After a frame: load what the last layout needs, if nothing shown or
@@ -534,6 +649,18 @@ impl Core {
         let Some(constraints) = this.demand.constraints() else {
             return;
         };
+        let wanted = DisplaySize::of(
+            constraints,
+            this.ratio(),
+            this.placement.get(),
+            this.full_resolution.get(),
+        );
+        Self::load_due(this, wanted);
+    }
+
+    /// Load `wanted` for the current generation of a live subscription, if
+    /// nothing shown or in flight covers it and no failure refuses it.
+    fn load_due(this: &Rc<Self>, wanted: DisplaySize) {
         let (provider, subscribed) = {
             let source = this.source.borrow();
             (Rc::clone(&source.provider), source.key.is_some())
@@ -541,12 +668,6 @@ impl Core {
         if !subscribed {
             return;
         }
-        let wanted = DisplaySize::of(
-            constraints,
-            this.ratio(),
-            this.placement.get(),
-            this.full_resolution.get(),
-        );
         let (generation, due) = {
             let resolution = this.resolution.borrow();
             (resolution.generation, resolution.due(wanted))
@@ -562,7 +683,9 @@ impl Core {
 
     /// Start a load of `wanted` for `generation`, keeping `size` when the
     /// source's size is known, and cancel the one it replaces after it
-    /// started.
+    /// started. A provider that panics while it builds the load, or in the
+    /// future it returned, records the load as failed before its panic is
+    /// raised again.
     fn load(
         this: &Rc<Self>,
         provider: &Rc<dyn ImageProvider>,
@@ -578,16 +701,18 @@ impl Core {
             );
             return;
         };
-        let answer = answer(provider, &this.services, &wanted.request());
+        let answer = match catch(|| answer(provider, &this.services, &wanted.request())) {
+            Ok(answer) => answer,
+            Err(panic) => {
+                let _current = this.resolution.borrow_mut().fail(generation, size);
+                panic.raise();
+            }
+        };
         let ticket = {
             let mut resolution = this.resolution.borrow_mut();
             resolution.tickets += 1;
             let ticket = resolution.tickets;
-            resolution.loading = Some(Loading {
-                ticket,
-                wanted,
-                size,
-            });
+            resolution.loading = Some(Loading { ticket, size });
             ticket
         };
         let end = LoadEnd {
@@ -595,41 +720,48 @@ impl Core {
             ticket,
         };
         let token = driver.spawn_local_eager(Box::pin(async move {
-            let answered = answer.await;
-            if let Some(core) = end.core.upgrade() {
-                Self::settle(&core, generation, ticket, size, answered);
-            }
+            let answered = ContainedAnswer(answer).await;
+            let raised = match end.core.upgrade() {
+                Some(core) => Self::settle(&core, generation, ticket, size, answered),
+                None => answered.err(),
+            };
             drop(end);
+            if let Some(panic) = raised {
+                panic.raise();
+            }
         }));
         let replaced = this.token.replace(token);
         drop(replaced);
     }
 
     /// Take a load's answer: show it if it is of the current generation and
-    /// larger than what that generation shows, record a failure, and check
-    /// again after the frame.
+    /// covers and exceeds what that generation shows, record a failure, and
+    /// check again after the frame. Hands back the panic of a provider's
+    /// future, recorded as a failure, for the load to raise.
     fn settle(
         this: &Rc<Self>,
         generation: u64,
         ticket: u64,
         size: Option<(u32, u32)>,
-        answered: Result<DecodedImage, ImageProviderError>,
-    ) {
+        answered: Result<Answered, CaughtPanic>,
+    ) -> Option<CaughtPanic> {
         match answered {
-            Ok(decoded) => {
-                let shows = {
+            Ok(Ok(decoded)) => {
+                let Published { shows, released } = {
                     let mut resolution = this.resolution.borrow_mut();
                     resolution.end_load(ticket);
                     resolution.publish(generation, size, decoded)
                 };
+                drop(released);
                 if shows {
                     this.handle.schedule(RebuildReason::AsyncCompletion);
                 }
                 // The answer may be for the constraints of an earlier
                 // layout: the check asks for what the last one needs.
                 Self::register_check(this);
+                None
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 let current = {
                     let mut resolution = this.resolution.borrow_mut();
                     resolution.end_load(ticket);
@@ -646,6 +778,15 @@ impl Core {
                          was shown"
                     );
                 }
+                None
+            }
+            Err(panic) => {
+                {
+                    let mut resolution = this.resolution.borrow_mut();
+                    resolution.end_load(ticket);
+                    let _current = resolution.fail(generation, size);
+                }
+                Some(panic)
             }
         }
     }
@@ -709,39 +850,85 @@ mod tests {
             .map(|shown| (shown.decoded.pixels.width(), shown.decoded.pixels.height()))
     }
 
+    /// Whether `resolution` shows `answer`, published for `generation` to a load asked to keep
+    /// `size`.
+    fn shows(
+        resolution: &mut Resolution,
+        generation: u64,
+        size: Option<(u32, u32)>,
+        answer: DecodedImage,
+    ) -> bool {
+        resolution.publish(generation, size, answer).shows
+    }
+
     #[test]
     fn a_late_answer_of_an_older_generation_is_dropped() {
         let mut resolution = Resolution::default();
         let old = resolution.generation;
         let _replaced = resolution.next_generation(false);
-        assert!(resolution.publish(resolution.generation, None, decoded(8, 4)));
-        assert!(!resolution.publish(old, None, decoded(30, 20)));
+        let current = resolution.generation;
+        assert!(shows(&mut resolution, current, None, decoded(8, 4)));
+        assert!(!shows(&mut resolution, old, None, decoded(30, 20)));
         assert_eq!(shown(&resolution), Some((8, 4)));
         assert!(!resolution.fail(old, Some((60, 40))));
         assert_eq!(resolution.failed, None, "an old failure records nothing");
     }
 
     #[test]
-    fn an_answer_shows_only_when_larger_than_its_generation_shows() {
+    fn an_answer_shows_only_when_it_covers_and_exceeds_what_its_generation_shows() {
         let mut resolution = Resolution::default();
         let generation = resolution.generation;
-        assert!(resolution.publish(generation, None, decoded(100, 75)));
-        assert!(!resolution.publish(generation, Some((50, 37)), decoded(50, 37)));
+        assert!(shows(&mut resolution, generation, None, decoded(100, 75)));
         assert!(
-            resolution.publish(generation, Some((100, 107)), decoded(100, 107)),
-            "larger on one axis"
+            !shows(&mut resolution, generation, None, decoded(50, 37)),
+            "smaller"
+        );
+        assert!(
+            !shows(&mut resolution, generation, None, decoded(100, 75)),
+            "the same size"
+        );
+        assert!(
+            !shows(&mut resolution, generation, None, decoded(120, 60)),
+            "wider but shorter"
+        );
+        assert_eq!(shown(&resolution), Some((100, 75)));
+        assert!(
+            shows(&mut resolution, generation, None, decoded(100, 107)),
+            "as wide and taller"
         );
         assert_eq!(shown(&resolution), Some((100, 107)));
         assert_eq!(resolution.failed, None);
     }
 
     #[test]
+    fn a_publication_releases_what_it_replaced_or_did_not_show() {
+        let mut resolution = Resolution::default();
+        let generation = resolution.generation;
+        let first = resolution.publish(generation, None, decoded(100, 75));
+        assert!(first.shows && first.released.is_none());
+        let larger = resolution.publish(generation, None, decoded(200, 150));
+        assert_eq!(
+            larger.released.as_ref().map(super::dimensions),
+            Some((100, 75)),
+            "the replaced pixels"
+        );
+        let smaller = resolution.publish(generation, None, decoded(50, 37));
+        assert_eq!(
+            smaller.released.as_ref().map(super::dimensions),
+            Some((50, 37)),
+            "the answer not shown"
+        );
+    }
+
+    #[test]
     fn a_gapless_generation_shows_its_first_answer_whatever_its_size() {
         let mut resolution = Resolution::default();
-        assert!(resolution.publish(resolution.generation, None, decoded(100, 75)));
+        let first = resolution.generation;
+        assert!(shows(&mut resolution, first, None, decoded(100, 75)));
         let _kept = resolution.next_generation(true);
         assert_eq!(shown(&resolution), Some((100, 75)), "the old pixels hold");
-        assert!(resolution.publish(resolution.generation, None, decoded(20, 10)));
+        let next = resolution.generation;
+        assert!(shows(&mut resolution, next, None, decoded(20, 10)));
         assert_eq!(shown(&resolution), Some((20, 10)));
     }
 
@@ -749,8 +936,13 @@ mod tests {
     fn an_answer_short_of_its_step_records_the_step() {
         let mut resolution = Resolution::default();
         let generation = resolution.generation;
-        assert!(resolution.publish(generation, None, decoded(100, 75)));
-        assert!(resolution.publish(generation, Some((337, 253)), decoded(200, 150)));
+        assert!(shows(&mut resolution, generation, None, decoded(100, 75)));
+        assert!(shows(
+            &mut resolution,
+            generation,
+            Some((337, 253)),
+            decoded(200, 150)
+        ));
         assert_eq!(resolution.failed, Some(Failed::Step((337, 253))));
     }
 }

@@ -215,8 +215,13 @@ pub(crate) type Resolving =
 /// through [`decode_job`](Self::decode_job) or
 /// [`resolve_async`](Self::resolve_async) for as long as it stays mounted with
 /// that key, asking again for a larger [`ImageRequest`] when its layout grows
-/// past the pixels it holds (ADR-0422). On error the widget renders an empty
-/// box, no panic, but a `tracing::warn!` so the failure is observable.
+/// past the pixels it holds (ADR-0422); in a context with no post-frame
+/// queue, where no layout can be heard after its frame, it loads the whole
+/// source when it mounts. On error the widget keeps what it shows (an empty
+/// box before the first answer), no panic, but a `tracing::warn!` so the
+/// failure is observable. A panic in a provider method or its future is
+/// recorded as that load's failure, so the load is not asked again until
+/// the key changes or the widget remounts, and is then raised again.
 ///
 /// # Object safety
 ///
@@ -269,8 +274,8 @@ pub trait ImageProvider: std::fmt::Debug {
     /// covers `request`, if any: the probe [`Image`](crate::Image) makes
     /// when it mounts or its key changes, so a hit renders in the same frame
     /// with no placeholder. `Image` probes before its first layout, with a
-    /// request any decode covers, and asks for the size its layout shows
-    /// afterwards.
+    /// request any decode covers; a hit is shown whatever its size, and a
+    /// load follows only if the size the layout shows exceeds it.
     ///
     /// Must not block. The default `None` always waits for a load.
     fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {

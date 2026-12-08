@@ -1,7 +1,8 @@
 //! An `Image` decodes its source at the size its layout shows (ADR-0422): the pixels the box
 //! draws at the device pixel ratio, one step of `2^(-1/4)` at most above them on each axis, laid
 //! out and answering intrinsics as the full decode does. A layout that grows past the step loads
-//! once more, one that shrinks loads nothing, and a failed or short answer is not asked again.
+//! once more, one that shrinks loads nothing, and a failed, short or panicking answer is not asked
+//! again.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -11,16 +12,21 @@ use std::sync::Arc;
 
 use flui_assets::{EncodedImage, ImageCache, ImageSource};
 use flui_foundation::geometry::{DevicePixelRatio, Rect, Size};
+use flui_foundation::panic::catch;
 use flui_objects::RenderImage;
 use flui_painting::paint::{DecodedImage, Image as PixelImage, ImageRequest};
-use flui_painting::{Alignment, BoxFit, ImagePlacement};
+use flui_painting::{Alignment, BoxFit, DrawOp, ImagePlacement};
 use flui_rendering::constraints::BoxConstraints;
 use flui_rendering::testing::{BoxQueryRun, Probe, RenderTester, box_node};
+use flui_scheduler::{OwnerFrame, UpdateScheduler};
 use flui_testing::fixture::Constrain;
 use flui_testing::scenario::{Headless, Observed, TestWindow, Tester, WindowSpec};
+use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::environment::{MediaQuery, MediaQueryData};
+use flui_view::{RebuildReason, ViewExt as _};
 use flui_widgets::{
-    Image, ImageCacheKey, ImageProvider, ImageProviderError, ImageServices, MemoryImage,
+    Image, ImageCacheKey, ImageProvider, ImageProviderError, ImageServices, IntrinsicHeight,
+    MemoryImage,
 };
 
 /// What a provider's load answers.
@@ -132,8 +138,8 @@ impl ImageProvider for CountedMemory {
 }
 
 /// A source of `source` pixels that answers each load at once with pixels of the size it asks
-/// for, or, from the indexes `fails_from` and `short_from` name, with a failure or a size of
-/// their own.
+/// for, or, from the indexes `fails_from`, `short_from` and `panics` name, with a failure, a size
+/// of their own or a panic; with `stalls` set it never answers.
 #[derive(Debug, Clone)]
 struct SizedSource {
     key: &'static str,
@@ -143,6 +149,10 @@ struct SizedSource {
     fails_from: Rc<Cell<usize>>,
     /// The loads that answer a size of their own in place of the one asked.
     short_from: Rc<Cell<Option<Short>>>,
+    /// The loads that panic.
+    panics: Rc<Cell<Option<Panics>>>,
+    /// Whether every load stays pending.
+    stalls: Rc<Cell<bool>>,
 }
 
 /// Loads from index `from` on answer `size`, whatever they asked for.
@@ -150,6 +160,14 @@ struct SizedSource {
 struct Short {
     from: usize,
     size: (u32, u32),
+}
+
+/// Loads from index `from` on panic, in `resolve_async` itself or, with `in_future`, in the
+/// future it returns.
+#[derive(Debug, Clone, Copy)]
+struct Panics {
+    from: usize,
+    in_future: bool,
 }
 
 impl SizedSource {
@@ -160,6 +178,8 @@ impl SizedSource {
             asked: Rc::default(),
             fails_from: Rc::new(Cell::new(usize::MAX)),
             short_from: Rc::new(Cell::new(None)),
+            panics: Rc::new(Cell::new(None)),
+            stalls: Rc::new(Cell::new(false)),
         }
     }
 }
@@ -175,6 +195,17 @@ impl ImageProvider for SizedSource {
         let index = self.asked.loads.borrow().len();
         let mut size = request.decode_size(self.source);
         self.asked.loads.borrow_mut().push(size);
+        if let Some(Panics { from, in_future }) = self.panics.get()
+            && index >= from
+        {
+            if in_future {
+                return Box::pin(async { panic!("the provider's future fails") });
+            }
+            panic!("the provider fails");
+        }
+        if self.stalls.get() {
+            return Box::pin(std::future::pending());
+        }
         if index >= self.fails_from.get() {
             return Box::pin(std::future::ready(Err(
                 ImageProviderError::AssetLoadFailed {
@@ -298,16 +329,38 @@ fn a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source
 
 /// Each placement asks for the pixels it draws of a 400 by 300 source in a 50 by 50 box at a
 /// device pixel ratio of 2: `Contain` draws 100 by 75 (kept at the steps of 100 and 75),
-/// `Cover` draws 133.3 by 100 (142 by 107), `Fill` 100 by 100 (100 by 107), alignment and a
-/// repeat change nothing, and `BoxFit::None`, a nine-slice and `full_resolution` keep the source.
+/// `Cover` draws 133.3 by 100 (142 by 107), `Fill` 100 by 100 (100 by 107), `ScaleDown` and
+/// `FitWidth` draw as `Contain` and `FitHeight` as `Cover` for this source, alignment and a
+/// repeat change nothing (a contained tile repeats over a box taller than it), and
+/// `BoxFit::None`, a nine-slice and `full_resolution` keep the source.
 ///
 /// Red-check: size the request by the box, not the fit's scale (`Cover` keeps 100 by 100); drop
 /// `full_resolution` from `DisplaySize::of` (its row keeps 100 by 75).
 #[test]
 fn each_placement_asks_for_the_pixels_it_draws() {
     let contain = Image::new;
-    let cases: [Placed; 8] = [
+    let cases: [Placed; 12] = [
         ("contain", contain, (100, 75)),
+        (
+            "scale down, which contains a source larger than the box",
+            |source| Image::new(source).fit(BoxFit::ScaleDown),
+            (100, 75),
+        ),
+        (
+            "fit width, which contains a source wider than the box",
+            |source| Image::new(source).fit(BoxFit::FitWidth),
+            (100, 75),
+        ),
+        (
+            "fit height, which covers a source wider than the box",
+            |source| Image::new(source).fit(BoxFit::FitHeight),
+            (142, 107),
+        ),
+        (
+            "contain, repeated over the rest of the box",
+            |source| Image::new(source).repeat(flui_painting::paint::ImageRepeat::Repeat),
+            (100, 75),
+        ),
         (
             "cover",
             |source| Image::new(source).fit(BoxFit::Cover),
@@ -554,4 +607,275 @@ fn a_device_pixel_ratio_change_asks_again() {
     assert_eq!(asked.loads(), [(50, 38), (100, 75)]);
     assert_eq!(shown(&mut t).pixels, Some((100, 75)));
     t.finish();
+}
+
+/// Each layout asks for the pixels it draws of a 400 by 300 source at a device pixel ratio of 2:
+/// a box at most 50 wide, with a minimum height of 60 and no bound on its height, lays out at 50
+/// by 60, where `Contain` draws 100 by 75 and `Cover` 160 by 120 (kept at 169 by 127); a box of
+/// no size draws nothing and keeps one pixel.
+#[test]
+fn each_layout_asks_for_the_pixels_it_draws() {
+    let unbounded = BoxConstraints::new(0.0, 50.0, 60.0, f64::INFINITY);
+    let cases: [(&str, BoxConstraints, BoxFit, Size, (u32, u32)); 3] = [
+        (
+            "an unbounded height with a minimum, contained",
+            unbounded,
+            BoxFit::Contain,
+            Size::new(50.0, 60.0),
+            (100, 75),
+        ),
+        (
+            "an unbounded height with a minimum, covered",
+            unbounded,
+            BoxFit::Cover,
+            Size::new(50.0, 60.0),
+            (169, 127),
+        ),
+        (
+            "a box of no size",
+            BoxConstraints::tight(Size::ZERO),
+            BoxFit::Contain,
+            Size::ZERO,
+            (1, 1),
+        ),
+    ];
+    for (case, constraints, fit, laid_out, kept) in cases {
+        let source = SizedSource::new("layout", SOURCE);
+        let asked = Rc::clone(&source.asked);
+        let mut t = Tester::mount_in(
+            Constrain::new(constraints).child(Image::new(source).fit(fit)),
+            window(2.0),
+        );
+        t.settle();
+        assert_eq!(asked.loads(), [kept], "{case}: asked once");
+        let shown = shown(&mut t);
+        assert_eq!((shown.pixels, shown.size), (Some(kept), laid_out), "{case}");
+        t.finish();
+    }
+}
+
+/// An image under `IntrinsicHeight` lays out first by the empty image's intrinsic height, a box
+/// of no height that asks for one pixel, and loads once more when the source's size lands and
+/// the box takes the height that size gives it (ADR-0422 §6).
+#[test]
+fn an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands() {
+    let source = SizedSource::new("intrinsic", SOURCE);
+    let asked = Rc::clone(&source.asked);
+    let mut t = Tester::mount_in(
+        Constrain::new(BoxConstraints::new(50.0, 50.0, 0.0, 600.0))
+            .child(IntrinsicHeight::new().child(Image::new(source))),
+        window(2.0),
+    );
+    t.settle();
+    assert_eq!(asked.loads(), [(1, 1), (100, 75)]);
+    assert_eq!(
+        shown(&mut t),
+        Shown {
+            pixels: Some((100, 75)),
+            source: Size::new(400.0, 300.0),
+            size: Size::new(50.0, 37.5),
+        }
+    );
+    t.finish();
+}
+
+/// A first load stays in flight while its box changes, frame after frame, within the step it
+/// asked for: one load starts and no layout cancels it (ADR-0422 §5).
+///
+/// Red-check: start a first load again in `Resolution::due` unless the one in flight asked for
+/// the same `DisplaySize` (each frame starts a load).
+#[test]
+fn a_first_load_in_flight_is_kept_while_its_box_changes() {
+    let source = SizedSource::new("animated", SOURCE);
+    source.stalls.set(true);
+    let asked = Rc::clone(&source.asked);
+    let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+    t.pump();
+    assert_eq!(asked.loads(), [(100, 75)]);
+    for side in [49.0, 48.0, 47.0, 50.0, 46.0, 45.0] {
+        t.replace_root(boxed(side, Image::new(source.clone())));
+        t.pump();
+    }
+    assert_eq!(
+        asked.loads(),
+        [(100, 75)],
+        "every box from 45 to 50 draws within the step asked"
+    );
+    assert_eq!(shown(&mut t).pixels, None, "premise: the load is in flight");
+    t.finish();
+}
+
+/// A provider that panics in `resolve_async`, or in the future it returned, has its panic raised
+/// from the frame that asked, keeps the pixels shown, and is not asked for that step again on
+/// later layouts (ADR-0422 §5).
+///
+/// Red-check: leave the caught panic unrecorded in `Core::load` and `Core::settle` (each layout
+/// asks again).
+#[test]
+fn a_provider_that_panics_is_not_asked_again() {
+    for in_future in [false, true] {
+        let source = SizedSource::new("panics", SOURCE);
+        source.panics.set(Some(Panics { from: 1, in_future }));
+        let asked = Rc::clone(&source.asked);
+        let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+        t.settle();
+        let raised = catch(|| {
+            t.replace_root(boxed(150.0, Image::new(source.clone())));
+            t.settle();
+        })
+        .expect_err("the provider's panic is raised");
+        assert!(
+            raised.text().is_some_and(|text| text.contains("fails")),
+            "in the future: {in_future}; raised {raised:?}"
+        );
+        assert_eq!(asked.loads(), [(100, 75), (337, 253)]);
+        for side in [151.0, 152.0, 150.0] {
+            t.replace_root(boxed(side, Image::new(source.clone())));
+            t.pump();
+        }
+        t.settle();
+        assert_eq!(
+            asked.loads().len(),
+            2,
+            "in the future: {in_future}; the step that panicked is not asked again"
+        );
+        assert_eq!(
+            shown(&mut t).pixels,
+            Some((100, 75)),
+            "the pixels held stay"
+        );
+        t.finish_unchecked("a frame of the test raised a panic on purpose");
+    }
+}
+
+/// A `MediaQuery` ratio that is not finite and positive reads as one, not as the window's 2:
+/// the image asks for the size it draws at a ratio of one, once, and rebuilds under the same
+/// ratio ask nothing more.
+///
+/// Red-check: take the ratio as `MediaQuery` gives it in `ImageResolver::apply` and
+/// `Core::ratio` (zero asks for one pixel, NaN for the source).
+#[test]
+fn a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one() {
+    for ratio in [0.0, f64::NAN, -2.0, f64::INFINITY] {
+        let source = SizedSource::new("ratio", SOURCE);
+        let asked = Rc::clone(&source.asked);
+        let at = |source: SizedSource| {
+            MediaQuery::new(
+                MediaQueryData {
+                    device_pixel_ratio: ratio,
+                    ..MediaQueryData::default()
+                },
+                boxed(50.0, Image::new(source)),
+            )
+        };
+        let mut t = Tester::mount_in(at(source.clone()), window(2.0));
+        t.settle();
+        for _ in 0..3 {
+            t.replace_root(at(source.clone()));
+            t.pump();
+        }
+        t.settle();
+        assert_eq!(asked.loads(), [(50, 38)], "a ratio of {ratio}");
+        t.finish();
+    }
+}
+
+/// A rebuild that changes the placement and `full_resolution` at once asks for what both say:
+/// the whole source.
+///
+/// Red-check: compare the three in one `||` chain in `ImageResolver::apply` (the placement's
+/// change stores no `full_resolution`, and the cover's step is asked).
+#[test]
+fn a_rebuild_that_changes_the_placement_and_full_resolution_asks_for_both() {
+    let source = SizedSource::new("both", SOURCE);
+    let asked = Rc::clone(&source.asked);
+    let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
+    t.settle();
+    t.replace_root(boxed(
+        50.0,
+        Image::new(source).fit(BoxFit::Cover).full_resolution(),
+    ));
+    t.settle();
+    assert_eq!(asked.loads(), [(100, 75), SOURCE]);
+    t.finish();
+}
+
+/// A memory image whose loads stay pending: it shows only what the cache already keeps.
+#[derive(Debug)]
+struct StalledMemory(MemoryImage);
+
+impl ImageProvider for StalledMemory {
+    fn resolve(&self) -> Result<PixelImage, ImageProviderError> {
+        self.0.resolve()
+    }
+
+    fn resolve_async(&self, _services: &ImageServices, _request: &ImageRequest) -> Answer {
+        Box::pin(std::future::pending())
+    }
+
+    fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {
+        self.0.cached(services, request)
+    }
+
+    fn cache_key(&self) -> Option<ImageCacheKey> {
+        self.0.cache_key()
+    }
+}
+
+/// A nine-slice of a source another `Image` left in the cache at 100 by 75 of its 400 by 300
+/// shows those pixels as it mounts, sliced at its centre scaled to them, while the whole source
+/// it asks for loads (ADR-0422 §6).
+///
+/// Red-check: slice the centre as given in `RenderImage::paint` (it lies outside the pixels and
+/// nothing draws).
+#[test]
+fn a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre() {
+    let bytes = png(SOURCE.0, SOURCE.1);
+    let mut t = Tester::mount_in(boxed(50.0, Image::memory(bytes.clone())), window(2.0));
+    t.settle();
+    assert_eq!(
+        shown(&mut t).pixels,
+        Some((100, 75)),
+        "premise: the cache keeps the step"
+    );
+
+    let sliced = Image::new(StalledMemory(MemoryImage::new(bytes)))
+        .center_slice(Rect::from_ltrb(100.0, 75.0, 300.0, 225.0));
+    // Under a parent of another type, a new `Image` mounts and probes the cache.
+    // Larger than the corners, so every slice draws.
+    let room = Size::new(500.0, 400.0);
+    t.replace_root(Constrain::tight(room).child(Constrain::tight(room).child(sliced)));
+    assert_eq!(shown(&mut t).pixels, Some((100, 75)));
+    let sources: Vec<Rect> = t
+        .frame()
+        .draw_list()
+        .iter()
+        .filter_map(|command| match &command.op {
+            DrawOp::ImageRegion { region, .. } => Some(command.payload(*region).src),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sources.len(), 9, "{sources:#?}");
+    assert_eq!(sources[4], Rect::from_ltrb(25.0, 18.75, 75.0, 56.25));
+    t.finish();
+}
+
+/// In a context with no post-frame queue, where no check can run after a frame, an image loads
+/// its whole source as it mounts, with no layout, as every keyed image did before it decoded at
+/// its layout's size. A bare `BuildOwner` given only an async driver is such a context.
+///
+/// Red-check: return from `Core::start` before `Core::load_unchecked` (nothing loads).
+#[test]
+fn without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts() {
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    let mut owner = BuildOwner::new();
+    owner.set_async_driver(frame.async_driver());
+    let source = SizedSource::new("unchecked", SOURCE);
+    let asked = Rc::clone(&source.asked);
+    let mut tree = ElementTree::new();
+    let root = tree.mount_root(&Image::new(source).boxed(), &mut owner.element_owner_mut());
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    assert_eq!(asked.loads(), [SOURCE]);
 }
