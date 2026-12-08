@@ -454,8 +454,9 @@ impl PressCallbacks {
     }
 
     /// Whether a slot set now gives `member` something to do with a press of
-    /// `button`: the tap a primary press for the tap family or a pressed
-    /// state, and a secondary press for the secondary tap; the long press and
+    /// `button`: the tap a primary press for the tap family, and a secondary
+    /// press for the secondary tap (a control's pressed state follows the
+    /// tap it admits and admits none itself); the long press and
     /// the double tap a primary press for their own slots. The members are
     /// built with every callback of their kind and read these slots live, so
     /// this is each member's gate on a Down: its admission in the press
@@ -468,7 +469,6 @@ impl PressCallbacks {
                     || self.tap_down.is_some()
                     || self.tap_up.is_some()
                     || self.tap_cancel.is_some()
-                    || self.pressed.is_some()
             }
             PressMember::Tap => button == PointerButton::SECONDARY && self.secondary_tap.is_some(),
             PressMember::LongPress => primary && self.long_press.is_some(),
@@ -1327,11 +1327,11 @@ pub(super) struct TapSlot {
     live: Rc<TapLive>,
 }
 
-/// Where a control's tap slot reads the callbacks of the tap family. A
+/// Where a control's tap slot reads the callbacks of its presses. A
 /// control that only taps hands the value it already shares (a button's
 /// press action), so the slot costs it nothing a bare callback would not.
 pub(super) trait PressSource {
-    /// The tap-family callbacks as they are now: cheap clones, read at
+    /// The press callbacks as they are now: cheap clones, read at
     /// event time. Its implementations run no user code here.
     fn callbacks(&self) -> PressCallbacks;
 
@@ -1384,12 +1384,16 @@ impl ErasedFactory for TapLive {
     }
 
     fn create_live(self: Rc<Self>, ctx: &RecognizerContext) -> Rc<dyn LiveRecognizer> {
-        Rc::new(PressRecognizers {
+        let recognizers = Rc::new(PressRecognizers {
             shape: self.shape(),
             live: self,
             ctx: ctx.clone(),
             members: OnceCell::new(),
-        })
+        });
+        if recognizers.shape.is_composed() {
+            recognizers.members();
+        }
+        recognizers
     }
 
     // The callbacks are read live.
@@ -1397,7 +1401,7 @@ impl ErasedFactory for TapLive {
 }
 
 impl TapSlot {
-    /// A slot that calls the tap family `tap` gives, and writes the pressed
+    /// A slot that calls the presses `tap` gives, and writes the pressed
     /// state of its contact to `pressed` while there is a tap to press.
     pub(super) fn new(
         tap: Option<Rc<dyn PressSource>>,
@@ -1454,10 +1458,12 @@ impl TapSlot {
         }
     }
 
-    /// Whether the slot's source has a slot of the tap family: assistive
-    /// technology then offers [`click`](Self::click).
+    /// Whether the slot's source has a tap handler: assistive technology
+    /// then offers [`click`](Self::click), which runs it. A source with only
+    /// the down, up or cancel of the tap family offers none, since a click
+    /// would run nothing.
     pub(super) fn taps(&self) -> bool {
-        self.live.shape().tap
+        self.live.press().tap.is_some()
     }
 
     /// Whether the slot's source long presses: assistive technology then

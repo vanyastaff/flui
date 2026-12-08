@@ -1198,6 +1198,12 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
             window(60, 40),
         );
         act(&mut t);
+        if name == "tap" {
+            assert!(
+                log.borrow().is_empty(),
+                "a lone tap waits for the double-tap timeout"
+            );
+        }
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), expected, "{name}");
         t.finish();
@@ -1208,7 +1214,8 @@ pub fn each_press_of_a_well_reaches_its_own_handler() {
 /// Flutter's `isWidgetEnabled` counts every press callback, not only `onTap`.
 pub fn a_well_with_only_another_press_is_enabled() {
     type Mount = fn(InkWell, TapLog) -> InkWell;
-    let cases: [(&str, Mount, fn(&mut Tester)); 3] = [
+    type Act = fn(&mut Tester);
+    let cases: [(&str, Mount, Act); 3] = [
         (
             "double tap",
             |well, log| well.on_double_tap(move |_| log.borrow_mut().push("double tap")),
@@ -1239,25 +1246,49 @@ pub fn a_well_with_only_another_press_is_enabled() {
         act(&mut t);
         t.pump_for(Duration::from_millis(400));
         assert_eq!(log.borrow().as_slice(), [name]);
+        assert_eq!(
+            click_of(&t.read(&find::text("Well"))),
+            None,
+            "a well without a tap handler offers no click"
+        );
         t.finish();
     }
 }
 
-/// A secondary tap on a well without a handler for it reaches the detector around the well:
-/// the well's press group takes only the buttons it has a handler for, as Flutter's
-/// `InkWell` does.
-pub fn a_secondary_tap_the_well_does_not_take_reaches_the_detector_around_it() {
-    let log: TapLog = Rc::default();
-    let outer = log.clone();
-    let mut t = Tester::mount_in(
-        GestureDetector::new()
-            .on_secondary_tap(move |_| outer.borrow_mut().push("outer"))
-            .child(InkWell::new().child(labelled(60.0, 40.0)).on_tap(|_| {})),
-        window(60, 40),
-    );
-    t.secondary_tap(&find::text("Well"));
-    assert_eq!(log.borrow().as_slice(), ["outer"]);
-    t.finish();
+/// A press the well has no handler for reaches the detector around it: the well takes a
+/// primary press only while one of its primary presses has a handler and the secondary button
+/// only while its secondary tap has one, as Flutter 3.50.1's `InkWell` wires its detector
+/// (`_primaryButtonEnabled`, `_secondaryButtonEnabled`).
+pub fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
+    type Mount = fn(InkWell) -> InkWell;
+    type Act = fn(&mut Tester);
+    let cases: [(&str, Mount, Act); 2] = [
+        (
+            "secondary tap on a tapping well",
+            |well| well.on_tap(|_| {}),
+            |t| t.secondary_tap(&find::text("Well")),
+        ),
+        (
+            "tap on a well with only a secondary tap",
+            |well| well.on_secondary_tap(|_| {}),
+            |t| t.tap(&find::text("Well")),
+        ),
+    ];
+    for (name, mount, act) in cases {
+        let log: TapLog = Rc::default();
+        let (tap, secondary) = (log.clone(), log.clone());
+        let mut t = Tester::mount_in(
+            GestureDetector::new()
+                .on_tap(move |_| tap.borrow_mut().push("outer"))
+                .on_secondary_tap(move |_| secondary.borrow_mut().push("outer"))
+                .child(mount(InkWell::new().child(labelled(60.0, 40.0)))),
+            window(60, 40),
+        );
+        act(&mut t);
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(log.borrow().as_slice(), ["outer"], "{name}");
+        t.finish();
+    }
 }
 
 /// Two taps on the well's centre, past the double-tap minimum between them (40 ms in Flutter
@@ -1273,7 +1304,8 @@ fn double_tap(t: &mut Tester) {
 }
 
 /// A rebuild that adds a press the well did not take gives it the recognizer for it, and one
-/// that takes the press away removes it: the well's presses follow its view.
+/// that takes the press away removes it, so the press goes to the detector around the well
+/// again: the well's presses follow its view.
 pub fn a_rebuild_changes_the_presses_a_well_answers() {
     let log: TapLog = Rc::default();
     let with_secondary = flui_testing::widgets::SharedSignal::new(false);
@@ -1285,13 +1317,17 @@ pub fn a_rebuild_changes_the_presses_a_well_answers() {
         window(60, 40),
     );
     t.secondary_tap(&find::text("Well"));
-    assert!(log.borrow().is_empty(), "no secondary handler yet");
+    assert_eq!(
+        log.borrow().as_slice(),
+        ["outer"],
+        "no secondary handler yet"
+    );
     with_secondary.set(true);
     t.pump();
     t.secondary_tap(&find::text("Well"));
     assert_eq!(
         log.borrow().as_slice(),
-        ["secondary"],
+        ["outer", "secondary"],
         "the rebuild added the press"
     );
     with_secondary.set(false);
@@ -1299,13 +1335,14 @@ pub fn a_rebuild_changes_the_presses_a_well_answers() {
     t.secondary_tap(&find::text("Well"));
     assert_eq!(
         log.borrow().as_slice(),
-        ["secondary"],
+        ["outer", "secondary", "outer"],
         "the rebuild took the press away"
     );
     t.finish();
 }
 
-/// A well that takes the tap always, and the secondary tap while `with_secondary` holds.
+/// A well that takes the tap always, and the secondary tap while `with_secondary` holds,
+/// inside a detector that logs the secondary taps the well leaves to it.
 #[derive(Clone, StatefulView)]
 struct PressesProbe {
     with_secondary: flui_testing::widgets::SharedSignal<bool>,
@@ -1331,12 +1368,14 @@ impl ViewState<PressesProbe> for PressesProbeState {
     }
 
     fn build(&self, view: &PressesProbe, ctx: &dyn BuildContext) -> impl IntoView {
-        let well = InkWell::new().child(labelled(60.0, 40.0)).on_tap(|_| {});
+        let mut well = InkWell::new().child(labelled(60.0, 40.0)).on_tap(|_| {});
         if self.with_secondary.get(ctx) {
             let log = view.log.clone();
-            well.on_secondary_tap(move |_| log.borrow_mut().push("secondary"))
-        } else {
-            well
+            well = well.on_secondary_tap(move |_| log.borrow_mut().push("secondary"));
         }
+        let outer = view.log.clone();
+        GestureDetector::new()
+            .on_secondary_tap(move |_| outer.borrow_mut().push("outer"))
+            .child(well)
     }
 }

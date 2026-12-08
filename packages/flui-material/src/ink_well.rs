@@ -65,10 +65,10 @@ struct SeldomParts {
 }
 
 impl SeldomParts {
-    /// Which presses beyond the tap are set: what the well's press group is
-    /// built for.
+    /// Which presses beyond the tap are set.
     fn presses(&self) -> PressSet {
         PressSet {
+            tap: false,
             double_tap: self.double_tap.is_some(),
             long_press: self.long_press.is_some(),
             secondary_tap: self.secondary_tap.is_some(),
@@ -76,10 +76,11 @@ impl SeldomParts {
     }
 }
 
-/// The presses beyond the tap a well answers. A change of set rebuilds its
-/// tap, whose press group mounts a recognizer for each.
+/// The presses a well has a handler for. A change of set rebuilds its tap,
+/// whose press group mounts a recognizer for each.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PressSet {
+    tap: bool,
     double_tap: bool,
     long_press: bool,
     secondary_tap: bool,
@@ -87,7 +88,14 @@ struct PressSet {
 
 impl PressSet {
     fn any(self) -> bool {
-        self.double_tap || self.long_press || self.secondary_tap
+        self.primary() || self.secondary_tap
+    }
+
+    /// Whether a press of the primary button has a handler: Flutter's
+    /// `_primaryButtonEnabled`. Only then does the well take a primary press
+    /// and show its wave.
+    fn primary(self) -> bool {
+        self.tap || self.double_tap || self.long_press
     }
 }
 
@@ -237,7 +245,7 @@ impl InkWell {
         self
     }
 
-    /// Sets the tap handler. Presence of a handler is what makes this
+    /// Sets the tap handler. A handler for any press is what makes this
     /// `InkWell` interactive — see [`InkWell`]'s docs's `enabled`
     /// section.
     #[must_use]
@@ -304,8 +312,8 @@ impl InkWell {
 
     /// Sets the well's switch apart from its handler: an enabled well with
     /// no handler is not disabled, and still mounts no tap, takes no focus
-    /// and tracks no pointer (ADR-0322 §2). Defaults to whether
-    /// [`InkWell::on_tap`] is set.
+    /// and tracks no pointer (ADR-0322 §2). Defaults to whether a press has a
+    /// handler ([`InkWell::on_tap`] and the presses beside it).
     #[must_use]
     pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = Some(enabled);
@@ -327,14 +335,18 @@ impl InkWell {
     /// Whether any press of the well has a handler: Flutter's
     /// `isWidgetEnabled` over the presses this well takes.
     fn has_handler(&self) -> bool {
-        self.on_tap.is_some() || self.presses().any()
+        self.presses().any()
     }
 
-    /// The presses beyond the tap the well answers.
+    /// The presses the well has a handler for.
     fn presses(&self) -> PressSet {
-        self.seldom
-            .as_deref()
-            .map_or_else(PressSet::default, SeldomParts::presses)
+        PressSet {
+            tap: self.on_tap.is_some(),
+            ..self
+                .seldom
+                .as_deref()
+                .map_or_else(PressSet::default, SeldomParts::presses)
+        }
     }
 
     /// The seldom parts to write, allocated on the first one a well sets.
@@ -516,9 +528,6 @@ impl Core {
         drop(outgoing);
     }
 
-    /// What a key activation runs: a wave from the centre, released at
-    /// once, then the activation. A disabled well's node keeps these
-    /// bindings declared and switched off, so the intent stops at the well.
     /// Run the current handler of a press beyond the tap, which `slot`
     /// picks: cloned out, so the slot is free while the handler runs. A well
     /// built without it since the press group was made runs nothing.
@@ -538,6 +547,9 @@ impl Core {
         }
     }
 
+    /// What a key activation runs: a wave from the centre, released at
+    /// once, then the activation. A disabled well's node keeps these
+    /// bindings declared and switched off, so the intent stops at the well.
     fn activate_by_key(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
         if self.handlers.borrow().on_tap.is_none() {
             return ActionOutcome::NotPerformed;
@@ -860,32 +872,8 @@ impl ViewState<InkWell> for InkWellState {
 ///
 /// Made once per state: the tap reads the current handler from `core`.
 fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
-    let (down, up, tap, cancel) = (
-        Rc::clone(core),
-        Rc::clone(core),
-        Rc::clone(core),
-        Rc::clone(core),
-    );
     let (on_up, on_button_up, on_cancel) = (Rc::clone(core), Rc::clone(core), Rc::clone(core));
     let mut feedback = ControlTap::new()
-        .on_tap_down(move |_ctx, details| {
-            down.indication.press(
-                Some(Point::new(
-                    details.local_position.dx,
-                    details.local_position.dy,
-                )),
-                Some(details.pointer.get()),
-            );
-        })
-        .on_tap_up(move |_ctx, details| {
-            up.indication.release(Some(details.pointer.get()));
-        })
-        .on_tap(move |ctx| {
-            tap.activate(ctx);
-        })
-        .on_tap_cancel(move |_ctx, details| {
-            cancel.indication.cancel(Some(details.pointer.get()));
-        })
         // An `Up` is the last held button coming up, so it always ends the
         // press. A button released while another is still held arrives as a
         // `ButtonChange` (through a move): only the primary's ends the press
@@ -907,9 +895,39 @@ fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
                 on_cancel.indication.cancel(Some(cancel.pointer.id.get()));
             }
         });
-    // Each press beyond the tap is a recognizer of the group only while the
-    // well has its handler: a double tap delays every lone tap, and a long
-    // press offers assistive technology a context menu.
+    // The wave follows a primary press only while one of the primary presses
+    // has a handler, as Flutter's `InkWell` wires its tap slots on
+    // `_primaryButtonEnabled`: a well that takes only the secondary tap leaves
+    // a primary press to the detectors around it.
+    if presses.primary() {
+        let (down, up, cancel) = (Rc::clone(core), Rc::clone(core), Rc::clone(core));
+        feedback = feedback
+            .on_tap_down(move |_ctx, details| {
+                down.indication.press(
+                    Some(Point::new(
+                        details.local_position.dx,
+                        details.local_position.dy,
+                    )),
+                    Some(details.pointer.get()),
+                );
+            })
+            .on_tap_up(move |_ctx, details| {
+                up.indication.release(Some(details.pointer.get()));
+            })
+            .on_tap_cancel(move |_ctx, details| {
+                cancel.indication.cancel(Some(details.pointer.get()));
+            });
+    }
+    // Each press is a slot of the group only while the well has its handler:
+    // assistive technology is offered a click only for a tap handler, a
+    // double tap delays every lone tap, and a long press offers a context
+    // menu.
+    if presses.tap {
+        let tap = Rc::clone(core);
+        feedback = feedback.on_tap(move |ctx| {
+            tap.activate(ctx);
+        });
+    }
     if presses.double_tap {
         let core = Rc::clone(core);
         feedback =

@@ -71,7 +71,7 @@ pub struct InteractiveNode {
     /// The switch of ADR-0322 §2: `Disabled` and the semantics' `enabled`
     /// read it alone; the parts that operate the control also need a press.
     enabled: bool,
-    /// The tap family and the raw contact ends: the control's value, shared,
+    /// The presses and the raw contact ends: the control's value, shared,
     /// so a control that only taps hands the one it already holds.
     press: Option<Rc<dyn NodePress>>,
     focus: Option<FocusConfig>,
@@ -252,7 +252,7 @@ impl std::fmt::Debug for InteractiveNode {
     }
 }
 
-/// What a node's pointer part reads of its control: the tap family its press
+/// What a node's pointer part reads of its control: the presses its press
 /// group mounts and, for a control that follows the contact itself, the
 /// raw ends of that contact.
 pub(super) trait NodePress: PressSource {
@@ -656,7 +656,7 @@ impl InteractiveNode {
         same_list && self.operable() == other.operable()
     }
 
-    /// Answer the tap family `tap` sets, recognized as a
+    /// Answer the presses `tap` sets, recognized as a
     /// [`GestureDetector`](crate::GestureDetector) with those slots
     /// recognizes it, and observe the raw contact ends it asks for. A control
     /// that keeps its tap across builds hands the `Rc` it holds, so a rebuild
