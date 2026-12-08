@@ -33,6 +33,9 @@ use flui_widgets::{
 type Answer =
     Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send + 'static>>;
 
+/// A layout case: its name, the constraints, the fit, the box laid out and the pixels kept.
+type Laid = (&'static str, BoxConstraints, BoxFit, Size, (u32, u32));
+
 /// A placement case: its name, the image it builds over a source, and the pixels it keeps.
 type Placed = (&'static str, fn(SizedSource) -> Image, (u32, u32));
 
@@ -616,7 +619,7 @@ fn a_device_pixel_ratio_change_asks_again() {
 #[test]
 fn each_layout_asks_for_the_pixels_it_draws() {
     let unbounded = BoxConstraints::new(0.0, 50.0, 60.0, f64::INFINITY);
-    let cases: [(&str, BoxConstraints, BoxFit, Size, (u32, u32)); 3] = [
+    let cases: [Laid; 3] = [
         (
             "an unbounded height with a minimum, contained",
             unbounded,
