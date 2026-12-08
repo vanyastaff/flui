@@ -182,6 +182,8 @@ static ALLOCATOR: flui_foundation::testing::heap::CountingAllocator =
     flui_foundation::testing::heap::CountingAllocator;
 #[path = "host_faces_oracle.rs"]
 mod host_faces_oracle;
+#[path = "hue_lerp.rs"]
+mod hue_lerp;
 #[path = "image_decode.rs"]
 mod image_decode;
 #[path = "image_placement.rs"]
@@ -1191,6 +1193,45 @@ fn scene3d_contract() {
             (
                 "security_and_validator_hardening",
                 s3d::security_and_validator_hardening,
+            ),
+        ],
+    );
+}
+
+/// `HslColor` and `HsvColor` interpolate the hue along the shorter arc and a
+/// colourless end borrows the other end's hue (`hsl_hsv.rs`).
+#[test]
+fn hue_lerp_takes_the_shorter_arc() {
+    run_cases(
+        "hue_lerp",
+        &[
+            (
+                "the_hue_takes_the_shorter_arc",
+                hue_lerp::the_hue_takes_the_shorter_arc,
+            ),
+            (
+                "a_colourless_end_takes_the_other_ends_hue",
+                hue_lerp::a_colourless_end_takes_the_other_ends_hue,
+            ),
+            (
+                "overshoot_wraps_the_hue_and_saturates_the_channels",
+                hue_lerp::overshoot_wraps_the_hue_and_saturates_the_channels,
+            ),
+            (
+                "the_ends_are_exact_and_nan_keeps_the_start",
+                hue_lerp::the_ends_are_exact_and_nan_keeps_the_start,
+            ),
+            (
+                "a_colourless_end_is_returned_as_stored",
+                hue_lerp::a_colourless_end_is_returned_as_stored,
+            ),
+            (
+                "turns_and_half_turns_keep_the_shorter_arc",
+                hue_lerp::turns_and_half_turns_keep_the_shorter_arc,
+            ),
+            (
+                "overshoot_holds_a_borrowed_hue_and_clamps_every_channel",
+                hue_lerp::overshoot_holds_a_borrowed_hue_and_clamps_every_channel,
             ),
         ],
     );

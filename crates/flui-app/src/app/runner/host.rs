@@ -558,7 +558,7 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
     fn flush(
         &mut self,
         deadline: web_time::Instant,
-    ) -> Option<flui_view::__runtime::WritesInFlight> {
+    ) -> Option<flui_view::__runtime::UnstoredWrites> {
         flush_for_session_end(deadline)
     }
 
@@ -566,7 +566,7 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
     fn flush(
         &mut self,
         _deadline: web_time::Instant,
-    ) -> Option<flui_view::__runtime::WritesInFlight> {
+    ) -> Option<flui_view::__runtime::UnstoredWrites> {
         None
     }
 
@@ -608,7 +608,7 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
     #[cfg(not(target_arch = "wasm32"))]
     fn hold_background(
         &mut self,
-        writes: flui_view::__runtime::WritesInFlight,
+        writes: flui_view::__runtime::UnstoredWrites,
         until: web_time::Instant,
     ) -> flui_platform::SessionEndAnswer {
         hold_for_background_writes(writes, until)
@@ -617,7 +617,7 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
     #[cfg(target_arch = "wasm32")]
     fn hold_background(
         &mut self,
-        _writes: flui_view::__runtime::WritesInFlight,
+        _writes: flui_view::__runtime::UnstoredWrites,
         _until: web_time::Instant,
     ) -> flui_platform::SessionEndAnswer {
         flui_platform::SessionEndAnswer::Proceed
@@ -641,15 +641,18 @@ impl flui_runtime::owner_turn::SessionEndHost for RunnerSessionEnd {
     }
 }
 
-/// Hold a phone's process in the background for `writes`, the flush's writes
-/// still in flight: a thread waits for them until `until`, reports by name
-/// what is still not stored then, and asks the owner for the turn that
-/// releases the platform ([`release_finished_background_writes`]). `Block`
-/// while the hold is taken, `Proceed` when there is no owner to release it
-/// or the thread cannot start.
+/// Hold a phone's process in the background for `writes`, what the flush
+/// left unstored: a thread of its own stores them until `until` (waiting for
+/// the writes in flight, writing again what failed or the IO pool refused,
+/// since the owner may get no turn while the application is in the
+/// background), reports by name what is still not stored then, and asks the
+/// owner for the turn that releases the platform
+/// ([`release_finished_background_writes`]). `Block` while the hold is
+/// taken, `Proceed` when there is no owner to release it or the thread
+/// cannot start.
 #[cfg(not(target_arch = "wasm32"))]
 fn hold_for_background_writes(
-    writes: flui_view::__runtime::WritesInFlight,
+    writes: flui_view::__runtime::UnstoredWrites,
     until: std::time::Instant,
 ) -> flui_platform::SessionEndAnswer {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -662,21 +665,32 @@ fn hold_for_background_writes(
     let spawned = std::thread::Builder::new()
         .name("flui-background-writes".into())
         .spawn(move || {
-            let unstored = writes.wait_until(until);
+            // Run on every exit, a panic in a storage's write or a log
+            // subscriber included: the owner releases the platform once the
+            // thread ends, however it ends.
+            struct ReleaseOnExit<F: FnMut()>(F);
+            impl<F: FnMut()> Drop for ReleaseOnExit<F> {
+                fn drop(&mut self) {
+                    (self.0)();
+                }
+            }
+            let _release = ReleaseOnExit(move || {
+                finished.store(true, Ordering::Release);
+                // An owner that is gone has nothing left to release.
+                let _ = proxy.wake();
+            });
+            let unstored = writes.store_until(until);
             if unstored.is_empty() {
-                tracing::debug!("the writes left in flight at the session end are stored");
+                tracing::debug!("what the session end left unstored is stored");
             } else {
                 tracing::warn!(
                     ?unstored,
                     "the background window ended before these values were stored"
                 );
             }
-            finished.store(true, Ordering::Release);
-            // An owner that is gone has nothing left to release.
-            let _ = proxy.wake();
         });
     if let Err(error) = spawned {
-        tracing::warn!(%error, "no thread waits for the writes left in flight; the process is not held");
+        tracing::warn!(%error, "no thread stores what the session end left unstored; the process is not held");
         return flui_platform::SessionEndAnswer::Proceed;
     }
     let displaced = APP_RUNTIME.with(|slot| {
@@ -766,13 +780,14 @@ fn askable_presentations() -> Vec<flui_foundation::PresentationAddress> {
 
 /// Write what the documents published, inline, by `deadline`: the process may
 /// be ended at any moment once the session-end handler returns. Runs no
-/// application code; the session end contains a panic in the writer. The
-/// writes still in flight at `deadline`, when there are any, are handed back
-/// for a phone's host to hold the process for.
+/// application code; the session end contains a panic in the writer. What is
+/// still unstored at `deadline` (a write in flight, bytes a failed or refused
+/// write kept owed), when anything is, is handed back for a phone's host to
+/// hold the process for.
 #[cfg(not(target_arch = "wasm32"))]
 fn flush_for_session_end(
     deadline: std::time::Instant,
-) -> Option<flui_view::__runtime::WritesInFlight> {
+) -> Option<flui_view::__runtime::UnstoredWrites> {
     let flush = APP_RUNTIME.with(|slot| {
         slot.try_borrow()
             .ok()
@@ -787,7 +802,7 @@ fn flush_for_session_end(
         unfinished = ?report.unfinished,
         "the session ended before the flush registry was written"
     );
-    flush.writes_in_flight()
+    flush.unstored()
 }
 
 /// Give the UI runtime's primary presentation the control of its window, so

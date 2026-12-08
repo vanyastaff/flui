@@ -23,9 +23,8 @@
 //! class keeps them in [`ContainedIvars`], whose destructor is that call.
 
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use super::{discard_payload, payload_text};
+use super::catch;
 
 /// What a log says of a payload that carries no text (one raised with
 /// [`std::panic::panic_any`]).
@@ -175,25 +174,18 @@ fn contained<R>(
     args: Option<&dyn fmt::Debug>,
     body: impl FnOnce() -> R,
 ) -> Option<R> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: the one boundary every OS entry goes through (ADR-0151 §16)"
-    )]
-    match catch_unwind(AssertUnwindSafe(body)) {
-        Ok(value) => Some(value),
-        Err(payload) => {
+    catch(body)
+        .map_err(|caught| {
             log_contained(|| {
                 tracing::error!(
                     entry,
                     args = args.map(|args| format!("{args:?}")),
-                    panic = payload_text(&*payload).unwrap_or(OPAQUE_PAYLOAD),
+                    panic = caught.text().unwrap_or(OPAQUE_PAYLOAD),
                     "an OS entry panicked"
                 );
             });
-            discard_payload(payload);
-            None
-        }
-    }
+        })
+        .ok()
 }
 
 /// End the process from inside an entry that has nothing to answer.
@@ -213,11 +205,5 @@ fn end_process(entry: &'static str, args: Option<&dyn fmt::Debug>, why: &'static
 /// here: its payload is discarded under containment and nothing more is
 /// logged of it.
 fn log_contained(log: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a log subscriber is user code, contained at the OS boundary"
-    )]
-    if let Err(payload) = catch_unwind(AssertUnwindSafe(log)) {
-        discard_payload(payload);
-    }
+    drop(catch(log));
 }

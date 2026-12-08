@@ -38,6 +38,7 @@ mod page_indicator;
 mod page_view;
 mod pinned_header_sliver;
 mod refresh_indicator;
+mod scroll_activity;
 mod scroll_behavior;
 mod scroll_controller;
 mod scroll_listener;
@@ -54,6 +55,7 @@ mod sliver_cross_axis_group;
 mod sliver_fill_remaining;
 mod sliver_fill_viewport;
 mod sliver_fixed_extent_list;
+mod sliver_floating_header;
 mod sliver_fractional_padding;
 mod sliver_grid;
 mod sliver_ignore_pointer;
@@ -68,6 +70,7 @@ mod sliver_resizing_header;
 mod sliver_to_box_adapter;
 mod sliver_varied_extent_list;
 mod sliver_visibility;
+mod snap_trigger;
 mod viewport;
 
 pub use anchored_drag::{
@@ -131,6 +134,10 @@ pub use sliver_fill_remaining::{
 };
 pub use sliver_fill_viewport::SliverFillViewport;
 pub use sliver_fixed_extent_list::SliverFixedExtentList;
+pub use sliver_floating_header::{
+    FloatingHeaderSnapConfiguration, FloatingHeaderSnapMode, SliverFloatingHeader,
+    SliverFloatingHeaderState,
+};
 pub use sliver_fractional_padding::SliverFractionalPadding;
 pub use sliver_grid::SliverGrid;
 pub use sliver_ignore_pointer::SliverIgnorePointer;

@@ -1822,6 +1822,7 @@ fn nested_scroll_channel() {
             ("nested_scroll::participant_panic_consumes_all_and_next_sequence_recovers", crate::nested_scroll::participant_panic_consumes_all_and_next_sequence_recovers),
             ("nested_scroll::a_contact_that_ends_without_release_names_why", crate::nested_scroll::a_contact_that_ends_without_release_names_why),
             ("nested_scroll::a_release_taken_over_by_reentrant_code_still_ends_its_sequence", crate::nested_scroll::a_release_taken_over_by_reentrant_code_still_ends_its_sequence),
+            ("nested_scroll::a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic", crate::nested_scroll::a_drag_step_resumes_the_first_of_a_listener_and_a_participant_panic),
             ("nested_scroll::contained_scrollable_keeps_its_remainder", crate::nested_scroll::contained_scrollable_keeps_its_remainder),
             ("nested_scroll::snap_policy_targets", crate::nested_scroll::snap_policy_targets),
             ("interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager", crate::interactive_viewer::photo_in_pager_hands_pan_remainder_to_pager),

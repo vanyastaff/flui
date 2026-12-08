@@ -17,6 +17,8 @@ mod page;
 use self::endpoint as transport;
 #[cfg(target_arch = "wasm32")]
 use self::page::web as transport;
+#[cfg(any(unix, windows))]
+use flui_foundation::panic::catch;
 
 pub(crate) use self::hook::DriverAgent;
 pub(crate) use self::launch::Launch;
@@ -28,14 +30,7 @@ pub(crate) use flui_runtime::agent::Limits;
 /// that thread accepted. Used for every trace on the agent's own threads.
 #[cfg(any(unix, windows))]
 pub(super) fn trace(event: impl FnOnce()) {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "ADR-0287: a tracing subscriber's panic must not take down the agent thread"
-    )]
-    let traced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(event));
-    if let Err(payload) = traced {
-        flui_foundation::panic::discard_payload(payload);
-    }
+    drop(catch(event));
 }
 
 /// Install an agent for `launch` on `config`, after the application's own

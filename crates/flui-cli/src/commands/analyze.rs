@@ -1,21 +1,46 @@
-use crate::error::CliResult;
+use std::path::PathBuf;
+
+use crate::error::{CliError, CliResult};
 use crate::runner::{CargoCommand, OutputStyle};
+use crate::skills;
 use crate::ui;
 use console::style;
 use serde_json::json;
 
+/// What `flui analyze` checks.
+#[derive(Debug)]
+pub(crate) enum Scope {
+    /// The project's agent skills, then clippy over the workspace.
+    Project {
+        /// Apply clippy's fixes.
+        fix: bool,
+        /// Add clippy's pedantic group.
+        pedantic: bool,
+    },
+    /// The agent skills at these paths alone: a skill directory, a `SKILL.md`, or a directory
+    /// that holds skills.
+    Skills(Vec<PathBuf>),
+}
+
 /// Execute the analyze command.
-///
-/// # Arguments
-///
-/// * `fix` - Automatically fix issues where possible
-/// * `pedantic` - Enable pedantic lints
 ///
 /// # Errors
 ///
-/// Returns `CliError::AnalysisFailed` if clippy finds issues.
-pub(crate) fn execute(fix: bool, pedantic: bool) -> CliResult<()> {
+/// Returns `CliError::AnalysisFailed` if a skill breaks the format or clippy finds issues.
+pub(crate) fn execute(scope: Scope) -> CliResult<()> {
     ui::intro(style(" flui analyze ").on_blue().black())?;
+
+    let (fix, pedantic) = match scope {
+        Scope::Skills(dirs) => return lint_skills_alone(&dirs),
+        Scope::Project { fix, pedantic } => (fix, pedantic),
+    };
+
+    let root = workspace_root();
+    let roots: Vec<PathBuf> = skills::PROJECT_SKILL_DIRS
+        .iter()
+        .map(|dir| root.join(dir))
+        .collect();
+    let skills_clean = report_skills(&skills::lint_project(&roots))?;
 
     let mut cmd = CargoCommand::clippy()
         .workspace()
@@ -51,6 +76,11 @@ pub(crate) fn execute(fix: bool, pedantic: bool) -> CliResult<()> {
     };
 
     match cmd.output_style(output_style).run() {
+        Ok(_) if !skills_clean => {
+            ui::emit("analyze.done", &json!({ "ok": false }));
+            ui::outro_cancel("Analysis found issues in the agent skills")?;
+            Err(CliError::AnalysisFailed)
+        }
         Ok(_) => {
             ui::emit("analyze.done", &json!({ "ok": true }));
             ui::outro(style("Analysis complete - no issues found").green())?;
@@ -62,4 +92,60 @@ pub(crate) fn execute(fix: bool, pedantic: bool) -> CliResult<()> {
             Err(err)
         }
     }
+}
+
+/// `flui analyze --skills <PATH>…`: the skills under `roots`, and no clippy.
+fn lint_skills_alone(roots: &[PathBuf]) -> CliResult<()> {
+    if report_skills(&skills::lint_named(roots))? {
+        ui::emit("analyze.done", &json!({ "ok": true }));
+        ui::outro(style("Every agent skill is in the format").green())?;
+        Ok(())
+    } else {
+        ui::emit("analyze.done", &json!({ "ok": false }));
+        ui::outro_cancel("Analysis found issues in the agent skills")?;
+        Err(CliError::AnalysisFailed)
+    }
+}
+
+/// Prints how many skills `report` read and each of its findings; `true` when there is none.
+fn report_skills(report: &skills::Report) -> CliResult<bool> {
+    for finding in &report.findings {
+        ui::emit(
+            "analyze.skill",
+            &json!({
+                "path": finding.path.display().to_string(),
+                "message": finding.message,
+            }),
+        );
+        ui::error(finding)?;
+    }
+    if report.skills > 0 {
+        let noun = if report.skills == 1 {
+            "skill"
+        } else {
+            "skills"
+        };
+        ui::info(format!("Checked {} agent {noun}", report.skills))?;
+    }
+    Ok(report.findings.is_empty())
+}
+
+/// The root of the workspace clippy checks from here, where the project's skill directories
+/// are: `cargo locate-project --workspace` from a member's subdirectory too. The working
+/// directory where cargo names none, and clippy then reports why.
+fn workspace_root() -> PathBuf {
+    std::process::Command::new("cargo")
+        .args(["locate-project", "--workspace", "--message-format", "plain"])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .and_then(|manifest| {
+            std::path::Path::new(manifest.trim())
+                .parent()
+                .map(std::path::Path::to_path_buf)
+        })
+        .unwrap_or_else(|| PathBuf::from("."))
 }
