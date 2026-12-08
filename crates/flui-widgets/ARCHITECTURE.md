@@ -572,31 +572,46 @@ cold failure followed by recovery.
 `Image` hands its `RenderImage` a `DisplayDemand` its state owns (ADR-0422 §1). Layout writes the
 folded constraints there, and their change registers the state's check with `PostFrameHandle`,
 which asks for no frame. The check runs after the frame, and builds the `ImageRequest` from those
-constraints, the device pixel ratio `MediaQuery::device_pixel_ratio_of` gave the last build, and
-the placement: the box `RenderImage::box_size` takes for the source, the rectangle the fit draws
-in it, then `decode_step` per axis (§2, §3). `BoxFit::None`, a nine-slice and
+constraints, the device pixel ratio `MediaQuery::device_pixel_ratio_of` gave the last build (the
+pipeline's without a `MediaQuery`, one for a ratio that is not finite and positive), and the
+placement: the box `RenderImage::box_size` takes for the source, the rectangle the fit draws in
+it, then `decode_step` per axis (§2, §3). `BoxFit::None`, a nine-slice and
 `Image::full_resolution` ask for the whole source. So a keyed image starts its first load one
 frame after its first layout, except that a source the cache already holds at any size shows at
-once, and a resize that stays within a step starts no load.
+once, and a resize that stays within a step starts no load. A first load stays in flight whatever
+the layout asks meanwhile, since its step is known only once its answer gives the source's size,
+and that answer checks again. In a context with no post-frame queue no check can run, and the
+whole source loads as the image mounts.
 
 Each source change opens a generation (§5). An answer of an older one is dropped; an answer is
-shown when nothing of its generation is shown yet, or when it is larger on an axis than what is,
-so a late smaller answer never replaces a larger one, and a `gapless_playback` source change
-keeps the old pixels until the new source's first answer. A failed upgrade keeps the pixels and
-records its step, and neither that step nor one it covers is asked again until the source changes or the widget mounts
-again. A provider answers the request it is given: `resolve_async`, `cached` and `decode_job`
-take the `ImageRequest` and answer a `DecodedImage`, whose `source_size` is what the render
-object lays out by (§8).
+shown when nothing of its generation is shown yet, or when it covers what is shown on both axes
+and exceeds it on one, so a late smaller answer never replaces a larger one, and a
+`gapless_playback` source change keeps the old pixels until the new source's first answer. A
+failed upgrade, or a provider method or future that panics, keeps the pixels and records its
+step (a first load, the generation), and neither that step nor one it covers is asked again until
+the source changes or the widget mounts again; a panic is caught with
+`flui_foundation::panic::catch`, recorded, and raised again. A provider answers the request it is
+given: `resolve_async`, `cached` and `decode_job` take the `ImageRequest` and answer a
+`DecodedImage`, whose `source_size` is what the render object lays out by and a nine-slice's
+centre is measured in (§6, §8).
 
 **Tests:** `a_large_memory_image_in_a_small_box_keeps_the_step_and_lays_out_as_its_source`,
-`each_placement_asks_for_the_pixels_it_draws`,
+`each_placement_asks_for_the_pixels_it_draws`, `each_layout_asks_for_the_pixels_it_draws`,
 `growing_past_a_step_loads_once_and_keeps_the_old_pixels_until_the_answer`,
 `shrinking_loads_nothing`, `a_failed_upgrade_keeps_the_pixels_and_is_not_asked_again`,
+`a_provider_that_panics_is_not_asked_again`,
+`a_first_load_in_flight_is_kept_while_its_box_changes`,
 `an_answer_smaller_than_the_pixels_shown_does_not_replace_them`,
-`a_gapless_source_change_shows_the_new_sources_first_answer` and
-`a_device_pixel_ratio_change_asks_again`; an answer of an older generation is held by
-`a_late_answer_of_an_older_generation_is_dropped` in `image::resolve` and by
-`a_retired_providers_late_completion_cannot_replace_the_current_image`.
+`a_gapless_source_change_shows_the_new_sources_first_answer`,
+`a_device_pixel_ratio_change_asks_again`,
+`a_device_pixel_ratio_that_is_not_finite_and_positive_reads_as_one`,
+`an_image_under_intrinsic_height_loads_once_more_when_its_source_size_lands`,
+`a_nine_slice_of_a_source_cached_reduced_draws_at_its_scaled_centre` and
+`without_a_post_frame_queue_an_image_loads_its_whole_source_as_it_mounts`; the rule of which
+answer shows is held by
+`an_answer_shows_only_when_it_covers_and_exceeds_what_its_generation_shows` and an answer of an
+older generation by `a_late_answer_of_an_older_generation_is_dropped`, both in `image::resolve`,
+and by `a_retired_providers_late_completion_cannot_replace_the_current_image`.
 
 ## Icons
 

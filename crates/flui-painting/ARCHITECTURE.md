@@ -1388,11 +1388,22 @@ and optional Paint survive dispatch. ADR-0115 specifies the command, instance
 and replay contract; actual producer readbacks join the engine's existing
 `painter_images_and_offscreen_results_read_back_as_specified` family.
 
-`ImageRequest` and `DecodedImage` (`paint/image_request.rs`) are the size a decode keeps and
-what it answers: the pixels beside the source's size, which layout reads (ADR-0422). They and
-`decode_step`, which rounds the size a source is drawn at up to a step of `2^(-1/4)` of the
-source, build without the `decode` feature, since `flui-widgets`' image providers name them with
-or without it.
+### Decoding at a size
+
+`Image::decode` (feature `decode`) decodes PNG, JPEG or GIF bytes into RGBA8 pixels at the
+source's size, refusing a header whose size passes `MAX_DECODED_IMAGE_BYTES` before any pixel
+decodes. `Image::decode_at(bytes, size_for)` decodes in full under the same limits and keeps the
+size `size_for` answers for the source's size, each axis in `1..=source`: it reduces through
+`fast_image_resize`, in premultiplied alpha where the source has an alpha channel, with a box
+filter where both axes keep half or less and a triangle filter where either keeps more, where a
+box drops whole source columns (ADR-0422 §7). It answers a `DecodedImage`: the pixels beside
+the source's size, which layout reads, so a reduced decode lays out as the full one.
+
+`ImageRequest` (`paint/image_request.rs`) is the size a caller asks a decode to keep: `full()`,
+or a `Send + Sync` function of the source's size, whose answer `decode_size` clamps.
+`decode_step` rounds the size a source is drawn at up to the smallest step `source × 2^(-k/4)`
+at least as large. `ImageRequest`, `DecodedImage` and `decode_step` build without the `decode`
+feature, since `flui-widgets`' image providers name them with or without it.
 
 ### Radial decoration carries both defining circles
 

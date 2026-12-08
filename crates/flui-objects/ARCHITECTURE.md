@@ -1297,7 +1297,9 @@ constraints.
 
 `RenderImage` holds its source's size apart from its pixels (ADR-0422 §6): layout and
 intrinsics read `source_size` over the scale, and paint maps the pixels it holds onto that
-extent, so pixels decoded smaller than the source lay out and fit as the full decode does.
+extent, so pixels decoded smaller than the source lay out and fit as the full decode does. A
+nine-slice's `center` is in source pixels, and paint and `paint_rect_in` scale it by the pixels'
+share of the source on each axis before they slice.
 `RenderImage::box_size` is the box a layout takes under folded constraints, and `compute_size`
 calls it, so an owner that predicts the box shares the one rule. A new image of the same source
 marks paint alone; a new source size marks layout. An owner that wants the constraints hands the
@@ -1305,8 +1307,9 @@ object a `DisplayDemand` (ADR-0422 §1): layout writes the folded constraints in
 changed, runs the owner's wake once, which schedules nothing of its own. Replacing the demand
 with another record marks layout, so the new one is written at the next layout.
 `harness_image_lays_out_by_its_source_and_draws_its_pixels_over_it`,
+`harness_image_slices_a_reduced_decode_at_its_scaled_centre`,
 `harness_image_box_size_is_the_box_its_layout_takes` and
-`harness_image_writes_its_folded_constraints_to_its_display_demand` pin the three.
+`harness_image_writes_its_folded_constraints_to_its_display_demand` pin them.
 
 ### Rounded clips hit the shape they paint
 
