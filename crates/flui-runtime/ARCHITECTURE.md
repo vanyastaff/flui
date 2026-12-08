@@ -285,15 +285,20 @@ host.
   batch, the resize batch writes the presentation's ratio through
   `UiRuntime::set_presentation_device_pixel_ratio` (internal, taking a
   `DevicePixelRatio`) after the surface resize, in the same contained step, so
-  a resize that panics leaves the ratio as it was. The ratio has two stores,
-  written together by one function,
-  `PresentationState::set_device_pixel_ratio`, which assembly also calls once
-  the pipeline and the animation registry exist (the window's ratio, or
-  `DevicePixelRatio::ONE` when it reports none): the pipeline cell, which
-  `PipelineOwner` shares so paint and the scroll physics read it without
-  borrowing the owner, and the presentation's `VsyncDriver`, whose registry a
-  spring on a length rests against (ADR-0415 §3).
-  `the_pipeline_and_the_vsync_share_the_presentation_ratio` holds both after
+  a resize that panics leaves the ratio as it was. The ratio has one store, an
+  `Rc<Cell<DevicePixelRatio>>` that the `PipelineOwner`, its pipeline cell and
+  the presentation's `VsyncDriver` share: paint and the scroll physics read it
+  through the cell without borrowing the owner, and a spring on a length rests
+  against it through the registry (ADR-0415 §3). Assembly hands the cell's
+  store to the driver (`VsyncDriver::share_device_pixel_ratio`) once both
+  exist, then writes the window's ratio, or `DevicePixelRatio::ONE` when it
+  reports none, through `PresentationState::set_device_pixel_ratio`, which
+  writes only the owner (`PipelineOwner::set_device_pixel_ratio`, which also
+  republishes semantics); any writer of the owner's ratio reaches the
+  registry. `MediaQueryData::device_pixel_ratio` is the media query's
+  published copy for widgets, started at assembly's ratio and refreshed by the
+  metrics dispatch. `the_pipeline_and_the_vsync_share_the_presentation_ratio`
+  holds the pipeline, the registry and the media query together after
   assembly, after a metrics change and after a resize that panics, and
   `resize_and_surface_restore_reach_the_product_frame` reads the new ratio
   from a mounted consumer. The headless host's `set_scale_factor` sends the same

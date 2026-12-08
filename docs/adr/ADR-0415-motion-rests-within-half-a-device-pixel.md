@@ -165,21 +165,31 @@ replaced.
 
 ### §3 The ratio comes from the presentation
 
-- The ratio is stored once per presentation, in one cell the `PipelineOwner` and its `PipelineCell`
-  share (as they share the leader watches), so `PipelineCell::device_pixel_ratio()` and the same
-  read on a `WeakPipelineCell` borrow nothing a frame holds, and `PipelineOwner::device_pixel_ratio`
-  reads the same value.
-- The runtime writes it in one function, `PresentationState::set_device_pixel_ratio`, which stores
-  the ratio in the pipeline cell and in the presentation's `VsyncDriver`
-  (`VsyncDriver::set_device_pixel_ratio`). Assembly calls it once both exist, with the window's
-  ratio or `DevicePixelRatio::ONE` when the window reports none. The metrics dispatch reaches it
-  through `UiRuntime::set_presentation_device_pixel_ratio`, which replaces
+- The ratio is stored once per presentation, in one `Rc<Cell<DevicePixelRatio>>` that the
+  `PipelineOwner`, its `PipelineCell` and the presentation's `VsyncDriver` share. The owner and
+  the cell share it as they share the leader watches, so `PipelineCell::device_pixel_ratio()` and
+  the same read on a `WeakPipelineCell` borrow nothing a frame holds, and
+  `PipelineOwner::device_pixel_ratio` reads the same value. An owner replaced through
+  `PipelineCell::with_mut` takes the cell's store at its current value. Assembly hands the store
+  to the driver (`PipelineCell::shared_device_pixel_ratio`, doc-hidden, into
+  `VsyncDriver::share_device_pixel_ratio`) once both exist, so the registry reads every later
+  write.
+- The owner writes it: `PipelineOwner::set_device_pixel_ratio` stores the ratio and republishes
+  semantics at it, and every writer of the owner's ratio reaches the vsync. The runtime calls it
+  through `PresentationState::set_device_pixel_ratio`: at assembly, with the window's ratio or
+  `DevicePixelRatio::ONE` when the window reports none, and from the metrics dispatch through
+  `UiRuntime::set_presentation_device_pixel_ratio`, which replaces
   `set_pipeline_device_pixel_ratio_for`, in the step that resizes the surface and after the
-  resize, so a panicking resize leaves both at the old ratio.
+  resize, so a panicking resize leaves the old ratio. `VsyncDriver::set_device_pixel_ratio`
+  writes whatever store the driver holds, its own until assembly shares the pipeline's; only a
+  registry with no pipeline (a test of `flui-animation`) calls it.
+- `MediaQueryData::device_pixel_ratio` is the media query's published copy, a value handed to
+  widgets: assembly starts it at the ratio it writes to the owner, and the metrics dispatch
+  refreshes it beside the owner's. The physics do not read it.
 - `Vsync::device_pixel_ratio() -> DevicePixelRatio` (public) answers, in this order:
   - `DevicePixelRatio::ONE` when the registry, or the attached ancestor it would read from, is
     closed, whatever its driver set, since nothing ticks on it;
-  - else the ratio its own driver set (every driver sets one at assembly);
+  - else the ratio of its own driver's store (every driver has one from its start);
   - else its parent's, while it is attached to that parent, whether or not either is muted (a mute
     stops ticks, not the display);
   - else `DevicePixelRatio::ONE` (a registry never attached, or detached).
@@ -243,8 +253,6 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
   (allowed before 1.0).
 - Bad, because a type alias of `f64`, or a type macro expanding to it, in a derived struct escapes
   the derive's check.
-- Bad, because the ratio is held in two places, the pipeline cell and the `VsyncDriver`, written
-  by one function.
 - Bad, because a fling released before a ratio change keeps its old tolerance to the end.
 
 ### Confirmation
@@ -277,11 +285,20 @@ its rest needs its own decision, and `docs/gaps.md` keeps it.
     overflows at the smallest ratio or resolves to zero at the largest;
   - `a_vsync_reads_the_ratio_of_its_presentation`: attached, muted, detached and closed
     registries, and a driver root under another registry, answer as §3 lists;
+  - `a_driver_reads_the_ratio_from_the_cell_it_shares`: a driver that shares a store answers its
+    value, a write to the store reaches an attached registry, and the driver writes that store;
   - `tick_allocation`'s `a_steady_state_frame_allocates_nothing`: a seven-component spring
     re-plans on the frame path with no allocation.
-- A test of `flui-runtime`, `the_pipeline_and_the_vsync_share_the_presentation_ratio`: with no
-  reported ratio, after assembly at ratio 2, after a metrics change to 3, and after a metrics
-  change whose surface resize panics.
+- A test of `flui-rendering`, `a_replaced_owner_keeps_the_cells_ratio`: an owner replaced through
+  `with_mut` on a cell at ratio 3 reads 3, its semantics publish at 3, and a later write reaches
+  the cell and the store.
+- Tests of `flui-runtime`: `the_pipeline_and_the_vsync_share_the_presentation_ratio`, where the
+  pipeline, the registry and the media query agree with no reported ratio, after assembly at
+  ratio 2 through `PresentationFactory::assemble`, after a metrics change to 3, and after a
+  metrics change whose surface resize panics; and
+  `a_presentation_reads_the_ratio_of_the_pipeline_it_is_given`, where a presentation assembled
+  around a pipeline at 3 reads 3 from its registry and its media query, and a later write to the
+  owner reaches the registry.
 - Tests of `flui-widgets`:
   - `an_animated_width_rests_within_half_a_device_pixel_of_its_presentation`: an
     `AnimatedContainer` width animation on a presentation at ratio 3 rests within `0.5 / 3` with

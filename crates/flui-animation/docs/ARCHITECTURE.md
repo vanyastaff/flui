@@ -372,10 +372,12 @@ declaration order and rejects empty structs; a field written `f64` states its un
 separate `Lerp` derive of `flui_foundation::geometry`, which delegates to each field.
 
 `Vsync::device_pixel_ratio` answers, in this order: `DevicePixelRatio::ONE` when the registry,
-or the attached ancestor it would read from, is closed, whatever its driver set; else the ratio
-its own `VsyncDriver` set (`VsyncDriver::set_device_pixel_ratio`; a driver starts at
-`DevicePixelRatio::ONE`); else its parent's while attached, muted or not; else `ONE` for a
-registry never attached or detached (ADR-0415 §3).
+or the attached ancestor it would read from, is closed, whatever its driver set; else the value
+of its own `VsyncDriver`'s store; else its parent's while attached, muted or not; else `ONE` for
+a registry never attached or detached (ADR-0415 §3). A driver starts with a store of its own at
+`DevicePixelRatio::ONE`, which `VsyncDriver::set_device_pixel_ratio` writes; a presentation's
+runtime hands it the pipeline's store instead (`VsyncDriver::share_device_pixel_ratio`), so the
+registry reads every write of the presentation's ratio and holds no copy of it.
 
 `AnimatedValue<T>` owns one `DrivenController` for all components of a value, so geometry and
 color share admission, time, retargeting and cancellation. Its spring components share the

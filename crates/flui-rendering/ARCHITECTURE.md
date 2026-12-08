@@ -171,6 +171,20 @@ render nodes. Document editing remains independent. The runtime's public
 focused editable, later sibling failure, deferred edit and replacement layout
 ([ADR-0183](../../docs/adr/ADR-0183-explicit-numeric-text-sizing.md)).
 
+### A presentation's ratio has one store
+
+`PipelineOwner`, its `PipelineCell` and the presentation's vsync driver share one
+`Rc<Cell<DevicePixelRatio>>`. `PipelineCell::device_pixel_ratio` reads it without
+borrowing the owner, so a reader inside a frame sees the presentation's ratio;
+`PipelineOwner::set_device_pixel_ratio` writes it and republishes semantics, and
+the runtime hands the store to the driver through the doc-hidden
+`PipelineCell::shared_device_pixel_ratio`, so a spring resting on a length reads
+every write. An owner replaced through `PipelineCell::with_mut` takes the cell's
+store at its current value, as it takes the cell's leader watches.
+`a_replaced_owner_keeps_the_cells_ratio` holds the cell, the replacement, its
+semantics and the shared store together
+([ADR-0415](../../docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md)).
+
 ### Scroll notification failure cannot starve render invalidation
 
 `ScrollPosition` delivers an accepted pixel change to widget and viewport
