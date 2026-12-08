@@ -10,7 +10,7 @@
 //! presentation's terminal lifecycle ladder; the host's sides of a
 //! presentation's close guard ([`CloseGuardSource`]) and of the flush registry
 //! ([`FlushHost`]), and the [`OwnerNotify`] channel both signal through; and
-//! the development agent's port ([`AgentPort`]), which only the runtime
+//! the development agent's port ([`AgentPort`]) and a lease's end ([`LeaseEnd`]), which only the runtime
 //! implements and through which it builds the [`AgentWindow`]s a
 //! [`DevAgentHook`](crate::dev_agent::DevAgentHook) is handed. Their intended
 //! users are `flui-runtime`, `flui-app`, `flui-testing`, `flui-hot-reload`, and
@@ -27,28 +27,28 @@
 
 use std::any::{Any, TypeId};
 use std::cell::Cell;
+use std::collections::VecDeque;
 use std::fmt;
 use std::num::NonZeroU64;
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Weak};
 use std::task::Waker;
 use std::time::Duration;
 
 use flui_foundation::panic::FirstPanic;
 use flui_foundation::sync::CrossThreadMutex;
-use flui_protocol::input_recording::Header;
+use flui_foundation::sync::{CrossThreadCondvar, WaitEnd};
+use flui_protocol::events::{Event, GapEvent};
 use flui_protocol::method::WindowMethod;
-use flui_protocol::record::RecordRow;
-use flui_protocol::{
-    error::ErrorObject, events::Event, events::EventFilter, record::RecordParams, tree::WindowId,
-};
+use flui_protocol::session::ClientRole;
+use flui_protocol::{error::ErrorObject, tree::WindowId};
 
 // The owners a composition root builds and drives: the binding, the build
 // owner and its element tree, the root element they mount, the presentation's
 // capability source and key scope, and what a frame's build reports.
 pub use crate::binding::{AttachError, WidgetsBinding};
 pub use crate::close_guard::{CloseGuardSource, SettledClose};
-use crate::dev_agent::{AgentAnswer, AgentEvents, AgentRecording, AgentWindow};
+use crate::dev_agent::{AgentAnswer, AgentWindow, WindowLease};
 pub use crate::element::render_object_element::RenderTreeRootElement;
 pub use crate::element::root::{RootElement, RootElementImpl};
 pub use crate::flush_registry::{
@@ -67,7 +67,7 @@ pub use crate::tree::{ElementNode, ElementTree};
 pub use crate::view::{RootRenderElement, RootRenderView};
 pub use crate::window_handle::WindowSource;
 
-/// What an [`AgentWindow`] calls: one window's requests, enqueued on its
+/// What an [`AgentWindow`] and its [`WindowLease`]s call: one window's requests, enqueued on its
 /// owner. The runtime's development-agent port is the implementation.
 // A refusal is the protocol's error object itself, which the window answers with.
 // The error object is under the lint's size only where a pointer is 32 bits.
@@ -84,48 +84,39 @@ pub trait AgentPort: Send + Sync {
     /// the next call may be enqueued.
     fn is_open(&self) -> bool;
 
-    /// Enqueue `call` on the window's owner, which answers it through the
-    /// call's reply.
+    /// Enqueue the open of a lease in `role` on the window's owner, which admits it by
+    /// delivering it through `reply` (ADR-0421 §2).
+    ///
+    /// # Errors
+    ///
+    /// When the open cannot be enqueued: the reply is dropped with it.
+    fn open_lease(&self, role: ClientRole, reply: Reply<WindowLease>) -> Result<(), ErrorObject>;
+
+    /// Enqueue `call`, asked through `lease`, on the window's owner, which answers it through
+    /// the call's reply.
     ///
     /// # Errors
     ///
     /// When the call cannot be enqueued: the call, and with it its reply, is
     /// dropped.
-    fn call(&self, call: WindowCall) -> Result<(), ErrorObject>;
-
-    /// Enqueue a subscription to the window's events: the owner registers it at its next drain
-    /// and answers with the stream.
-    ///
-    /// # Errors
-    ///
-    /// When the request cannot be enqueued.
-    fn subscribe(&self, filters: Vec<EventFilter>)
-    -> Result<AgentAnswer<AgentEvents>, ErrorObject>;
-
-    /// A lease on the window's synthetic input: a fresh id, never reused within this port
-    /// (see [`InputLease`](crate::dev_agent::InputLease)).
-    ///
-    /// # Errors
-    ///
-    /// `gone` once the window has closed; `busy` once the port has minted every id.
-    fn lease(&self) -> Result<LeaseId, ErrorObject>;
-
-    /// The lease's holder let it go: what `lease` holds is released at the owner's next
-    /// drain. Never refused: the release is recorded before the owner is woken, and a
-    /// window that closed released everything already.
-    fn release(&self, lease: LeaseId);
-
-    /// Enqueue a recording of the UI runtime that hosts the window: the owner starts it at its
-    /// next drain and answers with the recording.
-    ///
-    /// # Errors
-    ///
-    /// When the request cannot be enqueued.
-    fn record(&self, params: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject>;
+    fn call(&self, lease: LeaseId, call: WindowCall) -> Result<(), ErrorObject>;
 }
 
-/// One input lease of a window, minted by its [`AgentPort`]: the synthetic input injected
-/// through the lease is held under it, and released with it.
+/// The runtime's end of one [`WindowLease`]: the place kept for its end, which the lease's end
+/// and the window's close may each spend once, the first taking it (ADR-0421 §2).
+pub trait LeaseEnd: Send {
+    /// Whether the place is spent: the window's close ended the lease, or it was withdrawn.
+    fn is_ended(&self) -> bool;
+
+    /// Send the lease's end when the place is still unspent, and wake the owner. Never unwinds:
+    /// a wake that panics is traced and its payload discarded, and its ticket stays owed.
+    fn end(self: Box<Self>);
+
+    /// Spend the place without sending an end: the owner's, for a lease it did not deliver.
+    fn withdraw(self: Box<Self>);
+}
+
+/// One lease of a window, minted by the window's owner, never reused within it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct LeaseId(NonZeroU64);
 
@@ -147,15 +138,13 @@ impl LeaseId {
 /// its parameters and the reply its answer goes to, with the method's types
 /// erased so one port method and one command carry every method.
 ///
-/// Only [`AgentWindow::call`] makes one for `M`, and the owner opens it as
+/// Only [`WindowLease::call`] makes one for `M`, and the owner opens it as
 /// the method it is ([`Self::open`]), so the types inside always are `M`'s.
 pub struct WindowCall {
     method: TypeId,
     name: &'static str,
     params: Box<dyn Any + Send>,
     reply: Box<dyn Any + Send>,
-    /// The input lease the call was asked through.
-    lease: Option<LeaseId>,
 }
 
 impl WindowCall {
@@ -167,21 +156,8 @@ impl WindowCall {
             name: M::NAME,
             params: Box::new(params),
             reply: Box::new(reply),
-            lease: None,
         };
         (call, answer)
-    }
-
-    /// The input lease the call was asked through, if any.
-    #[must_use]
-    pub fn lease(&self) -> Option<LeaseId> {
-        self.lease
-    }
-
-    /// The call, asked through `lease`.
-    pub(crate) fn through(mut self, lease: LeaseId) -> Self {
-        self.lease = Some(lease);
-        self
     }
 
     /// The method's wire name, for traces.
@@ -256,6 +232,30 @@ impl<T> Reply<T> {
             self.wake.0.wake();
         }
         sent
+    }
+
+    /// Send the answer, or give it back when nobody takes it: the asker dropped its answer, or
+    /// an answer was sent already. An owner that admits a value only by delivering it (a lease,
+    /// ADR-0421 §2) takes back what was not delivered and lets it go itself.
+    ///
+    /// # Errors
+    ///
+    /// The answer, when nobody takes it.
+    #[cfg_attr(
+        target_pointer_width = "64",
+        expect(
+            clippy::result_large_err,
+            reason = "the answer given back is the one the owner sent, returned once"
+        )
+    )]
+    pub fn deliver(&self, answer: Result<T, ErrorObject>) -> Result<(), Result<T, ErrorObject>> {
+        match self.tx.try_send(answer) {
+            Ok(()) => {
+                self.wake.0.wake();
+                Ok(())
+            }
+            Err(TrySendError::Full(answer) | TrySendError::Disconnected(answer)) => Err(answer),
+        }
     }
 
     /// Whether anyone can still take the answer.
@@ -333,8 +333,8 @@ impl fmt::Debug for WakeSlot {
     }
 }
 
-/// A reply and the answer it fills, for a request the runtime answers that
-/// is not a window method (a subscription).
+/// A reply and the answer it fills, for a request the runtime answers that is not a window
+/// method (a lease's open).
 pub fn reply_pair<T>() -> (Reply<T>, AgentAnswer<T>) {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let asker = Arc::new(());
@@ -347,51 +347,6 @@ pub fn reply_pair<T>() -> (Reply<T>, AgentAnswer<T>) {
     (reply, AgentAnswer::new(rx, asker, wake))
 }
 
-/// The queue behind an [`AgentEvents`], which the runtime fills.
-pub trait EventSource: Send {
-    /// The next event, if one is queued.
-    fn try_next(&mut self) -> Option<Event>;
-
-    /// The next event, waiting up to `timeout`; `None` if none came, and once the stream ended.
-    fn recv_timeout(&mut self, timeout: Duration) -> Option<Event>;
-
-    /// Whether the stream ended and every event it queued was taken.
-    fn is_finished(&self) -> bool;
-
-    /// Wake `waker` once an event is queued or the stream ends (see [`WakeSlot`]).
-    fn register(&mut self, waker: &Waker);
-}
-
-/// Wraps a runtime's queue as the [`AgentEvents`] a hook receives.
-pub fn agent_events(source: impl EventSource + 'static) -> AgentEvents {
-    AgentEvents::new(Box::new(source))
-}
-
-/// The queue behind an [`AgentRecording`], which the runtime fills.
-pub trait RecordSource: Send {
-    /// The next row, if one is queued.
-    fn try_next(&mut self) -> Option<RecordRow>;
-
-    /// The next row, waiting up to `timeout`; `None` if none came, and once the recording ended.
-    fn recv_timeout(&mut self, timeout: Duration) -> Option<RecordRow>;
-
-    /// Whether the recording ended and every row it queued was taken.
-    fn is_finished(&self) -> bool;
-
-    /// Wake `waker` once a row is queued or the recording ends (see [`WakeSlot`]).
-    fn register(&mut self, waker: &Waker);
-
-    /// Ask the owner to end the recording with its `end` row. Never refused: the request is
-    /// recorded before the owner is woken, and a recording that ended already ignores it.
-    fn stop(&mut self);
-}
-
-/// Wraps a runtime's recording, which starts from `header`, as the [`AgentRecording`] a hook
-/// receives.
-pub fn agent_recording(header: Header, source: impl RecordSource + 'static) -> AgentRecording {
-    AgentRecording::new(header, Box::new(source))
-}
-
 /// The [`AgentWindow`] for window `id`, answering through `port` while the
 /// port is alive and `gone` after, and holding `collecting` (the window's
 /// semantics handle) while any clone of it is alive.
@@ -402,6 +357,205 @@ pub fn agent_window(
     collecting: Arc<dyn Any + Send + Sync>,
 ) -> AgentWindow {
     AgentWindow::new(id, port, collecting)
+}
+
+/// The lease `id` of window `window`, opened in `role`: calls go through `port`, its end through
+/// `end`, and its stream reads `lines`. The owner builds it as it admits the lease.
+#[must_use]
+pub fn window_lease(
+    window: WindowId,
+    id: LeaseId,
+    role: ClientRole,
+    port: Weak<dyn AgentPort>,
+    end: Box<dyn LeaseEnd>,
+    lines: Arc<LeaseLines>,
+) -> WindowLease {
+    WindowLease::new(window, id, role, port, end, lines)
+}
+
+/// The owner's, for a lease it could not deliver (the asker went): spends its end place and
+/// sends no end (ADR-0421 §2).
+pub fn withdraw_lease(lease: WindowLease) {
+    lease.withdraw();
+}
+
+#[derive(Default)]
+struct LinesState {
+    lines: VecDeque<Event>,
+    /// Lines that did not fit since the last `events.gap` was queued.
+    missed: u64,
+    /// The lease ended: nothing is queued after what is there.
+    ended: bool,
+}
+
+/// The queue behind a lease's [`LeaseStream`](crate::dev_agent::LeaseStream): the owner writes
+/// it, the lease's holder reads it. Bounded at [`Self::CAPACITY`] lines.
+#[derive(Default)]
+pub struct LeaseLines {
+    state: CrossThreadMutex<LinesState>,
+    arrived: CrossThreadCondvar,
+    /// The reader's waker, woken by the owner once its own state is let go.
+    wake: WakeSlot,
+}
+
+impl LeaseLines {
+    /// The most lines a lease's stream holds before it counts the rest as missed.
+    pub const CAPACITY: usize = 1024;
+
+    /// Queue `event`, or count it missed when the stream is full: the next line that fits is
+    /// preceded by an `events.gap` naming how many were missed. Whether it was queued. The
+    /// reader is not woken: [`Self::wake`] does, where no owner state is borrowed.
+    pub fn push(&self, event: Event) -> bool {
+        let mut state = self.state.lock();
+        if state.ended {
+            return false;
+        }
+        if state.lines.len() >= Self::CAPACITY {
+            state.missed = state.missed.saturating_add(1);
+            return false;
+        }
+        if state.missed > 0 {
+            let missed = std::mem::take(&mut state.missed);
+            state
+                .lines
+                .push_back(Event::EventsGap(GapEvent::new(missed)));
+            if state.lines.len() >= Self::CAPACITY {
+                // The gap took the last place: this line is missed too, and the next gap says so.
+                state.missed = 1;
+                drop(state);
+                self.arrived.notify_all();
+                return false;
+            }
+        }
+        state.lines.push_back(event);
+        drop(state);
+        self.arrived.notify_all();
+        true
+    }
+
+    /// Queue `event` when there is room for it and for a gap still owed, or give it back
+    /// uncounted: for a writer that counts what it loses in rows of its own (a recording's `gap`
+    /// and `end` rows).
+    ///
+    /// # Errors
+    ///
+    /// The event, when the stream has no room for it or has ended.
+    pub fn try_push(&self, event: Event) -> Result<(), Event> {
+        let mut state = self.state.lock();
+        let owed = usize::from(state.missed > 0);
+        if state.ended || state.lines.len().saturating_add(owed) >= Self::CAPACITY {
+            return Err(event);
+        }
+        if owed > 0 {
+            let missed = std::mem::take(&mut state.missed);
+            state
+                .lines
+                .push_back(Event::EventsGap(GapEvent::new(missed)));
+        }
+        state.lines.push_back(event);
+        drop(state);
+        self.arrived.notify_all();
+        Ok(())
+    }
+
+    /// Queue `event` past the bound: a line that closes what the reader follows (a recording's
+    /// `end` row, `window.closed`), so a reader that fell behind still sees it.
+    pub fn push_last(&self, event: Event) {
+        let mut state = self.state.lock();
+        if state.ended {
+            return;
+        }
+        if state.missed > 0 {
+            let missed = std::mem::take(&mut state.missed);
+            state
+                .lines
+                .push_back(Event::EventsGap(GapEvent::new(missed)));
+        }
+        state.lines.push_back(event);
+        drop(state);
+        self.arrived.notify_all();
+    }
+
+    /// The lease ended: a gap still owed is queued, and nothing after it.
+    pub fn end(&self) {
+        let mut state = self.state.lock();
+        if state.ended {
+            return;
+        }
+        if state.missed > 0 {
+            let missed = std::mem::take(&mut state.missed);
+            state
+                .lines
+                .push_back(Event::EventsGap(GapEvent::new(missed)));
+        }
+        state.ended = true;
+        drop(state);
+        self.arrived.notify_all();
+    }
+
+    /// Wake the reader's waker, contained ([`WakeSlot::wake`]).
+    pub fn wake(&self) {
+        self.wake.wake();
+    }
+
+    /// The next line, if one is queued.
+    pub fn try_next(&self) -> Option<Event> {
+        self.state.lock().lines.pop_front()
+    }
+
+    /// The next line, waiting up to `timeout`; `None` if none came, and once the stream ended.
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<Event> {
+        let deadline = std::time::Instant::now().checked_add(timeout);
+        let mut state = self.state.lock();
+        loop {
+            if let Some(event) = state.lines.pop_front() {
+                return Some(event);
+            }
+            if state.ended {
+                return None;
+            }
+            match deadline {
+                Some(deadline) => {
+                    if self.arrived.wait_until(&mut state, deadline) == WaitEnd::TimedOut {
+                        return state.lines.pop_front();
+                    }
+                }
+                None => self.arrived.wait(&mut state),
+            }
+        }
+    }
+
+    /// Whether the stream ended and every line it queued was taken.
+    pub fn is_finished(&self) -> bool {
+        let state = self.state.lock();
+        state.ended && state.lines.is_empty()
+    }
+
+    /// Wake `waker` once a line is queued or the stream ends (see [`WakeSlot`]).
+    pub fn register(&self, waker: &Waker) {
+        self.wake.register(waker);
+    }
+
+    /// How many lines are queued.
+    pub fn len(&self) -> usize {
+        self.state.lock().lines.len()
+    }
+
+    /// Whether no line is queued.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+impl fmt::Debug for LeaseLines {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let state = self.state.lock();
+        f.debug_struct("LeaseLines")
+            .field("queued", &state.lines.len())
+            .field("missed", &state.missed)
+            .field("ended", &state.ended)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Data-only phase cell shared with an internal frame composition driver.

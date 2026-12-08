@@ -10,10 +10,10 @@
 //! a package reaches this module through `flui-sdk`
 //! (`flui_sdk::view::dev_agent`).
 //!
-//! An [`AgentWindow`] answers the protocol's window methods
-//! ([`WindowMethod`]): [`AgentWindow::call`] takes a method's typed
-//! parameters and answers its typed output, or the protocol's
-//! [`ErrorObject`], so a tool adds nothing per method.
+//! An [`AgentWindow`] opens [`WindowLease`]s, one client's standing in the window each
+//! (ADR-0421): [`WindowLease::call`] takes a window method's ([`WindowMethod`]) typed
+//! parameters and answers its typed output, or the protocol's [`ErrorObject`], so a tool adds
+//! nothing per method, and what the call leaves in the window is the lease's until it ends.
 //!
 //! # What the host promises
 //!
@@ -39,7 +39,8 @@
 //!
 //! There is no close notification: an [`AgentWindow`] holds its window
 //! weakly, so once the window closes every call answers `gone` with kind
-//! `window`, and [`AgentWindow::is_open`] turns `false`.
+//! `window`, [`AgentWindow::is_open`] turns `false`, and each of its leases
+//! [`is_ended`](WindowLease::is_ended).
 //!
 //! While any clone of a window's [`AgentWindow`] is alive, that window
 //! collects semantics on every frame, as it does while assistive technology
@@ -66,15 +67,16 @@ use std::sync::{Arc, Weak};
 use std::task::Waker;
 use std::time::Duration;
 
-use flui_protocol::input_recording::Header;
+use flui_protocol::events::Event;
 use flui_protocol::method::{Addressed, WindowMethod};
-use flui_protocol::record::RecordRow;
+use flui_protocol::session::ClientRole;
 use flui_protocol::{
-    error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, events::Event,
-    events::EventFilter, record::RecordParams, tree::WindowId,
+    error::ErrorCode, error::ErrorObject, error::HandleKind, error::Retry, tree::WindowId,
 };
 
-use crate::__runtime::{AgentPort, EventSource, LeaseId, RecordSource, WakeSlot, WindowCall};
+use crate::__runtime::{
+    AgentPort, LeaseEnd, LeaseId, LeaseLines, WakeSlot, WindowCall, reply_pair,
+};
 
 /// A development tool that serves the application's windows to an agent,
 /// installed by the application and called by the host on the owner thread.
@@ -229,125 +231,7 @@ fn owner_gone() -> ErrorObject {
     )
 }
 
-/// The events one subscription selects, in the order the window emitted them. Dropping it ends
-/// the subscription.
-///
-/// A subscription holds a bounded queue: when events outrun the reader, the ones that do not fit
-/// are counted and the next event that fits is preceded by a [`GapEvent`](flui_protocol::events::GapEvent)
-/// naming how many were missed. The stream ends with a `window.closed` event saying the window closed.
-///
-/// Never wait on it on the owner thread, or inside a [`DevAgentHook`] method: the owner fills it
-/// at frame boundaries.
-#[must_use = "dropping the stream ends the subscription"]
-pub struct AgentEvents(Box<dyn EventSource>);
-
-impl AgentEvents {
-    pub(crate) fn new(source: Box<dyn EventSource>) -> Self {
-        Self(source)
-    }
-
-    /// The next event, if one is queued.
-    pub fn try_next(&mut self) -> Option<Event> {
-        self.0.try_next()
-    }
-
-    /// The next event, waiting up to `timeout` for one; `None` if none came by then, and once the
-    /// stream has ended. Never call this on the owner thread.
-    pub fn recv_timeout(&mut self, timeout: Duration) -> Option<Event> {
-        self.0.recv_timeout(timeout)
-    }
-
-    /// Whether the stream has ended and every event it queued was taken: the window closed.
-    #[must_use]
-    pub fn is_finished(&self) -> bool {
-        self.0.is_finished()
-    }
-
-    /// Wake `waker` once an event is queued or the stream ends. Only the
-    /// waker registered last is woken, once; register again for another
-    /// wake, and read after registering.
-    pub fn register(&mut self, waker: &Waker) {
-        self.0.register(waker);
-    }
-}
-
-impl fmt::Debug for AgentEvents {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AgentEvents").finish_non_exhaustive()
-    }
-}
-
-/// A recording of the UI runtime that hosts a window, from [`AgentWindow::record`]: its
-/// [`header`](Self::header), then its rows in the order the runtime applied them, in the input
-/// recording's format (ADR-0215, ADR-0288 §11).
-///
-/// It covers every window that runtime hosts, and ends with an `end` row once [`Self::stop`]
-/// was asked, the window it was started on closed, or the runtime went. A row the reader has
-/// no room for is counted, and the next row that fits is preceded by a `gap` row naming how many
-/// were lost; the `end` row counts every row lost. A recording whose `end` row could not be
-/// queued ends without it, and [`Self::is_finished`] still says so.
-///
-/// Dropping it ends the recording at the owner's next drain, with no `end` row.
-///
-/// Never wait on it on the owner thread, or inside a [`DevAgentHook`] method: the owner fills
-/// it as it applies input.
-#[must_use = "dropping the recording ends it"]
-pub struct AgentRecording {
-    header: Header,
-    source: Box<dyn RecordSource>,
-}
-
-impl AgentRecording {
-    pub(crate) fn new(header: Header, source: Box<dyn RecordSource>) -> Self {
-        Self { header, source }
-    }
-
-    /// What the recording starts from: its first line.
-    #[must_use]
-    pub fn header(&self) -> &Header {
-        &self.header
-    }
-
-    /// The next row, if one is queued.
-    pub fn try_next(&mut self) -> Option<RecordRow> {
-        self.source.try_next()
-    }
-
-    /// The next row, waiting up to `timeout` for one; `None` if none came by then, and once the
-    /// recording has ended. Never call this on the owner thread.
-    pub fn recv_timeout(&mut self, timeout: Duration) -> Option<RecordRow> {
-        self.source.recv_timeout(timeout)
-    }
-
-    /// Whether the recording has ended and every row it queued was taken.
-    #[must_use]
-    pub fn is_finished(&self) -> bool {
-        self.source.is_finished()
-    }
-
-    /// Wake `waker` once a row is queued or the recording ends. Only the waker registered last
-    /// is woken, once; register again for another wake, and read after registering.
-    pub fn register(&mut self, waker: &Waker) {
-        self.source.register(waker);
-    }
-
-    /// End the recording: the owner delivers what it recorded so far and the `end` row at its
-    /// next drain. Asked again, or once the recording has ended, it does nothing.
-    pub fn stop(&mut self) {
-        self.source.stop();
-    }
-}
-
-impl fmt::Debug for AgentRecording {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("AgentRecording")
-            .field("windows", &self.header.windows.len())
-            .field("finished", &self.is_finished())
-            .finish_non_exhaustive()
-    }
-}
-
-/// One window an agent can read and act on, from any thread.
+/// A window's development seam: ask it for a [`WindowLease`], through which every call is made.
 ///
 /// Handed to [`DevAgentHook::window_opened`] by the host. `Clone + Send +
 /// Sync`. It holds the window weakly, so it never keeps a closed window
@@ -406,157 +290,44 @@ impl AgentWindow {
         self.port.upgrade().filter(|port| port.is_open())
     }
 
-    /// Ask this window `M` with `params`: the owner answers at its next
-    /// drain, or later for a request the window holds (`wait.until`, an
-    /// action's reading, `inspect.layer_tree`). What each method answers is the
-    /// protocol's, documented on its type in [`flui_protocol::method`].
+    /// Ask the window for a lease in `role`: the one way to ask it anything (ADR-0421 §1). The
+    /// owner admits the lease by delivering it at its next drain; a lease whose answer nobody
+    /// takes is withdrawn there, and holds nothing.
     ///
-    /// Element handles in the answer are this window's. A method the
-    /// window does not answer in this build answers `not_supported` naming
-    /// it. Synthetic input is asked through an [`InputLease`]
-    /// ([`Self::input_lease`]): `input.inject`, `input.release_actions` and a
-    /// gesture that plays input (every gesture on the synthetic path, and
-    /// `element.type_text` and `element.press_keys` on the semantic path too,
-    /// which focus by an action and then inject) asked here answer
-    /// `invalid_argument`, and so do `perf.start` and `perf.stop`, since a perf
-    /// span is the caller's lease's.
+    /// A window admits one driver lease at a time and a bounded number of observers' leases:
+    /// the answer is `not_driver`, retry `soon`, while another driver lease is held, and `busy`,
+    /// retry `soon`, when the window or its runtime holds as many observers' leases as it
+    /// admits.
     ///
     /// # Errors
     ///
-    /// The protocol's error object when the call cannot be asked:
-    /// `invalid_argument` when `params` name another window; `gone` (kind
-    /// `window`) once the window has closed; `busy` when the owner's inbox is
-    /// full; `shutting_down` when the owner has gone. The answer carries the
-    /// rest.
-    pub fn call<M: WindowMethod>(
-        &self,
-        params: M::Params,
-    ) -> Result<AgentAnswer<M::Output>, ErrorObject> {
-        self.ask::<M>(params, None)
-    }
-
-    /// A lease on this window's synthetic input: `input.inject`,
-    /// `input.release_actions` and the gestures that play input are asked through it
-    /// ([`InputLease::call`]), and what it injected is released when it is
-    /// dropped.
-    ///
-    /// # Errors
-    ///
-    /// `gone` (kind `window`) once the window has closed; `busy` when the
-    /// window has handed out every lease it can.
-    pub fn input_lease(&self) -> Result<InputLease, ErrorObject> {
+    /// `gone` (kind `window`) once the window has closed; `busy`, retry `soon`, when the owner's
+    /// inbox has no place for the request; `shutting_down` when the owner has gone.
+    pub fn lease(&self, role: ClientRole) -> Result<AgentAnswer<WindowLease>, ErrorObject> {
         let port = self.open_port().ok_or_else(|| window_gone(self.id))?;
-        let lease = port.lease()?;
-        Ok(InputLease {
-            window: self.clone(),
-            lease,
-        })
-    }
-
-    fn ask<M: WindowMethod>(
-        &self,
-        params: M::Params,
-        lease: Option<LeaseId>,
-    ) -> Result<AgentAnswer<M::Output>, ErrorObject> {
-        if let Some(named) = params.window()
-            && named != self.id
-        {
-            return Err(ErrorObject::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "{}'s parameters name window {named}; this is window {}",
-                    M::NAME,
-                    self.id
-                ),
-            ));
-        }
-        let port = self.open_port().ok_or_else(|| window_gone(self.id))?;
-        let (call, answer) = WindowCall::new::<M>(params);
-        let call = match lease {
-            Some(lease) => call.through(lease),
-            None => call,
-        };
-        port.call(call)?;
+        let (reply, answer) = reply_pair::<WindowLease>();
+        port.open_lease(role, reply)?;
         Ok(answer)
     }
-
-    /// Subscribe to this window's events: `filters` select the kinds, and a filter that names
-    /// another window selects nothing here. The answer is the stream once the owner has
-    /// registered it; events emitted after that reach it.
-    ///
-    /// The window emits `window.frame`, `input.entry_added`, `window.snapshot_changed`,
-    /// `window.log_entry_added` and `window.closed` events. `window.announcement_added` and
-    /// `window.opened` are accepted as filters but not emitted yet, so a stream that selects only
-    /// one of them stays silent until the window closes, and a wait on one runs to its timeout.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::call`]; the answer carries the rest, among them `busy` when the window already
-    /// holds as many subscriptions as it admits.
-    pub fn subscribe(
-        &self,
-        filters: Vec<EventFilter>,
-    ) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-        self.open_port()
-            .ok_or_else(|| window_gone(self.id))?
-            .subscribe(filters)
-    }
-
-    /// Record the UI runtime that hosts this window, as [`AgentRecording`] describes: the answer
-    /// is the recording once the owner has started it; what the runtime applies after that is
-    /// in it.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::call`]; the answer carries the rest: `invalid_argument` when `params` name no
-    /// layer, `not_supported` naming a layer this build does not record, and `busy` when the
-    /// runtime already holds as many recordings as it admits.
-    pub fn record(&self, params: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
-        if let Some(named) = params.window
-            && named != self.id
-        {
-            return Err(ErrorObject::new(
-                ErrorCode::InvalidArgument,
-                format!(
-                    "recording.start's parameters name window {named}; this is window {}",
-                    self.id
-                ),
-            ));
-        }
-        self.open_port()
-            .ok_or_else(|| window_gone(self.id))?
-            .record(params)
-    }
 }
 
-/// A lease on one window's synthetic input, from
-/// [`AgentWindow::input_lease`].
+/// One client's standing in one window, from [`AgentWindow::lease`]: the calls it asks and
+/// everything they leave in the window (held input, a clock rate, a perf span, recordings,
+/// subscriptions, the build status it reported) are the lease's, and its end lets all of it go
+/// in one owner turn (ADR-0421 §1, §2).
 ///
-/// `input.inject` asked through the lease presses and moves the window's
-/// input as the platform's would, and what it leaves held (a contact down,
-/// a key pressed) stays the lease's: `input.release_actions` through the lease lets
-/// it go, and so does dropping the lease, at the owner's next drain, the
-/// latest first: calls asked through it before it was dropped are taken
-/// first, and the ones still queued then are answered `gone`. A scroll or
-/// trackpad gesture a sequence leaves under way is the agent's device's,
-/// one for the window whichever lease plays: the release of the lease whose
-/// source began it takes it back, cancelled, and so does a contact's cancel
-/// by any lease. A connection
-/// that holds one lease per window it injects into leaves nothing held when
-/// it goes, and two connections never release each other's contacts or keys. The
-/// window asks `input.inject`, `input.release_actions` and a gesture that plays
-/// input through a lease only: [`AgentWindow::call`] answers them
-/// `invalid_argument`. A gesture a lease holds out for is answered `gone`
-/// when the lease is let go. A perf span started through the lease is its
-/// holder's and ends with it.
-///
-/// Not `Clone`: one holder, one release.
-pub struct InputLease {
-    window: AgentWindow,
-    lease: LeaseId,
+/// `Send`, not `Clone`: one holder, one end. Dropping it ends it, as [`Self::end`] does.
+pub struct WindowLease {
+    window: WindowId,
+    id: LeaseId,
+    role: ClientRole,
+    port: Weak<dyn AgentPort>,
+    /// `None` once ended or withdrawn.
+    end: Option<Box<dyn LeaseEnd>>,
+    stream: LeaseStream,
 }
 
-// As `AgentWindow::call`: a refusal is the protocol's error object.
+// As `AgentWindow::lease`: a refusal is the protocol's error object.
 #[cfg_attr(
     target_pointer_width = "64",
     expect(
@@ -564,49 +335,171 @@ pub struct InputLease {
         reason = "the error object is the answer, returned once per call"
     )
 )]
-impl InputLease {
-    /// Whether the lease's window is still open: once it has closed, the lease holds nothing.
-    #[must_use]
-    pub fn is_open(&self) -> bool {
-        self.window.is_open()
+impl WindowLease {
+    pub(crate) fn new(
+        window: WindowId,
+        id: LeaseId,
+        role: ClientRole,
+        port: Weak<dyn AgentPort>,
+        end: Box<dyn LeaseEnd>,
+        lines: Arc<LeaseLines>,
+    ) -> Self {
+        Self {
+            window,
+            id,
+            role,
+            port,
+            end: Some(end),
+            stream: LeaseStream(lines),
+        }
     }
 
-    /// The window the lease holds input on.
+    /// The window the lease stands in.
     #[must_use]
     pub fn window(&self) -> WindowId {
-        self.window.id
+        self.window
     }
 
-    /// Ask the window `M` with `params` through this lease, as
-    /// [`AgentWindow::call`] does: input it injects is held under the lease.
+    /// The role the lease was opened in.
+    #[must_use]
+    pub fn role(&self) -> ClientRole {
+        self.role
+    }
+
+    /// Ask the window `M` with `params` through this lease: the owner answers at its next
+    /// drain, or later for a request the window holds (`wait.until`, an action's reading,
+    /// `inspect.layer_tree`). What each method answers is the protocol's, documented on its type
+    /// in [`flui_protocol::method`], and what it leaves in the window is the lease's.
+    ///
+    /// Element handles in the answer are this window's. A method the window does not answer in
+    /// this build answers `not_supported` naming it.
     ///
     /// # Errors
     ///
-    /// As [`AgentWindow::call`].
+    /// The protocol's error object when the call cannot be asked: `invalid_argument` when
+    /// `params` name another window; `gone` (kind `window`) once the window has closed and
+    /// ended the lease; `busy` when the owner's inbox is full; `shutting_down` when the owner
+    /// has gone. The answer carries the rest.
     pub fn call<M: WindowMethod>(
         &self,
         params: M::Params,
     ) -> Result<AgentAnswer<M::Output>, ErrorObject> {
-        self.window.ask::<M>(params, Some(self.lease))
+        if let Some(named) = params.window()
+            && named != self.window
+        {
+            return Err(ErrorObject::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "{}'s parameters name window {named}; this is window {}",
+                    M::NAME,
+                    self.window
+                ),
+            ));
+        }
+        let port = self
+            .port
+            .upgrade()
+            .filter(|port| port.is_open() && !self.is_ended())
+            .ok_or_else(|| window_gone(self.window))?;
+        let (call, answer) = WindowCall::new::<M>(params);
+        port.call(self.id, call)?;
+        Ok(answer)
     }
-}
 
-impl Drop for InputLease {
-    /// Releases what the lease holds, at the owner's next drain. A closed
-    /// window released it already.
-    fn drop(&mut self) {
-        if let Some(port) = self.window.port.upgrade() {
-            port.release(self.lease);
+    /// The lease's one stream: its subscriptions' events and its recordings' rows, bounded, with
+    /// a gap counted for what it had no room for. It ends when the lease does.
+    #[must_use]
+    pub fn stream(&self) -> &LeaseStream {
+        &self.stream
+    }
+
+    /// Whether the window's close ended the lease (ADR-0421 §2): it holds nothing, and every
+    /// call answers `gone`.
+    #[must_use]
+    pub fn is_ended(&self) -> bool {
+        self.end.as_ref().is_none_or(|end| end.is_ended())
+    }
+
+    /// End the lease now: the owner lets go of everything it holds in one turn, after every call
+    /// it sent and before any command sent after this returns. Never unwinds.
+    pub fn end(self) {
+        drop(self);
+    }
+
+    /// Spend the lease's end place without sending its end: the owner's, for a lease it could
+    /// not deliver ([`crate::__runtime::withdraw_lease`]).
+    pub(crate) fn withdraw(mut self) {
+        if let Some(end) = self.end.take() {
+            end.withdraw();
         }
     }
 }
 
-impl fmt::Debug for InputLease {
+impl Drop for WindowLease {
+    /// Ends the lease. Never unwinds: the end is sent with a place kept for it and the owner's
+    /// wake runs contained, so a lease dropped while another unwinds cannot abort the process.
+    fn drop(&mut self) {
+        if let Some(end) = self.end.take() {
+            end.end();
+        }
+    }
+}
+
+impl fmt::Debug for WindowLease {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("InputLease")
-            .field("window", &self.window.id)
-            .field("lease", &self.lease.get())
-            .finish()
+        f.debug_struct("WindowLease")
+            .field("window", &self.window)
+            .field("lease", &self.id.get())
+            .field("role", &self.role)
+            .field("ended", &self.is_ended())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A lease's one stream (ADR-0421 §1): the events its subscriptions select, as `window.*`,
+/// `input.entry_added` and `events.gap` events, and its recordings' rows, as
+/// `recording.row` and `recording.native_line` events, in the order the window queued them.
+///
+/// Bounded: when lines outrun the reader, the ones that do not fit are counted, and the next line
+/// that fits is preceded by an `events.gap` naming how many were missed; a recording counts the
+/// rows it lost in its own `gap` and `end` rows. The stream ends when the lease does.
+///
+/// Never wait on it on the owner thread, or inside a [`DevAgentHook`] method: the owner fills it
+/// at frame boundaries.
+pub struct LeaseStream(Arc<LeaseLines>);
+
+impl LeaseStream {
+    /// The next line, if one is queued.
+    #[must_use]
+    pub fn try_next(&self) -> Option<Event> {
+        self.0.try_next()
+    }
+
+    /// The next line, waiting up to `timeout` for one; `None` if none came by then, and once the
+    /// stream has ended. Never call this on the owner thread.
+    #[must_use]
+    pub fn recv_timeout(&self, timeout: Duration) -> Option<Event> {
+        self.0.recv_timeout(timeout)
+    }
+
+    /// Whether the stream has ended and every line it queued was taken.
+    #[must_use]
+    pub fn is_finished(&self) -> bool {
+        self.0.is_finished()
+    }
+
+    /// Wake `waker` once a line is queued or the stream ends. Only the waker registered last is
+    /// woken, once; register again for another wake, and read after registering.
+    pub fn register(&self, waker: &Waker) {
+        self.0.register(waker);
+    }
+}
+
+impl fmt::Debug for LeaseStream {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LeaseStream")
+            .field("finished", &self.is_finished())
+            .finish_non_exhaustive()
     }
 }
 
@@ -629,91 +522,149 @@ impl fmt::Debug for AgentWindow {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    use flui_protocol::method::{ElementLocate, ElementPerformAction, WindowSnapshot};
-    use flui_protocol::{locator::LocateParams, locator::Locator, tree::ReadParams, tree::Tree};
+    use flui_protocol::method::{ElementPerformAction, WindowSnapshot};
+    use flui_protocol::{tree::ReadParams, tree::Tree};
 
     use super::*;
+    use crate::__runtime::Reply;
 
     static_assertions::assert_impl_all!(AgentWindow: Send, Sync, Clone);
     static_assertions::assert_impl_all!(AgentAnswer<Tree>: Send);
+    static_assertions::assert_impl_all!(WindowLease: Send);
+    static_assertions::assert_not_impl_any!(WindowLease: Clone);
 
-    /// Answers every read with an empty tree and leaves every other call
-    /// unanswered.
-    struct Answering;
+    /// Delivers every lease it is asked for, answers every read with an empty tree, and counts
+    /// the ends it is sent.
+    #[derive(Default)]
+    struct Leasing {
+        ends: std::sync::atomic::AtomicUsize,
+        closed: AtomicBool,
+        me: std::sync::OnceLock<Weak<dyn AgentPort>>,
+    }
 
-    impl AgentPort for Answering {
-        fn is_open(&self) -> bool {
-            true
+    /// The port's end of one lease.
+    struct End {
+        port: Arc<Leasing>,
+        spent: Arc<AtomicBool>,
+    }
+
+    impl LeaseEnd for End {
+        fn is_ended(&self) -> bool {
+            self.spent.load(Ordering::Acquire)
         }
 
-        fn call(&self, call: WindowCall) -> Result<(), ErrorObject> {
+        fn end(self: Box<Self>) {
+            if !self.spent.swap(true, Ordering::AcqRel) {
+                self.port.ends.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+
+        fn withdraw(self: Box<Self>) {
+            self.spent.store(true, Ordering::Release);
+        }
+    }
+
+    struct Port(Arc<Leasing>);
+
+    impl AgentPort for Port {
+        fn is_open(&self) -> bool {
+            !self.0.closed.load(Ordering::Acquire)
+        }
+
+        fn open_lease(
+            &self,
+            role: ClientRole,
+            reply: Reply<WindowLease>,
+        ) -> Result<(), ErrorObject> {
+            let id = LeaseId::new(std::num::NonZeroU64::new(1).expect("non-zero"));
+            let end = Box::new(End {
+                port: Arc::clone(&self.0),
+                spent: Arc::default(),
+            });
+            let port = self.0.me.get().expect("set at construction").clone();
+            let lease = crate::__runtime::window_lease(
+                WindowId::from_u64(3).expect("non-zero"),
+                id,
+                role,
+                port,
+                end,
+                Arc::default(),
+            );
+            if let Err(Ok(lease)) = reply.deliver(Ok(lease)) {
+                crate::__runtime::withdraw_lease(lease);
+            }
+            Ok(())
+        }
+
+        fn call(&self, _: LeaseId, call: WindowCall) -> Result<(), ErrorObject> {
             if let Ok((_, reply)) = call.open::<WindowSnapshot>() {
                 reply.send(Ok(Tree::new(Vec::new(), false)));
             }
             Ok(())
         }
-
-        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-            Err(window_gone(WindowId::from_u64(1).expect("non-zero")))
-        }
-
-        fn lease(&self) -> Result<LeaseId, ErrorObject> {
-            Err(window_gone(WindowId::from_u64(1).expect("non-zero")))
-        }
-
-        fn release(&self, _: LeaseId) {}
-
-        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
-            Err(window_gone(WindowId::from_u64(1).expect("non-zero")))
-        }
     }
 
+    fn port() -> (Arc<Leasing>, Arc<dyn AgentPort>) {
+        let leasing = Arc::new(Leasing::default());
+        let port: Arc<dyn AgentPort> = Arc::new(Port(Arc::clone(&leasing)));
+        leasing
+            .me
+            .set(Arc::downgrade(&port))
+            .unwrap_or_else(|_| unreachable!("set once"));
+        (leasing, port)
+    }
+
+    /// A window is asked through a lease the owner delivered; a call naming another window is
+    /// refused before it is sent; dropping the lease sends its end once; a lease nobody took is
+    /// withdrawn with no end; a closed window refuses a lease `gone`.
     #[test]
-    fn a_window_answers_through_its_port_until_the_port_is_gone() {
+    fn a_window_is_asked_through_the_lease_its_owner_delivered() {
         let id = WindowId::from_u64(3).expect("non-zero");
         let other = WindowId::from_u64(4).expect("non-zero");
-        let port: Arc<dyn AgentPort> = Arc::new(Answering);
-        let collecting: Arc<dyn std::any::Any + Send + Sync> = Arc::new(());
+        let (leasing, port) = port();
+        let collecting: Arc<dyn Any + Send + Sync> = Arc::new(());
         let window =
             crate::__runtime::agent_window(id, Arc::downgrade(&port), Arc::clone(&collecting));
         assert_eq!(Arc::strong_count(&collecting), 2, "the window holds it");
-        assert!(window.is_open());
-        let mut answer = window
+
+        let lease = window
+            .lease(ClientRole::Driver)
+            .expect("the window is open")
+            .try_take()
+            .expect("delivered at once")
+            .expect("admitted");
+        assert_eq!((lease.window(), lease.role()), (id, ClientRole::Driver));
+        assert!(!lease.is_ended());
+        let mut answer = lease
             .call::<WindowSnapshot>(ReadParams::new(id))
             .expect("the port is alive");
         assert!(matches!(answer.try_take(), Some(Ok(_))));
         assert!(answer.try_take().is_none(), "an answer is taken once");
-
-        // A call the port dropped unanswered reads as the owner gone.
-        let mut dropped = window
-            .call::<ElementLocate>(LocateParams::new(Locator::default()))
-            .expect("the port is alive");
-        let error = dropped
-            .try_take()
-            .expect("a dropped reply answers")
-            .expect_err("nobody answered");
-        assert_eq!(error.code, ErrorCode::ShuttingDown);
-
-        let elsewhere = window
+        let elsewhere = lease
             .call::<WindowSnapshot>(ReadParams::new(other))
             .expect_err("the parameters name another window");
         assert_eq!(elsewhere.code, ErrorCode::InvalidArgument);
-        let elsewhere = window
-            .record(RecordParams::input(Some(other)))
-            .expect_err("the parameters name another window");
-        assert_eq!(elsewhere.code, ErrorCode::InvalidArgument);
-
-        drop(port);
-        assert!(!window.is_open());
+        assert_eq!(leasing.ends.load(Ordering::Acquire), 0);
+        lease.end();
         assert_eq!(
-            Arc::strong_count(&collecting),
-            2,
-            "a closed window still holds it until dropped"
+            leasing.ends.load(Ordering::Acquire),
+            1,
+            "the end is sent once"
         );
-        let gone = window
-            .call::<WindowSnapshot>(ReadParams::new(id))
-            .expect_err("closed");
+
+        // An open whose answer nobody takes is withdrawn: no end is sent for it.
+        drop(
+            window
+                .lease(ClientRole::Observer)
+                .expect("the window is open"),
+        );
+        assert_eq!(leasing.ends.load(Ordering::Acquire), 1);
+
+        leasing.closed.store(true, Ordering::Release);
+        assert!(!window.is_open());
+        let gone = window.lease(ClientRole::Driver).expect_err("closed");
         assert_eq!(
             (gone.code, gone.retry, gone.kind, gone.handle.as_deref()),
             (
@@ -723,77 +674,37 @@ mod tests {
                 Some("w3")
             )
         );
-        assert!(gone.effect.is_none());
         drop(window);
         assert_eq!(Arc::strong_count(&collecting), 1, "dropping lets go");
     }
 
-    /// Mints leases from 1 and records the lease each call came through and each release.
-    #[derive(Default)]
-    struct Leasing {
-        next: std::sync::atomic::AtomicU64,
-        asked: flui_foundation::sync::CrossThreadMutex<Vec<Option<LeaseId>>>,
-        released: flui_foundation::sync::CrossThreadMutex<Vec<LeaseId>>,
-    }
-
-    impl AgentPort for Leasing {
-        fn is_open(&self) -> bool {
-            true
-        }
-
-        fn call(&self, call: WindowCall) -> Result<(), ErrorObject> {
-            self.asked.lock().push(call.lease());
-            Ok(())
-        }
-
-        fn subscribe(&self, _: Vec<EventFilter>) -> Result<AgentAnswer<AgentEvents>, ErrorObject> {
-            Err(window_gone(WindowId::from_u64(1).expect("non-zero")))
-        }
-
-        fn lease(&self) -> Result<LeaseId, ErrorObject> {
-            let next = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            Ok(LeaseId::new(
-                std::num::NonZeroU64::new(next).expect("from 1"),
-            ))
-        }
-
-        fn release(&self, lease: LeaseId) {
-            self.released.lock().push(lease);
-        }
-
-        fn record(&self, _: RecordParams) -> Result<AgentAnswer<AgentRecording>, ErrorObject> {
-            Err(window_gone(WindowId::from_u64(1).expect("non-zero")))
-        }
-    }
-
-    /// A call through a lease carries it to the port and a plain call carries none; each lease
-    /// is released once, when it is dropped, and a window gone mints none.
+    /// A lease's stream counts what it has no room for and says so before the next line that
+    /// fits; a writer that counts its own losses is given its line back; the end follows.
     #[test]
-    fn an_input_lease_carries_its_calls_and_is_released_when_dropped() {
-        let id = WindowId::from_u64(3).expect("non-zero");
-        let port = Arc::new(Leasing::default());
-        let dyn_port: Arc<dyn AgentPort> = Arc::clone(&port) as _;
-        let window = crate::__runtime::agent_window(id, Arc::downgrade(&dyn_port), Arc::new(()));
-        let first = window.input_lease().expect("the window is open");
-        let second = window.input_lease().expect("the window is open");
-        assert_eq!(first.window(), id);
-        drop(first.call::<WindowSnapshot>(ReadParams::new(id)));
-        drop(window.call::<WindowSnapshot>(ReadParams::new(id)));
-        drop(second.call::<WindowSnapshot>(ReadParams::new(id)));
-        let lease = |value: u64| LeaseId::new(std::num::NonZeroU64::new(value).expect("non-zero"));
-        assert_eq!(
-            *port.asked.lock(),
-            [Some(lease(1)), None, Some(lease(2))],
-            "a call names the lease it came through"
+    fn a_lease_stream_counts_a_gap_before_the_next_line_that_fits() {
+        use flui_protocol::events::{GapEvent, WindowEvent};
+        let lines = crate::__runtime::LeaseLines::default();
+        let closed = Event::WindowClosed(WindowEvent::new(WindowId::from_u64(3).expect("w3")));
+        for _ in 0..crate::__runtime::LeaseLines::CAPACITY {
+            assert!(lines.push(closed.clone()));
+        }
+        assert!(!lines.push(closed.clone()), "past the bound it is missed");
+        assert!(
+            lines.try_push(closed.clone()).is_err(),
+            "and refused uncounted"
         );
-        assert!(port.released.lock().is_empty(), "held while the lease is");
-        drop(second);
-        drop(first);
-        assert_eq!(*port.released.lock(), [lease(2), lease(1)]);
-        drop(dyn_port);
-        drop(port);
-        let gone = window.input_lease().expect_err("closed");
-        assert_eq!(gone.code, ErrorCode::Gone);
+        assert!(lines.try_next().is_some());
+        assert!(lines.try_next().is_some());
+        assert!(lines.push(closed.clone()));
+        assert_eq!(lines.len(), crate::__runtime::LeaseLines::CAPACITY);
+        let tail: Vec<Event> = std::iter::from_fn(|| lines.try_next()).collect();
+        assert_eq!(
+            tail[tail.len() - 2..],
+            [Event::EventsGap(GapEvent::new(1)), closed.clone()]
+        );
+        lines.end();
+        assert!(lines.is_finished());
+        assert!(!lines.push(closed));
     }
 
     /// A queued call's `Debug` names its method and leaves its parameters out, so a value an
