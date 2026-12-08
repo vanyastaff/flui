@@ -960,11 +960,11 @@ fn external_bindings(c: &mut Criterion) {
             .register(
                 TextureId::new(id),
                 texture,
-                ExternalTextureDescriptor {
-                    sampling: ExternalSampling::Linear,
-                    alpha: ExternalAlpha::Straight,
-                    color: ExternalColorEncoding::EncodedSrgb,
-                },
+                ExternalTextureDescriptor::new(
+                    ExternalSampling::Linear,
+                    ExternalAlpha::Straight,
+                    ExternalColorEncoding::EncodedSrgb,
+                ),
             )
             .expect("benchmark import");
     }

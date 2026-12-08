@@ -1,0 +1,18 @@
+error[E0308]: arguments to this function are incorrect
+  --> tests/ui/frame_stamp_epoch_and_surface_generation_do_not_swap.rs:13:17
+   |
+13 |     let stamp = FrameStamp::new(address, SurfaceGeneration::ZERO, FrameEpoch::ZERO);
+   |                 ^^^^^^^^^^^^^^^          -----------------------  ---------------- expected `SurfaceGeneration`, found `FrameEpoch`
+   |                                          |
+   |                                          expected `FrameEpoch`, found `SurfaceGeneration`
+   |
+note: associated function defined here
+  --> src/frame_stamp.rs
+   |
+   |     pub fn new(
+   |            ^^^
+help: swap these arguments
+   |
+13 -     let stamp = FrameStamp::new(address, SurfaceGeneration::ZERO, FrameEpoch::ZERO);
+13 +     let stamp = FrameStamp::new(address, FrameEpoch::ZERO, SurfaceGeneration::ZERO);
+   |

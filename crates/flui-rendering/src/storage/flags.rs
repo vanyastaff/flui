@@ -222,6 +222,7 @@ impl RenderFlags {
     /// assert!(dirty.contains(RenderFlags::NEEDS_LAYOUT));
     /// assert!(dirty.contains(RenderFlags::NEEDS_PAINT));
     /// ```
+    #[must_use]
     pub const fn dirty_flags() -> Self {
         Self::NEEDS_LAYOUT
             .union(Self::NEEDS_PAINT)
@@ -230,6 +231,7 @@ impl RenderFlags {
     }
 
     /// Returns all boundary flags (optimization flags).
+    #[must_use]
     pub const fn boundary_flags() -> Self {
         Self::IS_RELAYOUT_BOUNDARY.union(Self::IS_REPAINT_BOUNDARY)
     }
@@ -248,12 +250,14 @@ impl RenderFlags {
     /// assert!(dirty.is_dirty());
     /// ```
     #[inline]
+    #[must_use]
     pub const fn is_dirty(self) -> bool {
         self.intersects(Self::dirty_flags())
     }
 
     /// Returns whether the node is clean (no dirty flags).
     #[inline]
+    #[must_use]
     pub const fn is_clean(self) -> bool {
         !self.is_dirty()
     }
@@ -325,6 +329,7 @@ impl RenderFlagsCell {
     /// let flags = RenderFlagsCell::new(RenderFlags::NEEDS_LAYOUT | RenderFlags::NEEDS_PAINT);
     /// assert!(flags.needs_layout());
     /// ```
+    #[must_use]
     pub const fn new(flags: RenderFlags) -> Self {
         Self {
             bits: Cell::new(flags),
@@ -341,6 +346,7 @@ impl RenderFlagsCell {
     /// let flags = RenderFlagsCell::empty();
     /// assert!(flags.is_clean());
     /// ```
+    #[must_use]
     pub const fn empty() -> Self {
         Self::new(RenderFlags::empty())
     }

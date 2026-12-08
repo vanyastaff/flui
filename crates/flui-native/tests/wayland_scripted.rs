@@ -126,6 +126,16 @@ mod cases {
                 "a_gestures_global_without_holds_gives_the_window_none",
                 a_gestures_global_without_holds_gives_the_window_none,
             ),
+            #[cfg(all(debug_assertions, feature = "native-capture"))]
+            (
+                "touches_and_a_pinch_through_the_wire_are_recorded",
+                touches_and_a_pinch_through_the_wire_are_recorded,
+            ),
+            #[cfg(all(debug_assertions, feature = "native-capture"))]
+            (
+                "a_pen_through_the_wire_is_recorded",
+                a_pen_through_the_wire_is_recorded,
+            ),
             (
                 "each_portal_request_exports_the_window_and_releases_the_export_as_it_ends",
                 each_portal_request_exports_the_window_and_releases_the_export_as_it_ends,
@@ -580,6 +590,29 @@ mod cases {
                     _ => None,
                 })
         }
+
+        /// Every pointer event the window was delivered, in order.
+        #[cfg(all(debug_assertions, feature = "native-capture"))]
+        fn pointer_events(&self) -> Vec<PointerEvent> {
+            self.handler
+                .inputs()
+                .into_iter()
+                .filter_map(|input| match input {
+                    PlatformInput::Pointer(event) => Some(event),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        /// The contacts the window was delivered, as [`contact_line`] spells
+        /// them.
+        #[cfg(all(debug_assertions, feature = "native-capture"))]
+        fn contacts(&self) -> Vec<String> {
+            self.pointer_events()
+                .iter()
+                .filter_map(contact_line)
+                .collect()
+        }
     }
 
     /// A touchpad hold and swipe the compositor sends through
@@ -591,9 +624,13 @@ mod cases {
             Offer::default().seat(7).pointer_gestures(3),
             WindowOptions::default().title("gestures"),
         );
-        session.heard_until("a swipe and a hold object", |heard| {
+        let heard = session.heard_until("a swipe and a hold object", |heard| {
             heard.swipes > 0 && heard.holds > 0
         });
+        assert_eq!(
+            heard.touches, 0,
+            "a seat offered without a touchscreen hands the host no touch object"
+        );
         session.turn_until("the window's first frame", |session| {
             session.compositor.heard().frames > 0
         });
@@ -657,6 +694,285 @@ mod cases {
             session.touchpad_availability(),
             Some((Availability::Unavailable, Availability::Native))
         );
+    }
+
+    /// Two touch points and a touchpad pinch, sent through the wire the way
+    /// a compositor reports a touchscreen (`wl_touch`, a frame per report)
+    /// and a touchpad (`zwp_pointer_gesture_pinch_v1`), are journalled as the
+    /// host's registry heard them ([`hold_wire_recording`]).
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    fn touches_and_a_pinch_through_the_wire_are_recorded() {
+        hold_wire_recording(
+            WireRecording {
+                name: "wayland_scripted_touch_and_pinch",
+                golden: include_str!("native_recording/wayland_scripted_touch_and_pinch.jsonl"),
+                offer: Offer::default().seat(7).touch().pointer_gestures(3),
+                ready: |heard| heard.touches > 0 && heard.pinches > 0,
+                last: "panzoom end",
+                prelude: Vec::new(),
+                settled: |_| true,
+            },
+            [
+                Step::TouchDown {
+                    id: 0,
+                    x: 100.0,
+                    y: 80.0,
+                },
+                Step::TouchDown {
+                    id: 1,
+                    x: 200.0,
+                    y: 80.0,
+                },
+                Step::TouchMotion {
+                    id: 1,
+                    x: 210.0,
+                    y: 90.0,
+                },
+                Step::TouchUp { id: 0 },
+                Step::TouchUp { id: 1 },
+                Step::TouchDown {
+                    id: 2,
+                    x: 50.0,
+                    y: 50.0,
+                },
+                Step::TouchCancel,
+                Step::PointerEnter { x: 40.0, y: 30.0 },
+                Step::PinchBegin { fingers: 2 },
+                Step::PinchUpdate {
+                    dx: 4.0,
+                    dy: -2.0,
+                    scale: 1.5,
+                    rotation: 10.0,
+                },
+                Step::PinchUpdate {
+                    dx: 0.0,
+                    dy: 0.0,
+                    scale: 2.0,
+                    rotation: 0.0,
+                },
+                Step::PinchEnd { cancelled: false },
+            ],
+        );
+    }
+
+    /// A pen told through `zwp_tablet_tool_v2` (a tool of type `pen` with
+    /// pressure and tilt, each report closed by its frame) hovers in, moves
+    /// tilted, presses, drags harder, lifts and leaves, after its tablet was
+    /// unplugged and plugged back more times than a seat holds tablets, and is
+    /// journalled as the host's registry heard it ([`hold_wire_recording`]).
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    fn a_pen_through_the_wire_is_recorded() {
+        hold_wire_recording(
+            WireRecording {
+                name: "wayland_scripted_pen",
+                golden: include_str!("native_recording/wayland_scripted_pen.jsonl"),
+                offer: Offer::default().seat(7).tablet(),
+                ready: |heard| heard.tablet_seats > 0,
+                last: "leave Pen { tool: Tip }",
+                // Past the tablets a seat holds: each replug lets the old
+                // tablet go, so the pen still comes into proximity.
+                prelude: vec![Step::TabletReplugged; 5],
+                settled: |heard| heard.tablets_released >= 5,
+            },
+            [
+                Step::PenIn { x: 60.0, y: 40.0 },
+                Step::PenMotion {
+                    x: 64.0,
+                    y: 44.0,
+                    pressure: 0.0,
+                    tilt: (30.0, -15.0),
+                },
+                Step::PenDown { pressure: 0.25 },
+                Step::PenMotion {
+                    x: 80.0,
+                    y: 50.0,
+                    pressure: 0.75,
+                    tilt: (30.0, -15.0),
+                },
+                Step::PenUp,
+                Step::PenOut,
+            ],
+        );
+    }
+
+    /// What a recording through the wire is: the checked-in file, the offer,
+    /// when the host is ready for the steps, the steps played before them and
+    /// what the compositor hears once the host settled those, and the outline
+    /// line the window hears last.
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    struct WireRecording {
+        name: &'static str,
+        golden: &'static str,
+        offer: Offer,
+        ready: fn(&Heard) -> bool,
+        last: &'static str,
+        prelude: Vec<Step>,
+        settled: fn(&Heard) -> bool,
+    }
+
+    /// Play `steps` to a window of the host on a compositor offering
+    /// `recording.offer`, journalling the registry the host makes: the
+    /// recording replays to what the window was delivered, the written file
+    /// reads back alike, and its outline ([`contact_line`]) matches the
+    /// checked-in `recording.golden` (a run with
+    /// `FLUI_NATIVE_RECORDING_BLESS` writes the file, which the next build
+    /// compares with). A recording needs `native-capture` in a debug build.
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    fn hold_wire_recording(recording: WireRecording, steps: impl IntoIterator<Item = Step>) {
+        use flui_native::journal::codec::NativeRecording;
+
+        let recorder = flui_native::journal::recorder::Recorder::start(
+            flui_native::journal::codec::Backend::Wayland,
+        );
+        let session = Session::open(
+            recording.offer,
+            WindowOptions::default().title(recording.name),
+        );
+        session.heard_until("the objects the steps reach", recording.ready);
+        session.turn_until("the window's first frame", |session| {
+            session.compositor.heard().frames > 0
+        });
+        for step in recording.prelude {
+            session.compositor.play(step);
+        }
+        session.heard_until("the prelude settled", recording.settled);
+        for step in steps {
+            session.compositor.play(step);
+        }
+        session.turn_until(recording.last, |session| {
+            session.contacts().last().map(String::as_str) == Some(recording.last)
+        });
+        let delivered = session.pointer_events();
+        let lines = session.contacts();
+        drop(session);
+        let registries: Vec<NativeRecording> = recorder
+            .finish()
+            .into_iter()
+            .filter(|journal| {
+                journal.header.stream == flui_native::journal::codec::Stream::Registry
+            })
+            .collect();
+        let [journal] = registries.as_slice() else {
+            panic!("one registry, the seat's: {}", registries.len());
+        };
+        let replayed: Vec<PointerEvent> = journal
+            .replay()
+            .expect("a registry's recording replays")
+            .into_iter()
+            .filter_map(|input| match input {
+                PlatformInput::Pointer(event) => Some(event),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            replayed, delivered,
+            "the journal replays to what the window was delivered"
+        );
+        let mut written = Vec::new();
+        journal.write(&mut written).expect("a recording writes");
+        if std::env::var_os("FLUI_NATIVE_RECORDING_BLESS").is_some() {
+            let path = format!(
+                "{}/tests/native_recording/{}.jsonl",
+                env!("CARGO_MANIFEST_DIR"),
+                recording.name
+            );
+            std::fs::write(path, &written).expect("the recording is written");
+        }
+        let outline = |journal: &NativeRecording| -> Vec<String> {
+            journal
+                .replay()
+                .expect("a registry's recording replays")
+                .iter()
+                .filter_map(PlatformInput::as_pointer)
+                .filter_map(contact_line)
+                .collect()
+        };
+        assert_eq!(
+            outline(journal),
+            lines,
+            "the outline is what the window heard"
+        );
+        let read_back =
+            NativeRecording::read(written.as_slice()).expect("the written recording reads back");
+        assert_eq!(
+            outline(&read_back),
+            lines,
+            "the written recording replays alike"
+        );
+        let golden = NativeRecording::read(recording.golden.as_bytes())
+            .expect("the checked-in recording reads");
+        assert_eq!(
+            outline(&golden),
+            lines,
+            "the run matches the checked-in recording"
+        );
+    }
+
+    /// A contact's event without its time, which each run stamps anew: its
+    /// kind, its pointer and where it is, or a pinch's phase and transform.
+    #[cfg(all(debug_assertions, feature = "native-capture"))]
+    fn contact_line(event: &PointerEvent) -> Option<String> {
+        use flui_platform::input::pointer::{PanZoomPhase, PointerSample};
+
+        // A pen's pressure and tilt, which a touch point here has not.
+        let sensors = |sample: &PointerSample| -> String {
+            let pressure = sample
+                .pressure
+                .map_or_default(|pressure| format!(" pressure={:.3}", pressure.get()));
+            let tilt = sample.orientation.map_or_default(|orientation| {
+                format!(
+                    " altitude={:.3} azimuth={:.3}",
+                    orientation.altitude().unwrap_or(f64::NAN),
+                    orientation.azimuth().unwrap_or(f64::NAN)
+                )
+            });
+            format!("{pressure}{tilt}")
+        };
+        Some(match event {
+            PointerEvent::Enter(signal) => format!("enter {:?}", signal.pointer.kind),
+            PointerEvent::Leave(signal) => format!("leave {:?}", signal.pointer.kind),
+            PointerEvent::Down(press) => {
+                let at = press.sample.position.get();
+                format!(
+                    "down {:?} p{} ({}, {}){}",
+                    press.pointer.kind,
+                    press.pointer.id.get(),
+                    at.x,
+                    at.y,
+                    sensors(&press.sample)
+                )
+            }
+            PointerEvent::Move(movement) => {
+                let sample = movement.current();
+                let at = sample.position.get();
+                format!(
+                    "move {:?} p{} ({}, {}){}",
+                    movement.pointer.kind,
+                    movement.pointer.id.get(),
+                    at.x,
+                    at.y,
+                    sensors(sample)
+                )
+            }
+            PointerEvent::Up(release) => format!(
+                "up {:?} p{}",
+                release.pointer.kind,
+                release.pointer.id.get()
+            ),
+            PointerEvent::Cancel(cancel) => format!(
+                "cancel {:?} p{} {:?}",
+                cancel.pointer.kind,
+                cancel.pointer.id.get(),
+                cancel.reason
+            ),
+            PointerEvent::PanZoom(gesture) => match gesture.phase {
+                PanZoomPhase::Start => "panzoom start".to_owned(),
+                PanZoomPhase::Update(transform) => format!("panzoom update {transform:?}"),
+                PanZoomPhase::End => "panzoom end".to_owned(),
+                _ => format!("panzoom {:?}", gesture.phase),
+            },
+            _ => return None,
+        })
     }
 
     /// A held key repeats on a seat older than `repeat_info` (version 4),

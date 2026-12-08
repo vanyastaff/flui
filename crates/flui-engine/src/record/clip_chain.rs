@@ -155,7 +155,7 @@ impl ClipChain {
         let y = bounds.top() as f32 as i64;
         let right = bounds.right() as f32 as i64;
         let bottom = bounds.bottom() as f32 as i64;
-        Some((
+        Some(crate::pixel_space::RootRect::new(
             x,
             y,
             u32::try_from(right.checked_sub(x)?).ok()?,

@@ -86,7 +86,7 @@ chunks taken from the global allocator (ADR-0328). A block is handed out at most
 resets, because the bump cursor moves back only over the last block when that block is freed or
 shrunk; a block stays valid while the `&FrameArena` that handed it out lives, because only `reset`
 (`&mut self`) and the arena's drop free a chunk. A `FrameVec` alive across `reset` is a borrow
-error, pinned by the `compile_fail` doctest on `FrameArena`. Nothing that hands out memory
+error, pinned by `tests/ui/frame_arena_reset_with_a_live_collection.rs`. Nothing that hands out memory
 panics, since std's collections are unsound when an allocator unwinds: that code lives in
 `arena/allocator.rs`, whose `#![deny]` refuses `expect`, `unwrap`, `panic!`, indexing and unchecked
 arithmetic, and every failure there, the list of chunks included, is an `AllocError`. `reset` never allocates

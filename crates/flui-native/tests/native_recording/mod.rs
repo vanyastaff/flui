@@ -622,6 +622,49 @@ fn wayland_recordings_decode_to_their_host_input() {
             "scroll p1* mouse d1 unphased Detents(0, -1) t=67351510 (100, 120)",
         ],
     );
+    // The compositor the test scripts (`wayland_scripted`): two touch
+    // points with a frame per report, a third the compositor takes back, and
+    // a touchpad pinch about the cursor, its scale and its turn each a
+    // reading of the gesture's own contact.
+    assert_replays(
+        include_str!("wayland_scripted_touch_and_pinch.jsonl"),
+        &[
+            "device+ d1 mouse t=950912",
+            "device+ d2 touch t=950912",
+            "down p2* touch d2 b1 [1] t=19149017 (100, 80)",
+            "down p3 touch d2 b1 [1] t=19151082 (200, 80)",
+            "move p3 touch d2 [1] t=19151942 (210, 90)",
+            "up p2* touch d2 b1 [] t=19152750 (100, 80)",
+            "up p3 touch d2 b1 [] t=19153219 (210, 90)",
+            "down p4* touch d2 b1 [1] t=19154290 (50, 50)",
+            "cancel p4* touch d2 Platform t=19154771",
+            "enter p1* mouse d1 t=19300197 (40, 30)",
+            "device+ d3 trackpad t=19305074",
+            "panzoom p5* trackpad d3 start t=19305074 (40, 30)",
+            "panzoom p5* trackpad d3 update scale=1.500 rotation=0.000 t=19305769 (44, 28)",
+            "panzoom p5* trackpad d3 update scale=1.500 rotation=0.175 t=19305769 (44, 28)",
+            "panzoom p5* trackpad d3 update scale=2.000 rotation=0.175 t=19306491 (44, 28)",
+            "panzoom p5* trackpad d3 end t=19306991 (44, 28)",
+        ],
+    );
+    // The scripted compositor's pen (`zwp_tablet_tool_v2`, pressure and
+    // tilt): in, a tilted hover, a press, a harder drag, a lift whose frame
+    // drops the pressure to 0, and out.
+    assert_replays(
+        include_str!("wayland_scripted_pen.jsonl"),
+        &[
+            "device+ d1 mouse t=1007050",
+            "device+ d2 pen t=1026302",
+            "enter p2* pen d2 t=23160723 (60, 40)",
+            "move p2* pen d2 [] t=23160723 (60, 40)",
+            "move p2* pen d2 [] t=23162488 (64, 44) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "down p2* pen d2 b1 [1] t=23163922 (64, 44) pressure=0.250 altitude=1.004 azimuth=5.849",
+            "move p2* pen d2 [1] t=23164940 (80, 50) pressure=0.750 altitude=1.004 azimuth=5.849",
+            "move p2* pen d2 [1] t=23165804 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "up p2* pen d2 b1 [] t=23165804 (80, 50) pressure=0.000 altitude=1.004 azimuth=5.849",
+            "leave p2* pen d2 t=23166655 (80, 50)",
+        ],
+    );
 }
 /// XInput 2 on a real X server, driven by XTest (`x11_input` in the
 /// `x11_window` harness): the master pointer's cursor entering, a drag, the
@@ -708,7 +751,15 @@ fn web_bidi_recording_decodes_to_its_host_input() {
 }
 
 /// Every checked-in recording, by name.
-const RECORDINGS: [(&str, &str); 14] = [
+const RECORDINGS: [(&str, &str); 16] = [
+    (
+        "wayland_scripted_pen",
+        include_str!("wayland_scripted_pen.jsonl"),
+    ),
+    (
+        "wayland_scripted_touch_and_pinch",
+        include_str!("wayland_scripted_touch_and_pinch.jsonl"),
+    ),
     (
         "wayland_weston_mouse_wheel",
         include_str!("wayland_weston_mouse_wheel.jsonl"),

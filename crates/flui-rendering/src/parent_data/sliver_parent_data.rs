@@ -44,18 +44,21 @@ pub struct SliverParentData {
 impl SliverParentData {
     /// Create parent data with specific layout offset.
     #[inline]
+    #[must_use]
     pub const fn new(layout_offset: f64) -> Self {
         Self { layout_offset }
     }
 
     /// Create parent data with zero offset (at parent's start).
     #[inline]
+    #[must_use]
     pub const fn zero() -> Self {
         Self { layout_offset: 0.0 }
     }
 
     /// Builder: set layout offset (consumes self).
     #[inline]
+    #[must_use]
     pub const fn with_layout_offset(mut self, offset: f64) -> Self {
         self.layout_offset = offset;
         self
@@ -63,6 +66,7 @@ impl SliverParentData {
 
     /// Check if offset is at origin.
     #[inline]
+    #[must_use]
     pub fn is_zero(&self) -> bool {
         self.layout_offset == 0.0
     }
@@ -75,6 +79,7 @@ impl SliverParentData {
 
     /// Check if offset is valid (non-negative).
     #[inline]
+    #[must_use]
     pub fn is_valid(&self) -> bool {
         self.layout_offset >= 0.0
     }
