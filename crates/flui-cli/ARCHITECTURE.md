@@ -634,17 +634,37 @@ re-execute the test binary as a worker.
 
 ### A web build writes its page; a project's own page is a named template
 
-`flui build web` writes `index.html`, `flui.js` and `flui.css` on every build
-(`build::web_page`, ADR-0255 decision 16). The page holds no inline script or
-style, so it runs under `script-src 'self'; style-src 'self'`: it links the
-stylesheet and loads `flui.js`, which imports and starts the module
-`wasm-bindgen` wrote. It names `[web] base_href` as its `<base href>`, a
-checked `BaseHref` (absolute, plain segments, no escape: it cannot name
-another site), states `[web] description` and `[web] theme_color` escaped for
-their context, and asks for `viewport-fit=cover`, which the host's safe area
-needs. The manifest a build writes for a project that keeps none and the one
-`flui platform add web` scaffolds come from one renderer
-(`web_page::manifest`), which writes JSON through `serde_json`.
+`flui build web` writes `index.html` on every build (`build::web_page`,
+ADR-0255 decision 16). The page holds no inline script or style, so it runs
+under `script-src 'self'; style-src 'self'`: it links `flui.css` and loads
+`flui.js`, which imports and starts the module `wasm-bindgen` wrote. It names
+`[web] base_href` as its `<base href>`, a checked `BaseHref` (absolute, plain
+segments, no escape: it cannot name another site), states `[web] description`
+and `[web] theme_color` escaped for their context, and asks for
+`viewport-fit=cover`, which the host's safe area needs. The manifest a build
+writes for a project that keeps none and the one `flui platform add web`
+scaffolds come from one renderer (`web_page::manifest`), which writes JSON
+through `serde_json`.
+
+The page's code is one bundle, `pkg/<hash>/` (`build::web_bundle`):
+`wasm-bindgen` writes `app.js`, `app_bg.wasm` and its snippets into
+`pkg/.staging`, which starts empty, the build adds `flui.js` and `flui.css`,
+and the directory is renamed to the first 16 hex digits of a SHA-256 over
+every file's relative path and bytes, each prefixed by its length. A bundle
+of that name already there is kept only when it hashes the same. The page is
+written after the rename, and the earlier bundles and a leftover staging are
+removed last, once every file of the build is written, so a build that fails
+leaves the page it replaced and that page's bundle whole. Only entries whose
+names the build makes are removed; other files in `pkg/` stay. The code a
+page loads so has names its content decides and may be cached for good, and
+`index.html` is the file to revalidate. The manifest, the icons and the
+assets keep their own names (ADR-0384 §3: the runtime asks for an asset by
+key). One hash names the directory rather than each file, so the files keep
+the names `wasm-bindgen` gave them and reach each other by relative URL:
+nothing generated is rewritten, unlike Flutter's per-file hashing, which
+rewrites each script's `sourceMappingURL` and cannot rename a `.wasm`'s map.
+Two builds into one output directory at once are not supported: each
+removes the other's staging and bundles.
 
 A project's page is never overridden in silence. An `index.html` in a
 project's web platform directory that `[web] page` does not name stops the
