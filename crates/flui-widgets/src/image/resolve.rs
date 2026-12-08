@@ -81,7 +81,13 @@
 //! provider's business: for the built-in providers the image cache keeps
 //! loading a source another widget still awaits.) A new load is started
 //! before the one it replaces is dropped, so it joins the cache's load in
-//! flight instead of following its cancellation.
+//! flight instead of following its cancellation. A future whose destructor
+//! panics as it is cancelled has its panic raised once the step that
+//! cancelled it has finished: a key change still shows the new source's
+//! cached entry and registers its check. A future that ends is destroyed
+//! under the containment of its last poll: a destructor that panics after an
+//! answer fails the load as a panic in the future does, and one that panics
+//! after the poll panicked leaves the poll's panic the one raised.
 
 use std::cell::{Cell, RefCell};
 use std::future::Future;
@@ -89,7 +95,7 @@ use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::task::{Context, Poll};
 
-use flui_foundation::panic::{CaughtPanic, catch};
+use flui_foundation::panic::{CaughtPanic, FirstPanic, catch};
 use flui_objects::DisplayDemand;
 use flui_painting::ImagePlacement;
 use flui_painting::paint::{DecodedImage, ImageRequest};
@@ -115,18 +121,34 @@ type Answered = Result<DecodedImage, ImageProviderError>;
 /// A load's answer polled under containment: a panic in the provider's
 /// future ends it as a [`CaughtPanic`], so the state records the failure
 /// before the panic is raised again.
-struct ContainedAnswer(Answer);
+///
+/// The future is destroyed in the poll that ends it, under the collector
+/// that holds that poll's panic: a destructor that panics after the future
+/// answered fails the load in place of its answer, and one that panics after
+/// the poll panicked leaves the poll's panic the first.
+struct ContainedAnswer(Option<Answer>);
 
 impl Future for ContainedAnswer {
     type Output = Result<Answered, CaughtPanic>;
 
     fn poll(mut self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
-        let answer = &mut self.0;
-        match catch(|| answer.as_mut().poll(ctx)) {
-            Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(answered)) => Poll::Ready(Ok(answered)),
-            Err(panic) => Poll::Ready(Err(panic)),
+        let answer = self
+            .0
+            .as_mut()
+            .expect("BUG: a load is not polled after it ended");
+        let mut first = FirstPanic::new();
+        let polled = first.contain(|| answer.as_mut().poll(ctx));
+        if let Some(Poll::Pending) = polled {
+            return Poll::Pending;
         }
+        first.retire(self.0.take());
+        Poll::Ready(match (polled, first.into_caught()) {
+            (_, Some(panic)) => Err(panic),
+            (Some(Poll::Ready(answered)), None) => Ok(answered),
+            (Some(Poll::Pending) | None, None) => {
+                unreachable!("BUG: a poll that ended without a panic answered")
+            }
+        })
     }
 }
 
@@ -514,11 +536,15 @@ impl ImageResolver {
             )
         };
         // The replaced provider's `Drop` is its code: it runs after the
-        // borrow ends.
-        drop(replaced);
+        // borrow ends, and a panic there is held until the new key has
+        // started, so the new provider never loads for the old key's
+        // generation.
+        let mut first = FirstPanic::new();
+        first.retire(replaced);
         if !unchanged {
-            Core::start(&self.core, key);
+            first.contain(|| Core::start(&self.core, key));
         }
+        first.resume();
     }
 
     /// Take the placement, `full_resolution` and the device pixel ratio a
@@ -577,8 +603,10 @@ impl ImageResolver {
         let replaced = core.resolution.borrow_mut().next_generation(true);
         drop(replaced);
         let cancelled = core.token.borrow_mut().take();
-        drop(cancelled);
         core.demand.set_wake(None);
+        // The cancelled future's destructor is the provider's code, and the
+        // last step: a panic there leaves the state retired.
+        drop(cancelled);
     }
 }
 
@@ -660,11 +688,21 @@ impl Core {
             (resolution.generation, replaced)
         };
         drop(replaced);
+        // The cancelled future's destructor is the provider's code: a panic
+        // there is held until the new source has started, which a key that
+        // is already recorded would never start again.
         let cancelled = this.token.borrow_mut().take();
-        drop(cancelled);
-        if key.is_none() {
-            return;
+        let mut first = FirstPanic::new();
+        first.retire(cancelled);
+        if key.is_some() {
+            first.contain(|| Self::subscribe(this, &provider, generation));
         }
+        first.resume();
+    }
+
+    /// Show `provider`'s cached entry for `generation`, and load or check
+    /// what the layout needs.
+    fn subscribe(this: &Rc<Self>, provider: &Rc<dyn ImageProvider>, generation: u64) {
         // Whatever size the cache keeps shows in this very frame, with no
         // placeholder; the check asks for more once a layout says how much.
         let any = ImageRequest::new(|_| (1, 1));
@@ -829,7 +867,7 @@ impl Core {
             ticket,
         };
         let token = driver.spawn_local_eager(Box::pin(async move {
-            let answered = ContainedAnswer(answer).await;
+            let answered = ContainedAnswer(Some(answer)).await;
             let raised = match end.core.upgrade() {
                 Some(core) => Self::settle(&core, generation, ticket, size, answered),
                 None => answered.err(),

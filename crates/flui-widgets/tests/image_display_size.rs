@@ -232,12 +232,49 @@ struct Short {
     size: (u32, u32),
 }
 
-/// Loads from index `from` on panic, in `resolve_async` itself or, with `in_future`, in the
-/// future it returns.
+/// Loads from index `from` on panic, where `at` says.
 #[derive(Debug, Clone, Copy)]
 struct Panics {
     from: usize,
-    in_future: bool,
+    at: PanicAt,
+}
+
+/// Where a load panics.
+#[derive(Debug, Clone, Copy)]
+enum PanicAt {
+    /// In `resolve_async` itself.
+    Call,
+    /// In a poll of the future it returns.
+    Poll,
+    /// In the destructor of the future it returns, which answers as it would without the panic.
+    Drop,
+    /// In a poll of the future it returns and then in its destructor.
+    PollAndDrop,
+}
+
+/// What a panic in the provider's call raises.
+const CALL_PANIC: &str = "the provider fails";
+/// What a panic in a poll of the provider's future raises.
+const POLL_PANIC: &str = "the provider's future fails";
+/// What a panic in the destructor of the provider's future raises.
+const DROP_PANIC: &str = "the provider's future fails as it is dropped";
+
+/// A load that answers as the one it wraps does and panics as it is dropped, unless the thread
+/// unwinds.
+struct PanicsOnDrop(Answer);
+
+impl Future for PanicsOnDrop {
+    type Output = Result<DecodedImage, ImageProviderError>;
+
+    fn poll(mut self: Pin<&mut Self>, ctx: &mut std::task::Context<'_>) -> Poll<Self::Output> {
+        self.0.as_mut().poll(ctx)
+    }
+}
+
+impl Drop for PanicsOnDrop {
+    fn drop(&mut self) {
+        assert!(std::thread::panicking(), "{DROP_PANIC}");
+    }
 }
 
 impl SizedSource {
@@ -266,33 +303,43 @@ impl ImageProvider for SizedSource {
         let index = self.asked.loads.borrow().len();
         let mut size = request.decode_size(self.source);
         self.asked.loads.borrow_mut().push(size);
-        if let Some(Panics { from, in_future }) = self.panics.get()
-            && index >= from
-        {
-            if in_future {
-                return Box::pin(async { panic!("the provider's future fails") });
+        let panics = self
+            .panics
+            .get()
+            .filter(|panics| index >= panics.from)
+            .map(|panics| panics.at);
+        match panics {
+            Some(PanicAt::Call) => panic!("{CALL_PANIC}"),
+            Some(PanicAt::Poll) => return Box::pin(async { panic!("{POLL_PANIC}") }),
+            Some(PanicAt::PollAndDrop) => {
+                return Box::pin(PanicsOnDrop(Box::pin(async { panic!("{POLL_PANIC}") })));
             }
-            panic!("the provider fails");
+            Some(PanicAt::Drop) | None => {}
         }
-        if index >= self.fails_from.get() {
-            return Box::pin(self.gate.hold(Err(ImageProviderError::AssetLoadFailed {
+        let answer: Answer = if index >= self.fails_from.get() {
+            Box::pin(self.gate.hold(Err(ImageProviderError::AssetLoadFailed {
                 reason: "offline".to_owned(),
-            })));
+            })))
+        } else {
+            if let Some(Short { from, size: short }) = self.short_from.get()
+                && index >= from
+            {
+                size = short;
+            }
+            let pixels = PixelImage::from_rgba8(
+                size.0,
+                size.1,
+                [0, 0, 255, 255].repeat((size.0 * size.1) as usize),
+            );
+            Box::pin(self.gate.hold(Ok(DecodedImage {
+                pixels,
+                source_size: self.source,
+            })))
+        };
+        match panics {
+            Some(PanicAt::Drop) => Box::pin(PanicsOnDrop(answer)),
+            _ => answer,
         }
-        if let Some(Short { from, size: short }) = self.short_from.get()
-            && index >= from
-        {
-            size = short;
-        }
-        let pixels = PixelImage::from_rgba8(
-            size.0,
-            size.1,
-            [0, 0, 255, 255].repeat((size.0 * size.1) as usize),
-        );
-        Box::pin(self.gate.hold(Ok(DecodedImage {
-            pixels,
-            source_size: self.source,
-        })))
     }
 
     fn cached(&self, _services: &ImageServices, _request: &ImageRequest) -> Option<DecodedImage> {
@@ -950,17 +997,24 @@ fn a_first_load_in_flight_is_kept_while_its_box_changes() {
     t.finish();
 }
 
-/// A provider that panics in `resolve_async`, or in the future it returned, has its panic raised
-/// from the frame that asked, keeps the pixels shown, and is not asked for that step again on
-/// later layouts (ADR-0422 §5).
+/// A provider that panics in `resolve_async`, in a poll of the future it returned, in that
+/// future's destructor after it answered, or in a poll and then the destructor, has its first
+/// panic raised from the frame that asked, keeps the pixels shown, and is not asked for that
+/// step again on later layouts (ADR-0422 §5).
 ///
 /// Red-check: leave the caught panic unrecorded in `Core::load` and `Core::settle` (each layout
-/// asks again).
+/// asks again); destroy the future after `ContainedAnswer` answers, outside its containment (the
+/// destructor's panic records nothing, and replaces the poll's).
 #[test]
 fn a_provider_that_panics_is_not_asked_again() {
-    for in_future in [false, true] {
+    for (at, raises) in [
+        (PanicAt::Call, CALL_PANIC),
+        (PanicAt::Poll, POLL_PANIC),
+        (PanicAt::Drop, DROP_PANIC),
+        (PanicAt::PollAndDrop, POLL_PANIC),
+    ] {
         let source = SizedSource::new("panics", SOURCE);
-        source.panics.set(Some(Panics { from: 1, in_future }));
+        source.panics.set(Some(Panics { from: 1, at }));
         let asked = Rc::clone(&source.asked);
         let mut t = Tester::mount_in(boxed(50.0, Image::new(source.clone())), window(2.0));
         t.settle();
@@ -969,9 +1023,10 @@ fn a_provider_that_panics_is_not_asked_again() {
             t.settle();
         })
         .expect_err("the provider's panic is raised");
-        assert!(
-            raised.text().is_some_and(|text| text.contains("fails")),
-            "in the future: {in_future}; raised {raised:?}"
+        assert_eq!(
+            raised.text(),
+            Some(raises),
+            "{at:?}: the first panic is raised"
         );
         assert_eq!(asked.loads(), [(100, 75), (337, 253)]);
         for side in [151.0, 152.0, 150.0] {
@@ -982,7 +1037,7 @@ fn a_provider_that_panics_is_not_asked_again() {
         assert_eq!(
             asked.loads().len(),
             2,
-            "in the future: {in_future}; the step that panicked is not asked again"
+            "{at:?}: the step that panicked is not asked again"
         );
         assert_eq!(
             shown(&mut t).pixels,
@@ -991,6 +1046,55 @@ fn a_provider_that_panics_is_not_asked_again() {
         );
         t.finish_unchecked("a frame of the test raised a panic on purpose");
     }
+}
+
+/// A source change whose cancelled load panics as it is dropped has that panic raised from the
+/// update, and the new source still starts. A tree whose update is not contained keeps the state
+/// the panic left: a bare `BuildOwner` with only an async driver, where a source loads in full as
+/// it starts, and a later update with the same source starts nothing.
+///
+/// Red-check: drop the cancelled load's token in `Core::start` outside the collector, before the
+/// new source subscribes (the panic skips the new source's load, and it never loads).
+#[test]
+fn a_cancelled_load_that_panics_as_it_drops_still_starts_the_new_source() {
+    let scheduler = UpdateScheduler::new();
+    let frame = OwnerFrame::try_new(&scheduler).expect("the scheduler has no live owner frame");
+    let mut owner = BuildOwner::new();
+    owner.set_async_driver(frame.async_driver());
+    let old = SizedSource::new("old", SOURCE);
+    old.panics.set(Some(Panics {
+        from: 0,
+        at: PanicAt::Drop,
+    }));
+    old.gate.close();
+    let mut tree = ElementTree::new();
+    let root = tree.mount_root(
+        &Image::new(old.clone()).boxed(),
+        &mut owner.element_owner_mut(),
+    );
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    assert_eq!(
+        old.asked.loads(),
+        [SOURCE],
+        "premise: the old load is in flight"
+    );
+
+    let new = SizedSource::new("new", SOURCE);
+    let asked = Rc::clone(&new.asked);
+    let raised = catch(|| {
+        tree.update(
+            root,
+            &Image::new(new.clone()),
+            &mut owner.element_owner_mut(),
+        );
+    })
+    .expect_err("the cancelled load's panic is raised");
+    assert_eq!(raised.text(), Some(DROP_PANIC));
+    tree.update(root, &Image::new(new), &mut owner.element_owner_mut());
+    owner.schedule_build_for(root, 0, RebuildReason::InitialMount);
+    owner.build_scope(&mut tree);
+    assert_eq!(asked.loads(), [SOURCE], "the new source loads once");
 }
 
 /// A `MediaQuery` ratio that is not finite and positive reads as one, not as the window's 2:
