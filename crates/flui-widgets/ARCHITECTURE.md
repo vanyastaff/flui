@@ -798,6 +798,26 @@ of `animation_and_visibility` pin each rule (`a_paused_ticker_catches_up_in_fixe
 `non_finite_particles_never_reach_the_atlas`, `a_controller_drives_one_emitter`,
 `presets_never_flash`, …).
 
+### The catalog's motion components under reduced motion
+
+Under `MotionOverride::Reduce` an ordinary finite run finishes on the next tick (ADR-0195,
+ADR-0218); decorative motion is never kept alive through `Preserve`, and physical scrolling and
+momentum stay on `Preserve` as ADR-0195 requires. One row per component, each held by the test it
+names:
+
+| Component | Under reduced motion | Test |
+|---|---|---|
+| `AnimatedIcon` | the frame at the target progress, no morph | `animated_icon::reduced_motion_shows_the_target_frame` |
+| `SymbolEffect` | discrete and repeating effects keep the icon still; `replace`, `appear`, `disappear`, `draw_on` and `draw_off` show their end on the next frame | `symbol_effect::reduced_motion_keeps_the_icon_still_or_at_its_end` |
+| `ReorderableList`, `ReorderableGrid` | no lift scale; the shift, the landing and the return happen at once; the session's autoscroll still runs | `reorderable::reduced_motion_moves_the_rows_at_once` |
+| `Carousel` | autoplay off; `animate_to_item` jumps; the snap after a user's fling is physical scrolling and unchanged | `carousel::reduced_motion_stops_autoplay_and_moves_at_once` |
+| `PageIndicator` | the dots follow the page without a transition | `page_indicator::reduced_motion_turns_the_page_at_once` |
+| `ParticleEmitter` | emits nothing; live particles are gone on the next frame | `particles::reduced_motion_emits_nothing` |
+| Wavy progress indicators (`flui-material`) | amplitude 0, the flat Expressive style | `progress_variants::waves_rise_lie_flat_and_travel` |
+| Indeterminate progress indicators (`flui-material`) | a still, visible frame (ADR-0192) | `progress_indicator::reduced_motion_keeps_visible_loading_without_continuation` |
+| `LoadingIndicator` (`flui-material`) | one still shape | `progress_variants::loading_indicator_stands_still` |
+| Determinate progress (`flui-material`) | the value jumps, no tween | `progress_indicator::reduced_motion_determinate_switches_keep_their_meaning` |
+
 ### Selected pointer coordinates retain the admitted motion sample
 
 A selected hit path carries its global-to-local mapping through delivery.
