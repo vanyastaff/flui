@@ -110,7 +110,7 @@
 | RC34 | `RenderFirstThatFits`, `FirstThatFits` | R24 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC35 | The leading-run rule; `RenderWrap` with `max_runs`, an indicator and a keyed reserve; a stateful `Wrap` that relabels it on the split's wake | R22 | `flui-objects`, `flui-widgets` | RC43 | | done |
 | RC36 | The `tracks` module; `TableColumnWidth` becomes `TrackSize` in every crate and package; `RenderTable` moves onto it | R21 | `flui-objects`, `flui-widgets`, `flui-sdk`, `flui-material` | — | | not started |
-| RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | in review |
+| RC37 | `GeometryObserver`, a leader watch around its child | R19 | `flui-widgets` | none | | done |
 | RC44 | `LeaderGeometry` reports the leader chain's transform and clip; `VisibilityObserver` with thresholds and a margin | R19 | `flui-rendering`, `flui-layer`, `flui-widgets` | RC37 | yes | not started |
 | RC38 | Sticky rows in `RenderSliverList` and `RenderSliverVariedExtentList`; the lazy element's one set kept outside the band | R20 | `flui-objects`, `flui-view`, `flui-widgets` | RC8, RC43 | | not started |
 | RC39 | `ItemEffect` on the four lazy slivers | R25 | `flui-objects`, `flui-view`, `flui-widgets` | RC31, RC38 | | not started |
@@ -3183,11 +3183,13 @@ observer reports once before the measured window and none inside it, the scene c
 those over plain rows, and plain rows ask the heap for nothing. The tests RC44 names are left to
 RC44.
 
-Owed before the merge: the `instructions` line of the two new baselines, which main's
+Owed after the merge: the `instructions` line of the two new baselines, which main's
 `perf-gates` checks for a `hold_measured` window and blesses on its runner alone
-(`docs/testing.md`). The full lane on the branch (`gh workflow run CI --ref
-claude/render-coverage-rc37`) was refused to this session (HTTP 403 on the dispatch); its
-`perf-instructions` artifact's two files are committed once it runs.
+(`docs/testing.md`). The full lane on the branch at `0c058f23` (run 47992880528) passed every
+job but `perf-gates`. That job reached the two scenarios, which failed only on the missing line,
+and then stopped at its 30-minute limit on `dashboard_linear`'s 3 000-message resize under
+callgrind, before its bless step wrote the artifact. Main's `perf-gates` has not passed for the
+same reasons, so main's next bless writes both lines.
 
 Checks: `cargo fmt --all`; `cargo clippy --locked --all-targets -p flui-widgets -p
 flui-gallery -- -D warnings`: clean. `cargo test --locked --no-fail-fast -p flui-widgets -p
