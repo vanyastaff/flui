@@ -8,8 +8,8 @@
   after the warm-up left unsaved).
 - **Related:** [ADR-0305](ADR-0305-one-gpu-context-serves-every-surface-through-a-raster-executor.md)
   (the context, its painter and its pipeline cache, which stand);
-  [ADR-0323](ADR-0323-values-cross-threads-by-proof-and-owner-state-is-single-threaded.md)
-  (what may cross to the worker); [ADR-0281](ADR-0281-first-panic-wins.md) (a worker's panic).
+  [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
+  (what may cross to the worker); [ADR-0281](ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md) (a worker's panic).
 - **Sources:** `flutter/flutter@3.50.1 engine/src/flutter/impeller/entity/contents/content_context.cc`,
   `google/skia@chrome/m140 include/gpu/graphite/PrecompileContext.h`, cited inline.
 
@@ -160,7 +160,7 @@ pub(crate) enum Warmed { Library(PipelineLibrary), Set(wgpu::TextureFormat, Box<
   pipeline the worker has not reached is built by the frame, counted (§1); the worker later builds
   its own, which the absorb drops.
 - **Nothing is shared but the device.** Orders and sets cross on `std::sync::mpsc` channels as
-  values (`Send` by the compiler's proof, ADR-0323 §2's worker-result). `wgpu` handles are
+  values (`Send` by the compiler's proof, ADR-0323 §2's `job` and `worker-result`). `wgpu` handles are
   reference-counted, so a set's clone names the same pipelines. No lock, no atomic.
 - **`absorb` names every field.** It destructures the set exhaustively, so a cache added to
   `PipelineSet` is absorbed or does not compile. An application's program pipelines are not
