@@ -21,6 +21,7 @@ use flui_painting::{
 use super::GpuContext;
 use super::tests::{context_or_skip, drawn_frame};
 use crate::executor::{RasterBackend, SlotId, SlotMint};
+use crate::pipelines::WarmupScope;
 use crate::pipelines::variants::PORTER_DUFF_MODES;
 
 const SIDE: u32 = 96;
@@ -470,6 +471,25 @@ fn a_worker_panic_fails_no_frame_that_waits_for_nothing() {
     assert!(
         !context.is_warming_up(),
         "this device's pipelines are not ordered again"
+    );
+}
+
+/// A lost device is ordered no pipelines: it refuses every create, and the
+/// device that replaces it orders its own when the context is rebuilt.
+///
+/// Red-check: drop the `is_lost` test from `GpuContext::warm_pipelines` and
+/// a worker starts on the lost device and owes its slot a set.
+#[test]
+fn a_lost_device_is_ordered_no_pipelines() {
+    let Some((mut context, _slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    context.join_warmup();
+    context.domain.mark_lost();
+    context.warm_pipelines(wgpu::TextureFormat::Bgra8Unorm, WarmupScope::EveryKey);
+    assert!(
+        context.warmup.is_none(),
+        "no worker starts on a device that creates nothing"
     );
 }
 
