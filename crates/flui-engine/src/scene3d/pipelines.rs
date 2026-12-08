@@ -114,7 +114,7 @@ impl Scene3dPipelines {
             }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         // 2. Cook-Torrance PBR Pipelines (`1x` and optional `MSAA 4x`)
@@ -204,7 +204,7 @@ impl Scene3dPipelines {
                     alpha_to_coverage_enabled: false,
                 },
                 multiview_mask: None,
-                cache: gpu.cache(),
+                cache: None,
             })
         };
 
@@ -276,7 +276,7 @@ impl Scene3dPipelines {
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: gpu.cache(),
+                cache: None,
             })
         };
 
@@ -347,7 +347,7 @@ impl Scene3dPipelines {
                 }),
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: gpu.cache(),
+                cache: None,
             })
         };
 
@@ -393,7 +393,7 @@ impl Scene3dPipelines {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         Some(Self {

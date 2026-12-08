@@ -10,7 +10,10 @@ use flui_foundation::geometry::{Offset, Point, RRect, Rect};
 use flui_layer::{DamageRegion, FullReason, Scene, SceneBuilder};
 use flui_painting::{
     Canvas,
-    paint::{Clip, ClipOp, FragmentProgram, Image, ImageShader, Paint, Path, Shader, TileMode},
+    paint::{
+        BlendMode, Clip, ClipOp, ColorFilter, FragmentProgram, Image, ImageShader, Paint, Path,
+        Shader, TileMode,
+    },
     scene3d::{Card3d, CardScene3d},
     styling::Color,
 };
@@ -132,8 +135,9 @@ fn gradients() -> [Shader; 3] {
 
 /// A scene that draws through every cache a pipeline set fills on first
 /// use: under each fixed-function blend mode a mesh, an anti-aliased path,
-/// the three gradients, a decoded image and an image shader over a quad and
-/// over a mesh; the three kinds of clip mask; a 3D card scene; and `program`.
+/// the three gradients, a decoded image plain and through a colour filter,
+/// and an image shader over a quad and over a mesh; the three kinds of clip
+/// mask; and `program`.
 fn every_cache_scene(program: &FragmentProgram) -> Scene {
     let image = Image::from_rgba8(4, 4, vec![255; 4 * 4 * 4]);
     let triangle = || {
@@ -166,6 +170,15 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
             Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
             Some(&fill),
         );
+        canvas.draw_image_filtered(
+            image.clone(),
+            Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+            ColorFilter::Mode {
+                color: Color::BLUE,
+                blend_mode: BlendMode::Modulate,
+            },
+            Some(&fill),
+        );
         let shader = || {
             Shader::image(ImageShader::from_image(
                 image.clone(),
@@ -177,6 +190,7 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
             Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
             &fill.clone().with_shader(shader()),
         );
+        canvas.draw_path(&path, &fill.clone().with_shader(shader()));
         canvas.draw_vertices(
             triangle(),
             None,
@@ -209,6 +223,28 @@ fn every_cache_scene(program: &FragmentProgram) -> Scene {
             canvas.clip_path(&clip);
         },
     ];
+    // Under an anti-aliased clip a mode that cannot fold partial coverage
+    // into the source alpha draws isolated: a shape, an image and a filtered
+    // image.
+    let additive = Paint::fill(Color::rgba(255, 0, 0, 128)).with_blend_mode(BlendMode::Plus);
+    canvas.save();
+    clips[1](&mut canvas);
+    canvas.draw_path(&path, &additive);
+    canvas.draw_image(
+        image.clone(),
+        Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+        Some(&additive),
+    );
+    canvas.draw_image_filtered(
+        image,
+        Rect::from_xywh(0.25, 0.25, 12.5, 12.5),
+        ColorFilter::Mode {
+            color: Color::BLUE,
+            blend_mode: BlendMode::Modulate,
+        },
+        Some(&additive),
+    );
+    canvas.restore();
     for clip in clips {
         canvas.save();
         clip(&mut canvas);
@@ -244,13 +280,30 @@ fn builds_of(context: &mut GpuContext, slot: SlotId, scene: &Scene) -> u32 {
     context.slot_counters(slot).pipeline_builds
 }
 
+/// What ADR-0419 and `docs/gaps.md` state of a format's pipelines on a
+/// device that can isolate, filter and blend from two sources: the set a
+/// first frame draws with,
+/// the pipelines it leaves to first use, and the twelve of those a 3D scene
+/// draws with.
+const FIRST_SET_PIPELINES: u32 = 33;
+const DEFERRED_PIPELINES: u32 = 111;
+const SCENE3D_PIPELINES: u32 = 12;
+
 /// Once a format's whole key space is warmed, the first frame that draws
 /// through every cache of the set builds no pipeline: clips, gradients,
-/// every blend mode, 3D and a precompiled program are all ahead of it.
+/// filtered images, every blend mode, 3D and a precompiled program are all
+/// ahead of it.
+///
+/// The same frames on a context that warmed only the first set build
+/// exactly the pipelines the worker's list holds, and the program: the
+/// scenes reach every deferred pipeline, and the list holds none a frame
+/// cannot ask for.
 ///
 /// Red-check: order `WarmupScope::FirstFrame` in `warm_every_key` and the
 /// frame builds the pipelines itself, as the unwarmed context below does;
-/// drop a variant from `PipelineSet::deferred` and the frame builds that one.
+/// drop an entry from `PipelineSet::deferred` and the warmed frame builds
+/// that one; add an entry no draw reaches and the unwarmed count falls short
+/// of the list.
 #[test]
 fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
     let Some((mut warmed, slot, _mint)) = context_and_slot() else {
@@ -272,15 +325,49 @@ fn a_warmed_formats_first_frame_through_every_cache_builds_no_pipeline() {
         "the 3D pipelines were built ahead of the frame"
     );
 
-    // The same frames on a context that warmed only the first set build
-    // what they draw with, so the scene does reach the caches.
     let (mut cold, slot, _mint) =
         context_and_slot().expect("the adapter that made the first context makes a second");
     let unwarmed = builds_of(&mut cold, slot, &every_cache_scene(&program));
-    assert!(
-        unwarmed >= 40,
-        "an unwarmed frame of the scene builds its pipelines: {unwarmed}"
+    let cards = builds_of(&mut cold, slot, &card_scene());
+    assert_eq!(cards, SCENE3D_PIPELINES);
+    assert_eq!(
+        unwarmed + cards,
+        DEFERRED_PIPELINES + 1,
+        "the unwarmed frames build the worker's whole list, and the program"
     );
+}
+
+/// A format a frame has drawn in, whose set the context holds, is still
+/// ordered its whole key space when a window names it: the worker grows a
+/// copy of the held set, and the frame keeps the program it compiled.
+///
+/// Red-check: return from `GpuContext::warm_pipelines` when the library
+/// holds the format's set and the frame builds the key space itself; hand
+/// the worker a plain clone in place of `PipelineSet::to_grow` and its
+/// answer is absorbed the same, which
+/// `the_copy_a_warm_up_grows_carries_no_program_and_no_count` tells apart.
+#[test]
+fn a_format_a_frame_drew_in_is_warmed_from_the_set_the_context_holds() {
+    let Some((mut context, slot, _mint)) = context_and_slot() else {
+        return;
+    };
+    let program = program();
+    assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
+    context
+        .precompile_fragment_program(&program)
+        .expect("the program compiles");
+    assert_eq!(
+        builds_of(&mut context, slot, &clipped_scene()),
+        1,
+        "the frame built the rounded clip's mask pipeline"
+    );
+
+    context.warm_every_key(FORMAT);
+    assert_eq!(
+        builds_of(&mut context, slot, &every_cache_scene(&program)),
+        0
+    );
+    assert_eq!(builds_of(&mut context, slot, &card_scene()), 0);
 }
 
 /// A frame that builds a clip mask's pipeline or a 3D scene's pipelines
@@ -299,18 +386,20 @@ fn a_frame_reports_the_clip_mask_and_3d_pipelines_it_builds() {
         0,
         "the first set was built ahead of the frame"
     );
-    let clip = builds_of(&mut context, slot, &clipped_scene());
-    assert!(
-        clip >= 1,
-        "the frame built the clip mask's pipeline: {clip}"
+    assert_eq!(
+        builds_of(&mut context, slot, &clipped_scene()),
+        1,
+        "the frame built the rounded clip's mask pipeline"
     );
     assert_eq!(
         builds_of(&mut context, slot, &clipped_scene()),
         0,
         "and the next frame of it builds none"
     );
-    let cards = builds_of(&mut context, slot, &card_scene());
-    assert!(cards >= 5, "the frame built the 3D pipelines: {cards}");
+    assert_eq!(
+        builds_of(&mut context, slot, &card_scene()),
+        SCENE3D_PIPELINES
+    );
 }
 
 /// A second format's set is ordered at the attach that names it and built by
@@ -340,6 +429,50 @@ fn a_second_formats_set_is_built_ahead_of_its_first_frame() {
     assert!(!context.is_warming_up(), "the frame took it");
 }
 
+/// A worker that panics building one format's set does not fail the frame
+/// of a slot that waits for nothing: that frame draws, the panic is logged
+/// and discarded, the frame of the format the worker owed builds its own
+/// set, and nothing is ordered from the ended worker again.
+///
+/// Red-check: resume the worker's panic in `PipelineWarmup::poll` and the
+/// first slot's frame unwinds; drop the ended warm-up in
+/// `GpuContext::adopt_warmed` and the third slot's attach starts another
+/// worker, which owes that slot a set.
+#[test]
+fn a_worker_panic_fails_no_frame_that_waits_for_nothing() {
+    let Some((mut context, rgba, mut mint)) = context_and_slot() else {
+        return;
+    };
+    assert_eq!(builds_of(&mut context, rgba, &plain_scene()), 0);
+    context.panic_in_next_warmup();
+    let bgra = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(bgra, (SIDE, SIDE), wgpu::TextureFormat::Bgra8Unorm)
+        .expect("the second slot attaches");
+    // The worker has panicked by the time this returns.
+    context.finish_warmup();
+
+    assert_eq!(
+        builds_of(&mut context, rgba, &plain_scene()),
+        0,
+        "the first slot's frame has its pipelines and draws"
+    );
+    assert!(!context.is_warming_up(), "an ended worker owes nothing");
+    assert_eq!(
+        builds_of(&mut context, bgra, &plain_scene()),
+        FIRST_SET_PIPELINES,
+        "the second slot's frame builds the set the worker did not"
+    );
+    let srgb = mint.mint().expect("a slot id");
+    context
+        .attach_offscreen(srgb, (SIDE, SIDE), wgpu::TextureFormat::Rgba8UnormSrgb)
+        .expect("the third slot attaches");
+    assert!(
+        !context.is_warming_up(),
+        "this device's pipelines are not ordered again"
+    );
+}
+
 /// A library no warm-up built is the frame's own work, and the frame
 /// reports every pipeline of it.
 ///
@@ -352,19 +485,20 @@ fn a_frame_that_builds_its_own_library_reports_every_pipeline_of_it() {
     };
     // The worker's library goes with the worker.
     context.join_warmup();
-    let built = builds_of(&mut context, slot, &plain_scene());
-    assert!(
-        built >= 20,
-        "the frame reports the set and the mipmap downsampler it built: {built}"
+    assert_eq!(
+        builds_of(&mut context, slot, &plain_scene()),
+        FIRST_SET_PIPELINES + 1,
+        "the frame reports the set and the mipmap downsampler it built"
     );
     assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
 }
 
-/// The worker saves the pipeline cache again when it runs out of work, so
+/// The worker saves the pipeline cache again as it builds a key space, so
 /// the stored cache holds what it built after a format's first set.
 ///
-/// Red-check: drop the save the worker makes before it waits for its next
-/// order and the value written over the first save stays.
+/// Red-check: drop the save the worker makes after a grown set's hand-over
+/// and the one it makes before it waits for its next order, and the value
+/// written over the first save stays.
 #[test]
 fn the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
     use crate::pipelines::store::{PIPELINE_CACHE, decode};

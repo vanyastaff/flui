@@ -268,6 +268,23 @@ pub(crate) fn coverage_must_not_fold(mode: BlendMode) -> bool {
     }
 }
 
+/// Whether a tessellated draw or a gradient with `mode` under anti-aliased
+/// coverage needs the portable compositor: `Plus` always, since no blend
+/// factor undoes its clamp, and the `Replacing` and `Masking` modes when the
+/// device has no second blend source to carry the coverage.
+///
+/// A gradient's edge is always anti-aliased, so a gradient under such a mode
+/// is never drawn by a pipeline keyed by that mode.
+pub(crate) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
+    match mode.coverage_class() {
+        CoverageClass::Saturating => true,
+        CoverageClass::Replacing | CoverageClass::Masking => !device
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING),
+        CoverageClass::Absorbing | CoverageClass::Advanced => false,
+    }
+}
+
 /// [`blend_state_for`], corrected so partial coverage feathers the blend
 /// instead of applying it at full strength.
 ///
@@ -803,7 +820,7 @@ impl PipelineVariants {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         })
     }
 

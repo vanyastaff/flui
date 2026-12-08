@@ -11,22 +11,10 @@ use crate::{
     replay::portable_coverage::PreparedCoverage,
     resources::GpuResources,
 };
-use flui_painting::paint::{BlendMode, CoverageClass};
+use flui_painting::paint::BlendMode;
 use std::sync::Arc;
 
-/// Whether a tessellated draw with `mode` under anti-aliased coverage needs
-/// the portable compositor: `Plus` always, since no blend factor undoes its
-/// clamp, and the `Replacing` and `Masking` modes when the device has no
-/// second blend source to carry the coverage.
-pub(super) fn needs_portable(device: &wgpu::Device, mode: BlendMode) -> bool {
-    match mode.coverage_class() {
-        CoverageClass::Saturating => true,
-        CoverageClass::Replacing | CoverageClass::Masking => !device
-            .features()
-            .contains(wgpu::Features::DUAL_SOURCE_BLENDING),
-        CoverageClass::Absorbing | CoverageClass::Advanced => false,
-    }
-}
+pub(super) use crate::pipelines::variants::needs_portable;
 
 // Decoded image pipelines have one color output. Even on dual-source devices,
 // destination-sensitive image coverage uses the shared portable compositor.

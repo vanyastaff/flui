@@ -68,11 +68,6 @@ impl<'a> PipelineDevice<'a> {
         self.device
     }
 
-    /// The `cache` of a `wgpu::RenderPipelineDescriptor`.
-    pub(crate) fn cache(self) -> Option<&'a wgpu::PipelineCache> {
-        self.cache
-    }
-
     /// The cache, for a structure that creates pipelines on first use and
     /// keeps it until then.
     pub(crate) fn owned_cache(self) -> Option<wgpu::PipelineCache> {
@@ -80,15 +75,14 @@ impl<'a> PipelineDevice<'a> {
     }
 
     /// Creates the pipeline `descriptor` describes through this device's
-    /// pipeline cache, whatever `descriptor.cache` holds, and counts it when
-    /// a frame asked for it.
+    /// pipeline cache, and counts it when a frame asked for it.
+    ///
+    /// The cache is this seam's to name: a descriptor leaves its `cache`
+    /// field `None`, and what it holds there is replaced.
     pub(crate) fn create_render_pipeline(
         self,
         descriptor: &wgpu::RenderPipelineDescriptor<'_>,
     ) -> wgpu::RenderPipeline {
-        if let Some(demanded) = self.demanded {
-            demanded.set(demanded.get().saturating_add(1));
-        }
         let descriptor = wgpu::RenderPipelineDescriptor {
             cache: self.cache,
             ..descriptor.clone()
@@ -97,7 +91,14 @@ impl<'a> PipelineDevice<'a> {
             clippy::disallowed_methods,
             reason = "ADR-0419 §1: the one site that creates a render pipeline"
         )]
-        self.device.create_render_pipeline(&descriptor)
+        let pipeline = self.device.create_render_pipeline(&descriptor);
+        // Counted once the pipeline exists: a create that unwinds (wgpu's
+        // error handler) built none, and the frame that asks again counts
+        // its own.
+        if let Some(demanded) = self.demanded {
+            demanded.set(demanded.get().saturating_add(1));
+        }
+        pipeline
     }
 }
 /// How much of a format's key space a warm-up builds.

@@ -204,7 +204,7 @@ impl ModePipeline {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

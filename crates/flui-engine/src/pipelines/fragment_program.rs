@@ -249,7 +249,7 @@ impl FragmentProgramPipelines {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         })
     }
 
@@ -375,9 +375,32 @@ impl FragmentProgramPipelines {
     /// ones it let go.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
-        for (key, pipeline) in other.image_shader_pipelines {
+        // Every field is named, so a cache added here is absorbed or does
+        // not compile.
+        let Self {
+            image_shader_pipelines,
+            // An application's programs: this cache's own to evict.
+            fragment_pipelines: _,
+            access_serial: _,
+            // What `new` built, the same objects in both.
+            surface_format: _,
+            image_shader_layout: _,
+            image_shader_pipe_layout: _,
+            image_shader_module: _,
+            linear_sampler: _,
+            nearest_sampler: _,
+            host_layout: _,
+            host_pipe_layout: _,
+        } = other;
+        for (key, pipeline) in image_shader_pipelines {
             self.image_shader_pipelines.entry(key).or_insert(pipeline);
         }
+    }
+
+    /// How many pipelines of an application's programs this cache holds.
+    #[cfg(test)]
+    pub(crate) fn program_pipelines(&self) -> usize {
+        self.fragment_pipelines.len()
     }
 }
 

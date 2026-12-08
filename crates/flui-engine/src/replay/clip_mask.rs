@@ -517,7 +517,16 @@ impl ClipMaskPipeline {
     /// The pipelines `other` built that this one has not.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&self, other: Self) {
-        for (mine, theirs) in self.pipelines.iter().zip(other.pipelines) {
+        // Every field is named, so a cache added here is absorbed or does
+        // not compile.
+        let Self {
+            pipelines,
+            // What `new` built, the same objects in both.
+            layout: _,
+            pipeline_layout: _,
+            shader: _,
+        } = other;
+        for (mine, theirs) in self.pipelines.iter().zip(pipelines) {
             if let Some(built) = theirs.into_inner() {
                 let _ = mine.set(built);
             }
@@ -572,7 +581,7 @@ impl ClipMaskPipeline {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         })
     }
 

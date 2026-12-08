@@ -309,7 +309,7 @@ impl PortableCoveragePipeline {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
         Self {
             layout,

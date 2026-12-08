@@ -583,14 +583,24 @@ impl PipelineSet {
         for mode in modes() {
             deferred.push(DeferredPipeline::Shape(mode));
             deferred.push(DeferredPipeline::TextureComposite(mode));
-            deferred.extend(GradientKind::ALL.map(|kind| DeferredPipeline::Gradient(kind, mode)));
+            // A gradient under a mode that needs the portable compositor is
+            // drawn isolated, by the pipelines above.
+            if !crate::pipelines::variants::needs_portable(device, mode) {
+                deferred
+                    .extend(GradientKind::ALL.map(|kind| DeferredPipeline::Gradient(kind, mode)));
+            }
             if can_filter_image && mode == BlendMode::Plus {
                 deferred.push(DeferredPipeline::FilteredComposite(mode));
             }
         }
+        // An image shader draws under its own mode only where partial
+        // coverage folds into the source alpha: under any other mode the
+        // draw is isolated and composited, and its pipeline is `SrcOver`'s.
         for mode in PORTER_DUFF_MODES {
-            deferred.push(DeferredPipeline::ImageShader { mode, mesh: false });
-            deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
+            if !crate::pipelines::variants::coverage_must_not_fold(mode) {
+                deferred.push(DeferredPipeline::ImageShader { mode, mesh: false });
+                deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
+            }
         }
         deferred.push(DeferredPipeline::Scene3d);
         // Last, the costliest of the set to compile and the rarest drawn: a
@@ -607,8 +617,33 @@ impl PipelineSet {
     }
 
     /// Builds `which` unless this set holds it, through the same builder a
-    /// frame that draws with it first would use.
-    pub(crate) fn build_deferred(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
+    /// frame that draws with it first would use, and answers how many
+    /// pipelines that created.
+    ///
+    /// Those builders count for the frame that calls them. This call is
+    /// ahead of every frame, so the set's count is left as it was: a set a
+    /// warm-up grew carries no build for a report to take.
+    pub(crate) fn build_deferred(&mut self, device: &wgpu::Device, which: DeferredPipeline) -> u32 {
+        let counted = self.mid_frame_builds.get();
+        self.build_counted(device, which);
+        self.mid_frame_builds
+            .replace(counted)
+            .saturating_sub(counted)
+    }
+
+    /// A copy of this set for a warm-up to build further. It holds none of
+    /// the application's program pipelines, which stay with the frame's set
+    /// so that a memory trim of them lets them go, and no build counted.
+    pub(crate) fn to_grow(&self) -> Self {
+        let mut copy = self.clone();
+        if let Some(programs) = copy.fragment_programs.as_mut() {
+            programs.reclaim();
+        }
+        copy.mid_frame_builds.set(0);
+        copy
+    }
+
+    fn build_counted(&mut self, device: &wgpu::Device, which: DeferredPipeline) {
         use crate::pipelines::variants::PipelineKey;
 
         match which {
@@ -1430,6 +1465,17 @@ impl PipelineLibrary {
         format: wgpu::TextureFormat,
     ) -> Self {
         let set = PipelineSet::on_frame(device, cache, format);
+        Self::over_on_frame(device, cache, format, set)
+    }
+
+    /// A library over `set`, made by the frame that draws with it: the
+    /// downsampler counts as that frame's build, beside what `set` counted.
+    pub(crate) fn over_on_frame(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        format: wgpu::TextureFormat,
+        set: PipelineSet,
+    ) -> Self {
         let mipmaps = Cell::new(0);
         let library = Self::over(
             PipelineDevice::on_frame(device, cache, &mipmaps),
@@ -1455,9 +1501,6 @@ impl PipelineLibrary {
         if let Some((_, held)) = self.sets.iter_mut().find(|(built, _)| *built == format) {
             held.absorb(set);
         } else {
-            // A warm-up built it ahead of the frames, whatever the worker's
-            // copy counted while it grew.
-            set.mid_frame_builds.set(0);
             self.sets.push((format, set));
         }
     }
@@ -1756,7 +1799,7 @@ fn create_unit_quad_pipeline_with_depth(
         depth_stencil: Some(depth_stencil),
         multisample: single_sample_multisample_state(),
         multiview_mask: None,
-        cache: gpu.cache(),
+        cache: None,
     })
 }
 
@@ -1815,7 +1858,7 @@ pub(crate) fn create_unit_quad_pipeline_with_targets_from_module(
         depth_stencil: None,
         multisample: single_sample_multisample_state(),
         multiview_mask: None,
-        cache: gpu.cache(),
+        cache: None,
     })
 }
 
@@ -2139,24 +2182,56 @@ pub(crate) fn premultiplied_source_override_matches_the_shader() {
 
 #[cfg(all(test, feature = "testing"))]
 mod tests {
-    use super::{PipelineDevice, PipelineSet};
+    use flui_painting::paint::BlendMode;
+
+    use super::{DeferredPipeline, PipelineDevice, PipelineLibrary, PipelineSet};
 
     const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-    /// Builds every deferred pipeline of `set` as a frame would, and answers
-    /// how many pipelines that created.
-    fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
-        for which in set.deferred(device) {
-            set.build_deferred(device, which);
+    /// What ADR-0419 and `docs/gaps.md` state of a format's pipelines on a
+    /// device that can isolate, filter and blend from two sources: the set a
+    /// first frame draws with, and the entries and pipelines of the list it
+    /// leaves to first use.
+    const FIRST_SET_PIPELINES: u32 = 33;
+    const DEFERRED_ENTRIES: usize = 97;
+    const DEFERRED_PIPELINES: u32 = 111;
+    /// The entries, of one pipeline each, a device that blends from one
+    /// source does not have: under the seven replacing and masking modes its
+    /// three gradients are drawn isolated.
+    const TWO_SOURCE_ENTRIES: usize = 21;
+
+    /// The entries and pipelines of `device`'s deferred list.
+    fn deferred_counts(device: &wgpu::Device) -> (usize, u32) {
+        if device
+            .features()
+            .contains(wgpu::Features::DUAL_SOURCE_BLENDING)
+        {
+            (DEFERRED_ENTRIES, DEFERRED_PIPELINES)
+        } else {
+            (
+                DEFERRED_ENTRIES - TWO_SOURCE_ENTRIES,
+                DEFERRED_PIPELINES - TWO_SOURCE_ENTRIES as u32,
+            )
         }
-        set.take_pipeline_builds()
+    }
+
+    /// Builds every deferred pipeline of `set` ahead of any frame, and
+    /// answers how many pipelines that created.
+    fn build_every_deferred(set: &mut PipelineSet, device: &wgpu::Device) -> u32 {
+        set.deferred(device)
+            .into_iter()
+            .map(|which| set.build_deferred(device, which))
+            .sum()
     }
 
     /// `PipelineSet::deferred` names each pipeline a set leaves to first use
-    /// once, and building them leaves none: a second pass creates nothing.
+    /// once, in the order the worker builds them, and building them leaves
+    /// none: a second pass creates nothing. The counts are the ones the
+    /// documents state.
     ///
     /// Red-check: make an arm of `PipelineSet::build_deferred` build without
-    /// keeping its pipeline and the second pass creates it again.
+    /// keeping its pipeline and the second pass creates it again; drop an
+    /// entry from `PipelineSet::deferred` and the counts differ.
     #[test]
     fn building_every_deferred_pipeline_leaves_none_to_build() {
         let Some((device, _queue)) =
@@ -2164,7 +2239,13 @@ mod tests {
         else {
             return;
         };
-        let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        let counted = std::cell::Cell::new(0);
+        let mut set = PipelineSet::new(PipelineDevice::on_frame(&device, None, &counted), FORMAT);
+        assert_eq!(
+            counted.get(),
+            FIRST_SET_PIPELINES,
+            "the set a first frame draws with"
+        );
         let deferred = set.deferred(&device);
         for (index, which) in deferred.iter().enumerate() {
             assert!(
@@ -2172,38 +2253,61 @@ mod tests {
                 "{which:?} is deferred twice"
             );
         }
-        let built = build_every_deferred(&mut set, &device);
+        let (entries, pipelines) = deferred_counts(&device);
+        assert_eq!(deferred.len(), entries);
+        assert_eq!(
+            deferred[0],
+            DeferredPipeline::ClipMasks,
+            "a rounded clip is the likeliest of the list"
+        );
+        let first_mode = deferred
+            .iter()
+            .find_map(|which| match which {
+                DeferredPipeline::Shape(mode) => Some(*mode),
+                _ => None,
+            })
+            .expect("a shape under a blend mode is deferred");
+        assert_eq!(
+            first_mode,
+            BlendMode::Plus,
+            "the likeliest mode comes first"
+        );
         assert!(
-            built as usize >= deferred.len(),
-            "each deferred entry creates a pipeline or more: {built} for {}",
-            deferred.len()
+            deferred[entries - 12..]
+                .iter()
+                .all(|which| matches!(which, DeferredPipeline::FilteredComposite(_))),
+            "the costliest and rarest entries come last"
+        );
+
+        assert_eq!(build_every_deferred(&mut set, &device), pipelines);
+        assert_eq!(
+            set.take_pipeline_builds(),
+            0,
+            "a build ahead of the frames is no frame's"
         );
         assert_eq!(build_every_deferred(&mut set, &device), 0);
     }
 
-    /// A set absorbs every pipeline a clone of it built further, so a frame
-    /// that draws with the set builds none of them, and the clone's builds
-    /// are not counted as a frame's.
+    /// A set absorbs every pipeline a copy of it built further, so a frame
+    /// that draws with the set builds none of them.
     ///
     /// Red-check: leave one cache out of `PipelineSet::absorb` (its
     /// destructuring still names it) and the pass after the absorb creates
     /// that cache's pipelines.
     #[test]
-    fn a_set_absorbs_what_a_clone_of_it_built() {
+    fn a_set_absorbs_what_a_copy_of_it_built() {
         let Some((device, _queue)) =
             crate::tests::support::try_test_device_and_queue("absorbed pipelines")
         else {
             return;
         };
         let mut set = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
-        let mut grown = set.clone();
-        assert!(build_every_deferred(&mut grown, &device) > 0);
-        set.absorb(grown);
+        let mut grown = set.to_grow();
         assert_eq!(
-            set.take_pipeline_builds(),
-            0,
-            "the clone's builds are no frame's"
+            build_every_deferred(&mut grown, &device),
+            deferred_counts(&device).1
         );
+        set.absorb(grown);
         assert_eq!(build_every_deferred(&mut set, &device), 0);
     }
 
@@ -2211,8 +2315,8 @@ mod tests {
     /// set whole, and none of what the worker built is reported as a
     /// frame's build.
     ///
-    /// Red-check: push the set in `PipelineLibrary::adopt` without starting
-    /// its count again and the library reports the worker's builds.
+    /// Red-check: let `PipelineSet::build_deferred` leave its builds in the
+    /// set's count and the library reports the worker's builds.
     #[test]
     fn a_library_adopts_a_grown_set_of_a_new_format_with_no_build_counted() {
         const SECOND: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
@@ -2222,13 +2326,77 @@ mod tests {
             return;
         };
         let gpu = PipelineDevice::uncached(&device);
-        let mut library = super::PipelineLibrary::new(gpu, FORMAT);
+        let mut library = PipelineLibrary::new(gpu, FORMAT);
         let mut grown = PipelineSet::new(gpu, SECOND);
-        for which in grown.deferred(&device) {
-            grown.build_deferred(&device, which);
-        }
+        assert!(build_every_deferred(&mut grown, &device) > 0);
         library.adopt(SECOND, grown);
         assert!(library.has(SECOND));
         assert_eq!(library.take_pipeline_builds(), 0);
+    }
+
+    /// A library a frame makes over a set a warm-up built reports the
+    /// downsampler it builds and nothing of the set.
+    ///
+    /// Red-check: make the library in `PipelineLibrary::over_on_frame`
+    /// through `PipelineDevice::ahead` and the frame reports no build.
+    #[test]
+    fn a_library_made_on_a_frame_over_a_warmed_set_reports_its_downsampler() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("library over a warmed set")
+        else {
+            return;
+        };
+        let mut grown = PipelineSet::new(PipelineDevice::uncached(&device), FORMAT);
+        assert!(build_every_deferred(&mut grown, &device) > 0);
+        let library = PipelineLibrary::over_on_frame(&device, None, FORMAT, grown);
+        assert_eq!(library.take_pipeline_builds(), 1);
+
+        let built = PipelineLibrary::on_frame(&device, None, FORMAT);
+        assert_eq!(
+            built.take_pipeline_builds(),
+            FIRST_SET_PIPELINES + 1,
+            "a library a frame builds whole reports the set and the downsampler"
+        );
+    }
+
+    /// The copy of a set a warm-up grows holds none of the application's
+    /// program pipelines, so a trim of the frame's set lets them go, and no
+    /// build the frame's set has counted.
+    ///
+    /// Red-check: return a plain clone from `PipelineSet::to_grow` and the
+    /// copy still counts the frame's builds.
+    #[test]
+    fn the_copy_a_warm_up_grows_carries_no_program_and_no_count() {
+        let Some((device, _queue)) =
+            crate::tests::support::try_test_device_and_queue("copy for a warm-up")
+        else {
+            return;
+        };
+        let mut set = PipelineSet::on_frame(&device, None, FORMAT);
+        let program = flui_painting::paint::FragmentProgram::try_new(
+            "kept_by_the_frame",
+            "fn flui_fragment(_fc: vec2<f32>, _uv: vec2<f32>) -> vec4<f32> {
+                return vec4<f32>(0.0, 0.5, 0.0, 1.0);
+            }",
+            0,
+        )
+        .expect("a constant colour is a valid fragment program");
+        set.precompile(&device, &program)
+            .expect("the program compiles");
+        let copy = set.to_grow();
+        assert_eq!(copy.take_pipeline_builds(), 0);
+        assert_eq!(
+            copy.fragment_programs.as_ref().map(
+                crate::pipelines::fragment_program::FragmentProgramPipelines::program_pipelines
+            ),
+            Some(0),
+            "the program's pipeline stays with the frame's set"
+        );
+        assert_eq!(
+            set.fragment_programs.as_ref().map(
+                crate::pipelines::fragment_program::FragmentProgramPipelines::program_pipelines
+            ),
+            Some(1)
+        );
     }
 }

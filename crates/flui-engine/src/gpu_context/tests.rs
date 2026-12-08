@@ -1975,9 +1975,9 @@ fn draw_once(
     settled[0].status
 }
 
-/// The first slot's attach starts its format's pipeline library on a
-/// worker, and the first frame takes that library instead of building
-/// another (ADR-0305 §1).
+/// The first slot's attach orders its format's pipeline library from the
+/// context's worker, and the first frame takes that library instead of
+/// building another (ADR-0419 §2).
 ///
 /// Red-check: drop the `warm_pipelines` call from `attach_offscreen` and
 /// no warm-up is under way after the attach.
@@ -2022,7 +2022,7 @@ fn the_first_slots_attach_builds_its_pipelines_on_a_worker_once() {
 /// joins it, so the slot settles `Retry` and keeps the panic; the next
 /// frame builds the library itself and presents.
 ///
-/// Red-check: discard the worker's payload in `PipelineWarmup::finish`
+/// Red-check: discard the worker's payload in `PipelineWarmup::wait`
 /// instead of resuming it and the first frame has no library to draw with.
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
@@ -2059,6 +2059,78 @@ fn a_warm_up_that_panics_fails_the_frame_that_joins_it_and_the_next_builds_inlin
         executor.backend().builds().pipeline_sets,
         2,
         "the worker's attempt and the frame's own build"
+    );
+}
+
+/// A library that went with a torn painter whose drop panicked is ordered
+/// again with the next format a slot names, and the worker answers that
+/// order with a library although it has built the format before: the frame
+/// that waits for it is served, builds nothing and reports nothing of what
+/// the worker built.
+///
+/// Red-check: answer in the worker only an order for a format it does not
+/// hold and the frame makes its library over a grown set; count the
+/// worker's builds in `PipelineSet::build_deferred` and that frame reports
+/// them.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn a_library_lost_with_a_torn_painter_is_ordered_and_answered_again() {
+    use crate::executor::SlotFailure;
+    use crate::pipelines::WarmupScope;
+
+    let Some(context) = context_or_skip() else {
+        return;
+    };
+    let (mut executor, sender) = RasterExecutor::new(
+        context,
+        std::rc::Rc::new(flui_foundation::SystemClock),
+        || {},
+        || {},
+    );
+    let slot = attach_rgba(&sender);
+    assert_eq!(
+        draw_once(&mut executor, &sender, slot),
+        FrameStatus::Presented
+    );
+
+    executor.backend_mut().panic_in_next_frame();
+    executor.backend_mut().panic_in_next_cleanup();
+    assert_eq!(draw_once(&mut executor, &sender, slot), FrameStatus::Retry);
+    let Some(SlotFailure::Panicked(payload)) = sender.take_failure(slot.0) else {
+        panic!("the slot's record holds the frame's panic");
+    };
+    flui_foundation::panic::discard_payload(payload);
+
+    // A window of the format the worker built orders its whole key space.
+    executor
+        .backend_mut()
+        .warm_pipelines(wgpu::TextureFormat::Rgba8Unorm, WarmupScope::EveryKey);
+    assert!(
+        executor.backend().is_warming_up(),
+        "the context has no library, so the order asks for one"
+    );
+    executor.backend_mut().finish_warmup();
+
+    let (id, address, generation) = slot;
+    sender
+        .send(frame(id, address, generation, square_and_glyph()))
+        .expect("the frame is accepted");
+    let _ = executor.step();
+    let mut settled = Vec::new();
+    sender.drain_outcomes(id, &mut settled);
+    assert_eq!(settled.len(), 1, "the frame settles once");
+    assert_eq!(settled[0].status, FrameStatus::Presented);
+    assert!(
+        !executor.backend().is_warming_up(),
+        "the frame took the library"
+    );
+    assert_eq!(
+        settled[0]
+            .counters
+            .expect("a GPU frame reports its counters")
+            .pipeline_builds,
+        0,
+        "the worker built the library and every pipeline in it"
     );
 }
 
@@ -2191,8 +2263,8 @@ fn a_corrupt_stored_pipeline_cache_is_emptied_and_the_context_starts_cold() {
     );
 }
 
-/// The warm-up saves the pipeline cache once its library is built, while
-/// the context still runs, as an envelope for this adapter's key.
+/// The worker saves the pipeline cache once a format's first set is built,
+/// while the context still runs, as an envelope for this adapter's key.
 ///
 /// Red-check: drop the save from the worker `warm_pipelines` starts and
 /// nothing is stored.
