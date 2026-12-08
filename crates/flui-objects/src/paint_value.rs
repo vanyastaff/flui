@@ -58,8 +58,12 @@ impl<T: Copy + PartialEq + 'static> SubscribedPaintValue<T> {
         failure: &mut FirstPanic,
     ) {
         self.close(failure);
+        // A fixed value has nothing to subscribe, and asks nothing of the heap.
+        let Some(source) = self.value.listenable() else {
+            return;
+        };
         self.subscription = RenderSubscription::subscribe(
-            || self.value.listenable(),
+            || Some(source),
             handle,
             RenderUpdateImpact::PAINT,
             failure,
