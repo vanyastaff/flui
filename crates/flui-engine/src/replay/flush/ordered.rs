@@ -15,6 +15,8 @@ use crate::{record::command_ir::spans_within, replay::clip::MaskFootprint};
 #[derive(Default)]
 struct QuadReplayState {
     scissor: Option<(u32, u32, u32, u32)>,
+    /// What group 1 holds: `0` the clipped shape layout's empty group, `1` the
+    /// glyph atlas, `2` a gradient's stops; `None` when unknown.
     secondary: Option<u8>,
     instanced_pipeline: Option<u8>,
     gradient_pipeline: Option<(GradientKind, flui_painting::paint::BlendMode)>,

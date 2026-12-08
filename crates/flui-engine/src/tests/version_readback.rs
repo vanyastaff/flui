@@ -2001,9 +2001,9 @@ fn rows_of_background_and_label_bind_a_pipeline_per_run() {
     );
 }
 
-/// Rows of a background and a label under a rounded clip draw rect, glyph,
-/// rect, and so on through the clipped pipelines. Each clipped rect after a
-/// glyph run binds the empty group 1 of its layout
+/// Rows of a background, a dot and a label under a rounded clip draw rect,
+/// circle, glyph, rect, and so on through the clipped pipelines. Each clipped
+/// rect after a glyph run binds the empty group 1 of its layout
 /// (`PipelineSet::shape_group_one`): with no group there, wgpu-core does not
 /// rebind the clip table after the glyph layout, and on D3D12 the rect reads
 /// the glyph atlas's descriptor table as its clip table (WARP removes the
@@ -2024,6 +2024,11 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
                     Rect::from_xywh(4.0, top, 112.0, 32.0),
                     &Paint::fill(Color::rgba(230, 230, 240, 200)),
                 );
+                canvas.draw_circle(
+                    flui_foundation::geometry::Point::new(100.0, top + 16.0),
+                    6.0,
+                    &Paint::fill(Color::rgba(40, 120, 200, 200)),
+                );
                 paint_text(canvas, "Row", Offset::new(12.0, top + 6.0));
             }
         })
@@ -2035,15 +2040,16 @@ fn a_clipped_rect_after_a_label_binds_its_own_group_one() {
         DamageRegion::Full(flui_layer::FullReason::FirstFrame),
     );
     capture.render_scene(&scene).expect("the rows render");
-    // Each of the three rects binds the empty group 1: without that group the
-    // frame binds three groups fewer (11).
+    // Each rect binds the empty group 1 and the circle after it, which finds
+    // it bound, binds no group: without that group the frame binds three
+    // groups fewer (11), and binding it for each circle too binds three more.
     assert_eq!(
         capture.counters().gpu,
         GpuWork::default()
             .render_passes(2)
-            .pipeline_binds(7)
+            .pipeline_binds(10)
             .bind_group_binds(14)
-            .draws(7)
+            .draws(10)
             .clip_masks(1),
         "a rect after a label binds the empty group 1 of the clipped shape layout"
     );
