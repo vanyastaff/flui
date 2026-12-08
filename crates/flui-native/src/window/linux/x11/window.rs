@@ -112,9 +112,9 @@ use surface::{X11Redraw, X11Surface};
 pub use windows::X11Windows;
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use flui_foundation::geometry::{Bounds, DevicePixelRatio, Point, Size, WindowMetrics};
@@ -152,7 +152,6 @@ use crate::input::regions::presses::{
 use crate::owner::linux::x11::{
     Doorbell, HostDisplays, LoopDrag, LoopInput, LoopText, WindowRef, WindowScale, X11Connection,
 };
-use crate::owner::slot::OwnerWeak;
 use crate::owner::window_delivery::{NativeFate, Publication, WindowDelivery};
 use crate::window::desktop::DisplayFrame;
 use crate::window::state::{
@@ -483,7 +482,7 @@ pub struct X11Window {
     atoms: WindowAtoms,
     /// The platform's windows, which hold this one until it closes.
     windows: Weak<X11Windows>,
-    delivery: Arc<WindowDelivery>,
+    delivery: Rc<WindowDelivery>,
     /// What the table's positions made for the window: its AT-SPI bridge, its
     /// text input, and the haptics and chrome X11 does not have.
     facets: WindowFacets,
@@ -500,7 +499,7 @@ pub struct X11Window {
     input: Rc<dyn LoopInput>,
     /// The windows' drag and drop, which offers this window the drags over
     /// it.
-    drag: Arc<dyn LoopDrag>,
+    drag: Rc<dyn LoopDrag>,
     /// The windows' text input, which serves this window's field to the
     /// input method and hands it the window's keys.
     text: Rc<dyn LoopText>,
@@ -1679,7 +1678,7 @@ impl X11Window {
     /// handler decides. A request raised while a handler method runs is
     /// answered later, and closes the window then if granted.
     fn close_requested(self: &Rc<Self>) {
-        let window = OwnerWeak::new(self);
+        let window = Rc::downgrade(self);
         let decision = self.delivery.dispatch_close_request(move || {
             if let Some(window) = window.upgrade() {
                 window.close();

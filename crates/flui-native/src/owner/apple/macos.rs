@@ -48,14 +48,15 @@ pub(crate) trait MacosHost: 'static {
     fn preferences(signal: &Arc<OwnerSignal>) -> Box<dyn SystemPreferenceSource>;
 
     /// The channel the host's system notices take to the application.
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
     /// The sources of those notices, for the loop whose channel is `notices`
     /// and whose control answers the terminate request; nothing listens until
     /// the loop starts them.
     fn notice_sources(
-        notices: &Arc<dyn NoticeChannel>,
+        notices: &Rc<dyn NoticeChannel>,
         control: &Arc<LoopControl>,
+        main: MainThreadMarker,
     ) -> Box<dyn NoticeSources>;
 
     /// What each window's content view dispatches to: its input and its text
@@ -112,11 +113,12 @@ pub(crate) trait HostDisplays: StaleOnWake {
     fn version(&self) -> crate::version::gate::apple::MacOSVersion;
 }
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 use objc2::MainThreadMarker;
 use objc2::rc::Retained;
 use objc2_app_kit::{NSApplication, NSScreen};
+use rustc_hash::FxHashMap;
 
 use crate::host;
 use crate::host_window::HostWindow;
@@ -130,7 +132,6 @@ use crate::{
     owner::apple::NativeOwner,
     owner::notices::{LifecycleHooks, NoticeChannel, StaleOnWake},
     owner::signal::OwnerSignal,
-    owner::slot::OwnerMap,
     owner::sources::SystemPreferenceSource,
     owner::watch::Watch,
     platform::AppHandler,
@@ -143,13 +144,12 @@ use flui_platform::{DisplayId, DisplaySnapshot, PlatformWindow, SystemPreference
 /// window adds itself when it opens and removes itself when it closes; the loop
 /// asks them for frames from the wake pump and closes them when the
 /// application stops. A window is not `Send` (ADR-0254 §5), so only the AppKit
-/// main thread, where every window is made, reaches the map; elsewhere it is
-/// empty.
+/// main thread, where every window is made, holds or reaches the map.
 ///
 /// The key only removes a window on its own close and is never looked up: a
 /// pointer the system reuses for a later window cannot reach an earlier one,
 /// since a window leaves the map before its `NSWindow` is released.
-pub(crate) type WindowRegistry = Arc<OwnerMap<u64, Rc<dyn HostWindow>>>;
+pub(crate) type WindowRegistry = Rc<RefCell<FxHashMap<u64, Rc<dyn HostWindow>>>>;
 
 /// A macOS window as the features beside it reach it (ADR-0151 §3): its
 /// content view, whether it has closed, and the owner lane every AppKit
@@ -193,13 +193,13 @@ pub struct MacOSLoop {
     pub(crate) windows: WindowRegistry,
 
     /// What the loop delivers to the application's handler, which `run` binds.
-    app_delivery: Arc<AppDelivery>,
+    app_delivery: Rc<AppDelivery>,
 
     /// The landing place for the wake deadline the application's handler
     /// publishes — AppKit has no `ControlFlow::WaitUntil`, so this module
     /// actuates it (see `wake_pump`). Each window holds a `Weak` back
-    /// to it and arms it from `request_redraw`.
-    pub(crate) wake_pump: Arc<wake_pump::WakePump>,
+    /// to its ticks and arms it from `request_redraw`.
+    pub(crate) wake_pump: Rc<wake_pump::WakePump>,
 
     pub(crate) loop_control: Arc<LoopControl>,
 
@@ -222,7 +222,7 @@ pub struct MacOSLoop {
 
     /// Where sleep, wake, lock and memory notices go, and what a wake marks
     /// stale before the host hears of it.
-    pub(crate) notices: Arc<dyn NoticeChannel>,
+    pub(crate) notices: Rc<dyn NoticeChannel>,
 
     /// What each window's content view dispatches to, as the table made it.
     pub(crate) view_hooks: content_view::ViewHooks,
@@ -243,7 +243,7 @@ impl std::fmt::Debug for MacOSLoop {
     // thread's; anywhere else the map reads empty.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MacOSLoop")
-            .field("windows", &self.windows.keys().len())
+            .field("windows", &self.windows.borrow().len())
             .finish_non_exhaustive()
     }
 }
@@ -271,16 +271,17 @@ impl MacOSLoop {
             // Bind the fields the wake pump needs as locals first: the pump is
             // passed a wake closure over the window map, and both must exist
             // before the struct literal that owns them.
-            let windows: WindowRegistry = Arc::new(OwnerMap::new());
-            let app_delivery = Arc::new(AppDelivery::new());
-            let wake_pump = wake_pump::WakePump::new(Arc::clone(&app_delivery), {
-                let windows = Arc::clone(&windows);
+            let windows: WindowRegistry = Rc::default();
+            let app_delivery = Rc::new(AppDelivery::new());
+            let wake_pump = wake_pump::WakePump::new(Rc::clone(&app_delivery), {
+                let windows = Rc::clone(&windows);
                 Box::new(move || {
                     // The pump wakes on the owner thread, where the map is
                     // reached. The handles are cloned out before any of them
                     // is asked for a frame, so no borrow of the map is held
                     // while a window runs (ADR-0287).
-                    let open: Vec<Rc<dyn HostWindow>> = windows.values();
+                    let open: Vec<Rc<dyn HostWindow>> =
+                        windows.borrow().values().cloned().collect();
                     for window in open {
                         // A frame for a window whose surface is already
                         // gone is the renderer's to decline — this only
@@ -290,13 +291,14 @@ impl MacOSLoop {
                     }
                 })
             });
+            wake_pump.bind_main(mtm);
 
             tracing::info!("macOS platform initialized with AppKit");
 
             let loop_control = LoopControl::new(
-                Arc::clone(&windows),
-                Arc::clone(&app_delivery),
-                Arc::downgrade(&wake_pump),
+                Rc::clone(&windows),
+                Rc::clone(&app_delivery),
+                Rc::downgrade(&wake_pump),
                 mtm,
             );
             let preferences = H::preferences(&loop_control.owner_signal);
@@ -307,7 +309,7 @@ impl MacOSLoop {
             );
             let notices = H::notices(&app_delivery);
             notices.mark_held_stale_on_wake(Arc::downgrade(&displays) as _);
-            let notice_sources = H::notice_sources(&notices, &loop_control);
+            let notice_sources = H::notice_sources(&notices, &loop_control, mtm);
             let platform = Self {
                 loop_control,
                 preferences,
@@ -339,10 +341,17 @@ impl host::Loop for MacOSLoop {
         // The delivery holds the platform and the hooks weakly: they live in
         // this frame, past the ownership guard that tells the handler of the
         // quit as it drops.
+        let turn = self.loop_control.turn(main);
+        let control = Arc::downgrade(&self.loop_control);
         let hooks: Rc<dyn OwnerHooks> = Rc::new(DirectOwnerHooks::with_signal(
             Rc::clone(&platform),
             Arc::clone(&self.loop_control.owner_signal),
-            self.loop_control.turn(main),
+            &turn,
+            Arc::new(move || {
+                if let (Some(control), Some(main)) = (control.upgrade(), MainThreadMarker::new()) {
+                    control.request(main, false);
+                }
+            }),
         ));
         let ownership = loop_control::LoopOwnership::acquire(
             self.app.get(main),
@@ -350,8 +359,6 @@ impl host::Loop for MacOSLoop {
             main,
         )?;
         self.app_delivery.bind(handler, &platform, &hooks);
-        self.app_delivery
-            .resume_through_signal(&self.loop_control.owner_signal);
         self.app_delivery
             .ready(OwnerPlatform::new(Rc::clone(&platform), Rc::clone(&hooks)))
             .map_err(PlatformError::bootstrap)?;

@@ -216,24 +216,24 @@ impl PlatformWindow for X11Window {
         Ok(())
     }
 
-    fn text_input(&self) -> Option<Arc<dyn PlatformTextInput>> {
+    fn text_input(&self) -> Option<Rc<dyn PlatformTextInput>> {
         self.facets
             .text
             .window_text_input()
             .and_then(WindowTextInput::ime)
     }
 
-    fn haptics(&self) -> Option<Arc<dyn flui_platform::haptics::PlatformHaptics>> {
-        Some(Arc::clone(&self.facets.haptics))
+    fn haptics(&self) -> Option<Rc<dyn flui_platform::haptics::PlatformHaptics>> {
+        Some(Rc::clone(&self.facets.haptics))
     }
 
-    fn system_chrome(&self) -> Option<Arc<dyn flui_platform::PlatformSystemChrome>> {
-        Some(Arc::clone(&self.facets.chrome))
+    fn system_chrome(&self) -> Option<Rc<dyn flui_platform::PlatformSystemChrome>> {
+        Some(Rc::clone(&self.facets.chrome))
     }
 
     /// Its sessions run over XDND on the loop's transfer.
-    fn drag_source(&self) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
-        Some(Arc::clone(&self.drag).drag_source(self.window_ref()))
+    fn drag_source(&self) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+        Some(Rc::clone(&self.drag).drag_source(self.window_ref()))
     }
 }
 
@@ -252,8 +252,8 @@ impl HostWindow for X11Window {
 
     /// The window's AT-SPI bridge, which announced the window on the bus as
     /// it opened.
-    fn accessibility(&self) -> Option<Arc<dyn PlatformAccessibility>> {
-        Some(Arc::clone(&self.facets.accessibility) as _)
+    fn accessibility(&self) -> Option<Rc<dyn PlatformAccessibility>> {
+        Some(Rc::clone(&self.facets.accessibility) as _)
     }
 
     fn capture_text_sizing(
@@ -281,7 +281,7 @@ impl host::Window<X11Loop> for X11Window {
 
     fn open(
         owner: &X11Loop,
-        shared: &Arc<X11Windows>,
+        shared: &Rc<X11Windows>,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {

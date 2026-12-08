@@ -351,7 +351,7 @@ impl X11Windows {
     /// Open a window on the owner thread of `owner`, delivering to
     /// `handler`.
     pub(super) fn open(
-        self: &Arc<Self>,
+        self: &Rc<Self>,
         owner: &X11Loop,
         options: WindowOptions,
         handler: Rc<dyn WindowHandler>,
@@ -445,18 +445,18 @@ impl X11Windows {
             _ => WindowMode::Normal,
         };
         let input = Rc::clone(owner.input());
-        let delivery = Arc::new(WindowDelivery::counting_frames(
+        let delivery = Rc::new(WindowDelivery::counting_frames(
             handler,
             input.capabilities(),
             self.frames.counter(),
         ));
-        delivery.resume_through_signal(owner.signal());
+        delivery.resume_through_signal(owner.signal(), owner.turn_slot());
         let window = Rc::new(X11Window {
             id,
             xid,
             connection: Arc::clone(&self.connection),
             atoms: self.atoms,
-            windows: Arc::downgrade(self),
+            windows: Rc::downgrade(self),
             delivery,
             facets,
             cell: Arc::new(WindowStateCell::new(initial)),
@@ -465,7 +465,7 @@ impl X11Windows {
             doorbell: owner.doorbell().clone(),
             displays: Arc::clone(owner.displays()),
             input,
-            drag: Arc::clone(owner.drag()),
+            drag: Rc::clone(owner.drag()),
             text: Rc::clone(owner.text()),
             input_scale: WindowScale::new(scale),
             record: RefCell::new(Record {
@@ -522,14 +522,14 @@ impl X11Windows {
         }
         let target = InputTarget {
             window: window.window_ref(),
-            delivery: Arc::clone(&window.delivery),
+            delivery: Rc::clone(&window.delivery),
             scale: window.input_scale.clone(),
         };
         window.drag.window_opened(target.clone());
         window.text.window_opened(
             window.window_ref(),
             window.input_scale.clone(),
-            Arc::clone(&window.facets.text).x11_text(),
+            Rc::clone(&window.facets.text).x11_text(),
             Rc::downgrade(&window.input) as std::rc::Weak<dyn KeyTypist>,
         );
         window.input.window_opened(target);

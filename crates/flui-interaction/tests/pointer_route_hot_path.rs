@@ -82,19 +82,19 @@ fn resolved_route_move_invocation_allocates_no_heap_after_setup() {
         let path: Vec<_> = targets
             .iter()
             .enumerate()
-            .map(|(index, target)| hit_entry(index, *target))
+            .map(|(index, target)| hit_entry(index, target.clone()))
             .collect();
         let route = handle
             .resolve_pointer_route(&path)
             .expect("resolve route")
             .token();
 
-        // Warm TLS/borrow machinery before counting the actual common Move
+        // Warm borrow machinery before counting the actual common Move
         // invocation. Setup allocations above are expected; the cached route
-        // invoke itself should only clone Rc handles and walk stack values.
+        // invoke itself should only clone Rc/Weak handles and walk stack values.
         assert!(
             handle
-                .invoke_pointer_route(route, &event)
+                .invoke_pointer_route(route.clone(), &event)
                 .expect("warm invocation")
                 .held()
                 .is_none()
@@ -103,7 +103,7 @@ fn resolved_route_move_invocation_allocates_no_heap_after_setup() {
         reset_allocations();
         assert!(
             handle
-                .invoke_pointer_route(route, &event)
+                .invoke_pointer_route(route.clone(), &event)
                 .expect("measured invocation")
                 .held()
                 .is_none()
@@ -554,7 +554,7 @@ fn measure_route_shape(target_count: usize, shape: RouteShape, history: bool) {
             }).expect("register target")
         }).collect();
         let mut path: Vec<_> = targets.iter().enumerate()
-            .map(|(index, target)| hit_entry(index, *target)).collect();
+            .map(|(index, target)| hit_entry(index, target.clone())).collect();
         if !matches!(shape, RouteShape::Global) {
             let mut result = flui_interaction::pointer::HitTestResult::new();
             if translated {
@@ -569,9 +569,9 @@ fn measure_route_shape(target_count: usize, shape: RouteShape, history: bool) {
             path = result.path().to_vec();
         }
         let route = handle.resolve_pointer_route(&path).expect("resolve route").token();
-        assert!(handle.invoke_pointer_route(route, &event).expect("warm invocation").held().is_none());
+        assert!(handle.invoke_pointer_route(route.clone(), &event).expect("warm invocation").held().is_none());
         reset_allocations();
-        let result = handle.invoke_pointer_route(route, &event).expect("measured invocation");
+        let result = handle.invoke_pointer_route(route.clone(), &event).expect("measured invocation");
         let allocations = allocations();
         assert!(result.held().is_none());
         assert_eq!(deliveries.get(), target_count * 2);

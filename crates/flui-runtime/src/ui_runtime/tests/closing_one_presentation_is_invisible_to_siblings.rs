@@ -69,7 +69,7 @@ struct CloseObserver {
     key: flui_view::GlobalKey<CloseObserver>,
     focus: Rc<FocusManager>,
     input: TextInputHandle,
-    platform: Arc<CloseTextInput>,
+    platform: Rc<CloseTextInput>,
     seen: Rc<std::cell::RefCell<Vec<CloseObservation>>>,
     capabilities: Rc<std::cell::RefCell<Option<CloseCapabilities>>>,
 }
@@ -485,9 +485,8 @@ fn run_ui_runtime_sibling_child() {
 
 struct OwnershipBridge {
     delegate: flui_native::testing::FakeAccessibility,
-    external: std::sync::Weak<
-        parking_lot::Mutex<Option<Arc<dyn flui_semantics::platform::PlatformAccessibility>>>,
-    >,
+    external:
+        std::rc::Weak<RefCell<Option<Rc<dyn flui_semantics::platform::PlatformAccessibility>>>>,
     armed: AtomicBool,
     fail_callback: bool,
     _captures: DropCompetition,
@@ -507,7 +506,7 @@ impl flui_semantics::platform::PlatformAccessibility for OwnershipBridge {
         self.delegate.set_activation_listener(listener);
         if self.armed.load(Ordering::Relaxed) {
             if let Some(external) = self.external.upgrade() {
-                external.lock().take();
+                external.borrow_mut().take();
             }
             assert!(!self.fail_callback, "bridge withdrawal failure");
         }
@@ -529,7 +528,7 @@ fn run_platform_ownership_child(kind: &str) {
     let window_drops = Arc::new(AtomicUsize::new(0));
     let bridge_drops = Arc::new(AtomicUsize::new(0));
     let external_window = Rc::new(RefCell::new(None));
-    let external_bridge = Arc::new(parking_lot::Mutex::new(None));
+    let external_bridge = Rc::new(RefCell::new(None));
     // The window and the bridge are framework-owned (ADR-0127): close
     // releases them even after a failure, so their captures must drop.
     let bundle = |counts: &Arc<AtomicUsize>| DropCompetition {
@@ -565,16 +564,16 @@ fn run_platform_ownership_child(kind: &str) {
             })
             .keeping(bundle(&window_drops)),
     );
-    let bridge = Arc::new(OwnershipBridge {
+    let bridge = Rc::new(OwnershipBridge {
         delegate: flui_native::testing::FakeAccessibility::new(),
-        external: Arc::downgrade(&external_bridge),
+        external: Rc::downgrade(&external_bridge),
         armed: AtomicBool::new(false),
         fail_callback: fail_bridge || cursor_first,
         _captures: bundle(&bridge_drops),
     });
     *external_window.borrow_mut() = Some(window.clone() as Rc<dyn flui_platform::PlatformWindow>);
-    *external_bridge.lock() =
-        Some(bridge.clone() as Arc<dyn flui_semantics::platform::PlatformAccessibility>);
+    *external_bridge.borrow_mut() =
+        Some(bridge.clone() as Rc<dyn flui_semantics::platform::PlatformAccessibility>);
     let mut ui_runtime = UiRuntime::try_new(
         crate::presentation::PresentationWindow::new(window.clone(), Some(bridge.clone())),
         1.0,
@@ -634,7 +633,7 @@ fn run_platform_ownership_child(kind: &str) {
         "close releases the accessibility bridge"
     );
     assert!(external_window.borrow().is_none());
-    assert!(external_bridge.lock().is_none());
+    assert!(external_bridge.borrow().is_none());
     assert!(!ui_runtime.close_presentation_entered(a));
 }
 
@@ -731,8 +730,12 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             .register_pointer(move |_| counts.set(counts.get() + 1))
             .expect("B target");
         let mut result = HitTestResult::new();
-        result.add(HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(target_a));
-        result.add(HitTestEntry::new(flui_foundation::RenderId::new(2)).pointer_target(target_b));
+        result.add(
+            HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(target_a.clone()),
+        );
+        result.add(
+            HitTestEntry::new(flui_foundation::RenderId::new(2)).pointer_target(target_b.clone()),
+        );
         let dispatch = ui_runtime.interaction_lane.dispatch_handle();
         let saved = dispatch
             .resolve_pointer_route(result.path())
@@ -785,7 +788,7 @@ fn run_scoped_routes_child(fail_cursor: bool) {
     ui_runtime.enter(|_| {
         assert!(
             dispatch
-                .invoke_pointer_route(saved_route, &event)
+                .invoke_pointer_route(saved_route.clone(), &event)
                 .expect("mixed route still resolves")
                 .held()
                 .is_none()
@@ -795,7 +798,9 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             (1, 2),
             "retained A cannot replay while B remains live"
         );
-        let stale = [HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(a_target)];
+        let stale = [
+            HitTestEntry::new(flui_foundation::RenderId::new(1)).pointer_target(a_target.clone())
+        ];
         let resolution = dispatch
             .resolve_pointer_route(&stale)
             .expect("closed target is a miss");
@@ -863,14 +868,14 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             .expect("B admits fresh target");
         assert_ne!(fresh, a_target, "withdrawn identity is never reused");
         let fresh_path =
-            [HitTestEntry::new(flui_foundation::RenderId::new(3)).pointer_target(fresh)];
+            [HitTestEntry::new(flui_foundation::RenderId::new(3)).pointer_target(fresh.clone())];
         let token = dispatch
             .resolve_pointer_route(&fresh_path)
             .expect("B fresh route")
             .token();
         assert!(
             dispatch
-                .invoke_pointer_route(token, &event)
+                .invoke_pointer_route(token.clone(), &event)
                 .expect("B dispatch")
                 .held()
                 .is_none()
@@ -881,7 +886,7 @@ fn run_scoped_routes_child(fail_cursor: bool) {
             .unregister_pointer(fresh)
             .expect("B fresh target release");
         dispatch
-            .release_route(saved_route)
+            .release_route(saved_route.clone())
             .expect("saved route releases safely after containment");
         assert!(matches!(
             dispatch.invoke_pointer_route(saved_route, &event),
@@ -975,12 +980,12 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
             | "outer-close"
     ));
 
-    let platform = Arc::new(CloseTextInput {
+    let platform = Rc::new(CloseTextInput {
         recorder: flui_native::testing::FakeTextInput::new(),
         fail_disable: ime_failure,
         reenter_disable: reentry,
     });
-    let capability: Arc<dyn PlatformTextInput> = platform.clone();
+    let capability: Rc<dyn PlatformTextInput> = platform.clone();
     let mut ui_runtime = UiRuntime::for_test_with_text_input(Some(capability));
     let frame_reports = close_frame_reports(&ui_runtime);
     let a = ui_runtime.presentation_id();
@@ -1020,7 +1025,7 @@ pub(crate) fn run_presentation_close_child(kind: &str) {
         key: flui_view::GlobalKey::new(),
         focus: Rc::clone(&focus),
         input: input.clone(),
-        platform: Arc::clone(&platform),
+        platform: Rc::clone(&platform),
         seen: Rc::clone(&seen),
         capabilities: Rc::clone(&capabilities),
     };

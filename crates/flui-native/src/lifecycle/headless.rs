@@ -1,6 +1,7 @@
 //! The headless host's lifecycle: the session ends and system notices a test
 //! reports, the way an operating system does.
 
+use std::rc::Weak as RcWeak;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -13,6 +14,7 @@ use crate::owner::notices::NoticeChannel;
 #[cfg(feature = "scripted")]
 use {
     crate::{host::Host, platform::HostPlatform},
+    std::rc::Rc,
     std::sync::Arc,
 };
 
@@ -26,10 +28,10 @@ impl<H: Host<Loop = HeadlessLoop>> HostPlatform<H> {
     #[must_use]
     pub fn host_events(&self) -> HeadlessHostEvents {
         HeadlessHostEvents {
-            app: self.owner().with_state(|state| Arc::downgrade(&state.app)),
+            app: self.owner().with_state(|state| Rc::downgrade(&state.app)),
             notices: self
                 .owner()
-                .with_state(|state| Arc::downgrade(&state.notices)),
+                .with_state(|state| Rc::downgrade(&state.notices)),
             releases: self
                 .owner()
                 .with_state(|state| Arc::downgrade(&state.session_end_releases)),
@@ -84,17 +86,17 @@ impl host::Lifecycle<HeadlessLoop> for HeadlessHostEvents {
 /// from [`HeadlessPlatform::host_events`](crate::testing::HeadlessPlatform::host_events)
 /// before `run`.
 ///
-/// The test thread is the headless platform's owner thread. Each report goes
-/// through the platform's delivery to the handler, outside the platform's
-/// state lock, so the handler may call back into the platform. A report made
-/// before `run`, while another method runs, or from another thread waits for
+/// The test thread is the headless platform's owner thread (`!Send + !Sync`).
+/// Each report goes through the platform's delivery to the handler, outside
+/// the platform's state borrow, so the handler may call back into the
+/// platform. A report made before `run` or while another method runs waits for
 /// the handler and is heard in order; a session end, which asks, is answered
 /// at once. A handler's panic reaches the caller after what was queued behind
 /// it is heard.
 #[derive(Clone)]
 pub struct HeadlessHostEvents {
-    app: Weak<AppDelivery>,
-    notices: Weak<dyn NoticeChannel>,
+    app: RcWeak<AppDelivery>,
+    notices: RcWeak<dyn NoticeChannel>,
     releases: Weak<AtomicUsize>,
     /// The owner's signal, which a granted quit asks to stop the platform.
     signal: Weak<crate::owner::signal::OwnerSignal>,

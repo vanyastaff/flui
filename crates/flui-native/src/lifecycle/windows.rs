@@ -168,7 +168,7 @@ mod host_events {
     use std::{
         cell::{Cell, RefCell},
         ffi::c_void,
-        sync::Arc,
+        rc::Rc,
         time::Instant,
     };
 
@@ -212,8 +212,8 @@ mod host_events {
     /// The host's side of the receiver. `!Send`: it is created, used and dropped
     /// on the owner thread.
     pub(crate) struct HostEvents {
-        app: Arc<AppDelivery>,
-        notices: Arc<dyn NoticeChannel>,
+        app: Rc<AppDelivery>,
+        notices: Rc<dyn NoticeChannel>,
         clock_origin: Instant,
         /// The window a shutdown-blocking reason is registered on, while one is.
         blocking: Cell<Option<HWND>>,
@@ -235,8 +235,8 @@ mod host_events {
 
     impl HostEvents {
         pub(crate) fn new(
-            app: Arc<AppDelivery>,
-            notices: Arc<dyn NoticeChannel>,
+            app: Rc<AppDelivery>,
+            notices: Rc<dyn NoticeChannel>,
             queue: OwnerQueue,
         ) -> Self {
             Self {
@@ -625,7 +625,7 @@ mod host_events {
         fn register(&mut self) -> windows::core::Result<()> {
             let mut handle = HANDLE::default();
             // SAFETY: the event is open, and the context outlives the wait: `drop`
-            // unregisters it and waits for a running callback before the `Arc`
+            // unregisters it and waits for a running callback before the `Box`
             // goes. Fires once; the hold decides when it is registered again.
             unsafe {
                 RegisterWaitForSingleObject(

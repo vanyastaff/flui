@@ -500,7 +500,7 @@ impl PlatformTextInput for Platform {
 }
 
 fn owner() -> Rc<TextInputOwner> {
-    TextInputOwner::new(TextInputBackend::Push(Arc::new(Platform)))
+    TextInputOwner::new(TextInputBackend::Push(Rc::new(Platform)))
 }
 
 /// A store that runs `on_drop` when destroyed.
@@ -3002,7 +3002,7 @@ impl PlatformTextInput for FailsToEnable {
 }
 
 fn attach_whose_platform_enable_panics() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(FailsToEnable(
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(FailsToEnable(
         std::sync::atomic::AtomicBool::new(false),
     ))));
     let token = owner
@@ -3133,9 +3133,9 @@ fn attach_whose_outgoing_host_completion_panics() {
 /// The first attach's enable panics; a replacing attach enables the
 /// platform, which nothing else would until the client detached.
 fn attach_replacing_a_client_whose_platform_enable_panicked() {
-    let platform = Arc::new(FailsToEnableOnce::default());
+    let platform = Rc::new(FailsToEnableOnce::default());
     let owner = TextInputOwner::new(TextInputBackend::Push(
-        Arc::clone(&platform) as Arc<dyn PlatformTextInput>
+        Rc::clone(&platform) as Rc<dyn PlatformTextInput>
     ));
     let _first = owner
         .handle()
@@ -3221,7 +3221,7 @@ fn close_raising(owner: &TextInputOwner, first: &str) {
 }
 
 fn close_whose_platform_disable_parks_while_unwinding() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(FailsToDisable)));
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(FailsToDisable)));
     let store = InMemoryTextStore::new("");
     let _client = owner
         .handle()
@@ -3316,7 +3316,7 @@ impl Drop for ClosesOnCursor {
 }
 
 fn cursor_area_whose_platform_closes_the_owner_and_panics() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(ClosesOnCursor)));
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(ClosesOnCursor)));
     CLOSING_OWNER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&owner)));
     let _client = owner
         .handle()
@@ -3357,7 +3357,7 @@ impl PlatformTextInput for ParksThenFailsToDiscard {
 }
 
 fn completion_whose_platform_discard_parks_and_panics() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(ParksThenFailsToDiscard)));
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(ParksThenFailsToDiscard)));
     let store = composing_store();
     let _client = owner
         .handle()
@@ -3393,7 +3393,7 @@ impl PlatformTextInput for ParksThenFailsOnStatus {
 }
 
 fn status_change_whose_platform_parks_and_panics() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(ParksThenFailsOnStatus)));
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(ParksThenFailsOnStatus)));
     let store = InMemoryTextStore::new("");
     let _client = owner
         .handle()
@@ -3409,20 +3409,17 @@ fn status_change_whose_platform_parks_and_panics() {
     the_owner_keeps_working(&self::owner());
 }
 
-thread_local! {
-    /// What a push platform's next enable runs: the platform is
-    /// `Send + Sync`, and the owner and store it reenters are not.
-    static ON_ENABLE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
-}
-
 /// A push platform that records the statuses it is told and runs
-/// [`ON_ENABLE`] from its next enable.
+/// `on_enable` from its next enable.
 #[derive(Default)]
-struct ReentersOnEnable(parking_lot::Mutex<Vec<flui_platform::text::store::TextStoreStatus>>);
+struct ReentersOnEnable {
+    on_enable: RefCell<Option<Box<dyn FnOnce()>>>,
+    statuses: RefCell<Vec<flui_platform::text::store::TextStoreStatus>>,
+}
 
 impl PlatformTextInput for ReentersOnEnable {
     fn set_ime_allowed(&self, allowed: bool) {
-        let hook = ON_ENABLE.with(|slot| slot.borrow_mut().take());
+        let hook = self.on_enable.borrow_mut().take();
         if allowed && let Some(hook) = hook {
             hook();
         }
@@ -3431,7 +3428,7 @@ impl PlatformTextInput for ReentersOnEnable {
     fn discard_composition(&self) {}
 
     fn set_field_status(&self, status: flui_platform::text::store::TextStoreStatus) {
-        self.0.lock().push(status);
+        self.statuses.borrow_mut().push(status);
     }
 }
 
@@ -3440,24 +3437,26 @@ impl PlatformTextInput for ReentersOnEnable {
 /// inner attach installed, so the field's next status change still reaches
 /// the platform.
 fn status_after_an_attach_inside_the_platforms_enable() {
-    let platform = Arc::new(ReentersOnEnable::default());
+    let platform = Rc::new(ReentersOnEnable::default());
     let owner = TextInputOwner::new(TextInputBackend::Push(platform.clone()));
     let store = InMemoryTextStore::new("");
     let (handle, field) = (owner.handle(), Rc::clone(&store));
-    ON_ENABLE.with(|slot| {
-        *slot.borrow_mut() = Some(Box::new(move || {
-            let _inner = handle
-                .attach(TextInputClient::new(field))
-                .expect("the inner attach");
-        }));
-    });
+    *platform.on_enable.borrow_mut() = Some(Box::new(move || {
+        let _inner = handle
+            .attach(TextInputClient::new(field))
+            .expect("the inner attach");
+    }));
     let _outer = owner
         .handle()
         .attach(TextInputClient::new(store.clone()))
         .expect("the outer attach");
     store.set_protected(true);
     assert_eq!(
-        platform.0.lock().last().map(|status| status.protected),
+        platform
+            .statuses
+            .borrow()
+            .last()
+            .map(|status| status.protected),
         Some(true),
         "the change reaches the platform"
     );
@@ -3489,7 +3488,7 @@ impl Drop for ClosesOnDiscard {
 }
 
 fn completion_whose_platform_discard_closes_the_owner_and_panics() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(ClosesOnDiscard)));
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(ClosesOnDiscard)));
     CLOSING_OWNER.with(|slot| *slot.borrow_mut() = Some(Rc::downgrade(&owner)));
     let store = composing_store();
     let _client = owner
@@ -4040,7 +4039,7 @@ impl tracing::Subscriber for ClosesThenFails {
 }
 
 fn stale_detach_whose_diagnostic_closes_the_owner_and_panics() {
-    let owner = TextInputOwner::new(TextInputBackend::Push(Arc::new(PanicsWhenDestroyed)));
+    let owner = TextInputOwner::new(TextInputBackend::Push(Rc::new(PanicsWhenDestroyed)));
     let token = owner
         .handle()
         .attach(TextInputClient::new(InMemoryTextStore::new("")))

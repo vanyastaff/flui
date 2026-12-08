@@ -84,6 +84,7 @@ pub(crate) use hooks::{ActivityInput, ActivityPreferences, AndroidHost, HostDisp
 /// What the host's table fills for the loop.
 #[cfg(target_os = "android")]
 mod hooks {
+    use std::rc::Rc;
     use std::sync::{Arc, Weak};
 
     use android_activity::AndroidApp;
@@ -143,7 +144,7 @@ mod hooks {
 
         /// The channel the system's memory calls take to the
         /// application.
-        fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+        fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
         /// What each of the Activity's lifecycle callbacks means.
         fn activity() -> Box<dyn ActivityCallbacks>;

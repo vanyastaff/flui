@@ -26,7 +26,6 @@ use parking_lot::Mutex;
 use crate::host;
 use crate::owner::app_delivery::AppDelivery;
 use crate::owner::call_point::Called;
-use crate::owner::slot::OwnerSlot;
 use crate::platform::ExitAnswer;
 use crate::{
     error::PlatformError, host_window::HostWindow, owner::DirectOwnerHooks, owner::OpenWindowError,
@@ -41,6 +40,55 @@ use flui_platform::{DisplayId, DisplaySnapshot, WindowHandler, WindowId, WindowO
 /// The value a deferred (or synchronous) window-open request resolves to,
 /// the reply a [`ClaimSlot`]/[`PendingWindow`] pair completes with.
 type OpenWindowResult = Result<crate::owner::OpenedWindow, OpenWindowError>;
+
+struct HeadlessWindowEntry {
+    id: WindowId,
+    delivery: std::rc::Weak<WindowDelivery>,
+}
+
+thread_local! {
+    /// Open headless windows on this owner thread, keyed by their global
+    /// [`WindowId`] so a window's `Send + Sync` [`RedrawRequester`] can find
+    /// its owner-local [`WindowDelivery`] on a same-thread redraw without
+    /// holding it or using `unsafe impl Send`. Weak handles only: dropping an
+    /// entry runs no user or window code.
+    #[cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local, reason = "Const initializer; Android std macro false positive: https://github.com/rust-lang/rust-clippy/issues/13422"))]
+    static HEADLESS_DELIVERIES: std::cell::RefCell<Vec<HeadlessWindowEntry>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn register_window_delivery(id: WindowId, delivery: &Rc<WindowDelivery>) {
+    let entry = HeadlessWindowEntry {
+        id,
+        delivery: Rc::downgrade(delivery),
+    };
+    let _ = HEADLESS_DELIVERIES.try_with(|entries| {
+        let mut entries = entries.borrow_mut();
+        entries.retain(|existing| existing.id != id && existing.delivery.strong_count() > 0);
+        entries.push(entry);
+    });
+}
+
+pub(crate) fn unregister_window_delivery(id: WindowId) {
+    let _ = HEADLESS_DELIVERIES.try_with(|entries| {
+        entries
+            .borrow_mut()
+            .retain(|existing| existing.id != id && existing.delivery.strong_count() > 0);
+    });
+}
+
+pub(crate) fn delivery_on_owner(id: WindowId) -> Option<Rc<WindowDelivery>> {
+    HEADLESS_DELIVERIES
+        .try_with(|entries| {
+            entries
+                .borrow()
+                .iter()
+                .find(|entry| entry.id == id)
+                .and_then(|entry| entry.delivery.upgrade())
+        })
+        .ok()
+        .flatten()
+}
 
 /// Builds the text-store host a headless window offers
 /// ([`HeadlessPlatform::with_text_store_host`](crate::testing::HeadlessPlatform::with_text_store_host)).
@@ -59,7 +107,7 @@ pub(crate) trait HeadlessHost: 'static {
     fn displays() -> DisplaySnapshot;
 
     /// The channel the system notices a test reports take to the application.
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn crate::owner::notices::NoticeChannel>;
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn crate::owner::notices::NoticeChannel>;
 
     /// The simulated system's pointer devices, none attached.
     fn devices() -> Box<dyn SimulatedDevices>;
@@ -73,7 +121,7 @@ pub(crate) trait HeadlessHost: 'static {
     fn drag_source(
         state: &HeadlessState,
         held: Arc<HeldPresses>,
-    ) -> Option<Arc<dyn PlatformDragSource>>;
+    ) -> Option<Rc<dyn PlatformDragSource>>;
 }
 
 /// The press sequences a headless window holds, as the input injected into it
@@ -187,11 +235,11 @@ pub(crate) trait TrackedWindows: OpenWindows {
     /// [`OpenWindowError::IdsExhausted`] once the platform issued every
     /// window id.
     fn open(
-        self: Arc<Self>,
+        self: Rc<Self>,
         state: &mut HeadlessState,
         platform: std::rc::Weak<std::cell::RefCell<HeadlessState>>,
         options: WindowOptions,
-        handler: Rc<dyn WindowHandler>,
+        handler: &mut Option<Rc<dyn WindowHandler>>,
     ) -> Result<Rc<dyn HostWindow>, OpenWindowError>;
 
     /// Keep `window`, which a deferred open built, until it closes: its
@@ -204,14 +252,14 @@ pub(crate) trait TrackedWindows: OpenWindows {
 
     /// What every open window delivers to its handler, in the order they
     /// opened.
-    fn deliveries_of_all(&self) -> Vec<Arc<WindowDelivery>>;
+    fn deliveries_of_all(&self) -> Vec<Rc<WindowDelivery>>;
 
     /// What the open window `id` names delivers to its handler.
     #[cfg_attr(
         not(feature = "scripted"),
         expect(dead_code, reason = "read by the test controls `scripted` builds")
     )]
-    fn delivery_of(&self, id: WindowId) -> Option<Arc<WindowDelivery>>;
+    fn delivery_of(&self, id: WindowId) -> Option<Rc<WindowDelivery>>;
 }
 
 /// The headless host's loop: the state every position of its table reads.
@@ -239,7 +287,7 @@ pub(crate) struct OsDrags {
     pub(crate) session: Option<OsDragSession>,
     /// The providers behind offers still open at the system, by id, so a
     /// target may fetch after the drop until it concludes it.
-    pub(crate) open: FxHashMap<DataTransferId, Arc<OwnerSlot<OsDragProvider>>>,
+    pub(crate) open: FxHashMap<DataTransferId, Rc<std::cell::RefCell<Option<OsDragProvider>>>>,
 }
 
 /// One drag session in flight at the simulated system.
@@ -250,10 +298,10 @@ pub(crate) struct OsDrags {
 pub(crate) struct OsDragSession {
     pub(crate) representations: Arc<[RepresentationDescriptor]>,
     pub(crate) allowed: TransferActions,
-    pub(crate) provider: Arc<OwnerSlot<OsDragProvider>>,
+    pub(crate) provider: Rc<std::cell::RefCell<Option<OsDragProvider>>>,
     /// Told once how the session ended; absent for a drag from another
     /// application.
-    pub(crate) on_end: Option<OwnerSlot<OsDragEndHook>>,
+    pub(crate) on_end: Option<OsDragEndHook>,
     pub(crate) over: Option<DragOver>,
 }
 
@@ -292,7 +340,7 @@ pub(crate) struct SimulatedPreferences {
 }
 pub(crate) struct HeadlessState {
     /// What the simulated system keeps of drag and drop.
-    pub(crate) drags: Arc<Mutex<OsDrags>>,
+    pub(crate) drags: Rc<std::cell::RefCell<OsDrags>>,
     /// When a window opened from now on may start a drag session at the
     /// system; `None`, the default: its windows have no drag source
     /// ([`HeadlessPlatform::with_os_drag`](crate::testing::HeadlessPlatform::with_os_drag)).
@@ -301,13 +349,13 @@ pub(crate) struct HeadlessState {
     pub(crate) owner_turn: std::rc::Weak<crate::owner::signal::OwnerTurnSlot>,
     /// What the platform delivers to the application's handler, which `run`
     /// binds.
-    pub(crate) app: Arc<AppDelivery>,
+    pub(crate) app: Rc<AppDelivery>,
     /// Called when a test changes the keyboard layout.
     pub(crate) layout_callback: std::rc::Rc<crate::owner::layout_callback::LayoutCallback>,
     pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
     is_running: bool,
     /// The windows the platform tracks: the window feature's.
-    pub(crate) windows: Arc<dyn TrackedWindows>,
+    pub(crate) windows: Rc<dyn TrackedWindows>,
     pub(crate) keyboard_layout: String,
     /// The application's turn deadline as [`HeadlessOwnerTurns::drive_at`]
     /// armed it.
@@ -333,7 +381,7 @@ pub(crate) struct HeadlessState {
     /// (coalesced). The headless host has no event loop of its own, so the
     /// embedder drives the re-check via [`HeadlessExitReevaluation::drive`],
     /// on a turn of its choosing rather than inside the call that asked.
-    exit_reevaluation_requested: bool,
+    exit_reevaluation_requested: Arc<std::sync::atomic::AtomicBool>,
     /// What every window opened from now on offers as its text-store host
     /// ([`HeadlessPlatform::with_text_store_host`](crate::testing::HeadlessPlatform::with_text_store_host)); `None`: push-model.
     pub(crate) text_store_host: Option<TextStoreHostFactory>,
@@ -349,7 +397,7 @@ pub(crate) struct HeadlessState {
     pub(crate) displays: Arc<Mutex<SimulatedDisplays>>,
     /// The channel system notices take to the host; a wake marks every window
     /// opened here stale first.
-    pub(crate) notices: Arc<dyn crate::owner::notices::NoticeChannel>,
+    pub(crate) notices: Rc<dyn crate::owner::notices::NoticeChannel>,
     /// How many times the host told this platform it released a session end it
     /// had answered with a block.
     pub(crate) session_end_releases: Arc<std::sync::atomic::AtomicUsize>,
@@ -381,7 +429,7 @@ pub(crate) struct HeadlessState {
 
 /// What makes a window's drag source from the system and the presses the
 /// window holds ([`HeadlessHost::drag_source`]).
-type WindowDragSource = fn(&HeadlessState, Arc<HeldPresses>) -> Option<Arc<dyn PlatformDragSource>>;
+type WindowDragSource = fn(&HeadlessState, Arc<HeldPresses>) -> Option<Rc<dyn PlatformDragSource>>;
 
 /// What the simulated system tells a window that opens in it: the displays
 /// it lays out and the drag source it hands out, read from the system's state
@@ -415,7 +463,7 @@ impl HeadlessState {
     pub(crate) fn window_drag_source(
         &self,
         held: Arc<HeldPresses>,
-    ) -> Option<Arc<dyn PlatformDragSource>> {
+    ) -> Option<Rc<dyn PlatformDragSource>> {
         (self.drag_source)(self, held)
     }
 }
@@ -424,10 +472,10 @@ impl HeadlessLoop {
     /// The loop of host `H`, whose table makes the displays, the notice
     /// channel and the simulated devices, and whose windows are `windows`, the
     /// window feature's.
-    pub(crate) fn new<H: HeadlessHost>(windows: Arc<dyn TrackedWindows>) -> Self {
-        let app = Arc::new(AppDelivery::new());
+    pub(crate) fn new<H: HeadlessHost>(windows: Rc<dyn TrackedWindows>) -> Self {
+        let app = Rc::new(AppDelivery::new());
         let state = HeadlessState {
-            drags: Arc::new(Mutex::new(OsDrags {
+            drags: Rc::new(std::cell::RefCell::new(OsDrags {
                 table: H::offers(),
                 session: None,
                 open: FxHashMap::default(),
@@ -445,7 +493,7 @@ impl HeadlessLoop {
             turn_deadline: crate::owner::wake_deadline::TurnDeadline::default(),
             deferred_window_open: false,
             pending_opens: Vec::new(),
-            exit_reevaluation_requested: false,
+            exit_reevaluation_requested: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             text_store_host: None,
             input_availability: default_input_availability(),
             devices: H::devices(),
@@ -502,22 +550,27 @@ impl HeadlessLoop {
 /// delivery hears the quit once per run. The signal, when there is one,
 /// closes first.
 fn finish_quit(state: &std::cell::RefCell<HeadlessState>) {
-    let (signal, turn, app) = {
+    let (signal, turn, app, pending_opens) = {
         let mut state = state.borrow_mut();
         state.is_running = false;
         (
             state.owner_signal.upgrade(),
             state.owner_turn.upgrade(),
-            Arc::clone(&state.app),
+            Rc::clone(&state.app),
+            std::mem::take(&mut state.pending_opens),
         )
     };
     if let Some(signal) = signal {
         signal.close();
     }
-    // The application's wake callback is dropped with the state released:
-    // its captures' destructors may call back into this platform.
+    // The application's wake callback and any unresolved deferred opens are
+    // dropped with the state released: their captures' destructors may call
+    // back into this platform.
     if let Some(turn) = turn {
         turn.clear();
+    }
+    for pending in pending_opens {
+        crate::owner::panic_boundary::contain_owner_callback(|| drop(pending));
     }
     // A terminal failure the run parked (an exit policy that panicked) is
     // the first: it resumes here, after the quit was delivered, ahead of the
@@ -526,6 +579,7 @@ fn finish_quit(state: &std::cell::RefCell<HeadlessState>) {
     if let Called::Panicked(quit) = app.quit_requested() {
         failure.record(quit.into_payload());
     }
+    app.release();
     app.resume_after_run(failure);
 }
 
@@ -544,7 +598,7 @@ pub(crate) fn consult_exit_policy(state: &std::cell::RefCell<HeadlessState>) -> 
         if !state.windows.is_empty() {
             return false;
         }
-        Arc::clone(&state.app)
+        Rc::clone(&state.app)
     };
     // `false` with no handler, not `true`: a headless platform before or
     // after its run never quits on its own, the opposite of the desktop
@@ -657,11 +711,20 @@ impl host::Loop for HeadlessLoop {
         // mode (`enable_deferred_window_open`) opts into the `Pending` arm
         // instead, so a probe can exercise the completion path of a backend
         // that defers, without a real event loop.
-        let deferred_window_open = state_handle.borrow().deferred_window_open;
+        let (deferred_window_open, exit_flag) = {
+            let state = state_handle.borrow();
+            (
+                state.deferred_window_open,
+                Arc::clone(&state.exit_reevaluation_requested),
+            )
+        };
+        let immediate_exit: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            exit_flag.store(true, Ordering::Release);
+        });
         let owner_thread = thread::current().id();
 
         let hooks: Rc<dyn OwnerHooks> = if deferred_window_open {
-            signal.serve_platform(&platform);
+            signal.serve_platform_in(&self.turn, &platform, immediate_exit);
             Rc::new(HeadlessDeferredOwnerHooks {
                 state: state_handle,
                 signal: Arc::clone(&signal),
@@ -672,7 +735,8 @@ impl host::Loop for HeadlessLoop {
             Rc::new(DirectOwnerHooks::with_signal(
                 Rc::clone(&platform),
                 Arc::clone(&signal),
-                std::rc::Rc::clone(&self.turn),
+                &self.turn,
+                immediate_exit,
             ))
         };
 
@@ -681,16 +745,22 @@ impl host::Loop for HeadlessLoop {
         // is no loop to keep running with a half-built app -- propagate
         // straight out of `run`. The handler stays bound for the platform's
         // life: a test reports to it after `run` returned.
-        let app = Arc::clone(&self.state.borrow_mut().app);
+        let app = Rc::clone(&self.state.borrow().app);
         app.bind(handler, &platform, &hooks);
-        app.resume_through_signal(&signal);
         if let Err(error) = app.ready(OwnerPlatform::new(platform, hooks)) {
+            self.with_state(|state| state.is_running = false);
             signal.close();
+            app.release();
             return Err(PlatformError::bootstrap(error));
         }
-        signal.start().map_err(|error| PlatformError::EventLoop {
-            message: error.to_string(),
-        })?;
+        if let Err(error) = signal.start() {
+            self.with_state(|state| state.is_running = false);
+            signal.close();
+            app.release();
+            return Err(PlatformError::EventLoop {
+                message: error.to_string(),
+            });
+        }
 
         bootstrap_guard.0 = None;
         tracing::info!("Headless platform ready");
@@ -709,7 +779,11 @@ impl host::Loop for HeadlessLoop {
         // Park only (coalesced): the headless host has no event loop, so the
         // re-check runs when the embedder calls
         // `HeadlessExitReevaluation::drive` — see that method's doc.
-        self.with_state(|state| state.exit_reevaluation_requested = true);
+        self.with_state(|state| {
+            state
+                .exit_reevaluation_requested
+                .store(true, Ordering::Release);
+        });
     }
 }
 
@@ -759,7 +833,7 @@ const fn default_input_availability() -> flui_platform::input::capabilities::Inp
 pub(crate) struct PendingOpen {
     slot: ClaimSlot<OpenWindowResult>,
     options: WindowOptions,
-    handler: OwnerSlot<Rc<dyn WindowHandler>>,
+    handler: Rc<dyn WindowHandler>,
 }
 
 struct HeadlessDeferredOwnerHooks {
@@ -784,27 +858,58 @@ impl OwnerHooks for HeadlessDeferredOwnerHooks {
         // doc for why a no-op wake is the correct choice for a generic
         // caller like this one.
         if !self.signal.accepting() {
+            crate::owner::call_point::retire(Some(handler));
             return Err(OpenWindowError::OwnerGone {
                 rejected: Some(Box::new(options)),
             });
         }
-        let kept = OwnerSlot::new();
-        if let Err(handler) = kept.replace(handler) {
-            crate::owner::call_point::retire(handler);
-            return Err(OpenWindowError::Unavailable {
-                message: "the owner thread cannot keep another window handler".to_owned(),
-            });
+        if let Err(exhausted) = self.turn.owner_id() {
+            crate::owner::call_point::retire(Some(handler));
+            return Err(OpenWindowError::IdsExhausted(exhausted));
         }
-        let (slot, handle) = claim_slot::<OpenWindowResult>(Arc::new(|| {}));
-        self.state.borrow_mut().pending_opens.push(PendingOpen {
-            slot,
-            options,
-            handler: kept,
-        });
-        Ok(WindowOpen::Pending(PendingWindow::new(
-            handle,
-            self.owner_thread,
-        )))
+        let mut abandoned = Vec::new();
+        let mut options_slot = Some(options);
+        let mut handler_slot = Some(handler);
+        let outcome = {
+            let mut state = self.state.borrow_mut();
+            if state.pending_opens.len() >= crate::owner::signal::OPEN_LANE_CAPACITY {
+                let mut retained = Vec::with_capacity(state.pending_opens.len());
+                for pending in std::mem::take(&mut state.pending_opens) {
+                    if pending.slot.is_abandoned() {
+                        abandoned.push(pending);
+                    } else {
+                        retained.push(pending);
+                    }
+                }
+                state.pending_opens = retained;
+            }
+            if state.pending_opens.len() >= crate::owner::signal::OPEN_LANE_CAPACITY {
+                Err(OpenWindowError::LaneFull {
+                    capacity: crate::owner::signal::OPEN_LANE_CAPACITY,
+                    rejected: Box::new(options_slot.take().expect("options present")),
+                })
+            } else {
+                let (slot, handle) = claim_slot::<OpenWindowResult>(Arc::new(|| {}));
+                state.pending_opens.push(PendingOpen {
+                    slot,
+                    options: options_slot.take().expect("options present"),
+                    handler: handler_slot.take().expect("handler present"),
+                });
+                Ok(WindowOpen::Pending(PendingWindow::new(
+                    handle,
+                    self.owner_thread,
+                )))
+            }
+        };
+        for pending in abandoned {
+            crate::owner::panic_boundary::contain_owner_callback(|| drop(pending));
+        }
+        crate::owner::call_point::retire(handler_slot);
+        outcome
+    }
+
+    fn opened_window(&self, opened: &crate::owner::OpenedWindow) -> Option<Rc<dyn HostWindow>> {
+        self.turn.opened_window(opened)
     }
 
     fn transport(&self) -> Arc<dyn ProxyTransport> {
@@ -881,7 +986,7 @@ impl HeadlessOwnerTurns {
             return;
         };
         // The handler is asked with no borrow of the state held.
-        let app = Arc::clone(&state.borrow().app);
+        let app = Rc::clone(&state.borrow().app);
         let answer = if signal.accepting() {
             app.turn_deadline().or_resume(None)
         } else {
@@ -905,7 +1010,7 @@ impl HeadlessOwnerTurns {
     #[must_use]
     pub fn turn_deadline(&self) -> Option<web_time::Instant> {
         let state = self.state.upgrade()?;
-        let app = Arc::clone(&state.borrow().app);
+        let app = Rc::clone(&state.borrow().app);
         app.turn_deadline().or_resume(None)
     }
 }
@@ -943,7 +1048,10 @@ impl HeadlessExitReevaluation {
         let Some(state) = self.state.upgrade() else {
             return false;
         };
-        let requested = state.borrow_mut().exit_reevaluation_requested;
+        let requested = state
+            .borrow()
+            .exit_reevaluation_requested
+            .load(Ordering::Acquire);
         drop(state);
         requested
     }
@@ -980,11 +1088,13 @@ impl HeadlessExitReevaluation {
             return false;
         };
         {
-            let mut state = platform_state.borrow_mut();
-            if !state.exit_reevaluation_requested {
+            let state = platform_state.borrow();
+            if !state
+                .exit_reevaluation_requested
+                .swap(false, Ordering::AcqRel)
+            {
                 return false;
             }
-            state.exit_reevaluation_requested = false;
         }
         // The hook is not one-shot: a veto leaves it in place for the next
         // consult (same rule as `HeadlessHostWindow::notify_closed`).
@@ -1039,11 +1149,10 @@ impl HeadlessDeferredWindowOpens {
         // notify_closed` uses) -- `deliver`'s injected wake callback is a
         // no-op here, but a future caller reusing this pattern must not
         // rely on that.
-        let (slot, window) = {
+        let mut retired_handler = None;
+        let outcome = {
             let mut state = platform_state.borrow_mut();
-            // The handler lives on the owner thread that asked: off it, the
-            // request stays pending.
-            if state.pending_opens.first()?.handler.is_occupied() != Some(true) {
+            if state.pending_opens.is_empty() {
                 return None;
             }
             let PendingOpen {
@@ -1051,30 +1160,49 @@ impl HeadlessDeferredWindowOpens {
                 options,
                 handler,
             } = state.pending_opens.remove(0);
-            let handler = handler
-                .take()
-                .expect("BUG: a deferred open resolves on the owner thread that made it");
-            let windows = Arc::clone(&state.windows);
-            let opened = Arc::clone(&windows).open(
-                &mut state,
-                std::rc::Rc::downgrade(&platform_state),
-                options,
-                handler,
-            );
-            match opened {
-                Ok(window) => {
-                    windows.keep_deferred(&window);
-                    (slot, window)
+            let mut handler_slot = Some(handler);
+            let turn = state.owner_turn.upgrade();
+            let owner_id = match turn.as_ref().map(|turn| turn.owner_id()).transpose() {
+                Ok(owner_id) => Ok((slot, owner_id)),
+                Err(exhausted) => {
+                    retired_handler = handler_slot.take();
+                    Err((slot, OpenWindowError::IdsExhausted(exhausted)))
                 }
-                Err(refused) => {
-                    // The request was accepted: its opener hears the refusal,
-                    // outside the lock.
-                    drop(state);
-                    // A requester that abandoned the request has nothing to
-                    // hear.
-                    let _abandoned = slot.deliver(Err(refused));
-                    return None;
+            };
+            match owner_id {
+                Ok((slot, owner_id)) => {
+                    let windows = Rc::clone(&state.windows);
+                    let opened = Rc::clone(&windows).open(
+                        &mut state,
+                        std::rc::Rc::downgrade(&platform_state),
+                        options,
+                        &mut handler_slot,
+                    );
+                    retired_handler = handler_slot;
+                    match opened {
+                        Ok(window) => {
+                            windows.keep_deferred(&window);
+                            let recorded = match (turn, owner_id) {
+                                (Some(turn), Some(owner_id)) => {
+                                    Some(turn.record_opened_window(owner_id, Rc::clone(&window)))
+                                }
+                                _ => None,
+                            };
+                            Ok((slot, window, recorded))
+                        }
+                        Err(refused) => Err((slot, refused)),
+                    }
                 }
+                Err(refused) => Err(refused),
+            }
+        };
+        crate::owner::call_point::retire(retired_handler);
+        let (slot, window, recorded) = match outcome {
+            Ok(opened) => opened,
+            Err((slot, refused)) => {
+                // A requester that abandoned the request has nothing to hear.
+                let _abandoned = slot.deliver(Err(refused));
+                return None;
             }
         };
         // The lock is released: the handler hears its window's capabilities
@@ -1089,7 +1217,9 @@ impl HeadlessDeferredWindowOpens {
         // test driving `resolve_next` directly (rather than through a real
         // `PendingWindow`) legitimately wants it regardless of whether some
         // OTHER requester abandoned their own claim to it.
-        if let Err(_unclaimed) = slot.deliver(Ok(crate::owner::OpenedWindow::new(&window))) {
+        if let Some(opened) = recorded
+            && let Err(_unclaimed) = slot.deliver(Ok(opened))
+        {
             tracing::debug!(
                 "resolved a deferred window open whose PendingWindow was \
                  already abandoned by the requester; the created headless window \
@@ -1115,8 +1245,8 @@ mod tests {
             DisplaySnapshot::empty()
         }
 
-        fn notices(_: &Arc<AppDelivery>) -> Arc<dyn crate::owner::notices::NoticeChannel> {
-            Arc::new(NoNotices)
+        fn notices(_: &Rc<AppDelivery>) -> Rc<dyn crate::owner::notices::NoticeChannel> {
+            Rc::new(NoNotices)
         }
 
         fn devices() -> Box<dyn SimulatedDevices> {
@@ -1130,7 +1260,7 @@ mod tests {
         fn drag_source(
             _: &HeadlessState,
             _: Arc<HeldPresses>,
-        ) -> Option<Arc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
+        ) -> Option<Rc<dyn flui_platform::transfer::drag::PlatformDragSource>> {
             None
         }
     }
@@ -1171,11 +1301,11 @@ mod tests {
 
     impl TrackedWindows for NoWindows {
         fn open(
-            self: Arc<Self>,
+            self: Rc<Self>,
             _: &mut HeadlessState,
             _: std::rc::Weak<std::cell::RefCell<HeadlessState>>,
             _: WindowOptions,
-            _: Rc<dyn WindowHandler>,
+            _: &mut Option<Rc<dyn WindowHandler>>,
         ) -> Result<Rc<dyn HostWindow>, OpenWindowError> {
             unreachable!("the test opens no window")
         }
@@ -1184,11 +1314,11 @@ mod tests {
             unreachable!("the test opens no window")
         }
 
-        fn deliveries_of_all(&self) -> Vec<Arc<WindowDelivery>> {
+        fn deliveries_of_all(&self) -> Vec<Rc<WindowDelivery>> {
             Vec::new()
         }
 
-        fn delivery_of(&self, _: WindowId) -> Option<Arc<WindowDelivery>> {
+        fn delivery_of(&self, _: WindowId) -> Option<Rc<WindowDelivery>> {
             None
         }
     }
@@ -1201,10 +1331,10 @@ mod tests {
 
         use crate::owner::app_delivery::testing::{AppCall, AppLog, bind};
 
-        let platform = Rc::new(HeadlessLoop::new::<EmptyHost>(Arc::new(NoWindows)));
+        let platform = Rc::new(HeadlessLoop::new::<EmptyHost>(Rc::new(NoWindows)));
         platform.state.borrow_mut().is_running = true;
         let app = AppLog::new();
-        let delivery = Arc::clone(&platform.state.borrow().app);
+        let delivery = Rc::clone(&platform.state.borrow().app);
         let run = bind(delivery, app.clone());
         run.delivery.ready(run.owner()).expect("bootstrap");
         let unlocked = Rc::new(Cell::new(false));

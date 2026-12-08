@@ -76,8 +76,10 @@
 use std::cell::Cell;
 use std::os::fd::{AsFd, OwnedFd};
 use std::rc::{self, Rc};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::ThreadId;
 
+use flui_foundation::sync::CrossThreadMutex as Mutex;
 use flui_platform::input::capabilities::InputCapabilities;
 use flui_platform::{Cursor, CursorError, CursorGrab, PlatformFailure};
 use std::sync::{Arc, Weak};
@@ -109,7 +111,6 @@ use crate::owner::linux::{LinuxNotices, LinuxPreferences, PortalSlot, SessionLoo
 use crate::owner::notices::{LifecycleHooks, NoticeChannel, StaleOnWake};
 use crate::owner::panic_boundary::contain_owner_callback;
 use crate::owner::signal::{OwnerSignal, OwnerTurnSlot};
-use crate::owner::slot::OwnerCell;
 use crate::owner::wake_deadline::{TurnDeadline, WakeDeadline};
 use crate::owner::watch::Watch;
 use crate::owner::window_delivery::WindowDelivery;
@@ -121,9 +122,10 @@ use crate::platform::{AppHandler, ExitAnswer, Platform};
 pub(crate) struct X11Connection {
     xcb: XCBConnection,
     screen: usize,
+    owner_thread: ThreadId,
     /// What the platform's features asked to hear of each peer's window:
     /// the events selected there are their union.
-    peers: OwnerCell<FxHashMap<xproto::Window, PeerSelection>>,
+    peers: Mutex<FxHashMap<xproto::Window, PeerSelection>>,
 }
 
 impl std::fmt::Debug for X11Connection {
@@ -161,7 +163,8 @@ impl X11Connection {
         Ok(Arc::new(Self {
             xcb,
             screen,
-            peers: OwnerCell::new(),
+            owner_thread: std::thread::current().id(),
+            peers: Mutex::default(),
         }))
     }
 
@@ -228,12 +231,14 @@ impl X11Connection {
         if !self.is_peers(window) {
             return PeerHeard::NotAPeer;
         }
-        let Some((before, union)) = self.peers.with(|peers| {
+        if std::thread::current().id() != self.owner_thread {
+            return PeerHeard::OffOwnerThread;
+        }
+        let (before, union) = {
+            let mut peers = self.peers.lock();
             let asked = peers.entry(window).or_default();
             let before = std::mem::replace(asked.slot(interest), u32::from(mask));
             (before, asked.union())
-        }) else {
-            return PeerHeard::OffOwnerThread;
         };
         match select_checked(&self.xcb, window, EventMask::from(union)) {
             WindowSelection::Selected => PeerHeard::Heard,
@@ -242,14 +247,13 @@ impl X11Connection {
                 PeerHeard::Gone
             }
             WindowSelection::Failed(error) => {
-                let _: Option<()> = self.peers.with(|peers| {
-                    if let Some(asked) = peers.get_mut(&window) {
-                        *asked.slot(interest) = before;
-                        if asked.union() == 0 {
-                            peers.remove(&window);
-                        }
+                let mut peers = self.peers.lock();
+                if let Some(asked) = peers.get_mut(&window) {
+                    *asked.slot(interest) = before;
+                    if asked.union() == 0 {
+                        peers.remove(&window);
                     }
-                });
+                }
                 PeerHeard::Failed(error)
             }
         }
@@ -263,18 +267,22 @@ impl X11Connection {
         window: xproto::Window,
         interest: PeerInterest,
     ) -> PeerSelect<'_> {
-        let Some(union) = self.peers.with(|peers| {
-            let asked = peers.get_mut(&window)?;
-            if std::mem::take(asked.slot(interest)) == 0 {
-                return None;
-            }
-            let union = asked.union();
-            if union == 0 {
-                peers.remove(&window);
-            }
-            Some(union)
-        }) else {
+        if std::thread::current().id() != self.owner_thread {
             return PeerSelect::OffOwnerThread;
+        }
+        let union = {
+            let mut peers = self.peers.lock();
+            if let Some(asked) = peers.get_mut(&window)
+                && std::mem::take(asked.slot(interest)) != 0
+            {
+                let union = asked.union();
+                if union == 0 {
+                    peers.remove(&window);
+                }
+                Some(union)
+            } else {
+                None
+            }
         };
         match union {
             Some(union) => PeerSelect::Sent(self.select_on_peer(window, union)),
@@ -285,7 +293,9 @@ impl X11Connection {
     /// The server destroyed `window`: whatever any interest asked of it is
     /// gone with it, and nothing is selected (the window is not there).
     pub(crate) fn peer_destroyed(&self, window: xproto::Window) {
-        let _: Option<Option<PeerSelection>> = self.peers.with(|peers| peers.remove(&window));
+        if std::thread::current().id() == self.owner_thread {
+            self.peers.lock().remove(&window);
+        }
     }
 
     fn select_on_peer(
@@ -472,7 +482,7 @@ pub(crate) trait X11Host: 'static {
     fn displays() -> Arc<dyn HostDisplays>;
 
     /// The channel the host's notices take to the application.
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
     /// The Settings portal's preferences, observed on `executor` and waking
     /// the owner behind `signal`; started as the loop runs.
@@ -518,21 +528,21 @@ pub(crate) trait X11Host: 'static {
     fn drag(
         connection: &Arc<X11Connection>,
         doorbell: &Doorbell,
-    ) -> Result<Arc<dyn LoopDrag>, PlatformError>;
+    ) -> Result<Rc<dyn LoopDrag>, PlatformError>;
 }
 
 /// The drag and drop of the X11 loop's windows, the drag feature's (ADR-0151
 /// §10): the platform's one data-transfer source, which the loop hands
 /// every event before the input, and which a window tells as it opens and
 /// closes. A fetch it waits on has a deadline the loop wakes for. Every
-/// method but the [`DragTransport`]'s runs on the owner thread, and
-/// none runs user code with a lock of its own held.
+/// method runs on the owner thread, and none runs user code with a borrow
+/// of its own held.
 pub(crate) trait LoopDrag: DragTransport {
     /// The drag source of `window`, whose sessions run on this transfer.
     fn drag_source(
-        self: Arc<Self>,
+        self: Rc<Self>,
         window: WindowRef,
-    ) -> Arc<dyn flui_platform::transfer::drag::PlatformDragSource>;
+    ) -> Rc<dyn flui_platform::transfer::drag::PlatformDragSource>;
 
     /// `target` opened: drags over it are offered to it from now on.
     fn window_opened(&self, target: InputTarget);
@@ -711,7 +721,7 @@ pub(crate) trait LoopText {
         &self,
         window: WindowRef,
         scale: WindowScale,
-        text: Option<Arc<dyn X11WindowText>>,
+        text: Option<Rc<dyn X11WindowText>>,
         typist: rc::Weak<dyn KeyTypist>,
     );
 
@@ -746,7 +756,7 @@ pub(crate) trait LoopText {
 
 /// A window's text as the loop's text input reaches it: the text position's
 /// state of the window, which the text input knows by its own type.
-pub trait X11WindowText: std::any::Any + Send + Sync {}
+pub trait X11WindowText: std::any::Any {}
 
 /// A text input with no input method: each key goes to its window as it
 /// comes, for a test of the input alone.
@@ -767,7 +777,7 @@ impl LoopText for KeysAsTyped {
         &self,
         _: WindowRef,
         _: WindowScale,
-        _: Option<Arc<dyn X11WindowText>>,
+        _: Option<Rc<dyn X11WindowText>>,
         _: rc::Weak<dyn KeyTypist>,
     ) {
     }
@@ -796,33 +806,30 @@ impl LoopText for KeysAsTyped {
 #[derive(Debug, Clone)]
 pub(crate) struct InputTarget {
     pub(crate) window: WindowRef,
-    pub(crate) delivery: Arc<WindowDelivery>,
+    pub(crate) delivery: Rc<WindowDelivery>,
     pub(crate) scale: WindowScale,
 }
 
 /// A window's scale (device pixels per logical pixel) as the window last
-/// read it, which its input reads positions with. Atomic, not a `Cell`: the
-/// drag transport keeps each window's `InputTarget`, and `DragTransport` is
-/// `Send + Sync`. Only a `DevicePixelRatio`'s bits are stored, so reading one
-/// back cannot fail.
+/// read it, which its input, drag and text features read positions with on
+/// the owner thread.
 #[derive(Debug, Clone)]
-pub(crate) struct WindowScale(Arc<AtomicU64>);
+pub(crate) struct WindowScale(Rc<Cell<DevicePixelRatio>>);
 
 impl WindowScale {
     /// A window at `scale`.
     pub(crate) fn new(scale: DevicePixelRatio) -> Self {
-        Self(Arc::new(AtomicU64::new(scale.get().to_bits())))
+        Self(Rc::new(Cell::new(scale)))
     }
 
     /// The scale now.
     pub(crate) fn get(&self) -> DevicePixelRatio {
-        DevicePixelRatio::try_new(f64::from_bits(self.0.load(Ordering::Acquire)))
-            .expect("BUG: a window scale stores only the bits of a DevicePixelRatio")
+        self.0.get()
     }
 
     /// The window is at `scale` now.
     pub(crate) fn set(&self, scale: DevicePixelRatio) {
-        self.0.store(scale.get().to_bits(), Ordering::Release);
+        self.0.set(scale);
     }
 }
 
@@ -837,8 +844,8 @@ impl host::Clipboard<X11Loop> for X11Loop {
 /// The drag position is the loop's: the drag the table made, the platform's
 /// one data-transfer source.
 impl host::Drag<X11Loop> for X11Loop {
-    fn data_transfer(owner: &X11Loop) -> Arc<dyn DragTransport> {
-        Arc::clone(&owner.drag) as Arc<dyn DragTransport>
+    fn data_transfer(owner: &X11Loop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.drag) as Rc<dyn DragTransport>
     }
 }
 
@@ -954,21 +961,21 @@ pub struct X11Loop {
     signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
     turn: Rc<OwnerTurnSlot>,
-    app: Arc<AppDelivery>,
-    notices: Arc<dyn NoticeChannel>,
+    app: Rc<AppDelivery>,
+    notices: Rc<dyn NoticeChannel>,
     displays: Arc<dyn HostDisplays>,
-    windows: Arc<dyn LoopWindows>,
+    windows: Rc<dyn LoopWindows>,
     input: Rc<dyn LoopInput>,
     text: Rc<dyn LoopText>,
     clipboard: Rc<dyn LoopClipboard>,
-    drag: Arc<dyn LoopDrag>,
+    drag: Rc<dyn LoopDrag>,
     start_preferences: fn(&NativeExecutor, &Arc<OwnerSignal>) -> Arc<dyn LinuxPreferences>,
     start_host_notices: fn(&NativeExecutor, &Arc<OwnerSignal>) -> Arc<dyn LinuxNotices>,
     background_executor: NativeExecutor,
     /// The preference source while the loop runs.
     portal: PortalSlot,
     /// The application asked for its exit policy again.
-    exit_reevaluation: Cell<bool>,
+    exit_reevaluation: Arc<AtomicBool>,
     /// The thread that built the platform, which its windows belong to and
     /// which alone runs the loop.
     affinity: flui_foundation::OwnerAffinity,
@@ -999,7 +1006,7 @@ impl X11Loop {
     /// [`PlatformError::Init`] when the doorbell cannot be made.
     pub(crate) fn try_new<H: X11Host>(
         connection: Arc<X11Connection>,
-        windows: Arc<dyn LoopWindows>,
+        windows: Rc<dyn LoopWindows>,
         executor: NativeExecutor,
         instance: Option<FirstInstance>,
     ) -> Result<Self, PlatformError> {
@@ -1009,7 +1016,7 @@ impl X11Loop {
         if let Some(instance) = &instance {
             instance.attach(&signal);
         }
-        let app = Arc::new(AppDelivery::new());
+        let app = Rc::new(AppDelivery::new());
         // What launched the application waits for its `ready`.
         app.opened(crate::owner::launch_arguments::launched_by(
             H::launch_arguments(),
@@ -1042,7 +1049,7 @@ impl X11Loop {
             start_host_notices: H::host_notices,
             background_executor,
             portal: PortalSlot::default(),
-            exit_reevaluation: Cell::new(false),
+            exit_reevaluation: Arc::new(AtomicBool::new(false)),
             affinity,
             instance,
         })
@@ -1064,6 +1071,11 @@ impl X11Loop {
         &self.signal
     }
 
+    /// The owner-turn slot the loop drives its turns over.
+    pub(crate) fn turn_slot(&self) -> &Rc<OwnerTurnSlot> {
+        &self.turn
+    }
+
     /// The windows' input, which a window opens and closes its input with
     /// and sets its cursor through.
     pub(crate) fn input(&self) -> &Rc<dyn LoopInput> {
@@ -1072,7 +1084,7 @@ impl X11Loop {
 
     /// The windows' drag and drop, which a window opens and closes as a
     /// drop target with.
-    pub(crate) fn drag(&self) -> &Arc<dyn LoopDrag> {
+    pub(crate) fn drag(&self) -> &Rc<dyn LoopDrag> {
         &self.drag
     }
 
@@ -1088,7 +1100,7 @@ impl X11Loop {
     }
 
     /// The notice channel, which marks a window's state stale on a wake.
-    pub(crate) fn notices(&self) -> &Arc<dyn NoticeChannel> {
+    pub(crate) fn notices(&self) -> &Rc<dyn NoticeChannel> {
         &self.notices
     }
 
@@ -1162,7 +1174,7 @@ impl X11Loop {
             return Ok(TurnEnd::Quit);
         }
         self.windows.deliver_frames();
-        let reevaluate = self.exit_reevaluation.replace(false);
+        let reevaluate = self.exit_reevaluation.swap(false, Ordering::AcqRel);
         if (self.windows.take_closed() || reevaluate)
             && self.windows.is_empty()
             && self.signal.accepting()
@@ -1659,10 +1671,18 @@ impl host::Loop for X11Loop {
         // The delivery holds the platform and the hooks weakly: they live in
         // this frame until the loop ends, declared before the guard so they
         // outlive it and the handler still hears the quit.
+        let exit_reevaluation = Arc::clone(&self.exit_reevaluation);
+        let doorbell = self.doorbell.clone();
         let hooks: Rc<dyn OwnerHooks> = Rc::new(DirectOwnerHooks::with_signal(
             Rc::clone(&platform),
             Arc::clone(&self.signal),
-            Rc::clone(&self.turn),
+            &self.turn,
+            Arc::new(move || {
+                exit_reevaluation.store(true, Ordering::Release);
+                if let Err(error) = doorbell.ring() {
+                    tracing::error!(%error, "an exit-policy request could not wake the X11 loop");
+                }
+            }),
         ));
         let mut guard = RunGuard {
             platform: &self,
@@ -1671,7 +1691,6 @@ impl host::Loop for X11Loop {
             host_notices: None,
         };
         self.app.bind(handler, &platform, &hooks);
-        self.app.resume_through_signal(&self.signal);
         // The displays and the portal are read before the bootstrap, which
         // opens windows on them and reads the preferences.
         guard.display_watch = Some(Arc::clone(&self.displays).observe(&self.signal));
@@ -1714,7 +1733,7 @@ impl host::Loop for X11Loop {
     }
 
     fn request_exit_policy_reevaluation(&self) {
-        self.exit_reevaluation.set(true);
+        self.exit_reevaluation.store(true, Ordering::Release);
         if let Err(error) = self.doorbell.ring() {
             tracing::error!(%error, "an exit-policy request could not wake the X11 loop");
         }

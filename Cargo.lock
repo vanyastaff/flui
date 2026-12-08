@@ -2605,6 +2605,7 @@ dependencies = [
  "slab",
  "smallvec",
  "smol_str",
+ "static_assertions",
  "thiserror 2.0.21",
  "tracing",
 ]

@@ -1438,7 +1438,7 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
         // DeferToChild over a hittable ColoredBox: the listener registers when
         // the child is hit.
         box_node(RenderListener::new(
-            Some(target),
+            Some(target.clone()),
             HitTestBehavior::DeferToChild,
         ))
         .child(box_node(RenderColoredBox::red(40.0, 40.0)).label("child")),
@@ -1466,7 +1466,7 @@ fn harness_listener_passes_layout_through_and_attaches_handler() {
         result
             .path()
             .iter()
-            .any(|entry| entry.pointer_target == Some(target)),
+            .any(|entry| entry.pointer_target.as_ref() == Some(&target)),
         "the listener's hit entry must carry its pointer target:\n{}",
         run.render_snapshot(),
     );
@@ -1499,7 +1499,7 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
     let mut mouse = RenderMouseRegion::new();
     mouse.set_mouse_region_target(Some(mouse_target));
     let mut interactive = RenderInteractive::new(RenderListener::new(
-        Some(pointer_target),
+        Some(pointer_target.clone()),
         HitTestBehavior::Opaque,
     ));
     assert!(interactive.set_mouse(Some(mouse)).is_none());
@@ -1529,7 +1529,7 @@ fn harness_interactive_carries_its_pointer_and_mouse_targets_on_one_entry() {
         result
             .path()
             .iter()
-            .any(|entry| entry.pointer_target == Some(pointer_target)),
+            .any(|entry| entry.pointer_target.as_ref() == Some(&pointer_target)),
         "the hit entry carries the pointer target:\n{}",
         run.render_snapshot(),
     );
@@ -1816,7 +1816,7 @@ fn harness_mouse_region_uses_one_tracker_target_for_hover_enter_and_exit() {
     });
 
     let mut region = RenderMouseRegion::new();
-    region.set_mouse_region_target(Some(mouse_target));
+    region.set_mouse_region_target(Some(mouse_target.clone()));
 
     let run = RenderTester::mount(box_node(region))
         .with_constraints(BoxConstraints::tight(Size::new(60.0, 30.0)))
@@ -8143,7 +8143,7 @@ fn harness_physical_shape_clips_accessible_bounds_and_updates_without_layout() {
             let mut run = RenderTester::mount(
                 box_node(
                     RenderPhysicalShape::new(Color::WHITE)
-                        .with_path_clip_target(target)
+                        .with_path_clip_target(target.clone())
                         .with_clip_behavior(initial),
                 )
                 .child(

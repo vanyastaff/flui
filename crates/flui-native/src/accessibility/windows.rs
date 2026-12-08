@@ -25,19 +25,12 @@
 //! retention and dispatch rules it relies on are executed on every host via
 //! [`BridgeShared`]'s own tests.
 
-// The adapter holds UIA objects that are not `Send`; the window claims
-// `Send`/`Sync` by hand: the workspace lint `unsafe_code = "warn"` is opted out
-// here, at the module boundary, rather than for the whole crate (see `lib.rs`).
-#![expect(
-    unsafe_code,
-    reason = "the adapter holds UIA objects that are not `Send`, and the window claims `Send`/`Sync` by hand"
-)]
-
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use accesskit::{ActionHandler, ActivationHandler, TreeUpdate};
 use accesskit_windows::SubclassingAdapter;
-use parking_lot::Mutex;
 use windows::Win32::Foundation::HWND;
 
 use super::bridge::{Action, Activation, BridgeShared};
@@ -52,60 +45,13 @@ use flui_semantics::{
 pub struct WindowsAccessibility {
     shared: Arc<BridgeShared>,
     /// The adapter needs `&mut` to publish, and the capability is shared
-    /// behind an `Arc`, so the mutability lives here rather than in the
+    /// behind an `Rc`, so the mutability lives here rather than in the
     /// trait. `Option` because the adapter's lifetime is deliberately
     /// shorter than the capability's: `detach` (window teardown)
-    /// or a same-thread [`Drop`] takes it out, and every later call through
-    /// a still-live `Arc` clone is a guarded no-op instead of a touch of
+    /// or [`Drop`] takes it out, and every later call through
+    /// a still-live `Rc` clone is a guarded no-op instead of a touch of
     /// torn-down subclass state.
-    adapter: Mutex<Option<SubclassingAdapter>>,
-    /// The thread that owns the subclass hook (the window's creating
-    /// thread) — the only thread allowed to run the adapter's destructor.
-    owner_thread: std::thread::ThreadId,
-}
-
-// SAFETY: per field, `shared` is `Arc<BridgeShared>`, itself `Send + Sync`
-// by construction (atomics + `Mutex`es over `Send + Sync` payloads);
-// `owner_thread` is a plain `ThreadId`. The `Mutex<Option<SubclassingAdapter>>`
-// serializes every touch of the adapter, whose auto-trait opt-outs come
-// from (a) the type-erased handler boxes, which this module only ever
-// fills with `Activation`/`Action` over `Arc<BridgeShared>` — concrete
-// `Send + Sync` types — and (b) the raw HWND-adjacent subclass state,
-// which is thread-AFFINE Win32 state: the hook itself only runs on the
-// window's owning thread (inside its message loop), and `update_if_active`
-// delegates to the inner UIA adapter, which AccessKit documents as
-// callable from any thread.
-//
-// The remaining affinity obligation — the destructor unhooks the subclass,
-// which Win32 requires on the owning thread — is ENFORCED, not merely
-// documented: `Self::drop` runs the adapter's destructor only when the
-// current thread is `owner_thread`, and otherwise leaks it (with a warning)
-// rather than unhooking cross-thread. Safe code can therefore move or drop
-// the last `Arc` anywhere without reaching an unsound path.
-unsafe impl Send for WindowsAccessibility {}
-// SAFETY: see `Send` above — all interior mutability is `Mutex`-guarded.
-unsafe impl Sync for WindowsAccessibility {}
-
-impl Drop for WindowsAccessibility {
-    fn drop(&mut self) {
-        let Some(adapter) = self.adapter.get_mut().take() else {
-            return;
-        };
-        if std::thread::current().id() == self.owner_thread {
-            drop(adapter);
-        } else {
-            // Unhooking a Win32 subclass from a foreign thread races the
-            // owner thread's message dispatch; leaking the hook is safe
-            // (the window is on its way down with it) and sound, so it is
-            // the only acceptable fallback.
-            crate::owner::panic_boundary::retain_off_owner_resource(adapter, || {
-                tracing::warn!(
-                    "leaking a UIA subclass adapter dropped off its owner thread \
-                     (unhooking cross-thread would race message dispatch)"
-                );
-            });
-        }
-    }
+    adapter: RefCell<Option<SubclassingAdapter>>,
 }
 
 impl WindowsAccessibility {
@@ -126,8 +72,7 @@ impl WindowsAccessibility {
 
         Self {
             shared,
-            adapter: Mutex::new(Some(adapter)),
-            owner_thread: std::thread::current().id(),
+            adapter: RefCell::new(Some(adapter)),
         }
     }
 }
@@ -168,13 +113,12 @@ impl<H: ActionHandler> ActionHandler for AskingAgain<H> {
 }
 
 impl crate::host::WindowAccessibility for WindowsAccessibility {
-    /// Unhook and drop the adapter now, on the caller's (owner) thread —
-    /// the deterministic half of teardown, called by the window's own
-    /// `Drop` **before** it destroys the HWND, so the subclass is removed
-    /// while the window still exists. Every later call through a still-live
-    /// capability `Arc` is a no-op. Idempotent.
+    /// Unhook and drop the adapter now, on the caller's (owner) thread,
+    /// called by the window's own `Drop` **before** it destroys the HWND, so
+    /// the subclass is removed while the window still exists. Every later call
+    /// through a still-live capability `Rc` is a no-op. Idempotent.
     fn detach(&self) {
-        let adapter = self.adapter.lock().take();
+        let adapter = self.adapter.borrow_mut().take();
         drop(adapter);
     }
 
@@ -191,8 +135,8 @@ impl crate::host::WindowAccessibility for WindowsAccessibility {
 impl crate::host::Accessibility<crate::owner::windows::WindowRef> for WindowsAccessibility {
     fn for_window(
         window: &crate::owner::windows::WindowRef,
-    ) -> Arc<dyn crate::host::WindowAccessibility> {
-        Arc::new(Self::new(window.hwnd()))
+    ) -> Rc<dyn crate::host::WindowAccessibility> {
+        Rc::new(Self::new(window.hwnd()))
     }
 }
 
@@ -226,12 +170,12 @@ impl PlatformAccessibility for WindowsAccessibility {
             return;
         };
         // AccessKit's contract: `QueuedEvents` must be raised OUTSIDE any
-        // lock the tree state lives behind, because UIA event handlers can
+        // borrow the tree state lives behind, because UIA event handlers can
         // re-enter. Hence the explicit guard drop before `raise`. A
         // shut-down capability (adapter taken by teardown) drops the update
-        // instead — see the `adapter` field doc.
+        // instead (see the `adapter` field doc).
         let events = {
-            let mut adapter = self.adapter.lock();
+            let mut adapter = self.adapter.borrow_mut();
             adapter
                 .as_mut()
                 .and_then(|adapter| adapter.update_if_active(move || update))

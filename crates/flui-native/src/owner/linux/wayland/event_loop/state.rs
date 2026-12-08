@@ -1,6 +1,6 @@
 //! What the owner's event queue dispatches into: the globals the loop binds itself.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::wl_output::{self, WlOutput};
@@ -67,9 +67,9 @@ pub(crate) struct WaylandState {
     /// The same outputs, as the windows read them.
     pub(super) live: LiveOutputs,
     /// The seats' input, offered every global the loop does not bind.
-    pub(super) input: Arc<dyn WaylandInput>,
+    pub(crate) input: Rc<dyn WaylandInput>,
     /// The clipboard, offered the same globals.
-    pub(super) clipboard: Arc<dyn WaylandClipboard>,
+    pub(crate) clipboard: Rc<dyn WaylandClipboard>,
     /// The seats' data devices, which the clipboard and drag share.
     pub(super) devices: DataDevices,
     /// The globals the loop binds for itself, while it starts: each is

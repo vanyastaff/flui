@@ -28,7 +28,6 @@
 
 use std::any::Any;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use flui_platform::PlatformWindow;
 use flui_platform::text::store::TextStoreHost;
@@ -90,7 +89,6 @@ mod sealed {
 pub(crate) use sealed::{CoreHostWindow, OwnerThreadToken};
 
 /// What `window` delivers to the handler it was opened with.
-#[cfg(all(debug_assertions, feature = "native-capture"))]
 pub(crate) fn delivery_of(
     window: &dyn HostWindow,
 ) -> &crate::owner::window_delivery::WindowDelivery {
@@ -142,7 +140,7 @@ pub trait HostWindow: Any + sealed::Sealed + PlatformWindow {
     /// integration is never active (`Absent`). `None` only from a window that
     /// has no bridge at all; a composition root that gets `None` never
     /// enables semantics assembly.
-    fn accessibility(&self) -> Option<Arc<dyn PlatformAccessibility>>;
+    fn accessibility(&self) -> Option<Rc<dyn PlatformAccessibility>>;
 
     /// This window's text-store host (ADR-0135), for a backend whose input
     /// methods pull from the focused field's store; `None` for a push-model

@@ -1319,7 +1319,7 @@ fn dragstart_runs_a_waiting_session_and_refuses_otherwise() {
     let starting = Rc::new(RefCell::new(None));
     {
         let (source, ended, starting) =
-            (Arc::clone(&source), Rc::clone(&ended), Rc::clone(&starting));
+            (Rc::clone(&source), Rc::clone(&ended), Rc::clone(&starting));
         *window.on_press.borrow_mut() = Some(Box::new(move || {
             *starting.borrow_mut() = Some(source.start(os_drag_request(&ended)));
         }));

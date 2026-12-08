@@ -192,7 +192,7 @@ impl RenderView for DragAutoscrollAnchor {
         ctx: &RenderObjectContext<'_>,
         render_object: &mut Self::RenderObject,
     ) {
-        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().copied()
+        if let Some(target) = render_object.metadata_as::<LocalPayloadTarget>().cloned()
             && let Err(error) = ctx.unregister_local_payload(target)
         {
             tracing::debug!(?error, "scrollable drop receiver was already unregistered");

@@ -45,8 +45,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::cell::Cell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use cursor_icon::CursorIcon;
@@ -944,20 +944,20 @@ impl Damage {
 /// Whether the compositor holds a buffer: from the commit that carries it to
 /// its `release`. Shared with the buffer's dispatch, which hears the release.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Lent(Rc<Cell<bool>>);
+pub(crate) struct Lent(Arc<AtomicBool>);
 
 impl Lent {
     /// The compositor released the buffer.
     pub(crate) fn release(&self) {
-        self.0.set(false);
+        self.0.store(false, Ordering::Release);
     }
 
     fn lend(&self) {
-        self.0.set(true);
+        self.0.store(true, Ordering::Release);
     }
 
     fn is_lent(&self) -> bool {
-        self.0.get()
+        self.0.load(Ordering::Acquire)
     }
 }
 
@@ -1685,7 +1685,6 @@ pub(crate) mod surfaces {
     };
     use crate::executor::NativeExecutor;
     use crate::owner::linux::wayland::{FramePointer, LoopWaker, WaylandState};
-    use crate::owner::slot::OwnerSlot;
 
     /// The fonts the host's windows draw their titles with, made the first
     /// time a window draws its own frame: the bundled faces at once, and the
@@ -1946,20 +1945,13 @@ pub(crate) mod surfaces {
     /// what a piece's says is not read.
     pub(crate) struct FramePiece;
 
-    /// A frame buffer's user data: the mark its `release` clears. The mark
-    /// is the owner thread's, where the frame draws and the release is
-    /// dispatched; the slot is what lets a proxy's user data, which any
-    /// thread may hold, carry it.
-    pub(crate) struct FrameBuffer(OwnerSlot<Lent>);
+    /// A frame buffer's user data: the mark its `release` clears.
+    pub(crate) struct FrameBuffer(Lent);
 
     impl FrameBuffer {
         /// The user data of a buffer whose release clears `lent`.
         fn new(lent: &Lent) -> Self {
-            let mark = OwnerSlot::new();
-            // A mark the slot could not keep is never cleared: the buffer
-            // is not drawn into again, and goes as the oldest of its set.
-            drop(mark.replace(lent.clone()));
-            Self(mark)
+            Self(lent.clone())
         }
     }
 
@@ -2258,13 +2250,11 @@ pub(crate) mod surfaces {
             _: &mut Self,
             _: &WlBuffer,
             event: wl_buffer::Event,
-            FrameBuffer(mark): &FrameBuffer,
+            FrameBuffer(lent): &FrameBuffer,
             _: &Connection,
             _: &QueueHandle<Self>,
         ) {
-            if let wl_buffer::Event::Release = event
-                && let Some(lent) = mark.cloned()
-            {
+            if let wl_buffer::Event::Release = event {
                 lent.release();
             }
         }

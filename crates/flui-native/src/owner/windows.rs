@@ -36,7 +36,7 @@ pub(crate) mod single_instance;
 /// instance the host names has no value, and its owner window gets no hook.
 #[cfg(not(feature = "single-instance"))]
 pub(crate) mod single_instance {
-    use std::sync::Arc;
+    use std::rc::Rc;
 
     use super::control::OwnerMessages;
 
@@ -46,7 +46,7 @@ pub(crate) mod single_instance {
 
     impl FirstInstance {
         /// Unreachable: no value exists.
-        pub(crate) fn into_hook(self) -> Arc<dyn OwnerMessages> {
+        pub(crate) fn into_hook(self) -> Rc<dyn OwnerMessages> {
             match self {}
         }
     }
@@ -310,7 +310,7 @@ pub(crate) trait WindowsHost: 'static {
     ) -> Result<Rc<dyn control::OwnerPreferences>, PlatformError>;
 
     /// The channel the owner's system notices take to the application.
-    fn notices(app: &Arc<AppDelivery>) -> Arc<dyn NoticeChannel>;
+    fn notices(app: &Rc<AppDelivery>) -> Rc<dyn NoticeChannel>;
 
     /// The lifecycle the owner keeps for the table's lifecycle position.
     fn lifecycle(owner: &control::OwnerSeeds<'_>) -> Rc<dyn control::OwnerLifecycle>;
@@ -326,7 +326,7 @@ pub(crate) trait WindowsHost: 'static {
     /// The loop holds it and answers the table's drag position from it, the
     /// owner window hands it the transport's own messages, and every window
     /// the loop opens takes and starts drags through it.
-    fn drag() -> Arc<dyn HostDrag>;
+    fn drag() -> Rc<dyn HostDrag>;
 }
 
 /// The host's monitors as the loop and the windows it opens reach them, which
@@ -415,14 +415,14 @@ pub(crate) fn is_flui_window(hwnd: HWND) -> bool {
 /// procedure.
 pub(crate) trait HostDrag: control::OwnerMessages + DragTransport {
     /// The drag source `window`, created on this thread, hands out.
-    fn drag_source(self: Arc<Self>, window: WindowRef) -> Arc<dyn PlatformDragSource>;
+    fn drag_source(self: Rc<Self>, window: WindowRef) -> Rc<dyn PlatformDragSource>;
 
     /// Make `window`, which FLUI's class just created on this thread, a drop
     /// target, reporting at the window's scale as it changes. The caller keeps
     /// the registration for the window and revokes it as the window is
-    /// destroyed; `None` when registration failed (or off the owner thread),
-    /// and the window takes no drags.
-    fn register_target(self: Arc<Self>, window: &CreatedWindow) -> Option<Box<dyn DropTarget>>;
+    /// destroyed; `None` when registration failed, and the window takes no
+    /// drags.
+    fn register_target(self: Rc<Self>, window: &CreatedWindow) -> Option<Box<dyn DropTarget>>;
 }
 
 /// One window's registration as an OLE drop target, which the window's
@@ -444,8 +444,8 @@ pub(crate) trait DropTarget {
 /// The drag position: the transport the host's [`WindowsHost::drag`] made,
 /// which the loop holds.
 impl host::Drag<WindowsLoop> for WindowsLoop {
-    fn data_transfer(owner: &WindowsLoop) -> Arc<dyn DragTransport> {
-        Arc::clone(&owner.drag) as Arc<dyn DragTransport>
+    fn data_transfer(owner: &WindowsLoop) -> Rc<dyn DragTransport> {
+        Rc::clone(&owner.drag) as Rc<dyn DragTransport>
     }
 }
 
@@ -553,7 +553,7 @@ pub(crate) trait WindowMessages {
 /// (`host::Input::on_keyboard_layout_change`).
 pub(crate) struct AppHooks {
     /// The loop's delivery to the application's handler.
-    pub(crate) app: Arc<AppDelivery>,
+    pub(crate) app: Rc<AppDelivery>,
     /// The owner a due turn deadline gives its turn to.
     pub(crate) signal: std::sync::Weak<crate::owner::signal::OwnerSignal>,
     /// Called when the keyboard layout changes.
@@ -564,7 +564,7 @@ impl AppHooks {
     /// The hooks over `app` and the owner behind `signal`, with no keyboard
     /// layout callback.
     pub(crate) fn new(
-        app: Arc<AppDelivery>,
+        app: Rc<AppDelivery>,
         signal: std::sync::Weak<crate::owner::signal::OwnerSignal>,
     ) -> Self {
         Self {
@@ -590,7 +590,7 @@ pub(crate) struct CreatedWindow {
     pub(crate) scale: WindowScale,
     /// Its callbacks, which a feature dispatches what it hears for the window
     /// to.
-    pub(crate) delivery: Arc<WindowDelivery>,
+    pub(crate) delivery: Rc<WindowDelivery>,
     /// What the application gave the loop, shared with every window of it.
     pub(crate) app_hooks: Rc<RefCell<AppHooks>>,
     /// The system preference source the loop keeps, which measures the
@@ -605,7 +605,7 @@ pub(crate) struct CreatedWindow {
     pub(crate) apartment: Rc<ComApartment>,
     /// The loop's drag-and-drop transport, which makes the window a drop
     /// target.
-    pub(crate) drag: Arc<dyn HostDrag>,
+    pub(crate) drag: Rc<dyn HostDrag>,
 }
 
 impl CreatedWindow {
@@ -890,7 +890,7 @@ impl WindowsLoop {
         for attempt in 0..3 {
             let refused = std::panic::catch_unwind(|| {
                 Self::admit::<testing::QuietHost>(
-                    Arc::new(testing::NoWindows),
+                    Rc::new(testing::NoWindows),
                     &source,
                     <testing::QuietHost>::drag,
                     None,
@@ -926,16 +926,16 @@ pub struct WindowsLoop {
     pub(crate) owner_control: control::OwnerControl,
     /// What the loop delivers to the application's handler, which `run`
     /// binds; the owner context and every window share it.
-    pub(crate) app: Arc<AppDelivery>,
+    pub(crate) app: Rc<AppDelivery>,
     /// The drag-and-drop transport, as the table made it: the platform's one
     /// data-transfer source, which every window it opens shares.
-    pub(crate) drag: Arc<dyn HostDrag>,
+    pub(crate) drag: Rc<dyn HostDrag>,
     /// Message-only window for platform messages
     message_window: HWND,
 
     /// The windows of FLUI's class: the window feature's, which opens and
     /// keeps them.
-    pub(crate) windows: Arc<dyn ClassWindows>,
+    pub(crate) windows: Rc<dyn ClassWindows>,
 
     // The platform-level handlers (callbacks from platform to framework)
     // are not a field: they live in the owner control context, reachable
@@ -977,7 +977,7 @@ impl WindowsLoop {
     /// [`PlatformError::Init`] when the process's window class is already
     /// registered for another host, and whatever the native setup refuses.
     pub(crate) fn try_new<H: WindowsHost>(
-        windows: Arc<dyn ClassWindows>,
+        windows: Rc<dyn ClassWindows>,
         instance: Option<single_instance::FirstInstance>,
     ) -> Result<Self, PlatformError> {
         Self::admit::<H>(windows, WindowIdentity::source(), H::drag, instance)
@@ -987,8 +987,8 @@ impl WindowsLoop {
     /// a test that drives the transport through a handle of its own.
     #[cfg(test)]
     pub(crate) fn with_drag<H: WindowsHost>(
-        windows: Arc<dyn ClassWindows>,
-        drag: Arc<dyn HostDrag>,
+        windows: Rc<dyn ClassWindows>,
+        drag: Rc<dyn HostDrag>,
     ) -> Result<Self, PlatformError> {
         Self::admit::<H>(windows, WindowIdentity::source(), move || drag, None)
     }
@@ -998,9 +998,9 @@ impl WindowsLoop {
     /// exhaustion refuses before COM is initialized or any HWND exists, so a
     /// refusal (and every caught retry) leaves nothing to release.
     fn admit<H: WindowsHost>(
-        windows: Arc<dyn ClassWindows>,
+        windows: Rc<dyn ClassWindows>,
         source: &std::sync::atomic::AtomicU64,
-        drag: impl FnOnce() -> Arc<dyn HostDrag>,
+        drag: impl FnOnce() -> Rc<dyn HostDrag>,
         instance: Option<single_instance::FirstInstance>,
     ) -> Result<Self, PlatformError> {
         let owner_identity = WindowIdentity::mint_from(source);
@@ -1036,7 +1036,7 @@ impl WindowsLoop {
         // retires its preference subscriptions and receiver through the guard.
         let drag = drag();
         let displays = H::displays();
-        let app = Arc::new(AppDelivery::new());
+        let app = Rc::new(AppDelivery::new());
         // What launched the application waits for its `ready`.
         app.opened(crate::owner::launch_arguments::launched_by(
             H::launch_arguments(),
@@ -1046,13 +1046,13 @@ impl WindowsLoop {
         notices.mark_held_stale_on_wake(Arc::downgrade(&displays) as _);
         let owner_control = control::OwnerControl::try_new::<H>(
             owner_identity,
-            Arc::downgrade(&windows),
-            std::iter::once(Arc::clone(&drag) as Arc<dyn control::OwnerMessages>)
+            Rc::downgrade(&windows),
+            std::iter::once(Rc::clone(&drag) as Rc<dyn control::OwnerMessages>)
                 .chain(instance.map(single_instance::FirstInstance::into_hook))
-                .collect::<Vec<Arc<dyn control::OwnerMessages>>>(),
+                .collect::<Vec<Rc<dyn control::OwnerMessages>>>(),
             Arc::clone(&displays),
             notices,
-            Arc::clone(&app),
+            Rc::clone(&app),
         )?;
 
         // SAFETY: `GetModuleHandleW(None)` queries the current process
@@ -1407,7 +1407,6 @@ impl host::Loop for WindowsLoop {
         ));
         let guard = RunGuard(Rc::clone(&self));
         self.app.bind(handler, &platform, &hooks);
-        self.app.resume_through_signal(&self.owner_control.signal);
         self.app
             .ready(OwnerPlatform::new(Rc::clone(&platform), Rc::clone(&hooks)))
             .map_err(PlatformError::bootstrap)?;

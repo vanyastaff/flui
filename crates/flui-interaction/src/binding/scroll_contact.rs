@@ -36,7 +36,7 @@ use crate::{
     events::{CancelReason, PointerCancel, PointerEvent, PointerKind, PointerSource},
     gesture::{DragAxis, DragGestureRecognizer, GestureRecognizer},
     ids::InputSurface,
-    pointer::{HitTestEntry, HitTestResult, PointerTarget, active_dispatch_handle},
+    pointer::{HitTestEntry, HitTestResult, InteractionDispatchHandle, PointerTarget},
 };
 
 /// The top bit of a virtual contact's pointer id. Platform pointer ids are
@@ -273,13 +273,22 @@ impl GestureBinding {
         first: &mut FirstPanic,
     ) -> (HitTestResult, Option<Rc<Arbitration>>) {
         let mut path = HitTestResult::new();
-        let Ok(handle) = active_dispatch_handle() else {
+        let Some(first_pointer) = fresh
+            .path()
+            .iter()
+            .find_map(|entry| entry.pointer_target.as_ref())
+        else {
+            return (path, None);
+        };
+        let Ok(handle) = first_pointer.lane_handle() else {
             return (path, None);
         };
         let feeds = |entry: &HitTestEntry| {
             entry
                 .pointer_target
-                .filter(|target| handle.feeds_scroll_contacts(*target))
+                .as_ref()
+                .filter(|target| handle.feeds_scroll_contacts(target))
+                .cloned()
         };
         if !fresh.path().iter().any(|entry| feeds(entry).is_some()) {
             return (path, None);
@@ -292,7 +301,7 @@ impl GestureBinding {
                 kept.transform = entry.transform;
                 path.path_mut().push(kept);
             }
-            let Some(scroll) = entry.scroll_target else {
+            let Some(scroll) = entry.scroll_target.as_ref() else {
                 continue;
             };
             let Some((axis, can_scroll)) = handle.scroll_target_axis(scroll) else {
@@ -309,10 +318,10 @@ impl GestureBinding {
             if !eligible {
                 continue;
             }
-            let Ok(proxy) = self.register_scroll_proxy(axis, &verdict) else {
+            let Ok(proxy) = self.register_scroll_proxy(&handle, axis, &verdict) else {
                 continue;
             };
-            proxies.push(proxy);
+            proxies.push(proxy.clone());
             let mut stand_in = HitTestEntry::new(entry.target).pointer_target(proxy);
             stand_in.transform = entry.transform;
             path.path_mut().push(stand_in);
@@ -331,10 +340,10 @@ impl GestureBinding {
     /// target on `axis`: its win is the scroll target's.
     fn register_scroll_proxy(
         &self,
+        handle: &InteractionDispatchHandle,
         axis: Axis,
         verdict: &Rc<Cell<Verdict>>,
     ) -> Result<PointerTarget, crate::pointer::InteractionDispatchError> {
-        let handle = active_dispatch_handle()?;
         let axis = match axis {
             Axis::Horizontal => DragAxis::Horizontal,
             Axis::Vertical => DragAxis::Vertical,
@@ -371,12 +380,15 @@ fn retire_contact(contact: &ScrollContact) {
 }
 
 fn retire_proxies(arbitration: &Arbitration) {
-    let Ok(handle) = active_dispatch_handle() else {
+    let Some(first) = arbitration.proxies.first() else {
+        return;
+    };
+    let Ok(handle) = first.lane_handle() else {
         return;
     };
     for proxy in &arbitration.proxies {
         // A proxy already gone with its lane has nothing left to release.
-        let _ = handle.unregister_pointer(*proxy);
+        let _ = handle.unregister_pointer(proxy.clone());
     }
 }
 

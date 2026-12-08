@@ -283,7 +283,7 @@ mod lifecycle_derivation_tests {
                     })
                     .expect("register lifecycle target");
                 let mut result = HitTestResult::new();
-                result.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target));
+                result.add(HitTestEntry::new(RenderId::new(1)).pointer_target(target.clone()));
                 let down = make_down_event(Offset::new(3.0, 5.0), PointerKind::Touch)
                     .expect("finite test position");
                 ui_runtime

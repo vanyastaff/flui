@@ -30,25 +30,23 @@ use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v
 };
 
 use super::cursors::show_cursor;
-use super::{PointerWire, SeatEvent, SeatKey, Shared, Wire, arrival, surface_key};
+use super::{
+    PointerWire, Recorder, SeatEvent, SeatKey, Shared, Wire, arrival, shared_of, surface_key,
+};
 use crate::input::assembly::NativeDevice;
 use crate::owner::linux::wayland::WaylandState;
 
 /// Constrain the pointer of the seat whose keyboard is in the window `id`
 /// as `grab` asks, after ending what the window held
 /// ([`WaylandInput::hold_pointer`](crate::owner::linux::wayland::WaylandInput::hold_pointer)).
-pub(super) fn hold(
-    shared: &Arc<Shared>,
-    id: WindowId,
-    grab: CursorGrab,
-) -> Result<(), PlatformFailure> {
-    let surface = shared
-        .windows
-        .with(|windows| {
-            let window = windows.iter_mut().find(|held| held.id == id)?;
-            Some((window.surface.clone(), window.hold.take()))
-        })
-        .flatten();
+pub(super) fn hold(shared: &Shared, id: WindowId, grab: CursorGrab) -> Result<(), PlatformFailure> {
+    let surface = {
+        let mut windows = shared.windows.borrow_mut();
+        windows
+            .iter_mut()
+            .find(|held| held.id == id)
+            .map(|window| (window.surface.clone(), window.hold.take()))
+    };
     let Some((surface, held)) = surface else {
         return Err(PlatformFailure::Failed {
             message: "the window is not open on this Wayland loop".to_owned(),
@@ -64,26 +62,26 @@ pub(super) fn hold(
     };
     // The seat whose keyboard is in the window: a window in none holds
     // nothing, as one without the focus.
-    let found = shared
-        .objects
-        .with(|objects| {
-            let seat = objects
-                .seats
-                .iter()
-                .find(|seat| seat.keyboard_focus.as_ref() == Some(&surface))?;
-            let pointer = seat.pointer.as_ref()?;
-            Some((
-                seat.key,
-                pointer.pointer.clone(),
-                pointer.device,
-                objects.constraints.clone(),
-                objects
-                    .relative
-                    .as_ref()
-                    .map(|(_, manager)| manager.clone()),
-            ))
-        })
-        .flatten();
+    let found = {
+        let objects = shared.objects.borrow();
+        objects
+            .seats
+            .iter()
+            .find(|seat| seat.keyboard_focus.as_ref() == Some(&surface))
+            .and_then(|seat| {
+                let pointer = seat.pointer.as_ref()?;
+                Some((
+                    seat.key,
+                    pointer.pointer.clone(),
+                    pointer.device,
+                    objects.constraints.clone(),
+                    objects
+                        .relative
+                        .as_ref()
+                        .map(|(_, manager)| manager.clone()),
+                ))
+            })
+    };
     let Some((seat, pointer, device, constraints, relative)) = found else {
         return Ok(());
     };
@@ -92,7 +90,7 @@ pub(super) fn hold(
     };
     let (_, constraints, queue) = constraints.ok_or_else(|| refused("pointer constraints"))?;
     let data = || ConstraintData {
-        shared: Arc::downgrade(shared),
+        recorder: Arc::downgrade(&shared.recorder),
         window: id,
     };
     // Oneshot: the constraint holds while the window has the keyboard,
@@ -111,7 +109,7 @@ pub(super) fn hold(
                 &pointer,
                 &queue,
                 RelativeData {
-                    shared: Arc::downgrade(shared),
+                    recorder: Arc::downgrade(&shared.recorder),
                     window: id,
                     device,
                 },
@@ -133,18 +131,16 @@ pub(super) fn hold(
         constraint,
         active: false,
     };
-    let unheld = shared
-        .windows
-        .with(
-            |windows| match windows.iter_mut().find(|held| held.id == id) {
-                Some(window) => {
-                    window.hold = Some(hold);
-                    None
-                }
-                None => Some(hold),
-            },
-        )
-        .flatten();
+    let unheld = {
+        let mut windows = shared.windows.borrow_mut();
+        match windows.iter_mut().find(|held| held.id == id) {
+            Some(window) => {
+                window.hold = Some(hold);
+                None
+            }
+            None => Some(hold),
+        }
+    };
     if let Some(hold) = unheld {
         drop(hold.destroy());
     }
@@ -224,21 +220,17 @@ pub(super) fn end_hold(shared: &Shared, id: WindowId, hold: Hold) {
     if let Some(pointer) = hold.destroy() {
         let shown = shared
             .windows
-            .with(|windows| {
-                windows
-                    .iter()
-                    .find(|window| window.id == id)
-                    .map(|window| (window.cursor.clone(), (window.scale)()))
-            })
-            .flatten();
-        shared.objects.with(|objects| {
-            if let Some(held) = objects.pointer_mut(&pointer) {
-                held.locked = false;
-            }
-            if let Some((cursor, scale)) = shown {
-                show_cursor(shared, objects, surface_key(id), &cursor, scale);
-            }
-        });
+            .borrow()
+            .iter()
+            .find(|window| window.id == id)
+            .map(|window| (window.cursor.clone(), (window.scale)()));
+        let mut objects = shared.objects.borrow_mut();
+        if let Some(held) = objects.pointer_mut(&pointer) {
+            held.locked = false;
+        }
+        if let Some((cursor, scale)) = shown {
+            show_cursor(shared, &mut objects, surface_key(id), &cursor, scale);
+        }
     }
     shared.record(Wire::Grab(id));
 }
@@ -248,17 +240,13 @@ pub(super) fn end_hold(shared: &Shared, id: WindowId, hold: Hold) {
 pub(super) fn let_go_on_leave(shared: &Shared, seat: SeatKey, surface: &WlSurface) {
     let ended: Vec<(WindowId, Hold)> = shared
         .windows
-        .with(|windows| {
-            windows
-                .iter_mut()
-                .filter(|window| {
-                    window.surface == *surface
-                        && window.hold.as_ref().is_some_and(|hold| hold.seat == seat)
-                })
-                .filter_map(|window| Some((window.id, window.hold.take()?)))
-                .collect()
+        .borrow_mut()
+        .iter_mut()
+        .filter(|window| {
+            window.surface == *surface && window.hold.as_ref().is_some_and(|hold| hold.seat == seat)
         })
-        .unwrap_or_default();
+        .filter_map(|window| Some((window.id, window.hold.take()?)))
+        .collect();
     for (id, hold) in ended {
         end_hold(shared, id, hold);
     }
@@ -269,19 +257,16 @@ pub(super) fn let_go_on_leave(shared: &Shared, seat: SeatKey, surface: &WlSurfac
 pub(super) fn let_go_of_pointer(shared: &Shared, pointer: &WlPointer) {
     let ended: Vec<(WindowId, Hold)> = shared
         .windows
-        .with(|windows| {
-            windows
-                .iter_mut()
-                .filter(|window| {
-                    window
-                        .hold
-                        .as_ref()
-                        .is_some_and(|hold| hold.pointer == *pointer)
-                })
-                .filter_map(|window| Some((window.id, window.hold.take()?)))
-                .collect()
+        .borrow_mut()
+        .iter_mut()
+        .filter(|window| {
+            window
+                .hold
+                .as_ref()
+                .is_some_and(|hold| hold.pointer == *pointer)
         })
-        .unwrap_or_default();
+        .filter_map(|window| Some((window.id, window.hold.take()?)))
+        .collect();
     for (id, hold) in ended {
         end_hold(shared, id, hold);
     }
@@ -297,33 +282,30 @@ fn constraint_said(shared: &Shared, id: WindowId, object: &ObjectId, active: boo
         Carried(Option<WlPointer>),
         Ended(Hold),
     }
-    let said = shared
-        .windows
-        .with(|windows| {
-            let window = windows.iter_mut().find(|window| window.id == id)?;
-            let hold = window
-                .hold
-                .as_mut()
-                .filter(|hold| hold.constrains_by(object))?;
-            if active {
-                hold.active = true;
-                Some(Said::Carried(hold.locked_pointer().cloned()))
-            } else {
-                window.hold.take().map(Said::Ended)
-            }
-        })
-        .flatten();
+    let said = (|| {
+        let mut windows = shared.windows.borrow_mut();
+        let window = windows.iter_mut().find(|window| window.id == id)?;
+        let hold = window
+            .hold
+            .as_mut()
+            .filter(|hold| hold.constrains_by(object))?;
+        if active {
+            hold.active = true;
+            Some(Said::Carried(hold.locked_pointer().cloned()))
+        } else {
+            window.hold.take().map(Said::Ended)
+        }
+    })();
     match said {
         Some(Said::Carried(locked)) => {
             if let Some(locked) = locked {
-                shared.objects.with(|objects| {
-                    if let Some(held) = objects.pointer_mut(&locked) {
-                        held.locked = true;
-                        if let Some((_, serial)) = held.focus {
-                            held.pointer.set_cursor(serial, None, 0, 0);
-                        }
+                let mut objects = shared.objects.borrow_mut();
+                if let Some(held) = objects.pointer_mut(&locked) {
+                    held.locked = true;
+                    if let Some((_, serial)) = held.focus {
+                        held.pointer.set_cursor(serial, None, 0, 0);
                     }
-                });
+                }
             }
             shared.record(Wire::Grab(id));
         }
@@ -334,14 +316,14 @@ fn constraint_said(shared: &Shared, id: WindowId, object: &ObjectId, active: boo
 
 /// A grab's user data: the window it is for.
 pub(crate) struct ConstraintData {
-    shared: Weak<Shared>,
+    recorder: Weak<Recorder>,
     window: WindowId,
 }
 
 /// A locked pointer's relative pointer's user data: the window that holds
 /// it, and the pointer's device label.
 pub(crate) struct RelativeData {
-    shared: Weak<Shared>,
+    recorder: Weak<Recorder>,
     window: WindowId,
     device: NativeDevice,
 }
@@ -374,14 +356,14 @@ impl Dispatch<ZwpRelativePointerManagerV1, ()> for WaylandState {
 
 impl Dispatch<ZwpConfinedPointerV1, ConstraintData> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         confined: &ZwpConfinedPointerV1,
         event: zwp_confined_pointer_v1::Event,
         data: &ConstraintData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = data.shared.upgrade() else {
+        let Some(shared) = shared_of(state, &data.recorder) else {
             return;
         };
         let active = match event {
@@ -389,20 +371,20 @@ impl Dispatch<ZwpConfinedPointerV1, ConstraintData> for WaylandState {
             zwp_confined_pointer_v1::Event::Unconfined => false,
             _ => return,
         };
-        constraint_said(&shared, data.window, &confined.id(), active);
+        constraint_said(shared, data.window, &confined.id(), active);
     }
 }
 
 impl Dispatch<ZwpLockedPointerV1, ConstraintData> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         locked: &ZwpLockedPointerV1,
         event: zwp_locked_pointer_v1::Event,
         data: &ConstraintData,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = data.shared.upgrade() else {
+        let Some(shared) = shared_of(state, &data.recorder) else {
             return;
         };
         let active = match event {
@@ -410,13 +392,13 @@ impl Dispatch<ZwpLockedPointerV1, ConstraintData> for WaylandState {
             zwp_locked_pointer_v1::Event::Unlocked => false,
             _ => return,
         };
-        constraint_said(&shared, data.window, &locked.id(), active);
+        constraint_said(shared, data.window, &locked.id(), active);
     }
 }
 
 impl Dispatch<ZwpRelativePointerV1, RelativeData> for WaylandState {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &ZwpRelativePointerV1,
         event: zwp_relative_pointer_v1::Event,
         data: &RelativeData,
@@ -433,7 +415,7 @@ impl Dispatch<ZwpRelativePointerV1, RelativeData> for WaylandState {
         else {
             return;
         };
-        let Some(shared) = data.shared.upgrade() else {
+        let Some(shared) = shared_of(state, &data.recorder) else {
             return;
         };
         // Relative motion comes whether or not the pointer is locked: it is

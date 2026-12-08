@@ -184,7 +184,7 @@ impl<'ctx, P: Protocol, A: Arity, PD: ParentData> HitTestContext<'ctx, P, A, PD>
     }
 
     pub(crate) fn self_hit_pointer_target(&self) -> Option<PointerTarget> {
-        self.self_hit_pointer_target
+        self.self_hit_pointer_target.clone()
     }
 
     pub(crate) fn take_self_hit_cursor(&mut self) -> Option<CursorRequest> {

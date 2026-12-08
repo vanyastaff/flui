@@ -13,13 +13,7 @@
 //! page with no Clipboard API keeps every write for itself, answering
 //! [`ClipboardError::ApplicationOnly`].
 
-// The page has one thread, so the clipboard claims `Send`/`Sync` by hand: the
-// workspace lint `unsafe_code = "warn"` is opted out here, at the module
-// boundary, rather than for the whole crate (see `lib.rs`).
-#![expect(
-    unsafe_code,
-    reason = "the page has one thread, so the clipboard claims `Send`/`Sync` by hand"
-)]
+#![forbid(unsafe_code)]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -47,12 +41,6 @@ impl std::fmt::Debug for WebClipboard {
         f.debug_struct("WebClipboard").finish_non_exhaustive()
     }
 }
-
-// SAFETY: the page has one thread (the module refuses `+atomics`), so the value
-// is never reached from another.
-unsafe impl Send for WebClipboard {}
-// SAFETY: one thread, as for `Send` above: no second thread can share it.
-unsafe impl Sync for WebClipboard {}
 
 impl WebClipboard {
     pub fn new() -> Self {

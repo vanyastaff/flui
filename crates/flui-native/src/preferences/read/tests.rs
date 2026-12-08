@@ -573,9 +573,10 @@ fn a_change_read_in_owner_work_wakes_the_owner() {
     // work is the first to read after it.
     rig.source.notice();
     let source = Arc::clone(&rig.source);
-    rig.signal.run_for_window(Arc::new(move || {
+    let wake = OwnerSignal::owner_wake(&rig.signal, &rig.slot, move || {
         let _ = source.sample();
-    }));
+    });
+    wake();
     rig.run_posted_turns();
     assert_eq!(rig.delivered.borrow().last(), Some(&values(650)));
     assert_eq!(

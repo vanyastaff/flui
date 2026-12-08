@@ -256,7 +256,7 @@ impl PhysicalClipSource for PathClip {
     const DIAGNOSTIC_NAME: &'static str = "RenderPhysicalShape";
 
     fn compute_clip(&self, size: Size) -> Path {
-        if let Some(target) = self.target {
+        if let Some(target) = self.target.clone() {
             match resolve_path_clip_target(target, size) {
                 Ok(path) => return path,
                 Err(error) => {
@@ -569,8 +569,8 @@ impl RenderPhysicalClip<PathClip> {
     /// Returns the owner-lane path clip target, if one is installed.
     #[inline]
     #[must_use]
-    pub const fn path_clip_target(&self) -> Option<PathClipTarget> {
-        self.clip_source.target
+    pub fn path_clip_target(&self) -> Option<PathClipTarget> {
+        self.clip_source.target.clone()
     }
 
     /// Whether a clipper is currently installed.
