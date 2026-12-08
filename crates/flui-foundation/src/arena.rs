@@ -59,15 +59,7 @@ const RELEASE_FACTOR: usize = 4;
 ///
 /// A collection that is still alive cannot meet a reset:
 ///
-/// ```compile_fail,E0502
-/// use flui_foundation::arena::{FrameArena, FrameVec};
-///
-/// let mut arena = FrameArena::new();
-/// let mut kept: FrameVec<'_, u8> = Vec::new_in(&arena);
-/// kept.push(1);
-/// arena.reset();
-/// kept.push(2);
-/// ```
+/// `tests/ui/frame_arena_reset_with_a_live_collection.rs` pins the diagnostic (`tests/compiler_guards.rs`).
 pub struct FrameArena {
     /// Every chunk opened since the last reset; the cursor bumps through the last one.
     chunks: RefCell<Vec<Chunk>>,
