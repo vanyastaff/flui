@@ -1,5 +1,5 @@
 use crate::BuildTarget;
-use crate::build::apple_signing::{self, BundlePlatform, Planned};
+use crate::build::apple_signing::{self, BundlePlan, BundlePlatform};
 use crate::build::platform::{BuildUnit as CargoBuildUnit, BuilderContext};
 use crate::build::{
     AndroidBuilder, AppBundle, BuilderContextBuilder, DesktopBuilder, IosBuilder, Platform,
@@ -71,7 +71,7 @@ impl BuildOptions {
 #[serde(untagged)]
 enum ArtifactSigning {
     Apk(crate::build::android_signing::PackageSigning),
-    Apple(apple_signing::BundleSigning),
+    Apple(apple_signing::Signature),
 }
 
 impl std::fmt::Display for ArtifactSigning {
@@ -252,8 +252,9 @@ fn validate_options(target: BuildTarget, options: &BuildOptions) -> CliResult<()
     }
     if options.dry_run && !matches!(target, BuildTarget::Ios | BuildTarget::Macos) {
         return Err(CliError::Usage(format!(
-            "--dry-run shows how an iOS or macOS bundle is signed; `flui build {target}` signs \
-             none, so pass it with `flui build ios --dry-run` or `flui build macos --dry-run`"
+            "--dry-run shows how an iOS or macOS bundle is signed, and only `flui build ios` and \
+             `flui build macos` take it: pass it with `flui build ios --dry-run` or `flui build \
+             macos --dry-run`, not with `flui build {target}`"
         )));
     }
     if options.dry_run && (options.library || options.universal) {
@@ -593,38 +594,54 @@ fn build_ios(options: &BuildOptions, output: Option<&PathBuf>) -> CliResult<Vec<
 
 /// How the bundle `ctx` builds for `triple` on `platform` is signed, as the
 /// project's `[signing.apple]` in `config` asks: every refusal the project or
-/// the host decides of it, made before anything compiles. Says so when the
-/// bundle is not signed with a certificate, unless this host stages no bundle
-/// (a macOS build off a Mac copies the bare executable).
+/// the host decides of it, made before anything compiles. A build says what
+/// there is to say of the signature ([`BundlePlan::remark`]); a dry run
+/// shows it in the plan instead.
 fn apple_plan(
     ctx: &BuilderContext,
     platform: BundlePlatform,
     triple: &str,
     config: Option<&crate::config::FluiConfig>,
     options: &BuildOptions,
-) -> CliResult<Planned> {
+) -> CliResult<BundlePlan> {
     let settings = config.and_then(|config| config.signing.apple.as_ref());
     let mode = if options.dry_run {
         apple_signing::Mode::DryRun
     } else {
         apple_signing::Mode::Build
     };
-    let planned = block_on(apple_signing::plan_bundle(
-        ctx, platform, triple, settings, mode,
-    ))?;
-    let stages_bundle = platform != BundlePlatform::Macos || cfg!(target_os = "macos");
+    let planned = block_on(BundlePlan::resolve(ctx, platform, triple, settings, mode))?;
     if !options.dry_run
-        && stages_bundle
-        && let Some(remark) = planned.plan.remark(&planned.declarations)
+        && let Some(remark) = planned.remark()
     {
         ui::remark(remark)?;
     }
     Ok(planned)
 }
 
+/// What a macOS build that stages no bundle says when `[signing.apple]`
+/// names an identity: the executable it delivers is not signed. `universal`
+/// is `--universal`, which fuses an executable on any host; otherwise the
+/// host is not a Mac, which alone stages the bundle `[signing.apple]` signs.
+fn unbundled_signing_remark(
+    config: Option<&crate::config::FluiConfig>,
+    universal: bool,
+) -> Option<&'static str> {
+    config
+        .and_then(|config| config.signing.apple.as_ref())
+        .and_then(|apple| apple.identity.as_ref())?;
+    Some(if universal {
+        "flui.toml's [signing.apple] signs an .app bundle, and --universal delivers a bare \
+         executable: it is not signed"
+    } else {
+        "flui.toml's [signing.apple] signs the .app bundle only a Mac stages: this host copies \
+         the bare executable, which is not signed"
+    })
+}
+
 /// What `--dry-run` prints of `planned`, the bundle in `output_dir`: the
 /// `build.plan` event in `--json`, its lines on stdout otherwise.
-fn show_plan(planned: &Planned, output_dir: &Path) -> CliResult<()> {
+fn show_plan(planned: &BundlePlan, output_dir: &Path) -> CliResult<()> {
     use std::io::Write as _;
 
     let description = planned.describe(output_dir);
@@ -833,14 +850,11 @@ fn build_specific_platform(
 
     let mut ctx = builder.build();
 
-    // A Mac host stages a `.app`, signed as `[signing.apple]` asks; on any
-    // other host only a refusal of that table is decided here, before the
-    // application compiles.
-    let names_apple_signing = config
-        .as_ref()
-        .is_some_and(|config| config.signing.apple.is_some());
-    let signing = if target == BuildTarget::Macos
-        && (cfg!(target_os = "macos") || options.dry_run || names_apple_signing)
+    // A Mac host stages a `.app`, signed as `[signing.apple]` asks, with
+    // every refusal made before the application compiles; a dry run shows
+    // that plan on any host. Another host stages no bundle, so it resolves
+    // no plan and says the executable it copies is not signed.
+    let signing = if target == BuildTarget::Macos && (cfg!(target_os = "macos") || options.dry_run)
     {
         let planned = apple_plan(
             &ctx,
@@ -855,7 +869,12 @@ fn build_specific_platform(
         }
         let signing = planned.plan.signing();
         ctx.apple_signing = Some(planned.plan);
-        cfg!(target_os = "macos").then_some(signing)
+        Some(signing)
+    } else if target == BuildTarget::Macos
+        && let Some(remark) = unbundled_signing_remark(config.as_ref(), false)
+    {
+        ui::remark(remark)?;
+        Some(apple_signing::Signature::Unsigned)
     } else {
         None
     };
@@ -887,7 +906,8 @@ fn build_specific_platform(
         target_triple
     ));
 
-    let kind = if target == BuildTarget::Macos {
+    // Only a Mac host stages the bundle; another copies the bare executable.
+    let kind = if target == BuildTarget::Macos && cfg!(target_os = "macos") {
         "app-bundle"
     } else {
         "binary"
@@ -912,7 +932,7 @@ fn build_macos_universal(
     const SLICES: [&str; 2] = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
 
     let workspace_root = std::env::current_dir()?;
-    ensure_flui_project(&workspace_root)?;
+    let config = ensure_flui_project(&workspace_root)?;
 
     let spinner = ui::spinner();
     spinner.start("Building universal macOS binary (arm64 + x86_64)...");
@@ -920,6 +940,10 @@ fn build_macos_universal(
         "This fuses both architecture slices into one executable with `lipo`; \
          the result is not an .app bundle, unlike a plain `flui build macos`.",
     )?;
+    let signing = unbundled_signing_remark(config.as_ref(), true);
+    if let Some(remark) = signing {
+        ui::remark(remark)?;
+    }
 
     let profile = if options.release {
         Profile::Release
@@ -1020,9 +1044,13 @@ fn build_macos_universal(
 
     spinner.stop(format!("{} Universal binary built", style("✓").green()));
 
-    Ok(vec![
-        Artifact::new("binary", fused, size_bytes).with_label("universal binary (not bundled)"),
-    ])
+    let artifact =
+        Artifact::new("binary", fused, size_bytes).with_label("universal binary (not bundled)");
+    // A project that asks for signing reads in `--json` that this one is not.
+    Ok(vec![match signing {
+        Some(_) => artifact.signed(ArtifactSigning::Apple(apple_signing::Signature::Unsigned)),
+        None => artifact,
+    }])
 }
 
 #[cfg(test)]
@@ -1030,7 +1058,7 @@ mod tests {
     use super::{Artifact, ArtifactSigning, BuildOptions, validate_options};
     use crate::BuildTarget;
     use crate::build::android_signing::PackageSigning;
-    use crate::build::apple_signing::BundleSigning;
+    use crate::build::apple_signing::Signature;
     use crate::error::CliError;
 
     /// `--dry-run` is refused, naming the flag, for every platform but iOS
@@ -1069,6 +1097,53 @@ mod tests {
         };
         assert!(refused(BuildTarget::Ios, &library));
         assert!(refused(BuildTarget::Macos, &universal));
+        // The refusal names the targets that take the flag and says nothing
+        // of what the refused one signs: `flui build desktop` signs the
+        // `.app` it stages on a Mac.
+        let Err(CliError::Usage(message)) = validate_options(
+            BuildTarget::Desktop,
+            &BuildOptions {
+                dry_run: true,
+                ..BuildOptions::default()
+            },
+        ) else {
+            panic!("a dry run of `flui build desktop` is refused");
+        };
+        assert_eq!(
+            message,
+            "--dry-run shows how an iOS or macOS bundle is signed, and only `flui build ios` and \
+             `flui build macos` take it: pass it with `flui build ios --dry-run` or `flui build \
+             macos --dry-run`, not with `flui build desktop`"
+        );
+    }
+
+    /// A macOS build that stages no bundle, a universal one on any host or
+    /// any build off a Mac, says its executable is not signed when
+    /// `[signing.apple]` names an identity, and says nothing otherwise.
+    #[test]
+    fn an_unbundled_mac_build_says_it_signs_nothing() {
+        let config = |table: &str| {
+            toml::from_str::<crate::config::FluiConfig>(&format!(
+                "[app]\nname = \"a\"\nversion = \"0.1.0\"\nid = \"com.example.a\"\n{table}"
+            ))
+            .expect("a flui.toml")
+        };
+        let signing = config("[signing.apple]\nidentity = \"-\"\n");
+        let team_only = config("[signing.apple]\nteam = \"ABCDE12345\"\n");
+        let none = config("");
+        assert!(
+            super::unbundled_signing_remark(Some(&signing), true)
+                .is_some_and(|remark| remark.contains("--universal delivers a bare executable"))
+        );
+        assert!(
+            super::unbundled_signing_remark(Some(&signing), false)
+                .is_some_and(|remark| remark.contains("this host copies the bare executable"))
+        );
+        for config in [Some(&team_only), Some(&none), None] {
+            for universal in [true, false] {
+                assert_eq!(super::unbundled_signing_remark(config, universal), None);
+            }
+        }
     }
 
     /// A `--json` result says how an APK was signed, so a CI job sees a
@@ -1085,12 +1160,12 @@ mod tests {
         assert_eq!(keyed.to_json()["signing"], "application-key");
         for (signing, json, shown) in [
             (
-                BundleSigning::Signed,
+                Signature::Signed,
                 "signed",
                 "signed with the application's certificate",
             ),
-            (BundleSigning::AdHoc, "ad-hoc", "signed ad hoc"),
-            (BundleSigning::Unsigned, "unsigned", "unsigned"),
+            (Signature::AdHoc, "ad-hoc", "signed ad hoc"),
+            (Signature::Unsigned, "unsigned", "unsigned"),
         ] {
             let bundle = Artifact::new("app-bundle", "Notes.app".into(), 1)
                 .signed(ArtifactSigning::Apple(signing));

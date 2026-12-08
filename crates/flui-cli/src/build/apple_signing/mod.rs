@@ -18,18 +18,21 @@
 //!   application only with its profile, and a certificate, since a device runs
 //!   no ad hoc signature.
 //! - A Simulator build is always signed ad hoc, with no device entitlements.
-//! - A macOS build with a certificate takes the hardened runtime and a secure
-//!   timestamp; it needs `macos_profile` only when it claims an entitlement a
-//!   profile must allow, the associated domains among them. Without a
-//!   profile it claims no entitlement.
+//! - A macOS build with a certificate takes the hardened runtime on each
+//!   main executable and a secure timestamp on every code item; it needs
+//!   `macos_profile` only when it claims an entitlement a profile must allow,
+//!   the associated domains among them. Without a profile it claims no
+//!   entitlement.
 //! - A build without an identity is not signed, and says so.
 //!
 //! [`Plan::resolve`] makes every refusal the project or the host decides
-//! before cargo runs: the keys, the profile file, and on macOS the profile
-//! decoded by `security cms -D` and checked against what the bundle claims
-//! ([`profile`]). [`Plan::sign`] runs after the bundle is staged and before it
-//! is published: the profile copied into the bundle, then `codesign` on each
-//! nested item and on the bundle, then `codesign --verify` ([`codesign`]).
+//! before cargo runs: the keys, the team a certificate's common name names,
+//! the profile file, read once and bounded in size, and on macOS those bytes
+//! decoded by `security cms -D` and checked against the identity and what
+//! the bundle claims ([`profile`]). [`Plan::sign`] runs after the bundle is
+//! staged in its scratch directory and before it is published: the same
+//! bytes written into the bundle, then `codesign` on each nested item and on
+//! the bundle, then `codesign --verify` ([`codesign`]).
 
 mod codesign;
 mod entitlements;
@@ -43,11 +46,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use identity::{SigningIdentity, TeamId};
-pub(crate) use plan::{BundlePlatform, Mode, Plan, Planned, plan_bundle};
-// The bundle is staged, and so signed by this runner, only on a Mac host.
-#[cfg(target_os = "macos")]
-pub(crate) use plan::run_tool;
+pub(crate) use identity::{Identity, TeamId};
+pub(crate) use plan::{BundlePlan, BundlePlatform, Mode, Plan};
 
 /// `[signing.apple]` in `flui.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -55,7 +55,7 @@ pub(crate) use plan::run_tool;
 pub(crate) struct Settings {
     /// The certificate `codesign` signs with, or `-` for ad hoc.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) identity: Option<SigningIdentity>,
+    pub(crate) identity: Option<Identity>,
     /// The team the certificate and the profiles belong to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) team: Option<TeamId>,
@@ -73,7 +73,7 @@ pub(crate) struct Settings {
 /// its `--json` result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-pub(crate) enum BundleSigning {
+pub(crate) enum Signature {
     /// With the certificate `[signing.apple] identity` names.
     Signed,
     /// Ad hoc: no certificate, so it runs only on the Simulator or the Mac
@@ -83,7 +83,7 @@ pub(crate) enum BundleSigning {
     Unsigned,
 }
 
-impl std::fmt::Display for BundleSigning {
+impl std::fmt::Display for Signature {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Signed => "signed with the application's certificate",
@@ -135,16 +135,21 @@ pub(crate) enum Error {
     /// The profile `flui.toml` names is not a file.
     #[error("flui.toml: [signing.apple] {key} {} is not a file", .path.display())]
     ProfileMissing { key: &'static str, path: PathBuf },
+    /// The profile file cannot be read.
+    #[error("the provisioning profile {} cannot be read: {reason}", .path.display())]
+    ProfileUnreadable { path: PathBuf, reason: String },
     /// The profile is larger than any profile is.
     #[error(
-        "the provisioning profile {} holds {bytes} bytes, more than the {limit} a profile needs",
+        "the provisioning profile {} holds more than the {limit} bytes a profile needs",
         .path.display()
     )]
-    ProfileTooLarge {
-        path: PathBuf,
-        bytes: u64,
-        limit: u64,
-    },
+    ProfileTooLarge { path: PathBuf, limit: u64 },
+    /// The certificate's common name names another team than `team`.
+    #[error(
+        "flui.toml: [signing.apple] identity is a certificate of team {named}, by the Team ID its \
+         common name ends with, not of [signing.apple] team {team}"
+    )]
+    IdentityOfOtherTeam { named: String, team: TeamId },
     /// Signing was asked for on a host without `codesign` and `security`.
     #[error(
         "flui.toml's [signing.apple] signs with `codesign` and `security`, which only macOS has: \

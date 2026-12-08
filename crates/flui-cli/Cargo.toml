@@ -68,6 +68,9 @@ cargo_metadata = { workspace = true }
 cargo-platform = { workspace = true }
 tempfile = { workspace = true }
 sha2 = { workspace = true }
+# `[signing.apple] identity` by its SHA-1 hash is compared with the hash of each
+# certificate a provisioning profile lists (`build/apple_signing/profile.rs`).
+sha1 = { workspace = true }
 # Reads the exports of an image `flui run` builds (`commands/run/image_session.rs`): an image
 # without the entry `#[flui::main]` writes is run by process restart.
 object = { version = "0.41", default-features = false, features = ["read", "std"] }

@@ -115,7 +115,7 @@ library is the one `cargo ndk -o` copied for the scene crate
 
 `build/apple_signing/` signs the iOS and macOS bundles as `[signing.apple]` asks (`identity`,
 `team`, `ios_profile`, `macos_profile`, `deny_unknown_fields`). `identity.rs` holds the two values
-`codesign` and the profile checks read, `SigningIdentity` (`-`, a SHA-1 hash or a common name that
+`codesign` and the profile checks read, `Identity` (`-`, a SHA-1 hash or a common name that
 cannot be read as a flag) and `TeamId`, refused when the file loads with the key named
 (`an_identity_is_ad_hoc_a_hash_or_a_common_name`, `a_team_id_is_ten_capitals_and_digits`,
 `the_apple_signing_table_is_checked_when_it_loads`).

@@ -2,15 +2,23 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{BundlePlatform, Mode, Plan, Request};
+use super::{BundlePlatform, MAX_PROFILE_BYTES, Mode, Plan, Request, read_profile};
 use crate::build::apple_opening::ApplePlatform;
-use crate::build::apple_signing::testing::{ASSOCIATED_DOMAINS_ANY, profile_plist};
-use crate::build::apple_signing::{BundleSigning, Error, Settings, SigningIdentity, TeamId};
+use crate::build::apple_signing::codesign::{CodeItem, shell_line, sign_args, verify_args};
+use crate::build::apple_signing::profile::Refusal;
+use crate::build::apple_signing::testing::{
+    ASSOCIATED_DOMAINS_ANY, CERTIFICATE_SHA1, profile_plist,
+};
+use crate::build::apple_signing::{Error, Identity, Settings, Signature, TeamId};
 use crate::declarations::Declarations;
 
 /// 2026-01-01T00:00:00Z.
 const NOW: Duration = Duration::from_hours(490_896);
 const CERTIFICATE: &str = "Apple Development: Jane Doe (ABCDE12345)";
+
+/// The bytes the tests' profile file holds; `security cms -D` is a
+/// stand-in that returns the host's decoded plist for them.
+const ENVELOPE: &[u8] = b"a CMS envelope";
 
 /// One row of the resolution table: its label, the host, the bundle, the
 /// table, the declarations, the mode, and how it is signed or refused.
@@ -21,12 +29,12 @@ type Case<'a> = (
     Settings,
     &'a Declarations,
     Mode,
-    Result<BundleSigning, Error>,
+    Result<Signature, Error>,
 );
 
 fn settings(identity: Option<&str>, team: Option<&str>, ios: bool, macos: bool) -> Settings {
     Settings {
-        identity: identity.map(|identity| SigningIdentity::try_new(identity).expect("identity")),
+        identity: identity.map(|identity| Identity::try_new(identity).expect("identity")),
         team: team.map(|team| TeamId::try_new(team).expect("team")),
         ios_profile: ios.then(|| PathBuf::from("signing/notes.mobileprovision")),
         macos_profile: macos.then(|| PathBuf::from("signing/notes.provisionprofile")),
@@ -40,11 +48,11 @@ fn domains() -> Declarations {
     )
 }
 
-/// The host a plan is resolved on: whether it signs, whether the profile
-/// files exist and how large they are, and what `security cms -D` prints.
+/// The host a plan is resolved on: whether it signs, what reading the
+/// profile file gives, and what `security cms -D` prints.
 struct Host {
     signs: bool,
-    profile_bytes: Option<u64>,
+    profile: std::io::Result<Option<Vec<u8>>>,
     decoded: Result<String, String>,
 }
 
@@ -52,7 +60,7 @@ impl Host {
     fn mac(decoded: String) -> Self {
         Self {
             signs: true,
-            profile_bytes: Some(12_000),
+            profile: Ok(Some(ENVELOPE.to_vec())),
             decoded: Ok(decoded),
         }
     }
@@ -60,7 +68,7 @@ impl Host {
     fn linux() -> Self {
         Self {
             signs: false,
-            profile_bytes: Some(12_000),
+            profile: Ok(Some(ENVELOPE.to_vec())),
             decoded: Err("BUG: no `security` off macOS".to_owned()),
         }
     }
@@ -80,11 +88,15 @@ impl Host {
             declarations,
             mode,
             host_signs: self.signs,
-            decode: &|path| {
-                assert!(self.signs, "decoded off macOS: {}", path.display());
+            read_profile: &|_| match &self.profile {
+                Ok(bytes) => Ok(bytes.clone()),
+                Err(error) => Err(std::io::Error::new(error.kind(), error.to_string())),
+            },
+            decode: &|bytes| {
+                assert!(self.signs, "decoded off macOS");
+                assert_eq!(bytes, ENVELOPE, "the bytes read are the bytes decoded");
                 self.decoded.clone().map(String::into_bytes)
             },
-            profile_bytes: &|_| self.profile_bytes,
             now: SystemTime::UNIX_EPOCH + NOW,
         })
     }
@@ -93,6 +105,15 @@ impl Host {
 fn ios_profile(entitlements: &str) -> String {
     profile_plist(
         ApplePlatform::Ios,
+        "ABCDE12345.com.example.notes",
+        "2027-01-01T00:00:00Z",
+        entitlements,
+    )
+}
+
+fn macos_profile(entitlements: &str) -> String {
+    profile_plist(
+        ApplePlatform::Macos,
         "ABCDE12345.com.example.notes",
         "2027-01-01T00:00:00Z",
         entitlements,
@@ -109,8 +130,11 @@ fn every_refusal_is_made_before_the_compile() {
     let with_domains = domains();
     let signed = ios_profile(ASSOCIATED_DOMAINS_ANY);
     let device = BundlePlatform::Ios;
+    let mac = BundlePlatform::Macos;
     let full = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, true);
     let profile = PathBuf::from("/project/signing/notes.mobileprovision");
+    let mac_profile = PathBuf::from("/project/signing/notes.provisionprofile");
+    let bytes = |length: u64| Ok(Some(vec![0; usize::try_from(length).expect("a length")]));
     let cases: Vec<Case<'_>> = vec![
         (
             "no signing",
@@ -119,7 +143,7 @@ fn every_refusal_is_made_before_the_compile() {
             Settings::default(),
             &none,
             Mode::Build,
-            Ok(BundleSigning::Unsigned),
+            Ok(Signature::Unsigned),
         ),
         (
             "the Simulator",
@@ -128,7 +152,7 @@ fn every_refusal_is_made_before_the_compile() {
             full.clone(),
             &with_domains,
             Mode::Build,
-            Ok(BundleSigning::AdHoc),
+            Ok(Signature::AdHoc),
         ),
         (
             "a profile without an identity",
@@ -138,6 +162,17 @@ fn every_refusal_is_made_before_the_compile() {
             &none,
             Mode::Build,
             Err(Error::ProfileWithoutIdentity { key: "ios_profile" }),
+        ),
+        (
+            "a Mac profile without an identity",
+            Host::linux(),
+            mac,
+            settings(None, Some("ABCDE12345"), false, true),
+            &none,
+            Mode::Build,
+            Err(Error::ProfileWithoutIdentity {
+                key: "macos_profile",
+            }),
         ),
         (
             "an ad hoc device",
@@ -158,6 +193,18 @@ fn every_refusal_is_made_before_the_compile() {
             Err(Error::DeviceNeedsProfile),
         ),
         (
+            "a certificate of another team",
+            Host::mac(signed.clone()),
+            mac,
+            settings(Some(CERTIFICATE), Some("ZZZZZ99999"), false, false),
+            &none,
+            Mode::DryRun,
+            Err(Error::IdentityOfOtherTeam {
+                named: "ABCDE12345".to_owned(),
+                team: TeamId::try_new("ZZZZZ99999").expect("team"),
+            }),
+        ),
+        (
             "a profile without a team",
             Host::linux(),
             device,
@@ -169,7 +216,7 @@ fn every_refusal_is_made_before_the_compile() {
         (
             "a missing profile",
             Host {
-                profile_bytes: None,
+                profile: Ok(None),
                 ..Host::linux()
             },
             device,
@@ -182,20 +229,61 @@ fn every_refusal_is_made_before_the_compile() {
             }),
         ),
         (
-            "an oversized profile",
+            "a missing Mac profile",
             Host {
-                profile_bytes: Some(2 << 20),
+                profile: Ok(None),
+                ..Host::mac(String::new())
+            },
+            mac,
+            full.clone(),
+            &none,
+            Mode::Build,
+            Err(Error::ProfileMissing {
+                key: "macos_profile",
+                path: mac_profile.clone(),
+            }),
+        ),
+        (
+            "an unreadable profile",
+            Host {
+                profile: Err(std::io::Error::other("permission denied")),
                 ..Host::linux()
             },
             device,
             full.clone(),
             &none,
             Mode::Build,
+            Err(Error::ProfileUnreadable {
+                path: profile.clone(),
+                reason: "permission denied".to_owned(),
+            }),
+        ),
+        (
+            "a profile one byte over the bound",
+            Host {
+                profile: bytes(MAX_PROFILE_BYTES + 1),
+                ..Host::linux()
+            },
+            device,
+            full.clone(),
+            &none,
+            Mode::DryRun,
             Err(Error::ProfileTooLarge {
                 path: profile.clone(),
-                bytes: 2 << 20,
                 limit: 1 << 20,
             }),
+        ),
+        (
+            "a profile at the bound",
+            Host {
+                profile: bytes(MAX_PROFILE_BYTES),
+                ..Host::linux()
+            },
+            device,
+            full.clone(),
+            &none,
+            Mode::DryRun,
+            Ok(Signature::Signed),
         ),
         (
             "a certificate off macOS",
@@ -213,7 +301,7 @@ fn every_refusal_is_made_before_the_compile() {
             full.clone(),
             &with_domains,
             Mode::DryRun,
-            Ok(BundleSigning::Signed),
+            Ok(Signature::Signed),
         ),
         (
             "an undecodable profile",
@@ -238,9 +326,29 @@ fn every_refusal_is_made_before_the_compile() {
             &with_domains,
             Mode::Build,
             Err(Error::Profile {
-                path: profile,
-                refusal: super::super::profile::Refusal::MissingEntitlement {
+                path: profile.clone(),
+                refusal: Refusal::MissingEntitlement {
                     key: "com.apple.developer.associated-domains",
+                },
+            }),
+        ),
+        (
+            "a profile without the certificate",
+            Host::mac(ios_profile("")),
+            device,
+            settings(
+                Some("0123456789ABCDEF0123456789ABCDEF01234567"),
+                Some("ABCDE12345"),
+                true,
+                false,
+            ),
+            &none,
+            Mode::Build,
+            Err(Error::Profile {
+                path: profile,
+                refusal: Refusal::CertificateNotListed {
+                    sha1: "0123456789ABCDEF0123456789ABCDEF01234567".to_owned(),
+                    listed: vec![CERTIFICATE_SHA1.to_owned()],
                 },
             }),
         ),
@@ -251,12 +359,21 @@ fn every_refusal_is_made_before_the_compile() {
             full.clone(),
             &with_domains,
             Mode::Build,
-            Ok(BundleSigning::Signed),
+            Ok(Signature::Signed),
+        ),
+        (
+            "a Mac with its profile on macOS",
+            Host::mac(macos_profile(ASSOCIATED_DOMAINS_ANY)),
+            mac,
+            settings(Some(CERTIFICATE_SHA1), Some("ABCDE12345"), false, true),
+            &with_domains,
+            Mode::Build,
+            Ok(Signature::Signed),
         ),
         (
             "a Mac with domains and no profile",
             Host::mac(signed.clone()),
-            BundlePlatform::Macos,
+            mac,
             settings(Some(CERTIFICATE), Some("ABCDE12345"), true, false),
             &with_domains,
             Mode::Build,
@@ -267,16 +384,16 @@ fn every_refusal_is_made_before_the_compile() {
         (
             "a Mac without domains or a profile",
             Host::mac(signed.clone()),
-            BundlePlatform::Macos,
+            mac,
             settings(Some(CERTIFICATE), None, false, false),
             &none,
             Mode::Build,
-            Ok(BundleSigning::Signed),
+            Ok(Signature::Signed),
         ),
         (
             "a Mac certificate off macOS",
             Host::linux(),
-            BundlePlatform::Macos,
+            mac,
             settings(Some(CERTIFICATE), None, false, false),
             &none,
             Mode::Build,
@@ -285,7 +402,7 @@ fn every_refusal_is_made_before_the_compile() {
         (
             "an ad hoc Mac with a profile",
             Host::linux(),
-            BundlePlatform::Macos,
+            mac,
             settings(Some("-"), None, false, true),
             &none,
             Mode::Build,
@@ -296,31 +413,31 @@ fn every_refusal_is_made_before_the_compile() {
         (
             "an ad hoc Mac",
             Host::mac(signed.clone()),
-            BundlePlatform::Macos,
+            mac,
             settings(Some("-"), None, false, false),
             &none,
             Mode::Build,
-            Ok(BundleSigning::AdHoc),
+            Ok(Signature::AdHoc),
         ),
         (
             "an ad hoc Mac off macOS",
             Host::linux(),
-            BundlePlatform::Macos,
+            mac,
             settings(Some("-"), None, false, false),
             &none,
             Mode::Build,
             Err(Error::NeedsMacos),
         ),
         (
-            "a Mac profile for iOS",
+            "an iOS profile for a Mac",
             Host::mac(signed),
-            BundlePlatform::Macos,
+            mac,
             full,
             &none,
             Mode::Build,
             Err(Error::Profile {
-                path: PathBuf::from("/project/signing/notes.provisionprofile"),
-                refusal: super::super::profile::Refusal::Malformed(
+                path: mac_profile,
+                refusal: Refusal::Malformed(
                     "its entitlements name no `com.apple.application-identifier`".to_owned(),
                 ),
             }),
@@ -338,28 +455,133 @@ fn every_refusal_is_made_before_the_compile() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A dry run lists the profile's decoding before the compile, then the
-/// profile's copy, `codesign` with the entitlements and the verification,
-/// with the entitlements plist the bundle claims; off macOS it says the
-/// profile was not read.
+/// The profile file is read to one byte past the bound and no further, and
+/// a path with no regular file reads as none.
 #[test]
-fn a_dry_run_lists_the_entitlements_and_every_command() {
+fn a_profile_is_read_to_one_byte_past_its_bound() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let large = dir.path().join("large.mobileprovision");
+    let limit = usize::try_from(MAX_PROFILE_BYTES).expect("a length");
+    std::fs::write(&large, vec![7; limit + 10]).expect("a large profile");
+    assert_eq!(
+        read_profile(&large).expect("read").map(|bytes| bytes.len()),
+        Some(limit + 1)
+    );
+    let small = dir.path().join("small.mobileprovision");
+    std::fs::write(&small, ENVELOPE).expect("a profile");
+    assert_eq!(read_profile(&small).expect("read"), Some(ENVELOPE.to_vec()));
+    assert_eq!(read_profile(dir.path()).expect("a directory"), None);
+    assert_eq!(
+        read_profile(&dir.path().join("gone.mobileprovision")).expect("missing"),
+        None
+    );
+}
+
+/// What the build says of each plan, chosen by `remark`: an unsigned
+/// bundle is named unsigned, with or without domains; an ad hoc one only
+/// when the application declares domains, the Simulator's naming its
+/// missing entitlements; a certificate's only when its profile's App ID
+/// prefix is not the team and domains are declared.
+#[test]
+fn each_plan_says_what_it_signs() {
+    let none = Declarations::default();
+    let with = domains();
+    let remark = |plan: &Plan, declarations| plan.remark("com.example.notes", declarations);
+    let unsigned = Plan::unconfigured(BundlePlatform::Ios);
+    assert_eq!(
+        remark(&unsigned, &none).as_deref(),
+        Some("No [signing.apple] identity in flui.toml: the bundle is not signed")
+    );
+    assert!(
+        remark(&unsigned, &with).is_some_and(|text| text.contains(
+            "not signed; the links of its \
+                                                                 associated domains \
+                                                                 (notes.example.com)"
+        )),
+        "{:?}",
+        remark(&unsigned, &with)
+    );
+    let simulator = Plan::unconfigured(BundlePlatform::IosSimulator);
+    assert_eq!(remark(&simulator, &none), None);
+    assert!(
+        remark(&simulator, &with).is_some_and(|text| text.starts_with(
+            "The Simulator bundle is signed ad hoc, without the device's entitlements; the links"
+        )),
+        "{:?}",
+        remark(&simulator, &with)
+    );
+    let ad_hoc_mac = Host::mac(String::new())
+        .resolve(
+            BundlePlatform::Macos,
+            &settings(Some("-"), None, false, false),
+            &none,
+            Mode::Build,
+        )
+        .expect("an ad hoc plan");
+    assert_eq!(remark(&ad_hoc_mac, &none), None);
+    assert!(
+        remark(&ad_hoc_mac, &with)
+            .is_some_and(|text| text.starts_with("The bundle is signed ad hoc; the links")),
+        "{:?}",
+        remark(&ad_hoc_mac, &with)
+    );
+
+    let full = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, false);
+    let signed = Host::mac(ios_profile(ASSOCIATED_DOMAINS_ANY))
+        .resolve(BundlePlatform::Ios, &full, &with, Mode::Build)
+        .expect("a plan");
+    assert_eq!(remark(&signed, &with), None);
+    let other_prefix = ios_profile(ASSOCIATED_DOMAINS_ANY).replace(
+        "<string>ABCDE12345.com.example.notes</string>",
+        "<string>PREFIX6789.com.example.notes</string>",
+    );
+    let prefixed = Host::mac(other_prefix)
+        .resolve(BundlePlatform::Ios, &full, &with, Mode::Build)
+        .expect("a plan under another prefix");
+    assert_eq!(remark(&prefixed, &none), None);
+    assert_eq!(
+        remark(&prefixed, &with).as_deref(),
+        Some(
+            "The profile's App ID prefix is PREFIX6789, not the team ABCDE12345: the \
+             apple-app-site-association of notes.example.com names the application as \
+             PREFIX6789.com.example.notes, and `flui doctor --domains`, which looks for the \
+             team, reports that entry as another team's"
+        )
+    );
+}
+
+/// A dry run lists the profile's decoding before the compile, the places
+/// nested code is looked for with the command each item found there is
+/// signed with, then the profile's copy, `codesign` with the entitlements
+/// file and the verification at the published path, and the entitlements
+/// plist the bundle claims; off macOS it says the profile was not read.
+#[test]
+fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
     let full = settings(Some(CERTIFICATE), Some("ABCDE12345"), true, false);
     let plan = Host::mac(ios_profile(ASSOCIATED_DOMAINS_ANY))
         .resolve(BundlePlatform::Ios, &full, &domains(), Mode::DryRun)
         .expect("a plan");
-    let description = plan.describe(Path::new("out/Notes.app"), "com.example.notes", &domains());
+    let description = plan.describe(Path::new("/out/Notes.app"), "com.example.notes", &domains());
     assert_eq!(
         description.before_compile,
         vec!["security cms -D -i /project/signing/notes.mobileprovision"]
     );
     assert_eq!(
+        description.nested_code,
+        vec![
+            "Frameworks/*.framework, Frameworks/*.dylib: codesign --force --sign 'Apple \
+             Development: Jane Doe (ABCDE12345)' <item>",
+            "PlugIns/*.appex: codesign --force --sign 'Apple Development: Jane Doe \
+             (ABCDE12345)' <item>",
+        ]
+    );
+    assert_eq!(
         description.after_staging,
         vec![
-            "cp /project/signing/notes.mobileprovision out/Notes.app/embedded.mobileprovision",
+            "cp /project/signing/notes.mobileprovision /out/Notes.app/embedded.mobileprovision",
             "codesign --force --sign 'Apple Development: Jane Doe (ABCDE12345)' --entitlements \
-             Notes.entitlements out/Notes.app",
-            "codesign --verify --strict --verbose=2 out/Notes.app",
+             Notes.entitlements /out/Notes.app",
+            "codesign --verify --deep --strict --verbose=2 /out/Notes.app",
         ]
     );
     assert_eq!(
@@ -375,13 +597,48 @@ fn a_dry_run_lists_the_entitlements_and_every_command() {
         assert!(plist.contains(claimed), "{claimed}\n{plist}");
     }
     let text = description.to_text();
-    assert!(text.contains("Notes.entitlements:\n<?xml"), "{text}");
+    for shown in [
+        "Bundle: /out/Notes.app (staged and signed in a scratch directory beside it, then moved \
+         there)\n",
+        "Once the bundle is staged, each nested code item found at these places is signed \
+         first:\n  Frameworks/*.framework",
+        "Then the bundle, shown at the path it is published at:\n  cp ",
+        "Notes.entitlements, written in the scratch directory:\n<?xml",
+    ] {
+        assert!(text.contains(shown), "{shown}\n{text}");
+    }
     assert!(description.notes.is_empty(), "{:?}", description.notes);
+
+    let mac = Host::mac(macos_profile(""))
+        .resolve(
+            BundlePlatform::Macos,
+            &settings(Some(CERTIFICATE), Some("ABCDE12345"), false, true),
+            &Declarations::default(),
+            Mode::DryRun,
+        )
+        .expect("a Mac plan")
+        .describe(
+            Path::new("/out/Notes.app"),
+            "com.example.notes",
+            &Declarations::default(),
+        );
+    assert_eq!(
+        mac.after_staging[0],
+        "cp /project/signing/notes.provisionprofile \
+         /out/Notes.app/Contents/embedded.provisionprofile"
+    );
+    assert_eq!(mac.nested_code.len(), 5, "{:?}", mac.nested_code);
+    assert!(
+        mac.nested_code[0].ends_with("--timestamp <item>")
+            && mac.nested_code[1].ends_with("--options runtime --timestamp <item>"),
+        "{:?}",
+        mac.nested_code
+    );
 
     let off_macos = Host::linux()
         .resolve(BundlePlatform::Ios, &full, &domains(), Mode::DryRun)
         .expect("a plan")
-        .describe(Path::new("out/Notes.app"), "com.example.notes", &domains());
+        .describe(Path::new("/out/Notes.app"), "com.example.notes", &domains());
     assert!(
         off_macos
             .notes
@@ -399,40 +656,38 @@ fn a_dry_run_lists_the_entitlements_and_every_command() {
     );
 
     let simulator = Plan::unconfigured(BundlePlatform::IosSimulator).describe(
-        Path::new("out/Notes.app"),
+        Path::new("/out/Notes.app"),
         "com.example.notes",
         &domains(),
     );
-    assert_eq!(simulator.signing, BundleSigning::AdHoc);
+    assert_eq!(simulator.signing, Signature::AdHoc);
     assert_eq!(simulator.entitlements, None);
     assert_eq!(
         simulator.after_staging,
         vec![
-            "codesign --force --sign - out/Notes.app",
-            "codesign --verify --strict --verbose=2 out/Notes.app",
+            "codesign --force --sign - /out/Notes.app",
+            "codesign --verify --deep --strict --verbose=2 /out/Notes.app",
         ]
     );
-    let unsigned = Plan::unconfigured(BundlePlatform::Ios);
-    assert!(
-        unsigned.remark(&domains()).is_some_and(
-            |remark| remark.contains("not signed") && remark.contains("notes.example.com")
-        ),
-        "{:?}",
-        unsigned.remark(&domains())
+    let unsigned = Plan::unconfigured(BundlePlatform::Ios).describe(
+        Path::new("/out/Notes.app"),
+        "com.example.notes",
+        &domains(),
     );
+    assert!(unsigned.nested_code.is_empty() && unsigned.after_staging.is_empty());
 }
 
-/// Signing a staged bundle copies the profile in, writes the entitlements,
-/// signs the nested framework before the bundle and verifies last; the
-/// profile is checked again against what the bundle claims then, and an
-/// unsigned plan runs nothing.
+/// Signing a staged bundle writes into it the profile bytes read when the
+/// plan was resolved, not the file as it is by then, writes the
+/// entitlements, signs the nested framework before the bundle and verifies
+/// last; the profile is checked again against what the bundle claims then,
+/// and an unsigned plan runs nothing.
 #[test]
-fn signing_copies_the_profile_and_signs_inside_out() {
+fn signing_embeds_the_bytes_checked_and_signs_inside_out() {
     let dir = tempfile::tempdir().expect("temp dir");
     let project = dir.path().join("project");
     std::fs::create_dir_all(project.join("signing")).expect("signing dir");
-    let profile_bytes = b"a CMS envelope".as_slice();
-    std::fs::write(project.join("signing/notes.mobileprovision"), profile_bytes).expect("profile");
+    std::fs::write(project.join("signing/notes.mobileprovision"), ENVELOPE).expect("profile");
     let bundle = dir.path().join("Notes.app");
     std::fs::create_dir_all(bundle.join("Frameworks/Core.framework")).expect("framework");
     let scratch = dir.path().join("scratch");
@@ -447,11 +702,20 @@ fn signing_copies_the_profile_and_signs_inside_out() {
         declarations: &Declarations::default(),
         mode: Mode::Build,
         host_signs: true,
-        decode: &|_| Ok(decoded.clone().into_bytes()),
-        profile_bytes: &|_| Some(14),
+        read_profile: &read_profile,
+        decode: &|bytes| {
+            assert_eq!(bytes, ENVELOPE);
+            Ok(decoded.clone().into_bytes())
+        },
         now: SystemTime::UNIX_EPOCH + NOW,
     })
     .expect("a plan");
+    // The file changes between the check and the signature.
+    std::fs::write(
+        project.join("signing/notes.mobileprovision"),
+        b"another profile",
+    )
+    .expect("profile replaced");
 
     let mut ran: Vec<String> = Vec::new();
     plan.sign(
@@ -460,41 +724,42 @@ fn signing_copies_the_profile_and_signs_inside_out() {
         &Declarations::default(),
         &scratch,
         &mut |program: &str, args: &[OsString]| {
-            ran.push(super::shell_line(program, args));
+            ran.push(shell_line(program, args));
             Ok(Vec::new())
         },
     )
     .expect("signed");
+    let identity = Identity::try_new(CERTIFICATE).expect("identity");
     let entitlements = scratch.join("Notes.entitlements");
     assert_eq!(
         ran,
         vec![
-            super::shell_line(
+            shell_line(
                 "codesign",
-                &super::sign_args(
-                    &SigningIdentity::try_new(CERTIFICATE).expect("identity"),
+                &sign_args(
+                    &identity,
                     ApplePlatform::Ios,
                     &bundle.join("Frameworks/Core.framework"),
-                    None,
-                    false,
+                    CodeItem::Library,
                 ),
             ),
-            super::shell_line(
+            shell_line(
                 "codesign",
-                &super::sign_args(
-                    &SigningIdentity::try_new(CERTIFICATE).expect("identity"),
+                &sign_args(
+                    &identity,
                     ApplePlatform::Ios,
                     &bundle,
-                    Some(&entitlements),
-                    true,
+                    CodeItem::Bundle {
+                        entitlements: Some(&entitlements),
+                    },
                 ),
             ),
-            super::shell_line("codesign", &super::verify_args(&bundle)),
+            shell_line("codesign", &verify_args(&bundle)),
         ]
     );
     assert_eq!(
         std::fs::read(bundle.join("embedded.mobileprovision")).expect("embedded profile"),
-        profile_bytes
+        ENVELOPE
     );
     let written = std::fs::read_to_string(&entitlements).expect("entitlements written");
     assert!(
@@ -526,4 +791,143 @@ fn signing_copies_the_profile_and_signs_inside_out() {
             &mut |_, _| panic!("an unsigned bundle runs no tool"),
         )
         .expect("nothing to sign");
+}
+
+/// A Mac bundle embeds its profile under `Contents`, and every code item it
+/// nests is signed before it: library code with the timestamp, nested
+/// executables with the hardened runtime as well.
+#[test]
+fn a_mac_bundle_embeds_its_profile_and_signs_its_nested_code() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bundle = dir.path().join("Notes.app");
+    for nested in [
+        "Contents/Frameworks/Core.framework",
+        "Contents/PlugIns/Share.appex",
+    ] {
+        std::fs::create_dir_all(bundle.join(nested)).expect("nested code");
+    }
+    let identity = Identity::try_new(CERTIFICATE_SHA1).expect("identity");
+    let plan = Host::mac(macos_profile(""))
+        .resolve(
+            BundlePlatform::Macos,
+            &settings(Some(CERTIFICATE_SHA1), Some("ABCDE12345"), false, true),
+            &Declarations::default(),
+            Mode::Build,
+        )
+        .expect("a Mac plan");
+    let mut ran = Vec::new();
+    plan.sign(
+        &bundle,
+        "com.example.notes",
+        &Declarations::default(),
+        dir.path(),
+        &mut |program: &str, args: &[OsString]| {
+            ran.push(shell_line(program, args));
+            Ok(Vec::new())
+        },
+    )
+    .expect("signed");
+    assert_eq!(
+        std::fs::read(bundle.join("Contents/embedded.provisionprofile")).expect("embedded"),
+        ENVELOPE
+    );
+    let contents = bundle.join("Contents");
+    assert_eq!(
+        ran[..2],
+        [
+            shell_line(
+                "codesign",
+                &sign_args(
+                    &identity,
+                    ApplePlatform::Macos,
+                    &contents.join("Frameworks/Core.framework"),
+                    CodeItem::Library,
+                ),
+            ),
+            shell_line(
+                "codesign",
+                &sign_args(
+                    &identity,
+                    ApplePlatform::Macos,
+                    &contents.join("PlugIns/Share.appex"),
+                    CodeItem::NestedExecutable,
+                ),
+            ),
+        ]
+    );
+    assert!(ran[1].contains("--options runtime"), "{ran:#?}");
+    assert_eq!(ran.len(), 4, "{ran:#?}");
+}
+
+/// A plan whose profile was not decoded, as off a Mac, signs nothing:
+/// `sign` refuses before it writes or runs anything.
+#[test]
+fn a_plan_whose_profile_was_not_decoded_signs_nothing() {
+    let plan = Host::linux()
+        .resolve(
+            BundlePlatform::Ios,
+            &settings(Some(CERTIFICATE), Some("ABCDE12345"), true, false),
+            &Declarations::default(),
+            Mode::DryRun,
+        )
+        .expect("a dry-run plan");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bundle = dir.path().join("Notes.app");
+    std::fs::create_dir(&bundle).expect("bundle");
+    let refused = plan.sign(
+        &bundle,
+        "com.example.notes",
+        &Declarations::default(),
+        dir.path(),
+        &mut |_, _| panic!("no tool runs for an undecoded profile"),
+    );
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|error| error.to_string().contains("which only macOS has")),
+        "{refused:?}"
+    );
+    assert!(!bundle.join("embedded.mobileprovision").exists());
+}
+
+/// An ad hoc plan signs and verifies the bundle with `-`, and gives
+/// `codesign` the bundle by its absolute path, so a bundle named from a
+/// relative path starting with `-` is never read as an option.
+#[test]
+fn an_ad_hoc_plan_signs_by_absolute_paths() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut ran: Vec<Vec<OsString>> = Vec::new();
+    Plan::unconfigured(BundlePlatform::IosSimulator)
+        .sign(
+            Path::new("-Notes.app"),
+            "com.example.notes",
+            &Declarations::default(),
+            dir.path(),
+            &mut |program: &str, args: &[OsString]| {
+                assert_eq!(program, "codesign");
+                ran.push(args.to_vec());
+                Ok(Vec::new())
+            },
+        )
+        .expect("signed ad hoc");
+    let bundle = std::env::current_dir()
+        .expect("a working directory")
+        .join("-Notes.app");
+    assert_eq!(
+        ran,
+        vec![
+            sign_args(
+                &Identity::AdHoc,
+                ApplePlatform::Ios,
+                &bundle,
+                CodeItem::Bundle { entitlements: None }
+            ),
+            verify_args(&bundle),
+        ]
+    );
+    assert!(
+        ran.iter()
+            .all(|args| Path::new(args.last().expect("a path")).is_absolute()),
+        "{ran:?}"
+    );
 }

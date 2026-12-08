@@ -2,8 +2,11 @@
 //! decodes from it, and the checks that it allows what a bundle claims.
 //!
 //! The keys read are those TN3125 ("Inside Code Signing: Provisioning
-//! Profiles") names: `Platform`, `TeamIdentifier`, `ExpirationDate` and the
-//! `Entitlements` allowlist, in which a value may be `*` or end in `*` (a
+//! Profiles",
+//! <https://developer.apple.com/documentation/technotes/tn3125-inside-code-signing-provisioning-profiles>)
+//! names: `Platform`, `TeamIdentifier`, `DeveloperCertificates` (the DER of
+//! each certificate that may sign with the profile), `ExpirationDate` and
+//! the `Entitlements` allowlist, in which a value may be `*` or end in `*` (a
 //! wildcard App ID, `ABCDE12345.*`). "Every entitlement claimed by the app
 //! must be in the profile's allowlist but the reverse isn't true", so each
 //! claim is checked here before `codesign` runs, and a missing capability is
@@ -12,10 +15,12 @@
 use std::fmt;
 use std::time::SystemTime;
 
-use super::TeamId;
+use sha1::{Digest as _, Sha1};
+
 use super::entitlements::{
     ASSOCIATED_DOMAINS, Claim, Entitlements, application_identifier_key, get_task_allow_key,
 };
+use super::{Identity, TeamId};
 use crate::build::apple_opening::ApplePlatform;
 
 /// Why a profile does not allow a bundle to be signed with it.
@@ -30,6 +35,9 @@ pub(crate) enum Refusal {
     },
     /// The profile belongs to another team.
     OtherTeam { team: TeamId, listed: Vec<String> },
+    /// The certificate `identity` names by its SHA-1 hash is not among the
+    /// profile's `DeveloperCertificates`.
+    CertificateNotListed { sha1: String, listed: Vec<String> },
     /// The profile's App ID does not cover the bundle.
     AppIdMismatch { profile: String, wanted: String },
     /// The profile has expired.
@@ -51,6 +59,13 @@ impl fmt::Display for Refusal {
             Self::OtherTeam { team, listed } => write!(
                 formatter,
                 "belongs to team {}, not to [signing.apple] team {team}",
+                listed_or_none(listed)
+            ),
+            Self::CertificateNotListed { sha1, listed } => write!(
+                formatter,
+                "does not list the certificate [signing.apple] identity names: the SHA-1 {sha1} \
+                 is not the hash of any of its `DeveloperCertificates` ({}); download the \
+                 profile again with this certificate selected",
                 listed_or_none(listed)
             ),
             Self::AppIdMismatch { profile, wanted } => write!(
@@ -97,6 +112,9 @@ pub(crate) struct ProvisioningProfile {
     platforms: Vec<String>,
     /// `TeamIdentifier`.
     teams: Vec<String>,
+    /// The upper-case SHA-1 hash of each of `DeveloperCertificates`, the
+    /// form `security find-identity` names a certificate by.
+    certificates: Vec<String>,
     /// The App ID the profile's entitlements name, possibly a wildcard.
     application_identifier: String,
     /// `ExpirationDate`.
@@ -112,26 +130,45 @@ impl ProvisioningProfile {
     /// # Errors
     ///
     /// [`Refusal::Malformed`] when `bytes` is not a property list holding a
-    /// profile's keys.
+    /// profile's keys: `Platform` and `TeamIdentifier` each a non-empty
+    /// array of strings, `DeveloperCertificates` an array of data,
+    /// `ExpirationDate` a date, and `Entitlements` a dictionary naming the
+    /// platform's App ID as `<prefix>.<bundle identifier>`.
     pub(crate) fn try_new(bytes: &[u8], platform: ApplePlatform) -> Result<Self, Refusal> {
         let value = plist::Value::from_reader(std::io::Cursor::new(bytes))
             .map_err(|error| Refusal::Malformed(error.to_string()))?;
         let top = value
             .into_dictionary()
             .ok_or_else(|| Refusal::Malformed("its top level is not a dictionary".to_owned()))?;
-        let strings = |key: &str| -> Vec<String> {
+        let array = |key: &str| -> Result<&Vec<plist::Value>, Refusal> {
             top.get(key)
                 .and_then(plist::Value::as_array)
-                .map_or_else(Vec::new, |items| {
-                    items
-                        .iter()
-                        .filter_map(plist::Value::as_string)
-                        .map(str::to_owned)
-                        .collect::<Vec<String>>()
-                })
+                .ok_or_else(|| Refusal::Malformed(format!("it has no `{key}` array")))
         };
-        let platforms = strings("Platform");
-        let teams = strings("TeamIdentifier");
+        let strings = |key: &str| -> Result<Vec<String>, Refusal> {
+            let items = array(key)?
+                .iter()
+                .map(|item| item.as_string().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .ok_or_else(|| {
+                    Refusal::Malformed(format!("its `{key}` holds an entry that is not a string"))
+                })?;
+            if items.is_empty() {
+                return Err(Refusal::Malformed(format!("its `{key}` is empty")));
+            }
+            Ok(items)
+        };
+        let platforms = strings("Platform")?;
+        let teams = strings("TeamIdentifier")?;
+        let certificates = array("DeveloperCertificates")?
+            .iter()
+            .map(|item| item.as_data().map(sha1_hex))
+            .collect::<Option<Vec<String>>>()
+            .ok_or_else(|| {
+                Refusal::Malformed(
+                    "its `DeveloperCertificates` holds an entry that is not data".to_owned(),
+                )
+            })?;
         let expires = top
             .get("ExpirationDate")
             .and_then(plist::Value::as_date)
@@ -147,9 +184,19 @@ impl ProvisioningProfile {
             .and_then(plist::Value::as_string)
             .map(str::to_owned)
             .ok_or_else(|| Refusal::Malformed(format!("its entitlements name no `{key}`")))?;
+        if !application_identifier
+            .split_once('.')
+            .is_some_and(|(prefix, rest)| !prefix.is_empty() && !rest.is_empty())
+        {
+            return Err(Refusal::Malformed(format!(
+                "its `{key}` {} is not `<prefix>.<bundle identifier>`",
+                application_identifier.escape_debug()
+            )));
+        }
         Ok(Self {
             platforms,
             teams,
+            certificates,
             application_identifier,
             expires,
             entitlements,
@@ -157,7 +204,8 @@ impl ProvisioningProfile {
     }
 
     /// The App ID prefix the profile's App ID is under: the part before its
-    /// first dot, which a bundle's App ID entitlement takes.
+    /// first dot, which a bundle's App ID entitlement takes and an
+    /// `apple-app-site-association` names the application by.
     #[must_use]
     pub(crate) fn app_id_prefix(&self) -> &str {
         self.application_identifier
@@ -175,17 +223,22 @@ impl ProvisioningProfile {
             .and_then(plist::Value::as_boolean)
     }
 
-    /// Whether this profile lets a bundle of `platform` signed by `team`
-    /// claim `entitlements`, at `now`.
+    /// Whether this profile lets `identity` of `team` sign a bundle of
+    /// `platform` claiming `entitlements`, at `now`. An identity named by
+    /// its SHA-1 hash is compared with the hash of each listed certificate;
+    /// one named by its common name is not, since the profile lists the
+    /// certificates' DER, not their names.
     ///
     /// # Errors
     ///
     /// The first [`Refusal`], in the order a person fixes them: the
-    /// platform, the team, the App ID, the expiry, then each entitlement.
+    /// platform, the team, the certificate, the App ID, the expiry, then
+    /// each entitlement.
     pub(crate) fn check(
         &self,
         platform: ApplePlatform,
         team: &TeamId,
+        identity: &Identity,
         entitlements: &Entitlements,
         now: SystemTime,
     ) -> Result<(), Refusal> {
@@ -193,7 +246,7 @@ impl ProvisioningProfile {
             ApplePlatform::Ios => "iOS",
             ApplePlatform::Macos => "OSX",
         };
-        if !self.platforms.is_empty() && !self.platforms.iter().any(|listed| listed == wanted) {
+        if !self.platforms.iter().any(|listed| listed == wanted) {
             return Err(Refusal::OtherPlatform {
                 wanted,
                 listed: self.platforms.clone(),
@@ -203,6 +256,14 @@ impl ProvisioningProfile {
             return Err(Refusal::OtherTeam {
                 team: team.clone(),
                 listed: self.teams.clone(),
+            });
+        }
+        if let Some(sha1) = identity.sha1()
+            && !self.certificates.contains(&sha1)
+        {
+            return Err(Refusal::CertificateNotListed {
+                sha1,
+                listed: self.certificates.clone(),
             });
         }
         if !matches_pattern(
@@ -234,8 +295,22 @@ impl ProvisioningProfile {
     }
 }
 
+/// The upper-case hex SHA-1 of `bytes`.
+fn sha1_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    Sha1::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(40), |mut hex, byte| {
+            write!(hex, "{byte:02X}").expect("BUG: writing to a String does not fail");
+            hex
+        })
+}
+
 /// The first value of `claim` the profile's `allowed` does not allow,
-/// `None` when it allows all of them.
+/// `None` when it allows all of them. A Boolean allows a flag it does not
+/// forbid and no other claim; a string or the strings of an array are
+/// patterns, an entry of another type allowing nothing; any other value
+/// allows no claim but a `false` flag.
 fn refused_value(allowed: &plist::Value, claim: &Claim) -> Option<String> {
     let patterns: Vec<&str> = match allowed {
         plist::Value::String(pattern) => vec![pattern.as_str()],
@@ -275,11 +350,13 @@ fn matches_pattern(pattern: &str, value: &str) -> bool {
 mod tests {
     use std::time::{Duration, SystemTime};
 
-    use super::{ProvisioningProfile, Refusal};
+    use super::{ProvisioningProfile, Refusal, refused_value};
     use crate::build::apple_opening::ApplePlatform;
-    use crate::build::apple_signing::TeamId;
+    use crate::build::apple_signing::entitlements::Claim;
     use crate::build::apple_signing::entitlements::Entitlements;
+    use crate::build::apple_signing::testing::CERTIFICATE_SHA1;
     use crate::build::apple_signing::testing::{ASSOCIATED_DOMAINS_ANY, profile_plist};
+    use crate::build::apple_signing::{Identity, TeamId};
     use crate::declarations::Declarations;
 
     /// 2026-01-01T00:00:00Z.
@@ -321,10 +398,30 @@ mod tests {
         signer: &str,
         declarations: &Declarations,
     ) -> Result<Option<bool>, Refusal> {
-        let profile = ProvisioningProfile::try_new(profile.as_bytes(), ApplePlatform::Ios)?;
-        let get_task_allow = profile.get_task_allow(ApplePlatform::Ios);
-        let entitlements = Entitlements::new(
+        check_on(
             ApplePlatform::Ios,
+            profile,
+            signer,
+            &Identity::try_new("Apple Development: Jane Doe (ABCDE12345)").expect("an identity"),
+            declarations,
+            SystemTime::UNIX_EPOCH + NOW,
+        )
+    }
+
+    /// The checks of `profile` for a bundle `com.example.notes` of
+    /// `platform` signed by `identity` of team `signer` at `now`.
+    fn check_on(
+        platform: ApplePlatform,
+        profile: &str,
+        signer: &str,
+        identity: &Identity,
+        declarations: &Declarations,
+        now: SystemTime,
+    ) -> Result<Option<bool>, Refusal> {
+        let profile = ProvisioningProfile::try_new(profile.as_bytes(), platform)?;
+        let get_task_allow = profile.get_task_allow(platform);
+        let entitlements = Entitlements::new(
+            platform,
             profile.app_id_prefix(),
             "com.example.notes",
             &team(signer),
@@ -332,12 +429,7 @@ mod tests {
             declarations,
         );
         profile
-            .check(
-                ApplePlatform::Ios,
-                &team(signer),
-                &entitlements,
-                SystemTime::UNIX_EPOCH + NOW,
-            )
+            .check(platform, &team(signer), identity, &entitlements, now)
             .map(|()| get_task_allow)
     }
 
@@ -482,7 +574,7 @@ mod tests {
             ("not a plist", "is not a provisioning profile"),
             (
                 "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict></dict></plist>",
-                "no `ExpirationDate` date",
+                "it has no `Platform` array",
             ),
         ] {
             let refused = ProvisioningProfile::try_new(bytes.as_bytes(), ApplePlatform::Ios)
@@ -496,5 +588,398 @@ mod tests {
             .to_string()
             .contains("Associated Domains capability")
         );
+    }
+
+    /// An identity named by its SHA-1 hash signs only with a profile that
+    /// lists the certificate of that hash, in either case of hex; one named
+    /// by its common name is not compared with the certificates.
+    #[test]
+    fn a_hash_identity_signs_only_with_a_profile_listing_its_certificate() {
+        let profile = ios_profile("ABCDE12345.com.example.notes", "2027-01-01T00:00:00Z", "");
+        let identity = |text: &str| Identity::try_new(text).expect("an identity");
+        let at = SystemTime::UNIX_EPOCH + NOW;
+        let none = Declarations::default();
+        let other = "0123456789ABCDEF0123456789ABCDEF01234567";
+        for (label, signer, expected) in [
+            (
+                "the listed hash",
+                identity(CERTIFICATE_SHA1),
+                Ok(Some(true)),
+            ),
+            (
+                "the listed hash in lower case",
+                identity(&CERTIFICATE_SHA1.to_ascii_lowercase()),
+                Ok(Some(true)),
+            ),
+            (
+                "a common name",
+                identity("Apple Distribution: Jane Doe (ABCDE12345)"),
+                Ok(Some(true)),
+            ),
+            (
+                "another hash",
+                identity(other),
+                Err(Refusal::CertificateNotListed {
+                    sha1: other.to_owned(),
+                    listed: vec![CERTIFICATE_SHA1.to_owned()],
+                }),
+            ),
+        ] {
+            assert_eq!(
+                check_on(
+                    ApplePlatform::Ios,
+                    &profile,
+                    "ABCDE12345",
+                    &signer,
+                    &none,
+                    at
+                ),
+                expected,
+                "{label}"
+            );
+        }
+        let refused = Refusal::CertificateNotListed {
+            sha1: other.to_owned(),
+            listed: vec![CERTIFICATE_SHA1.to_owned()],
+        }
+        .to_string();
+        assert!(
+            refused.contains(other) && refused.contains(CERTIFICATE_SHA1),
+            "{refused}"
+        );
+    }
+
+    /// A profile expiring exactly at `now` is refused, one expiring a second
+    /// later signs.
+    #[test]
+    fn a_profile_expires_at_its_expiration_date() {
+        let at = |expires: &str| {
+            check(
+                &ios_profile("ABCDE12345.com.example.notes", expires, ""),
+                "ABCDE12345",
+                &Declarations::default(),
+            )
+        };
+        assert_eq!(
+            at("2026-01-01T00:00:00Z"),
+            Err(Refusal::Expired {
+                on: "2026-01-01T00:00:00Z".to_owned()
+            })
+        );
+        assert_eq!(at("2026-01-01T00:00:01Z"), Ok(Some(true)));
+    }
+
+    /// A macOS profile (`OSX`) signs a Mac bundle claiming the Mac's App ID
+    /// and `get-task-allow` keys and the declared domains; it is refused for
+    /// an iOS bundle, and an iOS profile for a Mac bundle.
+    #[test]
+    fn a_macos_profile_signs_a_mac_bundle() {
+        let macos = profile_plist(
+            ApplePlatform::Macos,
+            "ABCDE12345.com.example.notes",
+            "2027-01-01T00:00:00Z",
+            DOMAINS_ANY,
+        );
+        assert!(
+            macos.contains("<key>com.apple.application-identifier</key>")
+                && macos.contains("<key>com.apple.security.get-task-allow</key>"),
+            "{macos}"
+        );
+        let identity = Identity::try_new(CERTIFICATE_SHA1).expect("an identity");
+        let at = SystemTime::UNIX_EPOCH + NOW;
+        assert_eq!(
+            check_on(
+                ApplePlatform::Macos,
+                &macos,
+                "ABCDE12345",
+                &identity,
+                &with_domains(),
+                at
+            ),
+            Ok(Some(true))
+        );
+        let ios_keys = macos.replace("com.apple.application-identifier", "application-identifier");
+        assert_eq!(
+            check_on(
+                ApplePlatform::Ios,
+                &ios_keys,
+                "ABCDE12345",
+                &identity,
+                &with_domains(),
+                at
+            ),
+            Err(Refusal::OtherPlatform {
+                wanted: "iOS",
+                listed: vec!["OSX".to_owned()],
+            })
+        );
+        assert_eq!(
+            check_on(
+                ApplePlatform::Macos,
+                &ios_profile("ABCDE12345.com.example.notes", "2027-01-01T00:00:00Z", "").replace(
+                    "<key>application-identifier</key>",
+                    "<key>com.apple.application-identifier</key>"
+                ),
+                "ABCDE12345",
+                &identity,
+                &Declarations::default(),
+                at
+            ),
+            Err(Refusal::OtherPlatform {
+                wanted: "OSX",
+                listed: vec!["iOS".to_owned(), "xrOS".to_owned()],
+            })
+        );
+    }
+
+    /// A property list missing one of a profile's keys, or holding one of
+    /// another shape, is malformed, naming the key, whatever platform the
+    /// bundle is for: a `Platform` absent, not an array, empty or with an
+    /// entry that is no string, the same of `TeamIdentifier`, a
+    /// `DeveloperCertificates` entry that is not data, and an App ID
+    /// without a prefix.
+    #[test]
+    fn a_profile_missing_a_key_or_of_another_shape_is_malformed() {
+        let profile = ios_profile("ABCDE12345.com.example.notes", "2027-01-01T00:00:00Z", "");
+        let platform = "\t<key>Platform</key>\n\t<array>\n\t\t<string>iOS</string>\n\t\t<string>xrOS</string>\n\t</array>\n";
+        let team =
+            "\t<key>TeamIdentifier</key>\n\t<array>\n\t\t<string>ABCDE12345</string>\n\t</array>\n";
+        let certificates = "<data>YSBkZXZlbG9wbWVudCBjZXJ0aWZpY2F0ZQ==</data>";
+        assert!(
+            profile.contains(platform) && profile.contains(team) && profile.contains(certificates)
+        );
+        let cases = [
+            ("no Platform", profile.replace(platform, ""), "it has no `Platform` array"),
+            (
+                "a Platform string",
+                profile.replace(platform, "\t<key>Platform</key>\n\t<string>iOS</string>\n"),
+                "it has no `Platform` array",
+            ),
+            (
+                "an empty Platform",
+                profile.replace(platform, "\t<key>Platform</key>\n\t<array/>\n"),
+                "its `Platform` is empty",
+            ),
+            (
+                "a Platform entry that is no string",
+                profile.replace(
+                    platform,
+                    "\t<key>Platform</key>\n\t<array>\n\t\t<string>iOS</string>\n\t\t<integer>1</integer>\n\t</array>\n",
+                ),
+                "its `Platform` holds an entry that is not a string",
+            ),
+            (
+                "a TeamIdentifier entry that is no string",
+                profile.replace(
+                    team,
+                    "\t<key>TeamIdentifier</key>\n\t<array>\n\t\t<true/>\n\t</array>\n",
+                ),
+                "its `TeamIdentifier` holds an entry that is not a string",
+            ),
+            (
+                "a certificate that is no data",
+                profile.replace(certificates, "<string>ABCDE</string>"),
+                "its `DeveloperCertificates` holds an entry that is not data",
+            ),
+            (
+                "an App ID without a prefix",
+                profile.replace(
+                    "<string>ABCDE12345.com.example.notes</string>",
+                    "<string>ABCDE12345</string>",
+                ),
+                "its `application-identifier` ABCDE12345 is not `<prefix>.<bundle identifier>`",
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (label, bytes, expected) in cases {
+            for platform in [ApplePlatform::Ios, ApplePlatform::Macos] {
+                let bytes = if platform == ApplePlatform::Macos {
+                    bytes.replace(
+                        "<key>application-identifier</key>",
+                        "<key>com.apple.application-identifier</key>",
+                    )
+                } else {
+                    bytes.clone()
+                };
+                let expected = if platform == ApplePlatform::Macos {
+                    expected.replace(
+                        "`application-identifier`",
+                        "`com.apple.application-identifier`",
+                    )
+                } else {
+                    expected.to_owned()
+                };
+                match ProvisioningProfile::try_new(bytes.as_bytes(), platform) {
+                    Err(Refusal::Malformed(reason)) if reason == expected => {}
+                    found => failures.push(format!("{label} on {platform:?}: {found:?}")),
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// Two defects at once report the first in the order a person fixes
+    /// them: another team before an expiry, an expiry before a missing
+    /// entitlement.
+    #[test]
+    fn the_first_defect_in_order_is_reported() {
+        let expired = ios_profile("ABCDE12345.com.example.notes", "2025-01-01T00:00:00Z", "");
+        assert_eq!(
+            check(&expired, "ZZZZZ99999", &with_domains()),
+            Err(Refusal::OtherTeam {
+                team: team("ZZZZZ99999"),
+                listed: vec!["ABCDE12345".to_owned()],
+            })
+        );
+        assert_eq!(
+            check(&expired, "ABCDE12345", &with_domains()),
+            Err(Refusal::Expired {
+                on: "2025-01-01T00:00:00Z".to_owned()
+            })
+        );
+    }
+
+    /// A `false` flag the profile does not list is no claim to allow; a
+    /// `true` one is refused as missing.
+    #[test]
+    fn an_absent_flag_allows_only_false() {
+        let without = ios_profile("ABCDE12345.com.example.notes", "2027-01-01T00:00:00Z", "")
+            .replace("\t\t<key>get-task-allow</key>\n\t\t<true/>\n", "");
+        let profile = ProvisioningProfile::try_new(without.as_bytes(), ApplePlatform::Ios)
+            .expect("a profile");
+        assert_eq!(profile.get_task_allow(ApplePlatform::Ios), None);
+        let claiming = |flag| {
+            Entitlements::new(
+                ApplePlatform::Ios,
+                "ABCDE12345",
+                "com.example.notes",
+                &team("ABCDE12345"),
+                Some(flag),
+                &Declarations::default(),
+            )
+        };
+        let identity = Identity::try_new(CERTIFICATE_SHA1).expect("an identity");
+        let at = SystemTime::UNIX_EPOCH + NOW;
+        let team = team("ABCDE12345");
+        assert_eq!(
+            profile.check(ApplePlatform::Ios, &team, &identity, &claiming(false), at),
+            Ok(())
+        );
+        assert_eq!(
+            profile.check(ApplePlatform::Ios, &team, &identity, &claiming(true), at),
+            Err(Refusal::MissingEntitlement {
+                key: "get-task-allow"
+            })
+        );
+    }
+
+    /// What a profile's value allows: a Boolean a flag it does not forbid
+    /// and nothing else, a string or the strings of an array as patterns
+    /// (an entry of another type allowing nothing), and any other value no
+    /// claim but a `false` flag.
+    #[test]
+    fn a_profile_value_allows_by_its_type() {
+        use plist::Value;
+        let text = |value: &str| Claim::Text(value.to_owned());
+        let list =
+            |items: &[&str]| Claim::List(items.iter().map(|item| (*item).to_owned()).collect());
+        let array = |items: Vec<Value>| Value::Array(items);
+        let cases: Vec<(&str, Value, Claim, Option<&str>)> = vec![
+            (
+                "granted, true",
+                Value::Boolean(true),
+                Claim::Flag(true),
+                None,
+            ),
+            (
+                "granted, false",
+                Value::Boolean(true),
+                Claim::Flag(false),
+                None,
+            ),
+            (
+                "forbidden, false",
+                Value::Boolean(false),
+                Claim::Flag(false),
+                None,
+            ),
+            (
+                "forbidden, true",
+                Value::Boolean(false),
+                Claim::Flag(true),
+                Some("true"),
+            ),
+            (
+                "a Boolean, text",
+                Value::Boolean(true),
+                text("a"),
+                Some("a"),
+            ),
+            (
+                "a Boolean, a list",
+                Value::Boolean(true),
+                list(&["a", "b"]),
+                Some("a, b"),
+            ),
+            (
+                "a pattern",
+                Value::String("applinks:*".to_owned()),
+                list(&["applinks:x"]),
+                None,
+            ),
+            (
+                "a pattern refusing",
+                Value::String("applinks:x".to_owned()),
+                list(&["applinks:x", "applinks:y"]),
+                Some("applinks:y"),
+            ),
+            (
+                "an array with an entry of another type",
+                array(vec![
+                    Value::Integer(1.into()),
+                    Value::String("a".to_owned()),
+                ]),
+                text("a"),
+                None,
+            ),
+            (
+                "an array of no string",
+                array(vec![Value::Integer(1.into())]),
+                text("a"),
+                Some("a"),
+            ),
+            (
+                "a string, a true flag",
+                Value::String("*".to_owned()),
+                Claim::Flag(true),
+                Some("true"),
+            ),
+            (
+                "an integer, text",
+                Value::Integer(1.into()),
+                text("a"),
+                Some("a"),
+            ),
+            (
+                "an integer, a true flag",
+                Value::Integer(1.into()),
+                Claim::Flag(true),
+                Some("true"),
+            ),
+            (
+                "an integer, a false flag",
+                Value::Integer(1.into()),
+                Claim::Flag(false),
+                None,
+            ),
+        ];
+        let failures: Vec<String> = cases
+            .into_iter()
+            .filter_map(|(label, allowed, claim, expected)| {
+                let found = refused_value(&allowed, &claim);
+                (found.as_deref() != expected).then(|| format!("{label}: {found:?}"))
+            })
+            .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

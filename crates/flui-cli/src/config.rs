@@ -548,7 +548,7 @@ mod tests {
             apple
                 .identity
                 .as_ref()
-                .map(crate::build::apple_signing::SigningIdentity::as_str),
+                .map(crate::build::apple_signing::Identity::as_str),
             Some("Apple Development: Jane Doe (ABCDE12345)")
         );
         assert_eq!(
