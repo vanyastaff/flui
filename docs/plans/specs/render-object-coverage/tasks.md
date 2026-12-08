@@ -3579,7 +3579,18 @@ those of the list without sticky rows mounted at that offset plus one row's). Un
 `a_row_belongs_to_the_last_header_at_or_before_it`. The gallery page of
 `SliverVariedExtentList` gains a story of sticky sections.
 
-Checks: CHECKS_PLACEHOLDER
+Checks:
+`cargo fmt --all`; `cargo clippy -p flui-objects -p flui-view -p flui-widgets -p
+flui-gallery --all-targets -- -D warnings`: clean. `cargo test -p flui-objects`: 18 unit, 66
+`render_object_harness` (1 ignored), 2 more and 20 doc tests passed. `cargo test -p flui-view`:
+40 unit, 1 `error_view_recovery`, 8 perf, 114 `main`, 16 more and 25 doc tests (53 ignored)
+passed. `cargo test -p flui-widgets`: 36 unit, 2 `image`, 1 `nested_scroll_ui`, 31 perf, 1
+routable, 374 `widgets_it`, 76 and 3 doc tests passed, the lazy-list and pinned-child modules
+unchanged. `cargo test -p flui-gallery`: 22 `gallery_it` passed,
+`every_catalog_export_is_shown_or_classified` and `every_page_opens_at_its_route_and_settles`
+among them. `tools/prose-check.sh` against the merge base prints nothing. Heli, nextest and
+cargo-gamma were not used in this session; `tools/preflight.sh --no-mutants` ran without the
+mutation run, so the mutations below were made by hand.
 
 Mutations, made by hand. On the widget module: the kept index never passed to the manager,
 caught by five tests (far above, released, rebuild, keyed, read before); the measured list's

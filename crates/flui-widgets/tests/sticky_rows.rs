@@ -483,7 +483,7 @@ fn a_hold_taken_in_an_update_keeps_a_row_the_band_leaves() {
         .controller(controller.clone())
     };
     let mut t = show(list(false));
-    assert!(!t.find_all(&find::text("Holding").all()).is_empty());
+    t.expect(&find::text("Holding"), matcher::exists());
 
     controller
         .jump_to(500.0 * ROW)
