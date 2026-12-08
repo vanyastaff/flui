@@ -456,8 +456,13 @@ impl<T: 'static> Resolver<T> {
         self.deliver(Ok(value))
     }
 
-    /// Answers the completion with `value`, as [`resolve`](Self::resolve)
-    /// does, while the completion is still held.
+    /// Sends `value` to the completion while it is still held, and leaves
+    /// settling it to the returned [`Resolved`].
+    ///
+    /// Sending runs no code the provider does not own, so a provider that
+    /// picks the completion under its own lock sends under it too and drops
+    /// the [`Resolved`] after the lock: values sent in turn reach their
+    /// completions in that order.
     ///
     /// # Errors
     ///
@@ -465,16 +470,12 @@ impl<T: 'static> Resolver<T> {
     /// it, so a provider that serves several completions in turn hands it to
     /// the next. A completion whose owner has retired takes the value and
     /// never settles, as with `resolve`.
-    pub fn try_resolve(mut self, value: T) -> Result<(), T> {
+    pub fn try_resolve(mut self, value: T) -> Result<Resolved, T> {
         self.done = true;
         match self.answer.try_send(Ok(value)) {
-            Ok(()) => {
-                if let Some(id) = self.id {
-                    // A retired owner leaves nothing to settle.
-                    let _ = self.poster.post_job(settle_job(id));
-                }
-                Ok(())
-            }
+            Ok(()) => Ok(Resolved {
+                settle: self.id.map(|id| (self.poster.clone(), id)),
+            }),
             // `done` makes this the one send, so the slot has room: the only
             // refusal is a dropped completion, which hands the value back.
             Err(TrySendError::Disconnected(outcome) | TrySendError::Full(outcome)) => match outcome
@@ -483,6 +484,30 @@ impl<T: 'static> Resolver<T> {
                 Err(_) => unreachable!("BUG: try_resolve sent a value, not an abandonment"),
             },
         }
+    }
+}
+
+/// A value [`Resolver::try_resolve`] sent: dropping it posts the job that
+/// settles the completion at its owner's next turn.
+#[must_use = "dropping it settles the completion; drop it after the provider's lock"]
+pub struct Resolved {
+    settle: Option<(OwnerPoster, SlotId)>,
+}
+
+impl Drop for Resolved {
+    fn drop(&mut self) {
+        if let Some((poster, id)) = self.settle.take() {
+            // A retired owner leaves nothing to settle.
+            let _ = poster.post_job(settle_job(id));
+        }
+    }
+}
+
+impl fmt::Debug for Resolved {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("settles", &self.settle.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -537,10 +562,10 @@ mod tests {
         let source = CompletionSource::new(OwnerPoster::new(|_| Ok(())), PendingCompletions::new());
         let (dropped, unheard) = source.pending::<u32>();
         drop(dropped);
-        assert_eq!(unheard.try_resolve(7), Err(7));
+        assert_eq!(unheard.try_resolve(7).err(), Some(7));
 
         let (held, heard) = source.pending::<u32>();
-        assert_eq!(heard.try_resolve(8), Ok(()));
+        assert!(heard.try_resolve(8).is_ok());
         drop(held);
     }
 }
