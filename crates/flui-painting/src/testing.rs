@@ -43,7 +43,7 @@ every_blend_mode![
 /// carries, which maps `A` one em wide. A consumer's tests register it on a
 /// collection to tell which collection measured a paragraph; it ships inside
 /// this package, so they build from a published archive too.
-pub const PROBE_MONO_100: &[u8] = include_bytes!("../../assets/fonts/probe-mono-100.ttf");
+pub const PROBE_MONO_100: &[u8] = include_bytes!("../assets/fonts/probe-mono-100.ttf");
 
 /// Records drawing commands into a fresh [`DisplayList`]: runs `f` against
 /// a new [`Canvas`] and finishes it.

@@ -2,7 +2,7 @@
 
 `flui-painting` is two things under one name: the recorder that turns a
 render object's (or a `CustomPaint` painter's) drawing into a
-[`DisplayList`](src/display_list/mod.rs), and the text stack that shapes an
+[`DisplayList`](src/display_list.rs), and the text stack that shapes an
 inline span on Parley, answers layout queries on the result and hands the
 engine a rasterizer for its glyphs. Nothing is rasterised here — `flui-engine`
 replays the list.
@@ -31,7 +31,7 @@ Design decisions are recorded under [Mapping decisions](#mapping-decisions).
 | Text values | `typography/*.rs` | `TextStyle`, spans, alignment, decoration (`TextDecoration`, `DecorationThickness`), metrics |
 | Layout-facing values | `alignment.rs`, `box_fit.rs`, `typography/text_baseline.rs` | `Alignment` and its directional form, `BoxFit`/`BoxShape`/`FittedSizes` at the root; `TextBaseline` in `typography` |
 | Decorations | `styling/box_decoration_paint.rs`, `styling/table_border_paint.rs` | `BoxDecoration::paint` / `BoxDecoration::hit_test`, `TableBorder::paint`: a decoration value records itself |
-| Test support | `testing/mod.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
+| Test support | `testing.rs` | `record`, the collection and host-scan queries tests read, and `EVERY_BLEND_MODE`, a list a compile-time match keeps complete (`testing` feature) |
 
 ---
 
@@ -81,7 +81,7 @@ The wire carries no serde ([ADR-0066](../../docs/adr/ADR-0066-display-list-comma
 
 `Paint` is interned per canvas: each `draw_*` scans a small pool of `Arc<Paint>`s
 for an equal paint and shares the `Arc` (`Canvas::intern_paint`,
-`src/canvas/mod.rs:101`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
+`src/canvas.rs`). `Path` is copy-on-write over `Arc<kurbo::BezPath>`
 (`src/paint/path.rs:139`): a path the list keeps for a `DrawOp` (`ClipPath`, `Path`,
 `Shadow`) holds that `Arc` plus an inline shape hint (`Rect`, `Oval`, `RRect`, or
 `RSuperellipse`), a pending
@@ -114,7 +114,7 @@ atlas, and a colour filter) live in the list's payload buffer, which `clear`
 empties and keeps, and the op holds a `PayloadId<T>` that
 `DrawCommand::payload` resolves; a payload equal to the last one stored, known
 without building it, is stored once (ADR-0333). `const` assertions in
-`src/display_list/mod.rs` hold `DrawOp` at most 64 bytes and a stored command
+`src/display_list.rs` hold `DrawOp` at most 64 bytes and a stored command
 at most 72; `display_list_record` (criterion) measures the recording cost.
 
 `Canvas::finish` is infallible: an unbalanced save fires a `debug_assert`

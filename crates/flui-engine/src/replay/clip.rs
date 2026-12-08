@@ -11,6 +11,7 @@ use crate::{
     device::domain::PreparedCost,
     error::{GeometryError, Result},
     pipelines::set::PipelineSet,
+    pixel_space::AttachmentOrigin,
     record::clip_chain::ClipChain,
     record::command_ir::{DrawRun, DrawSegment, ScissorRect},
     replay::clip_mask::{ClipMaskPipeline, MaskEdge, MaskMapping, MaskNode},
@@ -37,26 +38,14 @@ impl MaskFootprint {
     pub(crate) fn from_scissor(
         scissor: ScissorRect,
         attachment: (u32, u32),
-        origin: (i64, i64),
+        origin: AttachmentOrigin,
     ) -> Option<Self> {
-        let (x, y, w, h) = match scissor {
-            Some((x, y, w, h)) => super::flush::clamp_scissor_to_attachment(
-                x,
-                y,
-                w,
-                h,
-                attachment.0,
-                attachment.1,
-                origin,
-            )?,
-            None => (0, 0, attachment.0, attachment.1),
-        };
-        // The clamp keeps `x + w` within the attachment's `u32` width.
-        (w > 0 && h > 0).then_some(Self {
-            left: x,
-            top: y,
-            right: x + w,
-            bottom: y + h,
+        let rect = super::flush::scissor_texels(scissor, attachment, origin)?;
+        Some(Self {
+            left: rect.x(),
+            top: rect.y(),
+            right: rect.right(),
+            bottom: rect.bottom(),
         })
     }
 
@@ -65,7 +54,7 @@ impl MaskFootprint {
         segment: &DrawSegment,
         run: &DrawRun,
         attachment: (u32, u32),
-        origin: (i64, i64),
+        origin: AttachmentOrigin,
     ) -> Option<Self> {
         let mut footprint = None;
         segment.visit_scissors(run, &mut |scissor| {
@@ -231,8 +220,8 @@ impl GpuReplay {
         let viewport = [
             self.uniform_size.0 as f32,
             self.uniform_size.1 as f32,
-            self.attachment_origin.0 as f32,
-            self.attachment_origin.1 as f32,
+            self.attachment_origin.x as f32,
+            self.attachment_origin.y as f32,
         ];
         let consumer = [0_i32; 4];
         let viewport_buffer = {
@@ -294,8 +283,8 @@ impl GpuReplay {
         let viewport = [
             self.uniform_size.0 as f32,
             self.uniform_size.1 as f32,
-            self.attachment_origin.0 as f32,
-            self.attachment_origin.1 as f32,
+            self.attachment_origin.x as f32,
+            self.attachment_origin.y as f32,
         ];
         let viewport_slice = resources
             .uniform_pool_mut()
@@ -382,7 +371,7 @@ impl GpuReplay {
             return self.prepare_unclipped_binding(device, pipelines, resources);
         }
         let mut m = attachment_to_root;
-        let (x, y) = self.attachment_origin;
+        let AttachmentOrigin { x, y } = self.attachment_origin;
         m[4] += m[0] * x as f64 + m[2] * y as f64;
         m[5] += m[1] * x as f64 + m[3] * y as f64;
         if m.iter().any(|v| !v.is_finite()) {
@@ -532,6 +521,7 @@ impl GpuReplay {
 #[cfg(test)]
 mod tests {
     use super::{MaskCrop, MaskFootprint, mask_crop};
+    use crate::pixel_space::{AttachmentOrigin, RootRect};
     use flui_foundation::geometry::Rect;
 
     const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -546,9 +536,13 @@ mod tests {
     #[test]
     fn mask_crop_is_cut_to_the_consumer_footprint() {
         let window = (6016, 3384);
-        let full = |size| MaskFootprint::from_scissor(None, size, (0, 0));
-        let damage = |x, y, w, h, size, origin| {
-            MaskFootprint::from_scissor(Some((x, y, w, h)), size, origin)
+        let full = |size| MaskFootprint::from_scissor(None, size, AttachmentOrigin::ROOT);
+        let damage = |x, y, w, h, size, (origin_x, origin_y): (i64, i64)| {
+            MaskFootprint::from_scissor(
+                Some(RootRect::new(x, y, w, h)),
+                size,
+                AttachmentOrigin::new(origin_x, origin_y),
+            )
         };
         /// The row, the clip's root bounds, the attachment-to-root mapping,
         /// the footprint and the crop expected.
@@ -663,20 +657,43 @@ mod tests {
     #[test]
     fn footprints_clamp_like_replay_and_crops_contain_their_requests() {
         assert_eq!(
-            MaskFootprint::from_scissor(Some((2000, 0, 8, 8)), (1024, 1024), (0, 0)),
+            MaskFootprint::from_scissor(
+                Some(RootRect::new(2000, 0, 8, 8)),
+                (1024, 1024),
+                AttachmentOrigin::ROOT
+            ),
             None,
             "a scissor off the attachment is a skipped draw"
         );
         assert_eq!(
-            MaskFootprint::from_scissor(Some((0, 0, 8, 8)), (0, 1024), (0, 0)),
+            MaskFootprint::from_scissor(
+                Some(RootRect::new(0, 0, 8, 8)),
+                (0, 1024),
+                AttachmentOrigin::ROOT
+            ),
             None
         );
-        assert_eq!(MaskFootprint::from_scissor(None, (0, 16), (0, 0)), None);
-        let a = MaskFootprint::from_scissor(Some((0, 0, 4, 4)), (64, 64), (0, 0));
-        let b = MaskFootprint::from_scissor(Some((10, 20, 4, 4)), (64, 64), (0, 0));
+        assert_eq!(
+            MaskFootprint::from_scissor(None, (0, 16), AttachmentOrigin::ROOT),
+            None
+        );
+        let a = MaskFootprint::from_scissor(
+            Some(RootRect::new(0, 0, 4, 4)),
+            (64, 64),
+            AttachmentOrigin::ROOT,
+        );
+        let b = MaskFootprint::from_scissor(
+            Some(RootRect::new(10, 20, 4, 4)),
+            (64, 64),
+            AttachmentOrigin::ROOT,
+        );
         assert_eq!(
             MaskFootprint::union(a, b),
-            MaskFootprint::from_scissor(Some((0, 0, 14, 24)), (64, 64), (0, 0))
+            MaskFootprint::from_scissor(
+                Some(RootRect::new(0, 0, 14, 24)),
+                (64, 64),
+                AttachmentOrigin::ROOT
+            )
         );
         assert_eq!(MaskFootprint::union(a, None), a);
         assert_eq!(MaskFootprint::union(None, b), b);

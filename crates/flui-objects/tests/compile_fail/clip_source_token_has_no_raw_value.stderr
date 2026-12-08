@@ -1,0 +1,5 @@
+error[E0599]: no method named `get` found for struct `ClipSourceToken` in the current scope
+ --> crates/flui-objects/tests/compile_fail/clip_source_token_has_no_raw_value.rs:6:40
+  |
+6 |     let raw = ClipSourceToken::fresh().get();
+  |                                        ^^^ method not found in `ClipSourceToken`

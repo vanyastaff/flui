@@ -73,6 +73,7 @@ pub struct TableCellParentData {
 
 impl TableCellParentData {
     /// Create with cell position and an explicit vertical alignment.
+    #[must_use]
     pub const fn new(x: usize, y: usize, vertical_alignment: TableCellVerticalAlignment) -> Self {
         Self {
             offset: Offset::ZERO,
@@ -84,6 +85,7 @@ impl TableCellParentData {
 
     /// Create at cell (0, 0) with no explicit alignment (defers to the
     /// table's `default_vertical_alignment`).
+    #[must_use]
     pub const fn zero() -> Self {
         Self {
             offset: Offset::ZERO,
@@ -94,6 +96,7 @@ impl TableCellParentData {
     }
 
     /// Builder: set cell position.
+    #[must_use]
     pub const fn at_cell(mut self, x: usize, y: usize) -> Self {
         self.x = x;
         self.y = y;
@@ -101,12 +104,14 @@ impl TableCellParentData {
     }
 
     /// Builder: set an explicit vertical alignment, overriding the table's default.
+    #[must_use]
     pub const fn with_alignment(mut self, alignment: TableCellVerticalAlignment) -> Self {
         self.vertical_alignment = Some(alignment);
         self
     }
 
     /// Builder: set offset.
+    #[must_use]
     pub const fn with_offset(mut self, offset: Offset) -> Self {
         self.offset = offset;
         self
@@ -114,12 +119,14 @@ impl TableCellParentData {
 
     /// Check if this is the first cell.
     #[inline]
+    #[must_use]
     pub const fn is_first_cell(&self) -> bool {
         self.x == 0 && self.y == 0
     }
 
     /// Get cell position as tuple.
     #[inline]
+    #[must_use]
     pub const fn cell_position(&self) -> (usize, usize) {
         (self.x, self.y)
     }

@@ -38,6 +38,7 @@ use crate::{
     frame::RenderTarget,
     layers::offscreen::apply_image_filter_passes,
     pipelines::set::PipelineSet,
+    pixel_space::AttachmentOrigin,
     record::command_ir::{DrawItem, DrawSegment},
     record::instancing::{InstanceBatch, TextureInstance},
     resources::GpuResources,
@@ -66,7 +67,7 @@ struct CapturedExternalBinding {
 
 struct UnclippedBinding {
     size: (u32, u32),
-    origin: (i64, i64),
+    origin: AttachmentOrigin,
     binding: wgpu::BindGroup,
 }
 
@@ -77,7 +78,7 @@ struct ClipBindingKey {
     mapping: [u64; 6],
     attachment_size: (u32, u32),
     uniform_size: (u32, u32),
-    origin: (i64, i64),
+    origin: AttachmentOrigin,
 }
 
 /// Owns the five GPU plumbing fields, the per-frame texture-instance scratch
@@ -103,7 +104,7 @@ pub(super) struct GpuReplay {
     /// under every pipeline whose group 0 layout has the same entries.
     pub(super) uniform_size: (u32, u32),
     /// Signed root-space pixel corresponding to attachment pixel (0, 0).
-    pub(super) attachment_origin: (i64, i64),
+    pub(super) attachment_origin: AttachmentOrigin,
     pub(super) filter_attachment_depth: usize,
     pub(super) viewport_bind_group: wgpu::BindGroup,
     dummy_mask_view: wgpu::TextureView,
@@ -347,7 +348,7 @@ impl GpuReplay {
             frame_clip_masks: Vec::new(),
             clip_mask_pipeline: None,
             uniform_size: (initial_width, initial_height),
-            attachment_origin: (0, 0),
+            attachment_origin: AttachmentOrigin::ROOT,
             filter_attachment_depth: 0,
             unit_quad_buffer,
             unit_quad_index_buffer,
@@ -418,7 +419,7 @@ impl GpuReplay {
     /// Update CPU target state; bindings already encoded remain immutable.
     pub(super) fn update_viewport(&mut self, width: u32, height: u32) {
         self.uniform_size = (width, height);
-        self.attachment_origin = (0, 0);
+        self.attachment_origin = AttachmentOrigin::ROOT;
         self.filter_attachment_depth = 0;
     }
 
@@ -685,13 +686,13 @@ impl GpuReplay {
                         let out_fb = op.output_fb();
                         let dst_rect = op.output_support;
                         let uv = [
-                            ((dst_rect.left() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                            ((dst_rect.left() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
                                 as f32,
-                            ((dst_rect.top() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                            ((dst_rect.top() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
                                 as f32,
-                            ((dst_rect.right() - out_fb.origin.0 as f64) / f64::from(out_fb.dim.0))
+                            ((dst_rect.right() - out_fb.origin.x as f64) / f64::from(out_fb.dim.0))
                                 as f32,
-                            ((dst_rect.bottom() - out_fb.origin.1 as f64) / f64::from(out_fb.dim.1))
+                            ((dst_rect.bottom() - out_fb.origin.y as f64) / f64::from(out_fb.dim.1))
                                 as f32,
                         ];
                         self.composite_group_texture(
@@ -868,7 +869,7 @@ impl GpuReplay {
                 let pooled = resources
                     .layer_texture_pool_mut()
                     .acquire(tw, th, surface_format);
-                let new_origin = (self.attachment_origin.0 + ox, self.attachment_origin.1 + oy);
+                let new_origin = self.attachment_origin.offset(ox, oy);
                 let prev_origin = std::mem::replace(&mut self.attachment_origin, new_origin);
                 let prev_size = std::mem::replace(&mut self.uniform_size, (tw, th));
                 self.viewport_bind_group =
@@ -882,8 +883,8 @@ impl GpuReplay {
                         }
                     };
                 let tile_bounds = Rect::from_xywh(
-                    f64::from(ox as i32) + prev_origin.0 as f64,
-                    f64::from(oy as i32) + prev_origin.1 as f64,
+                    f64::from(ox as i32) + prev_origin.x as f64,
+                    f64::from(oy as i32) + prev_origin.y as f64,
                     f64::from(tw),
                     f64::from(th),
                 );
@@ -1009,10 +1010,9 @@ impl GpuReplay {
                 if !flush::set_clamped_scissor(
                     &mut pass,
                     pass_scissor,
-                    pass_vp.0,
-                    pass_vp.1,
+                    pass_vp,
                     if offscreen.is_some() {
-                        (0, 0)
+                        AttachmentOrigin::ROOT
                     } else {
                         self.attachment_origin
                     },
@@ -1086,10 +1086,9 @@ impl GpuReplay {
                 if !flush::set_clamped_scissor(
                     &mut pass,
                     pass_scissor,
-                    pass_vp.0,
-                    pass_vp.1,
+                    pass_vp,
                     if offscreen.is_some() {
-                        (0, 0)
+                        AttachmentOrigin::ROOT
                     } else {
                         self.attachment_origin
                     },
@@ -1166,7 +1165,7 @@ impl GpuReplay {
 fn shader_fill_device_bounds(
     op: &crate::record::command_ir::ShaderFillOp,
     viewport_size: (u32, u32),
-    origin: (i64, i64),
+    origin: AttachmentOrigin,
 ) -> Option<flui_foundation::geometry::Rect<f64>> {
     let w = f64::from(op.bounds[2]);
     let h = f64::from(op.bounds[3]);
@@ -1174,8 +1173,8 @@ fn shader_fill_device_bounds(
     let m01 = f64::from(op.transform[1]);
     let m10 = f64::from(op.transform[2]);
     let m11 = f64::from(op.transform[3]);
-    let tx = f64::from(op.transform_translate[0]) - origin.0 as f64;
-    let ty = f64::from(op.transform_translate[1]) - origin.1 as f64;
+    let tx = f64::from(op.transform_translate[0]) - origin.x as f64;
+    let ty = f64::from(op.transform_translate[1]) - origin.y as f64;
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;

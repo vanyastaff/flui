@@ -957,8 +957,9 @@ module is always compiled, so no build configuration changes what `WidgetsBindin
 has no semver promise. The methods it adds to `WidgetsBinding` are on the sealed
 `BindingRuntime` trait rather than inherent, so they resolve only where the trait is imported.
 `flui::view` and `flui_sdk::view` re-export this crate as a glob module with a private
-`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a
-`compile_fail,E0603` doctest on each pins it. Pinned from outside the crate by
+`mod __runtime {}` that shadows the glob's, so the seam is not reachable through them; a trybuild case
+of each pins its E0603 (`flui-sdk`'s `sdk_runtime_is_private`, the facade's
+`facade_runtime_seam_is_private`). Pinned from outside the crate by
 `tests/runtime_seam.rs`.
 
 ### A presentation's URL owner is a slot below the catalog

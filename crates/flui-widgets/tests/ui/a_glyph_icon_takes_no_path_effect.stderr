@@ -1,0 +1,5 @@
+error[E0599]: no method named `path_effect` found for struct `Icon` in the current scope
+ --> tests/ui/a_glyph_icon_takes_no_path_effect.rs:5:46
+  |
+5 |     let _ = Icon::new(IconData::new(0xe87d)).path_effect(PathEffect::draw_on());
+  |                                              ^^^^^^^^^^^ method not found in `Icon`

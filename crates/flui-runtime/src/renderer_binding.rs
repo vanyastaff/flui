@@ -99,19 +99,8 @@ pub enum ViewHitTest {
 /// `assert_not_impl_any!(PipelineCell: Send, Sync)` and
 /// `assert_not_impl_any!(PipelineOwner: Send, Sync)` in
 /// `flui_rendering::pipeline::owner::cell`'s own tests. A clone taken from
-/// this binding cannot cross a thread boundary. `trybuild_ui::ui_tests` pins
-/// the diagnostic and a valid local caller; this example illustrates it:
-///
-/// ```compile_fail
-/// use flui_runtime::renderer_binding::RenderingBinding;
-///
-/// let binding =
-///     RenderingBinding::new(flui_rendering::TextContextHandle::standalone());
-/// let pipeline = binding.root_pipeline_owner().clone();
-/// std::thread::spawn(move || {
-///     pipeline.with(|owner| owner.root_id());
-/// });
-/// ```
+/// this binding cannot cross a thread boundary: `tests/ui/binding_pipeline_is_not_send.rs`
+/// pins the diagnostic, beside a valid local caller (`tests/compiler_guards.rs`).
 pub struct RenderingBinding {
     /// Root of the PipelineOwner tree (shared with the owning `UiRuntime`'s
     /// presentation).

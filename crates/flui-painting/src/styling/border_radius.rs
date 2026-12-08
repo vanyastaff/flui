@@ -158,17 +158,21 @@ pub trait BorderRadiusExt {
     fn lerp(a: Self, b: Self, t: f64) -> Self;
 
     /// Returns a copy of this border radius with the top-left corner replaced.
+    #[must_use]
     fn with_top_left(self, top_left: Radius<f64>) -> Self;
 
     /// Returns a copy of this border radius with the top-right corner replaced.
+    #[must_use]
     fn with_top_right(self, top_right: Radius<f64>) -> Self;
 
     /// Returns a copy of this border radius with the bottom-left corner
     /// replaced.
+    #[must_use]
     fn with_bottom_left(self, bottom_left: Radius<f64>) -> Self;
 
     /// Returns a copy of this border radius with the bottom-right corner
     /// replaced.
+    #[must_use]
     fn with_bottom_right(self, bottom_right: Radius<f64>) -> Self;
 }
 
@@ -328,6 +332,7 @@ impl BorderRadiusDirectional {
     /// Creates a directional border radius with all corners having the same
     /// circular radius.
     #[inline]
+    #[must_use]
     pub fn circular(radius: f64) -> Self {
         Self::all(Radius::circular(radius))
     }
@@ -335,6 +340,7 @@ impl BorderRadiusDirectional {
     /// Creates a directional border radius with all corners having the same
     /// elliptical radius.
     #[inline]
+    #[must_use]
     pub fn elliptical(x: f64, y: f64) -> Self {
         Self::all(Radius::elliptical(x, y))
     }
@@ -342,6 +348,7 @@ impl BorderRadiusDirectional {
     /// Creates a directional border radius with all corners having the same
     /// radius.
     #[inline]
+    #[must_use]
     pub const fn all(radius: Radius<f64>) -> Self {
         Self {
             top_start: radius,
@@ -354,6 +361,7 @@ impl BorderRadiusDirectional {
     /// Creates a directional border radius with only the specified corners
     /// having radii.
     #[inline]
+    #[must_use]
     pub const fn only(
         top_start: Radius<f64>,
         top_end: Radius<f64>,
@@ -382,6 +390,7 @@ impl BorderRadiusDirectional {
     ///
     /// * `direction` - the text direction `start` and `end` follow.
     #[inline]
+    #[must_use]
     pub const fn resolve(self, direction: TextDirection) -> BorderRadius {
         if direction.is_ltr() {
             Corners {
@@ -402,6 +411,7 @@ impl BorderRadiusDirectional {
 
     /// Linearly interpolate between two directional border radii.
     #[inline]
+    #[must_use]
     pub fn lerp(a: Self, b: Self, t: f64) -> Self {
         let t = t.clamp(0.0, 1.0);
         Self {
