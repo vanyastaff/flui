@@ -332,14 +332,14 @@ argument: a UI runtime reassembles, and the two higher tiers are not operations 
 `HotReloadTier` of `packages/flui-hot-reload`, its second statement, is deleted in the same change.
 
 §5. **The tool reports what the process did.** The process tells the tool what it did with each
-version as the development agent's `app.reloaded` event (protocol 0.36): the version and its outcome,
+version as the development agent's `reload` event (protocol 0.36; `app.reloaded` since 0.42, ADR-0403): the version and its outcome,
 `reassembled` once for each UI runtime that reassembled, with the view types its frame left on an
 earlier build's code (`behind`, protocol 0.38, ADR-0394 §4), `restarted` with the settings
 the restart left unapplied, or `restart_failed` with its reason. The event names no window, since
 the outcome is the application's: the tool receives it through an observer's subscription to
 `app.reloaded`, which leaves the driver's seat to the driver, and a filter that names a window selects
 none. An outcome, a setting or a reason a later schema adds reads as `unknown`, a failure to the tool. The
-event and its kind are values `Event` and `EventKind` had no fallback for, so 0.36 is a break
+event and its kind are values `Event` and its name enum (`EventName` since 0.42) had no fallback for, so 0.36 is a break
 (`BREAKING`): an app speaking it refuses an older client. A subscription receives the outcomes
 reported after it was made, so the tool subscribes before it publishes a build. For every
 outcome `flui run` prints the tier the outcome names, the tool's reason (the first changed file
@@ -404,7 +404,7 @@ scripted hook from the testing kit. They replace ADR-0311's
 | §4 what stays the loop's | `flui-app`: `opened_files_after_a_restart_reach_the_later_application`, `a_restart_reports_the_executors_it_did_not_apply`; a retired `UiRuntimeId` is not issued again because it is a generational key (ADR-0313) |
 | §4 `ReloadTier` and `HotReloadTier` are gone | the compiler |
 | §5 the report | `flui-cli`: `a_reload_is_reported_by_its_placement_or_its_cause`, `a_failed_restart_restarts_the_process`, `a_build_without_an_outcome_restarts_the_process`, `a_replaced_build_is_reported_with_the_next` |
-| §5 the `app.reloaded` event | `flui-protocol`: the schema golden `protocol-0.36.json` and `a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome`; `flui-runtime`: `a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed`, `a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest`, `a_hook_panicking_in_code_reloaded_is_dropped_alone`; `flui-app`: `each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it`, `a_reload_reaches_its_subscriber_and_no_other` |
+| §5 the `app.reloaded` event | `flui-protocol`: the schema goldens `protocol-0.36.json` (named `reload`) and `protocol-0.42.json` and `a_reload_event_names_its_version_and_outcome_and_reads_a_newer_outcome`; `flui-runtime`: `a_reload_reaches_each_subscription_that_selects_it_after_it_subscribed`, `a_reload_subscriber_that_falls_behind_reads_a_gap_then_the_latest`, `a_hook_panicking_in_code_reloaded_is_dropped_alone`; `flui-app`: `each_outcome_reaches_the_loops_dev_agents_as_the_hook_has_it`, `a_reload_reaches_its_subscriber_and_no_other` |
 | §6 no mechanism | `flui-cli`: `a_target_without_a_mechanism_restarts_the_process` |
 
 What a restart keeps on a real surface (the window does not close, the pipelines are not built

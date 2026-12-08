@@ -411,7 +411,7 @@ fn states(set: impl FnOnce(&mut StateFilter)) -> StateFilter {
 }
 
 /// Every name of the vocabulary has a bit of its own, so a set holds each name inserted and no
-/// other (a one-byte set overflowed its shift at the ninth name).
+/// other.
 #[test]
 fn an_event_set_holds_each_name_inserted_and_only_those() {
     for (place, inserted) in EventName::ALL.iter().enumerate() {

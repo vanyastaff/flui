@@ -546,7 +546,7 @@ Which events an app emits is as it was; the names do not change it:
 |------|-------|
 | `window.frame`, `window.snapshot_changed`, `window.closed`, `window.log_entry_added`, `input.entry_added` | emitted to a subscription that selects it |
 | `events.gap`, `recording.row`, `recording.native_line` | sent unasked; a filter that names one selects nothing (ADR-0288 §11) |
-| `window.opened`, `window.announcement_added` | named and accepted by a filter, emitted by nothing: a wait on one ends at its timeout. `window.opened` is the half of the old `window` event that no code sends (`crates/flui-runtime/src/ui_runtime/agent_events.rs:351` sends the close alone) |
+| `window.opened`, `window.announcement_added` | named and accepted by a filter, emitted by nothing: a wait on one ends at its timeout. `window.opened` is the half of the old `window` event that no code sends (`publish_frame_events` in `crates/flui-runtime/src/ui_runtime/agent_events.rs` sends the close alone) |
 
 The two names nothing emits are in the vocabulary now because a name added later is a value
 added to a closed union, a break (ADR-0342). Whether a filter for an event that is sent unasked

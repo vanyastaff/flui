@@ -245,7 +245,7 @@ pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Re
 }
 
 /// Whether `name` is a method that begins or ends the session itself (`app.launch`,
-/// `session.attach`, `session.close`): the front end holds it, so [`compose`] refuses it and a
+/// `session.attach`, `session.close`): the front end holds it, so [`call`] refuses it and a
 /// replay or a generated test leaves it out.
 #[must_use]
 pub(crate) fn begins_or_ends_session(name: &str) -> bool {
