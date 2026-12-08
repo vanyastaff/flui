@@ -418,8 +418,8 @@ pub(super) struct Shared {
 
 /// What the seats' input holds, reached from a dispatch through the state of
 /// the queue it runs on: that state holds the one input of its loop, which
-/// made every object on the queue. `None` when the state's input is another
-/// hook's.
+/// made every object on the queue. `None` only if the state held an input of
+/// another type; `SeatInput` is the one the host builds.
 pub(super) fn shared_of(state: &WaylandState) -> Option<&Shared> {
     let input = (&*state.input as &dyn std::any::Any).downcast_ref::<SeatInput>()?;
     Some(&input.shared)

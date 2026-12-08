@@ -25,6 +25,9 @@ pub(crate) type SeatInput = UserInput<WlSeat, WlSurface>;
 #[derive(Clone, Default)]
 pub(crate) struct LastInput(Rc<RefCell<Inputs<WlSeat, WlSurface>>>);
 
+// Owner-local (ADR-0327 §1): no other thread reads or records the last input.
+static_assertions::assert_not_impl_any!(LastInput: Send, Sync);
+
 impl LastInput {
     fn with<R>(&self, f: impl FnOnce(&mut Inputs<WlSeat, WlSurface>) -> R) -> R {
         f(&mut self.0.borrow_mut())
