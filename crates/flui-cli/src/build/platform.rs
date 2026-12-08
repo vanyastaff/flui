@@ -33,6 +33,10 @@ pub(crate) struct BuilderContext {
     /// The agent's `driver` feature (`flui/driver`, as `--features` takes
     /// it), for an optimized build the agent connects to.
     pub(crate) agent_driver: Option<String>,
+    /// How an Apple bundle the build stages is signed, resolved before it
+    /// compiles; `None` signs as a project naming no `[signing.apple]` does
+    /// (`apple_signing::Plan::unconfigured`).
+    pub(crate) apple_signing: Option<crate::build::apple_signing::Plan>,
 }
 
 impl BuilderContext {

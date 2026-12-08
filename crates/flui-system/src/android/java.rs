@@ -20,8 +20,11 @@
 //! and `FluiCallback.released`, once the object is collected, gives the
 //! reference back.
 //!
-//! No compiler checks the class names, method names and signatures spelled
-//! here: each was read against the platform's `android.jar`.
+//! Calls into Android's own classes go through the typed bindings of
+//! `android_sdk`. Spelled here by hand, with no compiler to check them: the
+//! names and signatures of the crate's own classes (`FluiCallback`,
+//! `FluiDocuments`), the SDK exception classes `is_a` tests for and
+//! the listener interfaces `Java::proxy` implements.
 
 mod alert;
 mod saf;
@@ -34,7 +37,7 @@ use std::sync::{Arc, OnceLock};
 use flui_platform::capability::{Activity, Capability, JniFrame, ProviderContext, Resolver};
 use flui_platform::launch::{Launcher, LauncherCapability};
 use flui_platform::{Unsupported, UnsupportedReason};
-use jni::objects::{Global, JClass, JObject, JObjectArray, JString, JThrowable};
+use jni::objects::{Global, JCharSequence, JClass, JObject, JObjectArray, JString, JThrowable};
 use jni::strings::JNIStr;
 use jni::sys::{jint, jlong};
 use jni::{Env, EnvUnowned, JValue, JavaVM, NativeMethod, jni_sig, jni_str};
@@ -45,6 +48,11 @@ pub(crate) use starts::{Started, view};
 
 use super::documents::{self, MAX_NAME_UNITS};
 use super::{CALLBACK_CLASS, DOCUMENTS_CLASS, PROTOCOL};
+use crate::android_sdk::android::content::{Context, Intent};
+use crate::android_sdk::android::os::Environment;
+use crate::android_sdk::android::webkit::MimeTypeMap;
+use crate::android_sdk::java::lang::ClassLoader;
+use crate::android_sdk::java::lang::reflect::Proxy;
 use crate::dialog::{FileDialogCapability, MessageBoxCapability, MessageBoxes};
 use crate::grant::{GrantCapability, Grants};
 use crate::off_owner::OffOwner;
@@ -176,12 +184,8 @@ fn nullable<'local>(
 fn string_array<'local>(
     env: &mut Env<'local>,
     values: &[&str],
-) -> jni::errors::Result<JObjectArray<'local>> {
-    let array = env.new_object_array(
-        i32::try_from(values.len()).unwrap_or(i32::MAX),
-        jni_str!("java/lang/String"),
-        JObject::null(),
-    )?;
+) -> jni::errors::Result<JObjectArray<'local, JString<'local>>> {
+    let array = JObjectArray::<JString<'_>>::new(env, values.len(), JString::null())?;
     for (index, value) in values.iter().enumerate() {
         let value = env.new_string(value)?;
         array.set_element(env, index, &value)?;
@@ -193,17 +197,14 @@ fn string_array<'local>(
 /// `None` for `null` and for a longer one, which is not copied.
 fn bounded_string(
     env: &mut Env<'_>,
-    value: JObject<'_>,
+    value: JString<'_>,
     max_units: usize,
 ) -> jni::errors::Result<Option<String>> {
     if value.is_null() {
         return Ok(None);
     }
-    let units = env
-        .call_method(&value, jni_str!("length"), jni_sig!("()I"), &[])?
-        .i()?;
+    let units = env.as_cast::<JCharSequence<'_>>(&value)?.length(env)?;
     if usize::try_from(units).is_ok_and(|units| units <= max_units) {
-        let value = env.cast_local::<JString<'_>>(value)?;
         value.try_to_string(env).map(Some)
     } else {
         Ok(None)
@@ -213,7 +214,7 @@ fn bounded_string(
 /// `Intent.putExtra(String, String)` on `intent`, for a value there is.
 fn put_string(
     env: &mut Env<'_>,
-    intent: &JObject<'_>,
+    intent: &Intent<'_>,
     extra: &str,
     value: Option<&str>,
 ) -> jni::errors::Result<()> {
@@ -222,30 +223,30 @@ fn put_string(
     };
     let extra = env.new_string(extra)?;
     let value = env.new_string(value)?;
-    env.call_method(
-        intent,
-        jni_str!("putExtra"),
-        jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;"),
-        &[JValue::Object(&extra), JValue::Object(&value)],
-    )
-    .map(drop)
+    intent.put_extra2_string(env, &extra, &value).map(drop)
 }
 
-/// A call on `intent` of the method `name`, which takes a string and
-/// answers the `Intent`: `setAction`, `setType`, `addCategory`.
+/// The `Intent` methods that take one string and answer the `Intent`.
+#[derive(Clone, Copy)]
+enum StringSetter {
+    Action,
+    Type,
+    Category,
+}
+
+/// A call on `intent` of the method `setter` names, with `value`.
 fn with_string(
     env: &mut Env<'_>,
-    intent: &JObject<'_>,
-    name: &JNIStr,
+    intent: &Intent<'_>,
+    setter: StringSetter,
     value: &str,
 ) -> jni::errors::Result<()> {
     let value = env.new_string(value)?;
-    env.call_method(
-        intent,
-        name,
-        jni_sig!("(Ljava/lang/String;)Landroid/content/Intent;"),
-        &[JValue::Object(&value)],
-    )
+    match setter {
+        StringSetter::Action => intent.set_action(env, &value),
+        StringSetter::Type => intent.set_type(env, &value),
+        StringSetter::Category => intent.add_category(env, &value),
+    }
     .map(drop)
 }
 
@@ -308,17 +309,11 @@ fn load_class<'local>(
     name: &str,
 ) -> jni::errors::Result<Option<JClass<'local>>> {
     let binary_name = env.new_string(name)?;
-    let loaded = env.call_method(
-        loader,
-        jni_str!("loadClass"),
-        jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-        &[JValue::Object(&binary_name)],
-    );
+    let loaded = env
+        .as_cast::<ClassLoader<'_>>(loader)?
+        .load_class(env, &binary_name);
     match loaded {
-        Ok(class) => {
-            let class = class.l()?;
-            Ok(Some(env.cast_local::<JClass<'_>>(class)?))
-        }
+        Ok(class) => Ok(Some(class)),
         Err(jni::errors::Error::JavaException) => {
             env.exception_clear();
             Ok(None)
@@ -350,37 +345,17 @@ impl Java {
     /// lent in `frame`.
     fn load(frame: JniFrame) -> jni::errors::Result<Self> {
         in_frame(frame, |env, activity| {
-            let loader = env
-                .call_method(
-                    activity,
-                    jni_str!("getClassLoader"),
-                    jni_sig!("()Ljava/lang/ClassLoader;"),
-                    &[],
-                )?
-                .l()?;
-            let context = env
-                .call_method(
-                    activity,
-                    jni_str!("getApplicationContext"),
-                    jni_sig!("()Landroid/content/Context;"),
-                    &[],
-                )?
-                .l()?;
-            let resolver = env
-                .call_method(
-                    &context,
-                    jni_str!("getContentResolver"),
-                    jni_sig!("()Landroid/content/ContentResolver;"),
-                    &[],
-                )?
-                .l()?;
+            let activity = env.as_cast::<Context<'_>>(activity)?;
+            let loader = activity.get_class_loader(env)?;
+            let context = activity.get_application_context(env)?;
+            let resolver = context.get_content_resolver(env)?;
             // SAFETY: the host lends the process's `JavaVM*`, which lives as
             // long as the process.
             let vm = unsafe { JavaVM::from_raw(frame.vm().cast()) };
             Ok(Self {
                 vm,
-                loader: env.new_global_ref(&loader)?,
-                resolver: env.new_global_ref(&resolver)?,
+                loader: env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&loader))?,
+                resolver: env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&resolver))?,
                 classes: OnceLock::new(),
             })
         })
@@ -486,11 +461,7 @@ impl Java {
             .classes()
             .map_err(|_| jni::errors::Error::NullPtr("FluiCallback"))?
             .callback;
-        let classes = env.new_object_array(
-            i32::try_from(interfaces.len()).unwrap_or(i32::MAX),
-            jni_str!("java/lang/Class"),
-            JObject::null(),
-        )?;
+        let classes = JObjectArray::<JClass<'_>>::new(env, interfaces.len(), JClass::null())?;
         for (index, interface) in interfaces.iter().enumerate() {
             let class = env.find_class(interface)?;
             classes.set_element(env, index, &class)?;
@@ -507,41 +478,16 @@ impl Java {
                 return Err(error);
             }
         };
-        env.call_static_method(
-            jni_str!("java/lang/reflect/Proxy"),
-            jni_str!("newProxyInstance"),
-            jni_sig!(
-                "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;"
-            ),
-            &[
-                JValue::Object(&self.loader),
-                JValue::Object(&classes),
-                JValue::Object(&handler),
-            ],
-        )?
-        .l()
+        let loader = env.as_cast::<ClassLoader<'_>>(self.loader.as_obj())?;
+        Proxy::new_proxy_instance(env, &loader, &classes, &handler)
     }
 
     /// The MIME type Android maps `extension` to (`MimeTypeMap`), if any.
     pub(crate) fn mime_type_of(&self, extension: &str) -> Option<String> {
         self.attached(|env| {
-            let map = env
-                .call_static_method(
-                    jni_str!("android/webkit/MimeTypeMap"),
-                    jni_str!("getSingleton"),
-                    jni_sig!("()Landroid/webkit/MimeTypeMap;"),
-                    &[],
-                )?
-                .l()?;
+            let map = MimeTypeMap::get_singleton(env)?;
             let extension = env.new_string(extension)?;
-            let mime_type = env
-                .call_method(
-                    &map,
-                    jni_str!("getMimeTypeFromExtension"),
-                    jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
-                    &[JValue::Object(&extension)],
-                )?
-                .l()?;
+            let mime_type = map.get_mime_type_from_extension(env, &extension)?;
             bounded_string(env, mime_type, MAX_NAME_UNITS)
         })
         .ok()
@@ -560,25 +506,11 @@ impl Java {
 pub(crate) fn public_folder(frame: JniFrame, kind: &str) -> jni::errors::Result<Option<String>> {
     in_frame(frame, |env, _activity| {
         let kind = env.new_string(kind)?;
-        let folder = env
-            .call_static_method(
-                jni_str!("android/os/Environment"),
-                jni_str!("getExternalStoragePublicDirectory"),
-                jni_sig!("(Ljava/lang/String;)Ljava/io/File;"),
-                &[JValue::Object(&kind)],
-            )?
-            .l()?;
+        let folder = Environment::get_external_storage_public_directory(env, &kind)?;
         if folder.is_null() {
             return Ok(None);
         }
-        let path = env
-            .call_method(
-                &folder,
-                jni_str!("getAbsolutePath"),
-                jni_sig!("()Ljava/lang/String;"),
-                &[],
-            )?
-            .l()?;
+        let path = folder.get_absolute_path(env)?;
         bounded_string(env, path, MAX_NAME_UNITS)
     })
 }

@@ -1,6 +1,6 @@
-use parking_lot::Mutex;
+use std::cell::RefCell;
 use std::num::NonZeroU32;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use flui_foundation::geometry::Rect as LogicalRect;
 use flui_foundation::{RenderId, SemanticsId};
@@ -586,16 +586,16 @@ enum Disclosure {
 /// direction is refused on the wire and by the owner, for discrete handlers
 /// and a tap-only node's tap handler alike.
 fn disclosure_case(shape: Disclosure, expanded: bool) {
-    let received = Arc::new(Mutex::new(Vec::new()));
+    let received = Rc::new(RefCell::new(Vec::new()));
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
-    let log = Arc::clone(&received);
+    let log = Rc::clone(&received);
     f.add(Some(root), 2, move |c| {
         c.set_role(SemanticsRole::Button);
         c.set_expanded(expanded);
         let handler = || -> crate::SemanticsActionHandler {
-            let log = Arc::clone(&log);
-            std::rc::Rc::new(move |call: ActionCall| log.lock().push(call.action()))
+            let log = Rc::clone(&log);
+            std::rc::Rc::new(move |call: ActionCall| log.borrow_mut().push(call.action()))
         };
         c.add_action(SemanticsAction::Click, handler());
         if matches!(shape, Disclosure::Explicit) {
@@ -659,7 +659,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         .resolve_action(translated)
         .expect("the owner routes the platform request")
         .invoke();
-    assert_eq!(*received.lock(), [reaches, reaches]);
+    assert_eq!(*received.borrow(), [reaches, reaches]);
 
     let reverse = crate::semantics_action_request_for(&platform(ak_refused))
         .expect("the reverse transition is routable");
@@ -668,7 +668,7 @@ fn disclosure_case(shape: Disclosure, expanded: bool) {
         Err(crate::SemanticsActionError::UnsupportedAction { .. })
     ));
     assert_eq!(
-        *received.lock(),
+        *received.borrow(),
         [reaches, reaches],
         "a refused transition reaches no handler"
     );
@@ -710,8 +710,8 @@ fn disclosure_requests_follow_the_expanded_state() {
 
 #[test]
 fn set_value_reaches_the_handler_with_its_payload() {
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&received);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&received);
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
     f.add(Some(root), 2, move |c| {
@@ -719,7 +719,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
         c.add_action(
             SemanticsAction::SetValue,
             std::rc::Rc::new(move |call| {
-                sink.lock().push(call);
+                sink.borrow_mut().push(call);
             }),
         );
     });
@@ -733,7 +733,7 @@ fn set_value_reaches_the_handler_with_its_payload() {
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
         .invoke();
-    assert_eq!(*received.lock(), [ActionCall::SetValue("hello".into())]);
+    assert_eq!(*received.borrow(), [ActionCall::SetValue("hello".into())]);
 
     let without_value = f
         .owner
@@ -786,11 +786,11 @@ struct ValueShape {
 /// runs, with what. The desktop backend writes through the `Value` pattern
 /// ahead of `RangeValue`, so `expected` is the handler it would run too.
 fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<SemanticsAction>) {
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let log = Arc::clone(&received);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&received);
     let handler = move || -> crate::SemanticsActionHandler {
-        let log = Arc::clone(&log);
-        std::rc::Rc::new(move |call| log.lock().push(call))
+        let log = Rc::clone(&log);
+        std::rc::Rc::new(move |call| log.borrow_mut().push(call))
     };
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
@@ -842,7 +842,7 @@ fn value_case(shape: &ValueShape, value: Option<&str>, expected: Option<Semantic
         SemanticsAction::SetNumericValue => ActionCall::SetNumericValue(7.0),
         _ => ActionCall::SetValue("7".into()),
     };
-    assert_eq!(*received.lock(), [call], "the handler that ran");
+    assert_eq!(*received.borrow(), [call], "the handler that ran");
 }
 
 fn numeric_handler_without_range() {
@@ -1081,8 +1081,8 @@ fn a_disabled_node_still_takes_focus_and_reveal() {
 fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
     use crate::properties::HeadingLevel;
 
-    let received = Arc::new(Mutex::new(Vec::new()));
-    let sink = Arc::clone(&received);
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&received);
     let mut f = Fixture::new();
     let root = f.add(None, 1, |_| {});
     f.add(Some(root), 2, |c| {
@@ -1111,7 +1111,7 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
         c.add_action(
             SemanticsAction::ShowContextMenu,
             std::rc::Rc::new(move |call| {
-                sink.lock().push(call);
+                sink.borrow_mut().push(call);
             }),
         );
     });
@@ -1148,7 +1148,7 @@ fn a_read_carries_the_heading_level_the_selection_and_the_context_menu() {
         .resolve_action(request)
         .expect("the resolved request reaches the node's handler")
         .invoke();
-    assert_eq!(*received.lock(), [ActionCall::ShowContextMenu]);
+    assert_eq!(*received.borrow(), [ActionCall::ShowContextMenu]);
     assert_eq!(
         f.owner
             .resolve_wire_action(&ActionRequest::new(e(2), ActionName::ShowContextMenu)),

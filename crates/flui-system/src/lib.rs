@@ -39,6 +39,9 @@
 
 #[cfg(any(target_os = "android", test))]
 mod android;
+// The typed Android SDK bindings `tools/android-sdk-bindings.sh` generates (ADR-0377 §5).
+#[cfg(target_os = "android")]
+mod android_sdk;
 #[cfg(any(target_os = "macos", target_os = "ios", test))]
 mod apple;
 pub mod autostart;

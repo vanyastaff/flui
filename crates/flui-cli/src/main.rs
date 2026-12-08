@@ -320,17 +320,15 @@ enum Commands {
         #[arg(long)]
         universal: bool,
 
-        /// Build a named example instead of the current package's binary.
-        ///
-        /// Needed inside the FLUI source tree, where the runnable entry points
-        /// are examples (`counter`, ...) rather than
-        /// one application package.
-        #[arg(long)]
-        example: Option<String>,
+        // `--example` and `--package`, shared with `flui doctor`.
+        #[command(flatten)]
+        unit: commands::build::UnitSelection,
 
-        /// Build a named workspace package's binary.
+        /// iOS and macOS: print how the bundle would be signed (its entitlements,
+        /// the commands for the bundle as staged and where its nested code is
+        /// looked for) and compile nothing
         #[arg(long)]
-        package: Option<String>,
+        dry_run: bool,
 
         /// Windows: package the application as MSIX, its identity from flui.toml
         #[arg(long)]
@@ -421,6 +419,11 @@ enum Commands {
         /// that they open the application
         #[arg(long)]
         domains: bool,
+
+        // `--example` and `--package` select the member whose domains
+        // `--domains` checks, as `flui build` selects it.
+        #[command(flatten)]
+        unit: commands::build::UnitSelection,
     },
 
     /// List available devices
@@ -931,10 +934,10 @@ fn main() {
             release,
             output,
             universal,
-            example,
-            package,
+            unit,
             library,
             simulator,
+            dry_run,
             msix,
         } => commands::build::execute(
             platform,
@@ -943,8 +946,8 @@ fn main() {
                 universal,
                 library,
                 simulator,
-                example,
-                package,
+                unit,
+                dry_run,
                 msix,
             },
             output,
@@ -983,6 +986,7 @@ fn main() {
             fix,
             manifests,
             domains,
+            unit,
         } => commands::doctor::execute(commands::doctor::DoctorOptions {
             verbose: doctor_verbose || verbose,
             android,
@@ -991,6 +995,7 @@ fn main() {
             fix,
             manifests,
             domains,
+            unit,
         }),
 
         Commands::Devices { details, platform } => commands::devices::execute(details, platform),

@@ -13,15 +13,20 @@
 //!
 //! Check ids, one per domain and file, the file's address in the event's
 //! `url`: `project.apple-app-site-association` and `project.assetlinks`;
-//! `project.domains` when the domains cannot be read.
+//! `project.domains` when the domains cannot be read, or, as a warning, when
+//! no one binary is selectable and every member's domains are read.
 
 use std::path::Path;
 use std::time::Duration;
 
 use super::{Check, Fix, Status};
+use crate::build::apple_signing::{ProfilePrefix, Settings, TeamId};
+use crate::build::error::{BuildError, BuildResult};
+use crate::build::util::cargo;
+use crate::commands::build::UnitSelection;
 use crate::config::FluiConfig;
 use crate::declarations::verify::ManifestKind;
-use crate::declarations::{Build, Declarations};
+use crate::declarations::{Build, Declarations, Selection};
 
 const SECTION: &str = "project";
 
@@ -42,9 +47,86 @@ const HANDLE_ALL_URLS: &str = "delegate_permission/common.handle_all_urls";
 const FINGERPRINTS_NOT_COMPARED: &str = "the fingerprints are not compared with the certificate \
                                          the release is signed with";
 
-/// The note on a passing `apple-app-site-association`.
+/// The note on a passing `apple-app-site-association` of a project whose
+/// `flui.toml` names no `[signing.apple] team` to compare it with.
 const TEAM_NOT_COMPARED: &str = "the team identifier is not compared with the one the release is \
-                                 signed by";
+                                 signed by: flui.toml's [signing.apple] names no team";
+
+/// The note on an `apple-app-site-association` compared with
+/// `[signing.apple] team`, passing or failing: the App ID prefix is the
+/// profile's, which this host could not read.
+const PREFIX_TAKEN_AS_TEAM: &str = "the App ID prefix is taken to be [signing.apple] team: the \
+                                    provisioning profile that states it is read only on a Mac, \
+                                    from the ios_profile or macos_profile flui.toml names, and a \
+                                    profile `flui build --dry-run` refuses is not read; `flui \
+                                    build` names the profile's prefix when it is another";
+
+/// The note on an `apple-app-site-association` compared with the App ID
+/// prefix of the profile `[signing.apple]` names.
+const PREFIX_OF_PROFILE: &str = "the App ID prefix is read from the provisioning profile, as \
+                                 `flui build` reads it";
+
+/// The App ID prefix an `apple-app-site-association` entry must name the
+/// application under.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AppIdPrefix<'a> {
+    /// The prefix of the profile `[signing.apple]` names, as `flui build`
+    /// reads it.
+    Profile(ProfilePrefix),
+    /// `[signing.apple] team`, taken to be the prefix where the profile
+    /// cannot be read.
+    Team(&'a TeamId),
+}
+
+impl AppIdPrefix<'_> {
+    fn as_str(&self) -> &str {
+        match self {
+            Self::Profile(profile) => &profile.prefix,
+            Self::Team(team) => team.as_str(),
+        }
+    }
+
+    /// Where the prefix comes from, after the entry that names it.
+    fn source(&self) -> String {
+        match self {
+            Self::Profile(profile) => format!(
+                "the App ID prefix of the profile flui.toml's [signing.apple] {} names",
+                profile.key
+            ),
+            Self::Team(_) => "the team flui.toml's [signing.apple] names".to_owned(),
+        }
+    }
+
+    /// Why an entry under another prefix does not open the application.
+    fn signed_under(&self) -> String {
+        match self {
+            Self::Profile(profile) => format!(
+                "the profile flui.toml's [signing.apple] {} names signs the application under \
+                 App ID prefix {}",
+                profile.key, profile.prefix
+            ),
+            Self::Team(team) => {
+                format!("flui.toml's [signing.apple] signs the application by team {team}")
+            }
+        }
+    }
+
+    /// The note each check against this prefix carries.
+    fn note(&self) -> &'static str {
+        match self {
+            Self::Profile(_) => PREFIX_OF_PROFILE,
+            Self::Team(_) => PREFIX_TAKEN_AS_TEAM,
+        }
+    }
+}
+
+/// The App ID prefix `flui build` signs a bundle under, as
+/// [`crate::build::apple_signing::profile_app_id_prefix`] reads it from the
+/// project's profile: the
+/// settings, the project's directory, the bundle identifier and the
+/// declarations of the Apple targets. A test states it.
+pub(super) type PrefixOfProfile<'a> =
+    dyn Fn(&Settings, &Path, &str, &Declarations) -> Option<ProfilePrefix> + 'a;
 
 /// An HTTP answer, as the check reads it.
 #[derive(Debug)]
@@ -62,9 +144,16 @@ pub(super) trait Fetch {
     fn fetch(&self, url: &str) -> Result<Answer, String>;
 }
 
-/// The checks of each associated domain the project at `dir` declares,
-/// fetched with `fetch`.
-pub(super) fn domain_checks(dir: &Path, fetch: &dyn Fetch) -> Vec<Check> {
+/// The checks of each associated domain of the member `unit` selects in
+/// the project at `dir`, fetched with `fetch`; an Apple file is compared
+/// with the App ID prefix `prefix_of` reads from the profile, or with
+/// `[signing.apple] team` when it reads none.
+pub(super) fn domain_checks(
+    dir: &Path,
+    fetch: &dyn Fetch,
+    unit: &UnitSelection,
+    prefix_of: &PrefixOfProfile<'_>,
+) -> Vec<Check> {
     const ID: &str = "project.domains";
     const TITLE: &str = "Associated domains";
     let failing = |detail: String| {
@@ -81,45 +170,76 @@ pub(super) fn domain_checks(dir: &Path, fetch: &dyn Fetch) -> Vec<Check> {
         Ok(config) => config,
         Err(error) => return failing(error.to_string()),
     };
-    let domains = |kind: ManifestKind| {
-        Declarations::collect(Build::at(dir), kind.targets()).map(|declarations| {
-            declarations
-                .associated_domains()
-                .map(|(domain, _)| domain.to_string())
-                .collect::<Vec<String>>()
-        })
+    let domains = match application_domains(dir, unit) {
+        Ok(domains) => domains,
+        Err(error) => return failing(error.to_string()),
     };
-    let (apple, android) = match (
-        domains(ManifestKind::AppleInfo),
-        domains(ManifestKind::Android),
-    ) {
-        (Ok(apple), Ok(android)) => (apple, android),
-        (Err(error), _) | (_, Err(error)) => return failing(error.to_string()),
-    };
-    if apple.is_empty() && android.is_empty() {
-        return vec![Check::ok(
+    let mut checks = Vec::new();
+    if let Some(reason) = &domains.every_member {
+        checks.push(Check::failing(
+            ID,
+            SECTION,
+            TITLE,
+            Status::Warn,
+            format!(
+                "no one binary is selectable ({reason}): the domains of every workspace member \
+                 are checked, joined"
+            ),
+            Some(Fix::manual(
+                "name the application with --package <member> or --example <name>, as `flui \
+                 build` takes it",
+            )),
+        ));
+    }
+    if domains.apple.is_empty() && domains.android.is_empty() {
+        checks.push(Check::ok(
             ID,
             SECTION,
             TITLE,
             "the application declares no associated domain".to_owned(),
-        )];
+        ));
+        return checks;
     }
     let bundle = config.app.id.apple_bundle_id();
     let package = config.app.id.android_package();
-    let apple_checks = apple.iter().map(|domain| {
+    // Read only for an Apple file: on a Mac it decodes the profile.
+    let settings = config
+        .signing
+        .apple
+        .as_ref()
+        .filter(|_| !domains.apple.is_empty());
+    let prefix = settings.and_then(|settings| {
+        prefix_of(
+            settings,
+            dir,
+            &bundle,
+            domains
+                .apple_declarations
+                .as_ref()
+                .unwrap_or(&Declarations::default()),
+        )
+        .map(AppIdPrefix::Profile)
+        .or_else(|| settings.team.as_ref().map(AppIdPrefix::Team))
+    });
+    let apple_checks = domains.apple.iter().map(|domain| {
         let url = format!("https://{domain}/.well-known/apple-app-site-association");
         let verdict = fetch
             .fetch(&url)
-            .and_then(|answer| apple_association(&answer, &bundle));
+            .and_then(|answer| apple_association(&answer, &bundle, prefix.as_ref()));
+        let (passing_note, failing_note) = match &prefix {
+            Some(prefix) => (prefix.note(), Some(prefix.note())),
+            None => (TEAM_NOT_COMPARED, None),
+        };
         domain_check(
             "project.apple-app-site-association",
             "Apple app site association",
             url,
             verdict,
-            TEAM_NOT_COMPARED,
+            Some(passing_note),
+            failing_note,
         )
     });
-    let android_checks = android.iter().map(|domain| {
+    let android_checks = domains.android.iter().map(|domain| {
         let url = format!("https://{domain}/.well-known/assetlinks.json");
         let verdict = fetch
             .fetch(&url)
@@ -129,38 +249,141 @@ pub(super) fn domain_checks(dir: &Path, fetch: &dyn Fetch) -> Vec<Check> {
             "Android asset links",
             url,
             verdict,
-            FINGERPRINTS_NOT_COMPARED,
+            Some(FINGERPRINTS_NOT_COMPARED),
+            None,
         )
     });
-    apple_checks.chain(android_checks).collect()
+    checks.extend(apple_checks.chain(android_checks));
+    checks
 }
 
-/// One domain's check: `verdict` is what passing found, or what failed.
+/// The associated domains `--domains` checks.
+struct ApplicationDomains {
+    /// Those of the application's Apple targets.
+    apple: Vec<String>,
+    /// Those of its Android targets.
+    android: Vec<String>,
+    /// What the Apple targets of the one binary selected declare, which its
+    /// signature's entitlements read; `None` when every member is read.
+    apple_declarations: Option<Declarations>,
+    /// Why no one binary is selectable, when every member's domains are
+    /// read instead.
+    every_member: Option<String>,
+}
+
+/// The associated domains of the application `flui build` compiles in
+/// `dir` when `unit` selects it, for its Apple targets and for its Android
+/// ones: those the crates of the member the build selects declare, as the
+/// build reads them (`Selection::of_built`), so a workspace member's
+/// domains are the ones a build of it signs. When `unit` names nothing and
+/// no one binary is selectable (a workspace of several applications), the
+/// domains of every workspace member, joined.
+///
+/// # Errors
+///
+/// The binary `unit` names cannot be selected, or the declarations cannot
+/// be read.
+fn application_domains(dir: &Path, unit: &UnitSelection) -> BuildResult<ApplicationDomains> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let selected = match runtime.block_on(cargo::select_target(dir, &unit.binary())) {
+        Ok(selected) => selected,
+        Err(error) if !unit.is_named() => return every_member_domains(dir, &error.to_string()),
+        Err(error) => return Err(error),
+    };
+    let package = selected.built_package();
+    let declarations = |kind: ManifestKind| {
+        Declarations::collect(
+            Build::at(dir).selecting(Selection::of_built(Some(&package))),
+            kind.targets(),
+        )
+    };
+    let apple = declarations(ManifestKind::AppleInfo)?;
+    let android = declarations(ManifestKind::Android)?;
+    Ok(ApplicationDomains {
+        apple: domain_names(&apple),
+        android: domain_names(&android),
+        apple_declarations: Some(apple),
+        every_member: None,
+    })
+}
+
+/// The domains every member of the workspace at `dir` declares, each
+/// member read as the build of it reads it, for when no one binary is
+/// selectable for the reason `reason`.
+///
+/// # Errors
+///
+/// `cargo metadata` fails, or a member's declarations cannot be read.
+fn every_member_domains(dir: &Path, reason: &str) -> BuildResult<ApplicationDomains> {
+    let metadata = cargo_metadata::MetadataCommand::new()
+        .current_dir(dir)
+        .no_deps()
+        .exec()
+        .map_err(|error| BuildError::Other(format!("cargo metadata: {error}")))?;
+    let mut apple = std::collections::BTreeSet::new();
+    let mut android = std::collections::BTreeSet::new();
+    for member in metadata.workspace_packages() {
+        for (kind, found) in [
+            (ManifestKind::AppleInfo, &mut apple),
+            (ManifestKind::Android, &mut android),
+        ] {
+            let declarations = Declarations::collect(
+                Build::at(dir).selecting(Selection::Package(&member.name)),
+                kind.targets(),
+            )?;
+            found.extend(domain_names(&declarations));
+        }
+    }
+    Ok(ApplicationDomains {
+        apple: apple.into_iter().collect(),
+        android: android.into_iter().collect(),
+        apple_declarations: None,
+        every_member: Some(reason.to_owned()),
+    })
+}
+
+/// The associated domains `declarations` declares, as text.
+fn domain_names(declarations: &Declarations) -> Vec<String> {
+    declarations
+        .associated_domains()
+        .map(|(domain, _)| domain.to_string())
+        .collect()
+}
+
+/// One domain's check: `verdict` is what passing found, or what failed,
+/// each with its note.
 fn domain_check(
     id: &'static str,
     title: &'static str,
     url: String,
     verdict: Result<String, String>,
-    passing_note: &'static str,
+    passing_note: Option<&'static str>,
+    failing_note: Option<&'static str>,
 ) -> Check {
-    match verdict {
-        Ok(detail) => Check::ok(id, SECTION, title, detail)
-            .with_note(passing_note)
-            .with_url(url),
-        Err(detail) => Check::failing(
-            id,
-            SECTION,
-            title,
-            Status::Error,
-            detail,
-            Some(Fix::manual(format!(
-                "serve the file at {url} with status 200, without a redirect"
-            ))),
-        )
-        .with_url(url),
+    let (check, note) = match verdict {
+        Ok(detail) => (Check::ok(id, SECTION, title, detail), passing_note),
+        Err(detail) => (
+            Check::failing(
+                id,
+                SECTION,
+                title,
+                Status::Error,
+                detail,
+                Some(Fix::manual(format!(
+                    "serve the file at {url} with status 200, without a redirect"
+                ))),
+            ),
+            failing_note,
+        ),
+    };
+    match note {
+        Some(note) => check.with_note(note),
+        None => check,
     }
+    .with_url(url)
 }
-
 /// The body of `answer` when it is a file served as the platforms take it:
 /// status 200, not a redirect, and of type `application/json` when
 /// `json_type` asks for it.
@@ -195,8 +418,14 @@ fn served(answer: &Answer, json_type: bool) -> Result<&[u8], String> {
 }
 
 /// What an `apple-app-site-association` grants `bundle`: an `applinks`
-/// entry naming `<team>.<bundle>` with the components or paths it opens.
-fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
+/// entry naming `<prefix>.<bundle>` with the components or paths it opens;
+/// when `prefix` is known (the profile's, or `[signing.apple] team`), under
+/// that prefix.
+fn apple_association(
+    answer: &Answer,
+    bundle: &str,
+    prefix: Option<&AppIdPrefix<'_>>,
+) -> Result<String, String> {
     let body = served(answer, false)?;
     let file: serde_json::Value =
         serde_json::from_slice(body).map_err(|error| format!("is not JSON: {error}"))?;
@@ -206,6 +435,7 @@ fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
         .and_then(serde_json::Value::as_array)
         .ok_or("has no `applinks.details` array")?;
     let mut named = Vec::new();
+    let mut other_prefixes = Vec::new();
     for detail in details {
         // `appIDs`, or the single `appID` of the format before iOS 13.
         let ids: Vec<&str> = match detail.get("appIDs") {
@@ -216,7 +446,18 @@ fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
                 .into_iter()
                 .collect(),
         };
-        let Some(id) = ids.iter().copied().find(|id| names_bundle(id, bundle)) else {
+        let under_prefix = |id: &&str| {
+            prefix.is_none_or(|prefix| {
+                id.split_once('.')
+                    .is_some_and(|(head, _)| head == prefix.as_str())
+            })
+        };
+        let Some(id) = ids
+            .iter()
+            .copied()
+            .find(|id| names_bundle(id, bundle) && under_prefix(id))
+        else {
+            other_prefixes.extend(ids.iter().copied().filter(|id| names_bundle(id, bundle)));
             named.extend(ids);
             continue;
         };
@@ -231,28 +472,37 @@ fn apple_association(answer: &Answer, bundle: &str) -> Result<String, String> {
                 "names {id} with no `components` or `paths`, so no link opens the application"
             ));
         }
-        return Ok(format!("opens the application's links for {id}"));
+        return Ok(match prefix {
+            Some(prefix) => format!(
+                "opens the application's links for {id}, {}",
+                prefix.source()
+            ),
+            None => format!("opens the application's links for {id}"),
+        });
     }
-    Err(if named.is_empty() {
-        format!("names no application; it needs `<team>.{bundle}` in an `appIDs` entry")
-    } else {
-        format!(
-            "does not name `<team>.{bundle}`; it names {}",
-            listed(&named)
-        )
+    // The App ID wanted: under the known prefix, or any team.
+    let wanted = prefix.map_or_else(
+        || format!("<team>.{bundle}"),
+        |prefix| format!("{}.{bundle}", prefix.as_str()),
+    );
+    Err(match prefix {
+        Some(prefix) if !other_prefixes.is_empty() => format!(
+            "names {}, but not `{wanted}`: {}, so these links do not open it",
+            listed(&other_prefixes),
+            prefix.signed_under()
+        ),
+        _ if named.is_empty() => {
+            format!("names no application; it needs `{wanted}` in an `appIDs` entry")
+        }
+        _ => format!("does not name `{wanted}`; it names {}", listed(&named)),
     })
 }
 
 /// Whether the application identifier `id` is `bundle` under a team
 /// identifier: ten ASCII capitals and digits, a dot, the bundle identifier.
 fn names_bundle(id: &str, bundle: &str) -> bool {
-    id.split_once('.').is_some_and(|(team, rest)| {
-        team.len() == 10
-            && team
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-            && rest == bundle
-    })
+    id.split_once('.')
+        .is_some_and(|(team, rest)| TeamId::is_team_id(team) && rest == bundle)
 }
 
 /// What an `assetlinks.json` grants `package`: a statement letting the
@@ -427,7 +677,9 @@ impl Fetch for Https {
 
 #[cfg(test)]
 mod tests {
-    use super::{Answer, Fetch, apple_association, asset_links, domain_checks};
+    use super::{Answer, AppIdPrefix, Fetch, apple_association, asset_links, domain_checks};
+    use crate::build::apple_signing::{ProfilePrefix, TeamId};
+    use crate::commands::build::UnitSelection;
 
     fn answer(status: u16, content_type: &str, body: &str) -> Answer {
         Answer {
@@ -438,6 +690,12 @@ mod tests {
     }
 
     const FINGERPRINT: &str = "14:6D:E9:83:C5:73:06:50:D8:EE:B9:95:2F:34:FC:64:16:A0:83:42:E6:1D:BE:A8:8A:04:96:B2:3F:CF:44:E5";
+
+    /// The checks of the project at `dir`, of the binary `flui build`
+    /// selects by default, on a host that reads no profile.
+    fn checks_of(dir: &std::path::Path, fetch: &dyn Fetch) -> Vec<super::Check> {
+        domain_checks(dir, fetch, &UnitSelection::default(), &|_, _, _, _| None)
+    }
 
     /// Answers from a table, recording each address it is asked for; an
     /// address with no answer fails as an unresolved host does.
@@ -466,7 +724,7 @@ mod tests {
         let project = |declares: &str| {
             let dir = tempfile::tempdir().expect("a temporary directory");
             std::fs::create_dir_all(dir.path().join("src")).expect("src");
-            std::fs::write(dir.path().join("src/lib.rs"), "").expect("lib.rs");
+            std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("main.rs");
             std::fs::write(
                 dir.path().join("Cargo.toml"),
                 format!(
@@ -511,7 +769,7 @@ mod tests {
         };
         let dir = project("associated-domains = [\"notes.example.com\", \"old.example.com\"]\n");
         let checks: Vec<(&str, Option<String>, super::Status, String)> =
-            domain_checks(dir.path(), &answers)
+            checks_of(dir.path(), &answers)
                 .into_iter()
                 .map(|check| (check.id, check.url, check.status, check.detail))
                 .collect();
@@ -548,9 +806,27 @@ mod tests {
             ]
         );
 
+        // Without `[signing.apple] team` a passing Apple check says the team
+        // was not compared; the Android one, that the fingerprints were not.
+        let notes: Vec<(&str, Option<&str>)> = checks_of(dir.path(), &answers)
+            .into_iter()
+            .filter(|check| check.status == super::Status::Ok)
+            .map(|check| (check.id, check.note))
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                (
+                    "project.apple-app-site-association",
+                    Some(super::TEAM_NOT_COMPARED)
+                ),
+                ("project.assetlinks", Some(super::FINGERPRINTS_NOT_COMPARED)),
+            ]
+        );
+
         answers.asked.borrow_mut().clear();
         let none = project("");
-        let checks = domain_checks(none.path(), &answers);
+        let checks = checks_of(none.path(), &answers);
         assert_eq!(
             checks.iter().map(|check| check.id).collect::<Vec<_>>(),
             ["project.domains"]
@@ -637,26 +913,209 @@ mod tests {
         ];
         let mut failures = Vec::new();
         for (name, answer, expected) in cases {
-            let verdict = apple_association(&answer, bundle);
+            let verdict = apple_association(&answer, bundle, None);
             if verdict.as_deref() != expected.map_err(str::to_owned).as_deref() {
                 failures.push(format!("{name}: {verdict:?}"));
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
         assert!(
-            apple_association(&answer(200, "", "<html>"), bundle)
+            apple_association(&answer(200, "", "<html>"), bundle, None)
                 .is_err_and(|reason| reason.starts_with("is not JSON")),
         );
         // What the server names is listed escaped, the first few of it.
         let many = r#"{"applinks":{"details":[{"appIDs":["A\u001b[2J","B","C","D","E","F","G"],"components":[{"/":"*"}]}]}}"#;
         assert_eq!(
-            apple_association(&answer(200, "", many), bundle),
+            apple_association(&answer(200, "", many), bundle, None),
             Err(
                 "does not name `<team>.com.example.notes`; it names A\\u{1b}[2J, B, C, D, E, and 2 \
                  more"
                     .to_owned()
             ),
         );
+    }
+
+    /// When `flui.toml` names the `[signing.apple] team`, an
+    /// `apple-app-site-association` opens the application's links only by
+    /// an `appIDs` or `appID` entry under that team; one naming the bundle
+    /// under another team or under none is reported naming the team, and a
+    /// passing or failing check carries the note that the App ID prefix is
+    /// taken to be the team. Where the profile's prefix is read, as `flui
+    /// build` reads it, the entry is compared with that prefix instead.
+    #[test]
+    fn an_apple_association_names_the_team_flui_toml_signs_with() {
+        let bundle = "com.example.notes";
+        let team = TeamId::try_new("ABCDE12345").expect("a Team ID");
+        let file = |details: &str| answer(200, "application/json", details);
+        let mismatch = "names ZZZZZ99999.com.example.notes, but not \
+                        `ABCDE12345.com.example.notes`: flui.toml's [signing.apple] signs the \
+                        application by team ABCDE12345, so these links do not open it";
+        let cases: [(&str, Answer, Result<&str, &str>); 5] = [
+            (
+                "the bundle under no team",
+                file(
+                    r#"{"applinks":{"details":[{"appIDs":["com.example.notes"],"components":[{"/":"*"}]}]}}"#,
+                ),
+                Err("does not name `ABCDE12345.com.example.notes`; it names com.example.notes"),
+            ),
+            (
+                "appIDs of another team",
+                file(
+                    r#"{"applinks":{"details":[{"appIDs":["ZZZZZ99999.com.example.notes"],"components":[{"/":"*"}]}]}}"#,
+                ),
+                Err(mismatch),
+            ),
+            (
+                "appID of another team",
+                file(
+                    r#"{"applinks":{"details":[{"appID":"ZZZZZ99999.com.example.notes","paths":["*"]}]}}"#,
+                ),
+                Err(mismatch),
+            ),
+            (
+                "appIDs of both teams",
+                file(
+                    r#"{"applinks":{"details":[{"appIDs":["ZZZZZ99999.com.example.notes","ABCDE12345.com.example.notes"],"components":[{"/":"*"}]}]}}"#,
+                ),
+                Ok(
+                    "opens the application's links for ABCDE12345.com.example.notes, the team \
+                     flui.toml's [signing.apple] names",
+                ),
+            ),
+            (
+                "appID of the team",
+                file(
+                    r#"{"applinks":{"details":[{"appID":"ABCDE12345.com.example.notes","paths":["*"]}]}}"#,
+                ),
+                Ok(
+                    "opens the application's links for ABCDE12345.com.example.notes, the team \
+                     flui.toml's [signing.apple] names",
+                ),
+            ),
+        ];
+        let mut failures = Vec::new();
+        for (name, answer, expected) in cases {
+            let verdict = apple_association(&answer, bundle, Some(&AppIdPrefix::Team(&team)));
+            if verdict.as_deref() != expected.map_err(str::to_owned).as_deref() {
+                failures.push(format!("{name}: {verdict:?}"));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::create_dir_all(dir.path().join("src")).expect("src");
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").expect("main.rs");
+        std::fs::write(
+            dir.path().join("Cargo.toml"),
+            "[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n\
+             [package.metadata.flui.declares]\nschema = 3\n\
+             associated-domains = [\"notes.example.com\"]\n",
+        )
+        .expect("Cargo.toml");
+        std::fs::write(
+            dir.path().join("flui.toml"),
+            "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+             [signing.apple]\nteam = \"ABCDE12345\"\n",
+        )
+        .expect("flui.toml");
+        let answers = Answers {
+            answers: vec![(
+                "https://notes.example.com/.well-known/apple-app-site-association",
+                200,
+                "application/json",
+                r#"{"applinks":{"details":[{"appIDs":["ABCDE12345.com.example.notes"],"components":[{"/":"*"}]}]}}"#
+                    .to_owned(),
+            )],
+            asked: std::cell::RefCell::default(),
+        };
+        let apple = checks_of(dir.path(), &answers)
+            .into_iter()
+            .find(|check| check.id == "project.apple-app-site-association")
+            .expect("the Apple check");
+        assert_eq!(apple.status, super::Status::Ok, "{}", apple.detail);
+        assert_eq!(apple.note, Some(super::PREFIX_TAKEN_AS_TEAM));
+
+        // The same entry where the profile's prefix is read: the check
+        // compares it with that prefix, which the resolver is asked for
+        // with the project's settings, directory, bundle and Apple
+        // declarations.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let asked = &asked;
+        let profile = |prefix: &'static str| {
+            move |settings: &crate::build::apple_signing::Settings,
+                  project: &std::path::Path,
+                  bundle: &str,
+                  declarations: &crate::declarations::Declarations| {
+                asked.borrow_mut().push((
+                    settings.team.as_ref().map(ToString::to_string),
+                    project.to_path_buf(),
+                    bundle.to_owned(),
+                    declarations.associated_domains().count(),
+                ));
+                Some(ProfilePrefix {
+                    key: "ios_profile",
+                    prefix: prefix.to_owned(),
+                })
+            }
+        };
+        let apple_of = |prefix_of: &super::PrefixOfProfile<'_>| {
+            domain_checks(dir.path(), &answers, &UnitSelection::default(), prefix_of)
+                .into_iter()
+                .find(|check| check.id == "project.apple-app-site-association")
+                .expect("the Apple check")
+        };
+        let of_team = apple_of(&profile("ABCDE12345"));
+        assert_eq!(of_team.status, super::Status::Ok, "{}", of_team.detail);
+        assert_eq!(
+            of_team.detail,
+            "opens the application's links for ABCDE12345.com.example.notes, the App ID prefix \
+             of the profile flui.toml's [signing.apple] ios_profile names"
+        );
+        assert_eq!(of_team.note, Some(super::PREFIX_OF_PROFILE));
+        let other = apple_of(&profile("PREFIX6789"));
+        assert_eq!(other.status, super::Status::Error);
+        assert_eq!(
+            other.detail,
+            "names ABCDE12345.com.example.notes, but not `PREFIX6789.com.example.notes`: the \
+             profile flui.toml's [signing.apple] ios_profile names signs the application under \
+             App ID prefix PREFIX6789, so these links do not open it"
+        );
+        assert_eq!(other.note, Some(super::PREFIX_OF_PROFILE));
+        assert_eq!(
+            asked.borrow()[0],
+            (
+                Some("ABCDE12345".to_owned()),
+                dir.path().to_path_buf(),
+                "com.example.notes".to_owned(),
+                1
+            )
+        );
+
+        // Compared with the team, a failing check carries the note that the
+        // prefix was taken to be the team as well.
+        let team_answers = Answers {
+            answers: vec![(
+                "https://notes.example.com/.well-known/apple-app-site-association",
+                200,
+                "application/json",
+                r#"{"applinks":{"details":[{"appIDs":["PREFIX6789.com.example.notes"],"components":[{"/":"*"}]}]}}"#
+                    .to_owned(),
+            )],
+            asked: std::cell::RefCell::default(),
+        };
+        let failing = checks_of(dir.path(), &team_answers)
+            .into_iter()
+            .find(|check| check.id == "project.apple-app-site-association")
+            .expect("the Apple check");
+        assert_eq!(failing.status, super::Status::Error);
+        assert!(
+            failing
+                .detail
+                .contains("signs the application by team ABCDE12345"),
+            "{}",
+            failing.detail
+        );
+        assert_eq!(failing.note, Some(super::PREFIX_TAKEN_AS_TEAM));
     }
 
     /// An `assetlinks.json` lets the application handle its links when a
@@ -742,5 +1201,146 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// In a workspace the domains checked are those of the member `flui
+    /// build` selects, the one application, not a sibling library's that
+    /// the application does not link.
+    #[test]
+    fn the_domains_checked_are_those_of_the_member_the_build_selects() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = dir.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"app\", \"other\"]\nresolver = \"3\"\n",
+        )
+        .expect("Cargo.toml");
+        for (member, source, domain) in [
+            ("app", "src/main.rs", "notes.example.com"),
+            ("other", "src/lib.rs", "other.example.com"),
+        ] {
+            std::fs::create_dir_all(root.join(member).join("src")).expect("src");
+            std::fs::write(root.join(member).join(source), "fn main() {}\n").expect("source");
+            std::fs::write(
+                root.join(member).join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{member}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+                     [package.metadata.flui.declares]\nschema = 3\n\
+                     associated-domains = [\"{domain}\"]\n"
+                ),
+            )
+            .expect("member Cargo.toml");
+        }
+        std::fs::write(
+            root.join("flui.toml"),
+            "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+        )
+        .expect("flui.toml");
+        let answers = Answers {
+            answers: Vec::new(),
+            asked: std::cell::RefCell::default(),
+        };
+        let checks = checks_of(root, &answers);
+        assert!(
+            checks.iter().all(|check| check.id != "project.domains"),
+            "{:?}",
+            checks.iter().map(|check| &check.detail).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            *answers.asked.borrow(),
+            [
+                "https://notes.example.com/.well-known/apple-app-site-association",
+                "https://notes.example.com/.well-known/assetlinks.json",
+            ]
+        );
+    }
+
+    /// In a workspace of two applications `--package` names the member
+    /// whose domains are checked, as `flui build --package` selects it;
+    /// without it no one binary is selectable, so every member's domains
+    /// are checked, joined, with a warning that names the options.
+    #[test]
+    fn a_workspace_of_applications_is_checked_by_the_member_named_or_every_member() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = dir.path();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"notes\", \"mail\"]\nresolver = \"3\"\n",
+        )
+        .expect("Cargo.toml");
+        for (member, domain) in [("notes", "notes.example.com"), ("mail", "mail.example.com")] {
+            std::fs::create_dir_all(root.join(member).join("src")).expect("src");
+            std::fs::write(root.join(member).join("src/main.rs"), "fn main() {}\n")
+                .expect("main.rs");
+            std::fs::write(
+                root.join(member).join("Cargo.toml"),
+                format!(
+                    "[package]\nname = \"{member}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\
+                     [package.metadata.flui.declares]\nschema = 3\n\
+                     associated-domains = [\"{domain}\"]\n"
+                ),
+            )
+            .expect("member Cargo.toml");
+        }
+        std::fs::write(
+            root.join("flui.toml"),
+            "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n",
+        )
+        .expect("flui.toml");
+        let apple_urls = |unit: &UnitSelection| {
+            let answers = Answers {
+                answers: Vec::new(),
+                asked: std::cell::RefCell::default(),
+            };
+            let checks = domain_checks(root, &answers, unit, &|_, _, _, _| None);
+            let warnings: Vec<String> = checks
+                .iter()
+                .filter(|check| check.id == "project.domains")
+                .map(|check| format!("{:?}: {}", check.status, check.detail))
+                .collect();
+            let asked: Vec<String> = answers
+                .asked
+                .borrow()
+                .iter()
+                .filter(|url| url.ends_with("apple-app-site-association"))
+                .cloned()
+                .collect();
+            (warnings, asked)
+        };
+
+        let (warnings, asked) = apple_urls(&UnitSelection {
+            example: None,
+            package: Some("mail".to_owned()),
+        });
+        assert_eq!(warnings, Vec::<String>::new());
+        assert_eq!(
+            asked,
+            ["https://mail.example.com/.well-known/apple-app-site-association"]
+        );
+
+        let (warnings, asked) = apple_urls(&UnitSelection::default());
+        assert!(
+            warnings.len() == 1
+                && warnings[0].starts_with("Warn: no one binary is selectable (")
+                && warnings[0]
+                    .ends_with("): the domains of every workspace member are checked, joined"),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            asked,
+            [
+                "https://mail.example.com/.well-known/apple-app-site-association",
+                "https://notes.example.com/.well-known/apple-app-site-association",
+            ]
+        );
+
+        let (warnings, _) = apple_urls(&UnitSelection {
+            example: None,
+            package: Some("absent".to_owned()),
+        });
+        assert!(
+            warnings.len() == 1 && warnings[0].starts_with("Error: "),
+            "a member named and absent is refused, not read as every member: {warnings:?}"
+        );
     }
 }

@@ -435,9 +435,9 @@ pub(super) struct PressCallbacks {
     pub(super) tap_down: Option<ValueCallback<TapDownDetails>>,
     pub(super) tap_up: Option<ValueCallback<TapUpDetails>>,
     pub(super) tap_cancel: Option<ValueCallback<TapDetails>>,
-    secondary_tap: Option<EventCallback>,
+    pub(super) secondary_tap: Option<EventCallback>,
     pub(super) long_press: Option<EventCallback>,
-    double_tap: Option<EventCallback>,
+    pub(super) double_tap: Option<EventCallback>,
     double_tap_down: Option<ValueCallback<DoubleTapDetails>>,
     /// Where the tap writes [`WidgetState::Pressed`](crate::WidgetState::Pressed): set at its down,
     /// cleared at its up or cancel, before the callback of that edge runs.
@@ -454,8 +454,9 @@ impl PressCallbacks {
     }
 
     /// Whether a slot set now gives `member` something to do with a press of
-    /// `button`: the tap a primary press for the tap family or a pressed
-    /// state, and a secondary press for the secondary tap; the long press and
+    /// `button`: the tap a primary press for the tap family, and a secondary
+    /// press for the secondary tap (a control's pressed state follows the
+    /// tap it admits and admits none itself); the long press and
     /// the double tap a primary press for their own slots. The members are
     /// built with every callback of their kind and read these slots live, so
     /// this is each member's gate on a Down: its admission in the press
@@ -468,7 +469,6 @@ impl PressCallbacks {
                     || self.tap_down.is_some()
                     || self.tap_up.is_some()
                     || self.tap_cancel.is_some()
-                    || self.pressed.is_some()
             }
             PressMember::Tap => button == PointerButton::SECONDARY && self.secondary_tap.is_some(),
             PressMember::LongPress => primary && self.long_press.is_some(),
@@ -1241,6 +1241,22 @@ impl PressMembers {
 }
 
 impl PressRecognizers {
+    /// A group of `shape` over `live`. A tap beside a double tap composes
+    /// its arena branch now, where a refused composition is reported; any
+    /// other group builds its members at its first contact.
+    fn create(shape: PressShape, live: Rc<dyn PressLive>, ctx: &RecognizerContext) -> Rc<Self> {
+        let recognizers = Rc::new(Self {
+            shape,
+            live,
+            ctx: ctx.clone(),
+            members: OnceCell::new(),
+        });
+        if shape.is_composed() {
+            recognizers.members();
+        }
+        recognizers
+    }
+
     /// The members, built now if no contact was offered before.
     fn members(&self) -> &PressMembers {
         self.members
@@ -1301,16 +1317,7 @@ impl GestureRecognizerFactory for PressFactory {
     type Recognizer = PressRecognizers;
 
     fn create(&self, ctx: &RecognizerContext) -> Rc<PressRecognizers> {
-        let recognizers = Rc::new(PressRecognizers {
-            shape: self.shape,
-            live: Rc::clone(&self.live),
-            ctx: ctx.clone(),
-            members: OnceCell::new(),
-        });
-        if self.shape.is_composed() {
-            recognizers.members();
-        }
-        recognizers
+        PressRecognizers::create(self.shape, Rc::clone(&self.live), ctx)
     }
 
     // The shape is in the key and the callbacks are read live.
@@ -1318,21 +1325,20 @@ impl GestureRecognizerFactory for PressFactory {
 }
 
 /// The tap of a control that mounts its own recognizers instead of building
-/// a [`GestureDetector`]: the press group a detector with the same tap-family
-/// slots ([`on_tap`](GestureDetector::on_tap),
-/// [`on_tap_down`](GestureDetector::on_tap_down),
-/// [`on_tap_up`](GestureDetector::on_tap_up),
-/// [`on_tap_cancel`](GestureDetector::on_tap_cancel)) mounts, so the control
+/// a [`GestureDetector`]: the press group a detector with the same press
+/// slots (the tap family, [`on_secondary_tap`](GestureDetector::on_secondary_tap),
+/// [`on_long_press`](GestureDetector::on_long_press) and
+/// [`on_double_tap`](GestureDetector::on_double_tap)) mounts, so the control
 /// competes in the gesture arena exactly as that detector does.
 pub(super) struct TapSlot {
     live: Rc<TapLive>,
 }
 
-/// Where a control's tap slot reads the callbacks of the tap family. A
+/// Where a control's tap slot reads the callbacks of its presses. A
 /// control that only taps hands the value it already shares (a button's
 /// press action), so the slot costs it nothing a bare callback would not.
 pub(super) trait PressSource {
-    /// The tap-family callbacks as they are now: cheap clones, read at
+    /// The press callbacks as they are now: cheap clones, read at
     /// event time. Its implementations run no user code here.
     fn callbacks(&self) -> PressCallbacks;
 
@@ -1356,8 +1362,8 @@ struct TapCallbacks {
 impl PressLive for TapLive {
     fn press(&self) -> PressRead<'_> {
         let live = self.0.borrow();
-        // Outside this module a source can only set the tap family and the
-        // long press, the slots of the group the slot mounts.
+        // Outside this module a source sets the tap family, the secondary tap,
+        // the long press and the double tap: the slots of the group it mounts.
         let mut press = live.tap.as_deref().map_or_default(PressSource::callbacks);
         press.pressed.clone_from(&live.pressed);
         PressRead::Owned(press)
@@ -1366,7 +1372,8 @@ impl PressLive for TapLive {
 
 impl TapLive {
     /// The group the source's slots make: the lone tap unless it also long
-    /// presses. Reading it clones the source's callbacks and runs none.
+    /// presses or double taps. Reading it clones the source's callbacks and
+    /// runs none.
     fn shape(&self) -> PressShape {
         self.0
             .borrow()
@@ -1384,12 +1391,7 @@ impl ErasedFactory for TapLive {
     }
 
     fn create_live(self: Rc<Self>, ctx: &RecognizerContext) -> Rc<dyn LiveRecognizer> {
-        Rc::new(PressRecognizers {
-            shape: self.shape(),
-            live: self,
-            ctx: ctx.clone(),
-            members: OnceCell::new(),
-        })
+        PressRecognizers::create(self.shape(), self, ctx)
     }
 
     // The callbacks are read live.
@@ -1397,7 +1399,7 @@ impl ErasedFactory for TapLive {
 }
 
 impl TapSlot {
-    /// A slot that calls the tap family `tap` gives, and writes the pressed
+    /// A slot that calls the presses `tap` gives, and writes the pressed
     /// state of its contact to `pressed` while there is a tap to press.
     pub(super) fn new(
         tap: Option<Rc<dyn PressSource>>,
@@ -1454,10 +1456,12 @@ impl TapSlot {
         }
     }
 
-    /// Whether the slot's source has a slot of the tap family: assistive
-    /// technology then offers [`click`](Self::click).
+    /// Whether the slot's source has a tap handler: assistive technology
+    /// then offers [`click`](Self::click), which runs it. A source with only
+    /// the down, up or cancel of the tap family offers none, since a click
+    /// would run nothing.
     pub(super) fn taps(&self) -> bool {
-        self.live.shape().tap
+        self.live.press().tap.is_some()
     }
 
     /// Whether the slot's source long presses: assistive technology then
@@ -1487,7 +1491,7 @@ impl TapSlot {
     /// The recognizer to mount: the press group while there is a callback,
     /// none otherwise. The lone tap is named by the slot's type alone and
     /// allocates nothing; another shape is keyed by it, so a control that
-    /// gains or loses its long press replaces the group.
+    /// gains or loses its long press or double tap replaces the group.
     pub(super) fn factory(&self) -> Option<FactoryEntry> {
         self.is_set().then(|| {
             let factory = Rc::clone(&self.live) as Rc<dyn ErasedFactory>;

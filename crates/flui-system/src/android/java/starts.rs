@@ -20,7 +20,12 @@ use jni::{Env, JValue, jni_sig, jni_str};
 
 use super::super::StartAnswer;
 use super::super::share::common_type;
-use super::{Java, in_frame, is_a, nullable, put_string, string_array, thrown, with_string};
+use super::{
+    Java, StringSetter, in_frame, is_a, nullable, put_string, string_array, thrown, with_string,
+};
+use crate::android_sdk::android::content::{ClipData, ClipDataItem, Context, Intent};
+use crate::android_sdk::android::net::Uri;
+use crate::android_sdk::java::util::{ArrayList, Collection};
 
 /// `Intent.FLAG_GRANT_READ_URI_PERMISSION`.
 const GRANT_READ: i32 = 1;
@@ -46,7 +51,7 @@ struct Offers(Vec<Global<JObject<'static>>>);
 fn start_activity(
     env: &mut Env<'_>,
     activity: &JObject<'_>,
-    intent: Result<JObject<'_>, IntentError>,
+    intent: Result<Intent<'_>, IntentError>,
 ) -> StartAnswer {
     let intent = match intent {
         Ok(intent) => intent,
@@ -56,13 +61,8 @@ fn start_activity(
         }
     };
     let started = env
-        .call_method(
-            activity,
-            jni_str!("startActivity"),
-            jni_sig!("(Landroid/content/Intent;)V"),
-            &[JValue::Object(&intent)],
-        )
-        .map(drop);
+        .as_cast::<Context<'_>>(activity)
+        .and_then(|activity| activity.start_activity(env, &intent));
     let Err(error) = started else {
         return StartAnswer::Started;
     };
@@ -98,7 +98,7 @@ impl Java {
         file: &File,
         name: &JString<'_>,
         offers: &mut Offers,
-    ) -> Result<JObject<'local>, IntentError> {
+    ) -> Result<Uri<'local>, IntentError> {
         let offered = env.call_static_method(
             self.documents()?,
             jni_str!("offer"),
@@ -125,7 +125,7 @@ impl Java {
             return Err(jni::errors::Error::NullPtr("FluiDocuments.offer").into());
         }
         offers.0.push(env.new_global_ref(&uri)?);
-        Ok(uri)
+        Ok(env.cast_local::<Uri<'_>>(uri)?)
     }
 
     /// Withdraw every offer in `offers` (`FluiDocuments.withdraw`): their
@@ -171,29 +171,15 @@ impl Java {
         file: &File,
         name: &str,
         offers: &mut Offers,
-    ) -> Result<JObject<'local>, IntentError> {
+    ) -> Result<Intent<'local>, IntentError> {
         let name = env.new_string(name)?;
         let uri = self.offer(env, activity, file, &name, offers)?;
         let mime_type = self.type_of_name(env, &name)?;
         let mime_type = env.new_string(mime_type)?;
         let action = env.new_string("android.intent.action.VIEW")?;
-        let intent = env.new_object(
-            jni_str!("android/content/Intent"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(&action)],
-        )?;
-        env.call_method(
-            &intent,
-            jni_str!("setDataAndType"),
-            jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;"),
-            &[JValue::Object(&uri), JValue::Object(&mime_type)],
-        )?;
-        env.call_method(
-            &intent,
-            jni_str!("addFlags"),
-            jni_sig!("(I)Landroid/content/Intent;"),
-            &[JValue::Int(GRANT_READ)],
-        )?;
+        let intent = Intent::new(env, &action)?;
+        intent.set_data_and_type(env, &uri, &mime_type)?;
+        intent.add_flags(env, GRANT_READ)?;
         Ok(intent)
     }
 
@@ -209,8 +195,8 @@ impl Java {
         env: &mut Env<'_>,
         activity: &JObject<'_>,
         (file, name): &(File, String),
-        send: &JObject<'_>,
-        uris: &JObject<'_>,
+        send: &Intent<'_>,
+        uris: &ArrayList<'_>,
         clip: &mut Option<Global<JObject<'static>>>,
         alone: bool,
         offers: &mut Offers,
@@ -219,48 +205,20 @@ impl Java {
             let name = env.new_string(name)?;
             let uri = self.offer(env, activity, file, &name, offers)?;
             let mime_type = self.type_of_name(env, &name)?;
-            env.call_method(
-                uris,
-                jni_str!("add"),
-                jni_sig!("(Ljava/lang/Object;)Z"),
-                &[JValue::Object(&uri)],
-            )?;
-            let item = env.new_object(
-                jni_str!("android/content/ClipData$Item"),
-                jni_sig!("(Landroid/net/Uri;)V"),
-                &[JValue::Object(&uri)],
-            )?;
+            env.as_cast::<Collection<'_>>(uris)?.add(env, &uri)?;
+            let item = ClipDataItem::new(env, &uri)?;
             if let Some(clip) = clip {
-                env.call_method(
-                    clip.as_obj(),
-                    jni_str!("addItem"),
-                    jni_sig!("(Landroid/content/ClipData$Item;)V"),
-                    &[JValue::Object(&item)],
-                )?;
+                env.as_cast::<ClipData<'_>>(clip.as_obj())?
+                    .add_item(env, &item)?;
             } else {
                 let label = env.new_string("")?;
                 let clip_types = string_array(env, &[&mime_type])?;
-                let made = env.new_object(
-                    jni_str!("android/content/ClipData"),
-                    jni_sig!(
-                        "(Ljava/lang/CharSequence;[Ljava/lang/String;Landroid/content/ClipData$Item;)V"
-                    ),
-                    &[
-                        JValue::Object(&label),
-                        JValue::Object(&clip_types),
-                        JValue::Object(&item),
-                    ],
-                )?;
-                *clip = Some(env.new_global_ref(&made)?);
+                let made = ClipData::new(env, &label, &clip_types, &item)?;
+                *clip = Some(env.new_global_ref(AsRef::<JObject<'_>>::as_ref(&made))?);
             }
             if alone {
                 let stream = env.new_string("android.intent.extra.STREAM")?;
-                env.call_method(
-                    send,
-                    jni_str!("putExtra"),
-                    jni_sig!("(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;"),
-                    &[JValue::Object(&stream), JValue::Object(&uri)],
-                )?;
+                send.put_extra2_parcelable(env, &stream, &uri)?;
             }
             Ok(mime_type)
         })
@@ -276,25 +234,21 @@ impl Java {
         (title, text): (Option<&str>, Option<&str>),
         files: &[(File, String)],
         offers: &mut Offers,
-    ) -> Result<JObject<'local>, IntentError> {
+    ) -> Result<Intent<'local>, IntentError> {
         let action = env.new_string(if files.len() > 1 {
             "android.intent.action.SEND_MULTIPLE"
         } else {
             "android.intent.action.SEND"
         })?;
-        let send = env.new_object(
-            jni_str!("android/content/Intent"),
-            jni_sig!("(Ljava/lang/String;)V"),
-            &[JValue::Object(&action)],
-        )?;
+        let send = Intent::new(env, &action)?;
         put_string(env, &send, "android.intent.extra.TEXT", text)?;
         put_string(env, &send, "android.intent.extra.SUBJECT", title)?;
         put_string(env, &send, "android.intent.extra.TITLE", title)?;
         let title = nullable(env, title)?;
         if files.is_empty() {
-            with_string(env, &send, jni_str!("setType"), "text/plain")?;
+            with_string(env, &send, StringSetter::Type, "text/plain")?;
         } else {
-            let uris = env.new_object(jni_str!("java/util/ArrayList"), jni_sig!("()V"), &[])?;
+            let uris = ArrayList::new(env)?;
             let mut types = Vec::with_capacity(files.len());
             let mut clip = None;
             for file in files {
@@ -312,41 +266,18 @@ impl Java {
             }
             if files.len() > 1 {
                 let stream = env.new_string("android.intent.extra.STREAM")?;
-                env.call_method(
-                    &send,
-                    jni_str!("putParcelableArrayListExtra"),
-                    jni_sig!("(Ljava/lang/String;Ljava/util/ArrayList;)Landroid/content/Intent;"),
-                    &[JValue::Object(&stream), JValue::Object(&uris)],
-                )?;
+                send.put_parcelable_array_list_extra(env, &stream, &uris)?;
             }
             let common =
                 common_type(types.iter().map(String::as_str)).unwrap_or_else(|| "*/*".to_owned());
-            with_string(env, &send, jni_str!("setType"), &common)?;
+            with_string(env, &send, StringSetter::Type, &common)?;
             if let Some(clip) = &clip {
-                env.call_method(
-                    &send,
-                    jni_str!("setClipData"),
-                    jni_sig!("(Landroid/content/ClipData;)V"),
-                    &[JValue::Object(clip.as_obj())],
-                )?;
+                let clip = env.as_cast::<ClipData<'_>>(clip.as_obj())?;
+                send.set_clip_data(env, &clip)?;
             }
-            env.call_method(
-                &send,
-                jni_str!("addFlags"),
-                jni_sig!("(I)Landroid/content/Intent;"),
-                &[JValue::Int(GRANT_READ)],
-            )?;
+            send.add_flags(env, GRANT_READ)?;
         }
-        Ok(env
-            .call_static_method(
-                jni_str!("android/content/Intent"),
-                jni_str!("createChooser"),
-                jni_sig!(
-                    "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;"
-                ),
-                &[JValue::Object(&send), JValue::Object(&title)],
-            )?
-            .l()?)
+        Ok(Intent::create_chooser(env, &send, &title)?)
     }
 
     /// Start the `Intent` `build` makes, withdrawing every offer it made
@@ -355,7 +286,7 @@ impl Java {
         &self,
         env: &mut Env<'local>,
         activity: &JObject<'_>,
-        build: impl FnOnce(&mut Env<'local>, &mut Offers) -> Result<JObject<'local>, IntentError>,
+        build: impl FnOnce(&mut Env<'local>, &mut Offers) -> Result<Intent<'local>, IntentError>,
     ) -> StartAnswer {
         let mut offers = Offers::default();
         let intent = build(env, &mut offers);
@@ -432,26 +363,15 @@ pub(crate) fn view(activity: &Activity, completions: &CompletionSource, uri: Str
 }
 
 /// The `Intent` that views `uri`: `ACTION_VIEW` under `CATEGORY_BROWSABLE`.
-fn view_intent<'local>(env: &mut Env<'local>, uri: &str) -> jni::errors::Result<JObject<'local>> {
+fn view_intent<'local>(env: &mut Env<'local>, uri: &str) -> jni::errors::Result<Intent<'local>> {
     let action = env.new_string("android.intent.action.VIEW")?;
     let uri = env.new_string(uri)?;
-    let parsed = env
-        .call_static_method(
-            jni_str!("android/net/Uri"),
-            jni_str!("parse"),
-            jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
-            &[JValue::Object(&uri)],
-        )?
-        .l()?;
-    let intent = env.new_object(
-        jni_str!("android/content/Intent"),
-        jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
-        &[JValue::Object(&action), JValue::Object(&parsed)],
-    )?;
+    let parsed = Uri::parse(env, &uri)?;
+    let intent = Intent::new2(env, &action, &parsed)?;
     with_string(
         env,
         &intent,
-        jni_str!("addCategory"),
+        StringSetter::Category,
         "android.intent.category.BROWSABLE",
     )?;
     Ok(intent)
