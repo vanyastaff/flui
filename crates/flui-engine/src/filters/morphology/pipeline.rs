@@ -81,6 +81,7 @@ const _GENERATED_MORPH_OP_OFFSET_CHECK: () = {
 ///
 /// `REPLACE` (no fixed-function blending): the fragment shader emits the full
 /// premultiplied result directly.
+#[derive(Clone)]
 pub(crate) struct MorphologyPipeline {
     /// The single render pipeline (format-parametric at construction time).
     pub(crate) pipeline: wgpu::RenderPipeline,
@@ -116,7 +117,7 @@ impl MorphologyPipeline {
             )),
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("Morphology Pipeline"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -154,7 +155,7 @@ impl MorphologyPipeline {
                 alpha_to_coverage_enabled: false,
             },
             multiview_mask: None,
-            cache: gpu.cache(),
+            cache: None,
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

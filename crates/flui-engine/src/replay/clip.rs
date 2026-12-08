@@ -490,7 +490,7 @@ impl GpuReplay {
         crate::replay::clip_mask::validate_device_limits(device)?;
         let mask = if let Some(pipeline) = pipelines.clip_mask() {
             pipeline.prepare(
-                device,
+                pipelines.frame_device(device),
                 resources,
                 encoder,
                 &self.clip_tape.nodes,
@@ -501,9 +501,9 @@ impl GpuReplay {
         } else {
             let fallback = self
                 .clip_mask_pipeline
-                .get_or_insert_with(|| ClipMaskPipeline::new(pipelines.pipeline_device(device)));
+                .get_or_insert_with(|| ClipMaskPipeline::new(pipelines.frame_device(device)));
             fallback.prepare(
-                device,
+                pipelines.frame_device(device),
                 resources,
                 encoder,
                 &self.clip_tape.nodes,

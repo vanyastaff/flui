@@ -1,12 +1,14 @@
-//! Precompiled GPU box-filter mipmap pyramid generator.
+//! GPU box-filter mipmap pyramid generator.
 //!
-//! Compiles a single fullscreen blit pipeline at [`TextureCache`](super::texture_cache::TextureCache)
-//! startup (zero runtime shader compilation during frames) and generates mip
-//! levels `1..mip_level_count` on the GPU via hardware bilinear `2x2` box
+//! One fullscreen blit pipeline, built with a context's `PipelineLibrary`
+//! through the driver's pipeline cache (ADR-0420 §1) and cloned into the
+//! painter's [`TextureCache`](super::texture_cache::TextureCache). It generates
+//! mip levels `1..mip_level_count` on the GPU via hardware bilinear `2x2` box
 //! downsampling.
 
 use wgpu::util::DeviceExt;
 
+#[derive(Clone)]
 pub(crate) struct GpuMipmapGenerator {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
@@ -15,7 +17,11 @@ pub(crate) struct GpuMipmapGenerator {
 }
 
 impl GpuMipmapGenerator {
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub(crate) fn new(
+        gpu: crate::pipelines::PipelineDevice<'_>,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let device = gpu.device();
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("FLUI Mipmap Downsample Shader"),
             source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(crate::shaders::BLIT)),
@@ -60,7 +66,7 @@ impl GpuMipmapGenerator {
             contents: bytemuck::cast_slice(&QUAD),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = gpu.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("FLUI Mipmap Downsample Pipeline"),
             layout: Some(&pipe_layout),
             vertex: wgpu::VertexState {
