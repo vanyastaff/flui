@@ -2,9 +2,10 @@
 
 - **Status:** Accepted (2026-12-01)
 - **Date:** 2026-12-01
-- **Superseded-by:** [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §1
-  and §3 only: a FLUI crate locks through `flui_foundation::sync::CrossThreadMutex`, which wraps
-  `parking_lot`'s types.
+- **Superseded-by:** [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §1,
+  §3, §4 and the Confirmation's "Current forms" line only: a FLUI crate locks through
+  `flui_foundation::sync::CrossThreadMutex`, which wraps `parking_lot`'s types, and the move to
+  `std::sync::nonpoison` changes that wrapper alone.
 - **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7 only (its
   `parking_lot` line: the contract locks with `parking_lot`, names none of its types in a public
   signature and no longer lists it in its `reach-forbid`; the contract still does not log), and
