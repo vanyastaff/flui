@@ -12,6 +12,7 @@
 //! | `flui_act` | `semantics.act` | performs an advertised action on an element |
 //! | `flui_wait` | `wait.until` | holds out until a condition holds or its timeout passes |
 //! | `flui_motion` | `motion.set` | reads, pauses or steps the animation clock |
+//! | `window_log` | `window.log` | reads a window's log: the failures it contained, panics in views and callbacks, dropped frames |
 //! | `flui_reload` | `run.reload` | rebuilds the app and applies the build, through the `flui run` that started it |
 //!
 //! `run.reload` is the run's, not the app's (ADR-0401): it goes to the run endpoint the session
@@ -36,7 +37,7 @@ use std::time::Duration;
 
 use flui_protocol::method::{
     Addressed, Method, MotionSet, RunReload, SemanticsAct, SemanticsLocate, SemanticsRead,
-    ServedBy, WaitUntil, WindowsList,
+    ServedBy, WaitUntil, WindowLog, WindowsList,
 };
 use flui_protocol::session::ClientRole;
 use serde::Serialize;
@@ -70,7 +71,10 @@ changes. After an action, flui_wait holds out until something appears, goes, \
 matches or the window settles, instead of reading in a loop. flui_motion \
 pauses or steps the animation clock so a read sees a settled frame. After an \
 edit to the app's sources, flui_reload rebuilds it and says whether the build \
-failed and why. A \
+failed and why. The app keeps running through a panic in a view or a callback: \
+window_log reads what a window contained, with the panic's text and where \
+it happened, so read it when an action or a reload did not do what you \
+expected. A tool's \
 failure carries a stable `code` and a `retry` hint; \
 `busy` and `timeout` with retry `soon` are worth repeating.";
 
@@ -240,6 +244,20 @@ fn tools() -> Value {
             "annotations": { "readOnlyHint": false, "idempotentHint": false },
         },
         {
+            "name": "window_log",
+            "description": "Read a window's log, the failures it contained: a panic in a view's build or another lifecycle hook (recovered, often by an error view), a panic in a callback such as a press or in a sampling step, a frame dropped by a panic or a layout or paint error. The reply's `entries` each carry `seq`, `kind`, `message` (the panic's text in a debug build), `site` (the hook, frame step or sampling stage), `path` (the element path of a view's failure) and `frame_dropped`. Pass the last entry's `seq` as `since` next time to read only new entries; `dropped` counts entries the bounded journal let go. Read it after an action or a reload that did not do what you expected.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "window": window,
+                    "since": { "type": "integer", "minimum": 0, "description": "Only entries after this `seq`; every entry still held when left out." },
+                    "max_entries": { "type": "integer", "minimum": 1, "description": "Entries to report at most, the oldest first." }
+                },
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": true },
+        },
+        {
             "name": "flui_reload",
             "description": "Rebuild the app from its sources and apply the build, through the `flui run --agent` that started it. Absent `at_least`, the run places the reload; `restart` and `process_restart` start the app again, losing its state. The reply is the outcome, `applied` with the tier, `unchanged` when the build is the one the app already runs (the app keeps running and its handles stay valid), or `failed` with the compiler's errors, `elapsed_ms`, and `reason`: what the reload built, `edited` with the first `file` saved (relative to the run) or `requested`. A failed build leaves the running app as it was, unless the reload stopped it first: a restart does. Read the app again after it: handles from before a restart are gone.",
             "inputSchema": {
@@ -303,6 +321,11 @@ fn call_tool(params: &Value, agent: &mut impl Agent) -> Result<Value, (i32, Stri
         "flui_motion" => window_of(args, agent).and_then(|window| {
             let request = picked(args, &["rate", "step_ms"]);
             send::<MotionSet>(agent, json!({ "window": window, "request": request }))
+        }),
+        "window_log" => window_of(args, agent).and_then(|window| {
+            let mut params = picked(args, &["since", "max_entries"]);
+            params["window"] = Value::String(window);
+            send::<WindowLog>(agent, params)
         }),
         "flui_reload" => {
             let params = picked(args, &["at_least"]);
@@ -640,6 +663,41 @@ mod tests {
         );
     }
 
+    /// `window_log` reads the window's log after the cursor it is given, in the
+    /// app's only window when it names none; a cursor that is not a number is not sent.
+    #[test]
+    fn the_log_is_read_after_the_cursor() {
+        let mut agent = Canned::with_windows(&["w1"]);
+        let reply = call(
+            &mut agent,
+            "window_log",
+            json!({ "since": 4, "max_entries": 10 }),
+        );
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert_eq!(
+            agent.asked,
+            [
+                ("windows.list".to_owned(), json!({})),
+                (
+                    "window.log".to_owned(),
+                    json!({ "window": "w1", "since": 4, "max_entries": 10 })
+                ),
+            ]
+        );
+
+        let refused = call(
+            &mut agent,
+            "window_log",
+            json!({ "window": "w1", "since": "latest" }),
+        );
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert_eq!(
+            agent.asked.len(),
+            2,
+            "a cursor that is not a number is not sent"
+        );
+    }
+
     /// `flui_reload` checks its tier and waits as long as a build may take; the run, not the
     /// app, answers it.
     #[test]
@@ -821,6 +879,7 @@ mod tests {
                 "flui_act",
                 "flui_wait",
                 "flui_motion",
+                "window_log",
                 "flui_reload"
             ]
         );

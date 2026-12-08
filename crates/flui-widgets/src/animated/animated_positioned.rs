@@ -9,6 +9,7 @@ use flui_view::prelude::{BuildContext, LifecycleContext, StatefulView};
 use flui_view::{BoxedView, IntoView, ViewExt, ViewState};
 
 use crate::animated::implicitly_animated::MotionBuilder;
+use crate::animated::logical_length::LogicalLength;
 use crate::animated::property_motion::PropertyMotion;
 use crate::{AnimatedBuilder, Positioned};
 use flui_view::environment::VsyncScope;
@@ -122,7 +123,7 @@ impl std::fmt::Debug for AnimatedPositioned {
 /// observes.
 #[derive(Debug)]
 pub struct AnimatedPositionedState {
-    properties: [PropertyMotion<f64>; 6],
+    properties: [PropertyMotion<LogicalLength>; 6],
     notifications: Rc<ChangeNotifier>,
     vsync: Option<Vsync>,
     child: BoxedView,
@@ -146,7 +147,9 @@ impl StatefulView for AnimatedPositioned {
         let properties = std::array::from_fn(|index| {
             PropertyMotion::try_new(
                 LABELS[index],
-                self.placement[index].filter(|_| admitted),
+                self.placement[index]
+                    .filter(|_| admitted)
+                    .map(LogicalLength),
                 self.motion.clone(),
                 &notifications,
                 None,
@@ -179,11 +182,11 @@ impl ViewState<AnimatedPositioned> for AnimatedPositionedState {
     }
 
     fn build(&self, _view: &AnimatedPositioned, _ctx: &dyn BuildContext) -> impl IntoView {
-        let streams: [Option<AnimatedValueView<f64>>; 6] =
+        let streams: [Option<AnimatedValueView<LogicalLength>>; 6] =
             std::array::from_fn(|index| self.properties[index].animation());
         let child = self.child.clone();
         AnimatedBuilder::new(self.notifications.clone(), move || {
-            let value = |index: usize| streams[index].as_ref().map(Animation::value);
+            let value = |index: usize| streams[index].as_ref().map(|stream| stream.value().0);
             let mut positioned = Positioned::new(child.clone());
             if let Some(left) = value(0) {
                 positioned = positioned.left(left);
@@ -223,7 +226,7 @@ impl ViewState<AnimatedPositioned> for AnimatedPositionedState {
             for (property, target) in self.properties.iter_mut().zip(new_view.placement) {
                 property.stage(
                     update,
-                    target,
+                    target.map(LogicalLength),
                     new_view.motion.clone(),
                     &self.notifications,
                     self.vsync.as_ref(),

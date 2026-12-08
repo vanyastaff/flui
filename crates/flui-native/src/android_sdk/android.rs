@@ -6,4 +6,7 @@ pub mod app;
 pub mod content;
 pub mod media;
 pub mod os;
+pub mod provider;
+pub mod text;
+pub mod util;
 pub mod view;

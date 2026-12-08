@@ -1,0 +1,23 @@
+error: field `width` is an `f64`: state its unit with `#[motion(length)]` (a length in logical pixels, resting within half a device pixel) or `#[motion(fraction)]` (resting within 0.001)
+ --> tests/ui/motion_field_unit.rs:6:12
+  |
+6 |     width: f64,
+  |            ^^^
+
+error: field `turn`: `#[motion(..)]` takes `length` or `fraction`
+  --> tests/ui/motion_field_unit.rs:11:14
+   |
+11 |     #[motion(angle)]
+   |              ^^^^^
+
+error: field `tint`: `#[motion(..)]` states the unit of a field whose written type is `f64`; a field of another type takes its converter's rest distances
+  --> tests/ui/motion_field_unit.rs:17:5
+   |
+17 |     #[motion(length)]
+   |     ^^^^^^^^^^^^^^^^^
+
+error: field `0` takes one of `#[motion(length)]` and `#[motion(fraction)]`
+  --> tests/ui/motion_field_unit.rs:22:17
+   |
+22 | struct BothKeys(#[motion(length, fraction)] f64);
+   |                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^

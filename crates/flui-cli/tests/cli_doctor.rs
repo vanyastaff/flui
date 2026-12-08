@@ -523,3 +523,195 @@ fn doctor_checks_the_associated_domains_only_when_asked() {
         "{domains}"
     );
 }
+
+/// A project that targets Windows without naming its MSIX publisher is
+/// warned that `flui build windows --msix` makes a test package; naming one
+/// passes, and a project that does not target Windows gets no such check.
+#[test]
+fn doctor_warns_when_a_windows_project_names_no_publisher() {
+    const CARGO: &[u8] =
+        b"[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
+    const APP: &str = "[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n";
+    let windows_identity = |flui_toml: &str| {
+        let dir = project(&[
+            ("Cargo.toml", CARGO),
+            ("src/lib.rs", b""),
+            ("flui.toml", flui_toml.as_bytes()),
+        ]);
+        let output = flui()
+            .current_dir(dir.path())
+            .args(["--json", "doctor", "--web"])
+            .output()
+            .expect("flui doctor");
+        checks(&output.stdout)
+            .into_iter()
+            .filter(|check| check["id"] == "project.windows-identity")
+            .collect::<Vec<_>>()
+    };
+
+    let unnamed = windows_identity(&format!("{APP}[build]\ntarget_platforms = [\"windows\"]\n"));
+    assert!(
+        unnamed.len() == 1
+            && unnamed[0]["status"] == "warn"
+            && unnamed[0]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.contains("test package"))
+            && unnamed[0]["fix"]
+                .as_str()
+                .is_some_and(|fix| fix.contains("[signing.windows]")),
+        "{unnamed:#?}"
+    );
+
+    let named = windows_identity(&format!(
+        "{APP}[build]\ntarget_platforms = [\"windows\"]\n\
+         [signing.windows]\npublisher = \"CN=Example Corp\"\n"
+    ));
+    assert!(named.len() == 1 && named[0]["status"] == "ok", "{named:#?}");
+
+    let linux = windows_identity(&format!("{APP}[build]\ntarget_platforms = [\"linux\"]\n"));
+    assert!(linux.is_empty(), "{linux:#?}");
+}
+
+/// `project.windows-identity` runs the build's own identity and signing
+/// resolution for a release build: each refusal `flui build windows --msix`
+/// would make is a failure carrying the text the build prints (`MSIX: …`),
+/// `target_platforms` names Windows in any case, a Windows project's
+/// `flui.toml` that does not load is reported, and a project that does not
+/// target Windows gets no check whatever its `flui.toml` holds.
+#[test]
+fn doctor_reports_each_msix_refusal_of_a_windows_project() {
+    const CARGO: &[u8] =
+        b"[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
+    let found = |flui_toml: &str| {
+        let dir = project(&[
+            ("Cargo.toml", CARGO),
+            ("src/lib.rs", b""),
+            ("flui.toml", flui_toml.as_bytes()),
+        ]);
+        let output = flui()
+            .current_dir(dir.path())
+            .args(["--json", "doctor", "--web"])
+            .output()
+            .expect("flui doctor");
+        checks(&output.stdout)
+            .into_iter()
+            .filter(|check| check["id"] == "project.windows-identity")
+            .collect::<Vec<_>>()
+    };
+    let windows_identity = |flui_toml: &str| {
+        let found = found(flui_toml);
+        assert_eq!(found.len(), 1, "{found:#?}");
+        let check = found.into_iter().next().expect("one check");
+        (
+            check["status"].as_str().unwrap_or_default().to_owned(),
+            check["detail"].as_str().unwrap_or_default().to_owned(),
+        )
+    };
+    let app = |id: &str| format!("[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"{id}\"\n");
+    const WINDOWS: &str = "[build]\ntarget_platforms = [\"windows\"]\n";
+
+    let (status, detail) = windows_identity(&format!(
+        "{}[build]\ntarget_platforms = [\"Windows\"]\n",
+        app("com.example.notes")
+    ));
+    assert_eq!(status, "warn", "{detail}");
+    assert!(detail.contains("test package"), "{detail}");
+
+    let long_id = "com.example.an_application_name_longer_than_a_package_takes";
+    let (status, detail) = windows_identity(&format!("{}{WINDOWS}", app(long_id)));
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.starts_with(&format!(
+            "MSIX: flui.toml: [app] id `{long_id}` names no MSIX package"
+        )),
+        "{detail}"
+    );
+
+    let (status, detail) = windows_identity(&format!(
+        "{}{WINDOWS}[signing.windows]\ncertificate = \"key.pfx\"\n",
+        app("com.example.notes")
+    ));
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.contains("names a signing key (`certificate` or `thumbprint`) but no publisher"),
+        "{detail}"
+    );
+
+    // A release build of a pre-release without `[app] build`, as the build
+    // refuses it.
+    let (status, detail) = windows_identity(&format!(
+        "[app]\nname = \"notes\"\nversion = \"0.1.0-beta.1\"\nid = \"com.example.notes\"\n\
+         {WINDOWS}"
+    ));
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.starts_with("MSIX: flui.toml: [app] version 0.1.0-beta.1 is a pre-release"),
+        "{detail}"
+    );
+
+    // A publisher that is not a distinguished name fails the file's load.
+    let (status, detail) = windows_identity(&format!(
+        "{}{WINDOWS}[signing.windows]\npublisher = \"O=Example\"\n",
+        app("com.example.notes")
+    ));
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.contains("flui.toml does not load") && detail.contains("names no `CN`"),
+        "{detail}"
+    );
+
+    let (status, detail) = windows_identity(&format!("[app]\nname = \"notes\"\n{WINDOWS}"));
+    assert_eq!(status, "error", "{detail}");
+    assert!(detail.contains("flui.toml does not load"), "{detail}");
+
+    // A file that is not TOML has no targets to read.
+    let (status, detail) = windows_identity("[app\n");
+    assert_eq!(status, "error", "{detail}");
+    assert!(
+        detail.contains("its target platforms cannot be read"),
+        "{detail}"
+    );
+
+    // An Android project whose flui.toml does not load is not a Windows
+    // project's concern.
+    let android = found("[app]\nname = \"notes\"\n[build]\ntarget_platforms = [\"android\"]\n");
+    assert!(android.is_empty(), "{android:#?}");
+}
+
+/// Off Windows, a signing key is a warning: `signtool` runs on Windows
+/// only, so a valid configuration is signed by a Windows job, and the
+/// warning says so with the text the build prints.
+#[cfg(not(windows))]
+#[test]
+fn doctor_warns_of_a_signing_key_off_windows() {
+    const CARGO: &[u8] =
+        b"[package]\nname = \"notes\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n";
+    let dir = project(&[
+        ("Cargo.toml", CARGO),
+        ("src/lib.rs", b""),
+        (
+            "flui.toml",
+            b"[app]\nname = \"notes\"\nversion = \"0.1.0\"\nid = \"com.example.notes\"\n\
+              [build]\ntarget_platforms = [\"windows\"]\n\
+              [signing.windows]\npublisher = \"CN=Example\"\ncertificate = \"key.pfx\"\n",
+        ),
+    ]);
+    let output = flui()
+        .current_dir(dir.path())
+        .args(["--json", "doctor", "--web"])
+        .output()
+        .expect("flui doctor");
+    let found: Vec<_> = checks(&output.stdout)
+        .into_iter()
+        .filter(|check| check["id"] == "project.windows-identity")
+        .collect();
+    assert!(
+        found.len() == 1
+            && found[0]["status"] == "warn"
+            && found[0]["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.starts_with("MSIX: ")
+                    && detail.contains("runs on Windows only")),
+        "{found:#?}"
+    );
+}

@@ -192,6 +192,7 @@ addressed_by_window_field!(
     crate::audit::AuditParams,
     crate::build::BuildReportParams,
     crate::capture::CaptureParams,
+    crate::log::LogParams,
     crate::input::JournalParams,
     crate::inspect::InspectParams,
     crate::motion::MotionParams,
@@ -592,6 +593,9 @@ macro_rules! __method_table {
             /// Hold out for a condition on the frame and event timeline.
             WaitUntil = "wait.until", Agent(window), ReadOnly, Core,
                 $crate::wait::WaitParams => $crate::wait::WaitOutcome;
+            /// The entries of the window's log since a sequence number: the failures it contained.
+            WindowLog = "window.log", Agent(window), ReadOnly, Record,
+                $crate::log::LogParams => $crate::log::LogJournal;
             /// A window's size, scale, position and focus.
             WindowPlacement = "window.placement", Agent(window), ReadOnly, Session,
                 $crate::session::WindowParams => $crate::session::Placement;

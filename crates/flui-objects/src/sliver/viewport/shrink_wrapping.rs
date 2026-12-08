@@ -334,31 +334,39 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         let mut accepted = false;
         let mut degraded = false;
         let mut effective_extent = 0.0;
+        // The corrections this pass handed the proposal, each applied whatever the pass reads
+        // later and kept on every exit below (see `RenderViewport`'s pass).
+        let mut corrected = 0.0;
         for _ in 0..max_layout_cycles {
             self.core.layout.scroll_offset = layout_offset.pixels();
-            let correction = self.attempt_layout(
+            let correction = match self.attempt_layout(
                 ctx,
                 main_axis_extent,
                 cross_axis_extent,
                 layout_offset.pixels(),
-            )?;
-            // See `RenderViewport`'s pass: a pass that read a stand-in
-            // publishes nothing. The size still comes from what the pass
-            // measured — a viewport must return one — but the scroll position
-            // keeps the dimensions it has.
-            if ctx.descendant_layout_degraded() {
-                degraded = true;
-                effective_extent = self
-                    .constrain_main_axis_extent(&constraints, self.core.layout.shrink_wrap_extent);
-                break;
-            }
-            if correction != 0.0 {
-                layout_offset.correct_by(correction);
-                continue;
-            }
-
+            ) {
+                Ok(correction) => correction,
+                Err(error) => {
+                    self.core.keep_corrections(corrected);
+                    return Err(error);
+                }
+            };
             effective_extent =
                 self.constrain_main_axis_extent(&constraints, self.core.layout.shrink_wrap_extent);
+            if correction != 0.0 {
+                layout_offset.correct_by(correction);
+                corrected += correction;
+                continue;
+            }
+            // See `RenderViewport`'s pass: a pass that read a stand-in
+            // publishes no dimensions. The size still comes from what the pass
+            // measured, since a viewport must return one, but the scroll
+            // position keeps the dimensions it has.
+            if ctx.descendant_layout_degraded() {
+                degraded = true;
+                break;
+            }
+
             let did_accept_viewport_dimension =
                 layout_offset.apply_viewport_dimension(effective_extent);
             let did_accept_content_dimension = layout_offset.apply_content_dimensions(
@@ -370,7 +378,11 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
                 break;
             }
         }
+        // A budget spent on corrections over a stand-in is a degraded pass as well.
+        let degraded = degraded || (!accepted && ctx.descendant_layout_degraded());
         if degraded {
+            // The proposal that holds the pass's corrections is not accepted.
+            self.core.keep_corrections(corrected);
             tracing::warn!(
                 child_count = ctx.child_count(),
                 "RenderShrinkWrappingViewport laid out over a degraded \
@@ -392,8 +404,9 @@ impl<O: ViewportOffset + 'static> RenderShrinkWrappingViewport<O> {
         // offsets in parent data and resolving them at paint would need a
         // second layout of every child; resolving them at commit does not.
         let size = self.size_from_extents(cross_axis_extent, effective_extent);
-        if !degraded {
-            self.core.offset.accept_layout(layout_offset)?;
+        if !degraded && let Err(error) = self.core.offset.accept_layout(layout_offset) {
+            self.core.keep_corrections(corrected);
+            return Err(error);
         }
         let cache_extent = self.calculated_cache_extent(main_axis_extent);
         self.core.commit_positions(ctx, size, cache_extent);

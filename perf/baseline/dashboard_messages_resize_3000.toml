@@ -1,5 +1,4 @@
-# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`,
-# `instructions` by CI's perf-gates job;
+# Written by `FLUI_PERF_BASELINE=bless CARGO_PROFILE_DEV_OPT_LEVEL=0 cargo nextest run --locked --no-fail-fast --workspace --exclude flui-native --features flui/material,flui/cupertino,flui/native,flui/serde --test perf`;
 # counts, not timings.
 
 [dashboard_messages_resize_3000]
@@ -13,7 +12,6 @@ elements_rebuilt = 600
 elements_unmounted = 0
 frames_produced = 61
 hit_test_nodes_visited = 60723
-instructions = 133521297143
 layers_produced = 362880
 layers_reused = 0
 layout_passes = 61

@@ -629,7 +629,7 @@ pub struct EditableTextState {
     /// The probe the field's store asks the window's pointer targets whether
     /// they would take a press with, set by the `EditableTextRenderView`
     /// from its render-object context each time it is built or updated.
-    press_probe: Rc<Cell<Option<PressProbe>>>,
+    press_probe: Rc<RefCell<Option<PressProbe>>>,
     /// Acquired in `init_state`, never in `build` — the pointer handlers need
     /// it to reach the anchored `RenderEditable` and to map a global point
     /// into that object's local space, and a frame phase is not where a
@@ -801,7 +801,7 @@ impl StatefulView for EditableText {
             key_handler_registration: None,
             anchor: flui_objects::SubtreeAnchor::new(),
             inner_anchor: flui_objects::SubtreeAnchor::new(),
-            press_probe: Rc::new(Cell::new(None)),
+            press_probe: Rc::new(RefCell::new(None)),
             pipeline_owner: None,
             parent: None,
             controller: Rc::new(RefCell::new(self.controller.clone())),

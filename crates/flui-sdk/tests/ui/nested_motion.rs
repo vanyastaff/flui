@@ -12,7 +12,7 @@ struct Appearance {
 }
 
 #[derive(Clone, Lerp, MotionValue)]
-struct Motion<const TAG: usize>(Appearance, f64);
+struct Motion<const TAG: usize>(Appearance, #[motion(fraction)] f64);
 
 fn main() {
     let start = Motion::<7>(
