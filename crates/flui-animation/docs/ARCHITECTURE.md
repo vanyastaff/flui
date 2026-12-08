@@ -336,11 +336,19 @@ formulas).
   inherited velocity and arrives exactly at the target, at rest, after its duration. Reversing
   toward the previous start shortens the duration by the eased fraction already travelled, not
   below one millisecond; below one millisecond a segment jumps.
-- A **spring** segment follows the analytic trajectory until the physical rest threshold, then a
-  cubic Hermite transition of at most one inverse natural frequency (shortened to keep the
-  inherited displacement within the position tolerance) reaches the exact target at rest.
-  Completion time depends on the motion, not on which frame observes it. Retargeting to the same
-  target with the same spring continues the existing trajectory instead of rebuilding it.
+- A **spring** segment follows the analytic trajectory until its rest start, the first moment
+  after which it stays within its rest distance and below its derived speed, then a cubic
+  Hermite transition of at most one inverse natural frequency (shortened to keep the inherited
+  displacement within the distance) reaches the exact target at rest. For a constant device
+  pixel ratio, completion time depends on the motion, not on which frame observes it.
+  Retargeting to the same target with the same spring continues the existing trajectory instead
+  of rebuilding it.
+- A spring run holds the `RestDistance`s it was admitted with and the ratio it resolved them at.
+  The first tick that reads another ratio from its `Vsync` re-plans the rest before sampling:
+  the analytic trajectory is kept, the rest time is searched again at the new distances, and all
+  spring components take the latest new start, no earlier than that tick, so both joins stay C¹.
+  No converter runs and nothing is allocated; a run already inside its Hermite transition keeps
+  it, and a re-plan that fails keeps the old plan (ADR-0415 §4).
 - `MotionSpec::duration` keeps the easing and `MotionSpec::curve` keeps the duration; a spring
   has neither half and takes `EASE_IN_OUT` or `MotionSpec::DEFAULT_DURATION` (200 ms).
 - A retarget that is invalidated while its converters and curves run (outside all borrows) is
@@ -349,11 +357,27 @@ formulas).
 
 `MotionValue` is the fixed-width contract for custom values: an associated `Vector` of `f64`
 components (`AnimationVector`, sealed to `[f64; N]`, so user code cannot run inside the commit),
-`to_vector`/`from_vector`, and `rest_thresholds`, one positive finite distance per component in
-the vector's own units (ADR-0186; geometry 0.01 logical pixels, scalar, alignment and premultiplied
-Oklab 0.001). `#[derive(MotionValue)]` concatenates field vectors in declaration order and
-rejects empty structs; widths must be concrete. Interpolation is the separate `Lerp` derive
-of `flui_foundation::geometry`, which delegates to each field.
+`to_vector`/`from_vector`, and `rest_distances`, one `RestDistance` per component
+(`AnimationVector::Each<RestDistance>`, `[RestDistance; N]`). A length in logical pixels states
+`DevicePixels(REST_DEVICE_PIXELS)`, half a device pixel, which admission resolves with
+`DevicePixelRatio::to_logical` at the ratio of the `Vsync` the value ticks on; any other
+component states `Units(d)` in its own units (ADR-0415 §2). `Offset`, `Size`, `Rect` and
+`EdgeInsets` are lengths; `f64`, `Alignment` and premultiplied Oklab `Color` rest within
+`Units(0.001)`. Admission refuses a `Units` distance that is not finite and positive and a
+`DevicePixels` distance that is not, that overflows at `DevicePixelRatio::MIN` or that resolves
+to zero at `DevicePixelRatio::MAX`, as
+`ComponentSimulation`. `#[derive(MotionValue)]` concatenates field vectors and distances in
+declaration order and rejects empty structs; a field written `f64` states its unit with
+`#[motion(length)]` or `#[motion(fraction)]`, and widths must be concrete. Interpolation is the
+separate `Lerp` derive of `flui_foundation::geometry`, which delegates to each field.
+
+`Vsync::device_pixel_ratio` answers, in this order: `DevicePixelRatio::ONE` when the registry,
+or the attached ancestor it would read from, is closed, whatever its driver set; else the value
+of its own `VsyncDriver`'s store; else its parent's while attached, muted or not; else `ONE` for
+a registry never attached or detached (ADR-0415 §3). A driver starts with a store of its own at
+`DevicePixelRatio::ONE`, which `VsyncDriver::set_device_pixel_ratio` writes; a presentation's
+runtime hands it the pipeline's store instead (`VsyncDriver::share_device_pixel_ratio`), so the
+registry reads every write of the presentation's ratio and holds no copy of it.
 
 `AnimatedValue<T>` owns one `DrivenController` for all components of a value, so geometry and
 color share admission, time, retargeting and cancellation. Its spring components share the
@@ -427,7 +451,8 @@ cloning the observer clones the mapping.
   `x` is the resting position, `dx` is `0.0` and `is_done` stays true, so rest does not depend
   on how frames partition time. A spring is stored as `(ω, ζ)` and evaluated by one closed form
   for every ratio, finite over `[0, ∞]`. `SpeedLimit::Derived` takes the speed limit from the
-  motion's own time scale; scroll physics use `Tolerance::for_device_pixel_ratio` (ADR-0200).
+  motion's own time scale; scroll physics use `Tolerance::for_device_pixel_ratio`, half a device
+  pixel at a `DevicePixelRatio`, which cannot fail (ADR-0415 §5).
   `BouncingScrollSimulation` hands friction to an edge spring with the friction's position and
   velocity. Friction uses `exp_m1` and `ln_1p`, so a drag near one keeps small motion; a
   position it never reaches answers `+inf` for `time_at_x`.
@@ -464,7 +489,7 @@ contained and never own an animation outcome. The crate depends on no profiler.
 | Presentation playback and motion policy | [ADR-0176](../../../docs/adr/ADR-0176-presentation-animation-playback.md), [ADR-0195](../../../docs/adr/ADR-0195-presentation-motion-policy.md), [ADR-0192](../../../docs/adr/ADR-0192-accessible-loading-motion.md) |
 | Ordered delivery and first-failure custody | [ADR-0177](../../../docs/adr/ADR-0177-controller-ordered-delivery.md), [ADR-0178](../../../docs/adr/ADR-0178-notification-first-failure-custody.md), [ADR-0281](../../../docs/adr/ADR-0281-a-destructor-that-panics-during-an-unwind-aborts-as-in-std.md), [ADR-0287](../../../docs/adr/ADR-0287-owner-state-is-committed-before-user-code-runs.md) |
 | Controller seat lifetime | [ADR-0179](../../../docs/adr/ADR-0179-controller-registration-ownership.md) |
-| Rest thresholds, derived rest velocity | [ADR-0186](../../../docs/adr/ADR-0186-typed-animation-rest-thresholds.md), [ADR-0200](../../../docs/adr/ADR-0200-dynamics-derived-rest-velocity.md) |
+| Rest distances and their units, the presentation ratio, derived rest velocity | [ADR-0415](../../../docs/adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) |
 | Single-parent registry tree | [ADR-0191](../../../docs/adr/ADR-0191-single-parent-animation-registries.md) |
 | Directional phase names | [ADR-0193](../../../docs/adr/ADR-0193-directional-phase-names.md) |
 | Typed admission errors, not serialized | [ADR-0198](../../../docs/adr/ADR-0198-typed-animation-admission-errors.md), [ADR-0381](../../../docs/adr/ADR-0381-animation-errors-are-not-serialized.md) |

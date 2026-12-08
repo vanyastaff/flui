@@ -74,6 +74,9 @@ mod derive_motion_value;
 
 #[path = "contracts/motion_clock.rs"]
 mod motion_clock;
+#[path = "contracts/rest_distance.rs"]
+mod rest_distance;
+
 #[path = "contracts/retarget.rs"]
 mod retarget;
 

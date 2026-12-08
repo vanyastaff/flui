@@ -946,14 +946,12 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 - `adjacent_clipped_slivers_leave_no_seam_at_a_fractional_offset` (`tests/sliver_clip_readback.rs`, the table `sliver_clip_seam_readbacks`) puts the edge of two red slivers over a blue backdrop at 7.75 device pixels. On lavapipe the edge row reads `[221, 0, 34]` for the boxes alone and for two decorated slivers whose decorations meet there (flutter/flutter#166822), `[215, 0, 40]` under two hard-edged sliver clips and `[165, 0, 90]` under two anti-aliased ones, each figure the same for a rectangle and a rounded rectangle, where the row asks for `[255, 0, 0]` within 2. It is `#[ignore]`d with that reason and left out of the readback filters of CI and of the nightly platforms; the same slivers at a whole-pixel offset (`adjacent_clipped_slivers_leave_no_seam_at_a_whole_pixel_offset`, the table `sliver_clip_readbacks`) leave no seam and run there.
 - The entry closes when the engine snaps the edges of fills and clips under a translation and a positive axis-aligned scale, the row passes on lavapipe, and `sliver_clip_seam_readbacks` joins the readback filters of `.github/workflows/ci.yml` and `.github/workflows/nightly-platforms.yml` beside `sliver_clip_readbacks`; the `gpu-readback` group of `.config/nextest.toml` already holds both tables.
 
-### Two rest distances for logical pixels
+### A controller fling rests within a fixed fraction of its value
 
-> **Environments:** all · **Who it hurts:** Apps that mix a scroll fling with an animated offset, size or rect on a dense display, where the two settle at visibly different precision · **Parity:** none (animation has no row)
+> **Environments:** all · **Who it hurts:** Apps that fling an `AnimationController` whose value is a length (a drawer's `fling_across`), which rests at a precision unrelated to the display · **Parity:** none (animation has no row)
 
-- A scroll fling rests within half a device pixel: `Tolerance::for_device_pixel_ratio` gives `0.5 / dpr` logical pixels (`crates/flui-animation/src/simulation.rs`, used by `crates/flui-widgets/src/scroll/scroll_physics.rs`; ADR-0155, ADR-0200). At a ratio of 3 that is about 0.17 logical pixels.
-- Animated geometry rests within a fixed 0.01 logical pixels whatever the display, and an `f64` length (`AnimatedContainer`'s width and height, `AnimatedPositioned`'s edges) within 0.001: the converters' rest thresholds in `crates/flui-animation/src/motion_value.rs` (ADR-0186). That is 17 and 167 times finer than the fling at a ratio of 3. [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md) (Proposed) makes half a device pixel the one rule.
-- The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. No record decides its rest.
-- The entry closes when the code follows ADR-0415 and a record decides the controller's rest, with a test of each.
+- The controller's `FLING_TOLERANCE` in `crates/flui-animation/src/controller.rs` is 0.01 of the controller's value, whatever it measures: 0.01 px for a controller with pixel bounds, about 3 px for `fling_across` over a 304 px drawer. The controller has no converter to state a unit, so [ADR-0415](adr/ADR-0415-motion-rests-within-half-a-device-pixel.md), which decides rest for an `AnimatedValue` and the scroll physics, leaves it out, and no record decides its rest.
+- The entry closes when a record decides the controller's rest, with a test of it.
 
 ### A composited-layer update copies every observer's leader in its boundary
 

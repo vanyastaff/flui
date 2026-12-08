@@ -170,7 +170,7 @@ pub use motion::{
     AnimationTime, FrameTick, InvalidPlaybackRate, MotionClock, MotionOverride, MotionPolicy,
     PlaybackRate,
 };
-pub use motion_value::{AnimationVector, MotionValue};
+pub use motion_value::{AnimationVector, MotionValue, REST_DEVICE_PIXELS, RestDistance};
 pub use proxy::ProxyAnimation;
 pub use refusal::{CONTAINED_PANIC_TARGET, NEVER_SETTLES_TARGET, REFUSAL_TARGET};
 pub use repeat::{Iterations, RepeatMode, RepeatSpec};
