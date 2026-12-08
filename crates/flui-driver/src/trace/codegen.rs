@@ -165,7 +165,7 @@ fn statement(command: &CommandRow, main: Option<&str>) -> Statement {
         }
     } else if !row.effect.changes_app() {
         return Statement::Read;
-    } else if row.name.starts_with("session.") {
+    } else if crate::compose::begins_or_ends_session(row.name) {
         return Statement::NotGenerated("it begins or ends a session, which the test holds");
     }
     let line = gesture(&command.method, &command.params).unwrap_or_else(|| {

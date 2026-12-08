@@ -233,17 +233,25 @@ pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Re
         method::SessionCapabilities::NAME => {
             run(name, params, |_: Empty| Ok(driver.capabilities()))
         }
-        method::AppLaunch::NAME | method::SessionAttach::NAME | method::SessionClose::NAME => {
-            Err(Error::invalid_argument(format!(
-                "`{name}` begins or ends a session, which the front end holds: its Rust form is \
+        name if begins_or_ends_session(name) => Err(Error::invalid_argument(format!(
+            "`{name}` begins or ends a session, which the front end holds: its Rust form is \
                  `Driver::launch`, `Driver::attach` or `Driver::close`"
-            )))
-        }
+        ))),
         _ => Err(Error::not_supported(
             name,
             format!("this version of the driver does not compose `{name}`"),
         )),
     }
+}
+
+/// Whether `name` is a method that begins or ends the session itself (`app.launch`,
+/// `session.attach`, `session.close`): the front end holds it, so [`compose`] refuses it and a
+/// replay or a generated test leaves it out.
+#[must_use]
+pub(crate) fn begins_or_ends_session(name: &str) -> bool {
+    name == method::AppLaunch::NAME
+        || name == method::SessionAttach::NAME
+        || name == method::SessionClose::NAME
 }
 
 /// Read `params`, run `body`, write its output.

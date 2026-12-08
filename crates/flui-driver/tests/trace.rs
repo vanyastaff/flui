@@ -1367,3 +1367,59 @@ fn a_native_recording_past_its_bounds_or_of_a_newer_version_is_refused() {
         assert!(line.is_some(), "{name}: the line is named");
     }
 }
+
+#[test]
+fn an_app_launch_row_is_skipped_by_a_replay_and_written_as_no_call_by_codegen() {
+    let root = tempfile::tempdir().expect("a temporary directory");
+    let source = trace_dir(&root, "source");
+    record(
+        &mut stepper(1),
+        &source,
+        TraceOptions::new(&source),
+        tap_once,
+    );
+    let header = std::fs::read_to_string(source.join("trace.jsonl"))
+        .expect("the rows")
+        .lines()
+        .next()
+        .expect("a header")
+        .to_owned();
+
+    let dir = trace_dir(&root, "launch");
+    std::fs::create_dir_all(&dir).expect("the directory");
+    let command = serde_json::json!({ "command": {
+        "seq": 1, "t_ms": 0, "method": "app.launch", "params": { "app": "stepper" },
+    } });
+    let result = serde_json::json!({ "result": { "seq": 1, "t_ms": 0, "ok": {} } });
+    std::fs::write(
+        dir.join("trace.jsonl"),
+        format!("{header}\n{command}\n{result}\n"),
+    )
+    .expect("the rows");
+    let trace = Trace::open(&dir).expect("it reads");
+
+    let replayed = trace::replay(&trace, &mut stepper(1)).expect("the replay runs");
+    assert_eq!(replayed.replayed, 0, "{replayed:?}");
+    assert_eq!(replayed.refused, None, "{replayed:?}");
+    assert_eq!(replayed.divergence, None, "{replayed:?}");
+    let skipped = replayed.skipped.first().expect("the launch row is skipped");
+    assert_eq!((skipped.seq, skipped.method.as_str()), (1, "app.launch"));
+    assert!(
+        skipped.reason.contains("begins or ends a session"),
+        "{skipped:?}"
+    );
+
+    let generated = trace::codegen(
+        &trace,
+        &CodegenOptions::new("generated", "Launch::headless(app)"),
+    )
+    .expect("a test");
+    assert!(
+        !generated.contains("driver.call_value(\"app.launch\""),
+        "no call for the launch: {generated}"
+    );
+    assert!(
+        generated.contains("app.launch (seq 1): it begins or ends a session"),
+        "{generated}"
+    );
+}
