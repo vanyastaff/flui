@@ -17,10 +17,10 @@ pub(super) struct AdmittedSegment {
     pub(super) segment_start: Instant,
     pub(super) woken: bool,
     pub(super) pending: bool,
-    /// A texture frame or retirement waited for the raster host: the segment
-    /// publishes the held version for it when its tree changed nothing
-    /// (ADR-0304 §8).
-    pub(super) textures: bool,
+    /// The held version waits for a publication that changes no tree: a texture frame or
+    /// retirement for the raster host (ADR-0304 §8), or a window that lost what it showed. The
+    /// segment publishes it when its tree changed nothing.
+    pub(super) republish: bool,
     pub(super) resuming: bool,
     pub(super) completion: bool,
 }
@@ -210,10 +210,11 @@ impl<'runtime> PresentationSampling<'runtime> {
             presentation.reconcile_semantics_enablement();
             let woken = presentation.take_redraw_pending();
             let pending = presentation.prepare_pending_work(recovery);
-            // A texture frame is drawn whatever layout waits for: it changes no tree.
-            let textures = presentation.owes_texture_frame();
+            // A texture frame, or the frame a window that lost what it showed is owed, is drawn
+            // whatever layout waits for: neither changes the tree.
+            let republish = presentation.owes_texture_frame() || presentation.owes_lost_content();
             let blocked = presentation.pipeline().with(PipelineOwner::layout_waits_for_input);
-            if (woken && !blocked) || pending || textures || resuming {
+            if (woken && !blocked) || pending || republish || resuming {
                 presentation.clock().mark_demand(DemandKind::Dirty);
             }
             let completion = presentation.has_eligible_completion();
@@ -227,8 +228,8 @@ impl<'runtime> PresentationSampling<'runtime> {
                 // A hidden presentation's clock produces only the frame it owed.
                 presentation.occluded_frame_drawn(now);
             }
-            if decision.should_run_segment() && !(blocked && !pending && !textures && !resuming) {
-                selected = Some(AdmittedSegment { decision, segment_start, woken, pending, textures, resuming, completion });
+            if decision.should_run_segment() && !(blocked && !pending && !republish && !resuming) {
+                selected = Some(AdmittedSegment { decision, segment_start, woken, pending, republish, resuming, completion });
                 if runtime.scheduler.phase() == flui_scheduler::SchedulerPhase::Frame {
                     presentation.begin_completion_segment();
                     completion_entered = true;

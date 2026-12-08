@@ -51,7 +51,7 @@ fn physical(kind: &str) {
         fail: kind == "graph",
         events: events.clone(),
     });
-    owner.set_tree_observer(Arc::new(Observer {
+    owner.set_tree_observer(std::rc::Rc::new(Observer {
         _leaf: Leaf {
             name: "observer",
             fail: kind == "observer",
