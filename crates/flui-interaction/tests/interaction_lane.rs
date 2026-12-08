@@ -566,10 +566,10 @@ fn capture_release_keeps_another_pointers_committed_frame_motion() {
     let binding = Rc::new(GestureBinding::new());
     let first = PointerId::try_from(11_u64).expect("first");
     let second = PointerId::try_from(12_u64).expect("second");
-    let held = Rc::new(RefCell::new(std::collections::HashMap::<
+    let held = Rc::new(RefCell::new(rustc_hash::FxHashMap::<
         PointerId,
         PointerCapture,
-    >::new()));
+    >::default()));
     let tokens = held.clone();
     let owner = Rc::downgrade(&binding);
     let log = Rc::new(RefCell::new(Vec::new()));

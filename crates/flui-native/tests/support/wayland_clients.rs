@@ -2,7 +2,7 @@
 //! its own on the calling thread with one window: what the selection
 //! harnesses (`wayland_clipboard`, `wayland_primary_selection`) drive.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -21,14 +21,14 @@ pub(crate) const STEP: Duration = Duration::from_secs(10);
 /// The completions a read answers through, settled by hand on the thread
 /// that made them, as an application's runtime settles them.
 pub(crate) struct Answers {
-    queue: Arc<Mutex<Vec<OwnerJob>>>,
+    queue: Arc<CrossThreadMutex<Vec<OwnerJob>>>,
     pending: PendingCompletions,
     source: CompletionSource,
 }
 
 impl Answers {
     fn new() -> Self {
-        let queue = Arc::new(Mutex::new(Vec::new()));
+        let queue = Arc::new(CrossThreadMutex::new(Vec::new()));
         let sink = Arc::clone(&queue);
         let poster = OwnerPoster::new(move |job| {
             sink.lock().push(job);

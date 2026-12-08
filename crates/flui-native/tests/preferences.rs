@@ -182,11 +182,9 @@ fn a_change_with_no_turn_callback_reaches_the_next_one_registered() {
 
     let runs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&runs);
-    owner
-        .on_wake(Box::new(move || {
-            counted.fetch_add(1, Ordering::SeqCst);
-        }))
-        .expect("register the owner's turn callback");
+    owner.on_wake(Box::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+    }));
     turns.drive();
 
     assert_eq!(
@@ -307,12 +305,10 @@ fn broadcast_wakes_the_owner_without_a_user_window(message: u32) {
         .run(crate::app::on_ready(move |owner| {
             owner.preferences().expect("initial native observation");
             let quit = owner.proxy();
-            owner
-                .on_wake(Box::new(move || {
-                    observed.store(true, Ordering::Release);
-                    quit.request_quit().expect("quit after preference wake");
-                }))
-                .expect("register owner wake");
+            owner.on_wake(Box::new(move || {
+                observed.store(true, Ordering::Release);
+                quit.request_quit().expect("quit after preference wake");
+            }));
             let timeout = owner.proxy();
             watchdog
                 .send(std::thread::spawn(move || {

@@ -178,7 +178,7 @@ impl LoopControl {
     }
 
     /// The application released its last hold on the session end
-    /// (`Platform::release_session_end`): answer the terminate request that
+    /// (`OwnerPlatform::release_session_end`): answer the terminate request that
     /// waits, if one does.
     ///
     /// The release happens wherever the last `SessionEndBlock` is dropped,
@@ -511,9 +511,10 @@ impl LoopControl {
         self.close_signal(main);
         let owner = self.owner(main);
         // No queued cleanup: these resources must be released while main is alive.
-        let windows: Vec<Rc<MacOSWindow>> = owner.windows.borrow().values().cloned().collect();
+        let windows: Vec<Rc<dyn crate::HostWindow>> =
+            owner.windows.borrow().values().cloned().collect();
         for window in &windows {
-            cleanup_step(|| window.delivery().clear());
+            cleanup_step(|| crate::host_window::delivery_of(window.as_ref()).clear());
         }
         for window in &windows {
             cleanup_step(|| {
@@ -526,7 +527,7 @@ impl LoopControl {
                 }
             });
         }
-        let remaining: Vec<Rc<MacOSWindow>> = owner
+        let remaining: Vec<Rc<dyn crate::HostWindow>> = owner
             .windows
             .borrow_mut()
             .drain()

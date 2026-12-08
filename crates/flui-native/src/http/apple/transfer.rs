@@ -13,7 +13,7 @@
 //! here, and a step that panicked ends the transfer with
 //! [`HttpError::Host`].
 
-use parking_lot::{Condvar, Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, CrossThreadMutexGuard};
 use std::collections::VecDeque;
 
 use flui_platform::http::HttpError;
@@ -45,8 +45,8 @@ pub(super) enum Disposition {
 pub(super) struct Transfer {
     /// The request's URL, named by an `InvalidUrl` the stack answers.
     url: String,
-    state: Mutex<TransferState>,
-    changed: Condvar,
+    state: CrossThreadMutex<TransferState>,
+    changed: CrossThreadCondvar,
 }
 
 #[derive(Default)]
@@ -78,7 +78,7 @@ impl Transfer {
         &self.url
     }
 
-    fn lock(&self) -> MutexGuard<'_, TransferState> {
+    fn lock(&self) -> CrossThreadMutexGuard<'_, TransferState> {
         self.state.lock()
     }
 

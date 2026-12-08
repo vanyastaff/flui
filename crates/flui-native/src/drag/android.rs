@@ -386,13 +386,13 @@ mod drops {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_foundation::{DataTransferId, IdMint, geometry::Point, panic::FirstPanic};
     use flui_platform::DragDropEvent;
     use flui_platform::transfer::data::{
         DataTransferOffer, DropFeedback, RepresentationDescriptor, RepresentationIndex,
         TransferActions, TransferCompleter, TransferError, TransferLimits, TransferRequest,
     };
-    use parking_lot::Mutex;
 
     use super::clip::{ClipSource, ViewRead, delivered, incoming_allowed, offered};
     use crate::drag::offers::OfferTable;
@@ -1033,7 +1033,7 @@ mod drops {
     /// a subscriber's) is held while the watch goes on, so no later deadline
     /// is missed, and raised once it has ended.
     pub(super) fn watch(
-        drops: &Mutex<Drops>,
+        drops: &CrossThreadMutex<Drops>,
         now: impl Fn() -> Instant,
         sleep: impl Fn(Instant),
         mut run: impl FnMut(After),
@@ -1057,7 +1057,7 @@ mod drops {
     /// owner thread nor the watch. It ends when the queue is empty, which
     /// clears its flag under the lock; a panic in `cancel` is held while the
     /// rest are unblocked and raised once it has ended.
-    pub(super) fn cancel_all(drops: &Mutex<Drops>, mut cancel: impl FnMut(NonZeroU64)) {
+    pub(super) fn cancel_all(drops: &CrossThreadMutex<Drops>, mut cancel: impl FnMut(NonZeroU64)) {
         let mut failure = FirstPanic::new();
         loop {
             let next = drops.lock().next_cancel();
@@ -1094,7 +1094,7 @@ mod drops {
     /// ([`Drops::uncancel`]). A waker's panic is raised once everything is
     /// done.
     pub(super) fn settle(
-        drops: &Mutex<Drops>,
+        drops: &CrossThreadMutex<Drops>,
         mut after: After,
         now: impl Fn() -> Instant,
         mut spawn: impl FnMut(Spawn) -> std::io::Result<()>,
@@ -1157,6 +1157,8 @@ use std::{
 };
 
 #[cfg(target_os = "android")]
+use flui_foundation::sync::CrossThreadMutex;
+#[cfg(target_os = "android")]
 use flui_foundation::{
     DataTransferId,
     panic::{FirstPanic, catch},
@@ -1177,8 +1179,6 @@ use jni::{
     Env, JValue, jni_sig, jni_str,
     objects::{JByteArray, JLongArray, JObject, JObjectArray, JString},
 };
-#[cfg(target_os = "android")]
-use parking_lot::Mutex;
 
 #[cfg(target_os = "android")]
 use crate::{
@@ -1246,7 +1246,7 @@ impl<'env> TypeNames for JavaTypeNames<'_, 'env, '_> {
 pub struct AndroidTransfer {
     view: Weak<JavaView>,
     /// Shared with the threads that read URIs' bytes.
-    drops: Arc<Mutex<Drops>>,
+    drops: Arc<CrossThreadMutex<Drops>>,
 }
 
 #[cfg(target_os = "android")]
@@ -1392,13 +1392,17 @@ impl DragTransport for AndroidTransfer {
 /// Do what a change of `drops` left, with them unlocked ([`drops::settle`]),
 /// on the real clock and real threads.
 #[cfg(target_os = "android")]
-fn run(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, after: After) {
+fn run(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>, after: After) {
     drops::settle(drops, after, Instant::now, |job| spawn(drops, view, job));
 }
 
 /// Start the thread `job` names.
 #[cfg(target_os = "android")]
-fn spawn(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, job: Spawn) -> std::io::Result<()> {
+fn spawn(
+    drops: &Arc<CrossThreadMutex<Drops>>,
+    view: &Weak<JavaView>,
+    job: Spawn,
+) -> std::io::Result<()> {
     let (drops, view) = (Arc::clone(drops), Weak::clone(view));
     let thread = std::thread::Builder::new();
     match job {
@@ -1417,7 +1421,7 @@ fn spawn(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, job: Spawn) -> std::i
 
 /// The watch over the running reads ([`drops::watch`]), on the real clock.
 #[cfg(target_os = "android")]
-fn watch(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>) {
+fn watch(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>) {
     drops::watch(
         drops,
         Instant::now,
@@ -1455,7 +1459,7 @@ fn cancel_read(view: &Weak<JavaView>, ticket: NonZeroU64) {
 /// unless its offer retired or its deadline passed first; then hand its place
 /// on.
 #[cfg(target_os = "android")]
-fn read_on_thread(drops: &Arc<Mutex<Drops>>, view: &Weak<JavaView>, read: UriRead) {
+fn read_on_thread(drops: &Arc<CrossThreadMutex<Drops>>, view: &Weak<JavaView>, read: UriRead) {
     let mut failure = FirstPanic::new();
     let wanted = drops.lock().begin_read(read.ticket);
     let result = if wanted {

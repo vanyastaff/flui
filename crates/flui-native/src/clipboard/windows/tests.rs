@@ -23,7 +23,7 @@
 //! remote-desktop client reads every change): no assertion depends on its
 //! absence beyond waiting up to [`ANSWER_WITHIN`] for it to let go.
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -43,7 +43,7 @@ const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 const SAVE_WITHIN: Duration = Duration::from_secs(5 * 31);
 
 /// Serialises this module's tests within one process.
-static SERIAL: Mutex<()> = Mutex::new(());
+static SERIAL: CrossThreadMutex<()> = CrossThreadMutex::new(());
 
 /// The formats the guard saves and restores: plain global memory with no
 /// handle inside, reproduced whole by a copy of its bytes.
@@ -60,7 +60,7 @@ const SAVED_FORMATS: [u32; 5] = [
 struct ClipboardTest {
     /// `None` when the save was not answered in time: nothing is restored.
     saved: Option<Vec<(u32, Vec<u8>)>>,
-    _serial: MutexGuard<'static, ()>,
+    _serial: CrossThreadMutexGuard<'static, ()>,
 }
 
 impl ClipboardTest {

@@ -249,13 +249,13 @@ pub struct AndroidLoop {
     /// Where the system's memory calls hand system notices.
     notices: Rc<dyn NoticeChannel>,
     pub(crate) window: RefCell<Option<Rc<dyn ActivityWindow>>>,
-    pub(crate) clipboard: Arc<dyn crate::host::SharedClipboard>,
+    pub(crate) clipboard: Rc<dyn crate::NativeClipboard>,
     /// The input of the Activity's queue, as the table made it
     /// ([`AndroidHost::input`]).
     pub(crate) input: Box<dyn ActivityInput>,
     pub(crate) owner_signal: Arc<OwnerSignal>,
     /// The application's wake callback between owner turns.
-    turn: Rc<crate::owner::signal::OwnerTurnSlot>,
+    pub(crate) turn: Rc<crate::owner::signal::OwnerTurnSlot>,
     /// When the loop reads preferences, scroll factors and insets on its own;
     /// every other read follows a notice (ADR-0378).
     loop_reads: Cell<LoopReads>,
@@ -1358,8 +1358,8 @@ impl host::Preferences<AndroidLoop> for AndroidLoop {
 /// The clipboard position: the clipboard the host's
 /// [`AndroidHost::clipboard`] made, which the loop holds.
 impl host::Clipboard<AndroidLoop> for AndroidLoop {
-    fn clipboard(owner: &AndroidLoop) -> std::rc::Rc<dyn crate::NativeClipboard> {
-        std::rc::Rc::new(Arc::clone(&owner.clipboard))
+    fn clipboard(owner: &AndroidLoop) -> Rc<dyn crate::NativeClipboard> {
+        Rc::clone(&owner.clipboard)
     }
 }
 

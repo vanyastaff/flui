@@ -410,7 +410,7 @@ as:
 
 - `ParentDataView::{debug_type_name, typical_ancestor_description}` — catalog
   widgets (`Expanded`/`Flexible`/`Positioned`/`DirectionalPositioned`/`TableCell`/
-  `LayoutId`/`SliverCrossAxisItem`) override with short labels and ancestor
+  `GridCell`/`LayoutId`/`SliverCrossAxisItem`) override with short labels and ancestor
   families;
 - `RenderObject::child_parent_data_type_id` — the render parent declares the
   `ParentData` `TypeId` it expects on children;
@@ -797,6 +797,26 @@ a second emitter built with it runs without it until the first unmounts. The par
 of `animation_and_visibility` pin each rule (`a_paused_ticker_catches_up_in_fixed_steps`,
 `non_finite_particles_never_reach_the_atlas`, `a_controller_drives_one_emitter`,
 `presets_never_flash`, …).
+
+### The catalog's motion components under reduced motion
+
+Under `MotionOverride::Reduce` an ordinary finite run finishes on the next tick (ADR-0195,
+ADR-0218); decorative motion is never kept alive through `Preserve`, and physical scrolling and
+momentum stay on `Preserve` as ADR-0195 requires. One row per component, each held by the test it
+names:
+
+| Component | Under reduced motion | Test |
+|---|---|---|
+| `AnimatedIcon` | the frame at the target progress, no morph | `animated_icon::reduced_motion_shows_the_target_frame` |
+| `SymbolEffect` | discrete and repeating effects keep the icon still; `replace`, `appear`, `disappear`, `draw_on` and `draw_off` show their end on the next frame | `symbol_effect::reduced_motion_keeps_the_icon_still_or_at_its_end` |
+| `ReorderableList`, `ReorderableGrid` | no lift scale; the shift, the landing and the return happen at once; the session's autoscroll still runs | `reorderable::reduced_motion_moves_the_rows_at_once` |
+| `Carousel` | autoplay off; `animate_to_item` jumps; the snap after a user's fling is physical scrolling and unchanged | `carousel::reduced_motion_stops_autoplay_and_moves_at_once` |
+| `PageIndicator` | the dots follow the page without a transition | `page_indicator::reduced_motion_turns_the_page_at_once` |
+| `ParticleEmitter` | emits nothing; live particles are gone on the next frame | `particles::reduced_motion_emits_nothing` |
+| Wavy progress indicators (`flui-material`) | amplitude 0, the flat Expressive style | `progress_variants::waves_rise_lie_flat_and_travel` |
+| Indeterminate progress indicators (`flui-material`) | a still, visible frame (ADR-0192) | `progress_indicator::reduced_motion_keeps_visible_loading_without_continuation` |
+| `LoadingIndicator` (`flui-material`) | one still shape | `progress_variants::loading_indicator_stands_still` |
+| Determinate progress (`flui-material`) | the value jumps, no tween | `progress_indicator::reduced_motion_determinate_switches_keep_their_meaning` |
 
 ### Selected pointer coordinates retain the admitted motion sample
 
@@ -1249,16 +1269,23 @@ panic reaches the caller. Unmounting the area removes its route.
 
 The menu hangs from the pointer, or from the area's bounds for a key or
 assistive technology, growing towards the reading direction's trailing side
-and down, flipped across the anchor on an axis without room and then kept
-inside the overlay. The anchor is converted from root coordinates into the
-overlay's space through the render node every serving `Overlay` publishes
-(an `AnchoredBox` around its theater), so a navigator that does not start at
-the window's corner still places the menu at the pointer. The overlay does
-not inherit the area's `Directionality`, so the panel takes the area's
-direction explicitly. There is no type-ahead and no press-drag-release
-selection after a long press; the design packages style the panel. Pinned by
-the `context_menu_area` family in `tests/contracts.rs`
-(`the_menu_opens_where_the_pointer_points`,
+and down. The overlay's `AnchoredPlacement` places it: inside the overlay
+less the keyboard and the safe area (`PlacementArea::of`), from the anchor's
+trailing edge where it would run past the area, over the anchor where there
+is no room under it, and, with room on neither side, at its full size on the
+side with more room, kept inside the area. Once over the anchor it stays
+there until under the anchor has room to spare again. The anchor is
+converted from root coordinates into the overlay's space through the render
+node every serving `Overlay` publishes (an `AnchoredBox` around its
+theater), so a navigator that does not start at the window's corner still
+places the menu at the pointer. The overlay does not inherit the area's
+`Directionality`, so the panel takes the area's direction explicitly. There
+is no type-ahead and no press-drag-release selection after a long press; the
+design packages style the panel. Pinned by the `context_menu_area` family in
+`tests/contracts.rs` (`the_menu_opens_where_the_pointer_points`,
+`the_menu_keeps_clear_of_the_safe_area_and_overlaps_on_the_roomier_side`,
+`the_menu_keeps_its_side_until_its_preferred_side_has_room_to_spare`,
+`the_menu_keeps_its_side_across_the_rebuilds_a_keyboard_causes`,
 `the_menu_opens_below_the_row_for_assistive_technology`,
 `arrow_keys_home_and_end_move_between_items`,
 `escape_and_an_outside_tap_close_the_menu_and_restore_focus`,

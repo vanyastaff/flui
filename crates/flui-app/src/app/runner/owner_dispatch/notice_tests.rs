@@ -37,7 +37,7 @@ fn boot() -> Rig {
     let events = platform.host_events();
     Box::new(platform)
         .run_raising(crate::app::runner::app_handler(|owner| {
-            install_owner_platform(owner)?;
+            install_owner_platform(owner);
             Ok(())
         }))
         .expect("headless run");

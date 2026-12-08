@@ -6,8 +6,6 @@
 //! or the compositor ends the constraint; the window's snapshot shows a grab
 //! once the compositor carries it out.
 
-use std::sync::{Arc, Weak};
-
 use flui_platform::{CursorGrab, PlatformFailure, WindowId};
 use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_pointer::WlPointer;
@@ -30,9 +28,7 @@ use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v
 };
 
 use super::cursors::show_cursor;
-use super::{
-    PointerWire, Recorder, SeatEvent, SeatKey, Shared, Wire, arrival, shared_of, surface_key,
-};
+use super::{PointerWire, SeatEvent, SeatKey, Shared, Wire, arrival, shared_of, surface_key};
 use crate::input::assembly::NativeDevice;
 use crate::owner::linux::wayland::WaylandState;
 
@@ -89,10 +85,7 @@ pub(super) fn hold(shared: &Shared, id: WindowId, grab: CursorGrab) -> Result<()
         message: format!("the compositor offers no {what}"),
     };
     let (_, constraints, queue) = constraints.ok_or_else(|| refused("pointer constraints"))?;
-    let data = || ConstraintData {
-        recorder: Arc::downgrade(&shared.recorder),
-        window: id,
-    };
+    let data = || ConstraintData { window: id };
     // Oneshot: the constraint holds while the window has the keyboard,
     // and a new grab is asked for again. Both constraints are the
     // surface's: a lock holds the pointer at its surface-local place and a
@@ -108,11 +101,7 @@ pub(super) fn hold(shared: &Shared, id: WindowId, grab: CursorGrab) -> Result<()
             relative: relative.get_relative_pointer(
                 &pointer,
                 &queue,
-                RelativeData {
-                    recorder: Arc::downgrade(&shared.recorder),
-                    window: id,
-                    device,
-                },
+                RelativeData { window: id, device },
             ),
         }
     } else {
@@ -316,14 +305,12 @@ fn constraint_said(shared: &Shared, id: WindowId, object: &ObjectId, active: boo
 
 /// A grab's user data: the window it is for.
 pub(crate) struct ConstraintData {
-    recorder: Weak<Recorder>,
     window: WindowId,
 }
 
 /// A locked pointer's relative pointer's user data: the window that holds
 /// it, and the pointer's device label.
 pub(crate) struct RelativeData {
-    recorder: Weak<Recorder>,
     window: WindowId,
     device: NativeDevice,
 }
@@ -363,7 +350,7 @@ impl Dispatch<ZwpConfinedPointerV1, ConstraintData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let active = match event {
@@ -384,7 +371,7 @@ impl Dispatch<ZwpLockedPointerV1, ConstraintData> for WaylandState {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         let active = match event {
@@ -415,7 +402,7 @@ impl Dispatch<ZwpRelativePointerV1, RelativeData> for WaylandState {
         else {
             return;
         };
-        let Some(shared) = shared_of(state, &data.recorder) else {
+        let Some(shared) = shared_of(state) else {
             return;
         };
         // Relative motion comes whether or not the pointer is locked: it is

@@ -40,7 +40,7 @@ pass; it does not add font shaping to that alignment step and does not claim a
 performance improvement. The existing kept count still limits metrics and
 placement after re-breaking. Native justification leaves the final line of the original paragraph and
 explicit hard-break lines unstretched. A last kept soft line without ellipsis
-remains a soft line and is justified even when later lines are hidden. Inferred
+remains a soft line and is justified even when later lines are hidden. The
 bidi base direction remains unchanged.
 
 ## Alternatives

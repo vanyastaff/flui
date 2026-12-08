@@ -1218,9 +1218,9 @@ impl X11Drag {
         // Heard before the announcement is written: the requestor's first
         // deletion may follow at once.
         // Selected only on a peer's window, beside what the platform's other
-        // features hear there (`X11Connection::hear_peer`). An answer whose
+        // features hear there (`PeerWindows::hear_peer`). An answer whose
         // deletions nobody hears would stall: it is refused.
-        match self.connection.hear_peer(
+        match self.peers.hear_peer(
             requestor,
             PeerInterest::Transfer,
             EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY,
@@ -1233,13 +1233,6 @@ impl X11Drag {
             PeerHeard::Failed(_) => {
                 session.incr.retire(requestor, property);
                 return Some("a drag's INCR answer is refused: its requestor cannot be heard");
-            }
-            PeerHeard::OffOwnerThread => {
-                session.incr.retire(requestor, property);
-                return Some(
-                    "a drag's INCR answer is refused: its requestor cannot be heard off the \
-                     owner thread",
-                );
             }
         }
         let announced = xcb
@@ -1328,9 +1321,8 @@ impl X11Drag {
             return;
         }
         // What the platform's other features hear there stays selected.
-        if let PeerSelect::Sent(Err(error)) = self
-            .connection
-            .forget_peer(requestor, PeerInterest::Transfer)
+        if let PeerSelect::Sent(Err(error)) =
+            self.peers.forget_peer(requestor, PeerInterest::Transfer)
         {
             self.report(Report::Failed {
                 what: "cannot stop hearing a drag's INCR requestor",

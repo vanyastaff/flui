@@ -43,7 +43,10 @@ fn values(raw: &[u8]) -> impl Iterator<Item = u32> + '_ {
 /// sends: a configure's states array and a capabilities announcement read as
 /// the whole values they hold, whatever the compositor wrote. A trailing
 /// partial value is ignored and an unknown one skipped, without a panic.
-#[cfg(any(test, feature = "testing"))]
+#[cfg(any(
+    all(test, not(target_arch = "wasm32")),
+    all(feature = "testing", wayland_host)
+))]
 pub(crate) fn compositor_arrays_read_as_their_whole_values(raw: &[u8]) {
     let whole = raw.as_chunks::<4>().0.as_flattened();
     assert_eq!(ToplevelStates::decode(raw), ToplevelStates::decode(whole));

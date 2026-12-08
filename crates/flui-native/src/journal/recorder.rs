@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
+use flui_foundation::sync::CrossThreadMutex;
 use flui_platform::ImeEvent;
 use flui_protocol::native_recording::{Budget, Line};
-use parking_lot::Mutex;
 
 use super::capture::{CaptureGuard, CaptureSource, Captured, capture};
 use super::codec::{
@@ -43,7 +43,7 @@ const REDACTED: &str = "\u{fffd}";
 #[derive(Debug)]
 #[must_use = "the capture ends when the recorder is finished or dropped"]
 pub struct Recorder {
-    journals: Arc<Mutex<Vec<NativeRecording>>>,
+    journals: Arc<CrossThreadMutex<Vec<NativeRecording>>>,
     guard: CaptureGuard,
 }
 
@@ -56,7 +56,7 @@ impl Recorder {
     /// Install a capture for `backend` on this thread that treats text as
     /// `privacy` says.
     pub fn with_privacy(backend: Backend, privacy: Privacy) -> Self {
-        let journals: Arc<Mutex<Vec<NativeRecording>>> = Arc::default();
+        let journals: Arc<CrossThreadMutex<Vec<NativeRecording>>> = Arc::default();
         let sink = Arc::clone(&journals);
         let mut folding = Vec::new();
         let guard = capture(move |source, call| {
@@ -86,7 +86,7 @@ impl Recorder {
 
 /// The recordings of a live [`Recorder`].
 #[derive(Debug, Clone)]
-pub struct Journals(Arc<Mutex<Vec<NativeRecording>>>);
+pub struct Journals(Arc<CrossThreadMutex<Vec<NativeRecording>>>);
 
 impl Journals {
     /// The recordings journalled so far.

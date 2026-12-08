@@ -1,7 +1,9 @@
 //! A recovered lifecycle panic reaches the frame-failure handler with where in the element tree it
 //! happened.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Arc, atomic::AtomicBool};
 use std::time::Duration;
 
@@ -92,11 +94,11 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
         ),
     )
     .expect("runtime");
-    let contexts: Arc<Mutex<Vec<TreeContext>>> = Arc::default();
-    let reported = Arc::clone(&contexts);
+    let contexts: Rc<RefCell<Vec<TreeContext>>> = Rc::default();
+    let reported = Rc::clone(&contexts);
     runtime.set_frame_failure_handler(Some(FrameFailureHandler::new(move |report| {
         if let FrameFailureKind::RecoveredPanic { context, .. } = &report.kind {
-            reported.lock().push(context.clone());
+            reported.borrow_mut().push(context.clone());
         }
     })));
 
@@ -113,7 +115,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
         &mut DiscardSink,
     );
 
-    let contexts = contexts.lock();
+    let contexts = contexts.borrow_mut();
     let [context] = contexts.as_slice() else {
         panic!("one recovered panic is reported: {contexts:?}");
     };
@@ -145,7 +147,7 @@ fn a_recovered_panic_report_names_its_ancestors_and_creation_site() {
 fn a_handler_factory_gives_each_runtime_its_own_handler() {
     let clock = ManualClock::new();
     let built = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reports: Arc<Mutex<Vec<(usize, u32)>>> = Arc::default();
+    let reports: Arc<CrossThreadMutex<Vec<(usize, u32)>>> = Arc::default();
     let factory = flui_runtime::frame_failure::FrameFailureHandlerFactory::new({
         let built = Arc::clone(&built);
         let reports = Arc::clone(&reports);

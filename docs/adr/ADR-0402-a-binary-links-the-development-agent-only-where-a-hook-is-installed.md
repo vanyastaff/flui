@@ -6,6 +6,9 @@
   sentence only ("An app that never starts an agent creates no `Service`, so it pays for the code
   only"): such an app links none of the agent's owner side. Unchanged: the service is compiled in
   every build, with no feature.
+- **Superseded-by:** [ADR-0421](ADR-0421-a-windows-runtime-owns-every-hold-a-development-client-leaves.md)
+  for §1's drain list on leases and recordings only: a lease opens and ends through
+  `AgentSide` methods (ADR-0421 §2).
 - **Related:** [ADR-0239](ADR-0239-every-debug-app-hosts-the-driver-agent.md) (which builds
   install the driver agent's hook); [ADR-0398](ADR-0398-the-release-build-mode-leaves-trace-and-debug-events-out.md)
   and [ADR-0397](ADR-0397-an-icon-face-is-in-a-binary-only-where-a-package-or-the-application-asks-for-it.md)

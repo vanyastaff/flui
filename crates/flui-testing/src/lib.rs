@@ -87,7 +87,6 @@
 )]
 // Every public item is documented; keep it that way.
 #![deny(missing_docs)]
-#![warn(clippy::disallowed_types)]
 
 mod seam;
 

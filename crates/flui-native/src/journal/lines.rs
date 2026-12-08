@@ -237,15 +237,15 @@ const fn is_setup(call: Captured<'_>) -> bool {
 mod tests {
     use std::sync::Arc;
 
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_protocol::native_recording::{CutReason, Stream};
-    use parking_lot::Mutex;
 
     use super::{Forms, LineSink, StreamLine, capture_lines};
     use crate::journal::capture::{Captured, Journal};
 
     /// The rows a sink was handed, each with whether it was a setup line.
     #[derive(Default)]
-    struct Handed(Arc<Mutex<Vec<(bool, String)>>>);
+    struct Handed(Arc<CrossThreadMutex<Vec<(bool, String)>>>);
 
     impl LineSink for Handed {
         fn wants(&self) -> Forms {
