@@ -33,7 +33,7 @@ use flui_objects::{
     RenderFractionalTranslation, RenderFractionallySizedBox, RenderIndexedStack,
     RenderIntrinsicHeight, RenderIntrinsicWidth, RenderLimitedBox, RenderListBody,
     RenderOverflowBar, RenderPadding, RenderRotatedBox, RenderSizedOverflowBox, RenderStack,
-    RenderTable, RenderTransform, RenderWrap, StackFit, TableColumnWidth, TranslationFraction,
+    RenderTable, RenderTransform, RenderWrap, StackFit, TrackSize, TranslationFraction,
     VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 use flui_painting::paint::Clip;
@@ -2325,7 +2325,7 @@ impl RenderBox for NarrowableLeaf {
     }
 }
 
-fn column_widths(widths: [TableColumnWidth; 3]) -> HashMap<usize, TableColumnWidth> {
+fn column_widths(widths: [TrackSize; 3]) -> HashMap<usize, TrackSize> {
     widths.into_iter().enumerate().collect()
 }
 
@@ -2345,7 +2345,7 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
     let at_most_300 = BoxConstraints::new(0.0, 300.0, 0.0, INF);
     let cases: [(
         &str,
-        [TableColumnWidth; 3],
+        [TrackSize; 3],
         TextDirection,
         BoxConstraints,
         Size,
@@ -2356,9 +2356,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             // unflexed 60; remaining 300 − 60 = 240 split 1:2 → 80, 160
             "fixed and two flexes",
             [
-                TableColumnWidth::Fixed(60.0),
-                TableColumnWidth::Flex(1.0),
-                TableColumnWidth::Flex(2.0),
+                TrackSize::Fixed(60.0),
+                TrackSize::Flex(1.0),
+                TrackSize::Flex(2.0),
             ],
             TextDirection::Ltr,
             at_most_300,
@@ -2370,9 +2370,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             // the same widths from the right edge: 300 − 60, 240 − 80, 0
             "fixed and two flexes, right to left",
             [
-                TableColumnWidth::Fixed(60.0),
-                TableColumnWidth::Flex(1.0),
-                TableColumnWidth::Flex(2.0),
+                TrackSize::Fixed(60.0),
+                TrackSize::Flex(1.0),
+                TrackSize::Flex(2.0),
             ],
             TextDirection::Rtl,
             at_most_300,
@@ -2385,9 +2385,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             // 300 − 105 = 195
             "intrinsic, fraction and flex",
             [
-                TableColumnWidth::Intrinsic { flex: None },
-                TableColumnWidth::Fraction(0.25),
-                TableColumnWidth::Flex(1.0),
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Fraction(0.25),
+                TrackSize::Flex(1.0),
             ],
             TextDirection::Ltr,
             at_most_300,
@@ -2401,9 +2401,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             // from 20
             "flexing intrinsic columns keep their floor",
             [
-                TableColumnWidth::Fixed(200.0),
-                TableColumnWidth::Intrinsic { flex: Some(1.0) },
-                TableColumnWidth::Intrinsic { flex: Some(1.0) },
+                TrackSize::Fixed(200.0),
+                TrackSize::Intrinsic { flex: Some(1.0) },
+                TrackSize::Intrinsic { flex: Some(1.0) },
             ],
             TextDirection::Ltr,
             at_most_300,
@@ -2415,9 +2415,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             // no flex and 150 < minimum 210: each grows by 60/3 = 20
             "no flex under a minimum width",
             [
-                TableColumnWidth::Fixed(40.0),
-                TableColumnWidth::Fixed(50.0),
-                TableColumnWidth::Fixed(60.0),
+                TrackSize::Fixed(40.0),
+                TrackSize::Fixed(50.0),
+                TrackSize::Fixed(60.0),
             ],
             TextDirection::Ltr,
             BoxConstraints::new(210.0, 300.0, 0.0, INF),
@@ -2430,15 +2430,9 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             // and 0.1 · 300 = 30 is 30; the flex column takes 300 − 130
             "max and min combinators",
             [
-                TableColumnWidth::max(
-                    TableColumnWidth::Fixed(100.0),
-                    TableColumnWidth::Fraction(0.25),
-                ),
-                TableColumnWidth::min(
-                    TableColumnWidth::Fixed(100.0),
-                    TableColumnWidth::Fraction(0.1),
-                ),
-                TableColumnWidth::Flex(1.0),
+                TrackSize::max(TrackSize::Fixed(100.0), TrackSize::Fraction(0.25)),
+                TrackSize::min(TrackSize::Fixed(100.0), TrackSize::Fraction(0.1)),
+                TrackSize::Flex(1.0),
             ],
             TextDirection::Ltr,
             at_most_300,
@@ -2493,9 +2487,9 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
     let run = frame(
         over(
             box_node(RenderTable::new(3).with_column_widths(column_widths([
-                TableColumnWidth::Intrinsic { flex: None },
-                TableColumnWidth::Intrinsic { flex: None },
-                TableColumnWidth::Fixed(100.0),
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Fixed(100.0),
             ]))),
             vec![
                 narrowable(40.0, 120.0, 10.0),
@@ -2589,7 +2583,7 @@ pub(super) fn harness_table_aligns_cells_vertically_in_their_row() {
             over(
                 box_node(
                     RenderTable::new(2)
-                        .with_default_column_width(TableColumnWidth::Fixed(50.0))
+                        .with_default_column_width(TrackSize::Fixed(50.0))
                         .with_default_vertical_alignment(default),
                 ),
                 vec![
@@ -2632,7 +2626,7 @@ pub(super) fn harness_table_lines_baseline_cells_up_and_grows_the_row_below() {
         over(
             box_node(
                 RenderTable::new(3)
-                    .with_default_column_width(TableColumnWidth::Fixed(50.0))
+                    .with_default_column_width(TrackSize::Fixed(50.0))
                     .with_text_baseline(Some(TextBaseline::Alphabetic)),
             ),
             vec![

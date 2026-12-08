@@ -1,0 +1,328 @@
+//! Track sizing: how the extents of a row of tracks (a table's columns) are decided from
+//! [`TrackSize`]s, the room the parent offers and the intrinsic sizes of each track's content.
+//!
+//! [`resolve`] runs in four passes. The first asks each track for its ideal extent (the
+//! content's maximum intrinsic extent for a content track), its floor (the minimum intrinsic
+//! extent) and its flex factor. The second grows the flexible tracks to fill the target extent
+//! (the maximum when it is finite, else the minimum), or, when no track flexes, grows every
+//! track by the same amount up to the minimum. The third shrinks the tracks that exceed the
+//! maximum in two rounds: the flexible tracks in proportion to their flex down to their floors,
+//! then every track still above its floor by an equal amount.
+//!
+//! - **`Fraction` clamps to `0.0..=1.0`**, as its doc says: a fraction above one would make a
+//!   track wider than its container. Against an unbounded maximum a fraction resolves to zero.
+//! - **`Max` and `Min`** evaluate both operands against the same content and room and fold
+//!   the extents by `max`/`min` and the flex factors by [`combine_flex`]; they nest.
+//! - **`Intrinsic { flex }`**: the content's intrinsic extent is the track's floor, and a
+//!   `Some(flex)` also claims leftover room in the grow pass.
+
+/// How one track's extent (a table column's width) is decided.
+///
+/// The leaf variants (`Fixed`/`Flex`/`Intrinsic`/`Fraction`) are cheap value
+/// specs; [`Max`](Self::Max)/[`Min`](Self::Min) are *combinators* that wrap
+/// two other specs, which is why this enum owns them behind [`Box`] and is
+/// therefore [`Clone`] but not `Copy` (a recursive type cannot be `Copy`).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum TrackSize {
+    /// Fixed extent in logical pixels.
+    ///
+    /// The track is always exactly this extent regardless of content.
+    Fixed(f64),
+
+    /// Flexible extent with a flex factor.
+    ///
+    /// Similar to the `Flex` widget: distributes remaining space proportionally.
+    /// A track with `Flex(2.0)` is twice as wide as one with `Flex(1.0)`. The
+    /// content sets no floor: a cell wider than its share overflows it.
+    Flex(f64),
+
+    /// Extent of the widest content, with an optional flex factor.
+    ///
+    /// The track is sized to fit its widest cell (this asks every cell of the
+    /// track for its intrinsic extent). When `flex` is `Some`, the track ALSO
+    /// takes part in the leftover-space distribution once the non-flexible
+    /// tracks are sized, its content extent acting as a floor. `None` means it
+    /// never takes extra space.
+    Intrinsic {
+        /// Optional flex factor for distributing leftover space;
+        /// `None` means the track never takes extra space.
+        flex: Option<f64>,
+    },
+
+    /// Fraction of the available extent (0.0-1.0).
+    ///
+    /// For example, `Fraction(0.25)` means 25% of the parent's maximum extent.
+    /// Values are clamped to the 0.0-1.0 range.
+    Fraction(f64),
+
+    /// The larger of two track sizes, evaluated independently.
+    ///
+    /// For "10% of the container width or 100px, whichever is bigger", use
+    /// `TrackSize::max(Fixed(100.0), Fraction(0.1))`. Both `a` and `b`
+    /// are evaluated (so if either is expensive, so is this).
+    Max(Box<TrackSize>, Box<TrackSize>),
+
+    /// The smaller of two track sizes, evaluated independently.
+    ///
+    /// For "10% of the container width but never bigger than 100px", use
+    /// `TrackSize::min(Fixed(100.0), Fraction(0.1))`. Both `a` and `b`
+    /// are evaluated.
+    Min(Box<TrackSize>, Box<TrackSize>),
+}
+
+impl TrackSize {
+    /// The larger of `a` and `b` (see [`TrackSize::Max`]).
+    #[must_use]
+    pub fn max(a: TrackSize, b: TrackSize) -> Self {
+        TrackSize::Max(Box::new(a), Box::new(b))
+    }
+
+    /// The smaller of `a` and `b` (see [`TrackSize::Min`]).
+    #[must_use]
+    pub fn min(a: TrackSize, b: TrackSize) -> Self {
+        TrackSize::Min(Box::new(a), Box::new(b))
+    }
+
+    /// This track's extent for `query_kind` and its flex factor, against a
+    /// parent whose maximum extent is `available` (only `Fraction` reads it).
+    ///
+    /// Only `Intrinsic` asks for the content, through `query(track,
+    /// query_kind)`; the other leaves are a pure function of `available`.
+    /// Recursion depth equals the nesting depth of the combinators.
+    fn extent(
+        &self,
+        track: usize,
+        available: f64,
+        query_kind: IntrinsicQuery,
+        query: &mut impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+    ) -> flui_rendering::RenderResult<(f64, Option<f64>)> {
+        Ok(match self {
+            TrackSize::Fixed(value) => (*value, None),
+            TrackSize::Flex(flex) => (0.0, Some(*flex)),
+            TrackSize::Fraction(fraction) => {
+                let fraction = fraction.clamp(0.0, 1.0);
+                let extent = if available.is_finite() {
+                    fraction * available
+                } else {
+                    0.0
+                };
+                (extent, None)
+            }
+            TrackSize::Intrinsic { flex } => (query(track, query_kind)?, *flex),
+            TrackSize::Max(a, b) => {
+                let (ea, fa) = a.extent(track, available, query_kind, query)?;
+                let (eb, fb) = b.extent(track, available, query_kind, query)?;
+                (ea.max(eb), combine_flex(fa, fb, f64::max))
+            }
+            TrackSize::Min(a, b) => {
+                let (ea, fa) = a.extent(track, available, query_kind, query)?;
+                let (eb, fb) = b.extent(track, available, query_kind, query)?;
+                (ea.min(eb), combine_flex(fa, fb, f64::min))
+            }
+        })
+    }
+}
+
+impl Default for TrackSize {
+    #[inline]
+    fn default() -> Self {
+        TrackSize::Flex(1.0)
+    }
+}
+
+/// Which intrinsic extent a content track asks of its cells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum IntrinsicQuery {
+    /// Each cell's minimum intrinsic extent.
+    Min,
+    /// Each cell's maximum intrinsic extent.
+    Max,
+}
+
+/// Folds two operands' flex factors for a `Max`/`Min` combinator.
+///
+/// A `None` operand contributes no flex, so the other operand's flex passes
+/// through unchanged; when both carry flex, `fold` (`f64::max` for `Max`,
+/// `f64::min` for `Min`) picks between them.
+fn combine_flex(a: Option<f64>, b: Option<f64>, fold: impl Fn(f64, f64) -> f64) -> Option<f64> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(fold(a, b)),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Convergence tolerance, in logical pixels, of the two-round shrink in
+/// [`resolve`], as `wrap.rs`'s `PRECISION_TOLERANCE`.
+const EPSILON: f64 = 1e-6;
+
+/// The extents of `tracks`, in order, for a parent that allows between `min_extent` and
+/// `max_extent` (either may be unbounded: `0.0` and `f64::INFINITY`).
+///
+/// `query(track, kind)` answers the largest intrinsic extent, of the `kind` asked, of the
+/// content of the track at that index; only content tracks call it, each asking for its
+/// maximum and then its minimum. The first error it returns is returned unchanged. The
+/// passes are the module's.
+pub(crate) fn resolve<'t>(
+    tracks: impl IntoIterator<Item = &'t TrackSize>,
+    min_extent: f64,
+    max_extent: f64,
+    mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+) -> flui_rendering::RenderResult<Vec<f64>> {
+    let tracks = tracks.into_iter();
+    let capacity = tracks.size_hint().0;
+    let mut extents = Vec::with_capacity(capacity);
+    let mut floors = Vec::with_capacity(capacity);
+    let mut flexes: Vec<Option<f64>> = Vec::with_capacity(capacity);
+
+    // Pass 1: ideal extents, floors, flex.
+    for (track, size) in tracks.enumerate() {
+        let (ideal, flex) = size.extent(track, max_extent, IntrinsicQuery::Max, &mut query)?;
+        let (floor, _) = size.extent(track, max_extent, IntrinsicQuery::Min, &mut query)?;
+        extents.push(ideal);
+        floors.push(floor);
+        flexes.push(flex);
+    }
+
+    grow_and_shrink(&mut extents, &floors, &mut flexes, min_extent, max_extent);
+    Ok(extents)
+}
+
+/// The sum of the extents of `tracks` for `query_kind` when the parent offers unbounded room:
+/// a fraction is zero there, a flexible track contributes nothing and a content track its
+/// content's intrinsic extent. `query` is [`resolve`]'s.
+pub(crate) fn intrinsic_extent<'t>(
+    tracks: impl IntoIterator<Item = &'t TrackSize>,
+    query_kind: IntrinsicQuery,
+    mut query: impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64>,
+) -> flui_rendering::RenderResult<f64> {
+    let mut total = 0.0_f64;
+    for (track, size) in tracks.into_iter().enumerate() {
+        let (extent, _) = size.extent(track, f64::INFINITY, query_kind, &mut query)?;
+        total += extent;
+    }
+    Ok(total)
+}
+
+/// Passes 2 and 3 of [`resolve`], over the ideal `extents`, their `floors` and `flexes`.
+fn grow_and_shrink(
+    extents: &mut [f64],
+    floors: &[f64],
+    flexes: &mut [Option<f64>],
+    min_extent: f64,
+    max_extent: f64,
+) {
+    let track_count = extents.len();
+    debug_assert_eq!(floors.len(), track_count);
+    debug_assert_eq!(flexes.len(), track_count);
+    if track_count == 0 {
+        return;
+    }
+
+    let mut total: f64 = extents.iter().sum();
+    let unflexed_total: f64 = extents
+        .iter()
+        .zip(flexes.iter())
+        .filter_map(|(e, f)| f.is_none().then_some(*e))
+        .sum();
+    let mut total_flex: f64 = flexes.iter().flatten().sum();
+
+    // Pass 2: grow toward the target extent.
+    if total_flex > 0.0 {
+        // This can only grow the tracks, but it grows them to at least the target.
+        let target = if max_extent.is_finite() {
+            max_extent
+        } else {
+            min_extent
+        };
+        if total < target {
+            let remaining = target - unflexed_total;
+            for x in 0..track_count {
+                if let Some(flex) = flexes[x] {
+                    let flexed = remaining * flex / total_flex;
+                    if extents[x] < flexed {
+                        total += flexed - extents[x];
+                        extents[x] = flexed;
+                    }
+                }
+            }
+        }
+    } else if total < min_extent {
+        // Passes 2 and 3 are mutually exclusive.
+        let delta = (min_extent - total) / track_count as f64;
+        for e in extents.iter_mut() {
+            *e += delta;
+        }
+        total = min_extent;
+    }
+
+    // Pass 3: shrink to fit the maximum extent.
+    if total > max_extent {
+        let mut deficit = total - max_extent;
+        let mut available_tracks = track_count;
+
+        // Round 1: shrink the flexible tracks in proportion toward their
+        // floors, re-accumulating `total_flex` as tracks reach theirs.
+        while deficit > EPSILON && total_flex > EPSILON {
+            let mut new_total_flex = 0.0_f64;
+            for x in 0..track_count {
+                if let Some(flex) = flexes[x] {
+                    let shrunk = extents[x] - deficit * flex / total_flex;
+                    if shrunk <= floors[x] {
+                        deficit -= extents[x] - floors[x];
+                        extents[x] = floors[x];
+                        flexes[x] = None;
+                        available_tracks -= 1;
+                    } else {
+                        deficit -= extents[x] - shrunk;
+                        extents[x] = shrunk;
+                        new_total_flex += flex;
+                    }
+                    debug_assert!(extents[x] >= 0.0, "track {x} extent went negative");
+                }
+            }
+            total_flex = new_total_flex;
+        }
+
+        // Round 2: an equal shrink of every track not at its floor yet.
+        while deficit > EPSILON && available_tracks > 0 {
+            let delta = deficit / available_tracks as f64;
+            let mut new_available_tracks = 0;
+            for x in 0..track_count {
+                let room = extents[x] - floors[x];
+                if room > 0.0 {
+                    if room <= delta {
+                        deficit -= extents[x] - floors[x];
+                        extents[x] = floors[x];
+                    } else {
+                        deficit -= delta;
+                        extents[x] -= delta;
+                        new_available_tracks += 1;
+                    }
+                }
+            }
+            available_tracks = new_available_tracks;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A query that panics if called: `Fixed`/`Flex`/`Fraction` tracks never
+    /// ask for their content.
+    fn deny_query() -> impl FnMut(usize, IntrinsicQuery) -> flui_rendering::RenderResult<f64> {
+        |track, kind| panic!("non-Intrinsic track {track} asked for its content ({kind:?})")
+    }
+
+    #[test]
+    fn fraction_value_above_one_is_clamped() {
+        // `TrackSize::Fraction`'s doc promises a 0.0..=1.0 clamp, so 1.5 behaves
+        // as 1.0 and does not produce a 150px track from a 100px container.
+        let widths = resolve([&TrackSize::Fraction(1.5)], 0.0, 100.0, deny_query())
+            .expect("fraction tracks ask for no content");
+        assert_eq!(widths, vec![100.0]);
+    }
+}

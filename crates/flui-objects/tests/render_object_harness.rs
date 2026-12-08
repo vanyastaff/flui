@@ -213,7 +213,7 @@ use flui_interaction::pointer::InteractionLane;
 use flui_interaction::pointer::{HitTestBehavior, HitTestResult, MouseRegionCallbacks};
 use flui_interaction::pointer::{MouseTracker, PointerMotionKind};
 use flui_layer::{LayerLink, LeaderClip};
-use flui_objects::TableColumnWidth;
+use flui_objects::TrackSize;
 use flui_objects::*;
 use flui_painting::{Alignment, BoxFit, BoxShape, ImagePlacement};
 use flui_painting::{Canvas, DrawOp, paint::Paint};
@@ -12387,8 +12387,7 @@ fn harness_table_grid_lays_out_each_cell_at_its_exact_offset_and_size() {
     // tallest cell: row 0 = max(20, 30) = 30; row 1 = max(15, 10) = 15.
     let run = RenderTester::mount(
         box_node(
-            RenderTable::new(2)
-                .with_column_widths(HashMap::from([(0, TableColumnWidth::Fixed(50.0))])),
+            RenderTable::new(2).with_column_widths(HashMap::from([(0, TrackSize::Fixed(50.0))])),
         )
         .child(box_node(RenderColoredBox::red(50.0, 20.0)).label("a"))
         .child(box_node(RenderColoredBox::green(150.0, 30.0)).label("b"))

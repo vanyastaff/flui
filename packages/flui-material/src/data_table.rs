@@ -21,7 +21,7 @@ use flui_sdk::painting::typography::TextStyle;
 use flui_sdk::painting::{Alignment, AlignmentDirectional};
 use flui_sdk::rendering::BoxConstraints;
 use flui_sdk::rendering::TableCellVerticalAlignment;
-use flui_sdk::rendering::objects::TableColumnWidth;
+use flui_sdk::rendering::objects::TrackSize;
 use flui_sdk::semantics::SemanticsRole;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
@@ -69,7 +69,7 @@ type RowColorProperty = WidgetStateProperty<Option<Color>>;
 pub struct DataColumn {
     label: BoxedView,
     numeric: bool,
-    column_width: Option<TableColumnWidth>,
+    column_width: Option<TrackSize>,
 }
 
 impl DataColumn {
@@ -95,7 +95,7 @@ impl DataColumn {
     /// Overrides this column's width, bypassing the default intrinsic-width
     /// heuristic.
     #[must_use]
-    pub fn column_width(mut self, width: TableColumnWidth) -> Self {
+    pub fn column_width(mut self, width: TrackSize) -> Self {
         self.column_width = Some(width);
         self
     }
@@ -241,12 +241,12 @@ impl DataRow {
 ///
 /// `DataTable` lays out over [`flui_sdk::widgets::Table`] over `RenderTable`
 /// with per-column intrinsic sizing, including
-/// [`TableColumnWidth::Intrinsic`] with its 4-pass grow/shrink algorithm
-/// (in `flui-objects/src/layout/table.rs`). The default heuristic: the single
+/// [`TrackSize::Intrinsic`] with its 4-pass grow/shrink algorithm
+/// (in `flui-objects/src/layout/tracks.rs`). The default heuristic: the single
 /// non-numeric column (if there is exactly one) gets
 /// `Intrinsic { flex: Some(1.0) }`, every other column gets
 /// `Intrinsic { flex: None }`, and [`DataColumn::column_width`] overrides
-/// either with any [`TableColumnWidth`].
+/// either with any [`TrackSize`].
 ///
 /// # Direction
 ///
@@ -651,20 +651,20 @@ fn only_text_column(columns: &[DataColumn]) -> Option<usize> {
     result
 }
 
-/// The [`TableColumnWidth`] for `column`: its own override if set, else the
+/// The [`TrackSize`] for `column`: its own override if set, else the
 /// default heuristic — `Intrinsic { flex: Some(1.0) }` for the sole
 /// non-numeric column, `Intrinsic { flex: None }` otherwise.
 fn column_table_width(
     column: &DataColumn,
     index: usize,
     only_text_column: Option<usize>,
-) -> TableColumnWidth {
+) -> TrackSize {
     if let Some(width) = column.column_width.clone() {
         width
     } else if Some(index) == only_text_column {
-        TableColumnWidth::Intrinsic { flex: Some(1.0) }
+        TrackSize::Intrinsic { flex: Some(1.0) }
     } else {
-        TableColumnWidth::Intrinsic { flex: None }
+        TrackSize::Intrinsic { flex: None }
     }
 }
 
@@ -943,11 +943,11 @@ impl StatelessView for DataTable {
         let column_count = self.columns.len() + usize::from(display_checkbox_column);
         let border_side = row_border_side(&theme.color_scheme, style.divider_thickness);
 
-        let mut column_widths: Vec<(usize, TableColumnWidth)> = Vec::with_capacity(column_count);
+        let mut column_widths: Vec<(usize, TrackSize)> = Vec::with_capacity(column_count);
         if display_checkbox_column {
             column_widths.push((
                 0,
-                TableColumnWidth::Fixed(checkbox_column_width(
+                TrackSize::Fixed(checkbox_column_width(
                     style.checkbox_margin_start,
                     style.checkbox_margin_end,
                 )),

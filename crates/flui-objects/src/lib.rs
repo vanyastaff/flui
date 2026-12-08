@@ -59,7 +59,7 @@ mod text;
 // --- flat re-exports (layout) ---
 pub use layout::{
     AlignMotion, AnimatedSizeState, CrossAxisAlignment, FitAxes, FlexDirection, MainAxisAlignment,
-    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TableColumnWidth,
+    MainAxisSize, OverflowBarAlignment, OverflowBoxFit, PositionedSpec, StackFit, TrackSize,
     TranslationFraction, VerticalDirection, WrapAlignment, WrapCrossAlignment,
 };
 pub use layout::{
