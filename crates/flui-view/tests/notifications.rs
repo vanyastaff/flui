@@ -15,7 +15,9 @@
 //! dispatches via `ctx.dispatch_notification(ScrollNotification {..})`.
 
 use std::{
+    cell::Cell,
     marker::PhantomData,
+    rc::Rc,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -33,7 +35,6 @@ use flui_view::{
     element::NotificationElementBase,
 };
 use std::cell::RefCell;
-use std::rc::Rc;
 
 // ============================================================================
 // Custom Notification types under test
@@ -88,14 +89,14 @@ impl View for LeafView {
 /// `Notification` trait + the object-safe handler protocol round-trip
 /// correctly.
 struct NotificationListener<N: Notification> {
-    on_notification: Arc<dyn Fn(&N) -> bool + Send + Sync>,
+    on_notification: Rc<dyn Fn(&N) -> bool>,
     _marker: PhantomData<N>,
 }
 
 impl<N: Notification> NotificationListener<N> {
-    fn new<F: Fn(&N) -> bool + Send + Sync + 'static>(f: F) -> Self {
+    fn new<F: Fn(&N) -> bool + 'static>(f: F) -> Self {
         Self {
-            on_notification: Arc::new(f),
+            on_notification: Rc::new(f),
             _marker: PhantomData,
         }
     }
@@ -104,7 +105,7 @@ impl<N: Notification> NotificationListener<N> {
 impl<N: Notification> Clone for NotificationListener<N> {
     fn clone(&self) -> Self {
         Self {
-            on_notification: Arc::clone(&self.on_notification),
+            on_notification: Rc::clone(&self.on_notification),
             _marker: PhantomData,
         }
     }
@@ -113,7 +114,7 @@ impl<N: Notification> Clone for NotificationListener<N> {
 impl<N: Notification> View for NotificationListener<N> {
     fn create_element(self: std::rc::Rc<Self>) -> flui_view::element::ElementKind {
         flui_view::element::ElementKind::Notification(Box::new(NotificationListenerElement {
-            on_notification: Arc::clone(&self.on_notification),
+            on_notification: Rc::clone(&self.on_notification),
             depth: 0,
             lifecycle: Lifecycle::Initial,
             _marker: PhantomData,
@@ -129,7 +130,7 @@ impl<N: Notification> View for NotificationListener<N> {
 /// walk (depth + lifecycle) and to expose its `view_type_id`. Building
 /// is a no-op since the tests never trigger `perform_build` on it.
 struct NotificationListenerElement<N: Notification> {
-    on_notification: Arc<dyn Fn(&N) -> bool + Send + Sync>,
+    on_notification: Rc<dyn Fn(&N) -> bool>,
     depth: usize,
     lifecycle: Lifecycle,
     _marker: PhantomData<N>,
@@ -230,7 +231,7 @@ pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
 
     let outer_called = Arc::new(AtomicBool::new(false));
     let inner_called = Arc::new(AtomicBool::new(false));
-    let received_delta = Arc::new(flui_foundation::sync::CrossThreadLock::new(0.0_f64));
+    let received_delta = Rc::new(Cell::new(0.0_f64));
 
     let outer_listener = {
         let outer_called = Arc::clone(&outer_called);
@@ -246,10 +247,10 @@ pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
 
     let inner_listener = {
         let inner_called = Arc::clone(&inner_called);
-        let received_delta = Arc::clone(&received_delta);
+        let received_delta = Rc::clone(&received_delta);
         NotificationListener::<ScrollNotification>::new(move |n| {
             inner_called.store(true, Ordering::Release);
-            *received_delta.lock() = n.delta;
+            received_delta.set(n.delta);
             true
         })
     };
@@ -279,7 +280,7 @@ pub(crate) fn dispatch_notification_calls_handler_and_stops_on_true() {
         "inner (nearest) listener must fire on dispatch"
     );
     assert_eq!(
-        *received_delta.lock(),
+        received_delta.get(),
         42.0,
         "inner listener must receive the typed notification with its data"
     );

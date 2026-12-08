@@ -1,5 +1,5 @@
 //! Real async builders publish before retiring caller-owned values.
-use flui_foundation::sync::CrossThreadLock;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
 use flui_view::__runtime::{BuildOwner, ElementTree};
 use flui_view::element::{AsyncSnapshot, ConnectionState};
@@ -37,7 +37,7 @@ struct Mailbox {
     events: VecDeque<Result<Value, ()>>,
     waker: Option<Waker>,
 }
-struct Producer(Arc<CrossThreadLock<Mailbox>>);
+struct Producer(Arc<CrossThreadMutex<Mailbox>>);
 impl Future for Producer {
     type Output = Result<Value, ()>;
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -62,15 +62,15 @@ impl Stream for Producer {
         }
     }
 }
-fn future_factory(mailbox: &Arc<CrossThreadLock<Mailbox>>) -> FutureFactory<Value, ()> {
+fn future_factory(mailbox: &Arc<CrossThreadMutex<Mailbox>>) -> FutureFactory<Value, ()> {
     let mailbox = Arc::clone(mailbox);
     Rc::new(move || Box::pin(Producer(Arc::clone(&mailbox))))
 }
-fn stream_factory(mailbox: &Arc<CrossThreadLock<Mailbox>>) -> StreamFactory<Value, ()> {
+fn stream_factory(mailbox: &Arc<CrossThreadMutex<Mailbox>>) -> StreamFactory<Value, ()> {
     let mailbox = Arc::clone(mailbox);
     Rc::new(move || Box::pin(Producer(Arc::clone(&mailbox))))
 }
-fn send(mailbox: &Arc<CrossThreadLock<Mailbox>>, value: Value) {
+fn send(mailbox: &Arc<CrossThreadMutex<Mailbox>>, value: Value) {
     let waker = {
         let mut mailbox = mailbox.lock();
         mailbox.events.push_back(Ok(value));
@@ -80,7 +80,7 @@ fn send(mailbox: &Arc<CrossThreadLock<Mailbox>>, value: Value) {
         waker.wake();
     }
 }
-fn builder(log: &Arc<CrossThreadLock<Vec<(ConnectionState, i32)>>>) -> SnapshotBuilder<Value, ()> {
+fn builder(log: &Arc<CrossThreadMutex<Vec<(ConnectionState, i32)>>>) -> SnapshotBuilder<Value, ()> {
     let log = Arc::clone(log);
     Rc::new(move |_, snapshot: &AsyncSnapshot<Value, ()>| {
         log.lock().push((
@@ -109,8 +109,8 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
     let old_drops = Arc::new(AtomicUsize::new(0));
     let incoming_drops = Arc::new(AtomicUsize::new(0));
     let next_drops = Arc::new(AtomicUsize::new(0));
-    let log = Arc::new(CrossThreadLock::new(Vec::new()));
-    let mailbox = Arc::new(CrossThreadLock::new(Mailbox::default()));
+    let log = Arc::new(CrossThreadMutex::new(Vec::new()));
+    let mailbox = Arc::new(CrossThreadMutex::new(Mailbox::default()));
     let initial_drops = Arc::clone(&old_drops);
     let initial = Rc::new(move || Value {
         number: 0,
@@ -180,7 +180,7 @@ fn run_child(stream: bool, competing_value: bool, competing_wake: bool) {
     assert_eq!(log.lock().last().copied(), Some((published, 1)));
 
     // A panicking task is not continued. A new key creates a new producer.
-    let next_mailbox = Arc::new(CrossThreadLock::new(Mailbox::default()));
+    let next_mailbox = Arc::new(CrossThreadMutex::new(Mailbox::default()));
     let next_view = if stream {
         StreamBuilder::keyed(Some(2u32), stream_factory(&next_mailbox), builder(&log)).boxed()
     } else {
@@ -281,7 +281,7 @@ fn eager_disposal() {
     tree.remove(root, &mut owner.element_owner_mut());
     drop(view);
     assert_eq!(old_drops.load(Ordering::SeqCst), 1);
-    let seen = Arc::new(CrossThreadLock::new(Vec::new()));
+    let seen = Arc::new(CrossThreadMutex::new(Vec::new()));
     let observed = Arc::clone(&seen);
     let healthy = FutureBuilder::<u32, i32, ()>::keyed(
         Some(2),

@@ -725,7 +725,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use flui_foundation::panic::payload_text;
-    use flui_foundation::sync::CrossThreadLock;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_objects::RenderSizedBox;
     use flui_rendering::{
         pipeline::{PipelineCell, PipelineOwner},
@@ -839,8 +839,8 @@ mod tests {
 
     fn reentrant_retry_preserves_the_first_panic() {
         let inbox = Arc::new(ExternalBuildInbox::default());
-        let scheduler_slot: Arc<CrossThreadLock<Option<ExternalBuildScheduler>>> =
-            Arc::new(CrossThreadLock::new(None));
+        let scheduler_slot: Arc<CrossThreadMutex<Option<ExternalBuildScheduler>>> =
+            Arc::new(CrossThreadMutex::new(None));
         let callback_slot = Arc::clone(&scheduler_slot);
         let wake_calls = Arc::new(AtomicUsize::new(0));
         let callback_calls = Arc::clone(&wake_calls);
@@ -1369,13 +1369,13 @@ mod tests {
     struct MidDrainSelfRescheduler {
         build_calls: Arc<AtomicUsize>,
         should_reschedule: Arc<std::sync::atomic::AtomicBool>,
-        handle_slot: Arc<CrossThreadLock<Option<crate::RebuildHandle>>>,
+        handle_slot: Arc<CrossThreadMutex<Option<crate::RebuildHandle>>>,
     }
 
     struct MidDrainSelfReschedulerState {
         build_calls: Arc<AtomicUsize>,
         should_reschedule: Arc<std::sync::atomic::AtomicBool>,
-        handle_slot: Arc<CrossThreadLock<Option<crate::RebuildHandle>>>,
+        handle_slot: Arc<CrossThreadMutex<Option<crate::RebuildHandle>>>,
     }
 
     impl crate::StatefulView for MidDrainSelfRescheduler {
@@ -1552,7 +1552,7 @@ mod tests {
         let mut tree = ElementTree::new();
         let build_calls = Arc::new(AtomicUsize::new(0));
         let should_reschedule = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let handle_slot = Arc::new(CrossThreadLock::new(None));
+        let handle_slot = Arc::new(CrossThreadMutex::new(None));
 
         let root = tree.mount_root(
             &MidDrainSelfRescheduler {

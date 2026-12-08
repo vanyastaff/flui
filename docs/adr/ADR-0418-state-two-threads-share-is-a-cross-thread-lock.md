@@ -1,4 +1,4 @@
-# ADR-0418: State two threads share is a `CrossThreadLock`
+# ADR-0418: State two threads share is a `CrossThreadMutex`
 
 - **Status:** Accepted (2026-12-08)
 - **Date:** 2026-12-08
@@ -7,7 +7,7 @@
   `flui_foundation::sync`, which wraps them; that no lock poisons, std's locks as disallowed
   methods and the move to `std::sync::nonpoison` stand), and
   [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
-  Confirmation's §5 bullet only (a `CrossThreadLock`, not a raw lock under `#[expect]`)
+  Confirmation's §5 bullet only (a `CrossThreadMutex`, not a raw lock under `#[expect]`)
 - **Related:** [ADR-0323](ADR-0323-a-value-stays-on-the-owner-thread-unless-its-signature-names-what-crosses.md)
   §2 and §5 (the kinds of value that cross a thread, and no lock on owner-thread state),
   [ADR-0303](ADR-0303-a-rule-takes-the-first-rung-that-states-it-and-an-xtask-gate-is-the-last.md)
@@ -49,7 +49,7 @@ that does not?
 
 ## Considered options
 
-1. `flui_foundation::sync::{CrossThreadLock, CrossThreadCondvar}` over `parking_lot`, and the root
+1. `flui_foundation::sync::{CrossThreadMutex, CrossThreadCondvar}` over `parking_lot`, and the root
    `disallowed-types` refuses the raw lock types.
 2. Each owner-local crate's own `clippy.toml` lists the lock types (the `flui-painting` form).
 3. Keep ADR-0408: raw `parking_lot` everywhere, and §5 held by the readers of a review.
@@ -60,11 +60,11 @@ that does not?
 Chosen option: 1, because it is the only one that a single workspace list can hold, and the type
 names the decision at each site.
 
-1. State two threads share is a `flui_foundation::sync::CrossThreadLock<T>`, waited on with a
+1. State two threads share is a `flui_foundation::sync::CrossThreadMutex<T>`, waited on with a
    `CrossThreadCondvar`. Both are `#[repr(transparent)]` over `parking_lot::Mutex` and
    `parking_lot::Condvar`, with `#[inline]` methods: `new`, `lock`, `try_lock`, `get_mut`,
-   `into_inner`; `CrossThreadGuard::map` narrows a guard to a field
-   (`MappedCrossThreadGuard`); `wait`, `wait_until` and `wait_for` take the guard, and a timed wait
+   `into_inner`; `CrossThreadMutexGuard::map` narrows a guard to a field
+   (`MappedCrossThreadMutexGuard`); `wait`, `wait_until` and `wait_for` take the guard, and a timed wait
    returns `WaitEnd::{Woken, TimedOut}`. `const` assertions in `sync.rs` hold the sizes equal to
    `parking_lot`'s.
 2. A site uses it only for one of ADR-0323 §2's crossings: the cross-thread half of a waker, a
@@ -78,20 +78,20 @@ names the decision at each site.
 4. The entries land in the change that moves the last crate opted into `disallowed_types` off raw
    locks; `flui-painting`'s `clippy.toml` is deleted in that change, and ADR-0416 §3's rule (no
    FLUI lock on the text path) is then held by its readers until a rung states it.
-5. Names weighed: `CrossThreadLock` says what the value is, a lock a second thread reaches;
+5. Names weighed: `CrossThreadMutex` says what the value is, a lock a second thread reaches;
    `SeamLock` uses FLUI's word for a boundary between layers, which a lock between threads is
    not; `HandoffLock` names one use (passing a value over) and misnames a pool's queue.
 
 ### Consequences
 
 - Good, because each lock site states that a second thread reaches it, which a reader and a
-  search (`rg CrossThreadLock`) can check against ADR-0323 §2.
+  search (`rg CrossThreadMutex`) can check against ADR-0323 §2.
 - Good, because one root list holds both the FxHash and the lock rules, and the copied
   `clippy.toml` goes.
 - Good, because the switch to `std::sync::nonpoison` touches `sync.rs` alone.
 - Bad, because `flui-foundation` gains public types, and every crate's locks move, about 500
   mentions over the per-crate sweep.
-- Bad, because the rule does not prove a crossing: a `CrossThreadLock` an owner thread alone
+- Bad, because the rule does not prove a crossing: a `CrossThreadMutex` an owner thread alone
   touches still compiles. The type makes the claim visible; the readers check it.
 - Neutral, because `parking_lot` stays the implementation, linked by every application through
   `wgpu` already.
@@ -106,11 +106,11 @@ names the decision at each site.
   refuses a raw lock in every crate that opts into `disallowed_types`. Until then
   [gaps](../gaps.md#crates-still-lock-with-raw-parking_lot-types) lists the crates still on raw
   locks.
-- AGENTS.md "Current forms" names `CrossThreadLock` in its "Use" column and a raw lock in "Not".
+- AGENTS.md "Current forms" names `CrossThreadMutex` in its "Use" column and a raw lock in "Not".
 
 ## Pros and cons of the options
 
-### 1. A `CrossThreadLock` and one root list
+### 1. A `CrossThreadMutex` and one root list
 
 - Good, because the decision is in the type at each site, and one list refuses the rest.
 - Bad, because it adds public types and a workspace sweep.

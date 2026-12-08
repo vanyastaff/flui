@@ -731,8 +731,8 @@ mod tests {
     #[derive(Default)]
     struct Leasing {
         next: std::sync::atomic::AtomicU64,
-        asked: flui_foundation::sync::CrossThreadLock<Vec<Option<LeaseId>>>,
-        released: flui_foundation::sync::CrossThreadLock<Vec<LeaseId>>,
+        asked: flui_foundation::sync::CrossThreadMutex<Vec<Option<LeaseId>>>,
+        released: flui_foundation::sync::CrossThreadMutex<Vec<LeaseId>>,
     }
 
     impl AgentPort for Leasing {

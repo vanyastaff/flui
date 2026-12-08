@@ -85,7 +85,7 @@ impl ExternalBuildScheduler {
 
 impl std::fmt::Debug for ExternalBuildScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // `try_lock`, not `lock`: `CrossThreadLock` is non-reentrant, so a
+        // `try_lock`, not `lock`: `CrossThreadMutex` is non-reentrant, so a
         // `{:?}` while the inbox is already held (e.g. instrumenting the drain)
         // would otherwise deadlock silently.
         f.debug_struct("ExternalBuildScheduler")

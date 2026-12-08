@@ -1,5 +1,5 @@
 //! Public custom keys may query or mutate another owner sharing their scope.
-use flui_foundation::sync::CrossThreadLock;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_foundation::{ElementId, ViewKey};
 use flui_rendering::{
     pipeline::{PipelineCell, PipelineOwner},
@@ -35,7 +35,7 @@ const DROP_ONLY: usize = 6;
 const FAIL_EQ: usize = 7;
 const REPLACE_NEIGHBOR: usize = 8;
 
-type Events = Arc<CrossThreadLock<Vec<(u64, usize)>>>;
+type Events = Arc<CrossThreadMutex<Vec<(u64, usize)>>>;
 struct Control {
     action: AtomicUsize,
     limit: AtomicUsize,
@@ -119,7 +119,7 @@ fn rig() -> (GlobalKeyScope, Events) {
     let shared = GlobalKeyScope::new();
     SCOPE.with(|slot| *slot.borrow_mut() = Some(shared.clone()));
     PEERS.with(|slot| assert!(slot.borrow().is_empty()));
-    (shared, Arc::new(CrossThreadLock::new(Vec::new())))
+    (shared, Arc::new(CrossThreadMutex::new(Vec::new())))
 }
 fn clear() {
     let peers = PEERS.with(|slot| std::mem::take(&mut *slot.borrow_mut()));

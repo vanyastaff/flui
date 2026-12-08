@@ -215,7 +215,7 @@ mod tests {
     #[derive(Clone, Debug)]
     struct Capturing {
         /// Where `create_state` parks the handle it was given.
-        captured: Arc<flui_foundation::sync::CrossThreadLock<Option<RebuildHandle>>>,
+        captured: Arc<flui_foundation::sync::CrossThreadMutex<Option<RebuildHandle>>>,
         /// Counts `build` calls, to observe that a schedule caused a rebuild.
         builds: Arc<AtomicUsize>,
     }
@@ -288,7 +288,7 @@ mod tests {
         Arc<AtomicUsize>,
         flui_foundation::ElementId,
     ) {
-        let captured = Arc::new(flui_foundation::sync::CrossThreadLock::new(None));
+        let captured = Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
         let builds = Arc::new(AtomicUsize::new(0));
         let view = Capturing {
             captured: Arc::clone(&captured),

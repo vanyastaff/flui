@@ -3,7 +3,7 @@
 //! Tests the lifecycle states and transitions: Initial → Active ⇄ Inactive →
 //! Defunct
 
-use flui_foundation::sync::CrossThreadLock;
+use flui_foundation::sync::CrossThreadMutex;
 use flui_view::LifecycleContext;
 use std::future::Future;
 use std::sync::{
@@ -211,7 +211,7 @@ const EVERY_REASON: [CloseReason; 3] = [
 ];
 
 /// The events a guard signalled its owner with.
-type Signals = Arc<CrossThreadLock<Vec<LifecycleEvent>>>;
+type Signals = Arc<CrossThreadMutex<Vec<LifecycleEvent>>>;
 
 /// A source for a desktop presentation, whose platform lets the application
 /// refuse every reason, recording the events it signals; `delivered` says

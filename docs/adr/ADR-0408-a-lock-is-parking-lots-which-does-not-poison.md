@@ -3,7 +3,7 @@
 - **Status:** Accepted (2026-12-01)
 - **Date:** 2026-12-01
 - **Superseded-by:** [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §1
-  and §3 only: a FLUI crate locks through `flui_foundation::sync::CrossThreadLock`, which wraps
+  and §3 only: a FLUI crate locks through `flui_foundation::sync::CrossThreadMutex`, which wraps
   `parking_lot`'s types.
 - **Supersedes:** [ADR-0151](ADR-0151-platform-layer-boundary-and-names.md) §7 only (its
   `parking_lot` line: the contract locks with `parking_lot`, names none of its types in a public

@@ -880,7 +880,7 @@ impl BuildOwner {
     ///
     /// The inbox lock is held only for the `take_into` that moves its requests
     /// into the kept `landed_builds` buffer, released before anything else runs. It is never held
-    /// across a build: `CrossThreadLock` is non-reentrant, and a build
+    /// across a build: `CrossThreadMutex` is non-reentrant, and a build
     /// may call `schedule` synchronously. `capped_leftover` itself is a
     /// plain, unlocked map; `CappedLeftoverGuard::drop` re-locks the inbox
     /// exactly once, when the guard goes out of scope — on the drain's

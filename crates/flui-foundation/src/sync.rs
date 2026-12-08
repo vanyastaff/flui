@@ -3,7 +3,7 @@
 //! State only the owner thread touches lives in `Rc`, `Cell` and `RefCell`
 //! (ADR-0323 §1). A lock belongs where two threads meet: the cross-thread half
 //! of a waker (a ready queue, a frame latch), a host pool's queue, a handle's
-//! shared state (ADR-0323 §2). [`CrossThreadLock`] is that lock, and
+//! shared state (ADR-0323 §2). [`CrossThreadMutex`] is that lock, and
 //! [`CrossThreadCondvar`] waits on it. Naming them at each such site states
 //! that a second thread reaches the value, which a bare mutex does not.
 //!
@@ -14,36 +14,36 @@
 
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// A value two threads share, behind a lock that does not poison.
 ///
 /// Use it only where a second thread reaches the value (ADR-0323 §2). State
 /// the owner thread alone touches is `Cell` or `RefCell`, and a re-entry that
 /// finds it busy gets a typed outcome, not a lock.
+///
+/// `T: Send` is the least a crossing needs, so a value that can never leave
+/// its thread does not compile here:
+///
+/// ```compile_fail
+/// let _ = flui_foundation::sync::CrossThreadMutex::new(std::rc::Rc::new(0));
+/// ```
 #[repr(transparent)]
-#[derive(Default)]
-pub struct CrossThreadLock<T: ?Sized>(parking_lot::Mutex<T>);
+pub struct CrossThreadMutex<T: ?Sized + Send>(parking_lot::Mutex<T>);
 
-impl<T> CrossThreadLock<T> {
+impl<T: Send> CrossThreadMutex<T> {
     /// A lock holding `value`.
     #[inline]
     pub const fn new(value: T) -> Self {
         Self(parking_lot::Mutex::new(value))
     }
-
-    /// The value, with the lock consumed.
-    #[inline]
-    pub fn into_inner(self) -> T {
-        self.0.into_inner()
-    }
 }
 
-impl<T: ?Sized> CrossThreadLock<T> {
+impl<T: ?Sized + Send> CrossThreadMutex<T> {
     /// Blocks until the lock is free, then holds it until the guard drops.
     #[inline]
-    pub fn lock(&self) -> CrossThreadGuard<'_, T> {
-        CrossThreadGuard(self.0.lock())
+    pub fn lock(&self) -> CrossThreadMutexGuard<'_, T> {
+        CrossThreadMutexGuard(self.0.lock())
     }
 
     /// The guard when the lock is free now, `None` while another holder has
@@ -52,50 +52,44 @@ impl<T: ?Sized> CrossThreadLock<T> {
     /// Not a re-entrancy detector: owner-thread state that can be re-entered
     /// is a `RefCell` (ADR-0323 §1).
     #[inline]
-    pub fn try_lock(&self) -> Option<CrossThreadGuard<'_, T>> {
-        self.0.try_lock().map(CrossThreadGuard)
-    }
-
-    /// The value through `&mut self`, with no lock taken.
-    #[inline]
-    pub fn get_mut(&mut self) -> &mut T {
-        self.0.get_mut()
+    pub fn try_lock(&self) -> Option<CrossThreadMutexGuard<'_, T>> {
+        self.0.try_lock().map(CrossThreadMutexGuard)
     }
 }
 
-impl<T> From<T> for CrossThreadLock<T> {
+impl<T: Default + Send> Default for CrossThreadMutex<T> {
     #[inline]
-    fn from(value: T) -> Self {
-        Self::new(value)
+    fn default() -> Self {
+        Self::new(T::default())
     }
 }
-
-impl<T: ?Sized + fmt::Debug> fmt::Debug for CrossThreadLock<T> {
+impl<T: ?Sized + Send + fmt::Debug> fmt::Debug for CrossThreadMutex<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // `parking_lot`'s `Debug` reads through `try_lock` and prints
-        // `<locked>` while a holder has it, so `{:?}` never blocks.
+        // `<locked>` while a holder has it, so `{:?}` never blocks; `T`'s
+        // `Debug` runs under that guard and must not lock this mutex.
         fmt::Debug::fmt(&self.0, f)
     }
 }
 
-/// The held lock of a [`CrossThreadLock`]; dropping it releases the lock.
+/// The held lock of a [`CrossThreadMutex`]; dropping it releases the lock.
 #[repr(transparent)]
 #[must_use = "the lock is released when the guard drops"]
-pub struct CrossThreadGuard<'a, T: ?Sized>(parking_lot::MutexGuard<'a, T>);
+pub struct CrossThreadMutexGuard<'a, T: ?Sized>(parking_lot::MutexGuard<'a, T>);
 
-impl<'a, T: ?Sized> CrossThreadGuard<'a, T> {
+impl<'a, T: ?Sized> CrossThreadMutexGuard<'a, T> {
     /// A guard over part of the value, such as one field, that keeps the
     /// lock held.
     #[inline]
     pub fn map<U: ?Sized>(
         guard: Self,
         part: impl FnOnce(&mut T) -> &mut U,
-    ) -> MappedCrossThreadGuard<'a, U> {
-        MappedCrossThreadGuard(parking_lot::MutexGuard::map(guard.0, part))
+    ) -> MappedCrossThreadMutexGuard<'a, U> {
+        MappedCrossThreadMutexGuard(parking_lot::MutexGuard::map(guard.0, part))
     }
 }
 
-impl<T: ?Sized> Deref for CrossThreadGuard<'_, T> {
+impl<T: ?Sized> Deref for CrossThreadMutexGuard<'_, T> {
     type Target = T;
 
     #[inline]
@@ -104,26 +98,26 @@ impl<T: ?Sized> Deref for CrossThreadGuard<'_, T> {
     }
 }
 
-impl<T: ?Sized> DerefMut for CrossThreadGuard<'_, T> {
+impl<T: ?Sized> DerefMut for CrossThreadMutexGuard<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
     }
 }
 
-impl<T: ?Sized + fmt::Debug> fmt::Debug for CrossThreadGuard<'_, T> {
+impl<T: ?Sized + fmt::Debug> fmt::Debug for CrossThreadMutexGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&**self, f)
     }
 }
 
-/// A [`CrossThreadGuard`] narrowed to part of the value by
-/// [`CrossThreadGuard::map`]. It cannot wait on a condvar.
+/// A [`CrossThreadMutexGuard`] narrowed to part of the value by
+/// [`CrossThreadMutexGuard::map`]. It cannot wait on a condvar.
 #[repr(transparent)]
 #[must_use = "the lock is released when the guard drops"]
-pub struct MappedCrossThreadGuard<'a, T: ?Sized>(parking_lot::MappedMutexGuard<'a, T>);
+pub struct MappedCrossThreadMutexGuard<'a, T: ?Sized>(parking_lot::MappedMutexGuard<'a, T>);
 
-impl<T: ?Sized> Deref for MappedCrossThreadGuard<'_, T> {
+impl<T: ?Sized> Deref for MappedCrossThreadMutexGuard<'_, T> {
     type Target = T;
 
     #[inline]
@@ -132,14 +126,14 @@ impl<T: ?Sized> Deref for MappedCrossThreadGuard<'_, T> {
     }
 }
 
-impl<T: ?Sized> DerefMut for MappedCrossThreadGuard<'_, T> {
+impl<T: ?Sized> DerefMut for MappedCrossThreadMutexGuard<'_, T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
     }
 }
 
-impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadGuard<'_, T> {
+impl<T: ?Sized + fmt::Debug> fmt::Debug for MappedCrossThreadMutexGuard<'_, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(&**self, f)
     }
@@ -170,12 +164,12 @@ impl WaitEnd {
     }
 }
 
-/// Waits for another thread to change the value of a [`CrossThreadLock`].
+/// Waits for another thread to change the value of a [`CrossThreadMutex`].
 ///
 /// As with any condvar, a wait can end without a notification: the waiter
 /// checks the state again under the guard.
-#[derive(Default)]
 #[repr(transparent)]
+#[derive(Default)]
 pub struct CrossThreadCondvar(parking_lot::Condvar);
 
 impl CrossThreadCondvar {
@@ -188,7 +182,7 @@ impl CrossThreadCondvar {
     /// Releases `guard`'s lock, blocks until notified, then holds the lock
     /// again.
     #[inline]
-    pub fn wait<T: ?Sized>(&self, guard: &mut CrossThreadGuard<'_, T>) {
+    pub fn wait<T: ?Sized>(&self, guard: &mut CrossThreadMutexGuard<'_, T>) {
         self.0.wait(&mut guard.0);
     }
 
@@ -196,20 +190,10 @@ impl CrossThreadCondvar {
     #[inline]
     pub fn wait_until<T: ?Sized>(
         &self,
-        guard: &mut CrossThreadGuard<'_, T>,
+        guard: &mut CrossThreadMutexGuard<'_, T>,
         deadline: Instant,
     ) -> WaitEnd {
         WaitEnd::of(self.0.wait_until(&mut guard.0, deadline))
-    }
-
-    /// [`wait`](Self::wait), ending after `timeout` at the latest.
-    #[inline]
-    pub fn wait_for<T: ?Sized>(
-        &self,
-        guard: &mut CrossThreadGuard<'_, T>,
-        timeout: Duration,
-    ) -> WaitEnd {
-        WaitEnd::of(self.0.wait_for(&mut guard.0, timeout))
     }
 
     /// Wakes one waiting thread; whether one was waiting.
@@ -231,14 +215,19 @@ impl fmt::Debug for CrossThreadCondvar {
     }
 }
 
-// The wrappers add nothing to `parking_lot`'s layout.
+// `repr(transparent)` gives each wrapper `parking_lot`'s layout; these state it
+// where a reader of the zero-cost claim looks.
 const _: () = {
     use std::mem::size_of;
-    assert!(size_of::<CrossThreadLock<u64>>() == size_of::<parking_lot::Mutex<u64>>());
-    assert!(size_of::<CrossThreadLock<[u8; 3]>>() == size_of::<parking_lot::Mutex<[u8; 3]>>());
+    assert!(size_of::<CrossThreadMutex<u64>>() == size_of::<parking_lot::Mutex<u64>>());
+    assert!(size_of::<CrossThreadMutex<[u8; 3]>>() == size_of::<parking_lot::Mutex<[u8; 3]>>());
     assert!(
-        size_of::<CrossThreadGuard<'static, u64>>()
+        size_of::<CrossThreadMutexGuard<'static, u64>>()
             == size_of::<parking_lot::MutexGuard<'static, u64>>()
+    );
+    assert!(
+        size_of::<MappedCrossThreadMutexGuard<'static, u64>>()
+            == size_of::<parking_lot::MappedMutexGuard<'static, u64>>()
     );
     assert!(size_of::<CrossThreadCondvar>() == size_of::<parking_lot::Condvar>());
 };

@@ -14,7 +14,7 @@
   for the `xtask send-positions` gate only (§3, Confirmation): the rule stands and its reader
   confirms it.
   [ADR-0418](ADR-0418-state-two-threads-share-is-a-cross-thread-lock.md) for §5's Confirmation
-  only: the lock where two threads meet is a `CrossThreadLock`, not a raw lock under `#[expect]`.
+  only: the lock where two threads meet is a `CrossThreadMutex`, not a raw lock under `#[expect]`.
 - **Related:** [ADR-0266](ADR-0266-one-owner-thread-ui-runtimes-isolate.md) §1, §2 and §5 (one
   owner thread per process, which this record builds on), [ADR-0136](ADR-0136-owner-local-ui-surfaces.md)
   §2 (owner-local tasks and `Weak` handles), [ADR-0091](ADR-0091-one-owner-thread-isolated-realms-raster-thread.md)
@@ -221,7 +221,7 @@ are owed this, `build_owner.rs` last, since two other lines of work edit it.
   not name.
 - `cargo deny` (CI's `deps` job, over `deny.toml`) holds the crate bans.
 - For §4's removals, the proof is the change itself, as §4 says, and the entry leaving the list.
-- For §5, the lock where two threads meet is a `flui_foundation::sync::CrossThreadLock`, and the
+- For §5, the lock where two threads meet is a `flui_foundation::sync::CrossThreadMutex`, and the
   root `disallowed-types` refuses the raw lock types in each crate that opts into that lint
   (ADR-0418).
 

@@ -30,7 +30,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Instant;
 
-use flui_foundation::sync::{CrossThreadCondvar, CrossThreadLock, WaitEnd};
+use flui_foundation::sync::{CrossThreadCondvar, CrossThreadMutex, WaitEnd};
 use flui_platform::{Storage, StorageError, StorageFuture, StorageName, StoredVersion, WriteMode};
 
 use crate::owner_notify::{LifecycleEvent, OwnerNotify};
@@ -260,7 +260,7 @@ struct RegistryHost {
 
 /// What the registry's sides share.
 struct Shared {
-    slots: CrossThreadLock<Slots>,
+    slots: CrossThreadMutex<Slots>,
     /// Signalled whenever a write in flight ends, for the flush to wait on.
     write_ended: CrossThreadCondvar,
     host: RegistryHost,
@@ -634,7 +634,7 @@ impl FlushHost {
     pub fn new(writer: FlushWriter, notify: OwnerNotify) -> Self {
         Self {
             shared: Arc::new(Shared {
-                slots: CrossThreadLock::new(Slots::default()),
+                slots: CrossThreadMutex::new(Slots::default()),
                 write_ended: CrossThreadCondvar::new(),
                 host: RegistryHost { writer, notify },
             }),
@@ -853,7 +853,7 @@ mod tests {
     use std::task::{Context, Waker};
     use std::time::{Duration, Instant};
 
-    use flui_foundation::sync::CrossThreadLock;
+    use flui_foundation::sync::CrossThreadMutex;
     use flui_platform::{Storage, StorageError, StorageName, StoredVersion, WriteMode};
     use flui_scheduler::AppLifecycleState;
     use flui_testing::storage::MemoryStorage;
@@ -868,8 +868,8 @@ mod tests {
 
     /// A host with no IO pool, so every write is left to the
     /// flush, recording the events it signals its owner with.
-    fn host() -> (FlushHost, Arc<CrossThreadLock<Vec<LifecycleEvent>>>) {
-        let signals = Arc::new(CrossThreadLock::new(Vec::new()));
+    fn host() -> (FlushHost, Arc<CrossThreadMutex<Vec<LifecycleEvent>>>) {
+        let signals = Arc::new(CrossThreadMutex::new(Vec::new()));
         let log = Arc::clone(&signals);
         let host = FlushHost::new(
             Box::new(Err),
@@ -882,7 +882,7 @@ mod tests {
     }
 
     /// The writes a host handed its IO pool, which the test runs by hand.
-    type Pool = Arc<CrossThreadLock<Vec<FlushWrite>>>;
+    type Pool = Arc<CrossThreadMutex<Vec<FlushWrite>>>;
 
     /// A host whose IO pool accepts every write and runs it
     /// only when the test calls [`run_next`].
