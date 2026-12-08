@@ -606,7 +606,7 @@ mod tests {
 
     /// Records the `panic` field of each event it sees.
     #[derive(Clone, Default)]
-    struct PanicFields(std::sync::Arc<parking_lot::Mutex<Vec<String>>>);
+    struct PanicFields(std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>);
 
     impl tracing::field::Visit for &PanicFields {
         fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
