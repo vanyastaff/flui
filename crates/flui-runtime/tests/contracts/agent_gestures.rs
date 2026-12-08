@@ -882,7 +882,7 @@ fn a_held_act_is_answered_when_its_window_closes_or_its_lease_goes() {
     assert_eq!(gone.code, ErrorCode::Gone, "{gone:?}");
 }
 
-/// `scroll_until` scrolls a viewport at a time until the element shows under the scrollable;
+/// `scroll_until_visible` scrolls a viewport at a time until the element shows under the scrollable;
 /// ends `not_found` once the content stops moving, at the scroll extent's end and on a scrollable
 /// that does not scroll, well before its timeout.
 #[test]
@@ -2021,7 +2021,7 @@ fn item_1(pick: Pick) -> Locator {
         .pick(pick)
 }
 
-/// `scroll_until`: past its deadline it answers `not_found` while the content still moves; a
+/// `scroll_until_visible`: past its deadline it answers `not_found` while the content still moves; a
 /// direction the call names is never turned from; a pick other than strict finds its match where
 /// it shows (the second, the last), a strict one that matches several under the scrollable is
 /// `ambiguous`; a point names no scrollable; and a found element carries the reading asked for.
@@ -2157,7 +2157,7 @@ impl StatelessView for Crowd {
     }
 }
 
-/// `scroll_until` reads at most 4096 of the scrollable's descendants and looks among at most 4096
+/// `scroll_until_visible` reads at most 4096 of the scrollable's descendants and looks among at most 4096
 /// of the window's matches; a read that leaves some out is refused, never taken for the whole: a
 /// scrollable with more descendants is `not_supported`, a locator with more matches
 /// `invalid_argument`.
@@ -2207,7 +2207,7 @@ fn scroll_until_refuses_a_read_that_leaves_some_out() {
 }
 
 /// A strict locator that matches 25 elements is refused naming all 25 and the first ten of them,
-/// whether a gesture resolves it or `scroll_until` looks for it under its scrollable; a locator
+/// whether a gesture resolves it or `scroll_until_visible` looks for it under its scrollable; a locator
 /// that picks the first of them acts on it.
 #[test]
 fn a_strict_locator_counts_every_match_it_refuses() {
@@ -2219,7 +2219,7 @@ fn a_strict_locator_counts_every_match_it_refuses() {
             Some(25),
         ),
         (
-            "scroll_until 25 rows under the scrollable",
+            "scroll_until_visible 25 rows under the scrollable",
             |lease| {
                 let rows = Locator::default().name_matching(TextMatch::prefix("Row "));
                 ask::<method::ElementScrollUntilVisible>(
@@ -2737,7 +2737,7 @@ fn a_window_wakes_at_the_earliest_deadline_of_its_acts_and_their_input() {
     );
 }
 
-/// `scroll_until` answered at a frame boundary past its deadline plays none of the step it queued
+/// `scroll_until_visible` answered at a frame boundary past its deadline plays none of the step it queued
 /// before: the step a search queued when it was served is withdrawn at the boundary that answers
 /// the search, before the boundary's input would start it.
 #[test]
@@ -2880,7 +2880,7 @@ fn an_injected_scroll_by_lines_scrolls_by_lines() {
     );
 }
 
-/// At its deadline `scroll_until` withdraws its own step and nothing else queued: input queued
+/// At its deadline `scroll_until_visible` withdraws its own step and nothing else queued: input queued
 /// before the step, behind a long injection, and a release queued before it still run and answer.
 #[test]
 fn scroll_until_withdraws_only_its_own_step() {
@@ -2981,7 +2981,7 @@ impl ViewState<Hideable> for HideableState {
     }
 }
 
-/// `scroll_until` holds on while its locator names no scrollable, the answer of a step under way
+/// `scroll_until_visible` holds on while its locator names no scrollable, the answer of a step under way
 /// taken, and goes on scrolling once it names one again: it finds the element.
 #[test]
 fn scroll_until_goes_on_once_its_scrollable_is_back() {
@@ -3039,7 +3039,7 @@ fn scroll_until_turns_only_when_its_first_step_moves_nothing() {
     assert_eq!(scrolls, 20, "steps");
 }
 
-/// The element `scroll_until` found is reported as the agent's: once it scrolls away, a tap on
+/// The element `scroll_until_visible` found is reported as the agent's: once it scrolls away, a tap on
 /// its handle answers `gone`, not `unknown_handle`.
 #[test]
 fn the_element_scroll_until_found_is_the_agents() {
@@ -3088,7 +3088,7 @@ fn a_gesture_on_a_handle_never_given_is_unknown() {
     assert_eq!(refused.code, ErrorCode::UnknownHandle, "{refused:?}");
 }
 
-/// `scroll_until` reads up to 4096 of the scrollable's descendants and 4096 of the window's
+/// `scroll_until_visible` reads up to 4096 of the scrollable's descendants and 4096 of the window's
 /// matches, and refuses only a read that leaves some out: exactly at each bound it searches (4093
 /// rows under the scrollable make its 4096 descendants with the nodes that hold them).
 #[test]
@@ -3396,7 +3396,7 @@ fn a_window_asks_for_no_frame_once_its_last_act_is_answered() {
     );
 }
 
-/// `scroll_until` that finds its element at once, with no reading asked for, answers in the turn
+/// `scroll_until_visible` that finds its element at once, with no reading asked for, answers in the turn
 /// that serves it, with no frame.
 #[test]
 fn scroll_until_finding_its_element_at_once_answers_with_no_frame() {

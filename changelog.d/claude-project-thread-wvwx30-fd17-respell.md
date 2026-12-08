@@ -22,10 +22,11 @@
     An event filter names its event as `event`, not `kind`.
   - Types and fields: `MotionParams`, `MotionRequest` and `MotionState` are `ClockParams`,
     `ClockRequest` and `ClockState` in `flui_protocol::clock`; `BuildReportParams` is
-    `BuildStatusParams` in `flui_protocol::overlay`; `CaptureParams` and `Screenshot` (once
-    published as `CaptureMeta`) are in `flui_protocol::window`, and `WindowList` is `Windows`
-    there; `EventKind` is `EventName`; `ScrollUntilParams` is `ScrollUntilVisibleParams`; the
-    marker types follow their methods (`ElementLocate`, `WindowSnapshot`, `AppReload`, …);
+    `BuildStatusParams` in `flui_protocol::overlay`; the module `capture` is `window`, where
+    `CaptureParams` is `ScreenshotParams`, the schema publishes `Screenshot` (once `CaptureMeta`)
+    and `WindowList` is `Windows`; `EventKind` is `EventName`; `ScrollUntilParams` is
+    `ScrollUntilVisibleParams`; the marker types follow their methods (`ElementLocate`,
+    `WindowSnapshot`, `AppReload`, …);
     `Matches::truncated` is `Matches::omitted`; `MethodRow::verb` is `MethodRow::member` and
     `Event::kind` is `Event::name`.
   - The tier `session` is `control`.

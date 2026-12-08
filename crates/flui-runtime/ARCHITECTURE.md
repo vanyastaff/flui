@@ -1225,7 +1225,7 @@ answers its queued input `gone`. Pinned by `tests/contracts/agent_input.rs`, `ag
 `input_lowering.rs`.
 
 **Gestures.** The agent answers every `element.*` gesture on the synthetic and semantic paths
-(ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until`), and refuses the `os`
+(ADR-0400 §2; `agent_gesture.rs`, `agent_scroll.rs` for `scroll_until_visible`), and refuses the `os`
 path, which the driver composes with its lane; every gesture asks `takes_semantic_path` before it
 is held, `scroll_into_view` (a semantics action alone) included, so a path a call requires and the
 gesture has no form on is refused `not_supported`. A gesture is a held act (`agent_held.rs`): the
@@ -1276,7 +1276,7 @@ it leaves held, stopped or not, stays with its lease. Pinned by `tests/contracts
 (`an_act_stopped_mid_play_lets_go_of_what_it_pressed`).
 An attempt resolves a locator again in the application (none holds on, several under a strict
 pick answer `ambiguous`, counting every match and naming the first ten, by
-`flui_protocol::locator::resolve_strict`, the rule `scroll_until` and the driver follow too),
+`flui_protocol::locator::resolve_strict`, the rule `scroll_until_visible` and the driver follow too),
 reads the element's actionability as `element.actionability` does (the
 same `actionability`, its stability included), and performs once every check passes, or only
 attached under `force`: the sequence `flui_protocol::input::gestures` composes from that frame's
@@ -1304,7 +1304,7 @@ so nothing it would send goes out after its answer; an act nobody awaits is drop
 lease an act injects through being let go answers it `gone`, as does the presentation closing; a
 panic in app code an attempt reaches (a hit-test, a semantics handler) answers the act once, with
 the step that failed, before it continues
-(`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until` turns the wheel at the scrollable's visible centre a viewport at a time,
+(`app_code_that_panics_in_a_held_acts_attempt_answers_the_act_once`). `scroll_until_visible` turns the wheel at the scrollable's visible centre a viewport at a time,
 each step an injection whose answer the next attempt waits for, until the locator resolves under
 the scrollable to an element that shows, or the scrollable's descendants and their bounds are
 unchanged after a step (`ScrollEnded`, `not_found`), so a scrollable that does not move ends the

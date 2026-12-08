@@ -216,7 +216,9 @@ fn is_point(target: &Target) -> bool {
 /// Run the driver's method `name` with `params`.
 pub(crate) fn call(driver: &mut Driver, name: &'static str, params: Value) -> Result<Value> {
     match name {
-        method::ElementScrollUntilVisible::NAME => run(name, params, |p| scroll_until(driver, p)),
+        method::ElementScrollUntilVisible::NAME => {
+            run(name, params, |p| scroll_until_visible(driver, p))
+        }
         method::ElementTap::NAME => run(name, params, |p| tap(driver, p)),
         method::ElementDoubleTap::NAME => run(name, params, |p| double_tap(driver, p)),
         method::ElementLongPress::NAME => run(name, params, |p| long_press(driver, p)),
@@ -885,7 +887,7 @@ pub(crate) fn press_keys(driver: &mut Driver, params: PressKeysParams) -> Result
 
 /// `element.scroll_until_visible`: played by the app's agent alone, a step at a frame, so it takes the path
 /// [`choose_path`] chooses among the synthetic one it has; the driver composes none of it.
-pub(crate) fn scroll_until(
+pub(crate) fn scroll_until_visible(
     driver: &mut Driver,
     params: ScrollUntilVisibleParams,
 ) -> Result<ActOutcome> {

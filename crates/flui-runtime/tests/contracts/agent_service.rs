@@ -992,7 +992,7 @@ fn journal(
 }
 
 /// Start a recording of the input and native layers on `session`, as request `id`.
-fn record_native(
+fn start_native_recording(
     session: &mut Session,
     host: &mut HeadlessHost,
     id: u64,
@@ -1085,7 +1085,7 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
         "{welcome}"
     );
     let mut keeping = greeted_as(&service, now, &waker, Some("observer")).0;
-    let mut started = record_native(&mut redacting, &mut host, 1, false, now, &waker);
+    let mut started = start_native_recording(&mut redacting, &mut host, 1, false, now, &waker);
     // The rest of the prefix goes out as the transport writes what was there.
     redacting.poll(now, &waker);
     started.extend(transmitted(&mut redacting));
@@ -1114,7 +1114,7 @@ fn a_native_recording_begins_each_stream_with_its_setup_and_streams_its_lines() 
         (2 + 64, Some(&&json!({ "gap": { "rows": 1 } }))),
         "a stream whose setup outgrew what it keeps begins with a gap after its header: {second:?}"
     );
-    let kept = record_native(&mut keeping, &mut host, 1, true, now, &waker);
+    let kept = start_native_recording(&mut keeping, &mut host, 1, true, now, &waker);
     assert_eq!(
         native_of(&kept)
             .iter()
@@ -1201,7 +1201,7 @@ fn a_native_stream_that_floods_a_recording_loses_its_own_rows_not_the_input() {
     let now = Instant::now();
     let journaled = host.attach_native_journal();
     let mut recorder = greeted_as(&service, now, &waker, Some("observer")).0;
-    let mut lines = record_native(&mut recorder, &mut host, 1, false, now, &waker);
+    let mut lines = start_native_recording(&mut recorder, &mut host, 1, false, now, &waker);
 
     // Nothing is read while the backend and the keys go in.
     for stream in [0, 1] {

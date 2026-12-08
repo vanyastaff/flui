@@ -57,7 +57,7 @@ app's trees, frames and input, and this crate composes that with what only the O
   `choose_path` says and is the agent's too. The driver composes a gesture only on the `os` path
   or for an app that does not serve it, and the sequence it performs is
   `flui_protocol::input::gestures`'s, the one the agent plays. `scroll_into_view` is a semantics
-  action alone and `scroll_until` the agent's synthetic input alone, so a call that requires
+  action alone and `scroll_until_visible` the agent's synthetic input alone, so a call that requires
   another path is refused by the same rule. A gesture composed here reads its
   target over the wire, so it takes its extent from the element's whole bounds and what the call
   leaves unnamed from `gestures::Defaults::WINDOWLESS`; the agent aims at the part the window shows
