@@ -48,7 +48,7 @@ use flui_rendering::parent_data::{
     BoxParentData, FlexFit, FlexParentData, MultiChildLayoutParentData, StackParentData,
     TableCellParentData, TableCellVerticalAlignment,
 };
-use flui_rendering::testing::{FrameRun, Probe, RenderTester, TreeNode, box_node};
+use flui_rendering::testing::{BoxQueryRun, FrameRun, Probe, RenderTester, TreeNode, box_node};
 use flui_rendering::traits::{RenderBox, TextBaseline};
 
 const INF: f64 = f64::INFINITY;
@@ -2332,14 +2332,18 @@ fn column_widths(widths: [TrackSize; 3]) -> HashMap<usize, TrackSize> {
 /// `RenderTable._computeColumnWidths`, one row of three cells whose intrinsic
 /// widths are 30, 50 and 20 (heights 10, 20, 15): each column starts at its
 /// maximum intrinsic width (a flex column's is 0, a fraction's is
-/// `fraction · max width`); with flex columns and `tableWidth < maxWidth`
-/// each flex column grows to `(maxWidth − unflexed) · flex / totalFlex`
-/// unless it is already wider; with none and `tableWidth < minWidth` every
+/// `fraction · max width`, 0 when the width is unbounded); with flex columns
+/// and `tableWidth < target`, the target being the maximum width or, when it
+/// is unbounded, the minimum, each flex column grows to
+/// `(target − unflexed) · flex / totalFlex` unless it is already wider; with
+/// none and `tableWidth < minWidth` every
 /// column grows by `(minWidth − tableWidth) / columns`; past the maximum the
 /// flex columns shrink first, then every column above its minimum shrinks by
 /// `deficit / availableColumns` in rounds. A cell is laid out at its column's
 /// width, the row is as tall as its tallest cell, and the box is
 /// `constrain(Σ widths, Σ rows)`. Right-to-left puts column 0 at the right.
+/// A `max` or `min` folds its operands' widths and flex factors the same way,
+/// and a flex on either operand passes through when the other has none.
 pub(super) fn harness_table_resolves_each_column_width_kind() {
     let mut mismatches = Mismatches::default();
     let at_most_300 = BoxConstraints::new(0.0, 300.0, 0.0, INF);
@@ -2351,7 +2355,7 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
         Size,
         [f64; 3],
         [f64; 3],
-    ); 6] = [
+    ); 10] = [
         (
             // unflexed 60; remaining 300 − 60 = 240 split 1:2 → 80, 160
             "fixed and two flexes",
@@ -2440,6 +2444,67 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
             [0.0, 100.0, 130.0],
             [100.0, 30.0, 170.0],
         ),
+        (
+            // flex max(1, 3) = 3 and min(1, 3) = 1 beside a flex of 2: the
+            // 300 split 3:1:2
+            "the combinators fold their operands' flex",
+            [
+                TrackSize::max(TrackSize::Flex(1.0), TrackSize::Flex(3.0)),
+                TrackSize::min(TrackSize::Flex(1.0), TrackSize::Flex(3.0)),
+                TrackSize::Flex(2.0),
+            ],
+            TextDirection::Ltr,
+            at_most_300,
+            Size::new(300.0, 20.0),
+            [0.0, 150.0, 200.0],
+            [150.0, 50.0, 100.0],
+        ),
+        (
+            // a flex on either side of a combinator passes through: columns
+            // 0 and 1 flex 1 each and share 300 − 60
+            "one operand's flex passes through a combinator",
+            [
+                TrackSize::max(TrackSize::Fixed(20.0), TrackSize::Flex(1.0)),
+                TrackSize::min(TrackSize::Flex(1.0), TrackSize::Fixed(20.0)),
+                TrackSize::Fixed(60.0),
+            ],
+            TextDirection::Ltr,
+            at_most_300,
+            Size::new(300.0, 20.0),
+            [0.0, 120.0, 240.0],
+            [120.0, 120.0, 60.0],
+        ),
+        (
+            // shares of 300 − 200 are 25 and 75; column 1 keeps its 50, so
+            // the table is 325 and the shrink takes 25 from the flexes:
+            // column 1 is at its minimum, column 2 goes 75 → 50
+            "a flexing column wider than its share keeps its width",
+            [
+                TrackSize::Fixed(200.0),
+                TrackSize::Intrinsic { flex: Some(1.0) },
+                TrackSize::Flex(3.0),
+            ],
+            TextDirection::Ltr,
+            at_most_300,
+            Size::new(300.0, 20.0),
+            [0.0, 200.0, 250.0],
+            [200.0, 50.0, 50.0],
+        ),
+        (
+            // a fraction of an unbounded width is 0, and flex columns grow
+            // only toward the minimum width, here 0
+            "an unbounded width",
+            [
+                TrackSize::Fraction(0.5),
+                TrackSize::Flex(1.0),
+                TrackSize::Fixed(40.0),
+            ],
+            TextDirection::Ltr,
+            BoxConstraints::new(0.0, INF, 0.0, INF),
+            Size::new(40.0, 20.0),
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 40.0],
+        ),
     ];
     for (name, widths, direction, constraints, size, lefts, expected_widths) in cases {
         let run = frame(
@@ -2468,13 +2533,24 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
     mismatches.assert_none("table column widths");
 }
 
-/// `RenderTable._computeColumnWidths` past the maximum width with no flex:
-/// `deficit = 280 − 190 = 90` over three available columns. Round one takes
-/// 30 from each column above its minimum (120 → 90, 60 → 30; the fixed
-/// column has no room) and leaves two columns; round two takes 15 (90 → 75)
-/// and stops column 1 at its minimum 20 (deficit 15 − 10 = 5); round three
-/// takes the last 5 from column 0 (75 → 70). Rows: two rows of three, each as
-/// tall as its tallest cell, the second starting at the first's height.
+/// `RenderTable._computeColumnWidths` past the maximum width, over cells
+/// whose minimum intrinsic width is below their maximum, and the table's
+/// intrinsic widths: the sums of its columns' minimum and maximum widths.
+///
+/// - Shrink with no flex, two rows: `deficit = 280 − 190 = 90` over three
+///   available columns. Round one takes 30 from each column above its minimum
+///   (120 → 90, 60 → 30; the fixed column has no room) and leaves two
+///   columns; round two takes 15 (90 → 75) and stops column 1 at its minimum
+///   20 (deficit 15 − 10 = 5); round three takes the last 5 from column 0
+///   (75 → 70). Each row is as tall as its tallest cell, the second starting
+///   at the first's height.
+/// - Flexing columns shrink first, in proportion to their flex: `deficit =
+///   180 − 120 = 60` over a total flex of 2. Column 1 takes 30 (60 → 30);
+///   column 2 would reach 45, below its minimum 50, so it stops at 50 and
+///   leaves the flex (deficit 30 − 10 = 20); the next round gives column 1's
+///   flex the whole 20 (30 → 10). The column without flex keeps its 60,
+///   which an equal shrink of every column would have narrowed.
+/// - A content column is as wide as its widest cell in any row.
 pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() {
     let mut mismatches = Mismatches::default();
     let narrowable = |min_width, max_width, height| {
@@ -2484,13 +2560,24 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             height,
         })
     };
-    let run = frame(
-        over(
-            box_node(RenderTable::new(3).with_column_widths(column_widths([
+    let cases: [(
+        &str,
+        [TrackSize; 3],
+        Vec<TreeNode>,
+        BoxConstraints,
+        Size,
+        Vec<(Offset, Size)>,
+        (f64, f64),
+    ); 3] = [
+        (
+            // rows: max(10, 25, 5) = 25, max(8, 30, 12) = 30; intrinsic
+            // widths 40 + 20 + 100 and 120 + 60 + 100
+            "shrink past the maximum",
+            [
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Fixed(100.0),
-            ]))),
+            ],
             vec![
                 narrowable(40.0, 120.0, 10.0),
                 narrowable(20.0, 60.0, 25.0),
@@ -2499,30 +2586,90 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 leaf(10.0, 30.0),
                 leaf(10.0, 12.0),
             ],
+            BoxConstraints::new(0.0, 190.0, 0.0, INF),
+            Size::new(190.0, 55.0),
+            vec![
+                placed(0.0, 0.0, 70.0, 10.0),
+                placed(70.0, 0.0, 20.0, 25.0),
+                placed(90.0, 0.0, 100.0, 5.0),
+                placed(0.0, 25.0, 70.0, 8.0),
+                placed(70.0, 25.0, 20.0, 30.0),
+                placed(90.0, 25.0, 100.0, 12.0),
+            ],
+            (160.0, 280.0),
         ),
-        BoxConstraints::new(0.0, 190.0, 0.0, INF),
-    );
-    let case = "shrink past the maximum";
-    // rows: max(10, 25, 5) = 25, max(8, 30, 12) = 30
-    mismatches.check(
-        case,
-        "box size",
-        run.box_geometry(run.root()),
-        Size::new(190.0, 55.0),
-    );
-    mismatches.check(
-        case,
-        "cells",
-        placements(&run, 6),
-        vec![
-            placed(0.0, 0.0, 70.0, 10.0),
-            placed(70.0, 0.0, 20.0, 25.0),
-            placed(90.0, 0.0, 100.0, 5.0),
-            placed(0.0, 25.0, 70.0, 8.0),
-            placed(70.0, 25.0, 20.0, 30.0),
-            placed(90.0, 25.0, 100.0, 12.0),
-        ],
-    );
+        (
+            "flexing columns shrink first, in proportion",
+            [
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Intrinsic { flex: Some(1.0) },
+                TrackSize::Intrinsic { flex: Some(1.0) },
+            ],
+            vec![
+                narrowable(20.0, 60.0, 10.0),
+                narrowable(0.0, 60.0, 10.0),
+                narrowable(50.0, 60.0, 10.0),
+            ],
+            BoxConstraints::new(0.0, 120.0, 0.0, INF),
+            Size::new(120.0, 10.0),
+            vec![
+                placed(0.0, 0.0, 60.0, 10.0),
+                placed(60.0, 0.0, 10.0, 10.0),
+                placed(70.0, 0.0, 50.0, 10.0),
+            ],
+            (70.0, 180.0),
+        ),
+        (
+            // the second row's cells are the widest of columns 0 and 1
+            "the widest cell of a later row",
+            [
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Intrinsic { flex: None },
+                TrackSize::Fixed(20.0),
+            ],
+            vec![
+                leaf(10.0, 5.0),
+                leaf(10.0, 5.0),
+                leaf(10.0, 5.0),
+                leaf(40.0, 5.0),
+                leaf(30.0, 5.0),
+                leaf(10.0, 5.0),
+            ],
+            BoxConstraints::new(0.0, 300.0, 0.0, INF),
+            Size::new(90.0, 10.0),
+            vec![
+                placed(0.0, 0.0, 40.0, 5.0),
+                placed(40.0, 0.0, 30.0, 5.0),
+                placed(70.0, 0.0, 20.0, 5.0),
+                placed(0.0, 5.0, 40.0, 5.0),
+                placed(40.0, 5.0, 30.0, 5.0),
+                placed(70.0, 5.0, 20.0, 5.0),
+            ],
+            (90.0, 90.0),
+        ),
+    ];
+    for (name, widths, cells, constraints, size, expected_cells, (min_width, max_width)) in cases {
+        let count = cells.len();
+        let mut run = frame(
+            over(
+                box_node(RenderTable::new(3).with_column_widths(column_widths(widths))),
+                cells,
+            ),
+            constraints,
+        );
+        mismatches.check(name, "box size", run.box_geometry(run.root()), size);
+        mismatches.check(name, "cells", placements(&run, count), expected_cells);
+        let root = run.root();
+        mismatches.check(
+            name,
+            "intrinsic widths",
+            (
+                run.min_intrinsic_width(root, INF),
+                run.max_intrinsic_width(root, INF),
+            ),
+            (min_width, max_width),
+        );
+    }
     mismatches.assert_none("table shrink and rows");
 }
 
