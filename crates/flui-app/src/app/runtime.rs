@@ -1879,8 +1879,8 @@ mod font_collection_tests {
     /// it is asked for, panics for `de-DE`, and names the probe face for
     /// emoji under `ja-JP` only, so moving to `ja-JP` and away from it
     /// changes the order.
-    fn host_answering_ja() -> (AskHost, Arc<Mutex<Vec<String>>>) {
-        let asked = Arc::new(Mutex::new(Vec::new()));
+    fn host_answering_ja() -> (AskHost, Arc<CrossThreadMutex<Vec<String>>>) {
+        let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
         let family = host_family_names(&host_fonts_from(&[PROBE_MONO_100]))
             .into_iter()
             .next()
@@ -2364,8 +2364,8 @@ mod service_lifecycle_wiring_tests {
         // the same park/wake discipline the deterministic executor's own
         // tests use.
         let release = Arc::new(AtomicBool::new(false));
-        let waker_slot: Arc<parking_lot::Mutex<Option<std::task::Waker>>> =
-            Arc::new(parking_lot::Mutex::new(None));
+        let waker_slot: Arc<CrossThreadMutex<Option<std::task::Waker>>> =
+            Arc::new(CrossThreadMutex::new(None));
         let release_in_service = Arc::clone(&release);
         let waker_in_service = Arc::clone(&waker_slot);
         runtime

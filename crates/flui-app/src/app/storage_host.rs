@@ -508,7 +508,7 @@ mod tests {
         use flui_runtime::execution::{
             ComputeJob, HostComputePool, HostExecutors, HostIoPool, IoFuture, SpawnError,
         };
-        use parking_lot::Mutex;
+        use flui_foundation::sync::CrossThreadMutex;
 
         type During = Box<dyn FnOnce() + Send>;
         struct Inline;
@@ -522,7 +522,7 @@ mod tests {
                 flui_runtime::execution::RoomFuture::ready(Ok(()))
             }
         }
-        struct Refusing(Mutex<Option<During>>);
+        struct Refusing(CrossThreadMutex<Option<During>>);
         impl HostIoPool for Refusing {
             fn spawn_future(&self, future: IoFuture) -> Result<(), SpawnError> {
                 let during = self.0.lock().take();
@@ -539,7 +539,7 @@ mod tests {
         }
 
         let roots = tempfile::tempdir().expect("temporary data root");
-        let pool = Arc::new(Refusing(Mutex::new(None)));
+        let pool = Arc::new(Refusing(CrossThreadMutex::new(None)));
         let services = Arc::new(ExecutionServices::with_host(HostExecutors::new(
             Arc::new(Inline),
             Arc::clone(&pool) as Arc<dyn HostIoPool>,
@@ -551,7 +551,7 @@ mod tests {
             }),
             Arc::downgrade(&services),
         );
-        let second: Arc<Mutex<Option<StorageFuture<StoredVersion>>>> = Arc::default();
+        let second: Arc<CrossThreadMutex<Option<StorageFuture<StoredVersion>>>> = Arc::default();
         {
             let storage = Arc::clone(&storage);
             let second = Arc::clone(&second);
@@ -672,7 +672,7 @@ mod tests {
             std::fs::write(dirs.roaming.join("notes"), b"kept").expect("a kept value");
             let roaming = dirs.roaming.clone();
             let (release, released) = std::sync::mpsc::channel::<()>();
-            let released = parking_lot::Mutex::new(released);
+            let released = flui_foundation::sync::CrossThreadMutex::new(released);
             let (starting, started) = std::sync::mpsc::channel();
             let finds = Arc::new(AtomicUsize::new(0));
             let counting = Arc::clone(&finds);

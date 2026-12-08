@@ -183,7 +183,7 @@ fn a_drain_after_quit_cancels_pending_windows() {
 }
 
 /// A waker that runs its code once, at the moment its request is answered.
-struct RunOnWake(parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>);
+struct RunOnWake(flui_foundation::sync::CrossThreadMutex<Option<Box<dyn FnOnce() + Send>>>);
 
 impl std::task::Wake for RunOnWake {
     fn wake(self: Arc<Self>) {
@@ -229,7 +229,7 @@ fn a_drain_reached_from_a_reply_waker_returns_without_polling() {
     let ran_in_nested_drain = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&ran_in_nested_drain);
     let nested_ran_seen = Arc::clone(&nested_ran);
-    let waker = std::task::Waker::from(Arc::new(RunOnWake(parking_lot::Mutex::new(Some(
+    let waker = std::task::Waker::from(Arc::new(RunOnWake(flui_foundation::sync::CrossThreadMutex::new(Some(
         Box::new(move || {
             let completion = NESTED
                 .with(std::cell::RefCell::take)

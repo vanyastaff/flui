@@ -17,7 +17,7 @@ use flui_platform::{
     transfer::data::TransferPayload, transfer::data::TransferRequest,
 };
 use flui_scheduler::{OwnerFrame, UpdateScheduler};
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 
 // ============================================================================
 // Helpers
@@ -47,7 +47,7 @@ fn poll_once(
 /// completers, and a feedback cache — enough to drive every transport stage
 /// from a test.
 struct MockSource {
-    state: Mutex<MockState>,
+    state: CrossThreadMutex<MockState>,
 }
 
 struct MockState {
@@ -68,7 +68,7 @@ struct MockState {
 impl MockSource {
     fn new() -> Self {
         Self {
-            state: Mutex::new(MockState {
+            state: CrossThreadMutex::new(MockState {
                 minted: 0,
                 live: Vec::new(),
                 payloads: Vec::new(),
@@ -224,8 +224,8 @@ fn mock_source_drives_all_seven_stages_through_the_async_driver() {
 
     // Stage 4 — async delivery: the request rides a BoxedTask on the house
     // driver; nothing resolves until the producer completes.
-    let outcome: Arc<Mutex<Option<Result<TransferPayload, TransferError>>>> =
-        Arc::new(Mutex::new(None));
+    let outcome: Arc<CrossThreadMutex<Option<Result<TransferPayload, TransferError>>>> =
+        Arc::new(CrossThreadMutex::new(None));
     let outcome_for_task = Arc::clone(&outcome);
     let token = driver.spawn_local(Box::pin(async move {
         *outcome_for_task.lock() = Some(request.await);

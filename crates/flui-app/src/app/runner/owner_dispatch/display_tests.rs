@@ -271,7 +271,7 @@ fn a_change_racing_the_sample_still_reaches_the_window() {
 fn snapshot_is_committed_before_observers_run() {
     let rig = boot();
     let win = open_window(&rig, None);
-    let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&seen);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {
@@ -347,7 +347,7 @@ fn foreign_thread_invalidation_wakes_the_owner() {
     let rig = boot();
     let win = open_window(&rig, None);
     let owner_thread = std::thread::current().id();
-    let ran_on = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let ran_on = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&ran_on);
     crate::app::runner::window_routes::WindowRoutes::of(&win.native).route_frame_requested(
         move |_| {

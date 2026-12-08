@@ -1343,7 +1343,7 @@ mod tests {
                 let retained = Arc::clone(&count);
                 let address = Rc::new(Cell::new(None));
                 let installed_address = Rc::clone(&address);
-                let failures = Arc::new(parking_lot::Mutex::new(Vec::new()));
+                let failures = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
                 let reports = Arc::clone(&failures);
                 let (reply, mut request) = crate::app::WindowRequest::new();
                 assert!(

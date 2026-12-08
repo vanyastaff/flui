@@ -1890,7 +1890,7 @@ mod tests {
     fn worker_retirement_keeps_accepted_tail(reenter: bool, fail_diagnostics: bool) {
         let (services, deterministic) = deterministic_services();
         let spawner = spawner_for(&services);
-        let owner = Arc::new(parking_lot::Mutex::new(
+        let owner = Arc::new(flui_foundation::sync::CrossThreadMutex::new(
             None::<WorkerHandle<u32, RetiredOutput>>,
         ));
         let callback_owner = Arc::downgrade(&owner);
@@ -2171,7 +2171,7 @@ mod tests {
     /// and refuses the next job.
     struct RefusingPool {
         queue: DeterministicExecutors,
-        on_refuse: parking_lot::Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        on_refuse: flui_foundation::sync::CrossThreadMutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl HostComputePool for RefusingPool {
@@ -2195,7 +2195,7 @@ mod tests {
         let deterministic = DeterministicExecutors::new();
         let pool = Arc::new(RefusingPool {
             queue: deterministic.clone(),
-            on_refuse: parking_lot::Mutex::new(None),
+            on_refuse: flui_foundation::sync::CrossThreadMutex::new(None),
         });
         let services = Arc::new(ExecutionServices::with_limits(
             Some(HostExecutors::new(
@@ -2206,7 +2206,7 @@ mod tests {
             IO_ADMISSION,
         ));
         let spawner = spawner_for(&services);
-        let executed = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let executed = Arc::new(flui_foundation::sync::CrossThreadMutex::new(Vec::new()));
         let record = Arc::clone(&executed);
         let mut worker = spawner
             .spawn_worker("handoff", move |value: u32, _context| {

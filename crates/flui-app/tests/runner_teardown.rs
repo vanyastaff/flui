@@ -1273,7 +1273,7 @@ pub(crate) fn a_slow_observer_stops_the_session_end_delivery() {
 /// Red-check: release a refusal only from the guard's settlement — the
 /// platform stays held after the window closed.
 pub(crate) fn a_refused_session_end_is_released_by_an_explicit_close() {
-    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    let refused = std::sync::Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     let seen = std::sync::Arc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
         *seen.lock() = Some(request.address());
@@ -1325,7 +1325,7 @@ pub(crate) fn a_session_end_handler_panic_refuses() {
 /// Red-check: record the refusals only after every window was asked — the
 /// closed window's refusal is installed afterwards and the query blocks.
 pub(crate) fn a_window_closed_during_the_query_does_not_hold_the_session() {
-    let refused = std::sync::Arc::new(parking_lot::Mutex::new(None));
+    let refused = std::sync::Arc::new(flui_foundation::sync::CrossThreadMutex::new(None));
     let seen = std::sync::Arc::clone(&refused);
     let handler = flui_app::CloseRequestHandler::new(move |request| {
         let mut first = seen.lock();
@@ -1734,7 +1734,7 @@ pub(crate) fn capture_drop_panic_keeps_the_first_failure_and_still_flushes() {
 
 /// The contained callback panics an application's frame-failure handler
 /// was told of, by their text.
-type CallbackPanics = std::sync::Arc<parking_lot::Mutex<Vec<String>>>;
+type CallbackPanics = std::sync::Arc<flui_foundation::sync::CrossThreadMutex<Vec<String>>>;
 
 /// An application config whose frame-failure handler records each
 /// `CallbackPanic` into `panics`.
