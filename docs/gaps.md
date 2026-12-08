@@ -701,13 +701,13 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Every app that updates text while it animates or scrolls · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `perf_scaling_a_label_change_costs_the_same_on_any_tree_size` (`crates/flui-widgets/tests/perf.rs`) changes one label over 500 and 5 000 buttons. The cost no longer grows with the tree: its allocations are equal at both sizes, and the callgrind step of CI's `perf-gates` job holds the instruction counts within 5%. Each frame still allocates more than a hundred times. The `label_change_*.toml` files of `crates/flui-widgets/perf/baseline/` hold the count, four frames per row.
+- `perf_scaling_a_label_change_costs_the_same_on_any_tree_size` (`crates/flui-widgets/tests/perf.rs`) changes one label over 500 and 5 000 buttons. The cost no longer grows with the tree: its allocations are equal at both sizes, and the callgrind step of `perf.yml`'s `perf-gates` job holds the instruction counts within 5%. Each frame still allocates more than a hundred times. The `label_change_*.toml` files of `crates/flui-widgets/perf/baseline/` hold the count, four frames per row.
 - From a backtrace per allocation of that scenario, where each part goes:
   - **Text** (shaping and the shaped paragraph, about half): a painter whose text changes shapes into the buffers of the layout it dropped, so Parley allocates a fresh `Layout` only for a painter shaping for the first time; each shaping still fills Parley's style and break lists, and FLUI copies the spans' text, styles and run colours into the shaped paragraph. This lane is `flui-painting`'s `TextContext` and `TextPainter`, and it outlives the retained scene.
   - **Paint and layers** (about a third): fragment op vectors, display-list commands, and the `LayerTree` and `FragmentComposer` rebuilt every frame. This lane is the retained scene, `docs/plans/specs/render-scaling/` (RS4, RS8).
   - **View rebuild** (about a sixth): each rebuilt level hands its child to the reconciler in `ChildViews`, a child it holds as a `BoxedView` shared and unboxed, and the element clones the offered view without boxing it. What is left is the clone itself: an element copies the view it is offered, and a view that owns heap data (a `Text`'s string) allocates in that copy. This lane is `flui-view`'s element update path.
   - **The root's environment:** each rebuild of `MediaQueryRoot` copies the whole `MediaQueryData` (224 bytes) into a fresh `MediaQuery` view, one `Rc` (`crates/flui-runtime/src/media_query_root.rs`), so every field the data gains costs each full reassemble its size (`full_reassemble.toml`); the root could hand on a shared snapshot that a preference change replaces.
-- The entry closes when a label change allocates at most 40 times a frame, held by those rows. It is measured after the retained scene lands; until then a bless on `main` (`FLUI_PERF_BASELINE=bless`) ratchets each row a change lowered.
+- The entry closes when a label change allocates at most 40 times a frame, held by those rows. It is measured after the retained scene lands; until then a bless (`FLUI_PERF_BASELINE=bless`) ratchets each row a change lowered, and a `perf.yml` run on that commit checks them.
 
 ### A frame that changes nothing hit-tests a resting pointer again
 
@@ -858,8 +858,8 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** all · **Who it hurts:** Nobody yet: the limit (`EAGER_EXTENT_LIMIT`, 10,000) is the number of delegate calls one layout makes after an invalidation, and the perf scenario `varied_extent_list_eager_layout` holds that number and the rows the frame builds, not what the frame costs in instructions or heap traffic, so a change that makes each call dearer passes it · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only CI's `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
-- The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf-gates` run on the branch.
+- The scenario holds its counts with `Baselines::hold` (`crates/flui-widgets/tests/perf.rs`). A measured window (`hold_measured`) adds an `instructions` line only `perf.yml`'s `perf-gates` job writes, and heap counts blessed by `BLESS_COMMAND`'s full-workspace run; neither ran for it.
+- The entry closes when the scenario holds its window with `hold_measured` and its file carries the `instructions` line of a `perf.yml` run on the branch.
 
 ### A varied-extent sliver has no focusable form in a custom scroll view
 
