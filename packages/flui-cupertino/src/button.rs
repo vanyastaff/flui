@@ -155,7 +155,9 @@ enum ButtonFillStyle {
 ///   interactive node takes none from a package.
 /// - The focus ring is the inherited ring style, under a `CupertinoApp`
 ///   Flutter's focus colour derived from the primary colour, not Flutter's
-///   `RoundedSuperellipseBorder` outline in a colour derived from the fill.
+///   `RoundedSuperellipseBorder` outline in a colour derived from the fill,
+///   and its band lies inside the button's box, square-cornered, where
+///   Flutter strokes it outside the rounded shape.
 /// - A button with only a long-press handler shows no press fade: a tap
 ///   family of its own would offer assistive technology a click that does
 ///   nothing.

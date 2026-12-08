@@ -87,7 +87,7 @@ const SYSTEM_RED_LIGHT: Color = Color::rgb(255, 59, 48);
 /// Flutter's Cupertino focus colour for a control of `color`: `color` at
 /// 80 % opacity with lightness 0.69 and saturation 0.835
 /// (`flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/constants.dart:40-42`),
-/// as one 3.5 px band outside the control.
+/// as one 3.5 px band.
 fn cupertino_focus_ring(color: Color) -> FocusRingStyle {
     let hue = HslColor::from(color).hue;
     FocusRingStyle {
@@ -96,6 +96,20 @@ fn cupertino_focus_ring(color: Color) -> FocusRingStyle {
         outer_width: 3.5,
         inner_width: 0.0,
     }
+}
+
+/// `ring`'s band colour as bytes, each channel within one of `expected`: the
+/// focus colour worked out by hand from Flutter's formula, independent of
+/// `HslColor`.
+fn assert_focus_bytes(ring: FocusRingStyle, expected: [u8; 4]) {
+    let actual = ring.outer.to_rgba8();
+    assert!(
+        actual
+            .iter()
+            .zip(expected)
+            .all(|(&a, e)| a.abs_diff(e) <= 1),
+        "focus colour {actual:?}, expected {expected:?}"
+    );
 }
 
 pub fn publishes_the_resolved_theme_to_descendants() {
@@ -120,6 +134,8 @@ pub fn publishes_the_resolved_theme_to_descendants() {
         cupertino_focus_ring(SYSTEM_RED_LIGHT),
         "a focused control below draws Flutter's Cupertino focus colour, derived from the primary"
     );
+    // systemRed: hue 3.19°, so (c + m, x + m, m) with c = 0.5177, m = 0.43115.
+    assert_focus_bytes(seen.focus_ring, [242, 117, 110, 204]);
     t.finish();
 }
 
@@ -222,6 +238,8 @@ pub fn a_live_brightness_republish_re_resolves_the_theme() {
         cupertino_focus_ring(SYSTEM_BLUE_DARK),
         "the focus ring follows the live brightness"
     );
+    // systemBlue dark: hue 210.1°, so (m, x + m, c + m).
+    assert_focus_bytes(seen.focus_ring, [110, 176, 242, 204]);
     t.finish();
 }
 

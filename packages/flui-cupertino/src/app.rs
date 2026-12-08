@@ -53,7 +53,7 @@ const FOCUS_OPACITY: f64 = 0.80;
 const FOCUS_LIGHTNESS: f32 = 0.69;
 /// See [`FOCUS_OPACITY`].
 const FOCUS_SATURATION: f32 = 0.835;
-/// The width of a Cupertino focus outline, drawn outside the control
+/// The width of a Cupertino focus outline
 /// (`CupertinoButton`'s `BorderSide(width: 3.5, strokeAlign: strokeAlignOutside)`,
 /// `flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/button.dart`).
 const FOCUS_WIDTH: f64 = 3.5;
@@ -91,7 +91,8 @@ const FOCUS_WIDTH: f64 = 3.5;
 /// the refresh completes. A focused control below draws one 3.5 px band of
 /// Flutter's Cupertino focus colour, derived from the primary colour as
 /// `CupertinoButton` derives it from its fill (`CupertinoColors.activeBlue`
-/// by default), through `DefaultFocusRingStyle`.
+/// by default), through `DefaultFocusRingStyle`; the band lies inside the
+/// control's box, where Flutter strokes it outside the control's shape.
 ///
 /// # Not implemented
 ///
@@ -334,7 +335,9 @@ fn cupertino_refresh_indicator(phase: RefreshIndicatorPhase) -> Option<BoxedView
 /// The focus ring every control below a [`CupertinoApp`] draws: one band of
 /// Flutter's Cupertino focus colour, derived from `primary` as
 /// `CupertinoButton` derives it from `CupertinoColors.activeBlue`, the
-/// default primary colour.
+/// default primary colour. A control draws its ring inside its own box, as
+/// every FLUI ring is drawn, where Flutter strokes the outline outside the
+/// control's rounded shape.
 fn focus_ring(primary: Color) -> FocusRingStyle {
     let focus = HslColor::from(primary.with_opacity(FOCUS_OPACITY))
         .with_lightness(FOCUS_LIGHTNESS)
