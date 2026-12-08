@@ -2110,7 +2110,7 @@ fn a_device_rebuild_drops_the_warm_up_under_way_and_orders_the_new_devices() {
 /// A context whose pipeline cache `storage` keeps, with its adapter's
 /// cache key; `None` off Vulkan, where no device has a pipeline cache.
 #[cfg(not(target_arch = "wasm32"))]
-fn cached_context_or_skip(
+pub(super) fn cached_context_or_skip(
     storage: &flui_platform::testing::MemoryStorage,
 ) -> Option<(GpuContext, String)> {
     let mut context = context_or_skip()?;

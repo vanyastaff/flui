@@ -360,3 +360,35 @@ fn a_frame_that_builds_its_own_library_reports_every_pipeline_of_it() {
     );
     assert_eq!(builds_of(&mut context, slot, &plain_scene()), 0);
 }
+
+/// The worker saves the pipeline cache again when it runs out of work, so
+/// the stored cache holds what it built after a format's first set.
+///
+/// Red-check: drop the save the worker makes before it waits for its next
+/// order and the value written over the first save stays.
+#[test]
+fn the_worker_saves_the_pipeline_cache_again_once_the_key_space_is_built() {
+    use crate::pipelines::store::{PIPELINE_CACHE, decode};
+
+    const OVERWRITTEN: &[u8] = b"written over the first save";
+    let storage = flui_platform::testing::MemoryStorage::new();
+    let Some((mut context, key)) = super::tests::cached_context_or_skip(&storage) else {
+        return;
+    };
+    context.warm_pipelines(FORMAT, crate::pipelines::WarmupScope::FirstFrame);
+    context.finish_warmup();
+    assert!(
+        storage.contents(&PIPELINE_CACHE).is_some(),
+        "the first set's save"
+    );
+    storage.put(&PIPELINE_CACHE, OVERWRITTEN);
+
+    context.warm_every_key(FORMAT);
+    let stored = storage
+        .contents(&PIPELINE_CACHE)
+        .expect("the storage keeps a value");
+    assert_ne!(stored, OVERWRITTEN, "the worker saved again");
+    decode(&key, &stored)
+        .expect("the stored value is an envelope for this adapter")
+        .expect("the envelope holds the cache's data");
+}

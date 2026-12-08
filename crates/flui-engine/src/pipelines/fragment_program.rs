@@ -373,6 +373,7 @@ impl FragmentProgramPipelines {
     /// The pipelines of an application's programs are not taken: this cache
     /// evicts and reclaims them, and a clone made before that still holds the
     /// ones it let go.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         for (key, pipeline) in other.image_shader_pipelines {
             self.image_shader_pipelines.entry(key).or_insert(pipeline);

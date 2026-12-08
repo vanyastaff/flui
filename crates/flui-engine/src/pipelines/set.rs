@@ -60,7 +60,7 @@ use crate::{
     filters::resample::ResamplePipeline,
     pipelines::PipelineDevice,
     pipelines::effects::GradientPipelines,
-    pipelines::variants::{PORTER_DUFF_MODES, PipelineVariants, blend_state_for},
+    pipelines::variants::{PipelineVariants, blend_state_for},
     replay::ssaa::SsaaDownsamplePipeline,
     resources::{mipmap::GpuMipmapGenerator, texture_cache::IMAGE_TEXTURE_FORMAT},
 };
@@ -537,12 +537,17 @@ impl PipelineSet {
             fragment_programs.as_mut()?,
         ))
     }
+}
 
+// What a warm-up builds ahead of the frames, and how the frame's set takes it
+// (ADR-0419 §2). wasm32 has no worker to build on.
+#[cfg(not(target_arch = "wasm32"))]
+impl PipelineSet {
     /// Every pipeline a frame can ask this set for that [`Self::new`] left
     /// to first use, the likeliest to be drawn first (ADR-0419 §2): the
     /// closed key space of the set, narrowed to what `device` can build.
     pub(crate) fn deferred(&self, device: &wgpu::Device) -> Vec<DeferredPipeline> {
-        use crate::pipelines::effects::GradientKind;
+        use crate::pipelines::{effects::GradientKind, variants::PORTER_DUFF_MODES};
 
         let can_isolate =
             crate::replay::portable_coverage::PortableCoveragePipeline::validate_device_limits(
@@ -563,16 +568,18 @@ impl PipelineSet {
         }
         deferred.push(DeferredPipeline::ImageShaders);
         // `Plus` first: it is the mode an additive glow or a cross-fade draws.
-        let modes = std::iter::once(BlendMode::Plus).chain(
-            PORTER_DUFF_MODES
-                .into_iter()
-                .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
-        );
-        for mode in modes {
+        let modes = || {
+            std::iter::once(BlendMode::Plus).chain(
+                PORTER_DUFF_MODES
+                    .into_iter()
+                    .filter(|mode| !matches!(mode, BlendMode::SrcOver | BlendMode::Plus)),
+            )
+        };
+        for mode in modes() {
             deferred.push(DeferredPipeline::Shape(mode));
             deferred.push(DeferredPipeline::TextureComposite(mode));
             deferred.extend(GradientKind::ALL.map(|kind| DeferredPipeline::Gradient(kind, mode)));
-            if can_filter_image {
+            if can_filter_image && mode == BlendMode::Plus {
                 deferred.push(DeferredPipeline::FilteredComposite(mode));
             }
         }
@@ -581,6 +588,16 @@ impl PipelineSet {
             deferred.push(DeferredPipeline::ImageShader { mode, mesh: true });
         }
         deferred.push(DeferredPipeline::Scene3d);
+        // Last, the costliest of the set to compile and the rarest drawn: a
+        // filtered image under another mode than `SrcOver` or `Plus` (about
+        // 100 ms each on lavapipe, more than half of the whole list).
+        if can_filter_image {
+            deferred.extend(
+                modes()
+                    .filter(|mode| *mode != BlendMode::Plus)
+                    .map(DeferredPipeline::FilteredComposite),
+            );
+        }
         deferred
     }
 
@@ -722,7 +739,9 @@ impl PipelineSet {
             self.texture_composite_cache.entry(mode).or_insert(pipeline);
         }
     }
+}
 
+impl PipelineSet {
     /// Construct the full pipeline set for `surface_format`.
     ///
     /// `surface_format` is the texture format of the render target (windowed
@@ -1306,6 +1325,7 @@ impl PipelineSet {
 /// A pipeline, or the few one builder makes together, that
 /// [`PipelineSet::new`] leaves to first use: a warm-up builds each ahead of
 /// the frames ([`PipelineSet::deferred`], ADR-0419 §2).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DeferredPipeline {
     /// The three membership pipelines of the clip mask.
@@ -1390,6 +1410,7 @@ impl PipelineLibrary {
     }
 
     /// The set this library holds for `format`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn set(&self, format: wgpu::TextureFormat) -> Option<&PipelineSet> {
         self.sets
             .iter()
@@ -1416,6 +1437,7 @@ impl PipelineLibrary {
     }
 
     /// Whether this library holds a set for `format`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn has(&self, format: wgpu::TextureFormat) -> bool {
         self.sets.iter().any(|(built, _)| *built == format)
     }
@@ -1423,20 +1445,21 @@ impl PipelineLibrary {
     /// Takes `set`, which a warm-up built for `format`: the set itself when
     /// the library holds none for the format, and otherwise the pipelines
     /// it holds that the library's set does not. The selected format stays.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn adopt(&mut self, format: wgpu::TextureFormat, set: PipelineSet) {
-        match self.sets.iter_mut().find(|(built, _)| *built == format) {
-            Some((_, held)) => held.absorb(set),
-            None => {
-                // A warm-up built it ahead of the frames, whatever the
-                // worker's copy counted while it grew.
-                set.mid_frame_builds.set(0);
-                self.sets.push((format, set));
-            }
+        if let Some((_, held)) = self.sets.iter_mut().find(|(built, _)| *built == format) {
+            held.absorb(set);
+        } else {
+            // A warm-up built it ahead of the frames, whatever the worker's
+            // copy counted while it grew.
+            set.mid_frame_builds.set(0);
+            self.sets.push((format, set));
         }
     }
 
     /// Takes every set of `other`, a library a warm-up built on the same
     /// device, as [`Self::adopt`] takes one.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn adopt_library(&mut self, other: Self) {
         for (format, set) in other.sets {
             self.adopt(format, set);
@@ -2202,55 +2225,5 @@ mod tests {
         library.adopt(SECOND, grown);
         assert!(library.has(SECOND));
         assert_eq!(library.take_pipeline_builds(), 0);
-    }
-
-    /// Prints the key space's size and what it costs this driver to build.
-    #[test]
-    fn measure_the_key_space() {
-        use std::time::Instant;
-        let Some((device, _queue)) = crate::tests::support::try_test_device_and_queue("measure")
-        else {
-            return;
-        };
-        let started = Instant::now();
-        let library = super::PipelineLibrary::on_frame(&device, None, FORMAT);
-        let first_ms = started.elapsed().as_secs_f64() * 1e3;
-        let first = library.take_pipeline_builds();
-        eprintln!("MEASURE library (first set + mipmaps): {first} pipelines, {first_ms:.1} ms");
-        let started = Instant::now();
-        let mut set = PipelineSet::on_frame(&device, None, FORMAT);
-        let set_ms = started.elapsed().as_secs_f64() * 1e3;
-        let in_set = set.take_pipeline_builds();
-        eprintln!("MEASURE first set alone (second build): {in_set} pipelines, {set_ms:.1} ms");
-        let mut total = 0;
-        let mut total_ms = 0.0;
-        let mut worst = 0.0_f64;
-        let deferred = set.deferred(&device);
-        let mut groups: Vec<(String, u32, f64)> = Vec::new();
-        for which in &deferred {
-            let started = Instant::now();
-            set.build_deferred(&device, *which);
-            let ms = started.elapsed().as_secs_f64() * 1e3;
-            let built = set.take_pipeline_builds();
-            total += built;
-            total_ms += ms;
-            worst = worst.max(ms);
-            let name = format!("{which:?}");
-            let name = name.split(['(', ' ', '{']).next().unwrap_or("").to_owned();
-            match groups.iter_mut().find(|(held, _, _)| *held == name) {
-                Some(group) => {
-                    group.1 += built;
-                    group.2 += ms;
-                }
-                None => groups.push((name, built, ms)),
-            }
-        }
-        for (name, built, ms) in &groups {
-            eprintln!("MEASURE   {name}: {built} pipelines, {ms:.1} ms");
-        }
-        eprintln!(
-            "MEASURE deferred: {} entries, {total} pipelines, {total_ms:.1} ms, worst entry {worst:.1} ms",
-            deferred.len()
-        );
     }
 }

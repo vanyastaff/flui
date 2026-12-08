@@ -99,6 +99,7 @@ impl PipelineKey {
 
 /// Every fixed-function mode [`blend_state_for`] maps: the modes a pipeline
 /// is keyed by, which a warm-up builds each keyed cache for (ADR-0419 §2).
+#[cfg(any(test, not(target_arch = "wasm32")))]
 pub(crate) const PORTER_DUFF_MODES: [BlendMode; 14] = [
     BlendMode::Clear,
     BlendMode::Src,
@@ -653,6 +654,7 @@ impl PipelineVariants {
 
     /// Takes the pipelines `other` built that this cache has not, `other`
     /// being a clone of this cache a warm-up built further (ADR-0419 §2).
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn absorb(&mut self, other: Self) {
         let Self {
             cache,

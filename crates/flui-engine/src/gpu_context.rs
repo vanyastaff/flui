@@ -26,6 +26,8 @@ use rustc_hash::FxHashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::pipelines::store::PipelineStore;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::pipelines::warmup::{Warmed, WarmupStart};
 use crate::{
     FrameLatency,
     blit::SurfaceBlitter,
@@ -38,10 +40,8 @@ use crate::{
     frame::painter_reports::{PainterReports, WindowFrame, WindowReport},
     layers::dispatcher::LayerDispatcher,
     painter::FramePainter,
-    pipelines::PipelineDevice,
     pipelines::WarmupScope,
     pipelines::set::PipelineLibrary,
-    pipelines::warmup::{Warmed, WarmupStart},
     resources::external_textures::{ExternalTextureRegistry, KeptTextures},
     surface::factory::{PendingSurface, SurfaceFactory},
     surface::slot::{SlotDevice, WindowSlot},
@@ -877,8 +877,9 @@ impl GpuContext {
     }
 
     /// The device, and the pipeline cache its pipelines are created through.
-    fn pipeline_device(&self) -> PipelineDevice<'_> {
-        PipelineDevice::ahead(self.domain.device(), self.driver_cache())
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pipeline_device(&self) -> crate::pipelines::PipelineDevice<'_> {
+        crate::pipelines::PipelineDevice::ahead(self.domain.device(), self.driver_cache())
     }
 
     /// The pipeline cache the device's pipelines are created through.
