@@ -7,7 +7,9 @@
 //!   take, in child order, the first free run of cells at or after the previous one's, in row
 //!   order. No child is moved back to fill a hole, so the visual order never departs from the
 //!   child order, which is the reading, focus and paint order. A cell named past the declared
-//!   tracks adds implicit tracks of the grid's implicit size.
+//!   tracks adds implicit tracks of the grid's implicit size. A row the cursor scans from column
+//!   0 and finds blocked at every column is blocked until the lowest end of what blocked it, so
+//!   the cursor jumps there rather than probing each row before it.
 //! - **Sizing.** Columns first: a content track takes the widest intrinsic width of the
 //!   children that span it alone; then each child that spans several tracks, the narrowest spans
 //!   first, shares its excess over its tracks and the gaps between them equally among the
@@ -23,7 +25,8 @@
 //!   `tracks::intrinsic_extent` does.
 //! - **A total past the largest finite length.** An axis whose tracks and gaps sum to a length
 //!   that is not finite is a layout error, in the layout, the dry layout and the intrinsic sizes,
-//!   so no cell or size the grid publishes is infinite.
+//!   and a child's offset is held to the finite range (`finite_coordinate`), so no cell,
+//!   offset or size the grid publishes is infinite.
 //! - **Cells.** Each child is laid out under loose constraints of its cell's size and aligned in
 //!   it by its own alignment or the grid's. Under `TextDirection::Rtl` column 0 is the rightmost
 //!   and a directional alignment's start is the right edge.

@@ -16,7 +16,7 @@
 //!   unbounded maximum a fraction resolves to zero.
 //! - **A negative or NaN `Fixed` length or `Fraction` is zero, and so is a flex factor that is
 //!   negative or not finite**, so no track resolves to a negative extent and no child of a
-//!   grid or a table is offered inverted constraints.
+//!   grid or a table is laid out in a negative cell.
 //! - **`Max` and `Min`** evaluate both operands against the same content and room and fold
 //!   the extents by `max`/`min` and the flex factors by [`combine_flex`]; they nest.
 //! - **`Intrinsic { flex }`**: the content's intrinsic extent is the track's floor, and a

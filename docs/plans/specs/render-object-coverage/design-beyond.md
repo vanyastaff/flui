@@ -263,7 +263,12 @@ single commit of a lazy sliver's shown answer, which W20 and W25 both join
     takes the tallest child at its resolved width. Flex tracks on an unbounded axis are a
     layout error, and so are an axis's tracks and gaps that sum past the largest finite length
     (a gap of `1e308` between three tracks), in the layout, the dry layout and the intrinsic
-    sizes: no cell or size the grid publishes is infinite.
+    sizes. A child's offset is held to the finite range, so no cell, offset or size the grid
+    publishes is infinite. A negative or NaN length or fraction, and a flex factor that is
+    negative or not finite, is zero in `TrackSize::extent`, for the table too.
+  - *A blocked row is jumped.* A row the placement cursor scanned from column 0 and found
+    blocked at every column sends it to the lowest end of what blocked it, so a deep span over
+    every column costs one step, not a probe per row.
   - *A flex track has no content floor.* `TrackSize::Flex` is the table's: a child wider than
     its share overflows its cell and the grid clips it through its `OverflowClip`. The floor is
     asked for explicitly, `Intrinsic { flex: Some(1.0) }`. CSS's implicit `min-width: auto` is

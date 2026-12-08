@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use flui_foundation::TextDirection;
 use flui_foundation::geometry::{Offset, Size};
 use flui_objects::{
-    AspectRatioFactor, GridParentData, MAX_GRID_TRACKS, RenderAspectRatio, RenderColoredBox,
-    RenderGrid, RenderParagraph, RenderTable, TrackSize,
+    AspectRatioFactor, GridParentData, MAX_GRID_TRACKS, RenderAspectRatio, RenderBaseline,
+    RenderColoredBox, RenderGrid, RenderParagraph, RenderTable, TrackSize,
 };
 use flui_painting::paint::Clip;
 use flui_painting::typography::TextSpan;
@@ -1384,7 +1384,8 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
     assert!(has_visual_overflow(&mut run));
 
     // A child aligned past a cell of 1e308 sits at the largest finite length, not at an
-    // infinity, and so does its baseline; a NaN alignment leaves it at its cell's start.
+    // infinity, and so does its baseline, 1e300 below its top; a NaN alignment leaves it at its
+    // cell's start.
     let mut run = lay_out(
         RenderGrid::new()
             .with_columns(vec![TrackSize::Fixed(1e308), TrackSize::Fixed(10.0)])
@@ -1397,7 +1398,12 @@ pub(super) fn harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_lengt
             leaf("nan", 10.0, 10.0).at(GridParentData::new().row(0).column(1).alignment(
                 AlignmentGeometry::Absolute(Alignment::new(f64::NAN, f64::NAN)),
             )),
-            node("low", box_node(paragraph("low"))).at(GridParentData::new()
+            node(
+                "low",
+                box_node(RenderBaseline::new(TextBaseline::Alphabetic, 1e300))
+                    .child(box_node(paragraph("low"))),
+            )
+            .at(GridParentData::new()
                 .row(1)
                 .column(1)
                 .alignment(AlignmentGeometry::Absolute(Alignment::new(-1.0, 3.0)))),

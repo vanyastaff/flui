@@ -3879,14 +3879,23 @@ Decisions the spec left open, taken here:
   `Grid`'s doc and W21 state it.
 - An axis whose tracks and gaps sum to a length that is not finite (a gap of `1e308` between
   three tracks, two tracks of `f64::MAX`) is `RenderError::contract_violation`, in the layout,
-  the dry layout and the intrinsic sizes, so no cell or size the grid publishes is infinite.
+  the dry layout and the intrinsic sizes; the columns are checked where they are resolved, so
+  the intrinsic height refuses them too. A child's offset is held to the finite range: a child
+  aligned past a cell near the largest finite length sits at `f64::MAX`, and a NaN alignment
+  leaves it at its cell's start. No cell, offset or size the grid publishes is infinite.
+- A negative or NaN `Fixed` length or `Fraction`, and a flex factor that is negative or not
+  finite, is zero in `TrackSize::extent`, the seam the table shares: no track resolves to a
+  negative extent, so no child is offered a maximum below its minimum.
 - `RenderGrid::inspect` writes the counts, the track lists and the implicit track (as `Debug`
   fields, as `RenderTable` writes its `TrackSize`), the gaps, the alignment (`alignment`, or
   `alignment_directional` with `x` standing for the start, as `GridParentData` reports its own),
   the text direction and the clip.
 - The flow pass of the placement reads the named areas and only the flowed areas that reach
-  past the cursor's row, which leave the list when the cursor moves to a later row. The overlap
-  check among named cells stays quadratic in the number of children that name a cell.
+  past the cursor's row, which leave the list when the cursor moves to a later row. A row the
+  cursor scanned from column 0 and found blocked at every column sends it to the lowest end of
+  the areas that blocked it, since every row before that end is blocked alike: 400 columns
+  blocked to the last row cost one jump, not 65 535 rows of probes. The overlap check among
+  named cells stays quadratic in the number of children that name a cell.
 - Under `TextDirection::Rtl` column 0 is the rightmost; a directional alignment resolves against
   the grid's direction, which `Grid` reads from the ambient `Directionality`.
 - The grid clips through `OverflowClip` when a child lies outside it, so it joins the boxes of
@@ -3914,13 +3923,20 @@ span of 0, and a child aligned past its cell hit under the later child),
 content rows, and one past the declared rows),
 `harness_grid_refuses_a_cell_past_its_track_limit`,
 `harness_grid_refuses_tracks_and_gaps_past_the_largest_finite_length` (a gap of `1e308` and
-tracks of `f64::MAX` on each axis, refused by the layout, the dry layout and the intrinsic size,
-and a large finite sum that lays out),
+tracks of `f64::MAX` on each axis, refused by the layout, the dry layout and every intrinsic
+size, the height included, each on a tree of its own since a failed query marks the node; a
+large finite sum that lays out; and children aligned past a cell of `1e308` or by a NaN
+alignment, whose offsets and baselines stay finite),
 `harness_grid_setters_report_what_they_change` and
 `harness_grid_describes_its_tracks_alignment_and_direction` (every field of `RenderGrid::inspect`
 and the spans and both alignments of `GridParentData`'s). The fraction row also lays out two
 halves on each axis with their gaps, a content track with a flex grown into the free room and a
-`min(40, content)` track. The unplaced-children row also flows a child that spans two rows. The
+`min(40, content)` track, and negative and NaN lengths, a NaN fraction and flex factors that
+are negative or infinite, each zero (`tracks.rs` holds the same for the table's path in
+`invalid_lengths_and_flex_factors_are_zero`). The flex-tracks row also lays a fraction column out
+0 wide under an unbounded width. The unplaced-children row also flows a child that spans two
+rows, jumps a row blocked at every column to the lowest end of its blockers, does not jump a row
+scanned from a later column, and places a child below 400 columns blocked to the last row. The
 content-track row also lays a `RenderTable` out over the same tracks and three full rows of
 cells, one of which shrinks from 90 to 20, and checks each child's offset and the width against
 the grid's at a width where the content column takes its widest and one where it shrinks
@@ -3997,6 +4013,15 @@ whole maximum when a spanning child reads a fraction track (a span over a fracti
 content track, 10 apart, under 100), and `tracks::room` not clamped at zero (gaps wider than the
 maximum). Equivalent: the flowed areas never pruned (the search reads more areas that cannot
 overlap the cursor's row and finds the same run).
+
+The fixes of the last review were mutated the same way, 14 mutants: caught at once the
+columns' or the rows' finite check dropped, the NaN branch or the clamp of `finite_coordinate`
+dropped, the jump taken from a row scanned from a later column, to the highest end or always,
+and each of the five zeroed track values passed through raw. Survived and now caught: the
+baselines of the layout and of the dry baseline summed raw (a child whose baseline is 1e300
+below its top, in place of a paragraph's, whose small baseline rounds into `f64::MAX`).
+Equivalent in result: the jump replaced by a step of one row, which only costs time; the grid
+family runs in 6 s with it and 0.08 s without, the 400 blocked columns being the difference.
 
 Files outside the task's list: `crates/flui-objects/src/layout/tracks.rs` (the gap,
 `reads_content`, `flexes`) and `table.rs` (the zero gap), `src/layout/mod.rs` and `src/lib.rs` of

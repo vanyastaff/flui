@@ -11,3 +11,9 @@
   `Directionality`, and reading order is the children's order.
 - **`flui-objects`**: `RenderGrid`, `GridParentData` and `MAX_GRID_TRACKS`, the render object and
   parent data under `Grid` and `GridCell`.
+
+### Fixed
+
+- **`flui-objects`**: a `TrackSize` whose `Fixed` length or `Fraction` is negative or NaN, or whose
+  flex factor is negative or not finite, is zero, so a `Table` column no longer resolves to a
+  negative width and lays its cells out at one.
