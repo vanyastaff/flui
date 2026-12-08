@@ -2,7 +2,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use super::{BundlePlatform, MAX_PROFILE_BYTES, Mode, Plan, Request, read_profile};
+use super::{BundlePlatform, Clock, MAX_PROFILE_BYTES, Mode, Plan, Request, read_profile};
 use crate::build::apple_opening::ApplePlatform;
 use crate::build::apple_signing::codesign::{CodeItem, shell_line, sign_args, verify_args};
 use crate::build::apple_signing::profile::Refusal;
@@ -97,7 +97,7 @@ impl Host {
                 assert_eq!(bytes, ENVELOPE, "the bytes read are the bytes decoded");
                 self.decoded.clone().map(String::into_bytes)
             },
-            now: SystemTime::UNIX_EPOCH + NOW,
+            clock: Clock::Fixed(SystemTime::UNIX_EPOCH + NOW),
         })
     }
 }
@@ -564,7 +564,10 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
     let description = plan.describe(Path::new("/out/Notes.app"), "com.example.notes", &domains());
     assert_eq!(
         description.before_compile,
-        vec!["security cms -D -i /project/signing/notes.mobileprovision"]
+        vec![
+            "read /project/signing/notes.mobileprovision, refused past 1048576 bytes",
+            "security cms -D -i <a temporary file holding the bytes read>",
+        ]
     );
     assert_eq!(
         description.nested_code,
@@ -578,7 +581,8 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
     assert_eq!(
         description.after_staging,
         vec![
-            "cp /project/signing/notes.mobileprovision /out/Notes.app/embedded.mobileprovision",
+            "write the bytes read from /project/signing/notes.mobileprovision to \
+             /out/Notes.app/embedded.mobileprovision",
             "codesign --force --sign 'Apple Development: Jane Doe (ABCDE12345)' --entitlements \
              Notes.entitlements /out/Notes.app",
             "codesign --verify --deep --strict --verbose=2 /out/Notes.app",
@@ -602,7 +606,7 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
          there)\n",
         "Once the bundle is staged, each nested code item found at these places is signed \
          first:\n  Frameworks/*.framework",
-        "Then the bundle, shown at the path it is published at:\n  cp ",
+        "Then the bundle, shown at the path it is published at:\n  write the bytes read from ",
         "Notes.entitlements, written in the scratch directory:\n<?xml",
     ] {
         assert!(text.contains(shown), "{shown}\n{text}");
@@ -624,7 +628,7 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
         );
     assert_eq!(
         mac.after_staging[0],
-        "cp /project/signing/notes.provisionprofile \
+        "write the bytes read from /project/signing/notes.provisionprofile to \
          /out/Notes.app/Contents/embedded.provisionprofile"
     );
     assert_eq!(mac.nested_code.len(), 5, "{:?}", mac.nested_code);
@@ -662,6 +666,25 @@ fn a_dry_run_lists_the_commands_for_the_bundle_as_staged() {
     );
     assert_eq!(simulator.signing, Signature::AdHoc);
     assert_eq!(simulator.entitlements, None);
+    // One note: the remark with the domains, the plain one without.
+    assert_eq!(
+        simulator.notes,
+        vec![
+            "The Simulator bundle is signed ad hoc, without the device's entitlements; the \
+             links of its associated domains (notes.example.com) do not open it until it is \
+             signed with a certificate and a profile that allows them"
+        ]
+    );
+    assert_eq!(
+        Plan::unconfigured(BundlePlatform::IosSimulator)
+            .describe(
+                Path::new("/out/Notes.app"),
+                "com.example.notes",
+                &Declarations::default(),
+            )
+            .notes,
+        vec!["A Simulator bundle is signed ad hoc, without the device's entitlements"]
+    );
     assert_eq!(
         simulator.after_staging,
         vec![
@@ -707,7 +730,7 @@ fn signing_embeds_the_bytes_checked_and_signs_inside_out() {
             assert_eq!(bytes, ENVELOPE);
             Ok(decoded.clone().into_bytes())
         },
-        now: SystemTime::UNIX_EPOCH + NOW,
+        clock: Clock::Fixed(SystemTime::UNIX_EPOCH + NOW),
     })
     .expect("a plan");
     // The file changes between the check and the signature.
@@ -718,12 +741,20 @@ fn signing_embeds_the_bytes_checked_and_signs_inside_out() {
     .expect("profile replaced");
 
     let mut ran: Vec<String> = Vec::new();
+    let embedded = bundle.join("embedded.mobileprovision");
     plan.sign(
         &bundle,
         "com.example.notes",
         &Declarations::default(),
         &scratch,
         &mut |program: &str, args: &[OsString]| {
+            // No signature seals the bundle before the profile is in it.
+            assert_eq!(
+                std::fs::read(&embedded).ok().as_deref(),
+                Some(ENVELOPE),
+                "the profile is embedded before {}",
+                shell_line(program, args)
+            );
             ran.push(shell_line(program, args));
             Ok(Vec::new())
         },
@@ -816,12 +847,18 @@ fn a_mac_bundle_embeds_its_profile_and_signs_its_nested_code() {
         )
         .expect("a Mac plan");
     let mut ran = Vec::new();
+    let embedded = bundle.join("Contents/embedded.provisionprofile");
     plan.sign(
         &bundle,
         "com.example.notes",
         &Declarations::default(),
         dir.path(),
         &mut |program: &str, args: &[OsString]| {
+            assert!(
+                embedded.is_file(),
+                "the profile is embedded before {}",
+                shell_line(program, args)
+            );
             ran.push(shell_line(program, args));
             Ok(Vec::new())
         },
@@ -929,5 +966,68 @@ fn an_ad_hoc_plan_signs_by_absolute_paths() {
         ran.iter()
             .all(|args| Path::new(args.last().expect("a path")).is_absolute()),
         "{ran:?}"
+    );
+}
+
+/// The expiry is checked when the plan is resolved and again when it signs,
+/// both against the plan's clock, never the day the test runs: a profile
+/// that expired in 2020 signs under a clock in 2019, and one valid then is
+/// refused under a clock past it.
+#[test]
+fn signing_checks_the_expiry_against_the_clock_the_plan_was_resolved_with() {
+    /// 2019-01-01T00:00:00Z.
+    const BEFORE: Duration = Duration::from_hours(429_528);
+    let resolve = |expires: &str, clock: Clock| {
+        let decoded = profile_plist(
+            ApplePlatform::Ios,
+            "ABCDE12345.com.example.notes",
+            expires,
+            "",
+        );
+        Plan::resolve(&Request {
+            platform: BundlePlatform::Ios,
+            settings: Some(&settings(
+                Some(CERTIFICATE),
+                Some("ABCDE12345"),
+                true,
+                false,
+            )),
+            project_dir: Path::new("/project"),
+            bundle_identifier: "com.example.notes",
+            declarations: &Declarations::default(),
+            mode: Mode::Build,
+            host_signs: true,
+            read_profile: &|_| Ok(Some(ENVELOPE.to_vec())),
+            decode: &|_| Ok(decoded.clone().into_bytes()),
+            clock,
+        })
+    };
+    let dir = tempfile::tempdir().expect("temp dir");
+    let bundle = dir.path().join("Notes.app");
+    std::fs::create_dir(&bundle).expect("bundle");
+    let plan = resolve(
+        "2020-01-01T00:00:00Z",
+        Clock::Fixed(SystemTime::UNIX_EPOCH + BEFORE),
+    )
+    .expect("valid in 2019");
+    plan.sign(
+        &bundle,
+        "com.example.notes",
+        &Declarations::default(),
+        dir.path(),
+        &mut |_, _| Ok(Vec::new()),
+    )
+    .expect("signed under the plan's clock");
+    assert_eq!(
+        resolve(
+            "2020-01-01T00:00:00Z",
+            Clock::Fixed(SystemTime::UNIX_EPOCH + NOW)
+        ),
+        Err(Error::Profile {
+            path: PathBuf::from("/project/signing/notes.mobileprovision"),
+            refusal: Refusal::Expired {
+                on: "2020-01-01T00:00:00Z".to_owned()
+            },
+        })
     );
 }

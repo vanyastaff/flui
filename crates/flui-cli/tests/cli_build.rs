@@ -628,7 +628,8 @@ fn a_mac_build_off_a_mac_signs_nothing_and_says_so() {
 }
 
 /// `flui build ios --dry-run` prints how the bundle would be signed: the
-/// profile's decoding, where nested code is looked for, the profile's copy,
+/// profile read and its bytes decoded, where nested code is looked for,
+/// those bytes written into the bundle,
 /// `codesign` with the entitlements file and the verification, and the
 /// entitlements with the declared domain; it compiles nothing and writes
 /// nothing of its own. With `--json` it is the `build.plan` event between
@@ -660,11 +661,12 @@ fn a_dry_run_prints_the_signing_plan_and_builds_nothing() {
         let profile = root.join("signing/notes.mobileprovision");
         for expected in [
             "Signing: signed with the application's certificate".to_owned(),
-            format!("security cms -D -i {}", profile.display()),
+            format!("read {}, refused past 1048576 bytes", profile.display()),
+            "security cms -D -i <a temporary file holding the bytes read>".to_owned(),
             "Frameworks/*.framework, Frameworks/*.dylib: codesign --force --sign 'Apple \
              Development: Jane Doe (ABCDE12345)' <item>"
                 .to_owned(),
-            format!("cp {} ", profile.display()),
+            format!("write the bytes read from {} to ", profile.display()),
             "notes.app/embedded.mobileprovision".to_owned(),
             "codesign --force --sign 'Apple Development: Jane Doe (ABCDE12345)' --entitlements \
              notes.entitlements"

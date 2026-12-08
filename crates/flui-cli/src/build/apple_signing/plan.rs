@@ -85,11 +85,33 @@ pub(crate) type ReadProfile<'a> = dyn Fn(&Path) -> std::io::Result<Option<Vec<u8
 /// prints, or what the tool wrote when it fails.
 pub(crate) type DecodeProfile<'a> = dyn Fn(&[u8]) -> Result<Vec<u8>, String> + 'a;
 
+/// What a plan reads the time from: the system's clock in a build, a fixed
+/// instant in a test, so no test depends on the day it runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Clock {
+    /// `SystemTime::now`.
+    System,
+    /// Always this instant.
+    #[cfg(test)]
+    Fixed(SystemTime),
+}
+
+impl Clock {
+    fn now(self) -> SystemTime {
+        match self {
+            Self::System => SystemTime::now(),
+            #[cfg(test)]
+            Self::Fixed(instant) => instant,
+        }
+    }
+}
+
 /// What a plan is resolved from. `host_signs` says whether this host has
 /// `codesign` and `security`; `read_profile` reads at most
 /// [`MAX_PROFILE_BYTES`] and one more of the regular file at a path (`None`
 /// when none is there), and `decode` runs `security cms -D` over the bytes
-/// read, so a test states both.
+/// read, so a test states both; `clock` is what the profile's expiry is
+/// checked against, now and again when the plan signs.
 pub(crate) struct Request<'a> {
     pub(crate) platform: BundlePlatform,
     pub(crate) settings: Option<&'a Settings>,
@@ -100,12 +122,14 @@ pub(crate) struct Request<'a> {
     pub(crate) host_signs: bool,
     pub(crate) read_profile: &'a ReadProfile<'a>,
     pub(crate) decode: &'a DecodeProfile<'a>,
-    pub(crate) now: SystemTime,
+    pub(crate) clock: Clock,
 }
 
 /// How a bundle is signed.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Plan {
+    /// What the expiry is checked against at resolution and at signing.
+    clock: Clock,
     platform: BundlePlatform,
     signer: Signer,
 }
@@ -153,9 +177,9 @@ pub(crate) struct Description {
     pub(crate) entitlements_file: Option<String>,
     /// The entitlements, as the XML property list written to that file.
     pub(crate) entitlements: Option<String>,
-    /// The commands run before the build compiles. The profile is read
-    /// once: the bytes decoded and checked here are the ones the bundle
-    /// embeds.
+    /// What runs before the build compiles: the profile file read once,
+    /// and `security cms -D` over a temporary copy of the bytes read, the
+    /// ones checked here and written into the bundle.
     pub(crate) before_compile: Vec<String>,
     /// Where the build looks for nested code once the bundle is staged,
     /// each line a place and the command each item found there is signed
@@ -187,9 +211,10 @@ enum Step<'a> {
 impl Step<'_> {
     fn shell_line(&self) -> String {
         match self {
-            Self::EmbedProfile { source, to, .. } => shell_line(
-                "cp",
-                &[source.as_os_str().to_owned(), to.as_os_str().to_owned()],
+            Self::EmbedProfile { source, to, .. } => format!(
+                "write the bytes read from {} to {}",
+                source.display(),
+                to.display()
             ),
             Self::Run { program, args } => shell_line(program, args),
         }
@@ -203,6 +228,7 @@ impl Plan {
     pub(crate) fn unconfigured(platform: BundlePlatform) -> Self {
         Self {
             platform,
+            clock: Clock::System,
             signer: if platform == BundlePlatform::IosSimulator {
                 Signer::AdHoc
             } else {
@@ -256,6 +282,7 @@ impl Plan {
                 needs_host(request)?;
                 return Ok(Self {
                     platform,
+                    clock: request.clock,
                     signer: Signer::AdHoc,
                 });
             }
@@ -272,6 +299,7 @@ impl Plan {
                 needs_host(request)?;
                 return Ok(Self {
                     platform,
+                    clock: request.clock,
                     signer: Signer::Certificate {
                         identity,
                         profile: None,
@@ -317,6 +345,7 @@ impl Plan {
         };
         let plan = Self {
             platform,
+            clock: request.clock,
             signer: Signer::Certificate {
                 identity,
                 profile: Some(Box::new(Profile {
@@ -327,7 +356,7 @@ impl Plan {
                 })),
             },
         };
-        plan.check_profile(request.bundle_identifier, request.declarations, request.now)?;
+        plan.check_profile(request.bundle_identifier, request.declarations)?;
         Ok(plan)
     }
 
@@ -429,13 +458,12 @@ impl Plan {
         ))
     }
 
-    /// Whether the decoded profile allows what the bundle claims at `now`;
-    /// nothing to check without a decoded profile.
+    /// Whether the decoded profile allows what the bundle claims now, by
+    /// the plan's clock; nothing to check without a decoded profile.
     fn check_profile(
         &self,
         bundle_identifier: &str,
         declarations: &Declarations,
-        now: SystemTime,
     ) -> Result<(), Error> {
         let (
             Signer::Certificate {
@@ -459,7 +487,7 @@ impl Plan {
                 &profile.team,
                 identity,
                 &entitlements,
-                now,
+                self.clock.now(),
             )
             .map_err(|refusal| Error::Profile {
                 path: profile.source.clone(),
@@ -553,7 +581,7 @@ impl Plan {
         let Some(identity) = self.identity() else {
             return Ok(());
         };
-        self.check_profile(bundle_identifier, declarations, SystemTime::now())?;
+        self.check_profile(bundle_identifier, declarations)?;
         let bundle = std::path::absolute(bundle)?;
         let scratch = std::path::absolute(scratch)?;
         let entitlements_file = match self.entitlements(bundle_identifier, declarations) {
@@ -610,9 +638,17 @@ impl Plan {
             ..
         } = &self.signer
         {
-            before_compile.push(shell_line(
-                "security",
-                &decode_profile_args(&profile.source),
+            before_compile.push(format!(
+                "read {}, refused past {MAX_PROFILE_BYTES} bytes",
+                profile.source.display()
+            ));
+            // `security` decodes a copy of the bytes read, in a file of its
+            // own, never the path `flui.toml` names.
+            let mut decode = decode_profile_args(Path::new("copy"));
+            decode.pop();
+            before_compile.push(format!(
+                "{} <a temporary file holding the bytes read>",
+                shell_line("security", &decode)
             ));
             if profile.decoded.is_none() {
                 notes.push(
@@ -622,12 +658,14 @@ impl Plan {
                 );
             }
         }
-        if self.platform == BundlePlatform::IosSimulator {
+        let remark = self.remark(bundle_identifier, declarations);
+        // The remark of a Simulator bundle with domains says this already.
+        if self.platform == BundlePlatform::IosSimulator && remark.is_none() {
             notes.push(
                 "A Simulator bundle is signed ad hoc, without the device's entitlements".to_owned(),
             );
         }
-        notes.extend(self.remark(bundle_identifier, declarations));
+        notes.extend(remark);
         let platform = self.platform.apple();
         let nested_code = self.identity().map_or_else(Vec::new, |identity| {
             nested_code_places(platform)
@@ -770,7 +808,7 @@ impl BundlePlan {
             host_signs,
             read_profile: &read_profile,
             decode: &decode_profile,
-            now: SystemTime::now(),
+            clock: Clock::System,
         })?;
         Ok(Self {
             plan,

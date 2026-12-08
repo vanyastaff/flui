@@ -480,10 +480,11 @@ refused, and `flui build macos`, which stages no bundle off a Mac, copies the
 bare executable and says it is not signed, as `--universal` does on any host.
 The `--json` artifact's `signing` is `signed`, `ad-hoc` or `unsigned`.
 
-`--dry-run` resolves the same plan and prints it: the command that decodes the
-profile before the compile, the places nested code is looked for with the
-command each item found there is signed with, then the commands that sign and
-verify the bundle, shown at the path it is published at, the notes, and the
+`--dry-run` resolves the same plan and prints it: the profile file read before
+the compile and `security cms -D` over a temporary copy of the bytes read, the
+places nested code is looked for with the command each item found there is
+signed with, then those bytes written into the bundle and the commands that
+sign and verify it, shown at the path it is published at, the notes, and the
 entitlements plist, which the build writes in its scratch directory. It
 compiles, stages and signs nothing. With `--json` it emits `build.start`, one
 `build.plan` event carrying that plan, and `build.done` with `"dry_run": true`
