@@ -50,6 +50,55 @@ pub(crate) enum FocusIndicator {
 /// uniformly rather than only on synthetic activation.
 const PRESS_DEACTIVATION_DELAY: Duration = Duration::from_millis(100);
 
+/// The parts few wells set, behind one pointer so the view of every other
+/// well stays small: the control it stands for, and the presses beyond the
+/// tap.
+#[derive(Clone, Default)]
+struct SeldomParts {
+    /// The node the control around the well is to assistive technology,
+    /// carried by the well's own interactive node in place of a `Semantics`
+    /// wrapper (ADR-0322 §1).
+    description: Option<Description>,
+    double_tap: Option<TapCallback>,
+    long_press: Option<TapCallback>,
+    secondary_tap: Option<TapCallback>,
+}
+
+impl SeldomParts {
+    /// Which presses beyond the tap are set.
+    fn presses(&self) -> PressSet {
+        PressSet {
+            tap: false,
+            double_tap: self.double_tap.is_some(),
+            long_press: self.long_press.is_some(),
+            secondary_tap: self.secondary_tap.is_some(),
+        }
+    }
+}
+
+/// The presses a well has a handler for. A change of set rebuilds its tap,
+/// whose press group mounts a recognizer for each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PressSet {
+    tap: bool,
+    double_tap: bool,
+    long_press: bool,
+    secondary_tap: bool,
+}
+
+impl PressSet {
+    fn any(self) -> bool {
+        self.primary() || self.secondary_tap
+    }
+
+    /// Whether a press of the primary button has a handler: Flutter's
+    /// `_primaryButtonEnabled`. Only then does the well take a primary press
+    /// and show its wave.
+    fn primary(self) -> bool {
+        self.tap || self.double_tap || self.long_press
+    }
+}
+
 /// An M3 interactive surface over a child: a state layer and press ripples,
 /// clipped to its shape — see [`InkWell`]'s docs.
 ///
@@ -91,9 +140,11 @@ const PRESS_DEACTIVATION_DELAY: Duration = Duration::from_millis(100);
 ///
 /// # `enabled` derivation (`isInteractive`)
 ///
-/// Flutter's `enabled` is `true` when ANY of six tap-family callbacks is
-/// set (`isWidgetEnabled`, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:1291-1303`). This well takes
-/// [`InkWell::on_tap`] only, so its switch is `on_tap.is_some()`, unless the
+/// Flutter's `enabled` is `true` when any of its press callbacks is set
+/// (`isWidgetEnabled`, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:1291-1303`).
+/// This well takes [`InkWell::on_tap`], [`InkWell::on_double_tap`],
+/// [`InkWell::on_long_press`] and [`InkWell::on_secondary_tap`], so its switch is
+/// whether any of them is set, unless the
 /// control around it sets one: a `ListTile` is enabled or not whatever its
 /// handler. The switch is the node's (ADR-0322 §2, §3): while it is off
 /// [`WidgetState::Disabled`] is set, and a well that describes a control
@@ -153,11 +204,9 @@ pub struct InkWell {
     states_controller: Option<WidgetStatesController>,
     focus_node: Option<Rc<FocusNode>>,
     focus_indicator: FocusIndicator,
-    /// The node the control around the well is to assistive technology,
-    /// carried by the well's own interactive node in place of a `Semantics`
-    /// wrapper (ADR-0322 §1). Shared, so a well that describes nothing pays
-    /// one word for it.
-    description: Option<Rc<Description>>,
+    /// What few wells set (the control they stand for, the presses beyond
+    /// the tap), shared: a well that sets none pays one word for it.
+    seldom: Option<Rc<SeldomParts>>,
     /// The well's switch, when the control around it sets one: a `ListTile`
     /// is enabled or not whatever its handler. `None` takes the switch from
     /// the handler, as Flutter's `isWidgetEnabled` does.
@@ -184,7 +233,7 @@ impl InkWell {
             states_controller: None,
             focus_node: None,
             focus_indicator: FocusIndicator::Ring,
-            description: None,
+            seldom: None,
             enabled: None,
         }
     }
@@ -196,7 +245,7 @@ impl InkWell {
         self
     }
 
-    /// Sets the tap handler. Presence of a handler is what makes this
+    /// Sets the tap handler. A handler for any press is what makes this
     /// `InkWell` interactive — see [`InkWell`]'s docs's `enabled`
     /// section.
     #[must_use]
@@ -257,14 +306,14 @@ impl InkWell {
     /// `enabled`, and its tap and focus add their actions and flags.
     #[must_use]
     pub(crate) fn description(mut self, description: Description) -> Self {
-        self.description = Some(Rc::new(description));
+        self.seldom_mut().description = Some(description);
         self
     }
 
     /// Sets the well's switch apart from its handler: an enabled well with
     /// no handler is not disabled, and still mounts no tap, takes no focus
-    /// and tracks no pointer (ADR-0322 §2). Defaults to whether
-    /// [`InkWell::on_tap`] is set.
+    /// and tracks no pointer (ADR-0322 §2). Defaults to whether a press has a
+    /// handler ([`InkWell::on_tap`] and the presses beside it).
     #[must_use]
     pub(crate) fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = Some(enabled);
@@ -275,12 +324,66 @@ impl InkWell {
     /// [`WidgetState::Disabled`] and its node's switch read — see the module
     /// doc's `enabled` section.
     fn is_enabled(&self) -> bool {
-        self.enabled.unwrap_or(self.on_tap.is_some())
+        self.enabled.unwrap_or(self.has_handler())
     }
 
     /// Whether the well responds to interaction: enabled and given a handler.
     fn is_interactive(&self) -> bool {
-        self.is_enabled() && self.on_tap.is_some()
+        self.is_enabled() && self.has_handler()
+    }
+
+    /// Whether any press of the well has a handler: Flutter's
+    /// `isWidgetEnabled` over the presses this well takes.
+    fn has_handler(&self) -> bool {
+        self.presses().any()
+    }
+
+    /// The presses the well has a handler for.
+    fn presses(&self) -> PressSet {
+        PressSet {
+            tap: self.on_tap.is_some(),
+            ..self
+                .seldom
+                .as_deref()
+                .map_or_else(PressSet::default, SeldomParts::presses)
+        }
+    }
+
+    /// The seldom parts to write, allocated on the first one a well sets.
+    fn seldom_mut(&mut self) -> &mut SeldomParts {
+        Rc::make_mut(self.seldom.get_or_insert_with(Rc::default))
+    }
+
+    /// Sets the handler of a double tap. A well with one waits for the
+    /// double-tap timeout before a lone tap fires, as Flutter's does.
+    #[must_use]
+    pub fn on_double_tap<R: flui_sdk::view::EventOutcome>(
+        mut self,
+        callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
+    ) -> Self {
+        self.seldom_mut().double_tap = Some(crate::event_callback::press_callback(callback));
+        self
+    }
+
+    /// Sets the handler of a long press, which assistive technology is
+    /// offered as *show context menu*.
+    #[must_use]
+    pub fn on_long_press<R: flui_sdk::view::EventOutcome>(
+        mut self,
+        callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
+    ) -> Self {
+        self.seldom_mut().long_press = Some(crate::event_callback::press_callback(callback));
+        self
+    }
+
+    /// Sets the handler of a tap of the secondary button.
+    #[must_use]
+    pub fn on_secondary_tap<R: flui_sdk::view::EventOutcome>(
+        mut self,
+        callback: impl Fn(&mut flui_sdk::view::EventContext<'_>) -> R + 'static,
+    ) -> Self {
+        self.seldom_mut().secondary_tap = Some(crate::event_callback::press_callback(callback));
+        self
     }
 }
 
@@ -305,8 +408,16 @@ struct Activation {
     hold: Option<PressHold>,
 }
 
+/// A well's handlers as a build gave them: the tap, and the seldom parts
+/// that hold the other presses.
+#[derive(Default)]
+struct Handlers {
+    on_tap: Option<TapCallback>,
+    seldom: Option<Rc<SeldomParts>>,
+}
+
 /// What the well's state, its tap, its key bindings and its deactivation
-/// timer share, in one allocation: the current handler, the activation and
+/// timer share, in one allocation: the current handlers, the activation and
 /// the indication. The tap and the bindings are made once per state and read
 /// this at event time, so a rebuild allocates none of them.
 ///
@@ -314,9 +425,9 @@ struct Activation {
 /// strong references they hold form no cycle; the timer's listener holds it
 /// weakly.
 struct Core {
-    /// Refreshed every `build()`, so an activation always calls the
-    /// *current* handler.
-    on_tap: RefCell<Option<TapCallback>>,
+    /// The handlers the last `build()` gave: refreshed every build, so an
+    /// activation or a press always calls the *current* one.
+    handlers: RefCell<Handlers>,
     /// The last activation: its hold on `Pressed` and the timer that ends
     /// it.
     activation: RefCell<Activation>,
@@ -350,7 +461,7 @@ impl Core {
     /// anyway from showing a press.
     fn activate(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
         // Cloned out, so the slot is free while the handler runs.
-        let Some(handler) = self.on_tap.borrow().clone() else {
+        let Some(handler) = self.handlers.borrow().on_tap.clone() else {
             return ActionOutcome::NotPerformed;
         };
         // Flutter order (`activateOnIntent`, `flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:882-899`):
@@ -417,11 +528,30 @@ impl Core {
         drop(outgoing);
     }
 
+    /// Run the current handler of a press beyond the tap, which `slot`
+    /// picks: cloned out, so the slot is free while the handler runs. A well
+    /// built without it since the press group was made runs nothing.
+    fn run_seldom(
+        &self,
+        ctx: &mut flui_sdk::view::EventContext<'_>,
+        slot: impl Fn(&SeldomParts) -> &Option<TapCallback>,
+    ) {
+        let handler = self
+            .handlers
+            .borrow()
+            .seldom
+            .as_deref()
+            .and_then(|parts| slot(parts).clone());
+        if let Some(handler) = handler {
+            handler(ctx);
+        }
+    }
+
     /// What a key activation runs: a wave from the centre, released at
     /// once, then the activation. A disabled well's node keeps these
     /// bindings declared and switched off, so the intent stops at the well.
     fn activate_by_key(&self, ctx: &mut flui_sdk::view::EventContext<'_>) -> ActionOutcome {
-        if self.on_tap.borrow().is_none() {
+        if self.handlers.borrow().on_tap.is_none() {
             return ActionOutcome::NotPerformed;
         }
         // A key activation has no contact: its wave grows from the centre
@@ -462,9 +592,10 @@ pub struct InkWellState {
     /// The activation intents bound to `core`, made once, so the node keeps
     /// the chain it layered them in across builds.
     bindings: ActionBindings,
-    /// The tap and the wave it drives, made once: it reads the handler from
-    /// `core` at event time. The node is handed it while the well is enabled
-    /// and has a handler.
+    /// The tap and the wave it drives, made again only when the set of
+    /// presses with a handler changes: it reads the handlers from `core` at
+    /// event time. The node is handed it while the well is enabled and has a
+    /// handler.
     tap: Rc<ControlTap>,
 }
 
@@ -544,12 +675,15 @@ impl StatefulView for InkWell {
             ctx.rebuild_handle(),
         );
         let core = Rc::new_cyclic(|this| Core {
-            on_tap: RefCell::new(self.on_tap.clone()),
+            handlers: RefCell::new(Handlers {
+                on_tap: self.on_tap.clone(),
+                seldom: self.seldom.clone(),
+            }),
             activation: RefCell::default(),
             indication,
             this: std::rc::Weak::clone(this),
         });
-        let tap = Rc::new(press_feedback(&core));
+        let tap = Rc::new(press_feedback(&core, self.presses()));
         let bindings = ActionBindings::new([
             ActionBinding::shared::<ActivateIntent, Core>(&core),
             ActionBinding::shared::<ButtonActivateIntent, Core>(&core),
@@ -597,6 +731,12 @@ impl ViewState<InkWell> for InkWellState {
         if !new_view.is_interactive() {
             self.core.cancel_pending_deactivation();
             self.core.release_press_hold();
+        }
+        // A new set of presses mounts a new press group, whose recognizers
+        // the tap shapes; the same set keeps the tap and its group.
+        let presses = new_view.presses();
+        if presses != old_view.presses() {
+            self.tap = Rc::new(press_feedback(&self.core, presses));
         }
         // Re-home the states controller when the caller swaps in a
         // genuinely different one. A rebuild that re-clones the SAME
@@ -649,7 +789,10 @@ impl ViewState<InkWell> for InkWellState {
         let interactive = view.is_interactive();
         // The replaced handler is dropped after the slot's borrow ends: its
         // `Drop` is the author's.
-        let replaced = self.core.on_tap.replace(view.on_tap.clone());
+        let replaced = self.core.handlers.replace(Handlers {
+            on_tap: view.on_tap.clone(),
+            seldom: view.seldom.clone(),
+        });
         drop(replaced);
 
         // An idle well attaches no painter, so it records nothing; a state
@@ -690,8 +833,12 @@ impl ViewState<InkWell> for InkWellState {
             Some(focus_node) => node.focus_node(Rc::clone(focus_node)),
             None => node.focusable("InkWell"),
         };
-        if let Some(description) = &view.description {
-            node = node.semantics(Description::clone(description));
+        if let Some(description) = view
+            .seldom
+            .as_deref()
+            .and_then(|parts| parts.description.as_ref())
+        {
+            node = node.semantics(description.clone());
         }
         if view.focus_indicator == FocusIndicator::Ring {
             node = node.focus_ring();
@@ -723,34 +870,11 @@ impl ViewState<InkWell> for InkWellState {
 /// pointer's cancel. They arrive before the recognizer sees the same event,
 /// and only observe, so recognition is untouched.
 ///
-/// Made once per state: the tap reads the current handler from `core`.
-fn press_feedback(core: &Rc<Core>) -> ControlTap {
-    let (down, up, tap, cancel) = (
-        Rc::clone(core),
-        Rc::clone(core),
-        Rc::clone(core),
-        Rc::clone(core),
-    );
+/// Made when the state is created and again when the set of presses with a
+/// handler changes: the tap reads the current handlers from `core`.
+fn press_feedback(core: &Rc<Core>, presses: PressSet) -> ControlTap {
     let (on_up, on_button_up, on_cancel) = (Rc::clone(core), Rc::clone(core), Rc::clone(core));
-    ControlTap::new()
-        .on_tap_down(move |_ctx, details| {
-            down.indication.press(
-                Some(Point::new(
-                    details.local_position.dx,
-                    details.local_position.dy,
-                )),
-                Some(details.pointer.get()),
-            );
-        })
-        .on_tap_up(move |_ctx, details| {
-            up.indication.release(Some(details.pointer.get()));
-        })
-        .on_tap(move |ctx| {
-            tap.activate(ctx);
-        })
-        .on_tap_cancel(move |_ctx, details| {
-            cancel.indication.cancel(Some(details.pointer.get()));
-        })
+    let mut feedback = ControlTap::new()
         // An `Up` is the last held button coming up, so it always ends the
         // press. A button released while another is still held arrives as a
         // `ButtonChange` (through a move): only the primary's ends the press
@@ -771,7 +895,56 @@ fn press_feedback(core: &Rc<Core>) -> ControlTap {
             if let PointerEvent::Cancel(cancel) = dispatch.local {
                 on_cancel.indication.cancel(Some(cancel.pointer.id.get()));
             }
-        })
+        });
+    // The wave follows a primary press only while one of the primary presses
+    // has a handler, as Flutter's `InkWell` wires its tap slots on
+    // `_primaryButtonEnabled`: a well that takes only the secondary tap leaves
+    // a primary press to the detectors around it.
+    if presses.primary() {
+        let (down, up, cancel) = (Rc::clone(core), Rc::clone(core), Rc::clone(core));
+        feedback = feedback
+            .on_tap_down(move |_ctx, details| {
+                down.indication.press(
+                    Some(Point::new(
+                        details.local_position.dx,
+                        details.local_position.dy,
+                    )),
+                    Some(details.pointer.get()),
+                );
+            })
+            .on_tap_up(move |_ctx, details| {
+                up.indication.release(Some(details.pointer.get()));
+            })
+            .on_tap_cancel(move |_ctx, details| {
+                cancel.indication.cancel(Some(details.pointer.get()));
+            });
+    }
+    // Each press is a slot of the group only while the well has its handler:
+    // assistive technology is offered a click only for a tap handler, a
+    // double tap delays every lone tap, and a long press offers a context
+    // menu.
+    if presses.tap {
+        let tap = Rc::clone(core);
+        feedback = feedback.on_tap(move |ctx| {
+            tap.activate(ctx);
+        });
+    }
+    if presses.double_tap {
+        let core = Rc::clone(core);
+        feedback =
+            feedback.on_double_tap(move |ctx| core.run_seldom(ctx, |parts| &parts.double_tap));
+    }
+    if presses.long_press {
+        let core = Rc::clone(core);
+        feedback =
+            feedback.on_long_press(move |ctx| core.run_seldom(ctx, |parts| &parts.long_press));
+    }
+    if presses.secondary_tap {
+        let core = Rc::clone(core);
+        feedback = feedback
+            .on_secondary_tap(move |ctx| core.run_seldom(ctx, |parts| &parts.secondary_tap));
+    }
+    feedback
 }
 
 #[cfg(test)]

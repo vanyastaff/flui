@@ -29,7 +29,8 @@ use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::SignalWriteExt;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    Center, Semantics, SizedBox, Text, WidgetState, WidgetStates, WidgetStatesController,
+    Center, GestureDetector, Semantics, SizedBox, Text, WidgetState, WidgetStates,
+    WidgetStatesController,
 };
 use flui_testing::scenario::gesture::{Gesture, Pointer, tap_at};
 use flui_testing::scenario::tree::nodes_below_window;
@@ -124,7 +125,7 @@ pub fn disabled_ink_well_does_not_fire_a_tap_callback() {
     // proves something if a *would-be* tap on a disabled InkWell is
     // observably inert. It mounts with no `on_tap` at all (there is nothing
     // to fire), which is the only way to construct a disabled `InkWell` —
-    // `is_interactive()` is derived from `on_tap.is_some()`, not a separate
+    // `is_interactive()` is derived from whether a press has a handler, not a separate
     // flag (see the `InkWell` docs).
     let states = WidgetStatesController::default();
     let mut t = Tester::mount_in(
@@ -1162,4 +1163,241 @@ pub fn a_well_is_hit_over_its_whole_box_and_hides_what_is_behind() {
         "the tap beside the label taps the well once and reaches nothing behind it"
     );
     t.finish();
+}
+
+/// Each press a well takes reaches its own handler and no other: a double tap does not also
+/// fire the tap, a long press does not fire it either, and the secondary button fires only
+/// its own. Flutter 3.50.1's `InkWell` gives the same answers (`ink_well.dart`'s
+/// `handleTap`, `handleDoubleTap`, `handleLongPress`, `handleSecondaryTap`).
+pub fn each_press_of_a_well_reaches_its_own_handler() {
+    type Act = fn(&mut Tester);
+    let cases: [(&str, Act, &[&str]); 4] = [
+        ("tap", |t| t.tap(&find::text("Well")), &["tap"]),
+        ("double tap", double_tap, &["double"]),
+        (
+            "long press",
+            |t| t.long_press(&find::text("Well")),
+            &["long"],
+        ),
+        (
+            "secondary tap",
+            |t| t.secondary_tap(&find::text("Well")),
+            &["secondary"],
+        ),
+    ];
+    for (name, act, expected) in cases {
+        let log: TapLog = Rc::default();
+        let (tap, double, long, secondary) = (log.clone(), log.clone(), log.clone(), log.clone());
+        let mut t = Tester::mount_in(
+            InkWell::new()
+                .child(labelled(60.0, 40.0))
+                .on_tap(move |_| tap.borrow_mut().push("tap"))
+                .on_double_tap(move |_| double.borrow_mut().push("double"))
+                .on_long_press(move |_| long.borrow_mut().push("long"))
+                .on_secondary_tap(move |_| secondary.borrow_mut().push("secondary")),
+            window(60, 40),
+        );
+        act(&mut t);
+        if name == "tap" {
+            assert!(
+                log.borrow().is_empty(),
+                "a lone tap waits for the double-tap timeout"
+            );
+        }
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(log.borrow().as_slice(), expected, "{name}");
+        t.finish();
+    }
+}
+
+/// A well whose only handler is a press other than the tap is enabled and answers that press:
+/// Flutter's `isWidgetEnabled` counts every press callback, not only `onTap`.
+pub fn a_well_with_only_another_press_is_enabled() {
+    type Mount = fn(InkWell, TapLog) -> InkWell;
+    type Act = fn(&mut Tester);
+    let cases: [(&str, Mount, Act); 3] = [
+        (
+            "double tap",
+            |well, log| well.on_double_tap(move |_| log.borrow_mut().push("double tap")),
+            double_tap,
+        ),
+        (
+            "long press",
+            |well, log| well.on_long_press(move |_| log.borrow_mut().push("long press")),
+            |t| t.long_press(&find::text("Well")),
+        ),
+        (
+            "secondary tap",
+            |well, log| well.on_secondary_tap(move |_| log.borrow_mut().push("secondary tap")),
+            |t| t.secondary_tap(&find::text("Well")),
+        ),
+    ];
+    for (name, mount, act) in cases {
+        let log: TapLog = Rc::default();
+        let states = WidgetStatesController::default();
+        let well = InkWell::new()
+            .child(labelled(60.0, 40.0))
+            .states_controller(states.clone());
+        let mut t = Tester::mount_in(mount(well, log.clone()), window(60, 40));
+        assert!(
+            !states.value().contains_state(WidgetState::Disabled),
+            "a {name} handler enables the well"
+        );
+        act(&mut t);
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(log.borrow().as_slice(), [name]);
+        assert_eq!(
+            click_of(&t.read(&find::text("Well"))),
+            None,
+            "a well without a tap handler offers no click"
+        );
+        t.finish();
+    }
+}
+
+/// A press the well has no handler for reaches the detector around it: the well takes a
+/// primary press only while one of its primary presses has a handler and the secondary button
+/// only while its secondary tap has one, as Flutter 3.50.1's `InkWell` wires its detector
+/// (`_primaryButtonEnabled`, `_secondaryButtonEnabled`).
+pub fn a_press_the_well_does_not_take_reaches_the_detector_around_it() {
+    type Mount = fn(InkWell) -> InkWell;
+    type Act = fn(&mut Tester);
+    let cases: [(&str, Mount, Act); 2] = [
+        (
+            "secondary tap on a tapping well",
+            |well| well.on_tap(|_| {}),
+            |t| t.secondary_tap(&find::text("Well")),
+        ),
+        (
+            "tap on a well with only a secondary tap",
+            |well| well.on_secondary_tap(|_| {}),
+            |t| t.tap(&find::text("Well")),
+        ),
+    ];
+    for (name, mount, act) in cases {
+        let log: TapLog = Rc::default();
+        let (tap, secondary) = (log.clone(), log.clone());
+        let mut t = Tester::mount_in(
+            GestureDetector::new()
+                .on_tap(move |_| tap.borrow_mut().push("outer"))
+                .on_secondary_tap(move |_| secondary.borrow_mut().push("outer"))
+                .child(mount(InkWell::new().child(labelled(60.0, 40.0)))),
+            window(60, 40),
+        );
+        act(&mut t);
+        t.pump_for(Duration::from_millis(400));
+        assert_eq!(log.borrow().as_slice(), ["outer"], "{name}");
+        t.finish();
+    }
+}
+
+/// Two taps on the well's centre, past the double-tap minimum between them (40 ms in Flutter
+/// 3.50.1).
+fn double_tap(t: &mut Tester) {
+    let finger = HeldPointer::touch();
+    let at = LogicalPoint::new(30.0, 20.0);
+    finger.press(t, at);
+    finger.release(t);
+    t.pump_for(Duration::from_millis(50));
+    finger.press(t, at);
+    finger.release(t);
+}
+/// A rebuild that adds a press the well did not take gives it the recognizer for it, and one
+/// that takes the press away removes it, so the press goes to the detector around the well
+/// again: the well's presses, the tap among them, follow its view.
+pub fn a_rebuild_changes_the_presses_a_well_answers() {
+    let log: TapLog = Rc::default();
+    let presses = flui_testing::widgets::SharedSignal::new(Presses {
+        tap: true,
+        secondary_tap: false,
+    });
+    let mut t = Tester::mount_in(
+        PressesProbe {
+            presses: presses.clone(),
+            log: log.clone(),
+        },
+        window(60, 40),
+    );
+    let rebuild = |t: &mut Tester, tap, secondary_tap| {
+        presses.set(Presses { tap, secondary_tap });
+        t.pump();
+    };
+    let secondary = |t: &mut Tester| t.secondary_tap(&find::text("Well"));
+    let tap = |t: &mut Tester| {
+        t.tap(&find::text("Well"));
+        t.pump_for(Duration::from_millis(400));
+    };
+    secondary(&mut t);
+    rebuild(&mut t, true, true);
+    secondary(&mut t);
+    rebuild(&mut t, true, false);
+    secondary(&mut t);
+    rebuild(&mut t, false, true);
+    tap(&mut t);
+    rebuild(&mut t, true, true);
+    tap(&mut t);
+    assert_eq!(
+        log.borrow().as_slice(),
+        [
+            "outer secondary",
+            "secondary",
+            "outer secondary",
+            "outer tap",
+            "tap"
+        ],
+        "each press reaches the well exactly while the view gives it a handler"
+    );
+    t.finish();
+}
+
+/// The presses [`PressesProbe`] gives its well a handler for.
+#[derive(Clone, Copy, PartialEq)]
+struct Presses {
+    tap: bool,
+    secondary_tap: bool,
+}
+
+/// A well with the handlers `presses` names, inside a detector that logs the taps and the
+/// secondary taps the well leaves to it.
+#[derive(Clone, StatefulView)]
+struct PressesProbe {
+    presses: flui_testing::widgets::SharedSignal<Presses>,
+    log: TapLog,
+}
+
+struct PressesProbeState {
+    presses: flui_testing::widgets::SharedSignal<Presses>,
+}
+
+impl StatefulView for PressesProbe {
+    type State = PressesProbeState;
+    fn create_state(&self, _ctx: &dyn LifecycleContext) -> Self::State {
+        PressesProbeState {
+            presses: self.presses.clone(),
+        }
+    }
+}
+
+impl ViewState<PressesProbe> for PressesProbeState {
+    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
+        self.presses.bind(ctx);
+    }
+
+    fn build(&self, view: &PressesProbe, ctx: &dyn BuildContext) -> impl IntoView {
+        let presses = self.presses.get(ctx);
+        let mut well = InkWell::new().child(labelled(60.0, 40.0));
+        if presses.tap {
+            let log = view.log.clone();
+            well = well.on_tap(move |_| log.borrow_mut().push("tap"));
+        }
+        if presses.secondary_tap {
+            let log = view.log.clone();
+            well = well.on_secondary_tap(move |_| log.borrow_mut().push("secondary"));
+        }
+        let (tap, secondary) = (view.log.clone(), view.log.clone());
+        GestureDetector::new()
+            .on_tap(move |_| tap.borrow_mut().push("outer tap"))
+            .on_secondary_tap(move |_| secondary.borrow_mut().push("outer secondary"))
+            .child(well)
+    }
 }
