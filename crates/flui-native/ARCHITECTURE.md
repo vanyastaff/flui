@@ -3248,7 +3248,18 @@ posts a window makes to itself, the surface target, the pacer of a modal loop.
   registration, its text services and its touchpad viewport
   (`a_window_that_outlives_its_platform_revokes_its_drop_target_inside_com`).
   A drag source holds none: its `DoDragDrop` runs from the owner window, which
-  lives no longer than the loop that holds its own `Rc`.
+  lives no longer than the loop that holds its own `Rc`. The COM objects the
+  host implements are the exception to `!Send`: COM may call one, and release
+  it for the last time, on any thread, so each `#[implement]` type is
+  `Send + Sync` (a static assertion beside each). What one holds of the owner
+  thread's state (the drop target's cells, the data object's provider, the
+  text store's document) is a `ComState` (`owner/windows/com_state.rs`), a key
+  into the owner thread's table: a method on another thread answers
+  `RPC_E_WRONG_THREAD`, and state released there is dropped by its owner
+  (`a_com_objects_state_answers_its_own_thread_and_refuses_another`,
+  `state_released_on_another_thread_is_dropped_by_its_owner`). Plain data is
+  held thread-safe instead: the format enumerator's `Arc` and atomic index,
+  the viewport handler's channel sender.
 - **Refusal.** A registration on a window that is gone, or on a handle the OS
   recycled for another window, is refused, and the callback is dropped right
   there. Whether a handle still names its wrapper's window is
@@ -5789,9 +5800,9 @@ initialise reports `precise_scroll` and `trackpad_gestures` `Unavailable`
 (`input::availability::windows`), otherwise `Native`. The system offers a
 contact in `DM_POINTERHITTEST` to the window under it; only a `PT_TOUCHPAD`
 pointer is handed to the viewport, so touch and pen stay raw `WM_POINTER`
-contacts. The viewport's handler only appends a plain `ViewportReading`
-(status or content transform) to a queue; `Update` runs it synchronously and
-the window drains the queue afterwards, so no user code runs inside a COM
+contacts. The viewport's handler only sends a plain `ViewportReading`
+(status or content transform) over a channel; `Update` runs it synchronously and
+the window takes the readings afterwards, so no user code runs inside a COM
 callback. The viewport is shared as `Rc<ComViewport>` and every COM call runs
 with no `RefCell` borrow of the window's touchpad held. Delivery goes through
 a per-window outbox: an input callback that runs a nested message loop (a

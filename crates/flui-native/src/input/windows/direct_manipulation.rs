@@ -14,9 +14,9 @@
 //!
 //! A manual-update viewport only runs when asked: `IDirectManipulationUpdateManager::Update`
 //! processes the contacts seen since the last call and delivers the handler
-//! callbacks, synchronously, on the calling thread. The handler only appends
-//! a [`crate::input::assembly::ViewportReading`] to a queue;
-//! the pump drains it after `Update` returned, so no user code runs inside a
+//! callbacks, synchronously, on the calling thread. The handler only sends
+//! a [`crate::input::assembly::ViewportReading`] over a channel;
+//! the pump takes them after `Update` returned, so no user code runs inside a
 //! COM callback, and no `RefCell` borrow of the window's touchpad is held
 //! across a COM call or user code.
 //!

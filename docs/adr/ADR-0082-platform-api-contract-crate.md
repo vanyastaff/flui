@@ -271,7 +271,8 @@ owner-only for this callback, `PlatformWindow::on_input` takes `Box<dyn FnMut(Pl
 DispatchEventResult>` without `Send` (ADR-0207 §8); the refusal, not a registrar type, is what
 keeps that sound while the window is `Send`, and the other `on_*` callbacks keep `+ Send` until their
 slots move the same way. Once the window is owner-local (ADR-0327 §1), a callback is reached only
-through an `Rc` window, the compiler refuses the off-owner registration, and `OwnerSlot` is deleted.
+through an `Rc` window, the compiler refuses the off-owner registration, and no window holds an `OwnerSlot` (ADR-0327 §1
+keeps it for the state of COM objects alone).
 `an_input_callback_registered_off_the_owner_thread_is_refused` and the `ui_pass` fixture
 `input_callback_captures_rc` pin it. Only the headless and Win32 paths ran on the implementing
 host; AppKit, UIKit, Android and web are type-checked (UIKit not even that without `clang`).
