@@ -1,7 +1,7 @@
 //! The session's input policy, the scenario's window rule and the OS-input announcement
 //! (ADR-0238 §5, §11), on the headless target with a scripted OS lane.
 
-use parking_lot::Mutex;
+use flui_foundation::sync::CrossThreadMutex;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -538,8 +538,8 @@ fn a_sequence_the_lane_cannot_send_is_refused_before_any_event() {
 
 /// A scripted agent whose hello serves `element.tap`, answering it after `delay`, and the
 /// methods it was asked.
-fn serving_taps(delay: Duration) -> (ScriptedAgent, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
+fn serving_taps(delay: Duration) -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<String>>>) {
+    let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
@@ -595,7 +595,7 @@ fn a_gesture_the_agent_serves_goes_to_it_except_on_the_os_path() {
         .call::<method::ElementTap>(tap_increment())
         .expect("the agent answers the tap");
     assert_eq!(tapped.via, InputPath::Synthetic);
-    let taps = |asked: &Mutex<Vec<String>>| {
+    let taps = |asked: &CrossThreadMutex<Vec<String>>| {
         asked
             .lock()
             .iter()
@@ -675,8 +675,8 @@ fn a_handles_gesture_on_the_synthetic_path_is_sent_to_the_agent_not_composed() {
 
 /// A scripted agent whose hello serves every gesture, answering each that it ran, and the
 /// methods it was asked.
-fn serving_every_gesture() -> (ScriptedAgent, Arc<Mutex<Vec<String>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
+fn serving_every_gesture() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<String>>>) {
+    let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
@@ -791,8 +791,8 @@ type Asked = (String, Option<InputPolicy>);
 /// A scripted agent whose hello serves `element.tap`, `element.long_press` and
 /// `element.scroll_until`, answering each that it ran synthetically, and each method it was asked
 /// with the `via` it was asked with.
-fn recording_via() -> (ScriptedAgent, Arc<Mutex<Vec<Asked>>>) {
-    let asked = Arc::new(Mutex::new(Vec::new()));
+fn recording_via() -> (ScriptedAgent, Arc<CrossThreadMutex<Vec<Asked>>>) {
+    let asked = Arc::new(CrossThreadMutex::new(Vec::new()));
     let log = Arc::clone(&asked);
     let agent = ScriptedAgent::start(
         &[
@@ -830,7 +830,7 @@ fn a_scroll_until() -> flui_driver::protocol::input::ScrollUntilParams {
 }
 
 /// The method the agent was asked last, and its `via`.
-fn last_asked(asked: &Mutex<Vec<Asked>>) -> Option<Asked> {
+fn last_asked(asked: &CrossThreadMutex<Vec<Asked>>) -> Option<Asked> {
     asked.lock().last().cloned()
 }
 

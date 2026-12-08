@@ -1,7 +1,7 @@
 //! The Simulator's window scripted for the iOS Simulator lane's accessibility read:
 //! [`ScriptedSimulatorScreen`].
 
-use parking_lot::{Mutex, MutexGuard};
+use flui_foundation::sync::{CrossThreadMutex, CrossThreadMutexGuard};
 use std::sync::Arc;
 
 use crate::error::Result;
@@ -44,10 +44,10 @@ impl Script {
 /// another.
 #[derive(Debug, Clone)]
 pub struct ScriptedSimulatorScreen {
-    script: Arc<Mutex<Script>>,
+    script: Arc<CrossThreadMutex<Script>>,
 }
 
-fn lock(script: &Mutex<Script>) -> MutexGuard<'_, Script> {
+fn lock(script: &CrossThreadMutex<Script>) -> CrossThreadMutexGuard<'_, Script> {
     script.lock()
 }
 
@@ -56,7 +56,7 @@ impl ScriptedSimulatorScreen {
     #[must_use]
     pub fn new(title: impl Into<String>, screen: HostScreen) -> Self {
         Self {
-            script: Arc::new(Mutex::new(Script {
+            script: Arc::new(CrossThreadMutex::new(Script {
                 title: title.into(),
                 identity: Vec::new(),
                 screen,

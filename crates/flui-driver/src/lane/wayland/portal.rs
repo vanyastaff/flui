@@ -6,6 +6,11 @@
 //! step is a lane the host cannot run ([`mapping::portal_response`]). The portal's session lives
 //! as long as the connection that made it, which the lane keeps for as long as it sends.
 
+#![expect(
+    clippy::disallowed_types,
+    reason = "the D-Bus option and result dictionaries are keyed by the portal's own names, which come from outside the process"
+)]
+
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
 
