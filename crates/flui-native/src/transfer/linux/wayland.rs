@@ -119,7 +119,7 @@ struct State {
     /// to.
     queue: Option<QueueHandle<WaylandState>>,
     devices: Vec<SeatDevice>,
-    /// What the compositor told of each live offer, a device's or a drag's.
+    /// What the compositor told of the offers of the devices and the drags.
     told: ToldOffers<WlDataOffer>,
 }
 
@@ -463,7 +463,8 @@ impl DataDevices {
 // records what the compositor said, and runs no handler.
 
 /// A data offer's user data, none of its state: what the compositor told of
-/// the offer is the devices' ([`ToldOffers`]), on the owner thread.
+/// the offer is kept on the owner thread in a [`ToldOffers`], the data
+/// devices' for a `wl_data_offer` and the primary selection's for its offers.
 pub(crate) struct OfferData;
 
 /// A protocol object that can tell whether it is still alive: a destroyed
@@ -478,10 +479,11 @@ impl<P: Proxy + PartialEq> LiveObject for P {
     }
 }
 
-/// What the compositor told of each live offer of one kind, owner-local: an
+/// What the compositor told of the offers of one kind, owner-local: an
 /// offer's user data hold none of it, since `wayland-client` requires them
-/// to be `Send + Sync`. An offer destroyed since is dropped as the next one
-/// is first told of, so the table holds the live offers and one more at most.
+/// to be `Send + Sync`. The offers destroyed since an offer was first told of
+/// are dropped as the next one is, so the table holds at most the offers
+/// alive at that moment and the new one.
 #[derive(Debug)]
 pub(crate) struct ToldOffers<Offer> {
     told: Vec<(Offer, OfferTold)>,
@@ -822,8 +824,8 @@ mod tests {
 
     /// What the compositor told of an offer is kept per offer, and an offer
     /// destroyed since is dropped as the next is first told of: offers made
-    /// and destroyed one after another leave the table at two, the live one
-    /// and the one before it, however many there were.
+    /// and destroyed one after another leave in the table only the offers
+    /// still alive, however many there were.
     #[test]
     fn told_offers_keep_each_offer_and_drop_the_destroyed() {
         let mut table = ToldOffers::default();

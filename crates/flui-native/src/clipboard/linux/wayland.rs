@@ -372,9 +372,11 @@ impl WaylandClipboard for SeatClipboard {
     fn selection_offers_hint(&self) -> Option<bool> {
         let seat = self.last_input.latest()?.seat;
         let offer = self.devices.selection_of(&seat)?;
-        self.devices.told(&offer, |told| {
+        // An offer told nothing names no type.
+        let named = self.devices.told(&offer, |told| {
             told.types().iter().any(|mime| mime == CONCEALED_HINT)
-        })
+        });
+        Some(named.unwrap_or(false))
     }
 
     fn has_primary_selection(&self) -> bool {

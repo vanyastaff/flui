@@ -64,7 +64,7 @@ pub(super) struct Primary {
     manager: Option<(u32, ZwpPrimarySelectionDeviceManagerV1)>,
     queue: Option<QueueHandle<WaylandState>>,
     devices: Vec<PrimaryDevice>,
-    /// What the compositor told of each live offer of the devices.
+    /// What the compositor told of the offers of the devices.
     told: ToldOffers<ZwpPrimarySelectionOfferV1>,
     /// The application's selection.
     owned: Option<Owned>,
