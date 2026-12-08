@@ -114,30 +114,51 @@ fn cache_responses(concurrent: bool) {
         let load = async {
             let (a, b) = if concurrent {
                 let (a, same_cache, b) = tokio::join!(
-                    first.resolve_async(&first_services),
-                    first.clone().resolve_async(&first_services),
-                    second.resolve_async(&second_services)
+                    first.resolve_async(
+                        &first_services,
+                        &flui_painting::paint::ImageRequest::full()
+                    ),
+                    first.clone().resolve_async(
+                        &first_services,
+                        &flui_painting::paint::ImageRequest::full()
+                    ),
+                    second.resolve_async(
+                        &second_services,
+                        &flui_painting::paint::ImageRequest::full()
+                    )
                 );
                 let original = a.as_ref().expect("first image decodes");
                 let shared = same_cache.expect("same-cache image decodes");
                 assert_eq!(
-                    (original.width(), original.height()),
-                    (shared.width(), shared.height()),
+                    (original.pixels.width(), original.pixels.height()),
+                    (shared.pixels.width(), shared.pixels.height()),
                     "subscribers of one cache must share the response"
                 );
                 (a, b)
             } else {
-                let a = first.resolve_async(&first_services).await;
+                let a = first
+                    .resolve_async(&first_services, &flui_painting::paint::ImageRequest::full())
+                    .await;
                 assert!(
-                    second.cached(&second_services).is_none(),
+                    second
+                        .cached(
+                            &second_services,
+                            &flui_painting::paint::ImageRequest::full()
+                        )
+                        .is_none(),
                     "another cache must not inherit the first cache's response"
                 );
-                let b = second.resolve_async(&second_services).await;
+                let b = second
+                    .resolve_async(
+                        &second_services,
+                        &flui_painting::paint::ImageRequest::full(),
+                    )
+                    .await;
                 (a, b)
             };
             [a, b].map(|image| {
                 let image = image.expect("HTTP image decodes");
-                (image.width(), image.height())
+                (image.pixels.width(), image.pixels.height())
             })
         };
         tokio::time::timeout(DECODE_BUDGET, load)
@@ -152,10 +173,10 @@ fn cache_responses(concurrent: bool) {
         "distinct caches must not share HTTP responses (concurrent={concurrent})"
     );
     let cached = first
-        .cached(&first_services)
+        .cached(&first_services, &flui_painting::paint::ImageRequest::full())
         .expect("the same cache keeps its decoded image");
     assert_eq!(
-        (cached.width(), cached.height()),
+        (cached.pixels.width(), cached.pixels.height()),
         first_dimensions,
         "another cache must not overwrite the first cache's response"
     );
@@ -175,29 +196,49 @@ fn an_image_missing_a_service_answers_which_one() {
     let http = ScriptedHttp::new();
     let network = NetworkImage::new(URL);
     let cache_only = ImageServices::new().with_image_cache(Arc::new(ImageCache::default()));
-    let answered = block_on(network.resolve_async(&cache_only));
+    let answered =
+        block_on(network.resolve_async(&cache_only, &flui_painting::paint::ImageRequest::full()));
     assert!(
         matches!(&answered, Err(ImageProviderError::HttpUnavailable { url }) if url == URL),
         "{answered:?}"
     );
-    assert!(network.cached(&cache_only).is_none());
+    assert!(
+        network
+            .cached(&cache_only, &flui_painting::paint::ImageRequest::full())
+            .is_none()
+    );
 
     let client_only = ImageServices::new().with_http(http.handle());
-    let answered = block_on(network.resolve_async(&client_only));
+    let answered =
+        block_on(network.resolve_async(&client_only, &flui_painting::paint::ImageRequest::full()));
     assert!(
         matches!(&answered, Err(ImageProviderError::ImageCacheUnavailable { image }) if image == URL),
         "{answered:?}"
     );
-    assert!(network.cached(&client_only).is_none());
+    assert!(
+        network
+            .cached(&client_only, &flui_painting::paint::ImageRequest::full())
+            .is_none()
+    );
     assert_eq!(http.requests_to(URL), 0, "nothing is sent");
 
     let asset = AssetImage::new("logo.png");
-    let answered = block_on(asset.resolve_async(&ImageServices::new()));
+    let answered = block_on(asset.resolve_async(
+        &ImageServices::new(),
+        &flui_painting::paint::ImageRequest::full(),
+    ));
     assert!(
         matches!(&answered, Err(ImageProviderError::ImageCacheUnavailable { image }) if image == "logo.png"),
         "{answered:?}"
     );
-    assert!(asset.cached(&ImageServices::new()).is_none());
+    assert!(
+        asset
+            .cached(
+                &ImageServices::new(),
+                &flui_painting::paint::ImageRequest::full()
+            )
+            .is_none()
+    );
 }
 
 /// An asset image whose host lacks the bundle, or names a key no bundle can
@@ -211,25 +252,36 @@ fn an_image_missing_a_service_answers_which_one() {
 fn an_asset_image_without_a_bundle_or_with_a_bad_key_answers_which() {
     let no_bundle = ImageServices::new().with_image_cache(Arc::new(ImageCache::default()));
     let asset = AssetImage::new("logo.png");
-    let answered = block_on(asset.resolve_async(&no_bundle));
+    let answered =
+        block_on(asset.resolve_async(&no_bundle, &flui_painting::paint::ImageRequest::full()));
     assert!(
         matches!(&answered, Err(ImageProviderError::AssetBundleUnavailable { key }) if key == "logo.png"),
         "{answered:?}"
     );
-    assert!(asset.cached(&no_bundle).is_none());
+    assert!(
+        asset
+            .cached(&no_bundle, &flui_painting::paint::ImageRequest::full())
+            .is_none()
+    );
 
     let bundle = flui_platform::assets::AssetBundle::new(Arc::new(
         flui_platform::assets::DirectoryAssets::new(std::env::temp_dir()),
     ));
     let with_bundle = no_bundle.clone().with_asset_bundle(bundle);
     let escaping = AssetImage::new("../logo.png");
-    let answered = block_on(escaping.resolve_async(&with_bundle));
+    let answered =
+        block_on(escaping.resolve_async(&with_bundle, &flui_painting::paint::ImageRequest::full()));
     assert!(
         matches!(&answered, Err(ImageProviderError::InvalidAssetKey { key, .. }) if key == "../logo.png"),
         "{answered:?}"
     );
-    assert!(escaping.cached(&with_bundle).is_none());
-    let answered = block_on(escaping.resolve_async(&no_bundle));
+    assert!(
+        escaping
+            .cached(&with_bundle, &flui_painting::paint::ImageRequest::full())
+            .is_none()
+    );
+    let answered =
+        block_on(escaping.resolve_async(&no_bundle, &flui_painting::paint::ImageRequest::full()));
     assert!(
         matches!(&answered, Err(ImageProviderError::InvalidAssetKey { key, .. }) if key == "../logo.png"),
         "a bad key is named before a missing bundle: {answered:?}"

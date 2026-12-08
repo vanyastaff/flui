@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use flui_foundation::CreationSite;
 use flui_foundation::geometry::{Rect, Size};
-use flui_objects::RenderImage;
-use flui_painting::paint::Image as PixelImage;
+use flui_objects::{DisplayDemand, RenderImage};
 use flui_painting::paint::{BlendMode, ImageRepeat};
+use flui_painting::paint::{DecodedImage, Image as PixelImage};
 use flui_painting::styling::Color;
 use flui_painting::{Alignment, BoxFit, ImagePlacement};
 use flui_rendering::protocol::BoxProtocol;
+use flui_view::environment::MediaQuery;
 use flui_view::prelude::{LifecycleContext, StatefulView, ViewState};
 use flui_view::{BoxedView, BuildContext, IntoView, RenderView, ViewExt, impl_render_view};
 
@@ -49,18 +50,19 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 ///
 /// When [`ImageProvider::cache_key`] returns `Some(key)`, `Image` subscribes
 /// to that key for as long as it stays mounted. Subscribing first probes
-/// [`ImageProvider::cached`] synchronously — a hit (e.g. after
+/// [`ImageProvider::cached`] synchronously: a hit (e.g. after
 /// unmount+remount, or a second widget mounted with the same key) renders
 /// immediately with **no placeholder frame**. A miss shows the same empty-box
-/// placeholder a sync failure would, and the render updates in place once the
-/// load answers: the provider's [`DecodeJob`](super::DecodeJob), run on the
-/// UI runtime's background lanes, or else its
+/// placeholder a sync failure would. The load starts after the first layout,
+/// once the widget knows the size it shows, and the render updates in place
+/// once it answers: the provider's [`DecodeJob`](super::DecodeJob), run on
+/// the UI runtime's background lanes, or else its
 /// [`ImageProvider::resolve_async`]. On a host without background lanes a
 /// decode job runs on the owner thread, so the image still shows, a frame
 /// late. For `memory`, `file`, `asset` and `network` the UI runtime's image
-/// cache keeps the decoded images, and two widgets mounted with the same
-/// source while a load is in flight share ONE load rather than starting two;
-/// unmounting the last of them cancels it.
+/// cache keeps the decoded images, one entry per source, and two widgets
+/// mounted with the same source while a load is in flight share ONE load
+/// rather than starting two; unmounting the last of them cancels it.
 ///
 /// The subscription is keyed on [`cache_key`](ImageProvider::cache_key), not
 /// on provider instance identity: rebuilding with a freshly constructed
@@ -68,6 +70,22 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// change the key cancels the in-flight load and retires the generation it
 /// was issued under, so a result that settles afterwards can no longer reach
 /// this widget: an out-of-order pair of loads cannot show the loser.
+///
+/// # The size decoded
+///
+/// A keyed provider is asked for the pixels the laid-out box draws at the
+/// device pixel ratio (`MediaQuery::device_pixel_ratio_of`, else the
+/// pipeline's), from the box `RenderImage` takes under the constraints of
+/// its last layout and the [`fit`](Image::fit): each axis keeps the smallest
+/// step `source × 2^(-k/4)` at least as large as it is drawn (ADR-0422). A
+/// layout that grows past the pixels shown loads once more and keeps showing
+/// them until the answer; one that shrinks, or grows within a step, loads
+/// nothing. `BoxFit::None`, a [`center_slice`](Image::center_slice) and
+/// [`full_resolution`](Image::full_resolution) keep the whole source. The
+/// layout and the intrinsic sizes read the source's size, never the decoded
+/// one, so the widget takes the same box at every decode size. A failed
+/// upgrade keeps the pixels shown and is not asked again until the source
+/// changes or the widget remounts.
 ///
 /// # Gapless playback
 ///
@@ -98,8 +116,7 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 ///
 /// Deferred (tracked, not silently missing): frame, loading and error
 /// builders (an error renders the same empty box as no data, with a
-/// `tracing::warn!`), a decode at the size the image is shown at, and font
-/// unification.
+/// `tracing::warn!`) and font unification.
 ///
 /// [`from_image`]: Image::from_image
 /// [`new`]: Image::new
@@ -118,6 +135,7 @@ pub struct Image {
     color_blend_mode: BlendMode,
     opacity: f64,
     gapless_playback: bool,
+    full_resolution: bool,
     #[view(site)]
     site: CreationSite,
 }
@@ -143,6 +161,7 @@ impl Image {
             color_blend_mode: BlendMode::SrcIn,
             opacity: 1.0,
             gapless_playback: false,
+            full_resolution: false,
             site: CreationSite::here(),
         }
     }
@@ -357,6 +376,20 @@ impl Image {
         self
     }
 
+    /// Decodes the source at its own size whatever the layout shows, for
+    /// content shown under a zoom past its layout.
+    ///
+    /// By default a keyed provider (`memory`, `file`, `asset`, `network`, or
+    /// any provider with a [`cache_key`](ImageProvider::cache_key)) is asked
+    /// for the pixels the laid-out box draws at the device pixel ratio, a
+    /// step of `2^(-1/4)` at most above them on each axis, and asked again
+    /// when the layout grows past them (ADR-0422).
+    #[must_use]
+    pub fn full_resolution(mut self) -> Self {
+        self.full_resolution = true;
+        self
+    }
+
     /// Resolves the provider synchronously, warns and clears on failure,
     /// and builds the leaf [`RawImage`] view directly — no subscription.
     fn build_sync(&self) -> BoxedView {
@@ -373,14 +406,17 @@ impl Image {
                 None
             }
         };
-        self.raw(image)
+        self.raw(image.map(DecodedImage::full), None)
     }
 
     /// Builds the leaf [`RawImage`] view carrying `image` (or the empty
-    /// placeholder when `None`) with this widget's current layout config.
-    fn raw(&self, image: Option<PixelImage>) -> BoxedView {
+    /// placeholder when `None`) with this widget's current layout config and
+    /// the display demand its render object writes, if a state sizes the
+    /// decode.
+    fn raw(&self, image: Option<DecodedImage>, demand: Option<DisplayDemand>) -> BoxedView {
         RawImage {
             image,
+            demand,
             placement: self.placement,
             width: self.width,
             height: self.height,
@@ -398,20 +434,25 @@ impl StatefulView for Image {
     type State = ImageState;
 
     fn create_state(&self, ctx: &dyn LifecycleContext) -> Self::State {
-        // `ViewState::init_state` is handed a `BuildContext` but NOT the view,
-        // so the provider the first resolve needs is copied here. Later
-        // rebuilds reach the fresh view through `did_update_view` / `build`.
+        // `ViewState::init_state` is handed a `LifecycleContext` but NOT the
+        // view, so what the first resolve needs is copied here. Later
+        // rebuilds reach the fresh view through `did_update_view` and
+        // `apply_view`.
         ImageState {
             resolver: super::resolve::ImageResolver::new(
-                Rc::clone(&self.provider),
-                self.gapless_playback,
-                ctx.rebuild_handle(),
+                super::resolve::ResolverView {
+                    provider: Rc::clone(&self.provider),
+                    gapless_playback: self.gapless_playback,
+                    placement: self.placement,
+                    full_resolution: self.full_resolution,
+                },
+                ctx,
             ),
         }
     }
 }
 
-/// Persistent state for [`Image`] — **opaque**.
+/// Persistent state for [`Image`]: **opaque**.
 ///
 /// `pub` only because it is the `State` associated type of a public
 /// [`StatefulView`] impl and Rust forbids a crate-private type there. It has
@@ -424,8 +465,19 @@ pub struct ImageState {
 
 impl ViewState<Image> for ImageState {
     /// Resolve the provider the widget mounted with.
-    fn init_state(&mut self, ctx: &dyn LifecycleContext) {
-        self.resolver.init(ctx);
+    fn init_state(&mut self, _ctx: &dyn LifecycleContext) {
+        self.resolver.init();
+    }
+
+    /// Take the placement, `full_resolution` and the device pixel ratio
+    /// (`MediaQuery::device_pixel_ratio_of`, a tracked dependency, so a move
+    /// to a screen of another ratio rebuilds and checks the size again).
+    fn apply_view(&mut self, view: &Image, ctx: &dyn BuildContext) {
+        self.resolver.apply(
+            view.placement,
+            view.full_resolution,
+            MediaQuery::device_pixel_ratio_of(ctx),
+        );
     }
 
     /// Paint whatever frame the resolver has published.
@@ -436,7 +488,7 @@ impl ViewState<Image> for ImageState {
         if !self.resolver.is_subscribed() {
             return view.build_sync();
         }
-        view.raw(self.resolver.frame())
+        view.raw(self.resolver.frame(), Some(self.resolver.demand().clone()))
     }
 
     /// Re-resolve when the cache key changed.
@@ -458,7 +510,10 @@ impl ViewState<Image> for ImageState {
 /// Private: [`Image`] is the only public entry point.
 #[derive(Clone, Debug)]
 struct RawImage {
-    image: Option<PixelImage>,
+    image: Option<DecodedImage>,
+    /// Where the render object writes its layout's constraints, for the
+    /// state that sizes the decode; `None` for a provider resolved inline.
+    demand: Option<DisplayDemand>,
     placement: ImagePlacement,
     width: Option<f64>,
     height: Option<f64>,
@@ -476,6 +531,21 @@ impl RawImage {
             | render.set_color_blend_mode(self.color_blend_mode)
             | render.set_opacity(self.opacity)
     }
+
+    /// The size of the source shown: the box is sized by it (the smallest
+    /// constraints while there is no image). `RenderImage` itself *retains*
+    /// the last source size across `set_image(None)`, a deliberate superset
+    /// so a caller can reserve space for a not-yet-loaded image, so the
+    /// widget drives that dimension explicitly rather than inheriting a size
+    /// from an image it is no longer showing.
+    fn source_size(&self) -> Size {
+        self.image.as_ref().map_or(Size::ZERO, |decoded| {
+            Size::new(
+                f64::from(decoded.source_size.0),
+                f64::from(decoded.source_size.1),
+            )
+        })
+    }
 }
 
 impl RenderView for RawImage {
@@ -483,22 +553,15 @@ impl RenderView for RawImage {
     type RenderObject = RenderImage;
 
     fn create_render_object(&self, _ctx: &flui_view::RenderObjectContext<'_>) -> RenderImage {
-        // `intrinsic_size = Size::ZERO` gives `constraints.smallest()` under
-        // loose layout, so an absent image occupies no space and does not
-        // panic.
-        let mut render = match &self.image {
-            Some(decoded) => RenderImage::from_image(decoded.clone(), self.placement),
-            None => RenderImage::new(Size::ZERO, self.placement),
-        };
-        let initial_impact = render.set_width(self.width) | render.set_height(self.height);
-        debug_assert_eq!(
-            initial_impact,
-            if self.width.is_some() || self.height.is_some() {
-                flui_rendering::RenderUpdateImpact::LAYOUT
-            } else {
-                flui_rendering::RenderUpdateImpact::NONE
-            },
-        );
+        // A source size of zero gives `constraints.smallest()` under loose
+        // layout, so an absent image occupies no space and does not panic.
+        let mut render = RenderImage::new(self.source_size(), self.placement);
+        // A new render object is laid out and painted whatever these mark.
+        let _born_dirty = render
+            .set_image(self.image.as_ref().map(|decoded| decoded.pixels.clone()))
+            | render.set_display_demand(self.demand.clone())
+            | render.set_width(self.width)
+            | render.set_height(self.height);
         // The colour, blend mode and opacity arrive with the first build: a
         // render element is born dirty, and every build of one pushes its
         // configuration through `update_render_object` after the mount
@@ -511,22 +574,12 @@ impl RenderView for RawImage {
         _ctx: &flui_view::RenderObjectContext<'_>,
         render: &mut RenderImage,
     ) -> flui_rendering::RenderUpdateImpact {
-        let mut impact = self.update_paint(render)
+        self.update_paint(render)
             | render.set_width(self.width)
-            | render.set_height(self.height);
-
-        // The box is sized by the image it is showing (the smallest
-        // constraints while there is no image). `RenderImage` itself *retains* the last
-        // intrinsic size across `set_image(None)` — a deliberate superset so
-        // a caller can reserve space for a not-yet-loaded image — so the
-        // widget layer drives that dimension explicitly rather than
-        // inheriting a size from an image it is no longer showing.
-        impact |= render.set_source_size(match &self.image {
-            Some(decoded) => decoded.size(),
-            None => Size::ZERO,
-        });
-        impact |= render.set_image(self.image.clone());
-        impact
+            | render.set_height(self.height)
+            | render.set_display_demand(self.demand.clone())
+            | render.set_source_size(self.source_size())
+            | render.set_image(self.image.as_ref().map(|decoded| decoded.pixels.clone()))
     }
 
     fn has_children(&self) -> bool {

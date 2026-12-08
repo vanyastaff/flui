@@ -3,332 +3,671 @@
 //! The resolve transaction is a cache-key subscription with these rules:
 //!
 //! - A rebuild whose provider carries the **same** cache key is a no-op.
-//!   Provider
-//!   *instance* identity is deliberately not consulted: two distinct
-//!   `AssetImage`s for one path are one subscription.
-//! - A key change cancels the live load and, unless
-//!   [`gapless_playback`](crate::Image::gapless_playback) is set, clears the
-//!   displayed frame in the same frame the swap lands.
-//! - A failed load leaves the displayed frame alone. With the default
-//!   (non-gapless) policy there is nothing left to leave alone — the swap
-//!   already cleared it.
-//! - The load is the provider's `DecodeJob`, run on the UI runtime's
-//!   background lanes (on this thread when the host has none), or else its
-//!   `resolve_async` future. Either way it is one future the driver polls,
-//!   so the rules below hold for both.
+//!   Provider *instance* identity is deliberately not consulted: two
+//!   distinct `AssetImage`s for one path are one subscription.
+//! - A key change opens a new source generation, cancels the live load and,
+//!   unless [`gapless_playback`](crate::Image::gapless_playback) is set,
+//!   clears the displayed frame in the same frame the swap lands. The
+//!   provider's [`cached`](ImageProvider::cached) entry, any size, shows at
+//!   once.
+//! - A load waits for a layout: the render object writes the constraints it
+//!   laid out under to the state's [`DisplayDemand`] and wakes the state,
+//!   which checks after the frame what size the layout needs
+//!   ([`DisplaySize`]) and loads only when the pixels shown of the current
+//!   generation do not cover it (ADR-0422 §1). A change of placement,
+//!   of `full_resolution` or of the device pixel ratio, a key change after
+//!   the first layout, and every answer check again after their frame. A
+//!   load is the provider's `DecodeJob`, run on the UI runtime's background
+//!   lanes (on this thread when the host has none), or else its
+//!   `resolve_async` future; either way it is one future the driver polls.
 //!
-//! # Cancellation, and the generation guard behind it
+//! # Which answer shows
 //!
-//! A swap and `dispose` both drop the `TaskToken`, which cancels the load
-//! outright — the future is dropped, not merely ignored, so an abandoned load
-//! stops costing whatever it held open. (What that does to a *shared* load is
-//! the provider's business, not this module's: for the built-in providers the
-//! image cache keeps loading a source another widget still awaits, and
-//! aborts one nobody else wants before it decodes. Either way this widget is
-//! no longer a subscriber.)
+//! Every load carries the generation it was made for, and an answer of an
+//! older generation is dropped (ADR-0422 §5). An answer of the current
+//! generation shows when nothing of that generation is shown yet, or when
+//! it is larger on an axis than the pixels of that generation shown, so a
+//! late answer for a smaller size never replaces a larger one and a
+//! gapless image shows the old source's pixels only until the new source's
+//! first answer. A load also carries a ticket, so only its own answer ends
+//! the load the state counts as in flight.
 //!
-//! Every resolve additionally carries a monotonically increasing generation,
-//! and a completion may publish only while its own generation is still
-//! current — the same swap and `dispose` bump it. That makes cancellation's
-//! correctness a property of this file rather than an argument about driver
-//! internals: whatever order two loads settle in, and whether or not the
-//! driver has already dropped the loser's task, only the live request can
-//! reach the screen. The out-of-order case it exists for — a slow first
-//! provider settling after a fast second one — is what a swap during a fast
-//! scroll produces.
+//! A failed load leaves the displayed frame alone and records what failed:
+//! a first load, after which the generation loads nothing more, or the step
+//! an upgrade asked for, after which no step at most that size is asked
+//! again. An answer that does not cover the step it was asked for (a source
+//! whose size changed under the cache's entry) records that step the same
+//! way. Either is cleared only by a new generation, a key change or a
+//! remount, so an offline resize does not fetch on every frame.
+//!
+//! # Cancellation
+//!
+//! A key change, a new load of the same generation and `dispose` drop the
+//! live load's `TaskToken`, which cancels it outright: the future is
+//! dropped, not merely ignored. (What that does to a *shared* load is the
+//! provider's business: for the built-in providers the image cache keeps
+//! loading a source another widget still awaits.) A new load is started
+//! before the one it replaces is dropped, so it joins the cache's load in
+//! flight instead of following its cancellation.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::pin::Pin;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
-use flui_painting::paint::Image as PixelImage;
+use flui_objects::DisplayDemand;
+use flui_painting::ImagePlacement;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 use flui_platform::executor::SpawnError;
 use flui_platform::http::HttpCapability;
-use flui_scheduler::{AsyncDriver, TaskToken};
+use flui_rendering::pipeline::PipelineCell;
+use flui_scheduler::{AsyncDriver, PostFrameHandle, TaskToken};
 use flui_view::LifecycleContext;
 use flui_view::background::{BackgroundCapability, BackgroundError};
 use flui_view::prelude::LifecycleContextExt as _;
 use flui_view::{RebuildHandle, RebuildReason};
 
 use super::cache_key::ImageCacheKey;
+use super::display_size::DisplaySize;
 use super::provider::{ImageProvider, ImageProviderError, ImageServices};
 
-/// The frame the widget displays, plus the generation allowed to write it.
-#[derive(Debug, Default)]
-struct Published {
-    /// The last frame published by a non-stale resolve. `None` is the
-    /// empty-box placeholder.
-    image: Option<PixelImage>,
-    /// The current request generation. A completion carrying any other
-    /// generation is stale and is dropped.
+/// What a load answers, polled on the owner thread.
+type Answer = Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>>>>;
+
+/// Pixels on show, and the source generation they were answered for.
+#[derive(Debug)]
+struct Shown {
+    decoded: DecodedImage,
     generation: u64,
-    /// Set while `spawn_local_eager` polls the freshly spawned task inline.
-    /// A completion landing there must not schedule a rebuild: the build that
-    /// will read it has not run yet. Same window `FutureBuilder` keeps.
-    inline_window: bool,
 }
 
-impl Published {
-    /// Publish `image` if `generation` is still current; returns whether a
-    /// rebuild must be scheduled.
-    fn publish(&mut self, generation: u64, image: PixelImage) -> bool {
+/// The load the state counts as in flight.
+#[derive(Debug, Clone, Copy)]
+struct Loading {
+    /// Matches the load's answer to this record.
+    ticket: u64,
+    /// What it was asked for.
+    wanted: DisplaySize,
+    /// The size it was asked to keep, when the source's size was known.
+    size: Option<(u32, u32)>,
+}
+
+/// What failed of the current generation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Failed {
+    /// The first load: nothing more is asked of this generation.
+    First,
+    /// An upgrade to this size: no size it covers is asked again.
+    Step((u32, u32)),
+}
+
+/// One owner for what the widget shows and what it may still publish.
+#[derive(Debug, Default)]
+struct Resolution {
+    /// The source generation loads are made for; a key change and `dispose`
+    /// open the next.
+    generation: u64,
+    /// The pixels on show, of this generation or, while a gapless image
+    /// waits for its new source, of an older one. `None` is the empty-box
+    /// placeholder.
+    shown: Option<Shown>,
+    loading: Option<Loading>,
+    failed: Option<Failed>,
+    /// The last ticket handed out.
+    tickets: u64,
+}
+
+impl Resolution {
+    /// The pixels shown of the current generation.
+    fn current(&self) -> Option<&DecodedImage> {
+        self.shown
+            .as_ref()
+            .filter(|shown| shown.generation == self.generation)
+            .map(|shown| &shown.decoded)
+    }
+
+    /// Whether a load is due for `wanted`, and the size it keeps when the
+    /// source's size is known.
+    fn due(&self, wanted: DisplaySize) -> Option<Option<(u32, u32)>> {
+        let covers = |held: (u32, u32), need: (u32, u32)| held.0 >= need.0 && held.1 >= need.1;
+        let Some(shown) = self.current() else {
+            // Nothing of this generation yet: the first load, unless it
+            // failed or one is in flight for the same size.
+            let asked = self.loading.is_some_and(|loading| loading.wanted == wanted);
+            return (self.failed.is_none() && !asked).then_some(None);
+        };
+        let need = wanted.decode_size(shown.source_size);
+        let held = (shown.pixels.width(), shown.pixels.height());
+        let refused = matches!(self.failed, Some(Failed::Step(step)) if covers(step, need));
+        let asked = self
+            .loading
+            .and_then(|loading| loading.size)
+            .is_some_and(|size| covers(size, need));
+        (!covers(held, need) && !refused && !asked).then_some(Some(need))
+    }
+
+    /// Ends the load `ticket` names, if it is still the one in flight.
+    fn end_load(&mut self, ticket: u64) {
+        if self.loading.is_some_and(|loading| loading.ticket == ticket) {
+            self.loading = None;
+        }
+    }
+
+    /// Publishes `decoded`, answered for `generation` to a load asked to keep
+    /// `size`; returns whether it shows.
+    fn publish(
+        &mut self,
+        generation: u64,
+        size: Option<(u32, u32)>,
+        decoded: DecodedImage,
+    ) -> bool {
         if generation != self.generation {
             return false;
         }
-        self.image = Some(image);
-        !self.inline_window
+        if let Some(size) = size
+            && !decoded.covers(size)
+        {
+            self.failed = Some(Failed::Step(size));
+        }
+        let larger = self.current().is_none_or(|shown| {
+            decoded.pixels.width() > shown.pixels.width()
+                || decoded.pixels.height() > shown.pixels.height()
+        });
+        if larger {
+            self.shown = Some(Shown {
+                decoded,
+                generation,
+            });
+        }
+        larger
     }
 
-    /// Whether `generation` is still the live request.
-    fn is_current(&self, generation: u64) -> bool {
-        generation == self.generation
+    /// Records the failure of a load of `generation` asked to keep `size`;
+    /// returns whether it was of the current generation.
+    fn fail(&mut self, generation: u64, size: Option<(u32, u32)>) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.failed = Some(size.map_or(Failed::First, Failed::Step));
+        true
+    }
+
+    /// Opens the next generation, keeping the pixels shown only when
+    /// `keep_shown`; returns the pixels it stopped showing.
+    fn next_generation(&mut self, keep_shown: bool) -> Option<Shown> {
+        self.generation += 1;
+        self.loading = None;
+        self.failed = None;
+        if keep_shown { None } else { self.shown.take() }
     }
 }
 
-/// Owns one `Image` widget's subscription to a cache key.
-///
-/// Lives in the widget's `ViewState`, so it is created before `init_state`
-/// and dropped on unmount. Not `Clone`: the subscription is the state's.
-pub(super) struct ImageResolver {
-    /// Shared with the in-flight task, which is why it is behind a cell:
-    /// `ViewState::build` takes `&self`, and the task writes from the frame's
-    /// async step. The task is a `spawn_local_eager` future polled on this
-    /// thread, so the cell is owner-thread state (ADR-0323 §1). Every borrow
-    /// ends before code this module does not own runs: the rebuild is
-    /// scheduled, and the warning logged, after it.
-    published: Rc<RefCell<Published>>,
-    /// Schedules the owning element's rebuild when a load completes.
-    /// `did_update_view` and `dispose` receive no context, which is why the
-    /// resolver owns it.
-    handle: RebuildHandle,
-    /// The binding's async driver, captured in `init_state`.
-    driver: Option<AsyncDriver>,
-    /// The UI runtime's background lanes and image cache and the host's HTTP
-    /// client, likewise captured in `init_state`; without lanes, decode jobs
-    /// run on this thread.
-    services: ImageServices,
-    /// Cancels the live load on drop.
-    token: Option<TaskToken>,
+/// The view's configuration the check reads.
+#[derive(Debug)]
+struct Source {
+    /// The provider the live subscription resolves through.
+    provider: Rc<dyn ImageProvider>,
     /// The key the live subscription was created for. `None` means no async
-    /// subscription — either nothing has been resolved yet, or the provider
-    /// is synchronous.
+    /// subscription: either nothing has been resolved yet, or the provider is
+    /// synchronous.
     key: Option<ImageCacheKey>,
-    /// The provider the live subscription resolves through. Held because
-    /// `init_state` is handed no view.
-    provider: Rc<dyn ImageProvider>, // the same erased provider handle `Image` itself stores
     /// Whether to keep the previous frame across a key change.
     gapless_playback: bool,
 }
 
+/// The state a load's answer and the post-frame check reach: shared with
+/// them through a [`Weak`], so neither keeps a disposed widget's state.
+/// Owner-thread state (ADR-0323 §1): every borrow ends before code this
+/// module does not own runs (a provider's method, a load's future or its
+/// `Drop`, a rebuild, a post-frame registration, a log event).
+struct Core {
+    /// Schedules the owning element's rebuild when an answer shows.
+    handle: RebuildHandle,
+    /// Where the check is registered; `None` without a UI runtime, where no
+    /// load starts.
+    post_frame: Option<PostFrameHandle>,
+    /// The ratio the check reads where no `MediaQuery` is above the image.
+    pipeline: Option<PipelineCell>,
+    /// Polls the loads.
+    driver: Option<AsyncDriver>,
+    /// The UI runtime's background lanes and image cache and the host's HTTP
+    /// client; without lanes, decode jobs run on this thread.
+    services: ImageServices,
+    /// Where the render object writes the constraints it laid out under.
+    demand: DisplayDemand,
+    source: RefCell<Source>,
+    placement: Cell<ImagePlacement>,
+    full_resolution: Cell<bool>,
+    /// The device pixel ratio the last build read from `MediaQuery`.
+    media_ratio: Cell<Option<f64>>,
+    resolution: RefCell<Resolution>,
+    /// Cancels the live load on drop.
+    token: RefCell<Option<TaskToken>>,
+    /// Whether a check waits for the end of a frame, so a frame registers
+    /// one however many wakes it brings.
+    check_registered: Cell<bool>,
+}
+
+/// Owns one `Image` widget's subscription to a cache key and the size its
+/// layout needs.
+///
+/// Lives in the widget's `ViewState`, so it is created with the state and
+/// dropped on unmount. Not `Clone`: the subscription is the state's.
+pub(super) struct ImageResolver {
+    core: Rc<Core>,
+}
+
 impl std::fmt::Debug for ImageResolver {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // Read under the borrow and written after it: the formatter's writer
-        // is the caller's code, which may call back here.
-        let (generation, has_frame) = {
-            let published = self.published.borrow();
-            (published.generation, published.image.is_some())
+        // Read under the borrows and written after them: the formatter's
+        // writer is the caller's code, which may call back here.
+        let key = self.core.source.borrow().key.clone();
+        let (generation, has_frame, loading, failed) = {
+            let resolution = self.core.resolution.borrow();
+            (
+                resolution.generation,
+                resolution.shown.is_some(),
+                resolution.loading.is_some(),
+                resolution.failed,
+            )
         };
         f.debug_struct("ImageResolver")
-            .field("key", &self.key)
+            .field("key", &key)
             .field("generation", &generation)
             .field("has_frame", &has_frame)
-            .field("loading", &self.token.is_some())
-            .field("gapless_playback", &self.gapless_playback)
+            .field("loading", &loading)
+            .field("failed", &failed)
             .finish_non_exhaustive()
     }
 }
 
+/// The parts of an `Image` the resolver reads.
+pub(super) struct ResolverView {
+    pub(super) provider: Rc<dyn ImageProvider>,
+    pub(super) gapless_playback: bool,
+    pub(super) placement: ImagePlacement,
+    pub(super) full_resolution: bool,
+}
+
 impl ImageResolver {
-    /// Creates a resolver for `provider` that schedules rebuilds through
-    /// `handle`. Nothing is resolved until [`init`](Self::init) runs.
-    pub(super) fn new(
-        provider: Rc<dyn ImageProvider>,
-        gapless_playback: bool,
-        handle: RebuildHandle,
-    ) -> Self {
-        Self {
-            published: Rc::new(RefCell::new(Published::default())),
-            handle,
-            driver: None,
-            services: ImageServices::new(),
-            token: None,
-            key: None,
-            provider,
-            gapless_playback,
-        }
+    /// A resolver for `view` holding the capabilities it loads with, all
+    /// acquired here, and a display demand whose wake checks after the
+    /// frame. Nothing is resolved until [`init`](Self::init) runs.
+    pub(super) fn new(view: ResolverView, ctx: &dyn LifecycleContext) -> Self {
+        let core = Rc::new(Core {
+            handle: ctx.rebuild_handle(),
+            post_frame: ctx.post_frame_handle(),
+            pipeline: ctx.pipeline_owner(),
+            driver: ctx.async_driver(),
+            services: services(ctx),
+            demand: DisplayDemand::new(),
+            source: RefCell::new(Source {
+                provider: view.provider,
+                key: None,
+                gapless_playback: view.gapless_playback,
+            }),
+            placement: Cell::new(view.placement),
+            full_resolution: Cell::new(view.full_resolution),
+            media_ratio: Cell::new(None),
+            resolution: RefCell::new(Resolution::default()),
+            token: RefCell::new(None),
+            check_registered: Cell::new(false),
+        });
+        let woken = Rc::downgrade(&core);
+        core.demand.set_wake(Some(Rc::new(move || {
+            if let Some(core) = woken.upgrade() {
+                Core::register_check(&core);
+            }
+        })));
+        Self { core }
     }
 
-    /// Capture the lifecycle capabilities, then start the first resolve.
-    pub(super) fn init(&mut self, ctx: &dyn LifecycleContext) {
-        self.driver = ctx.async_driver();
-        let mut services = ImageServices::new();
-        match ctx.capability::<BackgroundCapability>() {
-            Ok(background) => services = services.with_background(background),
-            Err(unsupported) => tracing::debug!(
-                %unsupported,
-                "Image: no background lanes; decode jobs run on the owner thread"
-            ),
-        }
-        match ctx.capability::<HttpCapability>() {
-            Ok(http) => services = services.with_http(http),
-            Err(unsupported) => tracing::debug!(
-                %unsupported,
-                "Image: no HTTP client; a network image fails to load"
-            ),
-        }
-        #[cfg(feature = "images")]
-        match ctx.capability::<flui_assets::ImageCacheCapability>() {
-            Ok(cache) => services = services.with_image_cache(cache),
-            Err(unsupported) => tracing::debug!(
-                %unsupported,
-                "Image: no image cache; an asset or network image fails to load, and a memory or file image decodes again for each request"
-            ),
-        }
-        #[cfg(feature = "images")]
-        match ctx.capability::<flui_platform::assets::AssetBundleCapability>() {
-            Ok(bundle) => services = services.with_asset_bundle(bundle),
-            Err(unsupported) => tracing::debug!(
-                %unsupported,
-                "Image: no asset bundle; an asset image fails to load"
-            ),
-        }
-        self.services = services;
-        let key = self.provider.cache_key();
-        self.start(key);
+    /// Start the first resolve: the provider's cached entry shows at once;
+    /// a load waits for the first layout.
+    pub(super) fn init(&mut self) {
+        let key = self.core.source.borrow().provider.cache_key();
+        Core::start(&self.core, key);
     }
 
-    /// Re-resolve only when the *cache key*
-    /// changes, not when the provider instance does.
+    /// Re-resolve only when the *cache key* changes, not when the provider
+    /// instance does.
     pub(super) fn did_update(&mut self, provider: Rc<dyn ImageProvider>, gapless_playback: bool) {
         let key = provider.cache_key();
-        self.provider = provider;
-        self.gapless_playback = gapless_playback;
-        if key == self.key {
-            return;
+        let unchanged = {
+            let mut source = self.core.source.borrow_mut();
+            source.provider = provider;
+            source.gapless_playback = gapless_playback;
+            source.key == key
+        };
+        if !unchanged {
+            Core::start(&self.core, key);
         }
-        self.start(key);
+    }
+
+    /// Take the placement, `full_resolution` and the device pixel ratio a
+    /// build reads; a change checks the size again after the frame.
+    pub(super) fn apply(
+        &mut self,
+        placement: ImagePlacement,
+        full_resolution: bool,
+        media_ratio: Option<f64>,
+    ) {
+        let core = &self.core;
+        let changed = core.placement.replace(placement) != placement
+            || core.full_resolution.replace(full_resolution) != full_resolution
+            || core.media_ratio.replace(media_ratio) != media_ratio;
+        if changed {
+            Core::register_check(core);
+        }
     }
 
     /// The frame to display right now.
-    pub(super) fn frame(&self) -> Option<PixelImage> {
-        self.published.borrow().image.clone()
+    pub(super) fn frame(&self) -> Option<DecodedImage> {
+        self.core
+            .resolution
+            .borrow()
+            .shown
+            .as_ref()
+            .map(|shown| shown.decoded.clone())
     }
 
-    /// Whether this resolver holds a subscription at all — false for a
+    /// The record the render object writes its layout's constraints to.
+    pub(super) fn demand(&self) -> &DisplayDemand {
+        &self.core.demand
+    }
+
+    /// Whether this resolver holds a subscription at all: false for a
     /// provider that opted out of async resolution, whose widget resolves
     /// inline on every build instead. Read in `build`, where re-asking the
     /// provider for its key would allocate one every frame.
     pub(super) fn is_subscribed(&self) -> bool {
-        self.key.is_some()
+        self.core.source.borrow().key.is_some()
     }
 
-    /// Cancel the load and retire its generation, so a
-    /// completion already in flight cannot publish into a disposed state.
+    /// Cancel the load and retire its generation, so an answer already in
+    /// flight cannot publish into a disposed state.
     pub(super) fn dispose(&mut self) {
-        self.token = None; // Drop cancels.
-        self.key = None;
-        self.published.borrow_mut().generation += 1;
+        let core = &self.core;
+        core.source.borrow_mut().key = None;
+        let replaced = core.resolution.borrow_mut().next_generation(true);
+        drop(replaced);
+        let cancelled = core.token.borrow_mut().take();
+        drop(cancelled);
+        core.demand.set_wake(None);
     }
+}
 
-    /// Cancel the live load, open a new generation, and resolve `key`.
-    ///
-    /// A `None` key is a provider that has opted out of async resolution;
-    /// there is nothing to subscribe to, and the widget resolves
-    /// synchronously on every build instead.
-    fn start(&mut self, key: Option<ImageCacheKey>) {
-        self.token = None; // Drop cancels the previous load.
-        self.key.clone_from(&key);
+/// The UI runtime's lanes and image cache, the host's HTTP client and asset
+/// bundle, as `ctx` provides them.
+fn services(ctx: &dyn LifecycleContext) -> ImageServices {
+    let mut services = ImageServices::new();
+    match ctx.capability::<BackgroundCapability>() {
+        Ok(background) => services = services.with_background(background),
+        Err(unsupported) => tracing::debug!(
+            %unsupported,
+            "Image: no background lanes; decode jobs run on the owner thread"
+        ),
+    }
+    match ctx.capability::<HttpCapability>() {
+        Ok(http) => services = services.with_http(http),
+        Err(unsupported) => tracing::debug!(
+            %unsupported,
+            "Image: no HTTP client; a network image fails to load"
+        ),
+    }
+    #[cfg(feature = "images")]
+    match ctx.capability::<flui_assets::ImageCacheCapability>() {
+        Ok(cache) => services = services.with_image_cache(cache),
+        Err(unsupported) => tracing::debug!(
+            %unsupported,
+            "Image: no image cache; an asset or network image fails to load, and a memory or file image decodes again for each request"
+        ),
+    }
+    #[cfg(feature = "images")]
+    match ctx.capability::<flui_platform::assets::AssetBundleCapability>() {
+        Ok(bundle) => services = services.with_asset_bundle(bundle),
+        Err(unsupported) => tracing::debug!(
+            %unsupported,
+            "Image: no asset bundle; an asset image fails to load"
+        ),
+    }
+    services
+}
 
-        let generation = {
-            let mut published = self.published.borrow_mut();
-            published.generation += 1;
-            if !self.gapless_playback {
-                published.image = None;
-            }
-            published.generation
+/// Ends its load's record when the load's future is dropped unanswered:
+/// cancelled, or unwound by a panic in the provider's future.
+struct LoadEnd {
+    core: Weak<Core>,
+    ticket: u64,
+}
+
+impl Drop for LoadEnd {
+    fn drop(&mut self) {
+        if let Some(core) = self.core.upgrade() {
+            core.resolution.borrow_mut().end_load(self.ticket);
+        }
+    }
+}
+
+impl Core {
+    /// Open a new generation for `key`, cancel the live load, and show the
+    /// provider's cached entry. A `None` key is a provider that has opted out
+    /// of async resolution: the widget resolves synchronously on every build
+    /// instead.
+    fn start(this: &Rc<Self>, key: Option<ImageCacheKey>) {
+        let (provider, gapless) = {
+            let mut source = this.source.borrow_mut();
+            source.key.clone_from(&key);
+            (Rc::clone(&source.provider), source.gapless_playback)
         };
-
+        let (generation, replaced) = {
+            let mut resolution = this.resolution.borrow_mut();
+            let replaced = resolution.next_generation(gapless);
+            (resolution.generation, replaced)
+        };
+        drop(replaced);
+        let cancelled = this.token.borrow_mut().take();
+        drop(cancelled);
         if key.is_none() {
             return;
         }
+        // Whatever size the cache keeps shows in this very frame, with no
+        // placeholder; the check asks for more once a layout says how much.
+        let any = ImageRequest::new(|_| (1, 1));
+        if let Some(hit) = provider.cached(&this.services, &any) {
+            let _shown = this.resolution.borrow_mut().publish(generation, None, hit);
+        }
+        // Before the first layout the layout's wake asks; after it, the
+        // check runs at the end of this frame.
+        if this.demand.constraints().is_some() {
+            Self::register_check(this);
+        }
+    }
 
-        // An image the provider already holds resolves in this very frame,
-        // with no placeholder.
-        if let Some(hit) = self.provider.cached(&self.services) {
-            self.published.borrow_mut().publish(generation, hit);
+    /// The device pixel ratio the image is shown at.
+    fn ratio(&self) -> f64 {
+        self.media_ratio
+            .get()
+            .or_else(|| {
+                self.pipeline
+                    .as_ref()
+                    .map(|pipeline| pipeline.device_pixel_ratio().get())
+            })
+            .unwrap_or(1.0)
+    }
+
+    /// Run the check after the frame under way, once however often asked
+    /// within it. A registration asks for no frame (ADR-0367): a wake comes
+    /// from a layout and an answer schedules a rebuild, so a frame runs.
+    fn register_check(this: &Rc<Self>) {
+        if this.check_registered.replace(true) {
             return;
         }
+        let Some(post_frame) = &this.post_frame else {
+            this.check_registered.set(false);
+            return;
+        };
+        let checked = Rc::downgrade(this);
+        let registered = post_frame.schedule(move |_| {
+            if let Some(core) = checked.upgrade() {
+                Self::check(&core);
+            }
+        });
+        if registered.is_err() {
+            this.check_registered.set(false);
+        }
+    }
 
-        let Some(driver) = self.driver.clone() else {
+    /// After a frame: load what the last layout needs, if nothing shown or
+    /// in flight covers it.
+    fn check(this: &Rc<Self>) {
+        this.check_registered.set(false);
+        let Some(constraints) = this.demand.constraints() else {
+            return;
+        };
+        let (provider, subscribed) = {
+            let source = this.source.borrow();
+            (Rc::clone(&source.provider), source.key.is_some())
+        };
+        if !subscribed {
+            return;
+        }
+        let wanted = DisplaySize::of(
+            constraints,
+            this.ratio(),
+            this.placement.get(),
+            this.full_resolution.get(),
+        );
+        let (generation, due) = {
+            let resolution = this.resolution.borrow();
+            (resolution.generation, resolution.due(wanted))
+        };
+        if let Some(size) = due {
+            Self::load(this, &provider, generation, wanted, size);
+        }
+    }
+
+    /// Start a load of `wanted` for `generation`, keeping `size` when the
+    /// source's size is known, and cancel the one it replaces after it
+    /// started.
+    fn load(
+        this: &Rc<Self>,
+        provider: &Rc<dyn ImageProvider>,
+        generation: u64,
+        wanted: DisplaySize,
+        size: Option<(u32, u32)>,
+    ) {
+        let Some(driver) = this.driver.clone() else {
             // No binding installed a driver: nothing will ever poll the load.
-            // Report it rather than spawn into a driver nobody drives.
             tracing::warn!(
                 "Image: no async driver on this BuildContext; the image load will \
                  never be polled. Is the tree bound to a binding?"
             );
             return;
         };
-        let handle = self.handle.clone();
-
-        // A decode job runs on the background lanes (or, without them, on
-        // this thread); any other provider loads through its own future.
-        let future: Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>>>> =
-            match self.provider.decode_job() {
-                Some(job) => {
-                    let provider = Rc::clone(&self.provider);
-                    let on_lanes = job.run(self.services.background().cloned());
-                    Box::pin(async move {
-                        match on_lanes.await {
-                            // A lane too full, or unable, to take a step would
-                            // leave the image blank for as long as its key
-                            // lives: run a fresh job on this thread instead.
-                            Err(ImageProviderError::Background(BackgroundError::Refused(
-                                SpawnError::Saturated | SpawnError::Unavailable,
-                            ))) => {
-                                tracing::debug!(
-                                    "Image: a background lane refused the decode; it runs \
-                                     on the owner thread"
-                                );
-                                match provider.decode_job() {
-                                    Some(job) => job.run(None).await,
-                                    None => provider.resolve(),
-                                }
-                            }
-                            answer => answer,
-                        }
-                    })
-                }
-                None => self.provider.resolve_async(&self.services),
-            };
-        let published = Rc::clone(&self.published);
-        self.published.borrow_mut().inline_window = true;
-
+        let answer = answer(provider, &this.services, &wanted.request());
+        let ticket = {
+            let mut resolution = this.resolution.borrow_mut();
+            resolution.tickets += 1;
+            let ticket = resolution.tickets;
+            resolution.loading = Some(Loading {
+                ticket,
+                wanted,
+                size,
+            });
+            ticket
+        };
+        let end = LoadEnd {
+            core: Rc::downgrade(this),
+            ticket,
+        };
         let token = driver.spawn_local_eager(Box::pin(async move {
-            match future.await {
-                Ok(image) => {
-                    let schedule = published.borrow_mut().publish(generation, image);
-                    if schedule {
-                        handle.schedule(RebuildReason::AsyncCompletion);
-                    }
+            let answered = answer.await;
+            if let Some(core) = end.core.upgrade() {
+                Self::settle(&core, generation, ticket, size, answered);
+            }
+            drop(end);
+        }));
+        let replaced = this.token.replace(token);
+        drop(replaced);
+    }
+
+    /// Take a load's answer: show it if it is of the current generation and
+    /// larger than what that generation shows, record a failure, and check
+    /// again after the frame.
+    fn settle(
+        this: &Rc<Self>,
+        generation: u64,
+        ticket: u64,
+        size: Option<(u32, u32)>,
+        answered: Result<DecodedImage, ImageProviderError>,
+    ) {
+        match answered {
+            Ok(decoded) => {
+                let shows = {
+                    let mut resolution = this.resolution.borrow_mut();
+                    resolution.end_load(ticket);
+                    resolution.publish(generation, size, decoded)
+                };
+                if shows {
+                    this.handle.schedule(RebuildReason::AsyncCompletion);
                 }
-                Err(err) => {
-                    if published.borrow().is_current(generation) {
-                        // Neither `?provider` nor `%err`: the provider's
-                        // `Debug` holds the file path or URL, and the error's
-                        // `Display` interpolates it. For a user-picked photo
-                        // that is their data.
-                        tracing::warn!(
-                            error_kind = err.kind(),
-                            "image provider failed to resolve asynchronously; showing \
-                             empty placeholder box"
-                        );
-                    }
+                // The answer may be for the constraints of an earlier
+                // layout: the check asks for what the last one needs.
+                Self::register_check(this);
+            }
+            Err(err) => {
+                let current = {
+                    let mut resolution = this.resolution.borrow_mut();
+                    resolution.end_load(ticket);
+                    resolution.fail(generation, size)
+                };
+                if current {
+                    // Neither `?provider` nor `%err`: the provider's `Debug`
+                    // holds the file path or URL, and the error's `Display`
+                    // interpolates it. For a user-picked photo that is their
+                    // data.
+                    tracing::warn!(
+                        error_kind = err.kind(),
+                        "image provider failed to resolve asynchronously; showing what \
+                         was shown"
+                    );
                 }
             }
-        }));
-
-        self.published.borrow_mut().inline_window = false;
-        self.token = token;
+        }
     }
+}
+
+/// The load of `provider` for `request`: its decode job on the background
+/// lanes (or, without them, on this thread), else its own future.
+fn answer(
+    provider: &Rc<dyn ImageProvider>,
+    services: &ImageServices,
+    request: &ImageRequest,
+) -> Answer {
+    let Some(job) = provider.decode_job(request) else {
+        return provider.resolve_async(services, request);
+    };
+    let provider = Rc::clone(provider);
+    let request = request.clone();
+    let on_lanes = job.run(services.background().cloned());
+    Box::pin(async move {
+        match on_lanes.await {
+            // A lane too full, or unable, to take a step would leave the
+            // image blank for as long as its key lives: run a fresh job on
+            // this thread instead.
+            Err(ImageProviderError::Background(BackgroundError::Refused(
+                SpawnError::Saturated | SpawnError::Unavailable,
+            ))) => {
+                tracing::debug!(
+                    "Image: a background lane refused the decode; it runs on the owner thread"
+                );
+                match provider.decode_job(&request) {
+                    Some(job) => job.run(None).await,
+                    None => provider.resolve().map(DecodedImage::full),
+                }
+            }
+            answer => answer,
+        }
+    })
 }

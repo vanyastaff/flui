@@ -31,8 +31,17 @@
 //!
 //! Not yet built (tracked, not silently missing): frame, loading and error
 //! builders (an error currently renders the same empty box as no data, with a
-//! `tracing::warn!`), a decode at the size the image is shown at, and font
-//! unification.
+//! `tracing::warn!`) and font unification.
+//!
+//! # The size a decode keeps
+//!
+//! [`Image`](crate::Image) asks each load for the size its layout shows, as an
+//! [`ImageRequest`] (ADR-0422): `resolve_async`, `cached` and `decode_job`
+//! take it and answer a [`DecodedImage`], the pixels and the size of the
+//! source they were decoded from. A provider that cannot choose a size
+//! answers its full decode ([`DecodedImage::full`]) and stays correct: the
+//! widget lays out by the source size and draws whatever pixels it is given
+//! over it.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -41,7 +50,7 @@ use std::sync::Arc;
 
 use thiserror::Error;
 
-use flui_painting::paint::Image as PixelImage;
+use flui_painting::paint::{DecodedImage, Image as PixelImage, ImageRequest};
 use flui_platform::http::Http;
 use flui_view::background::Background;
 
@@ -139,32 +148,41 @@ impl ImageServices {
         services
     }
 
-    /// `source` loaded through the image cache on these lanes: the kept
-    /// image or the load in flight for an equal source, else a new load.
+    /// `source` loaded through the image cache on these lanes, keeping at
+    /// least the size `request` asks for: the kept entry when it covers the
+    /// request, or the load in flight for an equal source, else a new load.
     /// Without a cache it fails with
     /// [`ImageProviderError::ImageCacheUnavailable`] and reads nothing.
     #[cfg(feature = "images")]
-    pub(crate) fn load(&self, source: &flui_assets::ImageSource) -> Resolving {
+    pub(crate) fn load(
+        &self,
+        source: &flui_assets::ImageSource,
+        request: &ImageRequest,
+    ) -> Resolving {
         let Some(cache) = self.image_cache() else {
             let image = source.to_string();
             return Box::pin(
                 async move { Err(ImageProviderError::ImageCacheUnavailable { image }) },
             );
         };
-        self.load_through(cache, source)
+        self.load_through(cache, source, request)
     }
 
     /// `source` loaded through the image cache, or, on a host that keeps
     /// none, through a cache of its own with a budget of zero: the image
     /// still shows, decoded again for each request.
     #[cfg(feature = "images")]
-    pub(crate) fn load_or_decode_alone(&self, source: &flui_assets::ImageSource) -> Resolving {
+    pub(crate) fn load_or_decode_alone(
+        &self,
+        source: &flui_assets::ImageSource,
+        request: &ImageRequest,
+    ) -> Resolving {
         if let Some(cache) = self.image_cache() {
-            return self.load_through(cache, source);
+            return self.load_through(cache, source, request);
         }
         let alone =
             flui_assets::ImageCache::new(flui_assets::ImageCacheConfig::default().budget(0));
-        self.load_through(&alone, source)
+        self.load_through(&alone, source, request)
     }
 
     #[cfg(feature = "images")]
@@ -172,16 +190,11 @@ impl ImageServices {
         &self,
         cache: &flui_assets::ImageCache,
         source: &flui_assets::ImageSource,
+        request: &ImageRequest,
     ) -> Resolving {
-        // A provider is given no layout size: it keeps the full source.
-        let load = cache.load(
-            source,
-            &flui_painting::paint::ImageRequest::full(),
-            &self.load_services(),
-        );
+        let load = cache.load(source, request, &self.load_services());
         Box::pin(async move {
             load.await
-                .map(|decoded| decoded.pixels)
                 .map_err(|error| ImageProviderError::from_load_error(&error))
         })
     }
@@ -190,24 +203,27 @@ impl ImageServices {
 /// What [`ImageProvider::resolve_async`] answers.
 #[cfg(feature = "images")]
 pub(crate) type Resolving =
-    Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>;
+    Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send + 'static>>;
 
 /// Describes how to obtain a decoded image, synchronously or asynchronously.
 ///
 /// The [`Image`](crate::Image) widget calls [`cache_key`](Self::cache_key) to
 /// decide which path to take: `None` means synchronous-only, and it calls
 /// [`resolve`](Self::resolve) when creating or updating its render object;
-/// `Some(key)` means it probes [`cached`](Self::cached) and, on a miss,
-/// awaits [`resolve_async`](Self::resolve_async) for as long as it stays
-/// mounted with that key. On error the widget renders an empty box — no
-/// panic, but a `tracing::warn!` so the failure is observable.
+/// `Some(key)` means it probes [`cached`](Self::cached) when it mounts or the
+/// key changes and, once its first layout tells it the size it shows, loads
+/// through [`decode_job`](Self::decode_job) or
+/// [`resolve_async`](Self::resolve_async) for as long as it stays mounted with
+/// that key, asking again for a larger [`ImageRequest`] when its layout grows
+/// past the pixels it holds (ADR-0422). On error the widget renders an empty
+/// box, no panic, but a `tracing::warn!` so the failure is observable.
 ///
 /// # Object safety
 ///
 /// This trait is object-safe and intended to be stored as
 /// `Rc<dyn ImageProvider>` inside [`Image`](crate::Image).
 pub trait ImageProvider: std::fmt::Debug {
-    /// Synchronously decode and return the image.
+    /// Synchronously decode and return the image at its source's size.
     ///
     /// Called on every widget rebuild for a provider whose
     /// [`cache_key`](Self::cache_key) is `None`. For expensive providers
@@ -221,37 +237,44 @@ pub trait ImageProvider: std::fmt::Debug {
     /// propagating or panicking.
     fn resolve(&self) -> Result<PixelImage, ImageProviderError>;
 
-    /// Asynchronously decode and return the image.
+    /// Asynchronously decode the image, keeping at least the size `request`
+    /// asks for.
     ///
     /// The default implementation is sync-in-async-clothing: it evaluates
-    /// [`resolve`](Self::resolve) — blocking — at the poll site, on whatever
+    /// [`resolve`](Self::resolve) (blocking) at the poll site, on whatever
     /// thread polls the returned future (the same thread [`resolve`](Self::resolve)
-    /// would have run on today). Override this to genuinely move work off
-    /// thread; a provider that does so should also override
+    /// would have run on today), and answers the full decode, which covers
+    /// every request. Override this to genuinely move work off thread; a
+    /// provider that does so should also override
     /// [`cache_key`](Self::cache_key) to return `Some`, or [`Image`](crate::Image)
     /// never calls this method at all.
     ///
     /// `services` are the UI runtime's background lanes and the host's HTTP
     /// client, for a provider whose loader runs its own work on them;
     /// [`Image`](crate::Image) leaves out what its host does not provide, and
-    /// a caller outside a widget passes what it has.
+    /// a caller outside a widget passes what it has. `request` sizes the
+    /// decode from the source's size ([`ImageRequest::decode_size`]); a
+    /// provider that cannot choose a size answers its full decode.
     fn resolve_async(
         &self,
         services: &ImageServices,
-    ) -> Pin<Box<dyn Future<Output = Result<PixelImage, ImageProviderError>> + Send + 'static>>
+        request: &ImageRequest,
+    ) -> Pin<Box<dyn Future<Output = Result<DecodedImage, ImageProviderError>> + Send + 'static>>
     {
-        let _ = services;
-        Box::pin(std::future::ready(self.resolve()))
+        let _ = (services, request);
+        Box::pin(std::future::ready(self.resolve().map(DecodedImage::full)))
     }
 
-    /// The decoded image available without leaving the calling thread, if
-    /// any: the probe [`Image`](crate::Image) makes before starting an async
-    /// load, so a hit renders in the same frame with no placeholder.
+    /// The decoded image available without leaving the calling thread that
+    /// covers `request`, if any: the probe [`Image`](crate::Image) makes
+    /// when it mounts or its key changes, so a hit renders in the same frame
+    /// with no placeholder. `Image` probes before its first layout, with a
+    /// request any decode covers, and asks for the size its layout shows
+    /// afterwards.
     ///
-    /// Must not block. The default `None` always starts
-    /// [`resolve_async`](Self::resolve_async).
-    fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
-        let _ = services;
+    /// Must not block. The default `None` always waits for a load.
+    fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {
+        let _ = (services, request);
         None
     }
 
@@ -262,22 +285,24 @@ pub trait ImageProvider: std::fmt::Debug {
     /// [`cached`](Self::cached), never starts a load, and calls
     /// [`resolve`](Self::resolve) on every build. A provider whose source
     /// costs a read or a decode returns a key, and `Image` resolves it once
-    /// per key, through [`decode_job`](Self::decode_job) or else
-    /// [`resolve_async`](Self::resolve_async).
+    /// per key and size step, through [`decode_job`](Self::decode_job) or
+    /// else [`resolve_async`](Self::resolve_async).
     fn cache_key(&self) -> Option<ImageCacheKey> {
         None
     }
 
     /// The work that resolves this provider off the owner thread, run through
-    /// the UI runtime's background lanes.
+    /// the UI runtime's background lanes, keeping at least the size
+    /// `request` asks for.
     ///
-    /// Asked once per subscription, before [`resolve_async`](Self::resolve_async),
+    /// Asked for each load, before [`resolve_async`](Self::resolve_async),
     /// and only when [`cache_key`](Self::cache_key) is `Some`. The default
     /// `None` leaves resolution to `resolve_async`.
     ///
     /// On a host without background lanes `Image` runs the job on the owner
     /// thread instead, so the image still shows (at the cost of a frame).
-    fn decode_job(&self) -> Option<DecodeJob> {
+    fn decode_job(&self, request: &ImageRequest) -> Option<DecodeJob> {
+        let _ = request;
         None
     }
 }
@@ -298,16 +323,18 @@ pub struct DecodeJob {
 }
 
 enum DecodeSteps {
-    Decode(Box<dyn FnOnce() -> StepResult<PixelImage> + Send>),
+    Decode(Box<dyn FnOnce() -> StepResult<DecodedImage> + Send>),
     ReadThenDecode {
         read: Pin<Box<dyn Future<Output = StepResult<Vec<u8>>> + Send>>,
-        decode: Box<dyn FnOnce(Vec<u8>) -> StepResult<PixelImage> + Send>,
+        decode: Box<dyn FnOnce(Vec<u8>) -> StepResult<DecodedImage> + Send>,
     },
 }
 
 impl DecodeJob {
-    /// Decodes a source the provider already holds, on the compute lane.
-    pub fn decode(decode: impl FnOnce() -> StepResult<PixelImage> + Send + 'static) -> Self {
+    /// Decodes a source the provider already holds, on the compute lane,
+    /// answering the pixels with the size of the source they were decoded
+    /// from ([`DecodedImage::full`] for a decode at the source's size).
+    pub fn decode(decode: impl FnOnce() -> StepResult<DecodedImage> + Send + 'static) -> Self {
         Self {
             steps: DecodeSteps::Decode(Box::new(decode)),
         }
@@ -321,7 +348,7 @@ impl DecodeJob {
     /// would hold a decode worker.
     pub fn read_then_decode(
         read: impl Future<Output = StepResult<Vec<u8>>> + Send + 'static,
-        decode: impl FnOnce(Vec<u8>) -> StepResult<PixelImage> + Send + 'static,
+        decode: impl FnOnce(Vec<u8>) -> StepResult<DecodedImage> + Send + 'static,
     ) -> Self {
         Self {
             steps: DecodeSteps::ReadThenDecode {
@@ -337,7 +364,7 @@ impl DecodeJob {
     pub(super) fn run(
         self,
         background: Option<Background>,
-    ) -> Pin<Box<dyn Future<Output = StepResult<PixelImage>>>> {
+    ) -> Pin<Box<dyn Future<Output = StepResult<DecodedImage>>>> {
         let Some(background) = background else {
             return Box::pin(async move {
                 match self.steps {

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use flui_assets::{EncodedImage, ImageSource};
 use flui_painting::paint::Image as PixelImage;
-use flui_painting::paint::ImageRequest;
+use flui_painting::paint::{DecodedImage, ImageRequest};
 
 use super::cache_key::ImageCacheKey;
 use super::provider::{ImageProvider, ImageProviderError, ImageServices, Resolving};
@@ -60,15 +60,12 @@ impl ImageProvider for MemoryImage {
     /// Shares the cache's decoded image, or its load in flight, for equal
     /// bytes. On a host that keeps no cache it decodes for this request
     /// alone, on the same lanes, and keeps nothing.
-    fn resolve_async(&self, services: &ImageServices) -> Resolving {
-        services.load_or_decode_alone(&self.source())
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Resolving {
+        services.load_or_decode_alone(&self.source(), request)
     }
 
-    fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
-        services
-            .image_cache()?
-            .get(&self.source(), &ImageRequest::full())
-            .map(|decoded| decoded.pixels)
+    fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {
+        services.image_cache()?.get(&self.source(), request)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {
@@ -120,15 +117,14 @@ impl ImageProvider for FileImage {
     /// Shares the cache's decoded image, or its load in flight, for this
     /// path. On a host that keeps no cache it reads and decodes for this
     /// request alone, on the same lanes, and keeps nothing.
-    fn resolve_async(&self, services: &ImageServices) -> Resolving {
-        services.load_or_decode_alone(&ImageSource::file(&self.path))
+    fn resolve_async(&self, services: &ImageServices, request: &ImageRequest) -> Resolving {
+        services.load_or_decode_alone(&ImageSource::file(&self.path), request)
     }
 
-    fn cached(&self, services: &ImageServices) -> Option<PixelImage> {
+    fn cached(&self, services: &ImageServices, request: &ImageRequest) -> Option<DecodedImage> {
         services
             .image_cache()?
-            .get(&ImageSource::file(&self.path), &ImageRequest::full())
-            .map(|decoded| decoded.pixels)
+            .get(&ImageSource::file(&self.path), request)
     }
 
     fn cache_key(&self) -> Option<ImageCacheKey> {
