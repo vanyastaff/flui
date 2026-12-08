@@ -64,6 +64,7 @@ use flui_rendering::{
 };
 
 use crate::layout::align::positioned_box_size;
+use crate::layout::transform::{matrix_collapses, matrix_owns_transform_layer};
 
 /// A render object that composes `Container`'s optional layers in one node.
 ///
@@ -280,16 +281,12 @@ impl RenderContainer {
     /// Whether [`paint_effects`](RenderBox::paint_effects) currently owns a
     /// `TransformLayer`.
     ///
-    /// True only for a non-singular, non-translation matrix. Unlike
+    /// True only for a matrix [`matrix_owns_transform_layer`] admits. Unlike
     /// `RenderTransform`, a child is not required: a childless container still
     /// paints its chrome, so the layer wraps that fragment too.
     fn owns_effect_layer(&self) -> bool {
-        match self.transform {
-            Some(matrix) => {
-                !<Self as RenderBox>::skip_paint(self) && matrix.as_translation().is_none()
-            }
-            None => false,
-        }
+        self.transform
+            .is_some_and(|matrix| matrix_owns_transform_layer(&matrix))
     }
 
     /// Builder form of [`set_alignment`](Self::set_alignment).
@@ -675,13 +672,8 @@ impl RenderBox for RenderContainer {
         // A singular matrix compresses the subtree to a line or a point:
         // recording draw commands for it produces output that cannot occupy a
         // pixel.
-        match self.transform {
-            Some(matrix) => {
-                let determinant = matrix.determinant();
-                determinant == 0.0 || !determinant.is_finite()
-            }
-            None => false,
-        }
+        self.transform
+            .is_some_and(|matrix| matrix_collapses(&matrix))
     }
 
     /// Paints the decoration, then the color, then the child — the order of
