@@ -450,73 +450,67 @@ impl NodePress for ControlTap {
     }
 }
 
-/// The cursor a control shows: one over the control while it can be
-/// operated, one while it cannot, each a system icon or `None` to leave the
-/// cursor to what lies beneath. It is fixed when the node builds, so it
-/// follows the switch and not the hover or press, which change with no build.
+/// The cursor a control shows while it can be operated: a system icon, or
+/// `None` to leave the cursor to what lies behind it. A control that cannot
+/// be operated applies no cursor (ADR-0322 §2). It is read when the node
+/// builds, so it follows the switch and not the hover or press, which
+/// change with no build.
 ///
 /// Flutter resolves a `WidgetStateMouseCursor` against the states; its
-/// catalogs' defaults read only `disabled`, which is what this keeps, in two
-/// bytes of the view.
+/// catalogs' defaults read only `disabled`, the one state a build knows.
+/// Where such a default shows the arrow over a disabled control, FLUI leaves
+/// the cursor to what lies behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ControlCursor {
-    operable: Option<CursorIcon>,
-    inoperable: Option<CursorIcon>,
-}
+pub struct ControlCursor(Option<CursorIcon>);
+
+// The view of every control on the node holds one, beside its switch.
+const _: () = assert!(std::mem::size_of::<Option<ControlCursor>>() == 1);
 
 /// Whether the build targets a browser, where controls show the pointing
-/// hand: Flutter's `kIsWeb`.
+/// hand: Flutter's `kIsWeb`. FLUI builds wasm32 only for the browser host.
 const ON_THE_WEB: bool = cfg!(target_arch = "wasm32");
 
 impl ControlCursor {
-    /// `operable` over a control that can be operated and `inoperable` over
-    /// one that cannot; `None` leaves the cursor to what lies beneath.
+    /// `icon` over the control while it can be operated; `None` leaves the
+    /// cursor to what lies behind it.
     #[must_use]
-    pub const fn new(operable: Option<CursorIcon>, inoperable: Option<CursorIcon>) -> Self {
-        Self {
-            operable,
-            inoperable,
-        }
+    pub const fn new(icon: Option<CursorIcon>) -> Self {
+        Self(icon)
     }
 
     /// Flutter's `WidgetStateMouseCursor.adaptiveClickable`, which an
     /// `InkWell` shows (`flutter/flutter@3.50.1
-    /// packages/flutter/lib/src/widgets/widget_state.dart:417-437`): the
-    /// pointing hand over an operable control on the web, the arrow on
-    /// every other platform and over a control that cannot be operated, as
-    /// desktop platforms show no hand over a button.
+    /// packages/flutter/lib/src/widgets/widget_state.dart:417-440`): the
+    /// pointing hand over an operable control on the web, and the arrow on
+    /// every other platform, as desktop platforms show no hand over a
+    /// button.
     pub const ADAPTIVE_CLICKABLE: Self = Self::adaptive_clickable(ON_THE_WEB);
 
     /// `CupertinoButton`'s cursor (`flutter/flutter@3.50.1
-    /// packages/flutter/lib/src/cupertino/button.dart:330-335`): the pointing
+    /// packages/flutter/lib/src/cupertino/button.dart:331-336`): the pointing
     /// hand over an operable control on the web, and otherwise the cursor of
-    /// what lies beneath.
+    /// what lies behind it.
     pub const CLICKABLE_ON_THE_WEB: Self = Self::clickable_on_the_web(ON_THE_WEB);
 
     const fn adaptive_clickable(web: bool) -> Self {
-        let operable = if web {
+        Self::new(Some(if web {
             CursorIcon::Pointer
         } else {
             CursorIcon::Default
-        };
-        Self::new(Some(operable), Some(CursorIcon::Default))
+        }))
     }
 
     const fn clickable_on_the_web(web: bool) -> Self {
-        Self::new(if web { Some(CursorIcon::Pointer) } else { None }, None)
+        Self::new(if web { Some(CursorIcon::Pointer) } else { None })
     }
 
     /// What the window is asked to show over a control that can be
     /// operated or not.
     fn request(self, operable: bool) -> CursorRequest {
-        let icon = if operable {
-            self.operable
-        } else {
-            self.inoperable
-        };
-        icon.map_or(CursorRequest::Defer, |icon| {
-            CursorRequest::Show(Cursor::Icon(icon))
-        })
+        match self.0 {
+            Some(icon) if operable => CursorRequest::Show(Cursor::Icon(icon)),
+            _ => CursorRequest::Defer,
+        }
     }
 }
 
@@ -729,10 +723,10 @@ impl InteractiveNode {
         self
     }
 
-    /// Show `cursor` over the control, the one it gives for whether the
-    /// control can be operated, as a `MouseRegion` with that cursor around
-    /// it does. A switch that turns, or a press that comes or goes, changes
-    /// the cursor at that build.
+    /// Show `cursor` over the control while it can be operated, as a
+    /// `MouseRegion` with that cursor around it does; a control that cannot
+    /// be operated applies none. A switch that turns, or a press that comes
+    /// or goes, changes the cursor the window shows at the next hit.
     #[must_use]
     pub fn cursor(mut self, cursor: ControlCursor) -> Self {
         self.cursor = Some(cursor);
@@ -1328,41 +1322,38 @@ mod cursor_tests {
 
     use super::ControlCursor;
 
-    fn shown(icon: CursorIcon) -> CursorRequest {
-        CursorRequest::Show(Cursor::Icon(icon))
-    }
-
     #[test]
     fn the_catalog_cursors_show_the_hand_only_on_the_web_and_only_when_operable() {
+        let shown = |icon| CursorRequest::Show(Cursor::Icon(icon));
         let rows = [
             (
                 "adaptive, web",
                 ControlCursor::adaptive_clickable(true),
                 shown(CursorIcon::Pointer),
-                shown(CursorIcon::Default),
             ),
             (
                 "adaptive, native",
                 ControlCursor::adaptive_clickable(false),
                 shown(CursorIcon::Default),
-                shown(CursorIcon::Default),
             ),
             (
-                "clickable on the web, web",
+                "on the web, web",
                 ControlCursor::clickable_on_the_web(true),
                 shown(CursorIcon::Pointer),
-                CursorRequest::Defer,
             ),
             (
-                "clickable on the web, native",
+                "on the web, native",
                 ControlCursor::clickable_on_the_web(false),
-                CursorRequest::Defer,
                 CursorRequest::Defer,
             ),
         ];
-        for (case, cursor, operable, inoperable) in rows {
+        for (case, cursor, operable) in rows {
             assert_eq!(cursor.request(true), operable, "{case}: operable");
-            assert_eq!(cursor.request(false), inoperable, "{case}: inoperable");
+            assert_eq!(
+                cursor.request(false),
+                CursorRequest::Defer,
+                "{case}: inoperable"
+            );
         }
     }
 }

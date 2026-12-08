@@ -111,8 +111,10 @@ const PRESS_DEACTIVATION_DELAY: Duration = Duration::from_millis(100);
 /// The well shows Flutter's default, `WidgetStateMouseCursor.adaptiveClickable`
 /// (`flutter/flutter@3.50.1 packages/flutter/lib/src/material/ink_well.dart:1380-1383`):
 /// the pointing hand on the web while it can be pressed, and the arrow on
-/// every other platform and over a well that cannot be pressed, whatever
-/// cursor the content beneath asks for. It takes no `mouse_cursor` of its own.
+/// every other platform, over the cursor of what lies behind it; its child's
+/// own cursor still shows over the child. A well that cannot be pressed
+/// applies no cursor (ADR-0322 §2), where Flutter shows the arrow. It takes
+/// no `mouse_cursor` of its own.
 ///
 /// # Press-state timing
 ///
@@ -885,28 +887,32 @@ mod tests {
         }
     }
 
-    /// An enabled well without a handler is not operated: its mouse part,
-    /// there for the arrow it shows, registers no target and no pointer
-    /// hovers it, as Flutter's `InkWell` without callbacks. The mouse part is
-    /// the well's `RenderInteractive::mouse`.
+    /// An enabled well without a handler is not operated: it mounts no
+    /// mouse part and no pointer hovers it, as Flutter's `InkWell` without
+    /// callbacks. A well with a handler asks for the arrow off the web
+    /// (`adaptiveClickable`). The mouse part is the well's
+    /// `RenderInteractive::mouse`.
     ///
-    /// Red-check: give the node's hover callbacks to every enabled control
-    /// (its press not asked for), and the well without a handler tracks the
-    /// pointer.
+    /// Red-check: give the node's mouse part to every enabled control (its
+    /// press not asked for), and the well without a handler mounts one; drop
+    /// the well's cursor, and the one with a handler defers.
     #[test]
     fn an_enabled_well_without_a_handler_tracks_no_pointer() {
+        use flui_interaction::events::{Cursor, CursorIcon};
+        use flui_interaction::pointer::CursorRequest;
+
         for handler in [true, false] {
             let well = SwitchedWell::new(true, handler);
             let mut t = mount(well.clone());
-            let tracks = t
+            let cursor = t
                 .frame()
-                .read::<RenderInteractive, bool>(&find::root(), |object| {
-                    object
-                        .mouse()
-                        .is_some_and(|mouse| mouse.mouse_region_target().is_some())
+                .read::<RenderInteractive, Option<CursorRequest>>(&find::root(), |object| {
+                    object.mouse().map(|mouse| mouse.cursor().clone())
                 })
                 .expect("the well's node is one interactive object");
-            assert_eq!(tracks, handler, "handler: {handler}: the mouse target");
+            let expected =
+                handler.then_some(CursorRequest::Show(Cursor::Icon(CursorIcon::Default)));
+            assert_eq!(cursor, expected, "handler: {handler}: the mouse part");
             hover(&mut t);
             t.pump();
             assert_eq!(
@@ -919,7 +925,7 @@ mod tests {
     }
 
     /// A hovered well that loses its handler and stays enabled keeps no
-    /// `Hovered` (no exit will come to clear it, its mouse part is gone) and
+    /// `Hovered` (no exit will come to clear it, its mouse part keeps no target) and
     /// is not disabled; Tab passes it, and an Enter from a focused descendant
     /// stops at it and presses nothing. Its activation declines without a
     /// handler, so this Enter does not tell switched-off bindings from live

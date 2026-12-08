@@ -1,6 +1,6 @@
-//! The cursor a control on the interactive node shows (ADR-0322 §1): the one
-//! its `ControlCursor` gives for whether the control can be operated, over
-//! the cursor of the region beneath it.
+//! The cursor a control on the interactive node shows (ADR-0322 §1, §2):
+//! its `ControlCursor` while it can be operated, over the cursor of the
+//! region behind it, and that region's cursor while it cannot.
 //!
 //! A host case: the scenario `Tester` reads no cursor, so these read the
 //! headless window the host presents into.
@@ -21,20 +21,18 @@ use flui_view::prelude::*;
 use flui_widgets::__private::node::{ControlCursor, ControlTap, InteractiveNode};
 use flui_widgets::{Align, MouseRegion, SizedBox, WidgetStates, WidgetStatesController};
 
-/// The cursor the window shows beneath the control: deferring to it shows
+/// The cursor the window shows behind the control: deferring to it shows
 /// this, not the arrow the window starts with.
-const BENEATH: CursorIcon = CursorIcon::Text;
+const BEHIND: CursorIcon = CursorIcon::Text;
 
-/// A cursor whose two halves differ from each other, from the arrow and
-/// from [`BENEATH`].
-const DISTINCT: ControlCursor =
-    ControlCursor::new(Some(CursorIcon::Pointer), Some(CursorIcon::NotAllowed));
+/// A cursor that differs from the arrow and from [`BEHIND`].
+const HAND: ControlCursor = ControlCursor::new(Some(CursorIcon::Pointer));
 
 /// A 40 by 40 control at the top left, inside a region that asks for
-/// [`BENEATH`] over the whole window.
+/// [`BEHIND`] over the whole window.
 fn over_text(node: InteractiveNode) -> MouseRegion {
     MouseRegion::new()
-        .cursor(BENEATH)
+        .cursor(BEHIND)
         .child(Align::new(Alignment::TOP_LEFT).child(node))
 }
 
@@ -77,42 +75,30 @@ fn hover(host: &mut HeadlessHost, x: f64, y: f64) {
 ///
 /// Red-check: leave the cursor out of the mouse part (every row but the
 /// deferring ones shows the text cursor), resolve it without the switch
-/// (the disabled row shows the hand), or build the part only for a reader
+/// (the disabled rows show the hand and the arrow), or build the part only for a reader
 /// of `Hovered` (the row without a controller shows the text cursor).
 #[test]
 fn a_control_shows_the_cursor_it_gives_for_whether_it_can_be_operated() {
     let rows = [
-        ("no cursor", true, None, true, BENEATH),
+        ("no cursor", true, None, true, BEHIND),
         (
             "operable, hovered",
             true,
-            Some(DISTINCT),
+            Some(HAND),
             true,
             CursorIcon::Pointer,
         ),
         (
             "operable, no controller",
             true,
-            Some(DISTINCT),
+            Some(HAND),
             false,
             CursorIcon::Pointer,
         ),
-        (
-            "disabled",
-            false,
-            Some(DISTINCT),
-            true,
-            CursorIcon::NotAllowed,
-        ),
-        (
-            "disabled, no controller",
-            false,
-            Some(DISTINCT),
-            false,
-            CursorIcon::NotAllowed,
-        ),
+        ("disabled", false, Some(HAND), true, BEHIND),
+        ("disabled, no controller", false, Some(HAND), false, BEHIND),
         // Off the web, a well shows the arrow and a Cupertino button the
-        // cursor beneath it.
+        // cursor behind it.
         (
             "adaptive clickable",
             true,
@@ -125,14 +111,14 @@ fn a_control_shows_the_cursor_it_gives_for_whether_it_can_be_operated() {
             false,
             Some(ControlCursor::ADAPTIVE_CLICKABLE),
             true,
-            CursorIcon::Default,
+            BEHIND,
         ),
         (
             "clickable on the web",
             true,
             Some(ControlCursor::CLICKABLE_ON_THE_WEB),
             true,
-            BENEATH,
+            BEHIND,
         ),
     ];
     for (case, operable, cursor, states, shown) in rows {
@@ -140,7 +126,7 @@ fn a_control_shows_the_cursor_it_gives_for_whether_it_can_be_operated() {
         hover(&mut host, 80.0, 80.0);
         assert_eq!(
             host.window().cursor(),
-            Cursor::Icon(BENEATH),
+            Cursor::Icon(BEHIND),
             "{case}: beside the control"
         );
         hover(&mut host, 20.0, 20.0);
@@ -195,28 +181,31 @@ impl ViewState<Switched> for SwitchedState {
 /// hand.
 #[test]
 fn a_rebuild_changes_the_cursor_over_the_control() {
-    let shown = SharedSignal::new((true, DISTINCT));
+    let shown = SharedSignal::new((true, HAND));
     let states = WidgetStatesController::default();
     let mut host = host(&Switched {
         shown: shown.clone(),
         states: states.clone(),
     });
     let steps = [
-        ("enabled", (true, DISTINCT), CursorIcon::Pointer, true),
+        ("enabled", (true, HAND), CursorIcon::Pointer, true),
         (
             "given another cursor",
             (true, ControlCursor::ADAPTIVE_CLICKABLE),
             CursorIcon::Default,
             true,
         ),
-        ("disabled", (false, DISTINCT), CursorIcon::NotAllowed, false),
-        ("enabled again", (true, DISTINCT), CursorIcon::Pointer, true),
+        ("disabled", (false, HAND), BEHIND, false),
+        ("enabled again", (true, HAND), CursorIcon::Pointer, true),
     ];
     for (step, (case, value, cursor, hovered)) in steps.into_iter().enumerate() {
         shown.set(value);
         let _ = host.pump(Duration::from_millis(16));
-        // A move of its own each step, so the cursor is read again.
-        hover(&mut host, 20.0 + step as f64, 20.0);
+        // The pointer stays from the second step on: the frame after the
+        // rebuild hits it again where it stands.
+        if step == 0 {
+            hover(&mut host, 20.0, 20.0);
+        }
         assert_eq!(host.window().cursor(), Cursor::Icon(cursor), "{case}");
         assert_eq!(
             states.value().contains(WidgetStates::HOVERED),
