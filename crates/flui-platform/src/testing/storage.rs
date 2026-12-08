@@ -619,15 +619,22 @@ impl Future for WriteRequest {
     type Output = Result<StoredVersion, StorageError>;
 
     fn poll(self: Pin<&mut Self>, ctx: &mut Context<'_>) -> Poll<Self::Output> {
+        // A waker's `clone` and `drop` are the executor's code: neither runs
+        // while the state is locked.
+        let waker = ctx.waker().clone();
         let mut state = self.state.lock();
         let slot = state
             .writes
             .get_mut(&self.id)
             .expect("BUG: a live write future keeps its slot");
         if let Some(answer) = slot.answer.take() {
+            drop(state);
+            drop(waker);
             return Poll::Ready(answer);
         }
-        slot.waker = Some(ctx.waker().clone());
+        let replaced = slot.waker.replace(waker);
+        drop(state);
+        drop(replaced);
         Poll::Pending
     }
 }
@@ -635,8 +642,11 @@ impl Future for WriteRequest {
 impl Drop for WriteRequest {
     fn drop(&mut self) {
         let mut state = self.state.lock();
-        state.writes.remove(&self.id);
+        let removed = state.writes.remove(&self.id);
         state.live -= 1;
+        drop(state);
+        // The slot's waker is dropped after the lock is released.
+        drop(removed);
     }
 }
 
