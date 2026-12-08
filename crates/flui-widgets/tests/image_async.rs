@@ -5,7 +5,7 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
-#![cfg(feature = "asset-images")]
+#![cfg(feature = "images")]
 
 mod common;
 #[path = "common/image_cache.rs"]
@@ -413,5 +413,73 @@ fn asset_images_share_their_runtimes_cache_until_memory_pressure() {
     assert!(
         cache.get(&source).is_none(),
         "critical pressure drops the runtime's decoded images"
+    );
+}
+
+/// Polls `host` until `cache` keeps `source`, within the decode budget.
+fn pump_until_kept(
+    host: &mut flui_testing::host::HeadlessHost,
+    cache: &flui_assets::ImageCache,
+    source: &flui_assets::ImageSource,
+) {
+    let deadline = Instant::now() + DECODE_BUDGET;
+    while cache.get(source).is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "`{source}` did not decode within the {DECODE_BUDGET:?} budget"
+        );
+        let _ = host.pump(Duration::ZERO);
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+/// `Image::memory` and `Image::file` load through their UI runtime's image
+/// cache: the image a widget decoded is kept under its bytes or its path, so
+/// a second widget of equal bytes in another allocation, or of the same
+/// path, finds it without a decode of its own.
+///
+/// Red-check: decode `MemoryImage` or `FileImage` per widget (a `DecodeJob`
+/// of their own): nothing is kept and the probe never hits.
+#[test]
+fn memory_and_file_images_share_their_runtimes_cache() {
+    let bytes = include_bytes!("fixtures/tiny.png");
+    let directory = std::env::temp_dir().join(format!(
+        "flui-runtime-local-images-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("test clock is after epoch")
+            .as_nanos()
+    ));
+    std::fs::create_dir(&directory).expect("test directory created");
+    let path = directory.join("image.png");
+    std::fs::write(&path, bytes).expect("source fixture writes");
+
+    let mut host =
+        flui_testing::host::HeadlessHost::new(flui_testing::host::HeadlessWindow::new(100, 100));
+    let cache = image_cache::runtime_image_cache(&mut host);
+    let window = host.open_window(flui_testing::host::HeadlessWindow::new(100, 100));
+    host.attach_to(
+        window,
+        &flui_widgets::Row::new((Image::memory(bytes.to_vec()), Image::file(&path))),
+    )
+    .expect("root attaches");
+
+    let equal_bytes =
+        flui_assets::ImageSource::memory(flui_assets::EncodedImage::new(bytes.to_vec()));
+    pump_until_kept(&mut host, &cache, &equal_bytes);
+    pump_until_kept(&mut host, &cache, &flui_assets::ImageSource::file(&path));
+    std::fs::remove_file(&path).expect("remove source after decode");
+    std::fs::remove_dir(&directory).expect("remove test directory");
+
+    let kept = flui_widgets::MemoryImage::new(bytes.to_vec())
+        .cached(&flui_widgets::ImageServices::new().with_image_cache(Arc::clone(&cache)))
+        .expect("a provider of equal bytes finds the kept image");
+    assert_eq!((kept.width(), kept.height()), (5, 3));
+    assert!(
+        flui_widgets::FileImage::new(&path)
+            .cached(&flui_widgets::ImageServices::new().with_image_cache(Arc::clone(&cache)))
+            .is_some(),
+        "a provider of the same path finds the kept image after the file is gone"
     );
 }

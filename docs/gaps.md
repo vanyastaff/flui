@@ -616,10 +616,9 @@ its anchor: update the links and the `GapId` slug in the same pull request.
 
 > **Environments:** hosts without `BackgroundCapability` · **Who it hurts:** Embedders whose host registers no background lanes · **Parity:** [Quality bar](platform-parity.md#quality-bar)
 
-- `Image::memory`, `Image::file` and any provider with a `DecodeJob` decode on the background lanes (ADR-0272), and `Image::asset` and `Image::network` load through their UI runtime's `ImageCache` on them (ADR-0279, ADR-0387). A host that does not provide `BackgroundCapability` gets the job run on the UI thread instead, so the image still shows but its decode costs that frame. `flui-app` and the headless host provide the capability; an embedder's own host may not.
-- Decoded images are not shared between widgets: two `Image::memory` widgets with equal bytes decode twice. A decoded-image cache owned by the UI runtime (never by the process) is the follow-up.
+- `Image::memory`, `Image::file`, `Image::asset` and `Image::network` load through their UI runtime's `ImageCache` on the background lanes (ADR-0279, ADR-0387), and a custom provider's `DecodeJob` runs on them (ADR-0272). A host that does not provide `BackgroundCapability` gets the load or the job run on the UI thread instead, so the image still shows but its decode costs that frame. `flui-app` and the headless host provide the capability; an embedder's own host may not.
 - `Image::decode` bounds each block its decode asks for by `MAX_DECODED_IMAGE_BYTES`, except one inside `png` 0.18.1: `parse_iccp_raw` inflates a compressed colour profile (iCCP) with `fdeflate::decompress_to_vec_bounded`, whose `Vec::resize` grows the buffer by doubling, so a profile that inflates past half the limit can ask for one block over it. Reaching it needs an iCCP chunk of about 125 KiB, past the fuzz job's 4096-byte inputs. `png::Decoder::set_ignore_iccp_chunk` would skip the chunk, but `image`'s `PngDecoder` builds its `png::Decoder` inside `with_limits` and exposes no way to set it, so `Image::decode` cannot turn that path off. Read in the source, not reproduced.
-- The check is a host without the capability decoding a large image with the frame clock showing the cost, and a cache hit test once the runtime cache exists.
+- The check is a host without the capability decoding a large image with the frame clock showing the cost.
 
 ### The Web host embeds only as the whole viewport or the page's own canvas
 

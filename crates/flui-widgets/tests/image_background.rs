@@ -1,6 +1,7 @@
-//! `Image::memory` and `Image::file` decode off the owner thread: once per
-//! key, on the UI runtime's background lanes, and on the owner thread only
-//! for a host without them.
+//! `Image::memory` and `Image::file` decode off the owner thread, once per
+//! key, through the UI runtime's image cache on its background lanes; a
+//! custom provider's `DecodeJob` runs on those lanes, and on the owner thread
+//! only for a host without them.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -243,10 +244,20 @@ fn an_untrusted_image_is_bounded_before_it_is_held() {
     std::fs::File::create(&path)
         .and_then(|file| file.set_len(flui_painting::paint::MAX_ENCODED_IMAGE_BYTES + 1))
         .expect("a sparse oversized file is made");
-    let refused = FileImage::new(&path).resolve();
+    let services = flui_widgets::ImageServices::new()
+        .with_image_cache(Arc::new(flui_assets::ImageCache::default()));
+    let refused = {
+        let mut load = FileImage::new(&path).resolve_async(&services);
+        let mut ctx = std::task::Context::from_waker(std::task::Waker::noop());
+        loop {
+            if let std::task::Poll::Ready(answer) = load.as_mut().poll(&mut ctx) {
+                break answer;
+            }
+        }
+    };
     let _ = std::fs::remove_dir_all(directory);
     assert!(
-        matches!(&refused, Err(ImageProviderError::ReadFailed { reason, .. }) if reason.contains("larger than")),
+        matches!(&refused, Err(ImageProviderError::AssetLoadFailed { reason }) if reason.contains("larger than")),
         "an oversized file is refused by its length, got {refused:?}"
     );
 }

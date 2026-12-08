@@ -69,7 +69,7 @@ fastrand = { workspace = true }
 tracing = { workspace = true }
 # Byte-loading and decode for `AssetImage` and `NetworkImage`'s async
 # resolution (`ImageProvider::resolve_async`), on the caller's lanes and HTTP client.
-# Optional: only the `asset-images` feature pulls it in.
+# Optional: only the `images` feature pulls it in.
 flui-assets = { workspace = true, optional = true }
 # `EditableText` is a text store an input method pulls from: it implements
 # the `TextStore` contract and converts offsets with its `utf16` helper
@@ -124,7 +124,7 @@ flui-runtime = { path = "../flui-runtime" }
 # The integration tests build steps for a connection alone (`testing`).
 # Checkout-only test edge: versionless, so Cargo drops it from the published manifest.
 flui-widgets = { path = ".", features = ["testing"] }
-# The async `Image` widget integration tests (`asset-images` feature).
+# The async `Image` widget integration tests (`images` feature).
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 # `#[derive(Routable)]`: the pass and compile-fail suite (`tests/routable_ui.rs`)
 # and the round-trip property test (`tests/routable_derive.rs`).
@@ -184,18 +184,12 @@ default = []
 # tests name private items through (ADR-0083 §4). Only the dev-dependency on
 # this crate turns it on.
 testing = []
-# Decodes PNG, JPEG and GIF bytes or files through
-# `flui_painting::paint::Image::decode`, under its decoded-size limit.
-# Required by `MemoryImage` and `FileImage`; `DirectImageProvider` compiles
-# without it.
-images = ["flui-painting/decode"]
-# Async, `flui-assets`-backed image loading: `AssetImage` and `NetworkImage`
-# resolve through the image cache each UI runtime keeps (ADR-0387) on its
-# lanes, a network image fetched with the host's HTTP capability,
-# decoded by the same `Image::decode` `images` activates. Pulls in
-# `flui-assets`, whose `ImageCache` keeps the
-# decoded images and coalesces their loads.
-asset-images = ["dep:flui-assets", "images"]
+# Decoded images: `MemoryImage`, `FileImage`, `AssetImage` and `NetworkImage` load
+# through the image cache each UI runtime keeps (`flui-assets`, ADR-0387) on its lanes,
+# decoded by `flui_painting::paint::Image::decode` under its decoded-size limit; a
+# network image is fetched with the host's HTTP capability. `DirectImageProvider`
+# compiles without it.
+images = ["dep:flui-assets", "flui-painting/decode"]
 # Serialization of the value types the widgets take, in each crate that owns some.
 serde = [
     "flui-painting/serde",

@@ -108,8 +108,9 @@ impl ImageServices {
 
 - An application turns on `images` and writes `Image::asset(key)`; a network image also needs
   `http`. It registers nothing for memory pressure.
-- `MemoryImage` and `FileImage` still decode per widget: they take no cache, so two widgets
-  with equal bytes decode twice.
+- `MemoryImage` and `FileImage` load through the same cache, keyed by their encoded bytes or their
+  path, so two widgets of equal bytes or one path share one decode
+  (`memory_and_file_images_share_their_runtimes_cache`).
 - A custom `ImageProvider` reaches the runtime's cache through `ImageServices::image_cache`.
 
 ### Confirmation

@@ -1,6 +1,5 @@
 //! [`Image`] widget — displays a bitmap image.
 
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use flui_foundation::CreationSite;
@@ -14,7 +13,7 @@ use flui_rendering::protocol::BoxProtocol;
 use flui_view::prelude::{LifecycleContext, StatefulView, ViewState};
 use flui_view::{BoxedView, BuildContext, IntoView, RenderView, ViewExt, impl_render_view};
 
-use crate::image::provider::{DirectImageProvider, FileImage, ImageProvider, MemoryImage};
+use crate::image::provider::{DirectImageProvider, ImageProvider};
 
 /// The widget's placement before any builder call.
 const DEFAULT_PLACEMENT: ImagePlacement =
@@ -35,16 +34,16 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// | Constructor | Source | Path |
 /// |-------------|--------|------|
 /// | [`from_image`] | Already-decoded [`PixelImage`] | Sync, O(1) Arc clone |
-/// | [`memory`] | Encoded bytes in memory | Async — decoded on the compute lane, once per bytes |
-/// | [`file`] | Local file read + decode | Async — read on the IO lane, decoded on the compute lane, once per path |
-/// | `asset` | The application's asset, by key, through the host's bundle | Async — cached, coalesced, off-thread |
-/// | `network` | HTTP/HTTPS URL | Async — cached, coalesced, off-thread |
+/// | `memory` | Encoded bytes in memory | Async: decoded on the compute lane, once per bytes in the UI runtime |
+/// | `file` | Local file read + decode | Async: read on the IO lane, decoded on the compute lane, once per path in the UI runtime |
+/// | `asset` | The application's asset, by key, through the host's bundle | Async: cached, coalesced, off-thread |
+/// | `network` | HTTP/HTTPS URL | Async: cached, coalesced, off-thread |
 /// | [`new`] | Any [`ImageProvider`] impl | Provider-dependent |
 ///
-/// `asset`/`network` require the `asset-images` feature (hence the plain,
-/// non-linked names above — they do not exist in this doc build); it is off
-/// by default so stable builds do not pull in `flui-assets` unless asked
-/// for.
+/// `memory`, `file`, `asset` and `network` require the `images` feature
+/// (hence the plain, non-linked names above: they do not exist in this doc
+/// build); it is off by default so a build without images does not pull in
+/// `flui-assets` or a decoder.
 ///
 /// # Async dispatch
 ///
@@ -58,10 +57,10 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 /// UI runtime's background lanes, or else its
 /// [`ImageProvider::resolve_async`]. On a host without background lanes a
 /// decode job runs on the owner thread, so the image still shows, a frame
-/// late. `memory` and `file` decode per widget; for `asset`/`network`, the
-/// UI runtime's image cache keeps the decoded images, and two widgets mounted with the
-/// same source while a load is in flight share ONE load rather than starting
-/// two; unmounting the last of them cancels it.
+/// late. For `memory`, `file`, `asset` and `network` the UI runtime's image
+/// cache keeps the decoded images, and two widgets mounted with the same
+/// source while a load is in flight share ONE load rather than starting two;
+/// unmounting the last of them cancels it.
 ///
 /// The subscription is keyed on [`cache_key`](ImageProvider::cache_key), not
 /// on provider instance identity: rebuilding with a freshly constructed
@@ -99,14 +98,10 @@ const DEFAULT_PLACEMENT: ImagePlacement =
 ///
 /// Deferred (tracked, not silently missing): frame, loading and error
 /// builders (an error renders the same empty box as no data, with a
-/// `tracing::warn!`), device-pixel-ratio-based cache-key scaling, font
-/// unification, and a decoded-image cache owned by the UI runtime that
-/// `memory` and `file` widgets with equal keys would share
-/// (`docs/gaps.md#images-decode-on-the-ui-thread-without-background-lanes`).
+/// `tracing::warn!`), a decode at the size the image is shown at, and font
+/// unification.
 ///
 /// [`from_image`]: Image::from_image
-/// [`memory`]: Image::memory
-/// [`file`]: Image::file
 /// [`new`]: Image::new
 /// [`width`]: Image::width
 /// [`height`]: Image::height
@@ -163,26 +158,28 @@ impl Image {
     }
 
     /// Creates an `Image` that decodes `bytes` (PNG, JPEG, GIF, …) on the
-    /// compute lane, once for as long as a rebuild passes equal bytes.
+    /// compute lane through the UI runtime's image cache: every `Image` of
+    /// equal bytes in that runtime shares one decode, and a rebuild that
+    /// passes equal bytes decodes nothing again.
     ///
     /// Shows the placeholder until the decode answers. Requires the
-    /// `flui-widgets/images` feature; without it the widget renders an empty
-    /// box.
+    /// `flui-widgets/images` feature.
+    #[cfg(feature = "images")]
     #[track_caller]
-    pub fn memory(bytes: impl Into<Vec<u8>>) -> Self {
-        Self::new(MemoryImage::new(bytes))
+    pub fn memory(bytes: impl Into<std::sync::Arc<[u8]>>) -> Self {
+        Self::new(super::MemoryImage::new(bytes))
     }
 
     /// Creates an `Image` that reads a local file on the IO lane and decodes
-    /// it on the compute lane, once for as long as a rebuild passes the same
-    /// path.
+    /// it on the compute lane through the UI runtime's image cache: every
+    /// `Image` of one path in that runtime shares one decode.
     ///
     /// Shows the placeholder until the decode answers. Requires the
-    /// `flui-widgets/images` feature; without it the widget renders an empty
-    /// box.
+    /// `flui-widgets/images` feature.
+    #[cfg(feature = "images")]
     #[track_caller]
-    pub fn file(path: impl Into<PathBuf>) -> Self {
-        Self::new(FileImage::new(path))
+    pub fn file(path: impl AsRef<std::path::Path>) -> Self {
+        Self::new(super::FileImage::new(path))
     }
 
     /// Creates an `Image` that reads the application's asset `key`
@@ -195,8 +192,8 @@ impl Image {
     ///
     /// See the [async dispatch](#async-dispatch) section above.
     ///
-    /// Requires the `flui-widgets/asset-images` feature.
-    #[cfg(feature = "asset-images")]
+    /// Requires the `flui-widgets/images` feature.
+    #[cfg(feature = "images")]
     #[track_caller]
     pub fn asset(key: impl Into<String>) -> Self {
         Self::new(super::AssetImage::new(key))
@@ -205,9 +202,9 @@ impl Image {
     /// Creates an `Image` that fetches and decodes `url` asynchronously,
     /// through the same image cache as [`asset`](Image::asset).
     ///
-    /// Requires the `flui-widgets/asset-images` feature. The URL is fetched with
+    /// Requires the `flui-widgets/images` feature. The URL is fetched with
     /// the host's HTTP capability (`flui_platform::http::HttpCapability`).
-    #[cfg(feature = "asset-images")]
+    #[cfg(feature = "images")]
     #[track_caller]
     pub fn network(url: impl Into<String>) -> Self {
         Self::new(super::NetworkImage::new(url))
@@ -349,7 +346,7 @@ impl Image {
     /// worse artifact.
     ///
     /// Applies to every provider with a [`cache_key`](ImageProvider::cache_key),
-    /// [`memory`](Image::memory) and [`file`](Image::file) among them. A
+    /// `memory`, `file`, `asset` and `network` among them. A
     /// provider with no key resolves inline on every build and has no frame
     /// to hold on to.
     #[must_use]

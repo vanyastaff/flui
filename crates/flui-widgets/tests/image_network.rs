@@ -4,7 +4,7 @@
     clippy::disallowed_methods,
     reason = "test code catches a panic to assert on it (ADR-0303 §5)"
 )]
-#![cfg(feature = "asset-images")]
+#![cfg(feature = "images")]
 
 #[path = "common/cases.rs"]
 mod cases;
