@@ -114,6 +114,9 @@ jobs:
     timeout-minutes: 30
     env:
       FLUI_PERF_INSTRUCTIONS: callgrind
+      # The window left out (docs/testing.md, beside `perf-gates`), passed
+      # to the check and the bless alike.
+      PERF_GATES_FILTER: 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -141,15 +144,13 @@ jobs:
           tool: cargo-nextest@0.9
 
       # The features of perf-counts' run, so the windows build the same
-      # tree as the files' other lines describe. The dashboard's messages
-      # resized at 3 000 cards are left out of both runs and their file holds
-      # no `instructions` (docs/testing.md, beside `perf-gates`).
+      # tree as the files' other lines describe.
       - name: cargo nextest run --release --test perf (instructions, under callgrind)
         id: instructions
         run: >-
           cargo nextest run --locked --release --no-fail-fast --workspace --exclude flui-native
           --features flui/material,flui/cupertino,flui/native,flui/serde --test perf
-          -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
+          -E "$PERF_GATES_FILTER"
         env:
           FLUI_PERF_BASELINE: check
 
@@ -162,7 +163,7 @@ jobs:
           FLUI_PERF_BASELINE=bless cargo nextest run --locked --release --no-fail-fast \
             --workspace --exclude flui-native \
             --features flui/material,flui/cupertino,flui/native,flui/serde --test perf \
-            -E 'not test(=dashboard_linear::perf_dashboard_messages_resize_with_3000_messages)'
+            -E "$PERF_GATES_FILTER"
           git diff -- 'perf/baseline/*.toml' 'crates/*/perf/baseline/*.toml' 'packages/*/perf/baseline/*.toml'
           echo "::error::the instructions above moved; a change that was meant takes the files of the perf-instructions artifact"
 
