@@ -39,7 +39,9 @@ use flui_objects::{
 use flui_painting::paint::Clip;
 use flui_painting::{Alignment, BoxFit};
 use flui_rendering::constraints::{AxisDirection, BoxConstraints};
-use flui_rendering::context::{BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext};
+use flui_rendering::context::{
+    BoxDryBaselineContext, BoxDryLayoutContext, BoxIntrinsicsContext, BoxLayoutContext,
+};
 use flui_rendering::delegates::{
     FlowDelegate, FlowPaintingContext, MultiChildLayoutContext, MultiChildLayoutDelegate,
     SingleChildLayoutDelegate,
@@ -2325,6 +2327,118 @@ impl RenderBox for NarrowableLeaf {
     }
 }
 
+/// A leaf that keeps its area: at a width `w` it is `area / w` tall, and its
+/// alphabetic baseline is its bottom edge. Its intrinsic widths are
+/// `min_width` and `max_width` at an unbounded height and `area / h` at a
+/// height `h`, so a table that measures a column at a finite height sees a
+/// different width. Laid out at `constraints.constrain_width(max_width)`.
+#[derive(Debug)]
+struct AreaLeaf {
+    min_width: f64,
+    max_width: f64,
+    area: f64,
+    laid_out_height: f64,
+}
+
+impl AreaLeaf {
+    fn size(&self, constraints: BoxConstraints) -> Size {
+        let width = constraints.constrain_width(self.max_width);
+        constraints.constrain(Size::new(width, self.area / width))
+    }
+
+    fn width_at(&self, height: f64, unbounded: f64) -> f64 {
+        if height.is_finite() {
+            self.area / height
+        } else {
+            unbounded
+        }
+    }
+}
+
+impl Inspect for AreaLeaf {
+    fn kind(&self) -> &'static str {
+        "AreaLeaf"
+    }
+
+    fn inspect(&self, _out: &mut Fields<'_>) {}
+}
+
+impl RenderBox for AreaLeaf {
+    type Arity = flui_foundation::Leaf;
+    type ParentData = BoxParentData;
+
+    fn perform_layout(
+        &mut self,
+        ctx: &mut BoxLayoutContext<'_, flui_foundation::Leaf, BoxParentData>,
+    ) -> flui_rendering::RenderResult<Size> {
+        let size = self.size(*ctx.constraints());
+        self.laid_out_height = size.height;
+        Ok(size)
+    }
+
+    fn compute_dry_layout(
+        &self,
+        constraints: BoxConstraints,
+        _ctx: &mut BoxDryLayoutContext<'_>,
+    ) -> flui_rendering::RenderResult<Size> {
+        Ok(self.size(constraints))
+    }
+
+    fn compute_min_intrinsic_width(
+        &self,
+        height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> flui_rendering::RenderResult<f64> {
+        Ok(self.width_at(height, self.min_width))
+    }
+
+    fn compute_max_intrinsic_width(
+        &self,
+        height: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> flui_rendering::RenderResult<f64> {
+        Ok(self.width_at(height, self.max_width))
+    }
+
+    fn compute_min_intrinsic_height(
+        &self,
+        width: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> flui_rendering::RenderResult<f64> {
+        Ok(self.area / width)
+    }
+
+    fn compute_max_intrinsic_height(
+        &self,
+        width: f64,
+        _ctx: &mut BoxIntrinsicsContext<'_>,
+    ) -> flui_rendering::RenderResult<f64> {
+        Ok(self.area / width)
+    }
+
+    fn compute_distance_to_actual_baseline(
+        &self,
+        baseline: TextBaseline,
+    ) -> flui_rendering::RenderResult<Option<f64>> {
+        Ok(match baseline {
+            TextBaseline::Alphabetic => Some(self.laid_out_height),
+            TextBaseline::Ideographic => None,
+        })
+    }
+
+    fn compute_dry_baseline(
+        &self,
+        constraints: BoxConstraints,
+        baseline: TextBaseline,
+        _ctx: &mut BoxDryBaselineContext<'_>,
+    ) -> flui_rendering::RenderResult<Option<f64>> {
+        Ok(match baseline {
+            TextBaseline::Alphabetic => Some(self.size(constraints).height),
+            TextBaseline::Ideographic => None,
+        })
+    }
+}
+
 fn column_widths(widths: [TrackSize; 3]) -> HashMap<usize, TrackSize> {
     widths.into_iter().enumerate().collect()
 }
@@ -2534,8 +2648,10 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
 }
 
 /// `RenderTable._computeColumnWidths` past the maximum width, over cells
-/// whose minimum intrinsic width is below their maximum, and the table's
-/// intrinsic widths: the sums of its columns' minimum and maximum widths.
+/// whose minimum intrinsic width is below their maximum, and what the table
+/// predicts with the same widths: its intrinsic widths (the sums of its
+/// columns' minimum and maximum widths), its dry layout, its minimum
+/// intrinsic height at the maximum width and its dry baseline.
 ///
 /// - Shrink with no flex, two rows: `deficit = 280 − 190 = 90` over three
 ///   available columns. Round one takes 30 from each column above its minimum
@@ -2551,7 +2667,25 @@ pub(super) fn harness_table_resolves_each_column_width_kind() {
 ///   flex the whole 20 (30 → 10). The column without flex keeps its 60,
 ///   which an equal shrink of every column would have narrowed.
 /// - A content column is as wide as its widest cell in any row.
+/// - Cells that keep an area of 1200 between widths 20 and 60, beside a fixed
+///   40 under a maximum of 100: the shrink takes 20 and then 10 from each
+///   (60 → 30), so they are 40 tall. A table that took a cell's minimum for
+///   its ideal width would make them 20 wide and 60 tall, or 26.67 wide and
+///   45 tall when it grows to a width of 100. Baseline cells report their
+///   bottom edge, 40; dry layout does not answer a row of baseline cells.
 pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() {
+    struct Case {
+        name: &'static str,
+        table: RenderTable,
+        cells: Vec<TreeNode>,
+        constraints: BoxConstraints,
+        size: Size,
+        placements: Vec<(Offset, Size)>,
+        intrinsic_widths: (f64, f64),
+        dry_layout: Size,
+        min_intrinsic_height: f64,
+        dry_baseline: Option<f64>,
+    }
     let mut mismatches = Mismatches::default();
     let narrowable = |min_width, max_width, height| {
         box_node(NarrowableLeaf {
@@ -2560,25 +2694,43 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
             height,
         })
     };
-    let cases: [(
-        &str,
-        [TrackSize; 3],
-        Vec<TreeNode>,
-        BoxConstraints,
-        Size,
-        Vec<(Offset, Size)>,
-        (f64, f64),
-    ); 3] = [
-        (
+    let area = || {
+        box_node(AreaLeaf {
+            min_width: 20.0,
+            max_width: 60.0,
+            area: 1200.0,
+            laid_out_height: 0.0,
+        })
+    };
+    let on_baseline = |cell: TreeNode| {
+        cell.with_table_parent_data(
+            TableCellParentData::zero().with_alignment(TableCellVerticalAlignment::Baseline),
+        )
+    };
+    let table = |widths| RenderTable::new(3).with_column_widths(column_widths(widths));
+    let area_widths = || {
+        [
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Intrinsic { flex: None },
+            TrackSize::Fixed(40.0),
+        ]
+    };
+    let area_placements = vec![
+        placed(0.0, 0.0, 30.0, 40.0),
+        placed(30.0, 0.0, 30.0, 40.0),
+        placed(60.0, 0.0, 40.0, 10.0),
+    ];
+    let cases = [
+        Case {
             // rows: max(10, 25, 5) = 25, max(8, 30, 12) = 30; intrinsic
             // widths 40 + 20 + 100 and 120 + 60 + 100
-            "shrink past the maximum",
-            [
+            name: "shrink past the maximum",
+            table: table([
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Fixed(100.0),
-            ],
-            vec![
+            ]),
+            cells: vec![
                 narrowable(40.0, 120.0, 10.0),
                 narrowable(20.0, 60.0, 25.0),
                 leaf(10.0, 5.0),
@@ -2586,9 +2738,9 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 leaf(10.0, 30.0),
                 leaf(10.0, 12.0),
             ],
-            BoxConstraints::new(0.0, 190.0, 0.0, INF),
-            Size::new(190.0, 55.0),
-            vec![
+            constraints: BoxConstraints::new(0.0, 190.0, 0.0, INF),
+            size: Size::new(190.0, 55.0),
+            placements: vec![
                 placed(0.0, 0.0, 70.0, 10.0),
                 placed(70.0, 0.0, 20.0, 25.0),
                 placed(90.0, 0.0, 100.0, 5.0),
@@ -2596,38 +2748,44 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 placed(70.0, 25.0, 20.0, 30.0),
                 placed(90.0, 25.0, 100.0, 12.0),
             ],
-            (160.0, 280.0),
-        ),
-        (
-            "flexing columns shrink first, in proportion",
-            [
+            intrinsic_widths: (160.0, 280.0),
+            dry_layout: Size::new(190.0, 55.0),
+            min_intrinsic_height: 55.0,
+            dry_baseline: None,
+        },
+        Case {
+            name: "flexing columns shrink first, in proportion",
+            table: table([
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Intrinsic { flex: Some(1.0) },
                 TrackSize::Intrinsic { flex: Some(1.0) },
-            ],
-            vec![
+            ]),
+            cells: vec![
                 narrowable(20.0, 60.0, 10.0),
                 narrowable(0.0, 60.0, 10.0),
                 narrowable(50.0, 60.0, 10.0),
             ],
-            BoxConstraints::new(0.0, 120.0, 0.0, INF),
-            Size::new(120.0, 10.0),
-            vec![
+            constraints: BoxConstraints::new(0.0, 120.0, 0.0, INF),
+            size: Size::new(120.0, 10.0),
+            placements: vec![
                 placed(0.0, 0.0, 60.0, 10.0),
                 placed(60.0, 0.0, 10.0, 10.0),
                 placed(70.0, 0.0, 50.0, 10.0),
             ],
-            (70.0, 180.0),
-        ),
-        (
+            intrinsic_widths: (70.0, 180.0),
+            dry_layout: Size::new(120.0, 10.0),
+            min_intrinsic_height: 10.0,
+            dry_baseline: None,
+        },
+        Case {
             // the second row's cells are the widest of columns 0 and 1
-            "the widest cell of a later row",
-            [
+            name: "the widest cell of a later row",
+            table: table([
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Intrinsic { flex: None },
                 TrackSize::Fixed(20.0),
-            ],
-            vec![
+            ]),
+            cells: vec![
                 leaf(10.0, 5.0),
                 leaf(10.0, 5.0),
                 leaf(10.0, 5.0),
@@ -2635,9 +2793,9 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 leaf(30.0, 5.0),
                 leaf(10.0, 5.0),
             ],
-            BoxConstraints::new(0.0, 300.0, 0.0, INF),
-            Size::new(90.0, 10.0),
-            vec![
+            constraints: BoxConstraints::new(0.0, 300.0, 0.0, INF),
+            size: Size::new(90.0, 10.0),
+            placements: vec![
                 placed(0.0, 0.0, 40.0, 5.0),
                 placed(40.0, 0.0, 30.0, 5.0),
                 placed(70.0, 0.0, 20.0, 5.0),
@@ -2645,20 +2803,42 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 placed(40.0, 5.0, 30.0, 5.0),
                 placed(70.0, 5.0, 20.0, 5.0),
             ],
-            (90.0, 90.0),
-        ),
+            intrinsic_widths: (90.0, 90.0),
+            dry_layout: Size::new(90.0, 10.0),
+            min_intrinsic_height: 10.0,
+            dry_baseline: None,
+        },
+        Case {
+            name: "cells whose height follows their width",
+            table: table(area_widths()),
+            cells: vec![area(), area(), leaf(40.0, 10.0)],
+            constraints: BoxConstraints::new(0.0, 100.0, 0.0, INF),
+            size: Size::new(100.0, 40.0),
+            placements: area_placements.clone(),
+            intrinsic_widths: (80.0, 160.0),
+            dry_layout: Size::new(100.0, 40.0),
+            min_intrinsic_height: 40.0,
+            dry_baseline: None,
+        },
+        Case {
+            name: "baseline cells whose height follows their width",
+            table: table(area_widths()).with_text_baseline(Some(TextBaseline::Alphabetic)),
+            cells: vec![on_baseline(area()), on_baseline(area()), leaf(40.0, 10.0)],
+            constraints: BoxConstraints::new(0.0, 100.0, 0.0, INF),
+            size: Size::new(100.0, 40.0),
+            placements: area_placements,
+            intrinsic_widths: (80.0, 160.0),
+            dry_layout: Size::ZERO,
+            min_intrinsic_height: 40.0,
+            dry_baseline: Some(40.0),
+        },
     ];
-    for (name, widths, cells, constraints, size, expected_cells, (min_width, max_width)) in cases {
-        let count = cells.len();
-        let mut run = frame(
-            over(
-                box_node(RenderTable::new(3).with_column_widths(column_widths(widths))),
-                cells,
-            ),
-            constraints,
-        );
-        mismatches.check(name, "box size", run.box_geometry(run.root()), size);
-        mismatches.check(name, "cells", placements(&run, count), expected_cells);
+    for case in cases {
+        let name = case.name;
+        let count = case.cells.len();
+        let mut run = frame(over(box_node(case.table), case.cells), case.constraints);
+        mismatches.check(name, "box size", run.box_geometry(run.root()), case.size);
+        mismatches.check(name, "cells", placements(&run, count), case.placements);
         let root = run.root();
         mismatches.check(
             name,
@@ -2667,7 +2847,25 @@ pub(super) fn harness_table_shrinks_columns_to_their_minimums_and_stacks_rows() 
                 run.min_intrinsic_width(root, INF),
                 run.max_intrinsic_width(root, INF),
             ),
-            (min_width, max_width),
+            case.intrinsic_widths,
+        );
+        mismatches.check(
+            name,
+            "dry layout",
+            run.dry_layout(root, case.constraints),
+            case.dry_layout,
+        );
+        mismatches.check(
+            name,
+            "minimum intrinsic height",
+            run.min_intrinsic_height(root, case.constraints.max_width),
+            case.min_intrinsic_height,
+        );
+        mismatches.check(
+            name,
+            "dry baseline",
+            run.dry_baseline(root, case.constraints, TextBaseline::Alphabetic),
+            case.dry_baseline,
         );
     }
     mismatches.assert_none("table shrink and rows");

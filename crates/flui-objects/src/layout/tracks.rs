@@ -1,7 +1,7 @@
 //! Track sizing: how the extents of a row of tracks (a table's columns) are decided from
 //! [`TrackSize`]s, the room the parent offers and the intrinsic sizes of each track's content.
 //!
-//! [`resolve`] runs in four passes. The first asks each track for its ideal extent (the
+//! [`resolve`] runs in three passes. The first asks each track for its ideal extent (the
 //! content's maximum intrinsic extent for a content track), its floor (the minimum intrinsic
 //! extent) and its flex factor. The second grows the flexible tracks to fill the target extent
 //! (the maximum when it is finite, else the minimum), or, when no track flexes, grows every
@@ -318,11 +318,24 @@ mod tests {
     }
 
     #[test]
-    fn fraction_value_above_one_is_clamped() {
-        // `TrackSize::Fraction`'s doc promises a 0.0..=1.0 clamp, so 1.5 behaves
-        // as 1.0 and does not produce a 150px track from a 100px container.
-        let widths = resolve([&TrackSize::Fraction(1.5)], 0.0, 100.0, deny_query())
-            .expect("fraction tracks ask for no content");
-        assert_eq!(widths, vec![100.0]);
+    fn fractions_are_clamped_to_zero_and_one() {
+        // `TrackSize::Fraction`'s doc promises a 0.0..=1.0 clamp: 1.5 behaves as
+        // 1.0 and does not make a 150px track of a 100px container, and -0.5
+        // behaves as 0.0 and does not make a negative track. The fixed track
+        // beside it keeps the total at the minimum, so no grow hides the sign.
+        let cases: [(&[TrackSize], f64, f64, Vec<f64>); 2] = [
+            (&[TrackSize::Fraction(1.5)], 0.0, 100.0, vec![100.0]),
+            (
+                &[TrackSize::Fraction(-0.5), TrackSize::Fixed(100.0)],
+                0.0,
+                200.0,
+                vec![0.0, 100.0],
+            ),
+        ];
+        for (tracks, min_extent, max_extent, expected) in cases {
+            let widths = resolve(tracks, min_extent, max_extent, deny_query())
+                .expect("fraction tracks ask for no content");
+            assert_eq!(widths, expected, "{tracks:?}");
+        }
     }
 }

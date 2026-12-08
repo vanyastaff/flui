@@ -241,7 +241,7 @@ impl DataRow {
 ///
 /// `DataTable` lays out over [`flui_sdk::widgets::Table`] over `RenderTable`
 /// with per-column intrinsic sizing, including
-/// [`TrackSize::Intrinsic`] with its 4-pass grow/shrink algorithm
+/// [`TrackSize::Intrinsic`] with its three-pass grow/shrink algorithm
 /// (in `flui-objects/src/layout/tracks.rs`). The default heuristic: the single
 /// non-numeric column (if there is exactly one) gets
 /// `Intrinsic { flex: Some(1.0) }`, every other column gets
