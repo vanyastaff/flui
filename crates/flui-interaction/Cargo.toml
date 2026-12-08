@@ -35,9 +35,6 @@ flui-platform = { workspace = true }
 
 cursor-icon = { workspace = true }
 
-# Synchronization & Concurrency
-parking_lot = { workspace = true }
-
 # Collections (optimized for small sizes)
 smallvec = { workspace = true }
 # Tables keyed by ids this process mints.
@@ -51,6 +48,8 @@ thiserror = { workspace = true }
 slab = { workspace = true }
 
 [dev-dependencies]
+# Test doubles only: production owner-thread state holds no lock (ADR-0323 §5).
+parking_lot = { workspace = true }
 # `flui_platform::testing::FakeHaptics`, the actuator the haptics tests record.
 flui-platform = { workspace = true, features = ["testing"] }
 # `testing::heap::CountingAllocator`, the global allocator of the pointer-route hot-path test.

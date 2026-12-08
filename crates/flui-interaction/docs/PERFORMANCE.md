@@ -3,7 +3,7 @@
 Cost bounds, benchmark fixtures and measurements for `flui_interaction`.
 Microbenchmark timings describe the measured fixtures, not a frame-time guarantee.
 
-Prepared resampler output uses shared batches and a mutex acquisition per consumed
+Prepared resampler output uses shared batches and a `RefCell` borrow per consumed
 packet so a failed observer cannot discard its tail. Source admission reserves
 reusable batch storage: unchanged-time measured Sample/Stop delivery allocates
 nothing after admission, as pinned by the public counting-allocator matrix below.
@@ -70,8 +70,8 @@ to own the matrix. This ownership choice does not remove any geometry checks.
 | Arena entry | weak members in `SmallVec<[Weak<dyn GestureArenaMember>; 4]>`, inline up to four; verdicts upgrade each live participant at invocation | `arena/mod.rs` (`ArenaEntryData`) |
 | Arena storage | owner-local `Rc<RefCell<BTreeMap<PointerId, Rc<ArenaSlot>>>>`, retained generation map and deferred-resolution queue; slot state is `RefCell` | `arena/mod.rs` |
 
-The resampler keeps its queue behind `Arc<parking_lot::Mutex<_>>`. `sample`
-builds the output batch under the lock and invokes the callback after
+The resampler keeps its queue behind `Rc<RefCell<_>>` on the owner thread. `sample`
+builds the output batch under the borrow and invokes the callback after
 releasing it, so the callback may re-enter input processing.
 
 There is no wall-clock force-resolution of the arena. A lone member's default
