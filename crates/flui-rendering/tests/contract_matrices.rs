@@ -116,6 +116,7 @@ fn paint_matrix() {
         ("paint_fragment_snapshot::repaint_boundary_child_splits_into_rebased_offset_layer", crate::paint_fragment_snapshot::repaint_boundary_child_splits_into_rebased_offset_layer),
         ("dpr_pipeline::paint_root_carries_the_dpr_scale_and_ops_stay_logical", crate::dpr_pipeline::paint_root_carries_the_dpr_scale_and_ops_stay_logical),
         ("dpr_pipeline::a_replaced_owner_keeps_the_cells_ratio", crate::dpr_pipeline::a_replaced_owner_keeps_the_cells_ratio),
+        ("dpr_pipeline::an_installed_semantics_owner_takes_the_pipelines_ratio", crate::dpr_pipeline::an_installed_semantics_owner_takes_the_pipelines_ratio),
         ("animation_pipeline::animated_opacity_layer_follows_and_zero_alpha_skips", crate::animation_pipeline::animated_opacity_layer_follows_and_zero_alpha_skips),
         ("retained_boundary_layers::a_retained_frame_matches_what_a_full_repaint_produces", crate::retained_boundary_layers::a_retained_frame_matches_what_a_full_repaint_produces),
         ("retained_boundary_layers::an_alpha_change_updates_the_layer_without_repainting_the_subtree", crate::retained_boundary_layers::an_alpha_change_updates_the_layer_without_repainting_the_subtree),
