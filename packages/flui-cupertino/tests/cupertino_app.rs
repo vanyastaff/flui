@@ -16,11 +16,13 @@ use flui_cupertino::{
     CupertinoApp, CupertinoColor, CupertinoColors, CupertinoTheme, CupertinoThemeData,
 };
 use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::HslColor;
 use flui_sdk::platform::Brightness;
+use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::environment::{MediaQuery, MediaQueryData};
 use flui_sdk::view::prelude::*;
 use flui_sdk::view::{BoxedView, RebuildHandle};
-use flui_sdk::widgets::{DefaultSelectionStyle, SelectionStyle, SizedBox};
+use flui_sdk::widgets::{DefaultFocusRingStyle, DefaultSelectionStyle, SelectionStyle, SizedBox};
 use flui_testing::scenario::{TestWindow, Tester};
 
 /// What a descendant of the shell observes: the effective brightness, the
@@ -35,6 +37,7 @@ struct Observed {
     text_color: Option<Color>,
     action_color: Option<Color>,
     selection: Option<SelectionStyle>,
+    focus_ring: FocusRingStyle,
 }
 
 #[derive(Clone, Debug, StatelessView)]
@@ -52,6 +55,7 @@ impl StatelessView for Probe {
             text_color: theme.text_theme.text_style.color,
             action_color: theme.text_theme.action_text_style.color,
             selection: DefaultSelectionStyle::maybe_of(ctx),
+            focus_ring: DefaultFocusRingStyle::of(ctx),
         });
         SizedBox::shrink()
     }
@@ -80,6 +84,20 @@ const SYSTEM_BLUE_DARK: Color = Color::rgb(10, 132, 255);
 /// systemRed light variant.
 const SYSTEM_RED_LIGHT: Color = Color::rgb(255, 59, 48);
 
+/// Flutter's Cupertino focus colour for a control of `color`: `color` at
+/// 80 % opacity with lightness 0.69 and saturation 0.835
+/// (`flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/constants.dart:40-42`),
+/// as one 3.5 px band outside the control.
+fn cupertino_focus_ring(color: Color) -> FocusRingStyle {
+    let hue = HslColor::from(color).hue;
+    FocusRingStyle {
+        outer: Color::from(HslColor::new(hue, 0.835, 0.69, 0.8)),
+        inner: Color::TRANSPARENT,
+        outer_width: 3.5,
+        inner_width: 0.0,
+    }
+}
+
 pub fn publishes_the_resolved_theme_to_descendants() {
     let (probe, captured) = probe();
     let mut theme = CupertinoThemeData::default();
@@ -96,6 +114,11 @@ pub fn publishes_the_resolved_theme_to_descendants() {
         Some(SelectionStyle::new(highlight, highlight)),
         "a selection below is highlighted with the primary colour at 20 %, focused or not, \
          as Flutter's CupertinoApp installs it"
+    );
+    assert_eq!(
+        seen.focus_ring,
+        cupertino_focus_ring(SYSTEM_RED_LIGHT),
+        "a focused control below draws Flutter's Cupertino focus colour, derived from the primary"
     );
     t.finish();
 }
@@ -193,6 +216,11 @@ pub fn a_live_brightness_republish_re_resolves_the_theme() {
         seen.selection,
         Some(SelectionStyle::new(highlight, highlight)),
         "the selection highlight follows the live brightness"
+    );
+    assert_eq!(
+        seen.focus_ring,
+        cupertino_focus_ring(SYSTEM_BLUE_DARK),
+        "the focus ring follows the live brightness"
     );
     t.finish();
 }

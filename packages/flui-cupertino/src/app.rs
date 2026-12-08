@@ -15,14 +15,15 @@ use std::fmt;
 use std::rc::Rc;
 
 use flui_sdk::animation::{Curve, Interval, curves};
-use flui_sdk::painting::styling::Color;
+use flui_sdk::painting::styling::{Color, HslColor};
 use flui_sdk::platform::Locale;
+use flui_sdk::rendering::objects::FocusRingStyle;
 use flui_sdk::view::BoxedView;
 use flui_sdk::view::prelude::*;
 use flui_sdk::widgets::{
-    AppBuilder, BoxedLocalizationsDelegate, DefaultSelectionStyle, Opacity, PageTransitions,
-    ParallaxPageTransition, RefreshIndicatorPhase, RefreshIndicatorStyle, Routable, Router,
-    SelectionStyle, WidgetsApp,
+    AppBuilder, BoxedLocalizationsDelegate, DefaultFocusRingStyle, DefaultSelectionStyle, Opacity,
+    PageTransitions, ParallaxPageTransition, RefreshIndicatorPhase, RefreshIndicatorStyle,
+    Routable, Router, SelectionStyle, WidgetsApp,
 };
 
 use crate::activity_indicator::CupertinoActivityIndicator;
@@ -41,6 +42,21 @@ const REFRESH_INDICATOR_RADIUS: f64 = 14.0;
 /// The opacity of the primary colour a selection is highlighted with
 /// (`flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/app.dart:671`).
 const SELECTION_OPACITY: f64 = 0.2;
+
+/// Flutter's Cupertino focus colour is the control's colour at this opacity,
+/// with its lightness and saturation set to the two values below
+/// (`kCupertinoFocusColorOpacity`, `kCupertinoFocusColorBrightness`,
+/// `kCupertinoFocusColorSaturation`,
+/// `flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/constants.dart:40-42`).
+const FOCUS_OPACITY: f64 = 0.80;
+/// See [`FOCUS_OPACITY`].
+const FOCUS_LIGHTNESS: f32 = 0.69;
+/// See [`FOCUS_OPACITY`].
+const FOCUS_SATURATION: f32 = 0.835;
+/// The width of a Cupertino focus outline, drawn outside the control
+/// (`CupertinoButton`'s `BorderSide(width: 3.5, strokeAlign: strokeAlignOutside)`,
+/// `flutter/flutter@3.50.2 packages/flutter/lib/src/cupertino/button.dart`).
+const FOCUS_WIDTH: f64 = 3.5;
 
 /// An iOS-style application shell: `WidgetsApp` under a published
 /// [`CupertinoTheme`].
@@ -63,7 +79,7 @@ const SELECTION_OPACITY: f64 = 0.2;
 /// `previousTitle`, `fullscreenDialog` and `delegatedTransition` have no
 /// counterpart.
 ///
-/// # Selection and refresh
+/// # Selection, refresh and focus
 ///
 /// The app highlights every selection below it with the theme's primary
 /// colour at 20 %, focused or not, through `DefaultSelectionStyle`, and a
@@ -72,7 +88,10 @@ const SELECTION_OPACITY: f64 = 0.2;
 /// 35 %, then spinning while the refresh runs, as Flutter's
 /// `CupertinoSliverRefreshControl` draws it. Flutter's armed and done modes
 /// have no phase here: the indicator spins from the release and goes when
-/// the refresh completes.
+/// the refresh completes. A focused control below draws one 3.5 px band of
+/// Flutter's Cupertino focus colour, derived from the primary colour as
+/// `CupertinoButton` derives it from its fill (`CupertinoColors.activeBlue`
+/// by default), through `DefaultFocusRingStyle`.
 ///
 /// # Not implemented
 ///
@@ -280,6 +299,7 @@ impl StatelessView for CupertinoApp {
         let app = RefreshIndicatorStyle::new(cupertino_refresh_indicator, app);
         let highlight = resolved.primary_color.with_opacity(SELECTION_OPACITY);
         let app = DefaultSelectionStyle::new(SelectionStyle::new(highlight, highlight), app);
+        let app = DefaultFocusRingStyle::new(focus_ring(resolved.primary_color), app);
         CupertinoTheme::new(theme, app)
     }
 }
@@ -308,6 +328,22 @@ fn cupertino_refresh_indicator(phase: RefreshIndicatorPhase) -> Option<BoxedView
                 .boxed(),
         ),
         _ => None,
+    }
+}
+
+/// The focus ring every control below a [`CupertinoApp`] draws: one band of
+/// Flutter's Cupertino focus colour, derived from `primary` as
+/// `CupertinoButton` derives it from `CupertinoColors.activeBlue`, the
+/// default primary colour.
+fn focus_ring(primary: Color) -> FocusRingStyle {
+    let focus = HslColor::from(primary.with_opacity(FOCUS_OPACITY))
+        .with_lightness(FOCUS_LIGHTNESS)
+        .with_saturation(FOCUS_SATURATION);
+    FocusRingStyle {
+        outer: Color::from(focus),
+        inner: Color::TRANSPARENT,
+        outer_width: FOCUS_WIDTH,
+        inner_width: 0.0,
     }
 }
 
